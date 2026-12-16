@@ -730,6 +730,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       const url = String(input);
       if (url.endsWith('/workspace')) return jsonRes({ ...info, folders: info.folders.slice(0, count) });
       if (url.endsWith('/sessions') && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body)).preset_id).toBeNull();
         roots.push(JSON.parse(String(init.body)).workspace_root);
         return jsonRes({ session_id: 'sess-1' });
       }
@@ -760,10 +761,14 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     const defaultRoot = count === 1 ? info.current_root : null;
     expect(roots).toEqual([defaultRoot]);
     act(() => {
+      useSessionStore.getState().setSelectedPresetId('explicit-preset');
       useSessionStore.getState().updateSessionTitle('sess-1', 'Draft');
       useSessionStore.getState().updateSessionMetaLocal('sess-1', { pinned: true });
     });
     expect(useSessionStore.getState().sessionSummaries['sess-1'].workspace_root).toBe(defaultRoot);
+    await click('Manage Draft');
+    await click('Unpin');
+    expect(useSessionStore.getState().sessionSummaries['sess-1'].pinned).toBe(false);
     await click('New session');
     await click('New session in a');
     await click('New session in c');

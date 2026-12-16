@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Compass, FileText, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, FileText, RefreshCw } from 'lucide-react';
 import { Button } from '@agistack/ui-primitives';
 import { usePlan } from './provider';
 
@@ -148,35 +148,25 @@ export function TodoDock() {
 
 type ModeProps = { onChangeExecutionMode?: (mode: 'execute' | 'plan') => void };
 
-export function PlanChip({ onChangeExecutionMode }: ModeProps) {
-  const { mode: executionMode, sdk } = usePlan();
-  if (!sdk) return null;
-  const t = sdk.ui.translate;
-  return <>
-    {executionMode === 'plan' && (
-      <Button
-        type="button"
-        className="plan-active-chip"
-        onClick={() => onChangeExecutionMode?.('execute')}
-        title={t('composer.cmd.execute')}
-      >
-        <Compass size={12} />
-        <span>{t('composer.planChip')}</span>
-        <X size={11} />
-      </Button>
-    )}
-  </>;
-}
-
 export function ModeToggle({ onChangeExecutionMode }: ModeProps) {
-  const { mode: executionMode, sdk } = usePlan();
+  const { mode: executionMode, sdk, refreshPlanAndMode } = usePlan();
   if (!sdk) return null;
   const t = sdk.ui.translate;
+  const sessionId = sdk.scope.getSnapshot().sessionId;
+  if (!sessionId) return null;
+  if (executionMode !== 'plan' && executionMode !== 'execute') {
+    return <Button type="button" className="btn ghost sm"
+      title={t('composer.mode.retry')} onClick={() => void refreshPlanAndMode(sessionId)}>
+      <RefreshCw size={12} />{t('composer.mode.unknown')}
+    </Button>;
+  }
   return (
-    <div className="mode-toggle" role="group" aria-label="Execution mode">
+    <div className="mode-toggle" role="group" aria-label={t('composer.mode.title')}>
       <Button
         type="button"
         className={executionMode === 'execute' ? 'active' : ''}
+        aria-pressed={executionMode === 'execute'}
+        disabled={executionMode === 'execute'}
         onClick={() => onChangeExecutionMode?.('execute')}
       >
         {t('composer.mode.execute')}
@@ -184,6 +174,8 @@ export function ModeToggle({ onChangeExecutionMode }: ModeProps) {
       <Button
         type="button"
         className={executionMode === 'plan' ? 'active' : ''}
+        aria-pressed={executionMode === 'plan'}
+        disabled={executionMode === 'plan'}
         onClick={() => onChangeExecutionMode?.('plan')}
       >
         {t('composer.mode.plan')}

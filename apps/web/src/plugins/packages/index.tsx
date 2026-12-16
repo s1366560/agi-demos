@@ -3,7 +3,7 @@ import { DeliverablesProvider } from '@agistack/deliverables-ui/provider';
 import React from 'react';
 import { AgentProvider } from './AgentProvider';
 import { LlmProvider } from '@agistack/llm-router-ui/provider';
-import { LlmRouterSettingsAction } from '@agistack/llm-router-ui/action';
+import { AgentSettings } from '@agistack/agent-runtime-ui/preferences';
 
 import {
   clientPluginRegistry,
@@ -216,7 +216,7 @@ export function registerPackagedClientPlugins(): void {
       />
     ),
   );
-  clientPluginRegistry.registerSettingsAction('agistack.llm-router', LlmRouterSettingsAction);
+  clientPluginRegistry.registerSettingsView('agistack.agent-runtime:permissions-config', AgentSettings);
   clientPluginRegistry.registerSettingsView(
     'agistack.llm-router:models-config',
     LazyLlmModelsSettingsPanel,

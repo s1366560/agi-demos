@@ -351,6 +351,16 @@
           "type": ["string", "null"],
           "description": "Optional settings UI section grouping category (e.g. 'models', 'agent-loop', 'workspace', 'skills-mcp', 'extensions')."
         },
+        "placement": {
+          "enum": ["settings", "plugin"],
+          "description": "Preferred editor location. Omit to use legacy category routing."
+        },
+        "patch_fields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Non-secret top-level scalar schema fields that allow partial updates."
+        },
         "schema": { "type": ["object", "null"] },
         "defaults": { "type": "object", "default": {} },
         "secret_fields": {

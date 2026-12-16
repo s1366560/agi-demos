@@ -80,7 +80,8 @@ function renderSettings(
   const requests: unknown[] = [];
   const writes: LlmNetworkUpdate[] = [];
   const fetch = vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
-    if (path === '/catalog') return { status: { source: 'builtin' }, providers: [provider] };
+    if (path === '/status') return { can_configure:true };
+    if (path === '/catalog') return { status: { source: 'builtin' }, llm_intelligence:true, providers: [provider] };
     if (path === '/catalog/providers/deepseek') return { provider, models: [] };
     if (path === '/network-policy/check') {
       const request = JSON.parse(String(init?.body));
@@ -175,6 +176,7 @@ describe('Model network policy', () => {
 
   it('requires scope acknowledgement and applies to a saved endpoint only, preserving provider drafts', async () => {
     const { fetch, requests, writes } = renderSettings({ viaProvider: true });
+    fireEvent.click(await screen.findByTestId('llm-provider-item-deepseek'));
     const key = await screen.findByTestId('llm-api-key-input');
     fireEvent.change(key, { target: { value: 'draft-only' } });
     click('open');
@@ -202,7 +204,7 @@ describe('Model network policy', () => {
     );
     await waitFor(() => expect(id('toggle')).toBeEnabled());
     expect(id('toggle')).not.toBeChecked();
-    fireEvent.click(screen.getByTestId('llm-tab-providers'));
+    await act(async () => fireEvent.click(screen.getByTestId('llm-tab-providers')));
     expect(screen.getByTestId('llm-api-key-input')).toHaveValue('draft-only');
     expect(JSON.stringify(fetch.mock.calls)).not.toContain('draft-only');
     expect(fetch.mock.calls.some(([path]) => path === '/configure')).toBe(false);

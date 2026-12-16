@@ -1,18 +1,25 @@
 import React, { useState } from 'react';
-import { Power, RefreshCw, Save, ShieldCheck, Sliders, Trash2 } from 'lucide-react';
+import { Power, RefreshCw, ShieldCheck, Sliders, Trash2 } from 'lucide-react';
 
-import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
-
-import type { SaveSettings } from '@/host/useSettingsDraft';
+import { PluginGrantsEditor } from './PluginGrantsEditor';
+import { useI18n } from '@/i18n/localeRuntime';
+import { categoryOf, type Access } from '@/host/settings/catalog';
+import type { UiAssemblySettingsSectionDto as Section } from '@/generated/UiAssemblySettingsSectionDto';
 import type { PluginRuntimeKind } from '@/generated/PluginRuntimeKind';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 
-export interface PluginInstalledTabProps {
+export interface PluginEditorOptions {
+  access: Access;
+  sections?: Section[];
+  onConfigure?: (plugin: InstalledPluginDto) => void;
+}
+
+export interface PluginInstalledTabProps extends PluginEditorOptions {
   plugins: InstalledPluginDto[];
-  dependencyEdges: [string, string][];
+  patchRevision?: number;
+  refreshing?: boolean;
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
-  onSaveConfig: SaveSettings;
-  onUpdatePermissions: (pluginId: string, grantedPermissions: string[]) => Promise<void>;
+  onUpdatePermissions: (pluginId: string, grantedPermissions: string[], revision: number) => Promise<void>;
   onUpdate: (pluginId: string) => Promise<void>;
   onUninstall: (pluginId: string) => Promise<void>;
 }
@@ -20,63 +27,24 @@ export interface PluginInstalledTabProps {
 type KindFilter = 'all' | PluginRuntimeKind;
 
 export function PluginInstalledTab({
-  plugins,
-  dependencyEdges,
+  plugins, patchRevision, refreshing,
+  access, sections = [], onConfigure,
   onToggle,
-  onSaveConfig,
   onUpdatePermissions,
   onUpdate,
   onUninstall,
 }: PluginInstalledTabProps): React.JSX.Element {
   const [filter, setFilter] = useState<KindFilter>('all');
-  const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
-  const [draftPerms, setDraftPerms] = useState<string[]>([]);
-  const [customPerm, setCustomPerm] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const visible = plugins.filter((p) => {
     if (filter === 'all') return true;
     return p.kind === filter;
   });
-
-  const openConfigEditor = (plugin: InstalledPluginDto): void => {
-    setEditingPermsId(null);
-    setEditingConfigId(plugin.id);
-  };
-
-  const openPermissionsEditor = (plugin: InstalledPluginDto): void => {
-    setEditingConfigId(null);
-    setEditingPermsId(plugin.id);
-    setDraftPerms([...plugin.permissions_granted]);
-    setCustomPerm('');
-  };
-
-  const toggleDraftPerm = (perm: string): void => {
-    setDraftPerms((prev) =>
-      prev.includes(perm) ? prev.filter((item) => item !== perm) : [...prev, perm],
-    );
-  };
-
-  const addCustomPerm = (): void => {
-    const trimmed = customPerm.trim();
-    if (!trimmed) return;
-    if (!draftPerms.includes(trimmed)) {
-      setDraftPerms((prev) => [...prev, trimmed]);
-    }
-    setCustomPerm('');
-  };
-
-  const handleSavePermissions = async (pluginId: string): Promise<void> => {
-    setBusyId(pluginId);
-    try {
-      await onUpdatePermissions(pluginId, draftPerms);
-      setEditingPermsId(null);
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const filterButtons: { id: KindFilter; label: string }[] = [
     { id: 'all', label: `All (${plugins.length})` },
@@ -105,7 +73,7 @@ export function PluginInstalledTab({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {filterButtons.map((btn) => (
+        {filterButtons.filter(b => b.id === 'all' || plugins.some(p => p.kind === b.id)).map((btn) => (
           <button
             key={btn.id}
             type="button"
@@ -119,110 +87,63 @@ export function PluginInstalledTab({
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {visible.map((plugin) => {
-          const allKnownPerms = Array.from(
-            new Set([
-              ...plugin.permissions_required,
-              ...plugin.permissions_granted,
-              ...(editingPermsId === plugin.id ? draftPerms : []),
-            ]),
-          );
-
+          const open = plugin.id === expanded;
+          const section = sections.find(s => s.plugin_id === plugin.id);
+          const preconfigure = !plugin.enabled && access.can_manage_plugins && plugin.config_schema &&
+            plugin.config_revision !== 0;
+          const canConfigure = !!onConfigure && (section || preconfigure);
           return (
-            <div key={plugin.id} className="card" data-testid={`installed-plugin-${plugin.id}`}>
-              <div className="card-title">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <span>{plugin.name}</span>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {plugin.id} · v{plugin.version}
-                  </span>
+            <div key={plugin.id} className="card installed-plugin" data-testid={`installed-plugin-${plugin.id}`}>
+              <div className="plugin-summary">
+                <button type="button" className="plugin-name" aria-expanded={open}
+                  data-testid={'details-' + plugin.id} onClick={() => {
+                    setExpanded(open ? null : plugin.id);
+                    setEditingPermsId(null);
+                  }}>
+                  <strong>{plugin.name}</strong>
+                  <span>{plugin.description}</span>
+                </button>
+                <span className={'pill ' + (!plugin.enabled ? '' : plugin.state === 'active' ? 'ok' : 'err')}>
+                  {plugin.enabled ? plugin.state : t('common.disabled')}
                 </span>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <span className="pill">{plugin.kind}</span>
-                  <span
-                    className={
-                      plugin.state === 'active' && plugin.enabled
-                        ? 'pill ok'
-                        : plugin.state === 'failed'
-                          ? 'pill err'
-                          : 'pill'
-                    }
-                  >
-                    {plugin.enabled ? plugin.state : 'disabled'}
-                  </span>
-                </div>
-              </div>
-
-              {plugin.description && (
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
-                  {plugin.description}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                <span className="pill">source: {plugin.source}</span>
-                <span className="pill mono">
-                  grants: {plugin.permissions_granted.length}/{plugin.permissions_required.length}
-                </span>
-                {plugin.routes.length > 0 && (
-                  <span className="pill ok mono">{plugin.routes.length} routes</span>
-                )}
-                {plugin.ui_views.length > 0 && (
-                  <span className="pill ok mono">{plugin.ui_views.length} views</span>
-                )}
-                {plugin.provides.map((cap) => (
-                  <span key={cap} className="pill ok mono">
-                    provides:{cap}
-                  </span>
-                ))}
-                {plugin.dependencies.map((dep) => (
-                  <span key={dep} className="pill mono">
-                    dep:{dep}
-                  </span>
-                ))}
-                {plugin.dependents.map((dep) => (
-                  <span key={dep} className="pill mono">
-                    used-by:{dep}
-                  </span>
-                ))}
-                {plugin.tools.map((t) => (
-                  <span key={t} className="pill ok mono">
-                    tool:{t}
-                  </span>
-                ))}
-                {plugin.ui_slots.map((slot) => (
-                  <span key={slot.id} className="pill mono">
-                    slot:{slot.slot}
-                  </span>
-                ))}
-              </div>
-
-              {plugin.last_error && (
-                <div className="pill err" style={{ marginBottom: 8 }}>
-                  {plugin.last_error}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
+                {access.can_manage_plugins && <button
                   type="button"
                   className="btn sm"
                   data-testid={`toggle-plugin-${plugin.id}`}
-                  disabled={busyId === plugin.id}
+                  disabled={refreshing || busyId != null || patchRevision == null}
                   onClick={() => {
                     setBusyId(plugin.id);
                     void onToggle(plugin.id, !plugin.enabled, false).finally(() => setBusyId(null));
                   }}
                 >
                   <Power size={12} />
-                  {plugin.enabled ? 'Disable' : 'Enable'}
-                </button>
-
-                {plugin.enabled && plugin.dependents.length > 0 && (
+                  {plugin.enabled ? t('plugin.disable') : t('plugin.enable')}
+                </button>}
+              </div>
+              {open && <div className="plugin-details">
+                <div className="plugin-summary">
+                  <strong>{t('settings.overview')}</strong>
+                  <span className="mono">v{plugin.version}</span>
+                  {canConfigure && <button type="button" className="btn sm"
+                    data-testid={'edit-config-' + plugin.id} onClick={() => onConfigure(plugin)}>
+                    <Sliders size={12} />
+                    {section && categoryOf(section) !== 'plugin' ? t('settings.title') : t('settings.configure')}
+                  </button>}
+                </div>
+                {!!preconfigure && <small>{t('settings.inactive')}</small>}
+                {!plugin.enabled && plugin.has_settings_view && !preconfigure && <small>{t('plugin.needsActive')}</small>}
+                {plugin.last_error && <div role="alert">{plugin.last_error}</div>}
+                <div className="plugin-summary">
+                  <strong>{t('settings.privileges')}</strong>
+                  <span>{plugin.permissions_granted.length}/{plugin.permissions_required.length}</span>
+                  {plugin.dependencies.map(dep => <span key={dep} className="pill mono">← {dep}</span>)}
+                  {plugin.dependents.map(dep => <span key={dep} className="pill mono">→ {dep}</span>)}
+                {access.can_manage_plugins && plugin.enabled && plugin.dependents.length > 0 && (
                   <button
                     type="button"
                     className="btn ghost sm"
                     data-testid={`cascade-disable-${plugin.id}`}
-                    disabled={busyId === plugin.id}
+                    disabled={refreshing || busyId != null || patchRevision == null}
                     title={`Disable this plugin and ${plugin.dependents.length} dependent(s)`}
                     onClick={() => {
                       setBusyId(plugin.id);
@@ -234,40 +155,41 @@ export function PluginInstalledTab({
                   </button>
                 )}
 
-                <button
+                {access.can_manage_grants && <button
                   type="button"
                   className="btn ghost sm"
+                  disabled={refreshing || patchRevision == null}
                   data-testid={`edit-perms-${plugin.id}`}
                   onClick={() =>
                     editingPermsId === plugin.id
                       ? setEditingPermsId(null)
-                      : openPermissionsEditor(plugin)
+                      : setEditingPermsId(plugin.id)
                   }
                 >
                   <ShieldCheck size={12} />
-                  Permissions
-                </button>
+                  {t('settings.permissions')}
+                </button>}
+                </div>
+                <small className="mono">{plugin.permissions_granted.join(' · ')}</small>
 
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  disabled={plugin.config_revision === 0 && editingConfigId !== plugin.id}
-                  data-testid={`edit-config-${plugin.id}`}
-                  onClick={() =>
-                    editingConfigId === plugin.id
-                      ? setEditingConfigId(null)
-                      : openConfigEditor(plugin)
-                  }
-                >
-                  <Sliders size={12} />
-                  Configure
-                </button>
-
-                {plugin.source !== 'packaged' && (
+                {access.can_manage_grants && editingPermsId === plugin.id && patchRevision != null &&
+                  <PluginGrantsEditor plugin={plugin} revision={patchRevision}
+                    onSave={onUpdatePermissions} close={() => setEditingPermsId(current => current === plugin.id ? null : current)} />}
+                <details>
+                  <summary>{t('settings.advanced')}</summary>
+                  <div className="plugin-technical mono">
+                    <div>{plugin.id} · {plugin.source} · {plugin.kind}</div>
+                    {[...plugin.provides, ...plugin.tools, ...plugin.ui_slots.map(slot => slot.slot)]
+                      .map((v, i) => <span key={i} className="pill">{v}</span>)}
+                    {plugin.routes.map(r => <div key={r.method + r.path}>{r.method} {r.path}</div>)}
+                    {plugin.ui_commands.map(cmd => cmd.event_topic && <div key={cmd.id}>{cmd.event_topic}</div>)}
+                  </div>
+                  <div className="plugin-summary">
+                {access.can_manage_plugins && plugin.source !== 'packaged' && (
                   <button
                     type="button"
                     className="btn ghost sm"
-                    disabled={busyId === plugin.id}
+                    disabled={busyId != null}
                     onClick={() => {
                       setBusyId(plugin.id);
                       void onUpdate(plugin.id).finally(() => setBusyId(null));
@@ -278,11 +200,11 @@ export function PluginInstalledTab({
                   </button>
                 )}
 
-                {plugin.can_uninstall && (
+                {access.can_manage_plugins && plugin.can_uninstall && (
                   <button
                     type="button"
                     className="btn ghost sm"
-                    disabled={busyId === plugin.id}
+                    disabled={busyId != null}
                     onClick={() => {
                       setBusyId(plugin.id);
                       void onUninstall(plugin.id).finally(() => setBusyId(null));
@@ -294,135 +216,12 @@ export function PluginInstalledTab({
                 )}
               </div>
 
-              {editingPermsId === plugin.id && (
-                <div
-                  data-testid={`perms-editor-${plugin.id}`}
-                  style={{
-                    marginTop: 10,
-                    padding: 10,
-                    borderRadius: 8,
-                    background: 'var(--bg-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>
-                    Fail-Closed Host Capability Grants
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {allKnownPerms.length === 0 ? (
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        No capabilities requested.
-                      </span>
-                    ) : (
-                      allKnownPerms.map((perm) => (
-                        <label
-                          key={perm}
-                          className="mono"
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            fontSize: 11.5,
-                            padding: '4px 8px',
-                            borderRadius: 6,
-                            border: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={draftPerms.includes(perm)}
-                            onChange={() => toggleDraftPerm(perm)}
-                          />
-                          {perm}
-                        </label>
-                      ))
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <input
-                      aria-label={`Add capability grant for ${plugin.id}`}
-                      className="text-input mono"
-                      style={{ flex: 1, fontSize: 12 }}
-                      placeholder="e.g. events.publish:custom.*"
-                      value={customPerm}
-                      onChange={(e) => setCustomPerm(e.target.value)}
-                    />
-                    <button type="button" className="btn ghost sm" onClick={addCustomPerm}>
-                      Add
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn primary sm"
-                      disabled={busyId === plugin.id}
-                      onClick={() => void handleSavePermissions(plugin.id)}
-                    >
-                      <Save size={12} />
-                      Save Permissions
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => setEditingPermsId(null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {editingConfigId === plugin.id && (
-                <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <SchemaSettingsRenderer
-                    pluginId={plugin.id}
-                    pluginName={plugin.name}
-                    description={plugin.description}
-                    scope={plugin.settings_scope}
-                    schema={plugin.config_schema}
-                    uiSchema={plugin.ui_schema}
-                    secretFields={plugin.secret_fields}
-                    value={plugin.config ?? {}}
-                    revision={plugin.config_revision}
-                    onSave={async (pid, nextCfg, revision) => {
-                      setBusyId(pid);
-                      try {
-                        const result = await onSaveConfig(pid, nextCfg, revision);
-                        setEditingConfigId(null);
-                        return result;
-                      } finally {
-                        setBusyId(null);
-                      }
-                    }}
-                    extraActions={
-                      <button type="button" className="btn ghost sm" onClick={() => setEditingConfigId(null)}>
-                        Cancel
-                      </button>
-                    }
-                  />
-                </div>
-              )}
+                </details>
+              </div>}
             </div>
           );
         })}
       </div>
-
-      {dependencyEdges.length > 0 && (
-        <div className="card">
-          <div className="card-title">
-            Live Plugin Dependency Graph ({dependencyEdges.length})
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {dependencyEdges.map(([dep, prov]) => (
-              <span key={`${dep}->${prov}`} className="pill mono">
-                {dep} -&gt; {prov}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

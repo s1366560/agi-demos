@@ -75,21 +75,21 @@ describe('Bot model selection', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    fireEvent.click(wizard.getByText('Templates & advanced settings'));
-    await wizard.findByRole('option', {name:/System default.*Active model/, selected:true});
-    const select = wizard.getByRole('combobox', {name:'Bot model'});
-    const option = wizard.getByRole('option', {name:/DeepSeek V4.1 Flash.*deepseek/}) as HTMLOptionElement;
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Templates & advanced settings'));
+    fireEvent.click(editor.getByText('Model & context'));
+    await editor.findByRole('option', {name:/System default.*Active model/, selected:true});
+    const select = editor.getByRole('combobox', {name:'Bot model'});
+    const option = editor.getByRole('option', {name:/DeepSeek V4.1 Flash.*deepseek/}) as HTMLOptionElement;
     fireEvent.change(select, {target: {value: option.value}});
-    fireEvent.click(wizard.getByText('Data analyst'));
-    fireEvent.click(wizard.getByRole('button', {name:'Suggest setup'}));
-    await wizard.findByText('Apply suggestions');
+    fireEvent.click(editor.getByText('Basic info'));
+    fireEvent.click(editor.getByText('Data analyst'));
+    fireEvent.click(editor.getByRole('button', {name:'Suggest setup'}));
+    await editor.findByText('Apply suggestions');
     const payload = fetch.mock.calls.find(([path]) => path === '/suggest')?.[1]?.body;
     expect(JSON.parse(String(payload))).toMatchObject({provider:'deepseek', model:'deepseek-flash'});
-    fireEvent.click(wizard.getByText('Next'));
-    fireEvent.click(wizard.getByText('Next'));
-    expect(wizard.getByText(/DeepSeek V4.1 Flash/)).toBeVisible();
-    fireEvent.click(wizard.getByRole('button', {name:'Create Bot'}));
+    expect(editor.getByText(/DeepSeek V4.1 Flash/)).toBeVisible();
+    fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
     await waitFor(() => expect(saved[0]).toMatchObject({
       model:'deepseek-flash', provider:'deepseek', targets:[], tools:[], allow_network:false,
     }));
@@ -100,12 +100,13 @@ describe('Bot model selection', () => {
     const { sdk, saved } = setup({bots:[{...bot, provider:'deepseek', model:'deepseek-flash'}]}, false, models);
     render(<BotWorkspace sdk={sdk} host={{}} />);
     fireEvent.click(await screen.findByRole('button', {name:'Bot settings'}));
-    const wizard = within(screen.getByRole('dialog'));
-    expect(await wizard.findByRole('option', {name:/DeepSeek V4.1 Flash/, selected:true})).toBeVisible();
-    fireEvent.change(wizard.getByLabelText('Bot model'), {target:{value:''}});
-    fireEvent.click(wizard.getByText('3. Review & save'));
-    expect(wizard.getByText(/System default.*Active model/)).toBeVisible();
-    fireEvent.click(wizard.getByRole('button', {name:'Save'}));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Model & context'));
+    expect(await editor.findByRole('option', {name:/DeepSeek V4.1 Flash/, selected:true})).toBeVisible();
+    fireEvent.change(editor.getByLabelText('Bot model'), {target:{value:''}});
+    fireEvent.click(editor.getByText('Basic info'));
+    expect(editor.getByText(/System default.*Active model/)).toBeVisible();
+    fireEvent.click(editor.getByRole('button', {name:'Save'}));
     await waitFor(() => expect(saved[0]).toMatchObject({provider:'', model:''}));
   });
 
@@ -113,13 +114,13 @@ describe('Bot model selection', () => {
     const { sdk, saved } = setup({bots:[{...bot, provider:'proxy', model:'family/old'}]});
     render(<BotWorkspace sdk={sdk} host={{}} />);
     fireEvent.click(await screen.findByRole('button', {name:'Bot settings'}));
-    const wizard = within(screen.getByRole('dialog'));
-    expect(wizard.getByLabelText('Provider')).toHaveValue('proxy');
-    expect(wizard.getByLabelText('Model ID')).toHaveValue('family/old');
-    fireEvent.change(wizard.getByLabelText('Provider'), {target:{value:' custom '}});
-    fireEvent.change(wizard.getByLabelText('Model ID'), {target:{value:' family/new:latest '}});
-    fireEvent.click(wizard.getByText('3. Review & save'));
-    fireEvent.click(wizard.getByRole('button', {name:'Save'}));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Model & context'));
+    expect(editor.getByLabelText('Provider')).toHaveValue('proxy');
+    expect(editor.getByLabelText('Model ID')).toHaveValue('family/old');
+    fireEvent.change(editor.getByLabelText('Provider'), {target:{value:' custom '}});
+    fireEvent.change(editor.getByLabelText('Model ID'), {target:{value:' family/new:latest '}});
+    fireEvent.click(editor.getByRole('button', {name:'Save'}));
     await waitFor(() => expect(saved[0]).toMatchObject({provider:'custom', model:'family/new:latest'}));
   });
 
@@ -128,18 +129,18 @@ describe('Bot model selection', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    fireEvent.click(wizard.getByText('Templates & advanced settings'));
-    fireEvent.click(wizard.getByText('Research assistant'));
-    fireEvent.click(wizard.getByRole('button', {name:'Suggest setup'}));
-    await wizard.findByText('Apply suggestions');
-    fireEvent.change(wizard.getByLabelText('Bot model'), {target:{value:'manual'}});
-    fireEvent.change(wizard.getByLabelText('Provider'), {target:{value:'deepseek'}});
-    expect(wizard.queryByText('Apply suggestions')).toBeNull();
-    fireEvent.change(wizard.getByLabelText('Model ID'), {target:{value:'deepseek-flash'}});
-    fireEvent.change(wizard.getByLabelText('Model ID'), {target:{value:'deepseek-flash-custom'}});
-    fireEvent.click(wizard.getByText('3. Review & save'));
-    fireEvent.click(wizard.getByRole('button', {name:'Create Bot'}));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Templates & advanced settings'));
+    fireEvent.click(editor.getByText('Research assistant'));
+    fireEvent.click(editor.getByRole('button', {name:'Suggest setup'}));
+    await editor.findByText('Apply suggestions');
+    fireEvent.click(editor.getByText('Model & context'));
+    fireEvent.change(editor.getByLabelText('Bot model'), {target:{value:'manual'}});
+    fireEvent.change(editor.getByLabelText('Provider'), {target:{value:'deepseek'}});
+    expect(editor.queryByText('Apply suggestions')).toBeNull();
+    fireEvent.change(editor.getByLabelText('Model ID'), {target:{value:'deepseek-flash'}});
+    fireEvent.change(editor.getByLabelText('Model ID'), {target:{value:'deepseek-flash-custom'}});
+    fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
     await waitFor(() => expect(saved[0]).toMatchObject({provider:'deepseek', model:'deepseek-flash-custom'}));
   });
 });
@@ -150,11 +151,11 @@ describe('Isolated Bot workspace', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    expect(wizard.queryByLabelText('Bot model')).toBeNull();
-    fireEvent.change(wizard.getByLabelText('Bot name'), {target:{value:'Brief'}});
-    fireEvent.change(wizard.getByLabelText('Purpose (optional)'), {target:{value:'Summarize notes'}});
-    fireEvent.click(wizard.getByRole('button', {name:'Create Bot'}));
+    const editor = within(screen.getByRole('dialog'));
+    expect(editor.queryByLabelText('Bot model')).toBeNull();
+    fireEvent.change(editor.getByLabelText('Bot name'), {target:{value:'Brief'}});
+    fireEvent.change(editor.getByLabelText('Purpose (optional)'), {target:{value:'Summarize notes'}});
+    fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
     await waitFor(() => expect(saved[0]).toMatchObject({name:'Brief',description:'Summarize notes',
       model:'',workspace:'',tools:[],targets:[],allow_network:false,approval_mode:'ask_before_action'}));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -214,10 +215,11 @@ describe('Isolated Bot workspace', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     fireEvent.click(await screen.findByRole('button',{name:'Bot settings'}));
     const form = within(screen.getByRole('dialog'));
-    fireEvent.click(form.getByRole('button',{name:'3. Review & save'}));
+    fireEvent.click(form.getByRole('button',{name:'Advanced'}));
     expect(form.queryByText(/Execution limits|Timeout in seconds|Task token budget|Max steps/)).toBeNull();
     expect(form.getByLabelText('Parallel tasks')).toHaveValue(2);
     expect(form.getByLabelText('Delegation depth')).toHaveValue(2);
+    fireEvent.click(form.getByText('Model & context'));
     const context = form.getByLabelText('Context window (tokens)');
     fireEvent.change(context,{target:{value:32000}});
     fireEvent.click(form.getByRole('button',{name:'Save'}));
@@ -231,28 +233,28 @@ describe('Isolated Bot workspace', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    fireEvent.click(wizard.getByText('Templates & advanced settings'));
-    fireEvent.change(wizard.getByLabelText('Bot name'), { target: { value: 'Research' } });
-    fireEvent.click(wizard.getByText('Next'));
-    expect(wizard.getByText('2. Permissions')).toHaveAttribute('aria-pressed','true');
-    expect(wizard.getByLabelText('Ask before action')).toBeChecked();
-    expect(wizard.getByLabelText('Automatic')).toBeDisabled();
-    expect(wizard.getAllByRole('radio')).toHaveLength(3);
-    expect(wizard.queryByRole('checkbox')).toBeNull();
-    expect(wizard.queryByRole('searchbox')).toBeNull();
-    await waitFor(() => expect(wizard.getByText('Choose folder')).toBeEnabled());
-    fireEvent.click(wizard.getByText('Choose folder'));
-    fireEvent.click(await wizard.findByText('notes'));
-    await wizard.findByText('No subfolders');
-    fireEvent.click(wizard.getByText('Use this folder'));
-    expect(wizard.getByLabelText('Workspace')).toHaveTextContent('/project/notes');
-    expect(wizard.getByLabelText('Ask before action')).toBeChecked();
-    fireEvent.click(wizard.getByLabelText('Automatic'));
-    fireEvent.click(wizard.getByText('Next'));
-    expect(wizard.getByText('Automatic')).toBeVisible();
-    expect(wizard.queryByText(/bash|agent:default|write/)).toBeNull();
-    fireEvent.click(wizard.getByRole('button',{name:'Create Bot'}));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Templates & advanced settings'));
+    fireEvent.change(editor.getByLabelText('Bot name'), { target: { value: 'Research' } });
+    fireEvent.click(editor.getByText('Workspace & permissions'));
+    expect(editor.getByText('Workspace & permissions')).toHaveAttribute('aria-pressed','true');
+    expect(editor.getByLabelText('Ask before action')).toBeChecked();
+    expect(editor.getByLabelText('Automatic')).toBeDisabled();
+    expect(editor.getAllByRole('radio')).toHaveLength(3);
+    expect(editor.queryByRole('checkbox')).toBeNull();
+    expect(editor.queryByRole('searchbox')).toBeNull();
+    await waitFor(() => expect(editor.getByText('Choose folder')).toBeEnabled());
+    fireEvent.click(editor.getByText('Choose folder'));
+    fireEvent.click(await editor.findByText('notes'));
+    await editor.findByText('No subfolders');
+    fireEvent.click(editor.getByText('Use this folder'));
+    expect(editor.getByLabelText('Workspace')).toHaveTextContent('/project/notes');
+    expect(editor.getByLabelText('Ask before action')).toBeChecked();
+    fireEvent.click(editor.getByLabelText('Automatic'));
+    fireEvent.click(editor.getByRole('button',{name:'Create Bot'}));
+    expect(editor.getByText('Automatic')).toBeVisible();
+    expect(editor.queryByText(/bash|agent:default|write/)).toBeNull();
+    fireEvent.click(editor.getByRole('button',{name:'Confirm and save'}));
     await waitFor(() => expect(saved[0]).toMatchObject({
       workspace:'notes', approval_mode:'auto', tools:[], preapproved:[], allow_network:false,
     }));
@@ -310,15 +312,15 @@ describe('Bot timeline and management', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    fireEvent.click(wizard.getByText('Templates & advanced settings'));
-    expect(await wizard.findByLabelText('Purpose')).toHaveAccessibleDescription(/suggest a role, skills and connections/);
-    expect(wizard.getByLabelText('Role')).toHaveAccessibleDescription(/introduces itself.*responsibilities/);
-    expect(wizard.getByLabelText('Behavior instructions')).toHaveAccessibleDescription(
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Templates & advanced settings'));
+    expect(await editor.findByLabelText('Purpose')).toHaveAccessibleDescription(/suggest a role, skills and connections/);
+    expect(editor.getByLabelText('Role')).toHaveAccessibleDescription(/introduces itself.*responsibilities/);
+    expect(editor.getByLabelText('Behavior instructions')).toHaveAccessibleDescription(
       /handle tasks and review results.*Platform rules.*Tools and connections require separate permission/);
-    fireEvent.click(wizard.getByText('Data analyst'));
-    fireEvent.click(wizard.getByText('3. Review & save'));
-    expect(wizard.getByLabelText('Introduce this Bot after creation')).toHaveAccessibleDescription(
+    fireEvent.click(editor.getByText('Data analyst'));
+    fireEvent.click(editor.getByText('Advanced'));
+    expect(editor.getByLabelText('Introduce this Bot after creation')).toHaveAccessibleDescription(
       /purpose, role, behavior instructions and greeting.*excludes long-term memory and skill content/);
   });
 
@@ -329,10 +331,10 @@ describe('Bot timeline and management', () => {
     const view = render(<BotWorkspace sdk={sdk} host={{}} />);
     try {
       fireEvent.click(await screen.findByRole('button', {name:'Bot 设置'}));
-      const wizard = within(screen.getByRole('dialog'));
-      expect(await wizard.findByLabelText('用途')).toHaveAccessibleDescription(/建议角色、技能和连接/);
-      expect(wizard.getByLabelText('角色')).toHaveAccessibleDescription(/首次介绍.*职责/);
-      expect(wizard.getByLabelText('行为指令')).toHaveAccessibleDescription(
+      const editor = within(screen.getByRole('dialog'));
+      expect(await editor.findByLabelText('用途')).toHaveAccessibleDescription(/建议角色、技能和连接/);
+      expect(editor.getByLabelText('角色')).toHaveAccessibleDescription(/首次介绍.*职责/);
+      expect(editor.getByLabelText('行为指令')).toHaveAccessibleDescription(
         /处理任务和验收结果.*平台规则.*单独授权.*新任务.*收紧权限立即生效/);
     } finally {
       view.unmount();
@@ -345,26 +347,26 @@ describe('Bot timeline and management', () => {
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
-    const wizard = within(screen.getByRole('dialog'));
-    fireEvent.click(wizard.getByText('Templates & advanced settings'));
-    fireEvent.change(wizard.getByLabelText('Purpose'), { target: { value: 'Review weekly figures' } });
-    fireEvent.click(wizard.getByRole('button', { name: 'Suggest setup' }));
-    fireEvent.click(await wizard.findByRole('button', { name: 'Apply suggestions' }));
-    expect(wizard.queryByText(/agent:default|bash/)).toBeNull();
-    expect(wizard.getByLabelText('Bot name')).toHaveValue('Analyst');
-    expect(wizard.getByLabelText('Role')).toHaveValue('Reviewer');
-    fireEvent.click(wizard.getByText('Next'));
-    expect(wizard.queryByText(/agent:default|bash/)).toBeNull();
-    expect(wizard.queryByRole('checkbox')).toBeNull();
-    fireEvent.click(wizard.getByText('Next'));
-    fireEvent.click(wizard.getByLabelText('Mute notifications'));
-    fireEvent.click(wizard.getByRole('button', {name:'Create Bot'}));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.click(editor.getByText('Templates & advanced settings'));
+    fireEvent.change(editor.getByLabelText('Purpose'), { target: { value: 'Review weekly figures' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Suggest setup' }));
+    fireEvent.click(await editor.findByRole('button', { name: 'Apply suggestions' }));
+    expect(editor.queryByText(/agent:default|bash/)).toBeNull();
+    expect(editor.getByLabelText('Bot name')).toHaveValue('Analyst');
+    expect(editor.getByLabelText('Role')).toHaveValue('Reviewer');
+    fireEvent.click(editor.getByText('Workspace & permissions'));
+    expect(editor.queryByText(/agent:default|bash/)).toBeNull();
+    expect(editor.queryByRole('checkbox')).toBeNull();
+    fireEvent.click(editor.getByText('Advanced'));
+    fireEvent.click(editor.getByLabelText('Mute notifications'));
+    fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
     await waitFor(() => expect(saved[0]).toMatchObject({
       name: 'Analyst', description: 'Review weekly figures', role: 'Reviewer', skills: ['Compare rates'],
       muted: true, introduce: true, targets: [], tools: [], workspace: '', approval_mode: 'ask_before_action', preapproved: [], memory: '', allow_network: false,
     }));
     fireEvent.click(await screen.findByRole('button', {name:'Connections'}));
-    const connections = within(screen.getByRole('dialog', {name:'Connections'}));
+    const connections = within(screen.getByRole('dialog', {name:'Bot settings'}));
     expect(await connections.findByText('Suggested')).toBeVisible();
     expect(connections.getByRole('checkbox', {name:'agent:default'})).not.toBeChecked();
     expect(connections.queryByRole('radio')).toBeNull();

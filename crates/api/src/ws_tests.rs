@@ -540,6 +540,10 @@ async fn sse_events_stream_enforces_auth_rbac_tenant_isolation_redaction_and_dro
 #[tokio::test]
 async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let (state, dir) = make_api_state("desktop", false);
+    // Schema settings require an authenticated desktop instance.
+    let ipc = uuid::Uuid::new_v4().to_string();
+    let state = state.with_ipc_secret(&ipc);
+    let desktop_request = || Request::builder().header("x-agistack-ipc-secret", &ipc);
     let pkg_dir = dir.join("ext-esm-pkg");
     std::fs::create_dir_all(pkg_dir.join("ui")).unwrap();
     let esm_body = b"export default function View() { return null; }\n";
@@ -610,7 +614,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let assembly_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            desktop_request()
                 .uri("/api/v1/ui/assembly")
                 .body(Body::empty())
                 .unwrap(),
@@ -633,6 +637,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let module_url = mod_view["module_url"].as_str().unwrap();
     assert!(module_url.starts_with("/api/v1/plugins/ext.esm.demo/assets/ui/panel.mjs?rev="));
 
+    assert_eq!(assembly_val["host_access"]["can_inspect_plugins"], true);
     let sections = assembly_val["settings_sections"].as_array().unwrap();
     let sec = sections
         .iter()
@@ -644,7 +649,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let esm_ok = app
         .clone()
         .oneshot(
-            Request::builder()
+            desktop_request()
                 .uri(module_url)
                 .body(Body::empty())
                 .unwrap(),
@@ -676,7 +681,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let esm_bad_rev = app
         .clone()
         .oneshot(
-            Request::builder()
+            desktop_request()
                 .uri("/api/v1/plugins/ext.esm.demo/assets/ui/panel.mjs?rev=deadbeef")
                 .body(Body::empty())
                 .unwrap(),
@@ -693,7 +698,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let html_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            desktop_request()
                 .uri("/api/v1/plugins/ext.esm.demo/assets/ui/index.html")
                 .body(Body::empty())
                 .unwrap(),
@@ -728,7 +733,7 @@ async fn plugin_asset_client_module_rev_caching_and_sandbox_iframe_csp() {
     let esm_revoked = app
         .clone()
         .oneshot(
-            Request::builder()
+            desktop_request()
                 .uri(module_url)
                 .body(Body::empty())
                 .unwrap(),

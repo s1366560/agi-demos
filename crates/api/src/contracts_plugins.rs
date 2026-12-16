@@ -116,6 +116,9 @@ pub struct InstalledPluginDto {
     pub ui_slots: Vec<UiSlotContributionDto>,
     pub ui_commands: Vec<PluginUiCommandDto>,
     pub settings_scope: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_settings_view: Option<bool>,
     #[ts(type = "Record<string, unknown> | null")]
     pub config_schema: Option<Value>,
     #[ts(type = "Record<string, unknown>")]
@@ -157,6 +160,7 @@ impl From<InstalledPluginView> for InstalledPluginDto {
             ui_slots: v.ui_slots.into_iter().map(format_ui_slot).collect(),
             ui_commands: v.ui_commands.into_iter().map(Into::into).collect(),
             settings_scope: format_settings_scope(v.settings_scope).to_string(),
+            has_settings_view: Some(v.has_settings_view),
             config_schema: v.config_schema,
             ui_schema: v.ui_schema,
             secret_fields: v.secret_fields,
@@ -374,6 +378,22 @@ pub struct PluginConfigUpdateRequest {
     pub expected_patch_revision: Option<u64>,
     #[ts(type = "Record<string, unknown>")]
     pub config: Value,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginConfigPatchRequest {
+    #[ts(type = "number")]
+    pub expected_revision: u64,
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub expected_patch_revision: Option<u64>,
+    #[ts(type = "Record<string, unknown>")]
+    pub changes: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

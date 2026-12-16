@@ -1,353 +1,185 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowUpRight,
-  Boxes,
-  Cpu,
-  FolderCog,
-  Plug,
-  Puzzle,
-  Radio,
-  Shield,
-  Sliders,
-  Workflow,
-  X,
-} from 'lucide-react';
-
+import React, { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Boxes, Cpu, FolderCog, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
-import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
-import { useI18n, type I18nKey } from '@/i18n/localeRuntime';
-import { SlotEntryBoundary } from '@/slots/SlotRegistry';
+import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
+import { UnifiedSettingsAssembler, type UnifiedSettingsAssemblerProps } from '@/host/UnifiedSettingsAssembler';
+import { useI18n } from '@/i18n/localeRuntime';
+import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
+import type { UiAssemblySettingsSectionDto as Section } from '@/generated/UiAssemblySettingsSectionDto';
 
-const LazyHostSecurityAdminPanel = React.lazy(() =>
-  import('@/host/HostSecurityAdminPanel').then((mod) => ({
-    default: mod.HostSecurityAdminPanel,
-  })),
-);
-const LazyHostEventRouteInspector = React.lazy(() =>
-  import('@/host/HostEventRouteInspector').then((mod) => ({
-    default: mod.HostEventRouteInspector,
-  })),
-);
+const Security = React.lazy(() =>
+  import('@/host/HostSecurityAdminPanel').then(mod => ({ default: mod.HostSecurityAdminPanel })));
+const Inspector = React.lazy(() =>
+  import('@/host/HostEventRouteInspector').then(mod => ({ default: mod.HostEventRouteInspector })));
 
-import type { PluginSettingsTarget } from '@/host/PluginUiSdk';
-import type { PrincipalDto } from '@/generated/PrincipalDto';
-import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
-
-export type SettingsCategoryId =
-  | 'general'
-  | 'models'
-  | 'agent-loop'
-  | 'workspace'
-  | 'skills-mcp'
-  | 'security'
-  | 'inspector'
-  | 'extensions';
-
-export interface SettingsModalProps {
+interface Props extends Omit<UnifiedSettingsAssemblerProps, 'section' | 'inactive' | 'canManageConfig'> {
   open: boolean;
-  initialCategory?: SettingsCategoryId;
-  initialTarget?: PluginSettingsTarget;
-  sections: UiAssemblySettingsSectionDto[];
-  principal: PrincipalDto | null;
+  initialCategory?: string;
+  sections: Section[];
+  inactiveSection?: Section;
+  access?: Access;
   profile?: string;
   onClose: () => void;
-  onNavigateView: (viewId: string) => void;
-  onNotify: (message: string) => void;
-  onRefreshAssembly: () => Promise<void>;
 }
 
-const PLUGIN_SETTINGS_CATEGORIES = new Set<SettingsCategoryId>([
-  'models',
-  'agent-loop',
-  'workspace',
-  'skills-mcp',
-  'extensions',
-]);
-
-function classifyPluginSection(section: UiAssemblySettingsSectionDto): SettingsCategoryId {
-  const declared = section.category?.trim().toLowerCase() as SettingsCategoryId | undefined;
-  if (declared && PLUGIN_SETTINGS_CATEGORIES.has(declared)) {
-    return declared;
-  }
-  return 'extensions';
+export function SettingsModal(props: Props) {
+  if (!props.open) return null;
+  const p = props.principal;
+  return <SettingsDialog key={JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id])} {...props} />;
 }
 
-export function SettingsModal({
-  open,
-  initialCategory = 'general',
-  initialTarget,
-  sections,
-  principal,
-  profile = 'local',
-  onClose,
-  onNavigateView,
-  onNotify,
-  onRefreshAssembly,
-}: SettingsModalProps): React.JSX.Element | null {
+function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, principal,
+  access = {}, profile = 'local', onClose, onNavigateView, onNotify, onRefreshAssembly, makeSdk }: Props) {
   const { t } = useI18n();
-  const [category, setCategory] = useState<SettingsCategoryId>(initialCategory);
-
+  const ref = useRef<HTMLDialogElement>(null);
   const guards = useRef(new Set<() => boolean>());
   const registerCloseGuard = useCallback((guard: () => boolean) => {
     guards.current.add(guard);
     return () => { guards.current.delete(guard); };
   }, []);
-  const canLeave = useCallback(() => [...guards.current].every(guard => guard()), []);
-  const close = useCallback(() => {
-    if (canLeave()) onClose();
-  }, [canLeave, onClose]);
-  const navigate = (viewId: string) => {
+  const canLeave = () => [...guards.current].every(guard => guard());
+  const close = () => { if (canLeave()) onClose(); };
+  const navigate = (view: string) => {
     if (!canLeave()) return;
     onClose();
-    onNavigateView(viewId);
+    onNavigateView(view);
   };
-
-  useEffect(() => {
-    if (open) {
-      setCategory(initialCategory);
-    }
-  }, [open, initialCategory]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent): void => {
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const previous = document.activeElement;
+    if (dialog.showModal) dialog.showModal();
+    else dialog.open = true;
+    return () => {
+      dialog.close?.();
+      if (previous instanceof HTMLElement) queueMicrotask(() => previous.focus({ preventScroll: true }));
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === ',')) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         close();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, close]);
-
-  const groupedSections = useMemo(() => {
-    const map: Record<SettingsCategoryId, UiAssemblySettingsSectionDto[]> = {
-      general: sections,
-      models: [],
-      'agent-loop': [],
-      workspace: [],
-      'skills-mcp': [],
-      security: [],
-      inspector: [],
-      extensions: [],
+    window.addEventListener('keydown', onKey);
+    const unbind = window.agistackDesktop?.onMenuCommand?.(command => {
+      if (command === 'open-settings') close();
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unbind?.();
     };
-    for (const sec of sections) {
-      const cat = classifyPluginSection(sec);
-      map[cat].push(sec);
+  });
+
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const catalog = [...sections].sort((a, b) => (a.settings_view?.order ?? 0) - (b.settings_view?.order ?? 0));
+  if (inactiveSection && access.can_manage_plugins && !sections.some(s => s.plugin_id === inactiveSection.plugin_id)) {
+    catalog.push(inactiveSection);
+  }
+  const [selection, select] = useState(() => {
+    const item = initialTarget
+      ? catalog.find(s => targetOf(s) === initialTarget.viewId)
+      : catalog.find(s => categoryOf(s) === initialCategory);
+    if (!item && initialTarget) return { category: 'general', id: undefined, target: undefined };
+    return { category: item ? categoryOf(item) : initialCategory, id: item?.plugin_id, target: initialTarget };
+  });
+  const entries = [
+    { id: 'general', label: t('settings.cat.general'), icon: Sliders, keywords: 'general 通用 语言 language theme 外观 主题 font 字号 message 消息 shortcuts 快捷键' },
+    { id: 'models', label: t('settings.cat.models'), icon: Cpu, keywords: 'models 模型 api key provider 提供商 目录 网络 network' },
+    { id: 'agent-loop', label: t('settings.cat.agentLoop'), icon: Workflow, keywords: 'agent 智能体 permissions 权限 预设 preset' },
+    { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder' },
+    ...catalog.filter(s => categoryOf(s).startsWith('section:')).map(s =>
+      ({ id: categoryOf(s), label: s.plugin_name, icon: Sliders, keywords: '' })),
+    { id: 'security', label: t('settings.cat.security'), icon: Shield, keywords: 'users security 用户 角色 租户 权限' },
+    { id: 'inspector', label: t('settings.cat.inspector'), icon: Radio, keywords: 'events routes 事件 路由' },
+    { id: 'plugins', label: t('settings.cat.plugins'), icon: Boxes, keywords: 'plugins 插件 市场' },
+  ].filter(e => canOpen('host:' + e.id, access) && (!common.includes(e.id) || catalog.some(s => categoryOf(s) === e.id)));
+  const group = catalog.filter(s => categoryOf(s) === selection.category);
+  // Pin the selected instance even when lifecycle events reorder the catalog.
+  const selected = group.find(s => s.plugin_id === selection.id);
+  const entry = entries.find(e => e.id === selection.category);
+  const category = selected ? selection.category
+    : entry && !selection.id && !group.length ? entry.id : 'general';
+  const title = category === 'plugin' ? t('settings.details') : entries.find(e => e.id === category)?.label;
+  const choose = (cat: string, item?: Section, target?: Props['initialTarget']) => {
+    if (cat === 'plugins') return navigate('host:plugins');
+    const same = cat === category && (!item || selected === item);
+    if (!same && !canLeave()) return;
+    if (!same || target) {
+      const next = item ?? catalog.find(s => categoryOf(s) === cat);
+      select({ category: cat, id: next?.plugin_id, target });
     }
-    return map;
-  }, [sections]);
+    setQuery('');
+  };
+  const related = catalog.filter(s => categoryOf(s) === 'plugin' && s.category === category);
+  const results = term ? catalog.flatMap(section => searchResult(section, term) ?? []) : [];
+  const visible = entries.filter(e => !term || (e.keywords + ' ' + e.label).toLowerCase().includes(term));
+  const firstAdmin = visible.find(e => ['security', 'inspector', 'plugins'].includes(e.id));
+  const label = (s: Section) => catalog.some(other => other !== s && other.plugin_name === s.plugin_name)
+    ? s.plugin_name + ' · ' + s.plugin_id : s.plugin_name;
+  const link = (s: Section) => <button key={s.plugin_id} type="button" className="btn ghost sm"
+    onClick={() => choose(categoryOf(s), s)}>{label(s)}<ArrowUpRight size={12} /></button>;
 
-  if (!open) return null;
-
-  const navItems: {
-    id: SettingsCategoryId;
-    labelKey: I18nKey;
-    icon: React.ReactNode;
-    count?: number;
-  }[] = [
-    { id: 'general', labelKey: 'settings.cat.general', icon: <Sliders size={14} /> },
-    {
-      id: 'models',
-      labelKey: 'settings.cat.models',
-      icon: <Cpu size={14} />,
-      count: groupedSections.models.length,
-    },
-    {
-      id: 'agent-loop',
-      labelKey: 'settings.cat.agentLoop',
-      icon: <Workflow size={14} />,
-      count: groupedSections['agent-loop'].length,
-    },
-    {
-      id: 'workspace',
-      labelKey: 'settings.cat.workspace',
-      icon: <FolderCog size={14} />,
-      count: groupedSections.workspace.length,
-    },
-    {
-      id: 'skills-mcp',
-      labelKey: 'settings.cat.skillsMcp',
-      icon: <Plug size={14} />,
-      count: groupedSections['skills-mcp'].length,
-    },
-    { id: 'security', labelKey: 'settings.cat.security', icon: <Shield size={14} /> },
-    { id: 'inspector', labelKey: 'settings.cat.inspector', icon: <Radio size={14} /> },
-    {
-      id: 'extensions',
-      labelKey: 'settings.cat.extensions',
-      icon: <Puzzle size={14} />,
-      count: groupedSections.extensions.length,
-    },
-  ];
-
-  const activeNav = navItems.find((item) => item.id === category) ?? navItems[0];
-
-  return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div
-        className="settings-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('settings.title')}
-        data-testid="settings-modal"
-      >
-        <aside className="settings-rail" aria-label="Settings categories">
-          <div className="settings-rail-header">
-            <span className="settings-rail-title">{t('settings.title')}</span>
-          </div>
-
+  return <dialog ref={ref} className="settings-layer" aria-label={t('settings.title')} aria-modal="true"
+    onCancel={e => { e.preventDefault(); close(); }}>
+    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+      <div className="settings-modal" data-testid="settings-modal">
+        <aside className="settings-rail" aria-label={t('settings.title')}>
+          <span className="settings-rail-title">{t('settings.title')}</span>
+          <input type="search" className="text-input" value={query} placeholder={t('settings.search')}
+            aria-label={t('settings.search')} onChange={e => setQuery(e.target.value)} />
           <nav className="settings-rail-nav">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`settings-rail-btn ${category === item.id ? 'active' : ''}`}
-                data-testid={`settings-cat-${item.id}`}
-                onClick={() => {
-                  if (item.id !== category && canLeave()) setCategory(item.id);
-                }}
-              >
-                <span className="settings-rail-btn-left">
-                  {item.icon}
-                  <span>{t(item.labelKey)}</span>
-                </span>
-                {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="settings-rail-count">{item.count}</span>
-                )}
+            {visible.map(({ id, label, icon: Icon }, i) => <React.Fragment key={id}>
+              {id === firstAdmin?.id && i > 0 &&
+                <span className="settings-group-title">{t('settings.manage')}</span>}
+              <button type="button" className={'settings-rail-btn' + (category === id ? ' active' : '')}
+                aria-current={category === id ? 'page' : undefined} data-testid={'settings-cat-' + id}
+                onClick={() => choose(id)}>
+                <span className="settings-rail-btn-left"><Icon size={14} />{label}</span>
+                {id === 'plugins' && <ArrowUpRight size={12} />}
               </button>
-            ))}
-
-            <div className="settings-rail-divider" />
-
-            <button
-              type="button"
-              className="settings-rail-btn"
-              onClick={() => navigate('host:plugins')}
-            >
-              <span className="settings-rail-btn-left">
-                <Boxes size={14} />
-                <span>{t('settings.cat.plugins')}</span>
-              </span>
-              <ArrowUpRight size={12} />
-            </button>
+            </React.Fragment>)}
+            {results.map(({section, target, label: field}) => <button key={section.plugin_id} type="button"
+              className="btn ghost sm" onClick={() => choose(categoryOf(section), section, target)}>
+              {field ? label(section) + ' / ' + field : label(section)}<ArrowUpRight size={12} />
+            </button>)}
+            {!visible.length && !results.length && <small>{t('settings.noSections')}</small>}
           </nav>
-
-          <div className="settings-rail-footer">
-            {t('settings.scopeTenant', {
-              tenant: principal?.tenant_id ?? 'default',
-              profile,
-            })}
-          </div>
+          <div className="settings-rail-footer">{t('settings.scopeTenant', { tenant: principal?.tenant_id ?? 'default', profile })}</div>
         </aside>
-
         <section className="settings-content">
           <header className="settings-content-header">
-            <h2>{t(activeNav.labelKey)}</h2>
-            <button
-              type="button"
-              className="btn ghost icon-only"
-              aria-label={t('common.close')}
-              onClick={close}
-              data-testid="settings-close-btn"
-            >
-              <X size={16} />
-            </button>
+            <h2>{title}</h2>
+            <button type="button" className="btn ghost icon-only" aria-label={t('common.close')}
+              onClick={close} data-testid="settings-close-btn"><X size={16} /></button>
           </header>
-
-          <div className="settings-content-scroll">
-            {category === 'general' && (
-              <>
-                <GeneralSettingsPane />
-                {sections.length > 0 && (
-                  <div className="settings-plugins-inline">
-                    <UnifiedSettingsAssembler
-                      sections={sections}
-                      principal={principal}
-                      onNavigateView={navigate}
-                      onClose={close}
-                      registerCloseGuard={registerCloseGuard}
-                      canLeave={canLeave}
-                      onNotify={onNotify}
-                      onRefreshAssembly={onRefreshAssembly}
-                      title={`${t('settings.cat.extensions')} (${sections.length})`}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-
-            {(category === 'models' ||
-              category === 'agent-loop' ||
-              category === 'workspace' ||
-              category === 'skills-mcp' ||
-              category === 'extensions') && (
-              <UnifiedSettingsAssembler
-                key={category}
-                sections={groupedSections[category]}
-                canLeave={canLeave}
-                principal={principal}
-                onNavigateView={navigate}
-                initialTarget={category === initialCategory ? initialTarget : undefined}
-                onClose={close}
-                registerCloseGuard={registerCloseGuard}
-                onNotify={onNotify}
-                onRefreshAssembly={onRefreshAssembly}
-                title={t(activeNav.labelKey)}
-              />
-            )}
-
-            {category === 'security' && (
-              <SlotEntryBoundary
-                entryId="settings:security"
-                onAbdicate={() => onNotify('Security settings panel encountered an error.')}
-                fallback={
-                  <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                    {t('shell.viewIsolated')}
-                  </div>
-                }
-              >
-                <Suspense
-                  fallback={
-                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                      {t('common.loading')}
-                    </div>
-                  }
-                >
-                  <LazyHostSecurityAdminPanel />
+          <div className="settings-content-scroll" key={category}>
+            {category === 'general' && <><GeneralSettingsPane /><SlotHost name="settings.section" props={{}} /></>}
+            {selected && <>
+              {category !== 'plugin' && group.length > 1 && !term && <div className="settings-targets">
+                {group.map(s => <button key={s.plugin_id} className={'btn sm ' + (s === selected ? 'primary' : 'ghost')}
+                  onClick={() => choose(category, s)}>{label(s)}</button>)}
+              </div>}
+              {selected === inactiveSection && <p>{t('settings.inactive')}</p>}
+              <UnifiedSettingsAssembler section={selected} principal={principal} makeSdk={makeSdk}
+                inactive={selected === inactiveSection} canManageConfig={!!access.can_manage_plugins}
+                initialTarget={selection.target} onClose={close} registerCloseGuard={registerCloseGuard}
+                onNavigateView={navigate} onNotify={onNotify} onRefreshAssembly={onRefreshAssembly} />
+              {!!related.length && <details><summary>{t('settings.more')}</summary>{related.map(link)}</details>}
+            </>}
+            {(category === 'security' || category === 'inspector') &&
+              <SlotEntryBoundary entryId={'settings:' + category} onAbdicate={() => onNotify(t('shell.viewIsolated'))}
+                key={JSON.stringify(access)} fallback={<div className="card">{t('shell.viewIsolated')}</div>}>
+                <Suspense fallback={t('common.loading')}>
+                  {category === 'security' ? <Security access={access} principal={principal} /> : <Inspector access={access} />}
                 </Suspense>
-              </SlotEntryBoundary>
-            )}
-            {category === 'inspector' && (
-              <SlotEntryBoundary
-                entryId="settings:inspector"
-                onAbdicate={() => onNotify('Event & route inspector encountered an error.')}
-                fallback={
-                  <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                    {t('shell.viewIsolated')}
-                  </div>
-                }
-              >
-                <Suspense
-                  fallback={
-                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                      {t('common.loading')}
-                    </div>
-                  }
-                >
-                  <LazyHostEventRouteInspector />
-                </Suspense>
-              </SlotEntryBoundary>
-            )}
+              </SlotEntryBoundary>}
           </div>
         </section>
       </div>
     </div>
-  );
+  </dialog>;
 }

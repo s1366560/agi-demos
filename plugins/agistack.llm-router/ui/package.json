@@ -7,7 +7,6 @@
     ".": "./src/index.ts",
     "./selector": "./src/composer/ModelSelector.tsx",
     "./provider": "./src/provider.tsx",
-    "./action": "./src/SettingsAction.tsx",
     "./locale": "./src/locale.ts",
     "./styles.css": "./src/styles.css",
     "./testing": "./src/llmStore.ts"

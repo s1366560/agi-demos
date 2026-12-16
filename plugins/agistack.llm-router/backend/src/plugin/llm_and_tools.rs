@@ -21,8 +21,7 @@ use crate::plugin::llm_catalog_routes::{
     register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
 };
 use crate::plugin::llm_secrets::{
-    build_model_from_settings_via_host, provider_secret_key, HostModelBuildContext, RouterModel,
-    LLM_SECRET_TENANT,
+    build_model_from_settings_via_host, EndpointKey, HostModelBuildContext, RouterModel,
 };
 use agistack_llm::echo::LocalEchoModel;
 use agistack_llm_router_contracts::BoundModelHandle;
@@ -87,15 +86,18 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 
         let network = super::llm_network::NetworkSettings::load(host).await;
         let initial_settings = host.settings_get();
+        let validation_registry = Arc::clone(&self.models_registry);
+        host.register_settings_validator(move |settings| {
+            if let Some(url) = settings.get("catalog_url").and_then(Value::as_str) {
+                validation_registry
+                    .validate_base_url(url)
+                    .map_err(|_| "invalid catalog URL")?;
+            }
+            Ok(())
+        })?;
         if let Some(url) = initial_settings.get("catalog_url").and_then(Value::as_str) {
-            if !url.trim().is_empty() {
-                if let Err(err) = self.models_registry.try_set_base_url(url) {
-                    tracing::warn!(
-                        url = %url,
-                        error = %err,
-                        "ignoring blocked catalog_url in plugin settings"
-                    );
-                }
+            if self.models_registry.try_set_base_url(url).is_err() {
+                tracing::warn!("ignoring blocked catalog_url in plugin settings");
             }
         }
 
@@ -235,17 +237,19 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 
         let network_cb = network.policy.clone();
         let bound_cb = bound_endpoint.clone();
-        host.on_settings_change(move |val| {
-            if let Some(url) = val.get("catalog_url").and_then(Value::as_str) {
-                if !url.trim().is_empty() {
-                    if let Err(err) = registry_cb.try_set_base_url(url) {
-                        tracing::warn!(
-                            url = %url,
-                            error = %err,
-                            "ignoring blocked catalog_url update in llm-router settings"
-                        );
-                    }
+        host.on_settings_update(move |previous, val| {
+            if previous.get("catalog_url") != val.get("catalog_url") {
+                if let Some(url) = val.get("catalog_url").and_then(Value::as_str) {
+                    registry_cb.set_base_url(url);
                 }
+            }
+            // The binding restored from KV may differ from the profile defaults.
+            // A catalog edit must never replace that binding or rewrite a saved key.
+            if ["provider", "model", "base_url", "api_key"]
+                .iter()
+                .all(|key| previous.get(*key) == val.get(*key))
+            {
+                return;
             }
             let provider = val
                 .get("provider")
@@ -328,14 +332,13 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 let provider_norm = provider.trim().to_ascii_lowercase();
                 if let Some(key) = fresh_key.as_deref() {
                     if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
-                        if let Err(err) = h
-                            .secret_set(
-                                LLM_SECRET_TENANT,
-                                &provider_secret_key(&provider_norm),
-                                key,
-                            )
-                            .await
-                        {
+                        let target = EndpointKey::for_model(
+                            &catalog,
+                            &provider_norm,
+                            &model,
+                            base_url.as_deref(),
+                        );
+                        if let Err(err) = target.save(&h, key).await {
                             tracing::warn!(
                                 provider = %provider_norm,
                                 error = %err,

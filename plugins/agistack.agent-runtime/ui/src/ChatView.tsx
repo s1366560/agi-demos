@@ -16,9 +16,9 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       onResolveApproval={(callId, decision, text) =>
         void agentRuntime.handleResolveApproval(callId, decision, text)
       }
-      onChangePermissionPreset={(preset) =>
-        void agentRuntime.handleChangePermissionPreset(preset)
-      }
+      onOpenPermissionsSettings={() => host.onOpenSettings('agent-loop', {
+        viewId: 'agistack.agent-runtime:permissions-config', tab: 'permissions',
+      })}
       onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
       onReloadWorkspace={workspace?.reload}
       onOpenCommandPalette={host.onOpenCommandPalette}

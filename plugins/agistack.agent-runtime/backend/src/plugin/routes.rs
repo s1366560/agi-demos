@@ -38,8 +38,7 @@ impl AgentRuntimePlugin {
                     async move {
                         let list: Vec<PresetSummaryDto> = rt
                             .presets()
-                            .list()
-                            .into_iter()
+                            .discoverable()
                             .map(|p| PresetSummaryDto {
                                 id: p.id.clone(),
                                 name: p.name.clone(),
@@ -60,12 +59,13 @@ impl AgentRuntimePlugin {
             host.routes_register(
                 "GET",
                 "/permissions",
-                route_handler(move |_| {
+                route_handler(move |req| {
                     let rt = Arc::clone(&h);
                     async move {
-                        PluginHttpResponse::ok_json(&json!({
-                            "preset": rt.permission_preset().as_str()
-                        }))
+                        PluginHttpResponse::ok_json(&PermissionPresetDto {
+                            preset: rt.permission_preset().as_str().to_string(),
+                            can_change: Some(req.principal.is_platform_superadmin()),
+                        })
                     }
                 }),
             )?;
@@ -97,6 +97,7 @@ impl AgentRuntimePlugin {
                         rt.set_permission_preset(parsed);
                         PluginHttpResponse::ok_json(&PermissionPresetDto {
                             preset: parsed.as_str().to_string(),
+                            can_change: None,
                         })
                     }
                 }),

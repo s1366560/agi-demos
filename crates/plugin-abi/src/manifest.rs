@@ -424,6 +424,12 @@ pub struct PluginSettingsSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "'settings' | 'plugin'"))]
+    pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub patch_fields: Option<Vec<String>>,
     #[serde(default)]
     #[cfg_attr(test, ts(type = "import('../json').Json | null"))]
     pub schema: Option<Value>,
@@ -442,6 +448,8 @@ impl Default for PluginSettingsSpec {
         Self {
             scope: SettingsScope::Tenant,
             category: None,
+            placement: None,
+            patch_fields: None,
             schema: None,
             defaults: default_empty_obj(),
             secret_fields: Vec::new(),
@@ -679,6 +687,7 @@ impl PluginManifestV2 {
             }
         }
         extensions::validate_projections(&self.projections)?;
+        self.settings.validate_ui()?;
         for route in &self.routes {
             let method = route.method.to_ascii_uppercase();
             if (method == "WS" && route.response_mode == RouteResponseMode::SseStream)

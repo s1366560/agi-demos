@@ -46,6 +46,7 @@ auth = "required"
 description = "Inspect browser MCP sidecar connection status"
 
 [settings]
+placement = "plugin"
 scope = "tenant"
 category = "skills-mcp"
 secret_fields = []
@@ -66,6 +67,7 @@ bridge_url = "ws://127.0.0.1:9229/api/v1/browser-bridge/ws"
 sidecar_bin = ""
 
 [settings.ui_schema]
+search_keywords = "浏览器 桥接 地址"
 
 [ui]
 views = []

@@ -126,6 +126,22 @@ impl PluginManager {
         Ok(redact_value(&cfg, &secret_refs))
     }
 
+    /// Do not apply a replacement package's field or secret policy to a
+    /// still-running instance. Its cell must be redacted by its own manifest.
+    pub(super) fn editable_manifest(&self, plugin_id: &str) -> Result<PluginManifestV2, String> {
+        let manifest = self
+            .manifest_for(plugin_id)
+            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
+        if self
+            .kernel
+            .active_manifest(plugin_id)
+            .is_some_and(|active| active.settings != manifest.settings)
+        {
+            return Err(CONFLICT.into());
+        }
+        Ok(manifest)
+    }
+
     /// Update a plugin's isolated configuration live with JSON Schema validation,
     /// automatic secret persistence in `ScopedSecretPort`, `"[REDACTED]"` echo
     /// preservation, and zero secret leakage into `profile.patch.yaml`.
@@ -157,9 +173,7 @@ impl PluginManager {
     ) -> Result<PluginConfigUpdateResult, String> {
         let _serial = self.lock_profile().await?;
         let tx = self.begin_patch(expected_patch_revision)?;
-        let manifest = self
-            .manifest_for(plugin_id)
-            .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
+        let manifest = self.editable_manifest(plugin_id)?;
         let secret_fields = collect_secret_field_names(&manifest);
         let previous_revision = tx.next.config_revision(plugin_id);
         if expected_revision.is_some_and(|expected| expected != previous_revision) {
@@ -219,6 +233,7 @@ impl PluginManager {
         mut next_config: Value,
     ) -> Result<PreparedConfig, String> {
         let plugin_id = &manifest.id;
+        manifest.validate()?;
         let ns = format!("plugin:{plugin_id}");
         let secret_fields = collect_secret_field_names(manifest);
         let previous_live = self.kernel.context().settings().revision(&ns);
@@ -238,6 +253,32 @@ impl PluginManager {
             )
             .await?;
 
+            let supplied = get_json_path(&next_config, field_path);
+            let preserve =
+                supplied.is_none() || supplied.and_then(Value::as_str) == Some("[REDACTED]");
+            let carries_key = if preserve {
+                existing_secret.is_some()
+            } else {
+                supplied
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            };
+            if carries_key {
+                for key in secret_scope(manifest, field_path) {
+                    let values = next_config.as_object_mut().ok_or("CONFIG_INVALID")?;
+                    if !values.contains_key(key) {
+                        let default = manifest
+                            .settings
+                            .defaults
+                            .get(key)
+                            .ok_or("CONFIG_INVALID")?;
+                        values.insert(key.to_owned(), default.clone());
+                    }
+                }
+                if preserve {
+                    self.check_secret_scope(manifest, field_path, live_raw.as_ref(), &next_config)?;
+                }
+            }
             match get_json_path(&next_config, field_path).cloned() {
                 Some(Value::String(s)) if s == "[REDACTED]" => {
                     if let Some(real) = existing_secret {
@@ -291,6 +332,17 @@ impl PluginManager {
         for field_path in &secret_fields {
             remove_json_path(&mut persist_cfg, field_path);
             remove_json_path(&mut persist_defaults, field_path);
+            // Never prune the credential's destination even when it exactly
+            // matches today's factory defaults. Those can change on restart.
+            if next_config
+                .get(field_path)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            {
+                for key in secret_scope(manifest, field_path) {
+                    remove_json_path(&mut persist_defaults, key);
+                }
+            }
         }
 
         Ok(PreparedConfig {
@@ -300,6 +352,43 @@ impl PluginManager {
             previous_live,
             operations: vault_ops,
         })
+    }
+
+    /// A redacted echo or omission authorizes reuse only for the original
+    /// destination. If the live cell no longer has the key, its address may
+    /// have changed independently of the copy stored in the profile vault.
+    fn check_secret_scope(
+        &self,
+        manifest: &PluginManifestV2,
+        secret: &str,
+        live: Option<&Value>,
+        candidate: &Value,
+    ) -> Result<(), String> {
+        let mut scope = secret_scope(manifest, secret).peekable();
+        if scope.peek().is_none() {
+            return Ok(());
+        }
+        let persisted;
+        let original = if let Some(active) = live.filter(|raw| {
+            raw.get(secret)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty() && s != "[REDACTED]")
+        }) {
+            active
+        } else {
+            persisted = self
+                .patch
+                .read()
+                .map_err(|_| CONFLICT)?
+                .config_for(&manifest.id, &manifest.settings.defaults);
+            &persisted
+        };
+        for key in scope {
+            if original.get(key) != candidate.get(key) {
+                return Err("CONFIG_INVALID".into());
+            }
+        }
+        Ok(())
     }
 
     /// Hydrate persisted plugin config secrets from `ScopedSecretPort` before mount.
@@ -363,6 +452,26 @@ impl PluginManager {
             }
         }
     }
+}
+
+pub(super) fn secret_scope<'a>(
+    manifest: &'a PluginManifestV2,
+    secret: &str,
+) -> impl Iterator<Item = &'a str> {
+    manifest
+        .settings
+        .schema
+        .as_ref()
+        .and_then(|schema| {
+            schema
+                .get("properties")?
+                .get(secret)?
+                .get("x-secret-scope")?
+                .as_array()
+        })
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 async fn resolve_existing_secret(

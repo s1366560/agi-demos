@@ -10,7 +10,7 @@ use agistack_llm::{
     build_surface_model_with_media, find_env_key_for_provider, AutoBroker, ImageBlobResolver,
     LlmProviderConfig, ModelTarget, ModelTargetMeta, ModelsDevCatalog, ModelsDevModel,
 };
-use agistack_plugin_sdk::native::ScopedHostApi;
+use agistack_plugin_sdk::native::{RuntimeResult, ScopedHostApi};
 
 use crate::plugin::{ordered_catalog_provider_ids, ModelSelection};
 use agistack_llm::echo::LocalEchoModel;
@@ -76,7 +76,22 @@ pub async fn resolve_provider_api_key_via_host(
         }
     }
 
-    if let Some(prov) = catalog.provider(&canonical) {
+    let key = provider_env_key(&canonical, catalog)?;
+    // An environment variable explicitly paired with a gateway must not
+    // also be forwarded to a catalog endpoint (including provider aliases).
+    if let Some(target) = EndpointKey::from_environment(catalog) {
+        if provider_env_key(&target.provider, catalog).is_some_and(|other| other.2 == key.2) {
+            return None;
+        }
+    }
+    Some(key)
+}
+
+fn provider_env_key(
+    canonical: &str,
+    catalog: &ModelsDevCatalog,
+) -> Option<(String, &'static str, Option<String>)> {
+    if let Some(prov) = catalog.provider(canonical) {
         if let Some((env_name, val)) = find_env_key_for_provider(prov) {
             return Some((val, "env", Some(env_name)));
         }
@@ -96,6 +111,107 @@ pub async fn resolve_provider_api_key_via_host(
         }
     }
     None
+}
+
+/// A custom address and its credential share one encrypted vault record, so
+/// neither a concurrent edit nor a restart can pair an old key with a new URL.
+/// The ordinary provider slot and its aliases remain for catalog endpoints.
+#[derive(PartialEq, Eq)]
+pub(super) struct EndpointKey {
+    provider: String,
+    custom: Option<String>,
+}
+
+pub(super) fn custom_secret_key(provider: &str) -> String {
+    format!("{}.endpoint", provider_secret_key(provider))
+}
+
+impl EndpointKey {
+    pub(super) fn for_model(
+        catalog: &ModelsDevCatalog,
+        provider: &str,
+        model: &str,
+        base: Option<&str>,
+    ) -> Self {
+        let provider = ModelsDevCatalog::canonical_provider_id(provider);
+        let custom = base
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|raw| {
+                let raw = raw.trim_end_matches('/');
+                match provider.as_str() {
+                    "openai_compatible" => Some(raw.to_owned()),
+                    "openai_responses" => (!matches!(
+                        raw,
+                        "https://api.openai.com/v1" | "https://api.openai.com/v1/responses"
+                    ))
+                    .then(|| raw.to_owned()),
+                    _ => {
+                        let Some(prov) = catalog.provider(&provider) else {
+                            return Some(raw.to_owned());
+                        };
+                        let id = if model.trim().is_empty() {
+                            prov.default_model_id()
+                        } else {
+                            Some(model.trim().to_owned())
+                        };
+                        let meta = id.as_deref().and_then(|id| prov.models.get(id));
+                        let resolved = prov
+                            .resolve_endpoint(meta, Some(raw))
+                            .map(|ep| ep.base_url)
+                            .unwrap_or_else(|_| raw.to_owned());
+                        (!prov
+                            .resolve_endpoint(meta, None)
+                            .is_ok_and(|ep| ep.base_url == resolved))
+                        .then_some(resolved)
+                    }
+                }
+            });
+        Self { provider, custom }
+    }
+
+    fn from_environment(catalog: &ModelsDevCatalog) -> Option<Self> {
+        let provider = std::env::var("LLM_PROVIDER").ok()?;
+        let base = std::env::var("LLM_BASE_URL").ok()?;
+        let model = std::env::var("LLM_MODEL").unwrap_or_default();
+        let target = Self::for_model(catalog, &provider, &model, Some(&base));
+        target.custom.is_some().then_some(target)
+    }
+
+    pub(super) async fn resolve(
+        &self,
+        host: &dyn ProviderKeys,
+        catalog: &ModelsDevCatalog,
+    ) -> Option<(String, &'static str, Option<String>)> {
+        let Some(endpoint) = &self.custom else {
+            return resolve_provider_api_key_via_host(host, &self.provider, catalog).await;
+        };
+        if let Some(record) = host.provider_key(&custom_secret_key(&self.provider)).await {
+            let (saved, key): (String, String) = serde_json::from_str(&record).ok()?;
+            if saved == *endpoint && !key.trim().is_empty() {
+                return Some((key, "vault", None));
+            }
+        }
+        if Self::from_environment(catalog).as_ref() == Some(self) {
+            return provider_env_key(&self.provider, catalog);
+        }
+        None
+    }
+
+    pub(super) async fn save(&self, host: &ScopedHostApi, key: &str) -> RuntimeResult<()> {
+        if let Some(endpoint) = &self.custom {
+            let value = serde_json::json!([endpoint, key]).to_string();
+            host.secret_set(
+                LLM_SECRET_TENANT,
+                &custom_secret_key(&self.provider),
+                &value,
+            )
+            .await
+        } else {
+            host.secret_set(LLM_SECRET_TENANT, &provider_secret_key(&self.provider), key)
+                .await
+        }
+    }
 }
 
 pub async fn list_configured_providers_via_host(
@@ -264,26 +380,29 @@ async fn resolve_provider_config_via_host_inner(
     let model_opt = (!model_override.trim().is_empty()).then_some(model_override.trim());
     let custom_base = base_url_override.map(str::trim).filter(|s| !s.is_empty());
 
+    if provider_norm == "ollama" {
+        let model = model_opt.unwrap_or("llama3.2").to_string();
+        let cfg = LlmProviderConfig::ollama(base_url_override, &model)
+            .with_allow_loopback(flags.allow_loopback);
+        return Ok((cfg, "ollama".into(), model, None));
+    }
+    let target = EndpointKey::for_model(catalog, &provider_norm, model_override, custom_base);
+    let key = if let Some(k) = fresh_key {
+        k.to_string()
+    } else if flags.allow_stored_key_on_custom_base || target.custom.is_none() {
+        target
+            .resolve(host, catalog)
+            .await
+            .map(|(k, _, _)| k)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     match provider_norm.as_str() {
-        "ollama" => {
-            let model = model_opt.unwrap_or("llama3.2").to_string();
-            let cfg = LlmProviderConfig::ollama(base_url_override, &model)
-                .with_allow_loopback(flags.allow_loopback);
-            Ok((cfg, "ollama".into(), model, None))
-        }
         "openai_compatible" => {
             let base = custom_base
                 .ok_or_else(|| "openai_compatible provider requires base_url".to_string())?;
-            let key = if let Some(k) = fresh_key {
-                k.to_string()
-            } else if flags.allow_stored_key_on_custom_base {
-                resolve_provider_api_key_via_host(host, "openai_compatible", catalog)
-                    .await
-                    .map(|(k, _, _)| k)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
             let model = model_opt.unwrap_or("default").to_string();
             let cfg = LlmProviderConfig::openai_compatible(base, key, &model)
                 .with_allow_loopback(flags.allow_loopback);
@@ -291,23 +410,7 @@ async fn resolve_provider_config_via_host_inner(
         }
         "openai_responses" | "openai-responses" => {
             const DEFAULT_BASE: &str = "https://api.openai.com/v1";
-            let custom_base_differs = custom_base.is_some_and(|raw| {
-                let norm = raw.trim().trim_end_matches('/');
-                !norm.eq_ignore_ascii_case(DEFAULT_BASE)
-                    && !norm.eq_ignore_ascii_case("https://api.openai.com/v1/responses")
-            });
-            let allow_stored = flags.allow_stored_key_on_custom_base || !custom_base_differs;
-            let key = if let Some(k) = fresh_key {
-                k.to_string()
-            } else if allow_stored {
-                resolve_provider_api_key_via_host(host, "openai_responses", catalog)
-                    .await
-                    .map(|(k, _, _)| k)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            if !custom_base_differs && key.trim().is_empty() {
+            if target.custom.is_none() && key.trim().is_empty() {
                 return Err(
                     "missing API key for provider 'openai_responses' (expected OPENAI_API_KEY)"
                         .into(),
@@ -336,35 +439,6 @@ async fn resolve_provider_config_via_host_inner(
             let prov = catalog
                 .provider(&provider_norm)
                 .ok_or_else(|| format!("unsupported provider '{provider_norm}'"))?;
-            let custom_base_differs = match custom_base {
-                Some(raw) => {
-                    let model_id = model_opt
-                        .map(str::to_string)
-                        .or_else(|| prov.default_model_id());
-                    let model_meta = model_id.as_deref().and_then(|id| prov.models.get(id));
-                    match (
-                        prov.resolve_endpoint(model_meta, None).ok(),
-                        prov.resolve_endpoint(model_meta, Some(raw)).ok(),
-                    ) {
-                        (Some(canon), Some(ovr)) => {
-                            !canon.base_url.eq_ignore_ascii_case(&ovr.base_url)
-                        }
-                        _ => true,
-                    }
-                }
-                None => false,
-            };
-            let allow_stored = flags.allow_stored_key_on_custom_base || !custom_base_differs;
-            let key = if let Some(k) = fresh_key {
-                k.to_string()
-            } else if allow_stored {
-                resolve_provider_api_key_via_host(host, &prov.id, catalog)
-                    .await
-                    .map(|(k, _, _)| k)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
             let resolved = prov.build_provider_config(key, model_opt, base_url_override)?;
             Ok((
                 resolved.config.with_allow_loopback(flags.allow_loopback),

@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn settings_placement_and_patch_fields_are_optional_and_never_select_secrets() {
+    let mut m = PluginManifestV2::new("sample", "Sample", "1.0.0", PluginRuntimeKind::WasmJs);
+    let old = serde_json::to_value(&m.settings).unwrap();
+    assert!(old.get("placement").is_none() && old.get("patch_fields").is_none());
+    m.settings = serde_json::from_value(json!({
+        "placement":"plugin", "patch_fields":["label"],
+        "schema":{"properties":{
+            "label":{"type":"string"},
+            "key":{"type":"string", "writeOnly":true},
+            "auth":{"type":"object","properties":{"password":{"format":"password"}}}
+        }}
+    }))
+    .unwrap();
+    m.validate().unwrap();
+    for bad in [
+        json!(["label", "label"]),
+        json!(["key"]),
+        json!(["missing"]),
+        json!(["auth"]),
+        json!(["auth.password"]),
+    ] {
+        m.settings.patch_fields = Some(serde_json::from_value(bad).unwrap());
+        assert!(m.validate().is_err());
+    }
+    m.settings.patch_fields = None;
+    m.settings.placement = Some("typo".into());
+    assert!(m.validate().is_err());
+}
+
+#[test]
+fn settings_secret_scope_cannot_be_patched_or_reference_other_secrets() {
+    let mut m = PluginManifestV2::new("sample", "Sample", "1.0.0", PluginRuntimeKind::WasmJs);
+    m.settings.schema = Some(json!({"properties":{
+        "host":{"type":"string"},
+        "key":{"type":"string","writeOnly":true,"x-secret-scope":["host"]}
+    }}));
+    m.validate().unwrap();
+    m.settings.patch_fields = Some(vec!["host".into()]);
+    assert!(m.validate().is_err());
+    m.settings.patch_fields = None;
+    for invalid in [
+        json!([]),
+        json!("host"),
+        json!(["key"]),
+        json!(["unknown"]),
+        json!(["host", "host"]),
+    ] {
+        m.settings.schema.as_mut().unwrap()["properties"]["key"]["x-secret-scope"] = invalid;
+        assert!(m.validate().is_err());
+    }
+}
+
+#[test]
 fn memory_limit_is_opt_in_for_schema_2_1_and_bounded() {
     let mut manifest =
         PluginManifestV2::new("memory", "Memory", "1.0.0", PluginRuntimeKind::WasmJs);

@@ -85,17 +85,14 @@ pub async fn select_initial_model(
         }
         if let Some((key, _, _)) = resolve_provider_api_key_via_host(keys, &prov.id, catalog).await
         {
-            if let Ok(resolved) = prov.build_provider_config(
-                key,
-                explicit_model.as_deref(),
-                explicit_base_url.as_deref(),
-            ) {
+            // Automatic fallback cannot borrow another provider's endpoint.
+            if let Ok(resolved) = prov.build_provider_config(key, explicit_model.as_deref(), None) {
                 let cfg = resolved.config.with_allow_loopback(allow_loopback);
                 if let Ok(port) = build_surface_model_with_media(cfg, image_resolver.clone()) {
                     return InitialModelSelection {
                         provider: resolved.provider_id,
                         model: resolved.model_id,
-                        base_url: explicit_base_url.clone().unwrap_or_default(),
+                        base_url: String::new(),
                         port,
                         enable_llm_intel: true,
                     };

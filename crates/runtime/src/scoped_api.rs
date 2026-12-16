@@ -321,6 +321,44 @@ impl ScopedHostApi {
             .map_err(RuntimeError::Other)
     }
 
+    /// Perform a read-modify-write without overwriting concurrent settings changes.
+    pub fn settings_edit(&self, edit: impl FnOnce(&mut Value)) -> RuntimeResult<u64> {
+        self.check_scope(self.mount_tenant(), "settings:update")?;
+        let ns = format!("plugin:{}", self.plugin_id);
+        let settings = self.kernel.context().settings();
+        let revision = settings
+            .revision(&ns)
+            .ok_or_else(|| RuntimeError::Other("settings unavailable".into()))?;
+        let mut value = self.settings_get();
+        edit(&mut value);
+        settings
+            .update_bound(&ns, value, Some(revision), Some(&self.config_cell))
+            .map_err(RuntimeError::Other)
+    }
+
+    /// Validate edits to this instance's settings before publication.
+    pub fn register_settings_validator(
+        &self,
+        validator: impl Fn(&Value) -> Result<(), String> + Send + Sync + 'static,
+    ) -> RuntimeResult<()> {
+        self.check_scope(self.mount_tenant(), "settings:validate")?;
+        self.kernel
+            .context()
+            .settings()
+            .register_bound_validator(
+                &format!("plugin:{}", self.plugin_id),
+                &self.effects,
+                Some(&self.config_cell),
+                validator,
+            )
+            .map_err(RuntimeError::Other)
+    }
+
+    /// Compare both sides of an atomic update without retaining secret snapshots.
+    pub fn on_settings_update(&self, cb: impl Fn(&Value, &Value) + Send + Sync + 'static) {
+        self.config_cell.subscribe_change(&self.effects, cb);
+    }
+
     pub fn on_settings_change<F>(&self, cb: F)
     where
         F: Fn(&Value) + Send + Sync + 'static,

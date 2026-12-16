@@ -35,10 +35,16 @@ pub struct AgentPreset {
     pub max_spawn_depth: u32,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_discoverable")]
+    pub discoverable: bool,
     #[serde(default)]
     pub metadata: BTreeMap<String, Value>,
     #[serde(default)]
     pub system_prompt: String,
+}
+
+fn default_discoverable() -> bool {
+    true
 }
 
 fn default_model() -> String {
@@ -70,6 +76,7 @@ impl AgentPreset {
             can_spawn: true,
             max_spawn_depth: 6,
             enabled: true,
+            discoverable: true,
             metadata: BTreeMap::new(),
             system_prompt: "You are AGI Stack, a unified engineering agent. Use available tools deliberately, verify every change with executable checks, and keep answers concise.".into(),
         }
@@ -119,6 +126,11 @@ impl PresetCatalog {
         })
     }
 
+    /// Presentation only. Internal agents still resolve hidden presets by ID or name.
+    pub fn discoverable(&self) -> impl Iterator<Item = &AgentPreset> {
+        self.by_id.values().filter(|p| p.enabled && p.discoverable)
+    }
+
     pub fn list(&self) -> Vec<&AgentPreset> {
         self.by_id.values().collect()
     }
@@ -138,5 +150,27 @@ mod tests {
         assert!(default.permits_tool("read"));
         assert!(default.can_spawn);
         assert!(catalog.list().len() >= 3);
+        assert_eq!(catalog.discoverable().count(), 2);
+        assert!(catalog.get("builtin:workspace-planner").is_some());
+    }
+
+    #[test]
+    fn legacy_presets_are_visible_unless_disabled() {
+        let catalog = PresetCatalog::from_yaml_str(
+            r#"
+schema_version: 1
+presets:
+  - { id: legacy, name: legacy, display_name: Legacy, enabled: true }
+  - { id: disabled, name: disabled, display_name: Disabled, enabled: false, discoverable: true }
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog
+                .discoverable()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["legacy"]
+        );
     }
 }

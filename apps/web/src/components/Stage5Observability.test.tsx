@@ -161,6 +161,8 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     await waitFor(() => {
       expect(screen.getByTestId('capabilities-summary')).toBeInTheDocument();
     });
+    const details = screen.getByTestId('capabilities-summary');
+    expect(details).not.toHaveAttribute('open');
     expect(screen.getByText('local sandbox')).toBeInTheDocument();
     expect(screen.getByText('Browser: mounted')).toBeInTheDocument();
     expect(screen.getByText('Hybrid Vector Index: off')).toBeInTheDocument();

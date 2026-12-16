@@ -12,6 +12,13 @@ import type { PrincipalDto } from '@/generated/PrincipalDto';
 export type * from '@agistack/plugin-ui-sdk';
 
 const lifetimes = new WeakMap<PluginUiSdk, AbortController>();
+const readers = new WeakMap<PluginUiSdk, () => PluginUiSdk['settings']>();
+
+/** Share Host lifetime and service ports, never the CAS base of another view's draft. */
+export function forSettingsEditor(sdk: PluginUiSdk): PluginUiSdk {
+  const settings = readers.get(sdk);
+  return settings ? { ...sdk, settings: settings() } : sdk;
+}
 
 /** The shell owns the lifetime of all subscriptions and streams it issued. */
 export function disposePluginUiSdk(sdk: PluginUiSdk) {
@@ -43,16 +50,56 @@ export function createPluginUiSdk(
     lifetime.signal.addEventListener('abort', stop, { once: true });
     return stop;
   };
-  let revision: number | undefined;
   const owner = () => {
     const principal = opts.getPrincipal();
-    return JSON.stringify([principal?.tenant_id, principal?.user_id]);
+    return JSON.stringify([principal?.tenant_id, principal?.user_id, principal?.project_id]);
   };
-  let settingsOwner: string | undefined;
   const checkOwner = (expected: string) => {
     lifetime.signal.throwIfAborted();
     if (owner() !== expected) throw new Error('Settings account changed');
   };
+  function newReader(): PluginUiSdk['settings'] {
+    let base: { revision: number; patchRevision?: number; owner: string } | undefined;
+    let generation = 0;
+    let writing = false;
+    let verify = false;
+    return {
+      get: async () => {
+        lifetime.signal.throwIfAborted();
+        if (writing) throw new Error('Settings update in progress');
+        const principal = owner();
+        const read = ++generation;
+        const result = await hostApiClient.getPluginConfigVersioned(pluginId, lifetime.signal);
+        checkOwner(principal);
+        if (read !== generation) throw new Error('Superseded settings read');
+        base = { revision: result.revision, patchRevision: result.patchRevision, owner: principal };
+        verify = false;
+        return result.config;
+      },
+      update: async config => {
+        const principal = base?.owner ?? owner();
+        checkOwner(principal);
+        if (writing || verify) throw new Error('Reload settings before updating');
+        ++generation;
+        writing = true;
+        try {
+          const snapshot = base ?? await hostApiClient.getPluginConfigVersioned(pluginId, lifetime.signal);
+          checkOwner(principal);
+          if (snapshot.patchRevision == null) throw new Error('Missing profile revision');
+          const result = await hostApiClient.updatePluginConfig(pluginId, {
+            config, expected_revision: snapshot.revision, expected_patch_revision: snapshot.patchRevision,
+          });
+          checkOwner(principal);
+          base = { revision: result.revision, patchRevision: result.patchRevision, owner: principal };
+          opts.onSettingsUpdated?.();
+          return result.config;
+        } catch (error) {
+          verify = true;
+          throw error;
+        } finally { writing = false; }
+      },
+    };
+  }
   const { scope, commands, ui } = createUiServices(pluginId, opts, lifetime.signal);
   const sdk: PluginUiSdk = {
     pluginId, scope, commands,
@@ -95,29 +142,7 @@ export function createPluginUiSdk(
         }));
       },
     },
-    settings: {
-      get: async () => {
-        lifetime.signal.throwIfAborted();
-        const principal = owner();
-        const snapshot = await hostApiClient.getPluginConfigVersioned(pluginId);
-        checkOwner(principal);
-        settingsOwner = principal;
-        revision = snapshot.revision;
-        return snapshot.config;
-      },
-      update: async (config) => {
-        lifetime.signal.throwIfAborted();
-        const principal = settingsOwner ?? owner();
-        const expected = revision ?? (await hostApiClient.getPluginConfigVersioned(pluginId)).revision;
-        checkOwner(principal);
-        const res = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: expected });
-        checkOwner(principal);
-        settingsOwner = principal;
-        revision = res.revision;
-        opts.onSettingsUpdated?.();
-        return res.config;
-      },
-    },
+    settings: newReader(),
     ui: {
       ...ui,
       navigate: opts.navigate,
@@ -128,6 +153,7 @@ export function createPluginUiSdk(
     },
   };
   lifetimes.set(sdk, lifetime);
+  readers.set(sdk, newReader);
   return sdk;
 }
 

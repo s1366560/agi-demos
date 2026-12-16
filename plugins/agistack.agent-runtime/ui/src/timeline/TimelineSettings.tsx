@@ -106,3 +106,5 @@ export function TimelineSettings() {
     </section>
   );
 }
+
+export { AgentSettings } from '../AgentSettings';

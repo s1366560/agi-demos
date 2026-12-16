@@ -14,7 +14,14 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
   const tree = page.getByTestId('workspace-tree-sidebar');
   const group = tree.getByTestId('ws-group-' + path.basename(root));
   await group.locator('.ws-group-header.current').waitFor();
-  await page.locator('a[href*="/export?format=md"]').first().waitFor({ state: 'attached' });
+  const actions = page.locator('.chat-topbar').getByRole('button', { name: 'Session actions' });
+  await actions.click();
+  const markdown = page.getByRole('link', { name: 'Export Markdown' });
+  await markdown.waitFor();
+  assert.match(await markdown.getAttribute('href'), /\/export\?format=md$/);
+  await page.keyboard.press('Escape');
+  await markdown.waitFor({ state: 'hidden' });
+  assert(await actions.evaluate(button => button === document.activeElement));
   const composer = page.locator('textarea.composer-textarea').first();
   const before = await composer.inputValue();
   const draft = 'Unsent workspace verification draft';

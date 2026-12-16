@@ -42,6 +42,20 @@ interface PendingStreamBatch {
 let pendingStreamQueue: PendingStreamBatch[] = [];
 let rafHandle: number | null = null;
 let storeResetEpoch = 0;
+let permissionRead = 0;
+
+export const permissionTiers = ['read_only', 'workspace_write', 'full_access'];
+
+// A slow bootstrap request must not overwrite a fresh reading from settings.
+export function beginPermissionRead() {
+  const generation = ++permissionRead;
+  return (preset: string | null) => {
+    if (generation !== permissionRead) return;
+    useSessionStore.getState().setPermissionPreset(
+      preset && permissionTiers.includes(preset) ? preset : null,
+    );
+  };
+}
 
 export function getSessionStoreResetEpoch(): number {
   return storeResetEpoch;
@@ -123,8 +137,8 @@ export interface SessionStoreState {
   sessionSummaries: Record<string, SessionSummaryDto>;
   activeSessionId: string | null;
   presets: PresetSummaryDto[];
-  selectedPresetId: string | null;
-  permissionPreset: string;
+  presetOverrides: Record<string, string | null>;
+  permissionPreset: string | null;
   eventsBySession: Record<string, SessionEventDto[]>;
   hasMoreEventsBySession: Record<string, boolean>;
   oldestEventSeqBySession: Record<string, number | null>;
@@ -151,7 +165,7 @@ export interface SessionStoreState {
   setActiveSession: (sessionId: string | null) => void;
   setPresets: (presets: PresetSummaryDto[]) => void;
   setSelectedPresetId: (presetId: string | null) => void;
-  setPermissionPreset: (preset: string) => void;
+  setPermissionPreset: (preset: string | null) => void;
   setApprovals: (sessionId: string, approvals: PendingApprovalDto[]) => void;
   markApprovalResolving: (
     sessionId: string,
@@ -182,6 +196,15 @@ export interface SessionStoreState {
   reset: () => void;
 }
 
+/** An explicit null asks the host for its default even after a recorded preset. */
+export function sessionPreset(state: SessionStoreState): string | null {
+  const sid = state.activeSessionId;
+  if (!sid) return null;
+  return Object.prototype.hasOwnProperty.call(state.presetOverrides, sid)
+    ? state.presetOverrides[sid]
+    : state.sessionSummaries[sid]?.agent_preset ?? null;
+}
+
 const initialState = {
   health: null,
   wsConnected: false,
@@ -189,8 +212,8 @@ const initialState = {
   sessionSummaries: {} as Record<string, SessionSummaryDto>,
   activeSessionId: null as string | null,
   presets: [] as PresetSummaryDto[],
-  selectedPresetId: null as string | null,
-  permissionPreset: 'full_access',
+  presetOverrides: {} as Record<string, string | null>,
+  permissionPreset: null as string | null,
   eventsBySession: {} as Record<string, SessionEventDto[]>,
   hasMoreEventsBySession: {} as Record<string, boolean>,
   oldestEventSeqBySession: {} as Record<string, number | null>,
@@ -279,6 +302,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextSessions = s.sessions.filter((id) => id !== sessionId);
       const nextSummaries = { ...s.sessionSummaries };
       delete nextSummaries[sessionId];
+      const presetOverrides = { ...s.presetOverrides };
+      delete presetOverrides[sessionId];
       const nextEvents = { ...s.eventsBySession };
       delete nextEvents[sessionId];
       const nextHasMore = { ...s.hasMoreEventsBySession };
@@ -301,6 +326,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       delete nextPending[sessionId];
       return {
         sessions: nextSessions,
+        presetOverrides,
         sessionSummaries: nextSummaries,
         eventsBySession: nextEvents,
         hasMoreEventsBySession: nextHasMore,
@@ -329,13 +355,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       : s.lastError,
   })),
 
-  setPresets: (presets) =>
-    set((s) => ({
-      presets,
-      selectedPresetId: s.selectedPresetId ?? presets[0]?.id ?? null,
-    })),
+  setPresets: (presets) => set({ presets }),
 
-  setSelectedPresetId: (selectedPresetId) => set({ selectedPresetId }),
+  setSelectedPresetId: (id) => set(s => s.activeSessionId
+    ? { presetOverrides: { ...s.presetOverrides, [s.activeSessionId]: id } }
+    : s),
 
   setPermissionPreset: (permissionPreset) => set({ permissionPreset }),
 
@@ -678,6 +702,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   reset: () => {
     storeResetEpoch += 1;
+    permissionRead += 1;
     pendingStreamQueue = [];
     if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafHandle);

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import type { Access } from './settings/catalog';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Building2, KeyRound, Plus, RefreshCw, Shield, Trash2, Users } from 'lucide-react';
 
 import { hostApiClient } from '@/services/hostApiClient';
@@ -16,11 +17,12 @@ type SecuritySubTab = 'tenants' | 'users' | 'keys' | 'permissions' | 'audit';
 /**
  * Pure Host Security, Tenant, User, RBAC, and API Key Admin Console (Responsibility #5).
  */
-export function HostSecurityAdminPanel(): React.JSX.Element {
-  const [subTab, setSubTab] = useState<SecuritySubTab>('tenants');
-  const [principal, setPrincipal] = useState<PrincipalDto | null>(null);
+export function HostSecurityAdminPanel({ access, principal }: { access: Access; principal: PrincipalDto | null }): React.JSX.Element {
+  const [subTab, setSubTab] = useState<SecuritySubTab>(access.can_admin_tenants ? 'tenants' : 'users');
+  const request = useRef(0);
+  const [refreshMembers, setRefreshMembers] = useState(0);
   const [tenants, setTenants] = useState<TenantDto[]>([]);
-  const [selectedTenant, setSelectedTenant] = useState<string>('default');
+  const [selectedTenant, setSelectedTenant] = useState(principal?.tenant_id ?? '');
   const [members, setMembers] = useState<MembershipDto[]>([]);
   const [users, setUsers] = useState<UserDto[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeySummaryDto[]>([]);
@@ -40,34 +42,52 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    const id = ++request.current;
     try {
       setError(null);
-      const [me, ts, us, ks, cat, aud] = await Promise.all([
-        hostApiClient.getPrincipal().catch(() => null),
-        hostApiClient.listTenants().catch(() => [] as TenantDto[]),
-        hostApiClient.listUsers().catch(() => [] as UserDto[]),
-        hostApiClient.listApiKeys().catch(() => [] as ApiKeySummaryDto[]),
+      const [ts, us, ks, cat, aud] = await Promise.all([
+        !access.can_admin_tenants ? [] : hostApiClient.listTenants().catch(() => [] as TenantDto[]),
+        !access.can_manage_users ? [] : hostApiClient.listUsers().catch(() => [] as UserDto[]),
+        !access.can_admin_tenants ? [] : hostApiClient.listApiKeys().catch(() => [] as ApiKeySummaryDto[]),
         hostApiClient.listPermissionCatalog().catch(() => [] as PermissionCatalogDto[]),
-        hostApiClient.listSecurityAudit(100).catch(() => [] as SecurityAuditDto[]),
+        !access.can_inspect_events ? [] : hostApiClient.listSecurityAudit(100).catch(() => [] as SecurityAuditDto[]),
       ]);
-      setPrincipal(me);
+      if (id !== request.current) return;
       setTenants(ts);
       setUsers(us);
       setApiKeys(ks);
       setCatalog(cat);
       setAudit(aud);
-      const tid = ts.some((t) => t.id === selectedTenant) ? selectedTenant : (ts[0]?.id ?? 'default');
-      setSelectedTenant(tid);
-      const mem = await hostApiClient.listTenantMembers(tid).catch(() => [] as MembershipDto[]);
-      setMembers(mem);
+      setRefreshMembers(count => count + 1);
     } catch (err) {
-      setError(String(err));
+      if (id === request.current) setError(String(err));
     }
-  }, [selectedTenant]);
+  }, [access]);
 
   useEffect(() => {
     void loadAll();
+    return () => { request.current++; };
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!access.can_admin_tenants || !selectedTenant || !refreshMembers) return;
+    let active = true;
+    void hostApiClient.listTenantMembers(selectedTenant).then(items => {
+      if (active) setMembers(items.filter(item => item.tenant_id === selectedTenant));
+    }).catch(() => { if (active) setMembers([]); });
+    return () => { active = false; };
+  }, [access.can_admin_tenants, refreshMembers, selectedTenant]);
+
+  const switchTenant = (id: string) => {
+    if (selectedTenant === id) return;
+    setSelectedTenant(id);
+    setMembers([]);
+    setMemberUserId('');
+    setMemberRole('member');
+    setNewUserEmail('');
+    setNewUserName('');
+    setNewUserPass('');
+  };
 
   const handleCreateTenant = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -84,7 +104,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
 
   const handleCreateUser = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!newUserEmail.trim() || !newUserPass.trim()) return;
+    if (!selectedTenant || !newUserEmail.trim() || !newUserPass.trim()) return;
     try {
       await hostApiClient.createUser({
         email: newUserEmail.trim(),
@@ -104,7 +124,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
 
   const handleAssignMember = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!memberUserId.trim()) return;
+    if (!selectedTenant || !memberUserId.trim()) return;
     try {
       await hostApiClient.assignTenantMembership(selectedTenant, {
         user_id: memberUserId.trim(),
@@ -173,7 +193,8 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
             ['permissions', `RBAC Catalog (${catalog.length})`],
             ['audit', `Security Audit (${audit.length})`],
           ] as const
-        ).map(([id, label]) => (
+        ).filter(([id]) => id === 'permissions' || (id === 'users'
+          ? access.can_manage_users : id === 'audit' ? access.can_inspect_events : access.can_admin_tenants)).map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -189,7 +210,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
 
       {subTab === 'tenants' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <form
+          {access.can_create_tenants && <form
             className="card"
             onSubmit={(e) => void handleCreateTenant(e)}
             style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
@@ -213,7 +234,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
               <Plus size={12} />
               Create Tenant
             </button>
-          </form>
+          </form>}
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="card-title">Tenants &amp; Memberships</div>
@@ -223,7 +244,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
                   key={t.id}
                   type="button"
                   className={`btn sm ${selectedTenant === t.id ? 'primary' : 'ghost'}`}
-                  onClick={() => setSelectedTenant(t.id)}
+                  onClick={() => switchTenant(t.id)}
                 >
                   {t.name} ({t.id})
                 </button>
@@ -246,7 +267,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
                 value={memberRole}
                 onChange={(e) => setMemberRole(e.target.value)}
               >
-                <option value="owner">owner</option>
+                {(access.can_create_tenants || principal?.role === 'owner') && <option value="owner">owner</option>}
                 <option value="admin">admin</option>
                 <option value="member">member</option>
                 <option value="viewer">viewer</option>
@@ -279,7 +300,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
             onSubmit={(e) => void handleCreateUser(e)}
             style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
           >
-            <Users size={14} />
+            <Users size={14} /><span className="mono">{selectedTenant}</span>
             <input
               aria-label="User email"
               className="text-input"
@@ -348,7 +369,7 @@ export function HostSecurityAdminPanel(): React.JSX.Element {
               value={newKeyRole}
               onChange={(e) => setNewKeyRole(e.target.value)}
             >
-              <option value="owner">owner</option>
+              {(access.can_create_tenants || principal?.role === 'owner') && <option value="owner">owner</option>}
               <option value="admin">admin</option>
               <option value="member">member</option>
               <option value="viewer">viewer</option>

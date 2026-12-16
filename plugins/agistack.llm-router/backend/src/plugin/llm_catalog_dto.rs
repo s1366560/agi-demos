@@ -13,9 +13,7 @@ use agistack_llm_router_contracts::{
 };
 use agistack_plugin_sdk::native::ScopedHostApi;
 
-use crate::plugin::llm_secrets::{
-    list_configured_providers_via_host, resolve_provider_api_key_via_host,
-};
+use crate::plugin::llm_secrets::{list_configured_providers_via_host, EndpointKey};
 
 pub const ACTIVE_BINDING_STORAGE_KEY: &str = "active_binding";
 
@@ -37,6 +35,27 @@ pub struct LlmRouteDeps {
     pub allow_loopback: bool,
 }
 
+impl LlmRouteDeps {
+    // Snapshot the address and provider from one completed binding.
+    pub(super) fn active_selection(&self) -> (String, String, bool, String) {
+        let _guard = self
+            .rebind_commit_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (provider, model, intel) = self
+            .active_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let base_url = self
+            .active_base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (provider, model, intel, base_url)
+    }
+}
+
 pub fn sync_status_dto(status: ModelsDevSyncStatus) -> ModelsDevCatalogStatusDto {
     ModelsDevCatalogStatusDto {
         source: status.source,
@@ -53,6 +72,8 @@ pub async fn build_provider_summary_via_host(
     provider: &ModelsDevProvider,
     base_url: &str,
     active_provider: &str,
+    active_model: &str,
+    active_base_url: &str,
     catalog: &ModelsDevCatalog,
     host: &ScopedHostApi,
 ) -> ModelsDevProviderSummaryDto {
@@ -74,13 +95,18 @@ pub async fn build_provider_summary_via_host(
         ),
     };
 
-    let (configured, key_source, env_var_matched) =
-        match resolve_provider_api_key_via_host(host, &provider.id, catalog).await {
-            Some((_, src, env_var)) => (true, src.to_string(), env_var),
-            None => (!needs_api_key, "none".to_string(), None),
-        };
+    let active = ModelsDevCatalog::canonical_provider_id(active_provider) == provider.id;
+    let target = EndpointKey::for_model(
+        catalog,
+        &provider.id,
+        active_model,
+        active.then_some(active_base_url),
+    );
+    let (configured, key_source, env_var_matched) = match target.resolve(host, catalog).await {
+        Some((_, src, env_var)) => (true, src.to_string(), env_var),
+        None => (!needs_api_key, "none".to_string(), None),
+    };
 
-    let active_canonical = ModelsDevCatalog::canonical_provider_id(active_provider);
     ModelsDevProviderSummaryDto {
         id: provider.id.clone(),
         name: provider.display_name().to_string(),
@@ -98,7 +124,7 @@ pub async fn build_provider_summary_via_host(
         configured,
         key_source,
         env_var_matched,
-        active: active_canonical == provider.id,
+        active,
     }
 }
 
@@ -168,20 +194,21 @@ pub fn build_model_dto(
 pub async fn build_status_dto_via_host(
     deps: &LlmRouteDeps,
     host: &ScopedHostApi,
+    can_configure: bool,
 ) -> LlmRouterStatusDto {
-    let (provider, model, intel) = deps
-        .active_meta
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| ("local".into(), "echo".into(), false));
-    let base_url = deps
-        .active_base_url
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let (provider, model, intel, base_url) = deps.active_selection();
     let catalog = deps.registry.snapshot();
     let sync = deps.registry.status();
-    let configured_providers = list_configured_providers_via_host(host, &catalog).await;
+    let mut configured_providers = list_configured_providers_via_host(host, &catalog).await;
+    if !base_url.is_empty()
+        && !configured_providers.contains(&provider)
+        && EndpointKey::for_model(&catalog, &provider, &model, Some(&base_url))
+            .resolve(host, &catalog)
+            .await
+            .is_some()
+    {
+        configured_providers.push(provider.clone());
+    }
 
     let is_responses = provider == "openai_responses";
     let catalog_provider = catalog.provider(if is_responses {
@@ -213,6 +240,7 @@ pub async fn build_status_dto_via_host(
     };
 
     LlmRouterStatusDto {
+        can_configure: Some(can_configure),
         provider,
         provider_name,
         logo_url,

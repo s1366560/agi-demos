@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
+import { updateAccess } from './AcpAccess';
 import { ActionCard } from './ActionCard';
 import { BotEditor } from './Editors';
 import { Library } from './Library';
@@ -20,11 +21,13 @@ const initial = {
   ...draftBot(), id:'host', name:'Host', workspace:'notes',
   tools:['read','write'], targets:[endpoint.target], acp_grants:[endpoint],
 };
-function edit(bot: BotDefinition, advertised = endpoint, access = true) {
+function edit(bot: BotDefinition, advertised = endpoint, access = true, opening?: Promise<BotEndpoint>) {
   const { sdk } = createTestUiSdk('agistack.bot');
   const saved: BotDefinition[] = [];
   const catalog = {root:'/project', tools:['read','write'], targets:[advertised.target], endpoints:[advertised]};
+  let reads = 0;
   vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
+    if (path === '/capabilities' && ++reads === 1 && opening) return {...catalog, endpoints:[await opening]};
     if (path === '/capabilities') return catalog;
     if (path === '/bots') {
       saved.push(JSON.parse(String(init?.body)));
@@ -35,7 +38,7 @@ function edit(bot: BotDefinition, advertised = endpoint, access = true) {
   });
   function Form() {
     const client = useBotClient(sdk);
-    return <BotEditor client={client} bots={[bot]} initial={bot} select={vi.fn()} close={vi.fn()} access={access} />;
+    return <BotEditor client={client} bots={[bot]} initial={bot} select={vi.fn()} close={vi.fn()} initialSection={access ? 'connections' : 'general'} />;
   }
   render(<Form />);
   return { saved, catalog };
@@ -44,8 +47,11 @@ function edit(bot: BotDefinition, advertised = endpoint, access = true) {
 const workspace = () => screen.findByRole('combobox', {name:/Workspace access.*acp:review/});
 const network = () => screen.getByRole('checkbox', {name:/Allow network.*acp:review/});
 const collaborator = () => screen.findByRole('checkbox', {name:'acp:review'});
-const next = () => fireEvent.click(screen.getByRole('button', {name:'Next'}));
-const save = () => fireEvent.click(screen.getByRole('button', {name:'Save'}));
+function save() {
+  fireEvent.click(screen.getByRole('button', {name:'Save'}));
+  const confirm = screen.queryByRole('button', {name:'Confirm and save'});
+  if (confirm) fireEvent.click(confirm);
+}
 
 const changes = [
   {path:'docs/one', before:'old contents', content:'<img src=x>', status:'pending', version:'v1'},
@@ -99,19 +105,36 @@ describe('Docker ACP workspace permissions', () => {
     expect(saved).toHaveLength(0);
   });
 
+  it('keeps the newer authorization check when the opening request finishes late', async () => {
+    let finish!: (previous: BotEndpoint) => void;
+    const opening = new Promise<BotEndpoint>(resolve => {finish = resolve;});
+    const {saved} = edit(initial, {...endpoint, binding:'image-v2'}, false, opening);
+    save();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Endpoint changed/);
+    await act(async () => finish(endpoint));
+    expect(screen.getByRole('button', {name:'Save'})).toBeDisabled();
+    expect(screen.getByRole('button', {name:'Reauthorize'})).toBeVisible();
+    expect(saved).toHaveLength(0);
+  });
+
   it('resolves a stale binding separately from the permissions step without losing draft changes', async () => {
     const {saved} = edit(initial, {...endpoint, binding:'image-v2'}, false);
     fireEvent.change(screen.getByLabelText('Bot name'), {target:{value:'New name'}});
-    next();
+    fireEvent.click(screen.getByText('Workspace & permissions'));
     expect(screen.queryByRole('checkbox')).toBeNull();
-    next();
     fireEvent.click(await screen.findByText('Manage connections'));
     fireEvent.click(screen.getByText('Reauthorize'));
-    fireEvent.click(screen.getByText('Back to review'));
     save();
     await waitFor(() => expect(saved[0]).toMatchObject({
       name:'New name', acp_grants:[{binding:'image-v2', workspace:'none', allow_network:false}],
     }));
+  });
+
+  it('preserves a new file grant when another connection changes before the explicit mode is saved', () => {
+    const next = updateAccess({...initial, tools:[]}, {tools:['mcp__notes__list']});
+    expect(next.acp_grants?.[0].workspace).toBe('changes');
+    expect(updateAccess(next,{approval_mode:'read_only'}).acp_grants?.[0].workspace).toBe('none');
+    expect(updateAccess({...initial, approval_mode:undefined}, {tools:['read']}).acp_grants?.[0].workspace).toBe('none');
   });
 
   it('respects stricter operator limits even when the Bot has write access', async () => {
@@ -124,12 +147,10 @@ describe('Docker ACP workspace permissions', () => {
   });
 
   it('never copies Docker access grants to a duplicate', async () => {
-    const {saved} = edit({...initial, approval_mode:'auto'}, endpoint, false);
+    const {saved} = edit({...initial, approval_mode:'auto', memory:'private', allow_network:true, allow_public_links:true, preapproved:['bash']}, endpoint, false);
     fireEvent.click(screen.getByRole('button', {name:'Duplicate'}));
-    next();
-    next();
     fireEvent.click(screen.getByRole('button', {name:'Create Bot'}));
-    await waitFor(() => expect(saved[0]).toMatchObject({targets:[], acp_grants:[], approval_mode:'ask_before_action', workspace:''}));
+    await waitFor(() => expect(saved[0]).toMatchObject({targets:[], acp_grants:[], approval_mode:'ask_before_action', workspace:'', memory:'', tools:[], preapproved:[], allow_network:false, allow_public_links:false}));
   });
 });
 

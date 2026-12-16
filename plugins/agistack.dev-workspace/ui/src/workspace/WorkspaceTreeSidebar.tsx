@@ -1,20 +1,15 @@
 import { useWorkspacePorts, type SessionNavigation } from '../ports';
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
-  Archive,
-  ArchiveRestore,
   ChevronRight,
   Folder,
   FolderOpen,
   FolderPlus,
   Layers,
-  Pencil,
   Pin,
-  PinOff,
   Plus,
   Search,
   SquarePen,
-  Trash2,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -70,14 +65,12 @@ export function WorkspaceTreeSidebar({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [collapsedFolderTrays, setCollapsedFolderTrays] = useState<Record<string, boolean>>({});
   const [expandedWatermarks, setExpandedWatermarks] = useState<Record<string, boolean>>({});
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
   const [modalState, setModalState] = useState<ModalState>({ open: false, mode: 'workspace' });
 
   const { workspaceInfo, setWorkspaceInfo } = useWorkspaceStore(
     useShallow((s) => ({ workspaceInfo: s.workspaceInfo, setWorkspaceInfo: s.setWorkspaceInfo })),
   );
-  const { sessions, sessionSummaries, activeSessionId, search } = agentRuntime;
+  const { sessions, sessionSummaries, activeSessionId, search, SessionMenu } = agentRuntime;
 
   const normalizedWs = useMemo(
     () => (workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null),
@@ -91,12 +84,14 @@ export function WorkspaceTreeSidebar({
       setSearchHits([]);
       return;
     }
+    let current = true;
+    setSearchHits([]);
     const timer = setTimeout(() => {
       void search(q)
-        .then(setSearchHits)
-        .catch(() => setSearchHits([]));
+        .then(rows => { if (current) setSearchHits(rows); })
+        .catch(() => { if (current) setSearchHits([]); });
     }, 180);
-    return () => clearTimeout(timer);
+    return () => { current = false; clearTimeout(timer); };
   }, [search, searchQuery]);
 
   const hitBySession = useMemo(() => {
@@ -308,41 +303,13 @@ export function WorkspaceTreeSidebar({
     openFolder(sessionKey, folder.path, t('rightbar.tab.files'));
   };
 
-  const commitRename = async (sessionId: string): Promise<void> => {
-    const trimmed = draftTitle.trim();
-    setEditingId(null);
-    if (trimmed) {
-      await agentRuntime.handleRenameSession(sessionId, trimmed);
-    }
-  };
-
   const renderSessionItem = (
     s: SessionSummaryDto,
     showWorkspaceBadge: boolean,
   ): React.JSX.Element => {
     const isActive = s.session_id === activeSessionId;
-    const isEditing = editingId === s.session_id;
     const label = s.title?.trim() || s.session_id;
     const hit = hitBySession.get(s.session_id);
-
-    if (isEditing) {
-      return (
-        <div key={s.session_id} className="session-edit-row">
-          <input
-            aria-label="Edit session title"
-            className="text-input"
-            value={draftTitle}
-            autoFocus
-            onChange={(e) => setDraftTitle(e.target.value)}
-            onBlur={() => void commitRename(s.session_id)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void commitRename(s.session_id);
-              if (e.key === 'Escape') setEditingId(null);
-            }}
-          />
-        </div>
-      );
-    }
 
     return (
       <div
@@ -371,51 +338,7 @@ export function WorkspaceTreeSidebar({
           {hit && <span className="ws-search-snippet">{hit.snippet}</span>}
         </button>
 
-        <div className="ws-session-actions">
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            title={s.pinned ? t('workspace.unpin') : t('workspace.pin')}
-            aria-label={s.pinned ? t('workspace.unpin') : t('workspace.pin')}
-            onClick={() =>
-              void agentRuntime.handleUpdateSessionMeta(s.session_id, { pinned: !s.pinned })
-            }
-          >
-            {s.pinned ? <PinOff size={11} /> : <Pin size={11} />}
-          </button>
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            title={t('common.rename')}
-            aria-label={`Rename ${s.session_id}`}
-            onClick={() => {
-              setEditingId(s.session_id);
-              setDraftTitle(s.title ?? s.session_id);
-            }}
-          >
-            <Pencil size={11} />
-          </button>
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            title={s.archived ? t('workspace.unarchive') : t('workspace.archive')}
-            aria-label={s.archived ? t('workspace.unarchive') : t('workspace.archive')}
-            onClick={() =>
-              void agentRuntime.handleUpdateSessionMeta(s.session_id, { archived: !s.archived })
-            }
-          >
-            {s.archived ? <ArchiveRestore size={11} /> : <Archive size={11} />}
-          </button>
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            title={t('common.delete')}
-            aria-label={`Delete ${s.session_id}`}
-            onClick={() => void agentRuntime.handleDeleteSession(s.session_id)}
-          >
-            <Trash2 size={11} />
-          </button>
-        </div>
+        <SessionMenu id={s.session_id} />
       </div>
     );
   };

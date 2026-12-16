@@ -122,6 +122,9 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
           bare: false,
         });
       }
+      if (url === '/api/v1/p/agistack.mcp/capabilities') {
+        return jsonRes({ can_manage: true, transports: [], execd_modes: ['local'] });
+      }
       if (url === '/api/v1/p/agistack.mcp/execd/mount' && method === 'POST') {
         mountExecdBodies.push(JSON.parse(String(init?.body ?? '{}')));
         return jsonRes({
@@ -163,6 +166,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir', folder_root: '/repo', revision: 3 }]),
     );
 
+    expect(screen.getByLabelText('Execd transport mode').querySelectorAll('option')).toHaveLength(1);
     fireEvent.change(screen.getByLabelText('Mount name'), {
       target: { value: 'local-execd' },
     });
@@ -182,5 +186,70 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
         },
       ]),
     );
+  });
+
+  it('locks the pending execd mount and drops its draft when the MCP provider changes', async () => {
+    let finish!: (response: Response) => void;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith('/execd/mount')) return new Promise<Response>(resolve => { finish = resolve; });
+      if (path.endsWith('/capabilities')) return jsonRes({ can_manage: true, transports: [], execd_modes: ['ssh'] });
+      return jsonRes([]);
+    });
+    const host = {
+      getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+      setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
+    };
+    const workspace = createPluginUiSdk('agistack.dev-workspace', host);
+    const panel = () => (
+      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
+        <WorkspaceBindings sdk={workspace}>
+          <TerminalWorkspacesPanel />
+        </WorkspaceBindings>
+      </McpProvider>
+    );
+    const { rerender } = render(panel());
+    fireEvent.change(await screen.findByLabelText('Mount name'), {target: {value: 'old'}});
+    fireEvent.change(screen.getByLabelText('Execd target'), {target: {value: 'first.example'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Mount'}));
+    for (const field of ['Mount name', 'Execd transport mode', 'Execd target', 'Execd workspace root']) {
+      expect(screen.getByLabelText(field)).toBeDisabled();
+    }
+    rerender(panel());
+    expect(await screen.findByLabelText('Mount name')).toHaveValue('');
+    expect(screen.getByLabelText('Execd target')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Mount name'), {target: {value: 'new'}});
+    await act(async () => finish(jsonRes({ name: 'old', tool_count: 1 })));
+    expect(screen.getByLabelText('Mount name')).toHaveValue('new');
+    expect(screen.queryByText(/Mounted ssh/)).toBeNull();
+  });
+
+  it.each([
+    { can_manage: false, execd_modes: ['local'] },
+    { can_manage: true, execd_modes: ['docker', 'ssh'] },
+    { can_manage: true, execd_modes: [] },
+  ])('limits execd mounts by server capabilities $execd_modes', async caps => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      jsonRes(String(input).endsWith('/capabilities') ? { transports: [], ...caps } : []));
+    const host = {
+      getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+      setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
+    };
+    render(
+      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
+        <WorkspaceBindings sdk={createPluginUiSdk('agistack.dev-workspace', host)}>
+          <TerminalWorkspacesPanel />
+        </WorkspaceBindings>
+      </McpProvider>,
+    );
+    if (caps.can_manage && caps.execd_modes.length) {
+      const select = await screen.findByLabelText('Execd transport mode');
+      expect(Array.from(select.querySelectorAll('option'), i => i.value)).toEqual(['docker', 'ssh']);
+      expect(select).toHaveValue('docker');
+    } else {
+      await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
+        '/api/v1/p/agistack.mcp/capabilities', expect.anything()));
+      expect(screen.queryByLabelText('Mount name')).toBeNull();
+    }
   });
 });

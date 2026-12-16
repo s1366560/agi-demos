@@ -14,8 +14,10 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::adapters::VaultScopedSecretAdapter;
+use crate::adapters::{SqliteScopedStorageAdapter, VaultScopedSecretAdapter};
 use agistack_llm_router::{LlmRouterFactory, LLM_PLUGIN_ID};
+use agistack_llm_router_contracts::BoundModelHandle;
+use agistack_storage_sqlite::SqliteStore;
 
 async fn call_plugin_route(
     kernel: &HostKernel,
@@ -65,6 +67,204 @@ async fn as_user(
     let resp = (matched.handler)(req).await;
     let json_body: Value = serde_json::from_slice(resp.body_bytes()).unwrap_or(Value::Null);
     (resp.status, json_body)
+}
+
+#[tokio::test]
+async fn configure_reuses_credentials_only_at_their_saved_endpoint() {
+    let dir = std::env::temp_dir().join(format!("agistack-llm-keys-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
+    let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
+    let provider = "openai";
+    let first = "https://first.example/Team/v1";
+    let other = "https://second.example/v1";
+    for restart in [false, true] {
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
+        let pm = PluginManager::new(
+            "desktop",
+            &dir,
+            kernel.clone(),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+            Arc::new(ModelsDevRegistry::builtin_only()),
+            None,
+            "local".into(),
+            "echo".into(),
+            String::new(),
+        )));
+        if !restart {
+            pm.update_plugin_config(LLM_PLUGIN_ID, json!({"auto_sync_catalog":false}))
+                .await
+                .unwrap();
+        }
+        pm.bootstrap_all(&[LLM_PLUGIN_ID.into()]).await;
+        let configure = |id: &str, url: &str, key: &str| {
+            call_plugin_route(
+                &kernel,
+                "POST",
+                "/configure",
+                BTreeMap::new(),
+                Some(json!({
+                    "provider_id":id,"model":"gpt-4o","base_url":url,"api_key":key,"activate":true
+                })),
+            )
+        };
+        if !restart {
+            assert_eq!(configure(provider, "", "standard-key").await.0, 200);
+            assert_eq!(configure(provider, first, "").await.0, 400);
+            assert_eq!(configure(provider, first, "custom-key").await.0, 200);
+        }
+        let (status, current) =
+            call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+        assert_eq!(status, 200);
+        assert_eq!(current["base_url"], first);
+        for url in [other, "https://first.example/team/v1"] {
+            assert_eq!(configure(provider, url, "[REDACTED]").await.0, 400);
+        }
+        let (status, reused) = configure(provider, first, "").await;
+        assert_eq!(status, 200);
+        assert_eq!(reused["key_source"], "vault");
+        assert_eq!(
+            vault
+                .get_scoped("default", LLM_PLUGIN_ID, "provider.openai.api_key")
+                .unwrap()
+                .as_deref(),
+            Some("standard-key")
+        );
+        if restart {
+            assert_eq!(
+                call_plugin_route(
+                    &kernel,
+                    "DELETE",
+                    "/providers/openai/key",
+                    BTreeMap::new(),
+                    None
+                )
+                .await
+                .0,
+                200
+            );
+            assert_eq!(configure(provider, first, "").await.0, 400);
+            assert_eq!(configure(provider, first, "new-custom").await.0, 200);
+            let (_, catalog) =
+                call_plugin_route(&kernel, "GET", "/catalog", BTreeMap::new(), None).await;
+            let entry = catalog["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == provider)
+                .unwrap();
+            assert_eq!(entry["configured"], true);
+            assert_eq!(entry["key_source"], "vault");
+            for id in ["openai_compatible", "openai_responses"] {
+                assert_eq!(configure(id, first, "endpoint-key").await.0, 200);
+                let (_, status) =
+                    call_plugin_route(&kernel, "GET", "/status", BTreeMap::new(), None).await;
+                assert!(status["configured_providers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p == id));
+                let (status, anonymous) = configure(id, other, "").await;
+                assert_eq!(status, 200);
+                assert_eq!(anonymous["key_source"], "none");
+            }
+        }
+        kernel.dispose().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn catalog_patch_preserves_active_binding_and_secrets_across_restart() {
+    let dir = std::env::temp_dir().join(format!("agistack-catalog-patch-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
+    let sqlite = SqliteStore::open(&dir.join("agistack.db")).unwrap();
+    for restart in [false, true] {
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(sqlite.state())));
+        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
+        let pm = PluginManager::new(
+            "desktop",
+            &dir,
+            kernel.clone(),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        let registry = Arc::new(ModelsDevRegistry::builtin_only());
+        pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+            Arc::clone(&registry),
+            None,
+            "local".into(),
+            "echo".into(),
+            String::new(),
+        )));
+        if !restart {
+            pm.update_plugin_config(
+                LLM_PLUGIN_ID,
+                json!({
+                    "provider":"local", "model":"echo", "auto_sync_catalog":false
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        pm.bootstrap_all(&[LLM_PLUGIN_ID.into()]).await;
+        if !restart {
+            let (st, _) = call_plugin_route(&kernel, "POST", "/configure", BTreeMap::new(), Some(json!({
+                "provider_id":"openai", "model":"gpt-4o", "api_key":"catalog-test-key", "activate":true
+            }))).await;
+            assert_eq!(st, 200);
+        }
+        let (metadata, before) = kernel.active_model_handle::<BoundModelHandle>().unwrap();
+        assert_eq!(metadata.provider, "openai");
+        let (settings, patch) = pm
+            .get_plugin_config_with_patch_revision(LLM_PLUGIN_ID)
+            .await
+            .unwrap();
+        // On restart the binding comes from scoped KV. The profile still has its own defaults.
+        assert_eq!(
+            settings.config["provider"],
+            if restart { "local" } else { "openai" }
+        );
+        let update = |url: &str| {
+            pm.patch_plugin_config(
+                LLM_PLUGIN_ID,
+                serde_json::Map::from_iter([("catalog_url".into(), json!(url))]),
+                settings.revision,
+                Some(patch),
+            )
+        };
+        assert!(update("file:///bad").await.is_err());
+        assert_eq!(pm.patch_revision().unwrap(), patch);
+        let url = if restart {
+            "https://second.example"
+        } else {
+            "https://first.example"
+        };
+        let result = update(url).await.unwrap();
+        assert_eq!(result.config["provider"], settings.config["provider"]);
+        assert_eq!(registry.base_url(), url);
+        tokio::task::yield_now().await;
+        let (_, after) = kernel.active_model_handle::<BoundModelHandle>().unwrap();
+        assert!(Arc::ptr_eq(&before, &after));
+        assert_eq!(
+            vault
+                .get_scoped("default", LLM_PLUGIN_ID, "provider.openai.api_key")
+                .unwrap()
+                .as_deref(),
+            Some("catalog-test-key")
+        );
+        let saved =
+            std::fs::read_to_string(dir.join("profiles/desktop/profile.patch.yaml")).unwrap();
+        assert!(saved.contains(url));
+        assert!(!saved.contains("catalog-test-key"));
+        assert!(!saved.contains("openai"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

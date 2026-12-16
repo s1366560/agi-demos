@@ -214,8 +214,8 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
 
     // Switch to Host Unified Settings Assembler
     fireEvent.click(screen.getByTestId('nav-host:settings'));
-    expect(await screen.findByTestId('unified-settings-assembler')).toBeInTheDocument();
-    expect(screen.getByTestId('schema-settings-demo.alpha')).toBeInTheDocument();
+    expect(await screen.findByTestId('general-settings-pane')).toBeInTheDocument();
+    expect(screen.queryByTestId('schema-settings-demo.alpha')).toBeNull();
   });
 
   it('isolates crashing plugin views via SlotEntryBoundary without crashing Host navigation', async () => {
@@ -237,7 +237,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
 
     // Host Platform navigation remains completely responsive
     fireEvent.click(screen.getByTestId('nav-host:settings'));
-    expect(await screen.findByTestId('unified-settings-assembler')).toBeInTheDocument();
+    expect(await screen.findByTestId('general-settings-pane')).toBeInTheDocument();
     consoleSpy.mockRestore();
   });
 
@@ -386,6 +386,9 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   });
 
   it('saves plugin settings through UnifiedSettingsAssembler and refreshes assembly', async () => {
+    vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
+      plugin_id: 'demo.alpha', revision: 1, patchRevision: 9, config: baseAssembly.settings_sections[0].value,
+    });
     const updateSpy = vi.spyOn(hostApiClient, 'updatePluginConfig').mockResolvedValue({
       plugin_id: 'demo.alpha',
       config: { endpoint: 'https://updated.example', api_token: '[REDACTED]' },
@@ -397,7 +400,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
     render(
       <SlotRegistryProvider registry={new SlotRegistry()}>
         <UnifiedSettingsAssembler
-          sections={baseAssembly.settings_sections}
+          section={baseAssembly.settings_sections[0]} canManageConfig
           principal={samplePrincipal}
           onNavigateView={vi.fn()}
           onNotify={notifySpy}
@@ -406,7 +409,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       </SlotRegistryProvider>,
     );
 
-    const endpointInput = screen.getByDisplayValue('https://alpha.example');
+    const endpointInput = await screen.findByDisplayValue('https://alpha.example');
     fireEvent.change(endpointInput, { target: { value: 'https://updated.example' } });
     fireEvent.click(screen.getByText('Save Settings'));
 
@@ -414,7 +417,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       expect(updateSpy).toHaveBeenCalledWith(
         'demo.alpha',
         expect.objectContaining({
-          config: expect.objectContaining({ endpoint: 'https://updated.example' }),
+          config: expect.objectContaining({ endpoint: 'https://updated.example' }), expected_revision: 1, expected_patch_revision: 9,
         }),
       );
       expect(refreshSpy).toHaveBeenCalled();

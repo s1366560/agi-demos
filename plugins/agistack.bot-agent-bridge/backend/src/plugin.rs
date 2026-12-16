@@ -50,7 +50,7 @@ impl Transport for AgentBridge {
         Some(internal::PROVIDER)
     }
     async fn list(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<Value> {
-        let targets = internal::targets(host, p).await;
+        let targets = internal::targets(host, p, None).await;
         Ok(json!({"status":"completed","text":"","targets":targets}))
     }
     async fn steer(

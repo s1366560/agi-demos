@@ -29,7 +29,6 @@ required = [
   "event:request:agent.command.authorize",
   "event:request:agent.command.send_message",
   "route:register:/sessions/*",
-  "ui:slot:composer.toolbar"
 ]
 
 [[permissions.declares]]
@@ -130,27 +129,6 @@ auth = "required"
 permission = "agistack.plan-todo:read"
 description = "List todos for session"
 
-[settings]
-category = "agent-loop"
-defaults = { auto_enter_plan_mode = false }
-
-[settings.schema]
-type = "object"
-
-[settings.schema.properties.auto_enter_plan_mode]
-type = "boolean"
-title = "Auto Enter Plan Mode"
-
-[settings.ui_schema.auto_enter_plan_mode]
-label = "Auto Enter Plan Mode"
-widget = "toggle"
-help = "Start new sessions in read-only planning mode."
-
-[[ui.slots]]
-slot = "composer.toolbar"
-id = "plan-mode-badge"
-title = "Plan Mode"
-description = "Plan & Todo checklist active"
-order = 10
-badge = "Plan"
-renderer = "declarative"
+# Preserve the legacy config shape for existing profiles without exposing a UI.
+[settings.defaults]
+auto_enter_plan_mode = false

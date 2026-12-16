@@ -1,13 +1,48 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { mergeHydratedEvents, useSessionStore } from './sessionStore';
+import { beginPermissionRead, mergeHydratedEvents, sessionPreset, useSessionStore } from './sessionStore';
 
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
 
 describe('sessionStore', () => {
   afterEach(() => {
     useSessionStore.getState().reset();
+  });
+
+  it('ignores stale permission replies after opening settings or switching accounts', () => {
+    const bootstrap = beginPermissionRead();
+    const settings = beginPermissionRead();
+    settings('workspace_write');
+    bootstrap('full_access');
+    expect(useSessionStore.getState().permissionPreset).toBe('workspace_write');
+    const old = beginPermissionRead();
+    useSessionStore.getState().reset();
+    old('full_access');
+    expect(useSessionStore.getState().permissionPreset).toBeNull();
+  });
+
+  it('isolates explicit preset choices from recorded presets, new sessions and removals', () => {
+    const store = useSessionStore.getState();
+    const selected = () => sessionPreset(useSessionStore.getState());
+    expect(store.permissionPreset).toBeNull();
+    store.updateSessionMetaLocal('a', {});
+    store.setSessionSummaries([{ ...useSessionStore.getState().sessionSummaries.a, agent_preset: 'recorded' }]);
+    store.setPresets([{ id: 'first', name: 'First', display_name: 'First', model: 'inherit',
+      can_spawn: false, allowed_tools: [], max_iterations: 1 }]);
+    store.setActiveSession('a');
+    expect(selected()).toBe('recorded');
+    store.setSelectedPresetId('first');
+    store.setActiveSession('b');
+    expect(selected()).toBeNull();
+    store.setActiveSession('a');
+    expect(selected()).toBe('first');
+    store.setSelectedPresetId(null);
+    expect(selected()).toBeNull();
+    store.setSelectedPresetId('first');
+    store.removeSessionLocal('a');
+    store.setActiveSession('a');
+    expect(selected()).toBeNull();
   });
 
   it('ingests the 3 canonical wire frames and batches stream frames cleanly', () => {

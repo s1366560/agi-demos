@@ -14,7 +14,9 @@ use crate::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
 use agistack_agent_runtime_contracts::TOPIC_TOOLS_CATALOG;
 use agistack_core::ports::ToolHost;
 use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTransportConfig};
-use agistack_mcp_contracts::{AddMcpServerRequest, ConnectExecdRequest, McpServerSummaryDto};
+use agistack_mcp_contracts::{
+    AddMcpServerRequest, ConnectExecdRequest, McpCapabilitiesDto, McpServerSummaryDto,
+};
 use agistack_mcp_contracts::{TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -398,6 +400,39 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
         }
 
         // HTTP routes under `/api/v1/p/agistack.mcp/*`.
+        // An older profile may have pinned a smaller set of route grants.
+        if host
+            .require_capability(
+                host.scope().tenant_id().unwrap_or("*"),
+                "route:register:/capabilities",
+            )
+            .is_ok()
+        {
+            let h = host.clone();
+            host.routes_register(
+                "GET",
+                "/capabilities",
+                route_handler(move |req| {
+                    let can_manage = require_cloud_superadmin(is_cloud, &req.principal).is_none()
+                        && h.check_principal_permission(&req.principal, "agistack.mcp:manage")
+                            .is_ok();
+                    async move {
+                        let (transports, execd_modes) = match (can_manage, is_cloud) {
+                            (false, _) => (vec![], vec![]),
+                            (true, true) => (vec!["http", "ws"], vec!["docker", "ssh"]),
+                            (true, false) => {
+                                (vec!["stdio", "http", "ws"], vec!["local", "docker", "ssh"])
+                            }
+                        };
+                        PluginHttpResponse::ok_json(&McpCapabilitiesDto {
+                            can_manage,
+                            transports: transports.into_iter().map(String::from).collect(),
+                            execd_modes: execd_modes.into_iter().map(String::from).collect(),
+                        })
+                    }
+                }),
+            )?;
+        }
         {
             let mgr = Arc::clone(&self.manager);
             host.routes_register(

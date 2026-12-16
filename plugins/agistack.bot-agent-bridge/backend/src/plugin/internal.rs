@@ -11,8 +11,13 @@ const APPROVE: &str = "agent.command.resolve_approval";
 const CANCEL: &str = "agent.command.cancel";
 pub const TOPICS: [&str; 7] = [TARGETS, OPEN, EVENTS, SEND, STEER, APPROVE, CANCEL];
 
-pub(super) async fn targets(host: &ScopedHostApi, p: &PrincipalContext) -> Vec<String> {
-    host.events_request_to(p, PROVIDER, TARGETS, json!({}))
+pub(super) async fn targets(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    resolve: Option<&str>,
+) -> Vec<String> {
+    let payload = resolve.map_or_else(|| json!({}), |target| json!({"resolve": target}));
+    host.events_request_to(p, PROVIDER, TARGETS, payload)
         .await
         .ok()
         .and_then(|v| serde_json::from_value(v["targets"].clone()).ok())
@@ -146,7 +151,10 @@ async fn run_turn(
     sid: &str,
     mut worker: Worker,
 ) -> Value {
-    if !targets(host, p).await.contains(&req.target) {
+    if !targets(host, p, Some(&req.target))
+        .await
+        .contains(&req.target)
+    {
         return update("failed", "Agent or selected preset unavailable");
     }
     if host

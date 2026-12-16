@@ -1,4 +1,4 @@
-import { AcpAccess } from './AcpAccess';
+import { AcpAccess, permits } from './AcpAccess';
 import { isMcp } from './Permissions';
 import { nameFor } from './client';
 import { useCopy } from './shared';
@@ -12,13 +12,14 @@ interface Props {
   catalog?: BotCapabilities;
   bots: BotDefinition[];
   suggested: string[];
+  moved: boolean;
 }
 
 function toggle(list: string[], id: string) {
   return list.includes(id) ? list.filter(s => s !== id) : [...list, id];
 }
 
-export function Connections({value, patch, catalog, bots, suggested}: Props) {
+export function Connections({value, patch, catalog, bots, suggested, moved}: Props) {
   const copy = useCopy();
   const available = new Set([
     ...bots.filter(b => !b.disabled && !b.archived && b.id !== value.id).map(b => 'bot:' + b.id),
@@ -34,13 +35,17 @@ export function Connections({value, patch, catalog, bots, suggested}: Props) {
     else servers.set(server, [tool]);
   }
   const automatic = value.preapproved.filter(isMcp);
-  const terminal = !!value.workspace && value.approval_mode !== 'read_only' && value.tools.includes('bash');
+  const terminal = !moved && permits(value,'bash');
   const offline = copy('（离线）', ' (offline)');
+  const unlisted = copy('（未列出）', ' (unlisted)');
   function recommendation(id: string) {
     return suggested.includes(id) && <span className="pill">{copy('建议', 'Suggested')}</span>;
   }
 
   return <>
+    {moved && <p className="bot-alert">{copy(
+      '工作区已变更。保存后可重新授权终端联网和容器文件访问。',
+      'The workspace changed. Save it before granting terminal network or container file access again.')}</p>}
     <section className="bot-stack bot-connection">
       <strong>{copy('Bot 和 Agent', 'Bots and Agents')}</strong>
       <p>{copy('选择可接收委派的对象。Docker 端点默认使用空目录并禁网。群组授权仅在对应群内生效。',
@@ -52,9 +57,9 @@ export function Connections({value, patch, catalog, bots, suggested}: Props) {
             aria-label={nameFor(target, bots)}
             disabled={!available.has(target) && !value.targets.includes(target)}
             onChange={() => patch({targets:toggle(value.targets,target)})} />
-          <span className="bot-text">{nameFor(target, bots)}{!available.has(target) && offline}</span>{recommendation(target)}
+          <span className="bot-text">{nameFor(target, bots)}{!available.has(target) && (target.startsWith('agent:') ? unlisted : offline)}</span>{recommendation(target)}
         </label>
-        {value.targets.includes(target) && <AcpAccess value={value} catalog={catalog} target={target} patch={patch} />}
+        {value.targets.includes(target) && <AcpAccess moved={moved} value={value} catalog={catalog} target={target} patch={patch} />}
       </div>)}
     </section>
     <section className="bot-stack bot-connection">
@@ -86,7 +91,7 @@ export function Connections({value, patch, catalog, bots, suggested}: Props) {
       <strong>{copy('网络', 'Network')}</strong>
       <label className="bot-check"><input type="checkbox" checked={value.allow_network} disabled={!terminal && !value.allow_network}
         onChange={e => patch({allow_network:e.target.checked})} />{copy('允许终端访问网络', 'Allow terminal network access')}</label>
-      {!terminal && <p>{copy('先绑定工作区，并选择允许执行命令的审批方式。', 'Choose a workspace and an approval mode that permits commands first.')}</p>}
+      {!terminal && !moved && <p>{copy('先绑定工作区，并选择允许执行命令的审批方式。', 'Choose a workspace and an approval mode that permits commands first.')}</p>}
       <label className="bot-check"><input type="checkbox" checked={!!value.allow_public_links}
         onChange={e => patch({allow_public_links:e.target.checked})} />
         {copy('允许在资料库添加和刷新公开 HTTPS 链接', 'Allow adding and refreshing public HTTPS links in the library')}</label>

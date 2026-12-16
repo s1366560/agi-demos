@@ -13,11 +13,22 @@ const reads = ['read', 'list', 'glob', 'grep'];
 const actions = ['write', 'edit', 'patch', 'bash'];
 export const isMcp = (name: string) => name.startsWith('mcp__');
 
+export function moveWorkspace(value: BotDefinition, workspace:string): Partial<BotDefinition> {
+  const current = modeOf(value);
+  return {
+    workspace,
+    approval_mode: !workspace || !value.workspace || current === 'auto' ? 'ask_before_action' : current,
+    tools: workspace ? value.tools : value.tools.filter(isMcp),
+    preapproved: value.preapproved.filter(isMcp),
+    allow_network: false,
+  };
+}
+
 function sameSet(actual: string[], expected: string[]) {
   return actual.length === expected.length && expected.every(name => actual.includes(name));
 }
 
-function modeOf(bot: BotDefinition): BotApprovalMode | undefined {
+export function modeOf(bot: BotDefinition): BotApprovalMode | undefined {
   if (bot.approval_mode) return bot.approval_mode;
   const tools = bot.tools.filter(name => !isMcp(name));
   const automatic = bot.preapproved.filter(name => !isMcp(name));
@@ -63,14 +74,7 @@ export function Permissions({value, root, system, list, change}: Props) {
 
   function choose(workspace: string) {
     if (workspace === value.workspace) return;
-    change({
-      workspace,
-      approval_mode: !workspace || !value.workspace ? 'ask_before_action'
-        : current === 'auto' ? 'ask_before_action' : current,
-      tools: workspace ? value.tools : value.tools.filter(isMcp),
-      preapproved: value.preapproved.filter(isMcp),
-      allow_network: false,
-    }, false);
+    change(moveWorkspace(value,workspace), false);
   }
   function approve(approval_mode: BotApprovalMode) {
     change({

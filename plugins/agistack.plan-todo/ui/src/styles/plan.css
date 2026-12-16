@@ -125,21 +125,6 @@
   color: var(--text-primary);
 }
 
-.plan-active-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  background: var(--warning-soft);
-  border: 1px solid var(--warning-border);
-  color: var(--warning-text);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
 .plan-preview-tab {
   display: flex;
   flex-direction: column;

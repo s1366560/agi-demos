@@ -169,6 +169,8 @@ impl PluginManager {
                     description: manifest.description.clone(),
                     scope: manifest.settings.scope,
                     category: manifest.settings.category.clone(),
+                    placement: manifest.settings.placement.clone(),
+                    patch_fields: manifest.settings.patch_fields.clone(),
                     schema: manifest.settings.schema.clone(),
                     ui_schema: manifest.settings.ui_schema.clone(),
                     secret_fields: manifest.settings.effective_secret_fields(),

@@ -42,8 +42,19 @@ struct RegistryState {
     catalog: Arc<ModelsDevCatalog>,
     source: String,
     base_url: String,
-    synced_at_ms: Option<i64>,
+    last_sync: Option<(String, i64)>,
     last_error: Option<String>,
+}
+
+impl RegistryState {
+    // Keep the last usable snapshot offline, but only reuse its freshness for
+    // the source that actually served it. Profiles restore the URL after boot.
+    fn synced_at_ms(&self) -> Option<i64> {
+        self.last_sync
+            .as_ref()
+            .filter(|(url, _)| url == &self.base_url)
+            .map(|(_, timestamp)| *timestamp)
+    }
 }
 
 /// Live + disk-cached + offline-fallback `models.dev` catalog registry.
@@ -66,14 +77,14 @@ impl ModelsDevRegistry {
             })
             .unwrap_or_else(|| DEFAULT_MODELS_DEV_BASE_URL.to_string());
 
-        let (catalog, source, synced_at_ms) = cache_path
+        let (catalog, source, last_sync) = cache_path
             .as_deref()
             .and_then(load_cached_catalog)
             .map(|env| {
                 (
                     Arc::new(env.catalog),
                     "cache".to_string(),
-                    Some(env.synced_at_ms),
+                    Some((env.base_url, env.synced_at_ms)),
                 )
             })
             .unwrap_or_else(|| (ModelsDevCatalog::builtin(), "builtin".to_string(), None));
@@ -85,7 +96,7 @@ impl ModelsDevRegistry {
                 catalog,
                 source,
                 base_url: resolved_base,
-                synced_at_ms,
+                last_sync,
                 last_error: None,
             }),
         }
@@ -123,16 +134,30 @@ impl ModelsDevRegistry {
             .with_user_agent(concat!("agistack-llm/", env!("CARGO_PKG_VERSION")))
     }
 
-    /// Validate `base_url` statically against this registry's `NetGuardPolicy` before
-    /// updating the stored URL so SSRF-blocked or malformed URLs can never poison state.
-    pub fn try_set_base_url(&self, base_url: &str) -> Result<(), String> {
+    /// Check a prospective catalog URL without changing the live registry.
+    pub fn validate_base_url(&self, base_url: &str) -> Result<(), String> {
         let clean = base_url.trim().trim_end_matches('/');
         if clean.is_empty() {
             return Err("base_url must not be empty".to_string());
         }
-        validate_url_static(clean, &self.net_guard_policy()).map_err(|e| e.to_string())?;
-        if let Ok(mut g) = self.state.write() {
-            g.base_url = clean.to_string();
+        let parsed =
+            validate_url_static(clean, &self.net_guard_policy()).map_err(|e| e.to_string())?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("catalog URLs cannot include credentials".into());
+        }
+        Ok(())
+    }
+
+    pub fn try_set_base_url(&self, base_url: &str) -> Result<(), String> {
+        self.validate_base_url(base_url)?;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| "catalog registry unavailable")?;
+        let url = base_url.trim().trim_end_matches('/');
+        if state.base_url != url {
+            state.base_url = url.to_string();
+            state.last_error = None;
         }
         Ok(())
     }
@@ -146,7 +171,7 @@ impl ModelsDevRegistry {
             Ok(g) => ModelsDevSyncStatus {
                 source: g.source.clone(),
                 base_url: g.base_url.clone(),
-                synced_at_ms: g.synced_at_ms,
+                synced_at_ms: g.synced_at_ms(),
                 provider_count: g.catalog.providers.len(),
                 model_count: g.catalog.total_model_count(),
                 canonical_model_count: g.catalog.models.len(),
@@ -171,10 +196,7 @@ impl ModelsDevRegistry {
         let Ok(g) = self.state.read() else {
             return false;
         };
-        if g.source == "builtin" {
-            return true;
-        }
-        match g.synced_at_ms {
+        match g.synced_at_ms() {
             Some(ts) => now_ms.saturating_sub(ts) > MODELS_DEV_CACHE_TTL_MS,
             None => true,
         }
@@ -194,54 +216,46 @@ impl ModelsDevRegistry {
         &self,
         candidate_base_url: Option<&str>,
     ) -> Result<ModelsDevSyncStatus, String> {
-        let target_base_url = match candidate_base_url
+        let original = self.base_url();
+        let target_base_url = candidate_base_url
             .map(|s| s.trim().trim_end_matches('/'))
             .filter(|s| !s.is_empty())
-        {
-            Some(clean) => {
-                if let Err(err) = validate_url_static(clean, &self.net_guard_policy()) {
-                    let msg = format!("failed to fetch {clean}: {err}");
-                    if let Ok(mut g) = self.state.write() {
-                        g.last_error = Some(msg.clone());
-                    }
-                    return Err(msg);
-                }
-                clean.to_string()
-            }
-            None => self.base_url(),
+            .unwrap_or(&original);
+        let fetched = match self.validate_base_url(target_base_url) {
+            Ok(()) => self.fetch_remote_catalog(target_base_url).await,
+            Err(err) => Err(err),
         };
 
-        let fetched = self.fetch_remote_catalog(&target_base_url).await;
-
-        match fetched {
-            Ok(catalog) => {
-                let now_ms = current_time_ms();
-                if let Some(path) = &self.cache_path {
-                    let envelope = CachedCatalogEnvelope {
-                        synced_at_ms: now_ms,
-                        base_url: target_base_url.clone(),
-                        catalog: catalog.clone(),
-                    };
-                    if let Err(err) = save_cached_catalog(path, &envelope) {
-                        tracing::warn!(error = %err, "failed to persist models.dev cache");
-                    }
-                }
-                if let Ok(mut g) = self.state.write() {
-                    g.base_url = target_base_url;
-                    g.catalog = Arc::new(catalog);
-                    g.source = "live".to_string();
-                    g.synced_at_ms = Some(now_ms);
-                    g.last_error = None;
-                }
-                Ok(self.status())
+        let now_ms = current_time_ms();
+        let catalog = {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| "catalog registry unavailable")?;
+            // A settings change during the fetch wins over the stale response.
+            if state.base_url != original {
+                return Err("catalog URL changed during refresh".into());
             }
-            Err(err) => {
-                if let Ok(mut g) = self.state.write() {
-                    g.last_error = Some(err.clone());
-                }
-                Err(err)
+            let catalog =
+                Arc::new(fetched.inspect_err(|err| state.last_error = Some(err.clone()))?);
+            state.base_url = target_base_url.to_string();
+            state.catalog = Arc::clone(&catalog);
+            state.source = "live".to_string();
+            state.last_sync = Some((target_base_url.to_string(), now_ms));
+            state.last_error = None;
+            catalog
+        };
+        if let Some(path) = &self.cache_path {
+            let envelope = CachedCatalogEnvelope {
+                synced_at_ms: now_ms,
+                base_url: target_base_url.to_string(),
+                catalog: (*catalog).clone(),
+            };
+            if let Err(err) = save_cached_catalog(path, &envelope) {
+                tracing::warn!(error = %err, "failed to persist models.dev cache");
             }
         }
+        Ok(self.status())
     }
 
     async fn fetch_remote_catalog(&self, base_url: &str) -> Result<ModelsDevCatalog, String> {
@@ -614,13 +628,66 @@ mod tests {
         assert_eq!(resolved.config.default_max_tokens, Some(16_384));
 
         // Reloading a fresh registry from disk cache should immediately serve `acme-ai`.
-        let reloaded = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url))
+        let reloaded = ModelsDevRegistry::new(Some(cache_file.clone()), Some(base_url.clone()))
             .with_allow_loopback(true);
         assert_eq!(reloaded.status().source, "cache");
         assert!(reloaded.snapshot().provider("acme-ai").is_some());
 
+        // A fresh cache for one source must not suppress startup sync for another.
+        let changed = "https://catalog.example";
+        assert!(!reloaded.needs_refresh(current_time_ms()));
+        reloaded.try_set_base_url(changed).unwrap();
+        assert!(reloaded.needs_refresh(current_time_ms()));
+        assert_eq!(reloaded.status().synced_at_ms, None);
+        assert!(reloaded.snapshot().provider("acme-ai").is_some());
+        let restarted = ModelsDevRegistry::new(Some(cache_file), Some(changed.into()))
+            .with_allow_loopback(true);
+        assert!(restarted.needs_refresh(current_time_ms()));
+        // At startup the plugin can restore the configured URL after loading the cache.
+        restarted.try_set_base_url(&base_url).unwrap();
+        assert!(!restarted.needs_refresh(current_time_ms()));
+        assert_eq!(restarted.status().synced_at_ms, status.synced_at_ms);
+
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn registry_refresh_cannot_overwrite_a_newer_catalog_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/catalog.json", listener.local_addr().unwrap());
+        let registry = ModelsDevRegistry::new(None, Some(url)).with_allow_loopback(true);
+        let initial = registry.snapshot();
+        let changed = "https://catalog.example/api.json?type=all";
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_ne!(socket.read(&mut [0; 1024]).await.unwrap(), 0);
+            registry.try_set_base_url(changed).unwrap();
+            let body = r#"{"providers":{},"models":{}}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(registry.refresh(), serve);
+        assert!(result.is_err());
+        assert_eq!(registry.base_url(), changed);
+        assert!(Arc::ptr_eq(&initial, &registry.snapshot()));
+    }
+
+    #[test]
+    fn registry_rejects_embedded_credentials_in_public_catalog_urls() {
+        let registry = ModelsDevRegistry::builtin_only();
+        let error = registry
+            .try_set_base_url("https://user:demo-marker@catalog.example")
+            .unwrap_err();
+        assert!(!error.contains("demo-marker"));
     }
 
     #[tokio::test]

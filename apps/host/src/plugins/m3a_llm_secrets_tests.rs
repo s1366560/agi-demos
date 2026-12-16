@@ -212,6 +212,177 @@ async fn legacy_migration_canonical_first_deletes_legacy_prevents_resurrection_a
 }
 
 #[tokio::test]
+async fn boot_does_not_forward_provider_keys_to_unbound_addresses() {
+    const URL: &str = "https://custom.example/v1";
+    // Run each environment in a private process. Other tests read these
+    // variables concurrently and must never observe the fixture values.
+    let Ok(mode) = std::env::var("AGISTACK_BOOT_KEY_TEST") else {
+        for mode in ["legacy", "unbound", "fallback", "paired"] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact","plugins::m3a_llm_secrets_tests::boot_does_not_forward_provider_keys_to_unbound_addresses"])
+                .env("AGISTACK_BOOT_KEY_TEST",mode)
+                .env_remove("OPENAI_API_KEY")
+                .env_remove("LLM_BASE_URL")
+                .env_remove("LLM_PROVIDER")
+                .env_remove("LLM_MODEL");
+            if mode != "legacy" {
+                cmd.env("LLM_BASE_URL", URL).env(
+                    "LLM_PROVIDER",
+                    if mode == "fallback" {
+                        "unknown"
+                    } else {
+                        "openai"
+                    },
+                );
+            }
+            if mode == "paired" {
+                cmd.env("OPENAI_API_KEY", "explicit-env");
+            }
+            assert!(cmd.output().unwrap().status.success(), "failed mode {mode}");
+        }
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let vault = ApplicationCredentialVault::open(dir.path()).unwrap();
+    vault
+        .put_scoped(
+            LLM_SECRET_TENANT,
+            LLM_PLUGIN_ID,
+            "provider.openai.api_key",
+            "standard-key",
+        )
+        .unwrap();
+    let legacy = json!({"provider":"openai","model":"gpt-4o","base_url":URL});
+    let chosen = agistack_llm_router::bootstrap::select_initial_model(
+        (mode == "legacy").then_some(&legacy),
+        &crate::adapters::BootProviderKeys(Some(&vault)),
+        None,
+        &ModelsDevRegistry::builtin_only().snapshot(),
+        false,
+    )
+    .await;
+    if mode == "paired" {
+        assert_eq!(chosen.provider, "openai");
+        assert_eq!(chosen.base_url, URL);
+    } else {
+        assert!(chosen.base_url.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn saved_secret_pins_its_address_when_factory_defaults_change_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
+    let original = "https://original.example";
+    for base in [original, "https://changed.example"] {
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault.clone())));
+        let pm = agistack_plugins::PluginManager::new(
+            "desktop",
+            dir.path(),
+            kernel.clone(),
+            Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new()),
+        );
+        pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+            Arc::new(ModelsDevRegistry::builtin_only()),
+            None,
+            "openai".into(),
+            "gpt-4o".into(),
+            base.into(),
+        )));
+        let mut config = pm.get_plugin_config(LLM_PLUGIN_ID).await.unwrap();
+        if base == original {
+            config["api_key"] = json!("saved-key");
+            pm.update_plugin_config(LLM_PLUGIN_ID, config)
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(config["api_key"], "[REDACTED]");
+            assert_eq!(config["base_url"], original);
+        }
+        kernel.dispose().await;
+    }
+}
+
+#[tokio::test]
+async fn generic_settings_cannot_move_a_preserved_key_to_another_provider_or_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
+    let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault.clone())));
+    let pm = agistack_plugins::PluginManager::new(
+        "desktop",
+        dir.path(),
+        kernel.clone(),
+        Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new()),
+    );
+    pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+        Arc::new(ModelsDevRegistry::builtin_only()),
+        None,
+        "local".into(),
+        "echo".into(),
+        String::new(),
+    )));
+    let original = json!({"provider":"openai","base_url":"https://first.example","api_key":"saved-key","auto_sync_catalog":false});
+    let mut saved = pm
+        .update_plugin_config(LLM_PLUGIN_ID, original)
+        .await
+        .unwrap()
+        .config;
+    assert_eq!(saved["api_key"], "[REDACTED]");
+    let mut changed = saved.clone();
+    changed["base_url"] = json!("https://other.example");
+    for mounted in [false, true] {
+        if mounted {
+            pm.bootstrap_all(&[LLM_PLUGIN_ID.into()]).await;
+        }
+        let revision = pm.patch_revision().unwrap();
+        for (key, value) in [
+            ("provider", "deepseek"),
+            ("base_url", "https://other.example"),
+        ] {
+            let mut edit = saved.clone();
+            edit[key] = json!(value);
+            for omit in [false, true] {
+                if omit {
+                    edit.as_object_mut().unwrap().remove("api_key");
+                }
+                assert!(pm
+                    .update_plugin_config(LLM_PLUGIN_ID, edit.clone())
+                    .await
+                    .is_err());
+            }
+        }
+        assert_eq!(pm.patch_revision().unwrap(), revision);
+        saved["model"] = json!("gpt-4o");
+        pm.update_plugin_config(LLM_PLUGIN_ID, saved.clone())
+            .await
+            .unwrap();
+    }
+    // A transient binding replaced the live address and cleared the live key,
+    // but the older encrypted profile value still belongs to the first URL.
+    let (status, _) = call_llm_route(&kernel, "POST","/configure", Some(json!({
+        "provider_id":"openai","base_url":"https://other.example","activate":true,"api_key":"new-key"
+    }))).await;
+    assert_eq!(status, 200);
+    assert!(pm
+        .update_plugin_config(LLM_PLUGIN_ID, changed.clone())
+        .await
+        .is_err());
+    changed["api_key"] = json!("");
+    pm.update_plugin_config(LLM_PLUGIN_ID, changed)
+        .await
+        .unwrap();
+    assert_eq!(
+        vault
+            .get_scoped("default", LLM_PLUGIN_ID, "__host_cfg__.api_key")
+            .unwrap(),
+        None
+    );
+    kernel.dispose().await;
+}
+
+#[tokio::test]
 async fn revoked_secret_self_returns_403_on_configure_and_delete_without_mutating_vault() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());

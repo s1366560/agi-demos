@@ -1,255 +1,168 @@
-import React, { Suspense, useCallback, useMemo, useRef, useState } from 'react';
-import { RefreshCw, Sliders } from 'lucide-react';
-
+import { Suspense, useEffect, useRef, useState } from 'react';
 import {
-  clientPluginRegistry,
-  createPluginUiSdk,
-  type PluginSettingsViewProps,
-  type PluginUiSdk,
+  clientPluginRegistry, createPluginUiSdk, disposePluginUiSdk, forSettingsEditor,
+  type PluginSettingsViewProps, type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
-import { hostApiClient } from '@/services/hostApiClient';
-import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
-
+import { HttpError } from '@/services/httpBase';
+import { hostApiClient, type ConfigSnapshot } from '@/services/hostApiClient';
+import { SlotEntryBoundary } from '@/slots/SlotRegistry';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
 export interface UnifiedSettingsAssemblerProps extends
-  Pick<PluginSettingsViewProps, 'initialTarget' | 'onClose' | 'registerCloseGuard'> {
-  sections: UiAssemblySettingsSectionDto[];
+  Pick<PluginSettingsViewProps, 'initialTarget' | 'onClose' | 'registerCloseGuard' | 'canManageConfig'> {
+  section: UiAssemblySettingsSectionDto;
   principal: PrincipalDto | null;
+  makeSdk?: (id: string) => PluginUiSdk;
+  inactive?: boolean;
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
   onRefreshAssembly: () => Promise<void>;
-  title?: string;
-  showFilter?: boolean;
-  canLeave?: () => boolean;
 }
 
-function matchesFilter(section: UiAssemblySettingsSectionDto, value: string): boolean {
-  const query = value.trim().toLowerCase();
-  return !query || [section.plugin_name, section.plugin_id, section.description]
-    .some((field) => field.toLowerCase().includes(query));
+/** A single editor owns one versioned instance. Changing its identity destroys its draft. */
+export function UnifiedSettingsAssembler(props: UnifiedSettingsAssemblerProps) {
+  const { principal: p, section: s, canManageConfig, inactive } = props;
+  const key = JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id, s.plugin_id,
+    p?.role, p?.permissions.slice().sort(), s.settings_view?.id, s.settings_asset_url, inactive, canManageConfig]);
+  return <Editor key={key} {...props} />;
 }
 
-/**
- * Pure Host Settings Assembler (Responsibility #2).
- *
- * Dynamically aggregates every active plugin's declared Schema v2 `settings`
- * sections from `/api/v1/ui/assembly` -- zero hardcoded business settings or
- * plugin IDs!
- */
-export function UnifiedSettingsAssembler({
-  sections,
-  initialTarget,
-  onClose,
-  registerCloseGuard,
-  principal,
-  onNavigateView,
-  onNotify,
-  onRefreshAssembly,
-  title,
-  showFilter = true,
-  canLeave,
-}: UnifiedSettingsAssemblerProps): React.JSX.Element {
+function Editor(props: UnifiedSettingsAssemblerProps) {
+  const { section, canManageConfig, registerCloseGuard, initialTarget, inactive, onClose, makeSdk } = props;
+  const id = section.plugin_id;
   const { t } = useI18n();
-  const [filter, setFilter] = useState('');
+  const latest = useRef(props);
+  latest.current = props;
+  const refresh = () => {
+    void Promise.resolve().then(() => latest.current.onRefreshAssembly())
+      .catch(() => latest.current.onNotify(t('settings.refreshFailed')));
+  };
+  // Inactive instances never execute plugin code. Embedded editors own their fallback SDK.
+  const [sdk] = useState(() => inactive ? null : makeSdk ? forSettingsEditor(makeSdk(id)) : createPluginUiSdk(id, {
+    getPrincipal: () => latest.current.principal,
+    navigate: view => latest.current.onNavigateView(view),
+    notify: message => latest.current.onNotify(message),
+    onSettingsUpdated: refresh,
+  }));
+  const [snapshot, setSnapshot] = useState<ConfigSnapshot>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  const needsRead = canManageConfig && !!section.schema && !section.settings_asset_url;
+  const writing = useRef(false);
+  const current = useRef(false);
+  useEffect(() => {
+    current.current = true;
+    return () => {
+      current.current = false;
+      if (!makeSdk && sdk) queueMicrotask(() => {
+        if (!current.current) disposePluginUiSdk(sdk);
+      });
+    };
+  }, [makeSdk, sdk]);
+  useEffect(() => registerCloseGuard?.(() => !writing.current), [registerCloseGuard]);
 
-  const principalRef = useRef<PrincipalDto | null>(principal);
-  principalRef.current = principal;
-  const navigateRef = useRef(onNavigateView);
-  navigateRef.current = onNavigateView;
-  const notifyRef = useRef(onNotify);
-  notifyRef.current = onNotify;
-  const refreshRef = useRef(onRefreshAssembly);
-  refreshRef.current = onRefreshAssembly;
-  const owner = JSON.stringify([principal?.tenant_id, principal?.user_id]);
-  const sdkCache = useMemo(() => new Map<string, PluginUiSdk>(), [owner]);
+  useEffect(() => {
+    if (!needsRead) return;
+    const controller = new AbortController();
+    void hostApiClient.getPluginConfigVersioned(id, controller.signal).then(result => {
+      if (result.patchRevision == null) throw new Error('Missing profile revision');
+      if (!controller.signal.aborted) setSnapshot(result);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [id, needsRead, attempt]);
 
-  const getSectionSdk = useCallback((pluginId: string): PluginUiSdk => {
-    const existing = sdkCache.get(pluginId);
-    if (existing) return existing;
-    const created = createPluginUiSdk(pluginId, {
-      getPrincipal: () => principalRef.current,
-      navigate: (viewId) => navigateRef.current(viewId),
-      notify: (msg) => notifyRef.current(msg),
-      onSettingsUpdated: () => {
-        void Promise.resolve().then(() => refreshRef.current()).catch(() => notifyRef.current(t('settings.refreshFailed')));
-      },
-    });
-    sdkCache.set(pluginId, created);
-    return created;
-  }, [sdkCache, t]);
-
-  const visible = useMemo(() => {
-    const matches = sections.filter((section) => matchesFilter(section, filter));
-    if (initialTarget) {
-      const index = matches.findIndex((section) =>
-        initialTarget.viewId === `${section.plugin_id}:${section.settings_view?.id}`,
-      );
-      if (index > 0) matches.unshift(...matches.splice(index, 1));
+  const invalidateOnDenial = (error: unknown) => {
+    if (current.current && error instanceof HttpError && [401, 403, 404].includes(error.status)) {
+      // Drop the entire editor, including any unsaved credentials, before refreshing access.
+      setSnapshot(undefined);
+      setFailed(true);
+      refresh();
     }
-    return matches;
-  }, [filter, sections, initialTarget]);
-
-  const handleSave = async (
-    pluginId: string,
-    nextValue: Record<string, unknown>,
-    expectedRevision?: number,
-  ) => {
-    const result = await hostApiClient.updatePluginConfig(pluginId, {
-      config: nextValue, expected_revision: expectedRevision,
-    });
-    // An assembly read failure after a committed PUT must never invite another PUT.
-    void Promise.resolve().then(onRefreshAssembly).catch(() => onNotify(t('settings.refreshFailed')));
-    return result;
+  };
+  const reload = async () => {
+    try {
+      const result = await hostApiClient.getPluginConfigVersioned(id);
+      if (!current.current || result.patchRevision == null) throw new Error(t('settings.unavailable'));
+      setSnapshot(result);
+      return result;
+    } catch (error) {
+      invalidateOnDenial(error);
+      throw error;
+    }
   };
 
-  return (
-    <div
-      data-testid="unified-settings-assembler"
-      style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-          <Sliders size={15} />
-          {title ?? `Unified Plugin Settings (${sections.length})`}
-        </span>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 0 }}>
-          {showFilter && (
-            <input
-              aria-label="Filter plugin settings"
-              className="text-input"
-              style={{ width: 200, minWidth: 0 }}
-              placeholder={t('settings.filterPlaceholder')}
-              value={filter}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (visible.some((section) => !matchesFilter(section, next)) && canLeave && !canLeave()) return;
-                setFilter(next);
-              }}
-            />
-          )}
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => void onRefreshAssembly()}
-          >
-            <RefreshCw size={12} />
-            {t('common.refresh')}
-          </button>
-        </div>
-      </div>
+  async function save(plugin: string, config: Record<string, unknown>, revision?: number,
+    profile?: number, partial = false) {
+    if (!current.current || writing.current || !canManageConfig || id !== plugin ||
+        revision == null || profile == null) throw new Error(t('settings.unavailable'));
+    writing.current = true;
+    try {
+      const versions = { expected_revision: revision, expected_patch_revision: profile };
+      const result = partial
+        ? await hostApiClient.patchPluginConfig(id, { changes: config, ...versions })
+        : await hostApiClient.updatePluginConfig(id, { config, ...versions });
+      if (current.current) {
+        setSnapshot(result);
+        refresh();
+      }
+      return result;
+    } catch (error) {
+      invalidateOnDenial(error);
+      throw error;
+    } finally { writing.current = false; }
+  }
 
-      <SlotHost name="settings.section" props={{}} />
+  const status = (text: string) => <div className="card" role="status">{text}</div>;
+  if (failed) return <div className="card" role="alert">
+    {t('settings.unavailable')} <button className="btn sm" onClick={() => {
+      setFailed(false); retry(n => n + 1);
+    }}>{t('common.refresh')}</button>
+  </div>;
+  if (needsRead && !snapshot) return status(t('common.loading'));
 
-      {visible.length === 0 ? (
-        <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-          {t('settings.noSections')}
-        </div>
-      ) : (
-        visible.map((section) => {
-          const sdk = getSectionSdk(section.plugin_id);
+  const view = section.settings_view;
+  const viewId = id + ':' + view?.id;
+  const Component = view?.renderer === 'client_module' && clientPluginRegistry.getSettingsView(viewId);
+  const Action = !inactive && clientPluginRegistry.getSettingsAction(id);
+  const value = snapshot?.config ?? section.value;
+  const revision = snapshot?.revision ?? section.revision;
 
-          if (section.settings_asset_url) {
-            return (
-              <SandboxIframeHost
-                key={`${owner}:${section.plugin_id}`}
-                pluginId={section.plugin_id}
-                title={`${section.plugin_name} Settings`}
-                assetUrl={section.settings_asset_url}
-                sdk={sdk}
-                height={360}
-              />
-            );
-          }
+  function content() {
+    if (sdk && Component) return <Component
+      sdk={sdk} initialTarget={initialTarget?.viewId === viewId ? initialTarget : undefined}
+      section={{ ...section, value, revision }} onClose={onClose} registerCloseGuard={registerCloseGuard}
+      canManageConfig={canManageConfig} onRefreshAssembly={props.onRefreshAssembly}
+      onReloadConfig={canManageConfig ? async () => (await reload()).config : undefined}
+      onPatch={canManageConfig && section.patch_fields?.length ? async changes => {
+        await save(id, changes, revision, snapshot?.patchRevision, true);
+      } : undefined}
+      onSave={async (plugin, config) => {
+        const result = await save(plugin, config, revision, snapshot?.patchRevision);
+        props.onNotify(t(result.applied === false ? 'settings.pending' : 'common.saved'));
+      }}
+    />;
+    if (sdk && section.settings_asset_url) return <SandboxIframeHost
+      pluginId={id} title={section.plugin_name} assetUrl={section.settings_asset_url} sdk={sdk} height={360} />;
+    if (!section.schema && !inactive) return status(t('settings.unavailable'));
+    return <SchemaSettingsRenderer
+      pluginId={id} pluginName={section.plugin_name} description={section.description}
+      scope={section.scope} schema={section.schema} uiSchema={section.ui_schema}
+      secretFields={section.secret_fields} value={value} revision={revision}
+      patchRevision={snapshot?.patchRevision} readOnly={!canManageConfig} onSave={save} onReload={reload}
+      registerCloseGuard={registerCloseGuard}
+      focusTarget={initialTarget}
+      extraActions={sdk && Action ? <Action sdk={sdk} value={value} /> : undefined}
+    />;
+  }
 
-          if (section.settings_view?.renderer === 'client_module') {
-            const fullSettingsViewId = `${section.plugin_id}:${section.settings_view.id}`;
-            const SettingsViewComp = clientPluginRegistry.getSettingsView(fullSettingsViewId);
-            if (SettingsViewComp) {
-              return (
-                <SlotEntryBoundary
-                  key={`${owner}:${section.plugin_id}`}
-                  entryId={`settings-view:${fullSettingsViewId}`}
-                  onAbdicate={() =>
-                    onNotify(`Settings view '${fullSettingsViewId}' encountered an error.`)
-                  }
-                  fallback={
-                    <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                      {t('shell.viewIsolated')}
-                    </div>
-                  }
-                >
-                  <Suspense
-                    fallback={
-                      <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                        {t('common.loading')}
-                      </div>
-                    }
-                  >
-                    <SettingsViewComp
-                      initialTarget={initialTarget?.viewId === fullSettingsViewId ? initialTarget : undefined}
-                      onClose={onClose}
-                      registerCloseGuard={registerCloseGuard}
-                      sdk={sdk}
-                      section={section}
-                      onSave={async (id, config) => {
-                        if (id !== section.plugin_id) throw new Error('Invalid settings target');
-                        const result = await handleSave(id, config, section.revision);
-                        onNotify(t(result.applied === false ? 'settings.pending' : 'common.saved'));
-                      }}
-                      onRefreshAssembly={onRefreshAssembly}
-                    />
-                  </Suspense>
-                </SlotEntryBoundary>
-              );
-            }
-          }
-
-          const ExtraActionComp = clientPluginRegistry.getSettingsAction(section.plugin_id);
-
-          return (
-            <SchemaSettingsRenderer
-              key={`${owner}:${section.plugin_id}`}
-              pluginId={section.plugin_id}
-              pluginName={section.plugin_name}
-              description={section.description}
-              scope={section.scope}
-              schema={section.schema}
-              uiSchema={section.ui_schema}
-              secretFields={section.secret_fields}
-              value={section.value}
-              revision={section.revision}
-              onSave={handleSave}
-              extraActions={
-                ExtraActionComp ? (
-                  <SlotEntryBoundary
-                    entryId={`settings-action:${section.plugin_id}`}
-                    onAbdicate={() =>
-                      onNotify(`Settings action for '${section.plugin_id}' was isolated.`)
-                    }
-                  >
-                    <Suspense fallback={null}>
-                      <ExtraActionComp sdk={sdk} value={section.value} />
-                    </Suspense>
-                  </SlotEntryBoundary>
-                ) : undefined
-              }
-            />
-          );
-        })
-      )}
-    </div>
-  );
+  return <div data-testid="unified-settings-assembler">
+    <SlotEntryBoundary entryId={'settings:' + id} onAbdicate={() => props.onNotify(t('shell.viewIsolated'))}
+      fallback={status(t('shell.viewIsolated'))}>
+      <Suspense fallback={status(t('common.loading'))}>{content()}</Suspense>
+    </SlotEntryBoundary>
+  </div>;
 }

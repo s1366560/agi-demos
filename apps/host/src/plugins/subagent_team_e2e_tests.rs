@@ -194,6 +194,7 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
         can_spawn: true,
         max_spawn_depth: 1,
         enabled: true,
+        discoverable: true,
         metadata: BTreeMap::new(),
         system_prompt: "lead".into(),
     });
@@ -210,6 +211,7 @@ async fn subagent_team_plugin_enforces_can_spawn_max_depth_catalog_event_cancel_
         can_spawn: false,
         max_spawn_depth: 0,
         enabled: true,
+        discoverable: true,
         metadata: BTreeMap::new(),
         system_prompt: "leaf".into(),
     });

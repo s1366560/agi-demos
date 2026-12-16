@@ -353,18 +353,6 @@
   white-space: nowrap;
 }
 
-.ws-session-actions {
-  display: none;
-  align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
-}
-
-.ws-session-row:hover .ws-session-actions,
-.ws-session-row:focus-within .ws-session-actions {
-  display: inline-flex;
-}
-
 .ws-show-more {
   border: none;
   background: transparent;

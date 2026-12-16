@@ -305,6 +305,10 @@ pub struct ResolveApprovalRequest {
 )]
 pub struct PermissionPresetDto {
     pub preset: String,
+    // Reported by GET only. Writes always authorize the authenticated principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_change: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

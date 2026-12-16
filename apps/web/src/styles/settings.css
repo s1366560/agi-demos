@@ -376,3 +376,52 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+
+.settings-layer {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+}
+
+.settings-layer::backdrop { background: transparent; }
+.settings-layer summary { cursor: pointer; }
+.settings-rail input { width: 100%; min-width: 0; }
+.settings-rail-nav .settings-group-title { margin: 16px 10px 4px; }
+.settings-rail-nav .btn { justify-content: space-between; white-space: normal; overflow-wrap: anywhere; }
+.settings-targets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+
+.installed-plugin { overflow-wrap: anywhere; }
+.plugin-summary { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.plugin-name {
+  background: none;
+  border: 0;
+  text-align: start;
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 140px;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.plugin-name:hover strong { text-decoration: underline; }
+.plugin-name span { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-name[aria-expanded="true"] span { white-space: normal; }
+.plugin-details { display: grid; gap: 12px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--border-hairline); }
+.plugin-details summary { cursor: pointer; font-weight: 500; }
+.plugin-technical { margin: 12px 0; font-size: 12px; line-height: 1.7; }
+.plugin-grants {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 14px;
+  font-size: 12px;
+}

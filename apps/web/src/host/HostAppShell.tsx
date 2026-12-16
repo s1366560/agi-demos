@@ -1,4 +1,5 @@
 import { RecoveryBanner } from './RecoveryBanner';
+import { useHostPluginSdk } from './useHostPluginSdk';
 import { useViewCommands } from './useViewCommands';
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -27,16 +28,13 @@ import {
 } from '@/host/layout/columns';
 import {
   clientPluginRegistry,
-  createPluginUiSdk,
-  disposePluginUiSdk,
   type HostRuntimeBridgeApi,
   type HostViewContext,
   type PluginSettingsTarget,
-  type PluginUiSdk,
 } from '@/host/PluginUiSdk';
 import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
-import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
+import { SettingsModal } from '@/host/SettingsModal';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { CLIENT_SLOTS_TOPICS, useClientSlotsBridge } from '@/host/useClientSlotsBridge';
 import { SESSION_DYNAMIC_PLUGIN_TOPICS, useSessionDynamicPlugins } from '@/host/useSessionDynamicPlugins';
@@ -44,21 +42,12 @@ import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, SlotSessionProvider, useSlotRegistry } from '@/slots/SlotRegistry';
 
-import type { PrincipalDto } from '@/generated/PrincipalDto';
+import { canOpen, inactiveSection, targetOf } from '@/host/settings/catalog';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
 
-/**
- * Pure Host UI Assembler Shell (Zero Business Domain Imports).
- *
- * Strictly owns the 5 Host responsibilities:
- * 1. Plugin lifecycle management (`host:plugins`)
- * 2. Dynamic UI & Settings assembly from `/api/v1/ui/assembly` (`SettingsModal` +
- *    dynamic plugin nav views, sidebar widgets, rightbar tabs, slots, and command palette)
- * 3. Event-driven inter-plugin communication (`HostEventRouteInspector` + `PluginUiSdk.events`)
- * 4. Isolated dynamic route registration & inspection (`/api/v1/p/{plugin_id}/*`)
- * 5. Security, tenants, users, RBAC, and audit (`HostSecurityAdminPanel`)
- */
+
 export function HostAppShell(): React.JSX.Element {
   return <HostBootstrap>{session => <MountedShell {...session} />}</HostBootstrap>;
 }
@@ -75,12 +64,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
   const [overlayId, setOverlayId] = useState<string>();
   const assemblyRef = useRef(assembly);
-  const setActiveViewId = useCallback((id: string) => {
-    const view = assemblyRef.current.views.find((v) => v.full_view_id === id);
-    const standalone = view && isStandalone(view);
-    setOverlayId(standalone ? id : undefined);
-    if (!standalone) setCanvas(id);
-  }, []);
   const overlay = assembly.views.find((v) => v.full_view_id === overlayId && isStandalone(v));
   const closeOverlay = useCallback(() => setOverlayId(undefined), []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -88,7 +71,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<PluginSettingsTarget>();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('general');
+  const [settingsCategory, setSettingsCategory] = useState('general');
   const [notice, setNotice] = useState<string | null>(null);
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -114,25 +97,39 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     setNotice(msg);
   }, []);
 
-  const openSettings = useCallback((cat?: string, target?: PluginSettingsTarget) => {
-    const valid: SettingsCategoryId[] = [
-      'general',
-      'models',
-      'agent-loop',
-      'workspace',
-      'skills-mcp',
-      'security',
-      'inspector',
-      'extensions',
-    ];
-    const resolved = valid.includes(cat as SettingsCategoryId)
-      ? (cat as SettingsCategoryId)
-      : 'general';
+  const [inactive, setInactive] = useState<ReturnType<typeof inactiveSection>>();
+  const openSettings = useCallback((cat = 'general', target?: PluginSettingsTarget, plugin?: InstalledPluginDto) => {
+    if (!target && (cat === 'skills-mcp' || cat === 'extensions')) {
+      if (canOpen('host:plugins', assemblyRef.current.host_access)) {
+        setOverlayId(undefined);
+        setCanvas('host:plugins');
+        return;
+      }
+    }
+    setInactive(plugin ? inactiveSection(plugin) : undefined);
     setSettingsTarget(target);
-    setSettingsCategory(resolved);
+    setSettingsCategory(cat);
+    setPaletteOpen(false);
     setSettingsOpen(true);
   }, []);
+  const configure = useCallback((plugin: InstalledPluginDto) => {
+    const section = assemblyRef.current.settings_sections.find(s => s.plugin_id === plugin.id);
+    if (!section && plugin.enabled) return;
+    openSettings('plugin', { viewId: targetOf(section ?? inactiveSection(plugin)), tab: '' },
+      section ? undefined : plugin);
+  }, [openSettings]);
 
+  const setActiveViewId = useCallback((id: string) => {
+    if (['host:settings', 'host:security', 'host:inspector'].includes(id)) {
+      openSettings(id === 'host:settings' ? 'general' : id.slice(5));
+      return;
+    }
+    if (!canOpen(id, assemblyRef.current.host_access)) return;
+    const view = assemblyRef.current.views.find((v) => v.full_view_id === id);
+    const standalone = view && isStandalone(view);
+    setOverlayId(standalone ? id : undefined);
+    if (!standalone) setCanvas(id);
+  }, [openSettings]);
   const applyAssembly = useCallback(
     (next: UiAssemblyDto) => {
       setAssembly(next);
@@ -142,7 +139,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         next.views.some((v) => v.full_view_id === id && isStandalone(v)) ? id : undefined,
       );
       setCanvas((current) => {
-        if (current.startsWith('host:') || canvas.some((v) => v.full_view_id === current)) {
+        if ((current === 'host:plugins' && canOpen(current, next.host_access)) || canvas.some((v) => v.full_view_id === current)) {
           return current;
         }
         return canvas[0]?.full_view_id ?? 'host:plugins';
@@ -165,7 +162,18 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     }
   }, [applyAssembly]);
 
-  const canInspectHostEvents = principal?.permissions.some(
+  const grants = JSON.stringify([principal?.role, principal?.permissions.slice().sort()]);
+  const previousGrants = useRef(grants);
+  useLayoutEffect(() => {
+    if (previousGrants.current === grants) return;
+    previousGrants.current = grants;
+    // Discard drafts and stop exposing protected content before the new projection arrives.
+    applyAssembly({ ...assemblyRef.current, settings_sections: [], host_access: undefined });
+    setInactive(undefined);
+    void refreshAssembly();
+  }, [applyAssembly, grants, refreshAssembly]);
+
+  const canInspectHostEvents = assembly.host_access?.can_inspect_events ?? principal?.permissions.some(
     permission => permission === '*' || permission === 'host:events:inspect',
   ) ?? false;
   const handleClientSlotsFrame = useClientSlotsBridge(canInspectHostEvents, activeScopeKey, slotRegistry, true);
@@ -186,7 +194,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         const id = frame.payload.plugin_id;
         const prev = assemblyRef.current;
         const keep = (item: {plugin_id:string}) => item.plugin_id !== id;
-        applyAssembly({active_plugins:prev.active_plugins.filter(p => p !== id),
+        applyAssembly({...prev,active_plugins:prev.active_plugins.filter(p => p !== id),
           views:prev.views.filter(keep),slots:prev.slots.filter(keep),
           commands:prev.commands.filter(keep),settings_sections:prev.settings_sections.filter(keep)});
       }
@@ -255,14 +263,15 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   useEffect(() => {
-    if (overlayId || settingsOpen) return;
+    if (settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.isComposing || (overlayId && e.key !== ',')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        setSettingsOpen(true);
+        openSettings();
       } else if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleRightbar(sessionKey);
@@ -270,10 +279,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sessionKey, toggleRightbar, overlayId, settingsOpen]);
+  }, [sessionKey, toggleRightbar, overlayId, settingsOpen, openSettings]);
 
   const toggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
-  const openPalette = useCallback(() => setPaletteOpen(true), []);
 
   const handleDragLeft = useCallback((delta: number) => {
     setLeftWidth((prev) => {
@@ -312,7 +320,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       onOpenFile: handleOpenFile,
       onOpenChanges: handleOpenChanges,
       onOpenSettings: openSettings,
-      onOpenCommandPalette: openPalette,
+      onOpenCommandPalette: showPalette,
       onNavigateView: setActiveViewId,
       onNotify: showNotice,
       onAssemblyChanged: refreshAssembly,
@@ -321,8 +329,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       handleOpenChanges,
       handleOpenFile,
       handleToggleRightbar,
-      openPalette,
+      showPalette,
       openSettings,
+      setActiveViewId,
       principal,
       refreshAssembly,
       rightbarDock.expanded,
@@ -360,37 +369,17 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         keywords: 'rightbar files diff terminal split sidebar',
         run: () => toggleRightbar(sessionKey),
       },
-      {
-        id: 'host:plugins',
-        group: 'Host Platform',
-        label: 'Open Plugin Hub',
-        keywords: 'plugins market wasm mcp native',
-        run: () => setActiveViewId('host:plugins'),
-      },
-      {
-        id: 'host:settings',
-        group: 'Host Platform',
-        label: 'Open Unified Settings',
-        keywords: 'settings config schema secrets theme language',
-        run: () => openSettings('general'),
-      },
-      {
-        id: 'host:security',
-        group: 'Host Platform',
-        label: 'Open Security, Tenants & RBAC',
-        keywords: 'security tenants users roles api keys audit',
-        run: () => openSettings('security'),
-      },
-      {
-        id: 'host:inspector',
-        group: 'Host Platform',
-        label: 'Open Event Bus & Route Inspector',
-        keywords: 'events bus routes inspector',
-        run: () => openSettings('inspector'),
-      },
+      ...([
+        ['plugins', t('settings.cat.plugins'), '插件 市场 plugins market wasm mcp native'],
+        ['settings', t('settings.title'), '设置 配置 外观 语言 settings config schema secrets theme language'],
+        ['security', t('settings.cat.security'), '用户 权限 security tenants users roles api keys audit'],
+        ['inspector', t('settings.cat.inspector'), '事件 路由 events bus routes inspector'],
+      ] as const).map(([id, label, keywords]) => ({
+        id: 'host:' + id, label, keywords, group: 'Host Platform', run: () => setActiveViewId('host:' + id),
+      })),
     );
-    return items;
-  }, [assembly.commands, openSettings, sessionKey, showNotice, t, toggleRightbar]);
+    return items.filter(item => canOpen(item.id, assembly.host_access));
+  }, [assembly.commands, assembly.host_access, setActiveViewId, sessionKey, showNotice, t, toggleRightbar]);
 
   const activePluginView: UiAssemblyViewDto | undefined = useMemo(
     () => assembly.views.find((v) => v.full_view_id === activeViewId),
@@ -402,37 +391,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     [assembly.active_plugins],
   );
 
-  const principalRef = useRef<PrincipalDto | null>(null);
-  principalRef.current = principal;
-  const refreshAssemblyRef = useRef(refreshAssembly);
-  refreshAssemblyRef.current = refreshAssembly;
-  const showNoticeRef = useRef(showNotice);
-  showNoticeRef.current = showNotice;
-  const sdkCacheRef = useRef<Map<string, PluginUiSdk>>(new Map());
-
-  const makeSdk = useCallback((pluginId: string): PluginUiSdk => {
-    const existing = sdkCacheRef.current.get(pluginId);
-    if (existing) return existing;
-    const created = createPluginUiSdk(pluginId, {
-      getPrincipal: () => principalRef.current,
-      getActivePlugins: () => assemblyRef.current.active_plugins,
-      navigate: (viewId) => setActiveViewId(viewId),
-      notify: (msg) => showNoticeRef.current(msg),
-      onSettingsUpdated: () => void refreshAssemblyRef.current(),
-    });
-    sdkCacheRef.current.set(pluginId, created);
-    return created;
-  }, []);
-
-  // Remove revoked actions and their SDK before the newly active UI can be painted.
-  useLayoutEffect(() => {
-    const active = new Set(assembly.active_plugins);
-    for (const [id, sdk] of sdkCacheRef.current) {
-      if (active.has(id)) continue;
-      disposePluginUiSdk(sdk);
-      sdkCacheRef.current.delete(id);
-    }
-  }, [assembly.active_plugins]);
+  const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice, refreshAssembly);
 
   useLayoutEffect(() => {
     syncPluginUiSlots(
@@ -593,7 +552,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           <div className="sidebar-footer-v2">
             <SlotHost name="sidebar.footer" props={{}} />
             <div className="sidebar-footer-actions">
-              <button
+              {assembly.host_access?.can_inspect_plugins && <button
                 type="button"
                 data-testid="nav-host:plugins"
                 className={`nav-btn compact ${activeViewId === 'host:plugins' ? 'active' : ''}`}
@@ -601,7 +560,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
               >
                 <Boxes size={14} />
                 <span>{t('shell.plugins')}</span>
-              </button>
+              </button>}
               <button
                 type="button"
                 data-testid="nav-host:settings"
@@ -704,6 +663,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           )}
 
           <HostCanvasRenderer
+            onConfigure={configure}
             activeViewId={activeViewId}
             activePluginView={activePluginView}
             assembly={assembly}
@@ -748,6 +708,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       {shellContent}
       <SettingsModal
         open={settingsOpen}
+        inactiveSection={inactive}
+        makeSdk={makeSdk}
+        access={assembly.host_access}
         initialCategory={settingsCategory}
         initialTarget={settingsTarget}
         sections={assembly.settings_sections}
@@ -756,6 +719,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         onClose={() => {
           setSettingsOpen(false);
           setSettingsTarget(undefined);
+          setInactive(undefined);
         }}
         onNavigateView={setActiveViewId}
         onNotify={showNotice}

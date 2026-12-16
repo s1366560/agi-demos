@@ -1,22 +1,19 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type ComponentType } from 'react';
 import type { TerminalClientFrame } from '@agistack/plugin-contracts/generated/TerminalClientFrame';
 import type { TerminalServerFrame } from '@agistack/plugin-contracts/generated/TerminalServerFrame';
 import type { ConnectExecdRequest } from '@agistack/mcp-contracts/generated/ConnectExecdRequest';
 import type { McpServerSummaryDto } from '@agistack/mcp-contracts/generated/McpServerSummaryDto';
 import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
 import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/SessionSearchHitDto';
-import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
 import type { createFileClient } from './fileClient';
 
 export interface SessionNavigation {
+  readonly SessionMenu: ComponentType<{ id: string }>;
   readonly sessions: readonly string[];
   readonly sessionSummaries: Readonly<Record<string, SessionSummaryDto>>;
   readonly activeSessionId: string | null;
   search(query: string): Promise<SessionSearchHitDto[]>;
   handleNewSession(root?: string): Promise<void>;
-  handleRenameSession(id: string, title: string): Promise<void>;
-  handleUpdateSessionMeta(id: string, patch: Partial<UpdateSessionMetaRequest>): Promise<void>;
-  handleDeleteSession(id: string): Promise<void>;
   selectAndHydrate(id: string): Promise<void>;
 }
 
@@ -29,7 +26,10 @@ export interface TerminalSocket {
 export interface WorkspacePorts {
   readonly files: ReturnType<typeof createFileClient>;
   readonly terminal: (id: string, receive: (frame: TerminalServerFrame) => void, status: (connected: boolean) => void) => TerminalSocket;
-  readonly mcp: { mountExecd(request: ConnectExecdRequest): Promise<McpServerSummaryDto> } | null;
+  readonly mcp: {
+    execdModes(): Promise<string[]>;
+    mountExecd(request: ConnectExecdRequest): Promise<Pick<McpServerSummaryDto, 'name' | 'tool_count'>>;
+  } | null;
   readonly pickWorkspace?: () => Promise<string | null>;
   readonly pickWorkspaceFolders?: () => Promise<string[]>;
   readonly openPathInApp?: (path: string, application?: string) => Promise<boolean>;

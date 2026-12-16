@@ -90,6 +90,11 @@ async fn cloud_profile_does_not_register_or_activate_plugin_tools() {
     let pm = super::test_support::boot_packaged_profile(HostProfile::Cloud, &dir).await;
     let kernel = pm.kernel();
     let assembly = pm.ui_assembly().await;
+    // Workspace tools in Cloud have a plugin editor, but no directory manager.
+    assert!(assembly.settings_sections.iter().all(|section| {
+        section.category.as_deref() != Some("workspace")
+            || section.placement.as_deref() == Some("plugin")
+    }));
     assert!(!assembly
         .active_plugins
         .iter()
@@ -301,6 +306,12 @@ async fn cloud_profile_rejects_stdio_mcp_and_local_execd_across_all_entry_points
         desktop_dir.join("mcp_servers.json"),
     )));
     desktop_pm.bootstrap_all(&[MCP_PLUGIN_ID.to_string()]).await;
+    let (st, actions) =
+        call_plugin_json(&desktop_kernel, MCP_PLUGIN_ID, "GET", "/capabilities", None).await;
+    assert_eq!(st, 200);
+    assert_eq!(actions["can_manage"], true);
+    assert_eq!(actions["transports"], json!(["stdio", "http", "ws"]));
+    assert_eq!(actions["execd_modes"], json!(["local", "docker", "ssh"]));
     let (st, err_val) = call_plugin_json(
         &desktop_kernel,
         MCP_PLUGIN_ID,

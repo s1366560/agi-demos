@@ -177,6 +177,9 @@ pub struct ConfigureLlmProviderResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/generated/")]
 pub struct LlmRouterStatusDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_configure: Option<bool>,
     pub provider: String,
     pub provider_name: String,
     pub logo_url: Option<String>,

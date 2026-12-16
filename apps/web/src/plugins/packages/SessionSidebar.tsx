@@ -8,5 +8,6 @@ const Tree = lazy(() => import('@agistack/dev-workspace-ui/sidebar').then(m => (
 export function SessionSidebar({ sdk, host }: ClientPluginViewProps) {
   const workspace = useWorkspaceRuntime();
   const navigation = useSessionNavigation(sdk);
-  return workspace ? <Tree navigation={navigation} host={host} /> : <SessionNavigator sdk={sdk} />;
+  return workspace ? <Tree navigation={navigation} host={host} /> : <SessionNavigator
+    sdk={sdk} actions={navigation} openChat={() => host.onNavigateView('agistack.agent-runtime:chat')} />;
 }

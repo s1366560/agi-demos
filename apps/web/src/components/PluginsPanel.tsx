@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, RefreshCw } from 'lucide-react';
 
-import { PluginInstalledTab } from '@/components/PluginInstalledTab';
+import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
 import {
   PluginCustomInstallTab,
@@ -10,6 +10,7 @@ import {
 } from '@/components/PluginOpsTabs';
 import { syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { useI18n } from '@/i18n/localeRuntime';
+import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
@@ -20,21 +21,23 @@ import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
-import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
 
 type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagnostics';
 
 export function PluginsPanel({
   onOpenPlugins,
   onAssemblyChanged,
-}: {
+  access, onConfigure, sections,
+}: PluginEditorOptions & {
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
   const { t } = useI18n();
   const registry = useSlotRegistry();
-  const [subTab, setSubTab] = useState<PluginSubTab>('market');
-  const [overview, setOverview] = useState<PluginOverviewDto | null>(null);
+  const [subTab, setSubTab] = useState<PluginSubTab>('installed');
+  const manage = !!access.can_manage_plugins;
+  const selectedTab = manage ? subTab : 'installed';
+  const [overview, setOverview] = useState<Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>> | null>(null);
   const [market, setMarket] = useState<MarketSearchResponseDto | null>(null);
   const [indexes, setIndexes] = useState<MarketIndexConfigDto[]>([]);
   const [exemptions, setExemptions] = useState<CompatibilityExemptionDto[]>([]);
@@ -48,64 +51,82 @@ export function PluginsPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadMarket = useCallback(
-    async (q = query, cat = category, s = sort) => {
-      const res = await hostApiClient.searchPluginMarket({
-        q: q.trim() || undefined,
-        category: cat === 'all' ? undefined : cat,
-        sort: s,
+  const overviewRequest = useRef(0);
+  const marketRequest = useRef(0);
+  const activeTab = useRef(selectedTab);
+  activeTab.current = selectedTab;
+
+  const loadMarket = useCallback(async () => {
+    const request = ++marketRequest.current;
+    try {
+      const result = await hostApiClient.searchPluginMarket({
+        q: query.trim() || undefined,
+        category: category === 'all' ? undefined : category,
+        sort,
       });
-      setMarket(res);
-    },
-    [category, query, sort],
-  );
+      if (request === marketRequest.current) setMarket(result);
+    } catch (err) {
+      if (request === marketRequest.current) setError(String(err));
+    }
+  }, [category, query, sort]);
 
   const loadAll = useCallback(async () => {
+    const request = ++overviewRequest.current;
+    const tab = activeTab.current;
     setLoading(true);
     try {
       setError(null);
-      const [ov, mkt, idxs, ex, lg, diag] = await Promise.all([
-        hostApiClient.getPluginsOverview(),
-        hostApiClient.searchPluginMarket({
-          q: query.trim() || undefined,
-          category: category === 'all' ? undefined : category,
-          sort,
-        }),
-        hostApiClient.listMarketIndexes().catch(() => [] as MarketIndexConfigDto[]),
-        hostApiClient.listPluginExemptions().catch(() => [] as CompatibilityExemptionDto[]),
-        hostApiClient.listPluginLogs({ limit: 80 }).catch(() => [] as PluginLogEntryDto[]),
-        hostApiClient.getPluginDiagnostics().catch(() => null),
-      ]);
+      const ov = await hostApiClient.getPluginsOverview();
+      if (request !== overviewRequest.current) return;
       setOverview(ov);
-      setMarket(mkt);
-      setIndexes(idxs);
-      setExemptions(ex);
-      setLogs(lg);
-      setDiagnostics(diag);
-      // An embedded panel can finish after the host's richer assembly has loaded.
+      // The full Host assembly owns slots when this panel is embedded in the shell.
       if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
+      if (tab === 'custom' || tab === 'market' || tab === 'diagnostics') {
+        const next = await hostApiClient.getPluginDiagnostics().catch(() => null);
+        if (request !== overviewRequest.current) return;
+        setDiagnostics(next);
+      }
+      if (tab === 'diagnostics') {
+        const [idxs, ex, lg] = await Promise.all([
+          hostApiClient.listMarketIndexes(), hostApiClient.listPluginExemptions(),
+          hostApiClient.listPluginLogs({ limit: 80 }),
+        ]);
+        if (request !== overviewRequest.current) return;
+        setIndexes(idxs);
+        setExemptions(ex);
+        setLogs(lg);
+      }
     } catch (err) {
-      setError(String(err));
+      if (request === overviewRequest.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (request === overviewRequest.current) setLoading(false);
     }
-  }, [category, onAssemblyChanged, onOpenPlugins, query, registry, sort]);
+  }, [onAssemblyChanged, onOpenPlugins, registry]);
 
+  // The settings dialog can save a different instance (including an inactive
+  // one) while this panel remains mounted. Refresh the overview with each new
+  // assembly so lifecycle actions use its current profile version.
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    return () => { overviewRequest.current++; };
+  }, [loadAll, selectedTab, sections]);
+
+  useEffect(() => {
+    if (selectedTab === 'market') void loadMarket();
+    return () => { marketRequest.current++; };
+  }, [loadMarket, selectedTab]);
 
   const hasRunningTask = (overview?.tasks ?? []).some(
     (t) => t.status === 'pending' || t.status === 'running',
   );
   useEffect(() => {
-    if (!hasRunningTask) return;
-    const timer = setInterval(() => {
+    if (!hasRunningTask || loading) return;
+    const timer = setTimeout(() => {
       void loadAll();
       void onAssemblyChanged?.();
     }, 600);
-    return () => clearInterval(timer);
-  }, [hasRunningTask, loadAll, onAssemblyChanged]);
+    return () => clearTimeout(timer);
+  }, [hasRunningTask, loading, loadAll, onAssemblyChanged]);
 
   const handleInstall = async (request: PluginInstallRequestDto): Promise<void> => {
     try {
@@ -127,44 +148,33 @@ export function PluginsPanel({
   ): Promise<void> => {
     try {
       setError(null);
-      const res = await hostApiClient.togglePlugin(pluginId, { enabled, cascade });
+      setNotice(null);
+      if (overview?.patchRevision == null) return;
+      const res = await hostApiClient.togglePlugin(pluginId, {
+        enabled, cascade, expected_patch_revision: overview.patchRevision,
+      });
       setNotice(
         `Plugin '${res.plugin_id}' ${res.enabled ? 'enabled' : 'disabled'} live (${res.affected_plugins.length} affected, ${res.needs_restart ? 'restart required' : 'zero restart'}).`,
       );
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
+      if (err instanceof HttpError && err.status === 409) {
+        await Promise.allSettled([loadAll(), onAssemblyChanged?.()]);
+        setError(t('plugin.toggleConflict'));
+        return;
+      }
       setError(String(err));
     }
   };
 
-  const handleSaveConfig = async (
-    pluginId: string, config: Record<string, unknown>, expectedRevision?: number,
-  ) => {
-    const res = await hostApiClient.updatePluginConfig(pluginId, { config, expected_revision: expectedRevision });
-    setNotice(`${res.plugin_id} · ${t(res.applied === false ? 'settings.pending' : 'common.saved')} · ${res.revision}`);
-    void loadAll();
-    void onAssemblyChanged?.().catch(() => setError(t('settings.refreshFailed')));
-    return res;
-  };
-
-  const handleUpdatePermissions = async (
-    pluginId: string,
-    grantedPermissions: string[],
-  ): Promise<void> => {
-    try {
-      setError(null);
-      const res = await hostApiClient.updatePluginPermissions(pluginId, {
-        granted_permissions: grantedPermissions,
-      });
-      setNotice(
-        `Updated capability grants for '${res.plugin_id}' (${res.granted_permissions.length} granted).`,
-      );
-      await loadAll();
-      await onAssemblyChanged?.();
-    } catch (err) {
-      setError(String(err));
-    }
+  const handleUpdatePermissions = async (pluginId: string, permissions: string[], revision: number) => {
+    setError(null);
+    await hostApiClient.updatePluginPermissions(pluginId, {
+      granted_permissions: permissions, expected_patch_revision: revision,
+    });
+    setNotice(t('common.saved'));
+    await Promise.allSettled([loadAll(), onAssemblyChanged?.()]);
   };
 
   const handleUpdate = async (pluginId: string): Promise<void> => {
@@ -220,7 +230,7 @@ export function PluginsPanel({
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <Boxes size={16} />
-          Plugin Hub &amp; Zero-Privilege Runtime
+          {t('settings.cat.plugins')}
         </span>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <SlotHost name="plugins.header" props={{}} />
@@ -242,9 +252,9 @@ export function PluginsPanel({
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} role="tablist">
         {(
           [
-            ['market', `Market (${market?.total ?? 0})`],
-            ['installed', `Installed (${overview?.plugins.length ?? 0})`],
-            ['custom', 'Custom Install'],
+            ['installed', `${t('plugin.installed')} (${overview?.plugins.length ?? 0})`],
+            ['market', t('plugin.market')],
+            ['custom', t('plugin.install')],
             [
               'tasks',
               activeTasksCount > 0
@@ -253,13 +263,13 @@ export function PluginsPanel({
             ],
             ['diagnostics', 'Indexes, Logs & Diagnostics'],
           ] as const
-        ).map(([id, label]) => (
+        ).filter(([id]) => manage || id === 'installed').map(([id, label]) => (
           <button
             key={id}
             type="button"
             role="tab"
-            aria-selected={subTab === id}
-            className={`btn sm ${subTab === id ? 'primary' : 'ghost'}`}
+            aria-selected={selectedTab === id}
+            className={`btn sm ${selectedTab === id ? 'primary' : 'ghost'}`}
             onClick={() => setSubTab(id)}
           >
             {label}
@@ -267,7 +277,7 @@ export function PluginsPanel({
         ))}
       </div>
 
-      {subTab === 'market' && (
+      {selectedTab === 'market' && (
         <PluginMarketTab
           market={market}
           loading={loading}
@@ -285,19 +295,22 @@ export function PluginsPanel({
         />
       )}
 
-      {subTab === 'installed' && (
+      {selectedTab === 'installed' && (
         <PluginInstalledTab
           plugins={overview?.plugins ?? []}
-          dependencyEdges={overview?.dependency_edges ?? []}
+          refreshing={loading}
+          patchRevision={overview?.patchRevision}
+          access={access}
+          sections={sections}
+          onConfigure={onConfigure}
           onToggle={handleToggle}
-          onSaveConfig={handleSaveConfig}
           onUpdatePermissions={handleUpdatePermissions}
           onUpdate={handleUpdate}
           onUninstall={handleUninstall}
         />
       )}
 
-      {subTab === 'custom' && (
+      {selectedTab === 'custom' && (
         <PluginCustomInstallTab
           onInspect={handleInspect}
           profile={diagnostics?.profile}
@@ -305,7 +318,7 @@ export function PluginsPanel({
         />
       )}
 
-      {subTab === 'tasks' && (
+      {selectedTab === 'tasks' && (
         <PluginTasksTab
           tasks={overview?.tasks ?? []}
           pendingRestarts={overview?.pending_restarts ?? []}
@@ -316,7 +329,7 @@ export function PluginsPanel({
         />
       )}
 
-      {subTab === 'diagnostics' && (
+      {selectedTab === 'diagnostics' && (
         <PluginDiagnosticsTab
           indexes={indexes}
           exemptions={exemptions}

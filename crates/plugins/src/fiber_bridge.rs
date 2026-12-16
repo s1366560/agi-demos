@@ -40,6 +40,8 @@ pub struct InstalledPluginView {
     pub ui_slots: Vec<PluginUiSlotSpec>,
     pub ui_commands: Vec<PluginUiCommandSpec>,
     pub settings_scope: SettingsScope,
+    #[serde(default)]
+    pub has_settings_view: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_schema: Option<Value>,
     pub ui_schema: Value,

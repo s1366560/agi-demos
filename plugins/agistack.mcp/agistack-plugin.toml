@@ -28,6 +28,7 @@ required = [
     "event:handle:mcp.server.connect",
     "event:handle:mcp.server.disconnect",
     "route:register:/servers*",
+    "route:register:/capabilities",
     "route:register:/execd/*",
     "secret:self",
     "ui:view",
@@ -89,6 +90,14 @@ description = "Handle authorized Bot requests"
 topic = "tools.catalog"
 priority = 35
 description = "Advertise live connected MCP server tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/capabilities"
+auth = "required"
+permission = "agistack.mcp:read"
+description = "List permitted MCP management actions"
 
 [[routes]]
 response_mode = "unary"

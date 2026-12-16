@@ -180,6 +180,8 @@ permission = "agistack.llm-router:configure"
 description = "Diagnose a saved model endpoint"
 
 [settings]
+placement = "settings"
+patch_fields = ["catalog_url", "auto_sync_catalog"]
 scope = "tenant"
 category = "models"
 secret_fields = ["api_key"]
@@ -188,6 +190,7 @@ secret_fields = ["api_key"]
 type = "object"
 
 [settings.schema.properties.api_key]
+x-secret-scope = ["provider", "base_url"]
 title = "API Key"
 type = "string"
 
@@ -225,12 +228,16 @@ label = "API Key"
 widget = "password"
 
 [settings.ui_schema.auto_sync_catalog]
+tab = "runtime"
+search_keywords = "启动时自动同步"
 label = "Auto-sync models.dev Metadata"
 
 [settings.ui_schema.base_url]
 label = "Custom Base URL (Optional)"
 
 [settings.ui_schema.catalog_url]
+tab = "runtime"
+search_keywords = "模型目录源地址"
 label = "Models.dev Data Source URL"
 
 [settings.ui_schema.model]

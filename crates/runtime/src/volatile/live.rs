@@ -98,7 +98,7 @@ impl SettingsRegistry {
             cell.value.store(Arc::clone(&snapshot.raw));
         }
         if initial != snapshot.raw {
-            cell.notify(&snapshot.raw);
+            cell.notify(&initial, &snapshot.raw);
         }
         Ok(())
     }

@@ -9,9 +9,7 @@ import {
   FolderPlus,
   HardDrive,
   Pencil,
-  Plug,
   Plus,
-  Server,
   X,
 } from 'lucide-react';
 
@@ -23,7 +21,6 @@ import {
 } from './workspaceUtils';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 
-import type { ConnectExecdRequest } from '@agistack/mcp-contracts/generated/ConnectExecdRequest';
 import type { CreateWorktreeRequest } from '@agistack/dev-workspace-contracts/generated/CreateWorktreeRequest';
 import type { DirectoryListResponse } from '@agistack/dev-workspace-contracts/generated/DirectoryListResponse';
 import { useWorkspaceStore } from '../activeWorkspace';
@@ -32,7 +29,7 @@ import { useFolderSelection, WorkspaceStagedFolders } from '../folders';
 import type { WorktreeDto } from '@agistack/dev-workspace-contracts/generated/WorktreeDto';
 import type { MillerDirectoryModalProps } from './MillerDirectoryModal';
 
-type ModalTab = 'local' | 'worktree' | 'remote';
+type ModalTab = 'local' | 'worktree';
 
 export function DirectoryDialog({
   open,
@@ -47,7 +44,7 @@ export function DirectoryDialog({
   onNotify,
 }: MillerDirectoryModalProps): React.JSX.Element | null {
   const scope = useWorkspaceStore((s) => s.workspaceInfo);
-  const { files: workspaceClient, mcp } = useWorkspacePorts();
+  const { files: workspaceClient } = useWorkspacePorts();
   const { t } = useI18n();
   const isAddFolder = mode === 'add-folder';
   const [tab, setTab] = useState<ModalTab>('local');
@@ -67,12 +64,6 @@ export function DirectoryDialog({
   const [worktrees, setWorktrees] = useState<WorktreeDto[]>([]);
   const [wtBranch, setWtBranch] = useState('');
   const [wtDir, setWtDir] = useState('');
-
-  // Remote execd tab state
-  const [execdName, setExecdName] = useState('');
-  const [execdMode, setExecdMode] = useState<'docker' | 'ssh' | 'local'>('docker');
-  const [execdTarget, setExecdTarget] = useState('');
-  const [execdWorkspace, setExecdWorkspace] = useState('/workspace');
 
   const {
     mountedSet, stagedPaths, toggleStagePath, effectiveTargets,
@@ -228,31 +219,6 @@ export function DirectoryDialog({
     }
   };
 
-  const handleConnectRemote = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault();
-    if (!execdName.trim() || !execdWorkspace.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const req: ConnectExecdRequest = {
-        name: execdName.trim(),
-        mode: execdMode,
-        target: execdTarget.trim() || null,
-        workspace_root: execdWorkspace.trim(),
-        binary_path: null,
-        call_timeout_ms: null,
-      };
-      if (!mcp) throw new Error('MCP plugin unavailable');
-      const mounted = await mcp.mountExecd(req);
-      onNotify(`Mounted remote execd workspace "${mounted.name}" (${mounted.tool_count} tools).`);
-      onClose();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const homePath = rightCol?.home_path ?? null;
   const crumbs = buildBreadcrumbs(selectedPath, homePath);
   const leftDirs = (leftCol?.entries ?? []).filter((e) => e.is_dir);
@@ -300,18 +266,6 @@ export function DirectoryDialog({
                 <FolderGit2 size={13} />
                 {t('workspace.tabWorktree')}
               </button>
-              {!isAddFolder && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'remote'}
-                  className={`miller-tab ${tab === 'remote' ? 'active' : ''}`}
-                  onClick={() => setTab('remote')}
-                >
-                  <Server size={13} />
-                  {t('workspace.tabRemote')}
-                </button>
-              )}
             </div>
             <button
               type="button"
@@ -658,50 +612,6 @@ export function DirectoryDialog({
               </button>
             </form>
           </div>
-        )}
-
-        {tab === 'remote' && !isAddFolder && (
-          <form className="miller-alt-body" onSubmit={(e) => void handleConnectRemote(e)}>
-            <div className="miller-alt-form-grid">
-              <input
-                type="text"
-                className="text-input"
-                placeholder="Mount name (e.g. prod-docker)"
-                value={execdName}
-                onChange={(e) => setExecdName(e.target.value)}
-              />
-              <select
-                aria-label="Remote execd mode"
-                className="select-input"
-                value={execdMode}
-                onChange={(e) => setExecdMode(e.target.value as 'docker' | 'ssh' | 'local')}
-              >
-                <option value="docker">Docker container</option>
-                <option value="ssh">SSH host</option>
-                <option value="local">Local execd</option>
-              </select>
-              <input
-                type="text"
-                className="text-input"
-                placeholder="Container ID or user@host"
-                value={execdTarget}
-                onChange={(e) => setExecdTarget(e.target.value)}
-              />
-              <input
-                type="text"
-                className="text-input mono"
-                placeholder="Remote workspace path"
-                value={execdWorkspace}
-                onChange={(e) => setExecdWorkspace(e.target.value)}
-              />
-            </div>
-            <div className="miller-footer-actions" style={{ marginTop: 12 }}>
-              <button type="submit" className="btn primary sm" disabled={busy}>
-                <Plug size={13} />
-                {t('workspace.tabRemote')}
-              </button>
-            </div>
-          </form>
         )}
       </div>
     </div>

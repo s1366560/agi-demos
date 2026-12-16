@@ -77,6 +77,7 @@ auth = "required"
 description = "Inspect active LSP server and detected languages"
 
 [settings]
+placement = "plugin"
 scope = "tenant"
 category = "workspace"
 secret_fields = []
@@ -102,6 +103,7 @@ command = ""
 language = ""
 
 [settings.ui_schema]
+search_keywords = "语言服务 自动检测 命令"
 
 [ui]
 views = []

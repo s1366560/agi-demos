@@ -1,0 +1,139 @@
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
+import { render, testSdk } from '../render';
+import { SessionSidebar } from '@/plugins/packages/SessionSidebar';
+import { ChatWorkbench } from '../views';
+
+afterEach(() => {
+  act(() => useSessionStore.getState().reset());
+  vi.unstubAllGlobals();
+});
+
+function setup() {
+  const store = useSessionStore.getState();
+  store.setActiveSession('a');
+  const actions = {onSend: vi.fn(), onSteer: vi.fn(), onCancel: vi.fn(), onFork: vi.fn()};
+  render(<ChatWorkbench {...actions} />);
+  return actions;
+}
+
+it('keeps plus focused on files, preserves drafts, and dismisses keyboard suggestions', () => {
+  const { onSend } = setup();
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, {target: {value: 'draft'}});
+  fireEvent.click(screen.getByTestId('composer-plus-btn'));
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect(screen.getByText('Attach file or image')).toBeInTheDocument();
+  fireEvent.keyDown(input, {key: 'Escape'});
+  expect(input).toHaveValue('draft');
+  fireEvent.change(input, {target: {value: '/'}});
+  expect(screen.getByTestId('slash-popover')).toBeInTheDocument();
+  expect(screen.queryByText('Attach file or image')).toBeNull();
+  expect(screen.queryByText('Reload workspace extensions')).toBeNull();
+  expect(screen.queryByText('Plan mode')).toBeNull();
+  fireEvent.keyDown(input, {key: 'Escape'});
+  expect(screen.queryByRole('listbox')).toBeNull();
+  fireEvent.keyDown(input, {key: 'Enter', shiftKey: true});
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it.each(['/plan', '/execute', '/reload'])('does not forward unavailable %s commands to the model', async (command) => {
+  const { onSend, onSteer } = setup();
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, {target: {value: command}});
+  await act(async () => fireEvent.keyDown(input, {key: 'Enter'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Send'}));
+  expect(onSend).not.toHaveBeenCalled();
+  expect(onSteer).not.toHaveBeenCalled();
+  expect(input).toHaveValue(command);
+});
+
+it('isolates presets, does not expose inherited model identifiers and blocks unresolved presets', () => {
+  const store = useSessionStore.getState();
+  store.setPresets([{id: 'preset', name: 'special', display_name: 'Special', model: 'inherit',
+    max_iterations: 3, can_spawn: false, allowed_tools: []}]);
+  setup();
+  fireEvent.click(screen.getByRole('button', {name: 'Session options'}));
+  expect(screen.queryByText(/inherit/)).toBeNull();
+  fireEvent.change(screen.getByLabelText(/Agent preset/), {target: {value: 'preset'}});
+  expect(screen.getByRole('button', {name: /Session options.*Special/})).toBeInTheDocument();
+  act(() => store.setActiveSession('b'));
+  expect(screen.getByRole('button', {name: 'Session options'})).toBeInTheDocument();
+  act(() => { store.setActiveSession('a'); store.setPresets([]); });
+  fireEvent.change(screen.getByRole('textbox'), {target: {value: 'test'}});
+  expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Unavailable preset');
+});
+
+it('does not read files dropped onto a modal over chat', () => {
+  setup();
+  render(<dialog open aria-modal="true"><input aria-label="Settings search" /></dialog>);
+  const target = screen.getByLabelText('Settings search');
+  const reader = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(() => {});
+  try {
+    const dataTransfer = { types: ['Files'], files: [new File(['text'], 'a.txt')] };
+    fireEvent.dragEnter(target, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+    expect(reader).not.toHaveBeenCalled();
+  } finally {
+    reader.mockRestore();
+  }
+});
+
+it('blocks Enter and clicks during upload, and stages delayed files only on the originating session', async () => {
+  let finish!: (response: Response) => void;
+  const upload = new Promise<Response>(resolve => { finish = resolve; });
+  const fetch = vi.fn(async () => upload);
+  vi.stubGlobal('fetch', fetch);
+  const { onSend } = setup();
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, {target: {value: 'original'}});
+  fireEvent.change(screen.getByLabelText('Attach local file'), {
+    target: { files: [new File(['text'], 'a.txt', {type: 'text/plain'})] },
+  });
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
+  fireEvent.keyDown(input, {key: 'Enter'});
+  expect(onSend).not.toHaveBeenCalled();
+  const store = useSessionStore.getState();
+  act(() => store.setActiveSession('b'));
+  fireEvent.change(screen.getByRole('textbox'), {target: {value: 'other'}});
+  await act(async () => finish(new Response(JSON.stringify({
+    session_id: 'a', id: 'att', filename: 'a.txt', mime_type: 'text/plain',
+  }), {status: 200, headers: {'content-type': 'application/json'}})));
+  expect(screen.queryByText('a.txt')).toBeNull();
+  expect(screen.getByRole('textbox')).toHaveValue('other');
+  act(() => store.setActiveSession('a'));
+  expect(await screen.findByText('a.txt')).toBeInTheDocument();
+  await act(async () => fireEvent.keyDown(screen.getByRole('textbox'), {key: 'Enter'}));
+  expect(onSend).toHaveBeenCalledWith('original', ['att']);
+});
+
+it('opens chat and exposes the same session menu with the workspace plugin disabled', () => {
+  const state = useSessionStore.getState();
+  state.setSessions(['a', 'b']);
+  state.updateSessionTitle('a', 'Current');
+  state.updateSessionTitle('b', 'Other');
+  state.setActiveSession('a');
+  const navigate = vi.fn();
+  render(<SessionSidebar sdk={testSdk('agent-runtime')} host={{
+    principal: null, sidebarOpen: true, rightbarOpen: false,
+    onToggleSidebar: vi.fn(), onToggleRightbar: vi.fn(),
+    onOpenFile: vi.fn(), onOpenChanges: vi.fn(), onOpenSettings: vi.fn(),
+    onOpenCommandPalette: vi.fn(), onNavigateView: navigate,
+    onNotify: vi.fn(), onAssemblyChanged: vi.fn(),
+  }} />);
+  const manage = screen.getByRole('button', {name: 'Manage Other'});
+  fireEvent.click(manage);
+  expect(screen.getByRole('button', {name: 'Pin'})).toHaveFocus();
+  expect(screen.getByRole('button', {name: 'Rename'})).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Archive'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
+  expect(screen.getByText('Permanently delete “Other”?')).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByRole('button', {name: 'Cancel'}), {key: 'Escape'});
+  expect(manage).toHaveFocus();
+  expect(navigate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'Other'}));
+  expect(navigate).toHaveBeenCalledWith('agistack.agent-runtime:chat');
+});

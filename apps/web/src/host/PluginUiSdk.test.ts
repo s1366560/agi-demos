@@ -1,9 +1,13 @@
+import { renderHook } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { useHostPluginSdk } from '@/host/useHostPluginSdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clientPluginRegistry,
   createPluginUiSdk,
   disposePluginUiSdk,
+  forSettingsEditor,
   type ClientPluginProviderProps,
 } from '@/host/PluginUiSdk';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -41,6 +45,38 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
     globalThis.fetch = origFetch;
     vi.restoreAllMocks();
+  });
+
+  it('retires shared SDKs and editor subscriptions on a real access change only', async () => {
+    const principal: PrincipalDto = {
+      user_id: 'a', tenant_id: 't', email: 'example@test.local', role: 'member',
+      permissions: ['demo:read', 'demo:write'], auth_method: 'jwt',
+    };
+    const hook = renderHook((p: PrincipalDto) =>
+      useHostPluginSdk(['demo'], p, vi.fn(), vi.fn(), vi.fn())('demo'),
+      { initialProps: principal, wrapper: StrictMode });
+    const original = hook.result.current;
+    const editor = forSettingsEditor(original);
+    hook.rerender({ ...principal, permissions: [...principal.permissions].reverse() });
+    await Promise.resolve();
+    expect(hook.result.current).toBe(original);
+    expect(editor.auth.getPrincipal()).toBeTruthy();
+    hook.rerender({ ...principal, permissions: ['demo:read'] });
+    expect(hook.result.current).not.toBe(original);
+    expect(editor.auth.getPrincipal()).toBeNull();
+    await expect(editor.settings.get()).rejects.toThrow();
+    const current = hook.result.current;
+    hook.unmount();
+    await Promise.resolve();
+    expect(current.auth.getPrincipal()).toBeNull();
+  });
+
+  it('does not advance a settings draft after a write with an unconfirmed profile version', async () => {
+    const response = { plugin_id: 'demo', config: {}, revision: 2 };
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json(response));
+    await expect(hostApiClient.updatePluginConfig('demo', {
+      config: {}, expected_revision: 1, expected_patch_revision: 4,
+    })).rejects.toThrow('Unconfirmed profile revision');
   });
 
   it('fetches plugin config directly via GET /api/v1/plugins/{id}/config and fails closed on 403 without calling getUiAssembly', async () => {
@@ -101,16 +137,34 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
       getPrincipal: () => principal, navigate: vi.fn(), notify: vi.fn(),
     });
     const read = vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
-      plugin_id: 'demo.plugin', config: { limit: 1 }, revision: 3,
+      plugin_id: 'demo.plugin', config: { limit: 1 }, revision: 3, patchRevision: 7,
     });
     const write = vi.spyOn(hostApiClient, 'updatePluginConfig').mockRejectedValue(new HttpError(409, ''));
     await sdk.settings.get();
     await expect(sdk.settings.update({ limit: 2 })).rejects.toMatchObject({ status: 409 });
-    expect(write).toHaveBeenCalledWith('demo.plugin', { config: { limit: 2 }, expected_revision: 3 });
+    expect(write).toHaveBeenCalledWith('demo.plugin', { config: { limit: 2 }, expected_revision: 3, expected_patch_revision: 7 });
     principal.user_id = 'b';
     await expect(sdk.settings.update({ limit: 2 })).rejects.toThrow(/account changed/);
     expect(write).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates editor revisions from the same plugin in another view and shares disposal', async () => {
+    const sdk = createPluginUiSdk('example', {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    });
+    const editor = forSettingsEditor(sdk);
+    vi.spyOn(hostApiClient,'getPluginConfigVersioned')
+      .mockResolvedValueOnce({plugin_id:'example',config:{},revision:1,patchRevision:4})
+      .mockResolvedValueOnce({plugin_id:'example',config:{},revision:2,patchRevision:9});
+    const put = vi.spyOn(hostApiClient,'updatePluginConfig').mockRejectedValue(new HttpError(409,''));
+    await editor.settings.get();
+    await sdk.settings.get();
+    await expect(editor.settings.update({limit:1})).rejects.toMatchObject({status:409});
+    expect(put).toHaveBeenCalledWith('example',{config:{limit:1},expected_revision:1,expected_patch_revision:4});
+    disposePluginUiSdk(sdk);
+    await expect(editor.settings.get()).rejects.toThrow();
+    expect(editor.routes).toBe(sdk.routes);
   });
 
   it('builds strictly contained routes.wsUrl and rejects traversal attempts', () => {
