@@ -30,31 +30,34 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         observations[profile.as_str()] = json!({
             "ptc_seam":events.has_handler("host.ptc.eval"),
             "fs_catalog_seam":events.has_handler("host.fs.catalog"),
+            "sandbox_seam":events.has_handler("host.sandbox.tool_exec"),
             "workspace":events.has_handler("workspace.snapshot"),
-            "acp":events.has_handler("bot.acp.v1"),
             "mcp_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.mcp:mcp"),
         });
         // ACP shares the headless YAML, but not its persisted override.
         if profile == HostProfile::Headless {
             manager
-                .toggle_plugin("agistack.tools-workspace", false, false)
+                .toggle_plugin("agistack.agent-runtime", false, false)
                 .await
                 .unwrap();
-            assert!(!events.has_handler("tools.bot.root"));
+            assert!(!events.has_handler("agent.command.authorize"));
         }
         kernel.dispose().await;
     }
     assert_eq!(
         observations,
         json!({
-            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":true,"mcp_view":true},
-            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":true,"acp":true,"mcp_view":true},
-            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":false,"mcp_view":false},
-            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":false,"mcp_view":false},
+            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":true},
+            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":true,"mcp_view":true},
+            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":false},
+            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"workspace":false,"mcp_view":false},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
-    assert!(!reopened.kernel().events().has_handler("tools.bot.root"));
+    assert!(!reopened
+        .kernel()
+        .events()
+        .has_handler("agent.command.authorize"));
     reopened.kernel().dispose().await;
 }
 

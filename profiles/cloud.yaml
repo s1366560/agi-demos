@@ -2,10 +2,8 @@
 profile: cloud
 plugins:
   - agistack.llm-router
-  - agistack.tools-workspace
   - agistack.agent-runtime
   - agistack.mcp
-  - agistack.bot-acp
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

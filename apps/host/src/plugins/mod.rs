@@ -25,6 +25,7 @@ pub mod orchestration;
 pub mod plan_todo;
 mod provider_migration;
 mod ptc_seam;
+mod sandbox_seam;
 #[cfg(test)]
 pub mod skills_workflows;
 #[cfg(test)]
@@ -54,7 +55,6 @@ use self::agent_runtime::AgentRuntimeFactory;
 use self::dev_workspace::DevWorkspaceFactory;
 use agistack_llm_router::LlmRouterFactory;
 use agistack_mcp_plugin::McpClientFactory;
-use agistack_tools_workspace::WorkspaceToolsFactory;
 
 // ---------------------------------------------------------------------------
 // Packaged Plugin Registration (ZERO privileged handles!)
@@ -94,13 +94,17 @@ pub struct PackagedPluginsInput {
 /// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
 /// `agistack.memory-graph`, `agistack.orchestration`, `agistack.skills-rules`,
 /// `agistack.workflows`, `agistack.bot`, `agistack.bot-agent-bridge`,
-/// `agistack.browser`, `agistack.cua`, `agistack.lsp`) are distributed and
-/// installed independently via the Plugin Market (`.agipkg`).
+/// `agistack.bot-acp`, `agistack.tools-workspace`, `agistack.browser`,
+/// `agistack.cua`, `agistack.lsp`) are distributed and installed independently
+/// via the Plugin Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
     let _ = (
         &input.runtime_profile,
         &input.state_persistence,
         &input.schedule_persistence,
+        &input.default_timeout_ms,
+        &input.enforce_docker_sandbox,
+        &input.docker_hardening,
     );
     ptc_seam::register_host_ptc_seam(manager, input.ptc_runtime);
     memory_seam::register_host_memory_seam(
@@ -112,6 +116,14 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
         input.embedder,
     );
     fs_catalog_seam::register_host_fs_catalog_seam(manager, input.workspace_root.clone());
+    sandbox_seam::register_host_sandbox_seam(
+        manager,
+        input.workspace_root.clone(),
+        input.default_sandbox_backend,
+        input.default_sandbox_mode,
+        input.default_allow_network,
+        input.default_docker_image,
+    );
 
     let factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(LlmRouterFactory::new(
@@ -121,19 +133,6 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             input.default_model,
             input.default_base_url,
         )),
-        Arc::new(
-            WorkspaceToolsFactory::new(
-                std::sync::Arc::new(crate::plugins::workspace_sync::WorkspaceAdapter),
-                input.workspace_root.clone(),
-                input.default_sandbox_backend,
-                input.default_sandbox_mode,
-                input.default_allow_network,
-                input.default_timeout_ms,
-                input.default_docker_image,
-            )
-            .with_enforce_docker(input.enforce_docker_sandbox)
-            .with_docker_hardening(input.docker_hardening),
-        ),
         Arc::new(AgentRuntimeFactory::new(
             input.harness,
             input.default_permission_preset,

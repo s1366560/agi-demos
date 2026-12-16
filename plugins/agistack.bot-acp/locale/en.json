@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Bot ACP Client",
+    "description": "Isolated Bot delegation and progress via bot.acp.v1."
+  },
+  "ui": {}
+}

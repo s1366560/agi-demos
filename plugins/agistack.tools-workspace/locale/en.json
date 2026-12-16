@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workspace & Sandbox Tools",
+    "description": "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
+  },
+  "ui": {}
+}

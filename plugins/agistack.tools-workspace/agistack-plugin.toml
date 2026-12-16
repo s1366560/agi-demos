@@ -1,19 +1,21 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.tools-workspace"
 name = "Workspace & Sandbox Tools"
 version = "0.2.0"
 description = "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
 category = "developer-tools"
-keywords = []
+keywords = ["workspace", "sandbox", "tools", "bash", "files"]
 listed_by_default = true
 provides = ["capability:workspace-tools"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -27,7 +29,18 @@ optional = true
 [permissions]
 required = [
     "event:intercept:tools.catalog",
-    "event:handle:tools.invoke.*",
+    "event:handle:tools.invoke.read",
+    "event:handle:tools.invoke.write",
+    "event:handle:tools.invoke.edit",
+    "event:handle:tools.invoke.list",
+    "event:handle:tools.invoke.glob",
+    "event:handle:tools.invoke.grep",
+    "event:handle:tools.invoke.patch",
+    "event:handle:tools.invoke.bash",
+    "event:handle:tools.invoke.worktree_list",
+    "event:handle:tools.invoke.worktree_create",
+    "event:handle:tools.invoke.web_fetch",
+    "event:request:host.sandbox.tool_exec",
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
     "event:publish:sandbox.config.updated",
@@ -63,7 +76,11 @@ default_roles = [
 
 [events]
 metadata_only_topics = ["tools.*"]
-publishes = []
+
+[[events.publishes]]
+client_visible = false
+topic = "sandbox.config.updated"
+description = "Emitted when sandbox backend or mode settings change"
 
 [[events.subscribes]]
 topic = "workspace.switched"
@@ -82,8 +99,48 @@ topic = "host.plugin.deactivated"
 description = "Reconcile the workspace provider lifecycle"
 
 [[events.handles]]
-topic = "tools.invoke.*"
-description = "Execute workspace and sandbox tools"
+topic = "tools.invoke.read"
+description = "Execute read"
+
+[[events.handles]]
+topic = "tools.invoke.write"
+description = "Execute write"
+
+[[events.handles]]
+topic = "tools.invoke.edit"
+description = "Execute edit"
+
+[[events.handles]]
+topic = "tools.invoke.list"
+description = "Execute list"
+
+[[events.handles]]
+topic = "tools.invoke.glob"
+description = "Execute glob"
+
+[[events.handles]]
+topic = "tools.invoke.grep"
+description = "Execute grep"
+
+[[events.handles]]
+topic = "tools.invoke.patch"
+description = "Execute patch"
+
+[[events.handles]]
+topic = "tools.invoke.bash"
+description = "Execute bash"
+
+[[events.handles]]
+topic = "tools.invoke.worktree_list"
+description = "Execute worktree_list"
+
+[[events.handles]]
+topic = "tools.invoke.worktree_create"
+description = "Execute worktree_create"
+
+[[events.handles]]
+topic = "tools.invoke.web_fetch"
+description = "Execute web_fetch"
 
 [[events.handles]]
 topic = "tools.bot.root"

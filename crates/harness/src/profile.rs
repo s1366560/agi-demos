@@ -415,11 +415,9 @@ mod tests {
             crate::preset::AgentPreset::fallback_default().max_iterations,
             99_999
         );
-        for id in ["agistack.bot-acp", "agistack.mcp"] {
-            assert!(cloud.plugins.iter().any(|p| p == id));
-            assert!(desktop.plugins.iter().any(|p| p == id));
-            assert!(!headless.plugins.iter().any(|p| p == id));
-        }
+        assert!(cloud.plugins.iter().any(|p| p == "agistack.mcp"));
+        assert!(desktop.plugins.iter().any(|p| p == "agistack.mcp"));
+        assert!(!headless.plugins.iter().any(|p| p == "agistack.mcp"));
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 

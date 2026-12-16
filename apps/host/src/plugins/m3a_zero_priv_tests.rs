@@ -558,6 +558,9 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
     // Boot #1: save hardened settings, verify across toggle reload and permission reload.
     {
         let kernel = HostKernel::new("desktop");
+        kernel.events().set_emit_spawner(|f| {
+            tokio::spawn(f);
+        });
         kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(ws.clone())));
         let harness = HarnessRuntime::new(
             HarnessConfig::default(),
@@ -631,6 +634,9 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
     // Boot #2: simulated host restart with fresh kernel, manager, and default factory.
     {
         let kernel2 = HostKernel::new("desktop");
+        kernel2.events().set_emit_spawner(|f| {
+            tokio::spawn(f);
+        });
         kernel2.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::new(ws.clone())));
         let harness2 = HarnessRuntime::new(
             HarnessConfig::default(),

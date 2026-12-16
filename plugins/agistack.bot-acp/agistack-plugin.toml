@@ -1,10 +1,10 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.bot-acp"
 name = "Bot · ACP Client"
 version = "0.2.0"
 description = "Isolated Bot delegation and progress via bot.acp.v1"
 category = "integrations"
-keywords = []
+keywords = ["bot", "acp", "client", "delegation"]
 listed_by_default = true
 dependencies = []
 provides = ["capability:bot.acp.v1"]
@@ -12,10 +12,12 @@ routes = []
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -28,6 +30,7 @@ required = [
     "event:subscribe:host.plugin.deactivated",
     "process:acp",
     "storage:journal:self",
+    "storage:kv:self",
     "sandbox:duplex",
     "secret:self",
 ]

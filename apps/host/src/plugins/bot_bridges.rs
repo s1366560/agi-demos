@@ -1,10 +1,10 @@
-//! Independent Bot protocol transports, registered and unloaded separately.
-pub use agistack_bot_acp::ACP_ENDPOINT_SOURCE;
+//! Independent Bot protocol transports (distributed via Plugin Market).
+pub const ACP_ENDPOINT_SOURCE: (&str, &str) = ("agistack.bot-acp", "AGISTACK_BOT_ACP_ENDPOINTS");
 use agistack_runtime::PluginFactory;
 use std::sync::Arc;
 
 pub fn factories() -> Vec<Arc<dyn PluginFactory>> {
-    vec![Arc::new(agistack_bot_acp::AcpBridge)]
+    Vec::new()
 }
 
 #[cfg(test)]

@@ -3,7 +3,6 @@
 use super::{boot_packaged_profile, call_plugin_json, HostProfile, DEV_WORKSPACE_PLUGIN_ID};
 use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 use agistack_plugins::PluginManager;
-use agistack_tools_workspace::TOOLS_PLUGIN_ID;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -24,7 +23,7 @@ async fn reload(manager: &PluginManager) -> u64 {
 
 #[tokio::test]
 async fn default_and_pinned_workspace_grants_survive_profile_upgrades() {
-    let affected = [AGENT_RUNTIME_PLUGIN_ID, TOOLS_PLUGIN_ID];
+    let affected = [AGENT_RUNTIME_PLUGIN_ID];
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let fresh = boot_packaged_profile(HostProfile::Desktop, &root).await;

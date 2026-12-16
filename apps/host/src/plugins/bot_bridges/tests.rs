@@ -1,4 +1,3 @@
-use super::factories;
 use agistack_bot_acp::{AcpBridge, PLUGIN_ID as ACP_PLUGIN, TOPIC as ACP};
 use agistack_bot_agent_bridge::{AgentBridge, PLUGIN_ID as AGENT_PLUGIN, TOPIC as AGENT};
 use agistack_bot_bridge::{approval, Request};
@@ -160,9 +159,9 @@ async fn independent_bridges_guard_source_principal_and_unload() {
     k.mount_plugin(Arc::new(AgentBridge), None, None)
         .await
         .unwrap();
-    for f in factories() {
-        k.mount_plugin(f.build(), None, None).await.unwrap();
-    }
+    k.mount_plugin(Arc::new(AcpBridge), None, None)
+        .await
+        .unwrap();
     for topic in [ACP, AGENT] {
         let mut forged = request(topic, "list", "");
         forged.source_plugin = "other".into();

@@ -100,6 +100,16 @@ impl WorkspaceToolsPlugin {
         enforce_docker: bool,
     ) -> PluginManifestV2 {
         let mut m = crate::manifest();
+        if !m
+            .permissions
+            .required
+            .iter()
+            .any(|p| p == "event:handle:tools.invoke.*")
+        {
+            m.permissions
+                .required
+                .push("event:handle:tools.invoke.*".into());
+        }
         let default_backend = if enforce_docker { "docker" } else { backend };
         if enforce_docker {
             if let Some(schema) = m.settings.schema.as_mut() {
