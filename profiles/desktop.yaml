@@ -6,9 +6,7 @@ plugins:
   - agistack.agent-runtime
   - agistack.dev-workspace
   - agistack.mcp
-  - agistack.bot-agent-bridge
   - agistack.bot-acp
-  - agistack.bot
 host:
   bind: "127.0.0.1:0"
   require_ipc_secret: true

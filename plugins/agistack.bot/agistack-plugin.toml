@@ -1,19 +1,21 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
 version = "0.2.0"
 description = "Independent personal Bots, conversations and delegated tasks"
 category = "productivity"
-keywords = []
+keywords = ["bot", "assistant", "chat", "delegation"]
 listed_by_default = true
 provides = []
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -44,8 +46,10 @@ optional = true
 required = [
     "event:publish:bot.v1.changed",
     "storage:journal:self",
+    "storage:kv:self",
     "event:subscribe:host.plugin.activated",
     "ui:view",
+    "ui:client_module",
     "ui:slot:header.actions",
     "event:request:llm.bot.generate",
     "event:request:llm.bot.models",
@@ -337,6 +341,7 @@ nav_group = "standalone"
 order = 15
 chrome = "fullscreen"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.slots]]
 slot = "header.actions"
@@ -345,6 +350,8 @@ title = "Bot"
 description = "Independent personal Bots, conversations and delegated tasks"
 order = 10
 renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "BotHeaderAction"
 action_view = "agistack.bot:workspace"
 scope = "root"
 
@@ -358,3 +365,4 @@ keywords = [
 view_id = "agistack.bot:workspace"
 
 [assets]
+ui_dir = "ui"

@@ -5,9 +5,7 @@ plugins:
   - agistack.tools-workspace
   - agistack.agent-runtime
   - agistack.mcp
-  - agistack.bot-agent-bridge
   - agistack.bot-acp
-  - agistack.bot
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Bot Agent Bridge",
+    "description": "Isolated Bot delegation and progress via bot.agent.v1."
+  },
+  "ui": {}
+}

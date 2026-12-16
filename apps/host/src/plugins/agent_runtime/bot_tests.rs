@@ -1,6 +1,6 @@
 //! Exercise the actual event boundary without importing Agent internals in Bot code.
 use super::*;
-use crate::{mock_model::LocalEchoModel, plugins::bot_bridges};
+use crate::mock_model::LocalEchoModel;
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_harness::event_contracts::{TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_SESSION_EVENTS};
 use agistack_harness::HarnessConfig;
@@ -62,7 +62,7 @@ async fn bot_bridges_agent_roundtrip_session_guard_and_read_only_recovery() {
     )
     .await
     .unwrap();
-    let bridge = &bot_bridges::factories()[0];
+    let bridge = &agistack_bot_agent_bridge::AgentBridge;
     k.mount_plugin(bridge.build(), None, None).await.unwrap();
     let p = PrincipalContext::local_desktop();
     let mut viewer = p.clone();
@@ -205,7 +205,7 @@ async fn bot_bridges_live_steer_reads_only_matching_durable_splice_after_restart
     )
     .into_arc();
     let k = HostKernel::new("steer-test");
-    let bridge = &bot_bridges::factories()[0];
+    let bridge = &agistack_bot_agent_bridge::AgentBridge;
     k.mount_plugin(
         Arc::new(test_agent(h.clone(), "read_only".into())),
         None,

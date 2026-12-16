@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Bot 智能体桥接",
+    "description": "通过 bot.agent.v1 协议提供隔离的 Bot 任务委派与进度跟踪。"
+  },
+  "ui": {}
+}

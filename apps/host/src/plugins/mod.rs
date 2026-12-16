@@ -6,7 +6,6 @@
 //! can be disabled, unloaded, or replaced by a third-party plugin.
 
 pub mod agent_runtime;
-use agistack_bot as bot;
 pub mod bot_bridges;
 #[cfg(test)]
 mod bot_ports;
@@ -94,8 +93,9 @@ pub struct PackagedPluginsInput {
 /// (`agistack.observability`, `agistack.plugin-tools`, `agistack.subagent-team`,
 /// `agistack.deliverables`, `agistack.plan-todo`, `agistack.ptc-wasm`,
 /// `agistack.memory-graph`, `agistack.orchestration`, `agistack.skills-rules`,
-/// `agistack.workflows`, `agistack.browser`, `agistack.cua`, `agistack.lsp`)
-/// are distributed and installed independently via the Plugin Market (`.agipkg`).
+/// `agistack.workflows`, `agistack.bot`, `agistack.bot-agent-bridge`,
+/// `agistack.browser`, `agistack.cua`, `agistack.lsp`) are distributed and
+/// installed independently via the Plugin Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
     let _ = (
         &input.runtime_profile,
@@ -113,10 +113,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
     );
     fs_catalog_seam::register_host_fs_catalog_seam(manager, input.workspace_root.clone());
 
-    let (plugin, legacy, current) = bot::LEGACY_GRANT;
-    manager.rename_legacy_grant(plugin, legacy, current);
     let factories: Vec<Arc<dyn PluginFactory>> = vec![
-        Arc::new(bot::BotFactory),
         Arc::new(LlmRouterFactory::new(
             input.models_registry,
             input.image_resolver,

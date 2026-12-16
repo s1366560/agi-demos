@@ -157,6 +157,9 @@ async fn internal_delegation_can_be_cancelled_without_a_deadline_or_by_explicit_
 #[tokio::test]
 async fn independent_bridges_guard_source_principal_and_unload() {
     let k = HostKernel::new("test");
+    k.mount_plugin(Arc::new(AgentBridge), None, None)
+        .await
+        .unwrap();
     for f in factories() {
         k.mount_plugin(f.build(), None, None).await.unwrap();
     }
@@ -233,7 +236,7 @@ async fn internal_command_waits_for_approval_without_replaying() {
             })
         }),&effects).unwrap();
     }
-    k.mount_plugin(factories()[0].build(), None, None)
+    k.mount_plugin(Arc::new(AgentBridge), None, None)
         .await
         .unwrap();
     let target = "agent:default";

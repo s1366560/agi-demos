@@ -5,6 +5,9 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [features]
 default = ["in-host"]
 in-host = [
@@ -16,7 +19,6 @@ in-host = [
     "dep:agistack-core",
     "dep:agistack-tools-builtin",
     "dep:async-trait",
-    "dep:serde_json",
     "dep:sha2",
     "dep:tokio",
     "dep:tracing",
@@ -33,7 +35,7 @@ agistack-contracts = { version = "0.2.0", path = "../../../crates/contracts", op
 agistack-tools-builtin = { version = "0.2.0", path = "../../../crates/tools-builtin", optional = true }
 async-trait = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "time", "sync", "io-util"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 sha2 = { version = "0.10", optional = true }
 tracing = { version = "0.1", optional = true }
 uuid = { version = "1", features = ["v4", "v5"], optional = true }

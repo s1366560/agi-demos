@@ -31,8 +31,8 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
             "ptc_seam":events.has_handler("host.ptc.eval"),
             "fs_catalog_seam":events.has_handler("host.fs.catalog"),
             "workspace":events.has_handler("workspace.snapshot"),
-            "delegation":events.has_handler("bot.agent.v1"),
-            "bot_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.bot:workspace"),
+            "acp":events.has_handler("bot.acp.v1"),
+            "mcp_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.mcp:mcp"),
         });
         // ACP shares the headless YAML, but not its persisted override.
         if profile == HostProfile::Headless {
@@ -47,10 +47,10 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
     assert_eq!(
         observations,
         json!({
-            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":true,"bot_view":true},
-            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":true,"delegation":true,"bot_view":true},
-            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":false,"bot_view":false},
-            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"delegation":false,"bot_view":false},
+            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":true,"mcp_view":true},
+            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":true,"acp":true,"mcp_view":true},
+            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":false,"mcp_view":false},
+            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"workspace":false,"acp":false,"mcp_view":false},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
@@ -152,6 +152,11 @@ async fn snapshot_cloud_delegation_replays_only_for_the_originating_tenant() {
     };
     let answer = {
         let manager = boot_packaged_profile(HostProfile::Cloud, &root).await;
+        manager.register_native_plugin(std::sync::Arc::new(agistack_bot_agent_bridge::AgentBridge));
+        manager
+            .toggle_plugin("agistack.bot-agent-bridge", true, false)
+            .await
+            .unwrap();
         let kernel = manager.kernel();
         let authorize = |who: &PrincipalContext| {
             EventEnvelope::new(
@@ -185,6 +190,11 @@ async fn snapshot_cloud_delegation_replays_only_for_the_originating_tenant() {
         answer
     };
     let reopened = boot_packaged_profile(HostProfile::Cloud, &root).await;
+    reopened.register_native_plugin(std::sync::Arc::new(agistack_bot_agent_bridge::AgentBridge));
+    reopened
+        .toggle_plugin("agistack.bot-agent-bridge", true, false)
+        .await
+        .unwrap();
     let kernel = reopened.kernel();
     let foreign = delegate(kernel, &other, "poll").await;
     assert_eq!(foreign["status"], "unknown");
