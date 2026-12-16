@@ -78,6 +78,9 @@ jobs:
       - name: Test Web, plugin packages and import boundaries
         run: make test-web
 
+      - name: Check architectural constraints
+        run: make check-arch
+
       - name: Build web SPA and enforce <500 KB gzipped JS budget
         run: |
           pnpm --filter @agistack/web build
