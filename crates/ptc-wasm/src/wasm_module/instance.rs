@@ -6,7 +6,7 @@ use wasmtime::{Caller, Linker, Memory, Store, StoreLimits, StoreLimitsBuilder, T
 
 const FRAME: usize = 4 * MIB;
 const HOST_REQUEST: usize = MIB / 4;
-const HOST_CALLS: u32 = 32;
+const HOST_CALLS: u32 = 128;
 
 struct State {
     limits: StoreLimits,
@@ -56,9 +56,150 @@ fn slice(memory: &[u8], ptr: u32, len: u32, limit: usize) -> Result<&[u8]> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct EventReq {
     topic: String,
     payload: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventTargetReq {
+    target_plugin_id: String,
+    topic: String,
+    payload: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyReq {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetReq {
+    key: String,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrefixReq {
+    prefix: String,
+}
+
+fn validate_topic(topic: &str) -> Result<()> {
+    if topic.is_empty() || topic.len() > 512 {
+        return Err(Error::msg("invalid guest topic"));
+    }
+    Ok(())
+}
+
+fn validate_key(key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > 512 {
+        return Err(Error::msg("invalid guest storage key"));
+    }
+    Ok(())
+}
+
+fn map_host_err(code: &str, err: impl std::fmt::Display) -> abi::PluginError {
+    let mut msg = err.to_string();
+    if msg.len() > 512 {
+        msg.truncate(512);
+    }
+    abi::PluginError::new(code, msg)
+}
+
+async fn dispatch_host_op(
+    op: &[u8],
+    raw: &[u8],
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+) -> Result<std::result::Result<Value, abi::PluginError>> {
+    match op {
+        b"events_request" => {
+            let req: EventReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_topic(&req.topic)?;
+            Ok(host
+                .events_request(principal, req.topic, req.payload)
+                .await
+                .map_err(|e| map_host_err("event_request", e)))
+        }
+        b"events_request_to" => {
+            let req: EventTargetReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_topic(&req.topic)?;
+            if req.target_plugin_id.is_empty() || req.target_plugin_id.len() > 128 {
+                return Err(Error::msg("invalid guest target plugin"));
+            }
+            Ok(host
+                .events_request_to(principal, &req.target_plugin_id, req.topic, req.payload)
+                .await
+                .map_err(|e| map_host_err("event_request_to", e)))
+        }
+        b"events_publish" => {
+            let req: EventReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_topic(&req.topic)?;
+            Ok(host
+                .events_publish(principal, req.topic, req.payload)
+                .await
+                .map(|_| Value::Null)
+                .map_err(|e| map_host_err("event_publish", e)))
+        }
+        b"storage_get" => {
+            let req: KeyReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_key(&req.key)?;
+            Ok(host
+                .storage_get(&principal.tenant_id, &req.key)
+                .await
+                .map(|opt| json!({"found": opt.is_some(), "value": opt}))
+                .map_err(|e| map_host_err("storage_get", e)))
+        }
+        b"storage_set" => {
+            let req: SetReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_key(&req.key)?;
+            Ok(host
+                .storage_set(&principal.tenant_id, &req.key, req.value)
+                .await
+                .map(|()| Value::Null)
+                .map_err(|e| map_host_err("storage_set", e)))
+        }
+        b"storage_delete" => {
+            let req: KeyReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            validate_key(&req.key)?;
+            Ok(host
+                .storage_delete(&principal.tenant_id, &req.key)
+                .await
+                .map(Value::Bool)
+                .map_err(|e| map_host_err("storage_delete", e)))
+        }
+        b"storage_list" => {
+            let req: PrefixReq =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+            if req.prefix.len() > 512 {
+                return Err(Error::msg("invalid guest storage prefix"));
+            }
+            Ok(host
+                .storage_list(&principal.tenant_id, &req.prefix)
+                .await
+                .map(|keys| json!(keys))
+                .map_err(|e| map_host_err("storage_list", e)))
+        }
+        b"runtime_profile" => Ok(Ok(Value::String(host.runtime_profile().to_owned()))),
+        b"clock_now_ms" => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            Ok(Ok(json!(now)))
+        }
+        _ => Err(Error::msg("unsupported guest operation")),
+    }
 }
 
 async fn host_call(
@@ -81,19 +222,14 @@ async fn host_call(
         .get_export("memory")
         .and_then(|e| e.into_memory())
         .ok_or_else(|| Error::msg("missing guest memory"))?;
-    let data = memory.data(&caller);
-    if slice(data, op, op_len, 64)? != b"events_request" {
-        return Err(Error::msg("unsupported guest operation"));
-    }
-    let req: Request = serde_json::from_slice(slice(data, ptr, len, HOST_REQUEST)?)
-        .map_err(|_| Error::msg("invalid guest request"))?;
-    if req.topic.is_empty() || req.topic.len() > 512 {
-        return Err(Error::msg("invalid guest topic"));
-    }
-    let reply = host
-        .events_request(&principal, req.topic, req.payload)
-        .await
-        .map_err(|_| abi::PluginError::new("event_request", "event request failed"));
+    let (op_bytes, raw_bytes) = {
+        let data = memory.data(&caller);
+        (
+            slice(data, op, op_len, 64)?.to_vec(),
+            slice(data, ptr, len, HOST_REQUEST)?.to_vec(),
+        )
+    };
+    let reply = dispatch_host_op(&op_bytes, &raw_bytes, &host, &principal).await?;
     let bytes = encode(&reply)?;
     let size = bytes.len() as u32;
     let alloc = caller

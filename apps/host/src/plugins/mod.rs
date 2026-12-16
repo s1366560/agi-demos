@@ -15,6 +15,7 @@ pub mod dev_workspace;
 mod dev_workspace_registry;
 #[cfg(test)]
 mod llm_catalog_routes_tests;
+#[cfg(test)]
 pub mod optional_adapters;
 pub mod orchestration;
 pub mod plan_todo;
@@ -33,7 +34,6 @@ use agistack_core::SandboxMode;
 use agistack_harness::{HarnessRuntime, StatePersistencePort};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_orchestration_contracts::SchedulePersistencePort;
-use agistack_plugin_tools::PluginToolsFactory;
 use agistack_plugins::PluginManager;
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::PluginFactory;
@@ -46,7 +46,6 @@ use crate::storage_wiring::TenantMemoryResolver;
 use self::agent_runtime::AgentRuntimeFactory;
 use self::deliverables::DeliverablesFactory;
 use self::dev_workspace::DevWorkspaceFactory;
-use self::optional_adapters::{BrowserAdapterFactory, CuaAdapterFactory, LspFactory};
 use self::orchestration::OrchestrationFactory;
 use self::plan_todo::PlanTodoFactory;
 use self::skills_workflows::SkillsRulesFactory;
@@ -54,9 +53,7 @@ use self::workflows::WorkflowsFactory;
 use agistack_llm_router::LlmRouterFactory;
 use agistack_mcp_plugin::McpClientFactory;
 use agistack_memory_graph_plugin::MemoryGraphFactory;
-use agistack_observability::ObservabilityFactory;
 use agistack_ptc_wasm_plugin::PtcWasmFactory;
-use agistack_subagent_team_plugin::SubagentTeamFactory;
 use agistack_tools_workspace::WorkspaceToolsFactory;
 
 // ---------------------------------------------------------------------------
@@ -91,10 +88,13 @@ pub struct PackagedPluginsInput {
     pub docker_hardening: DockerHardeningPolicy,
 }
 
-/// Register all packaged zero-privilege `native_module` plugin factories
-/// into `PluginManager`. None are privileged or protected; `bootstrap_all`
-/// activates ONLY the profile-selected (and user-enabled) subset.
+/// Register remaining packaged zero-privilege `native_module` plugin factories
+/// into `PluginManager`. Portable `wasm_module` and `mcp` plugins
+/// (`agistack.observability`, `agistack.plugin-tools`, `agistack.subagent-team`,
+/// `agistack.browser`, `agistack.cua`, `agistack.lsp`) are distributed and
+/// installed independently via the Plugin Market (`.agipkg`).
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
+    let _ = &input.runtime_profile;
     let mut memory_factory =
         MemoryGraphFactory::new(input.memories, input.graph, input.vectors, input.embedder);
     if let Some(resolver) = input.memory_resolver {
@@ -103,7 +103,7 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
 
     let (plugin, legacy, current) = bot::LEGACY_GRANT;
     manager.rename_legacy_grant(plugin, legacy, current);
-    let mut factories: Vec<Arc<dyn PluginFactory>> = vec![
+    let factories: Vec<Arc<dyn PluginFactory>> = vec![
         Arc::new(bot::BotFactory),
         Arc::new(LlmRouterFactory::new(
             input.models_registry,
@@ -146,21 +146,12 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             input.workspace_root.clone(),
             Some(input.state_persistence),
         )),
-        Arc::new(SubagentTeamFactory),
         Arc::new(memory_factory),
         Arc::new(DevWorkspaceFactory::new(input.workspace_root.clone())),
         Arc::new(McpClientFactory::new(
             input.data_dir.join("mcp_servers.json"),
         )),
-        Arc::new(LspFactory::new(input.workspace_root)),
-        Arc::new(BrowserAdapterFactory),
-        Arc::new(CuaAdapterFactory),
-        Arc::new(ObservabilityFactory),
     ];
-    // Defense-in-depth: never register host-global plugin management tools in Cloud profile.
-    if !input.runtime_profile.eq_ignore_ascii_case("cloud") {
-        factories.push(Arc::new(PluginToolsFactory::new()));
-    }
 
     for factory in factories.into_iter().chain(bot_bridges::factories()) {
         manager.register_native_plugin(factory);

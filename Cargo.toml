@@ -70,6 +70,7 @@ members = [
     "apps/execd",
     "apps/browser-mcp",
     "apps/cua-mcp",
+    "apps/lsp-mcp",
     "apps/host",
     "tests/snapshots",
     "tests/bench",

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "LSP Code Intelligence (MCP Sidecar)",
+    "description": "On-demand stdio Language Server MCP sidecar (agistack-lsp-mcp) for goToDefinition, findReferences, goToImplementation, and hover."
+  },
+  "ui": {}
+}

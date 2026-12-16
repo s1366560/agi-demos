@@ -41,6 +41,7 @@ pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
             "build",
             "--lib",
             "--release",
+            "--no-default-features",
             "--target",
             "wasm32-unknown-unknown",
             "--message-format=json-render-diagnostics",
@@ -71,7 +72,9 @@ pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
             continue;
         };
         if record["reason"] == "compiler-artifact"
-            && record["target"]["crate_types"] == serde_json::json!(["cdylib"])
+            && record["target"]["crate_types"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == "cdylib"))
         {
             if let Some(path) = record["filenames"]
                 .as_array()

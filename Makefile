@@ -24,7 +24,7 @@ init:
 	pnpm install
 
 build: check-workspace
-	cargo build -p agistack-host -p agistack-execd -p agistack-browser-mcp -p agistack-cua-mcp
+	cargo build -p agistack-host -p agistack-execd -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 
@@ -84,7 +84,7 @@ test: test-rust test-web test-quickjs
 wasm:
 	cargo build -p agistack-observability --features in-host
 	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi --target wasm32-unknown-unknown
-	cargo build -p agistack-plugin-sdk -p agistack-observability --no-default-features --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 

@@ -8,6 +8,12 @@ on:
       - market/trusted-publishers.json
       - crates/plugins/src/builtin_catalog.rs
       - crates/plugins/examples/export_curated.rs
+      - plugins/agistack.browser/**
+      - plugins/agistack.cua/**
+      - plugins/agistack.lsp/**
+      - plugins/agistack.observability/**
+      - plugins/agistack.plugin-tools/**
+      - plugins/agistack.subagent-team/**
       - .github/workflows/plugin-market-index.yml
   pull_request:
     paths:
@@ -42,6 +48,22 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Setup pnpm and Node
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install JS workspace dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -73,6 +95,26 @@ jobs:
           printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$KEY"
           chmod 600 "$KEY"
 
+          publish_release() {
+            local tag="$1"
+            local pkg_file="$2"
+            local pkg_ver="$3"
+
+            local PRE_FLAG=""
+            if [[ "$pkg_ver" == *-* ]]; then
+              PRE_FLAG="--prerelease"
+            fi
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$DIST/$pkg_file" --clobber
+            else
+              gh release create "$tag" "$DIST/$pkg_file" \
+                --title "$tag" \
+                --notes "Official signed AGI Stack plugin package ($tag)." \
+                $PRE_FLAG
+            fi
+          }
+
           ./target/debug/examples/export_curated "$SRC"
 
           for dir in "$SRC"/*; do
@@ -90,20 +132,26 @@ jobs:
             "$HOST" plugin pack "$dir" --prebuilt --out-dir "$DIST"
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
+            publish_release "$tag" "$pkg_file" "$pkg_ver"
+          done
 
-            PRE_FLAG=""
-            if [[ "$pkg_ver" == *-* ]]; then
-              PRE_FLAG="--prerelease"
+          for pkg_id in agistack.browser agistack.cua agistack.lsp agistack.observability agistack.plugin-tools agistack.subagent-team; do
+            dir="plugins/$pkg_id"
+            pkg_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
+            tag="${pkg_id}@${pkg_ver}"
+            pkg_file="${pkg_id}-${pkg_ver}.agipkg"
+
+            existing="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "$existing" | grep -Fxq "$pkg_file"; then
+              echo "Release $tag already has $pkg_file, skipping"
+              continue
             fi
 
-            if gh release view "$tag" >/dev/null 2>&1; then
-              gh release upload "$tag" "$DIST/$pkg_file" --clobber
-            else
-              gh release create "$tag" "$DIST/$pkg_file" \
-                --title "$tag" \
-                --notes "Official signed AGI Stack plugin package ($tag)." \
-                $PRE_FLAG
-            fi
+            "$HOST" plugin check "$dir" --strict
+            "$HOST" plugin pack "$dir" --out-dir "$DIST"
+            "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
+            "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
+            publish_release "$tag" "$pkg_file" "$pkg_ver"
           done
 
           rm -f "$KEY"

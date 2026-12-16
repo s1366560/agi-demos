@@ -1,4 +1,5 @@
 // Run from the CLI using either an SDK checkout or project-local SDK packages.
+import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -65,7 +66,8 @@ async function compileUi() {
   const { pluginPreset } = await import(bundler);
   const { build } = await import(import.meta.resolve('vite', bundler));
   const outDir = join(stage, 'ui');
-  const preset = pluginPreset({ pluginId, root, outDir, externalImports: JSON.parse(imports) });
+  const entry = existsSync(join(root, 'src/index.tsx')) ? 'src/index.tsx' : 'src/index.ts';
+  const preset = pluginPreset({ pluginId, root, entry, outDir, externalImports: JSON.parse(imports) });
   checkTypes(preset.build.rollupOptions.input);
   await build({ ...preset, configFile: false, envFile: false, logLevel: 'error' });
   await normalizeMaps(outDir);

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Desktop Computer-Use Automation (MCP Sidecar)",
+    "description": "Out-of-process MCP stdio sidecar (agistack-cua-mcp) for native Desktop Computer-Use."
+  },
+  "ui": {}
+}

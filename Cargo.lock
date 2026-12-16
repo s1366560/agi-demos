@@ -481,7 +481,6 @@ dependencies = [
  "agistack-browser-plugin",
  "agistack-contracts",
  "agistack-core",
- "agistack-cua-plugin",
  "agistack-deliverables",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace",
@@ -490,7 +489,6 @@ dependencies = [
  "agistack-llm",
  "agistack-llm-router",
  "agistack-llm-router-contracts",
- "agistack-lsp-plugin",
  "agistack-mcp",
  "agistack-mcp-plugin",
  "agistack-memory-graph-plugin",
@@ -500,7 +498,6 @@ dependencies = [
  "agistack-orchestration-plugin",
  "agistack-plan-todo",
  "agistack-plan-todo-contracts",
- "agistack-plugin-tools",
  "agistack-plugins",
  "agistack-ptc-wasm",
  "agistack-ptc-wasm-plugin",
@@ -601,6 +598,16 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "agistack-lsp-mcp"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "agistack-lsp",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -810,8 +817,8 @@ dependencies = [
 name = "agistack-plugin-tools"
 version = "0.2.0"
 dependencies = [
+ "agistack-plugin-abi",
  "agistack-plugin-sdk",
- "async-trait",
  "serde_json",
 ]
 
@@ -1103,8 +1110,8 @@ dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
  "agistack-plugin-sdk",
+ "agistack-runtime",
  "agistack-subagent-team-contracts",
- "async-trait",
  "serde_json",
 ]
 

@@ -101,6 +101,15 @@ pub fn bind_guest(host: &ScopedHostApi, guest: Arc<dyn GuestCallbacks>) -> Runti
         {
             continue;
         }
+        if host
+            .require_capability(
+                host.scope().tenant_id().unwrap_or("*"),
+                &format!("event:handle:{}", spec.topic),
+            )
+            .is_err()
+        {
+            continue;
+        }
         let handler = guest.clone();
         host.events_handle(
             &spec.topic,

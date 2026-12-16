@@ -1,22 +1,33 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer-Use Automation (MCP Sidecar)"
 version = "0.2.0"
 description = "Optional out-of-process MCP stdio sidecar (`agistack-cua-mcp`) for native Desktop Computer-Use."
 category = "automation"
-keywords = []
+keywords = ["cua", "desktop", "automation", "mcp"]
 listed_by_default = true
 provides = ["capability:cua"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
 kind = "mcp"
 tools = []
 allowed_host_tools = []
-mcp_servers = []
+
+[[runtime.mcp_servers]]
+name = "agistack_cua"
+transport = "stdio"
+sidecar_bin = "agistack-cua-mcp"
+sidecar_setting = "sidecar_bin"
+enabled = true
+
+[[runtime.mcp_servers.args_from_settings]]
+flag = "--helper-bin"
+setting = "helper_bin"
 
 [runtime.limits]
 
@@ -26,7 +37,8 @@ optional = false
 
 [permissions]
 required = [
-    "event:request:mcp.server.*",
+    "event:request:mcp.server.connect",
+    "event:request:mcp.server.disconnect",
     "route:register:/status",
 ]
 optional = []

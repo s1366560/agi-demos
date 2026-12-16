@@ -1,12 +1,11 @@
-//! Package metadata is available without loading the native service dependencies.
-pub fn manifest() -> agistack_plugin_sdk::PluginManifestV2 {
-    agistack_plugin_sdk::plugin_manifest!()
-}
-
-#[cfg(feature = "in-host")]
+//! Self-referential Agent-First plugin & runtime inspection tools compiled to
+//! `wasm32-unknown-unknown` (`wasm_module`) or `in-host`.
 mod plugin;
-#[cfg(feature = "in-host")]
 pub use plugin::*;
+
+pub fn manifest() -> agistack_plugin_sdk::PluginManifestV2 {
+    PluginToolsPlugin::build_manifest()
+}
 
 #[test]
 fn manifest_matches_package_directory() {

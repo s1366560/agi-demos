@@ -1,22 +1,20 @@
 //! Self-referential Agent-First plugin & runtime inspection tools:
 //! - `plugin_market`: read-only catalog search, index listing, versions, detail.
-//! - `plugin_manager`: approval-gated lifecycle mutations (install, uninstall,
-//!   update, enable, disable, inspect, exemptions, task status).
-//! - `runtime_inspect`: read-only live microkernel introspection (`services`,
-//!   `plugins`, `configs`, `runtime`, `tools`, `diagnostics`).
+//! - `plugin_manager`: approval-gated lifecycle mutations.
+//! - `runtime_inspect`: read-only live microkernel introspection.
+//! - `session_plugin`: session-scoped dual-plane dynamic plugins.
+//! - `plugin_recommend`: audited plugin recommendation ActionCards.
 
-use std::sync::Arc;
-
-use agistack_plugin_sdk::native::{
-    PluginManifestV2, PluginToolSpec, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
-};
-use async_trait::async_trait;
-use serde_json::{json, Value};
-
-use agistack_plugin_sdk::native::management::{
+use agistack_plugin_abi::management::{
     TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
 };
+use agistack_plugin_abi::PluginToolSpec;
+use agistack_plugin_sdk::{
+    agistack_plugin, async_trait, AgiStackPlugin, EventEnvelope, GuestHostApi, PluginError,
+    PluginManifestV2,
+};
+use serde_json::{json, Value};
+
 pub const PLUGIN_MARKET_TOOL: &str = "plugin_market";
 pub const PLUGIN_MANAGER_TOOL: &str = "plugin_manager";
 pub const RUNTIME_INSPECT_TOOL: &str = "runtime_inspect";
@@ -165,126 +163,35 @@ pub fn plugin_tool_spec(name: &str) -> Option<PluginToolSpec> {
     }
 }
 
-/// Zero-privilege plugin packaging `plugin_market`, `plugin_manager`, `runtime_inspect`,
-/// `session_plugin`, and `plugin_recommend` strictly over `HostEventBus` (`host.plugins.*`)
-/// with ZERO direct `PluginManager` handle.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PluginToolsPlugin;
-
-impl PluginToolsPlugin {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
-    }
-}
-
-#[async_trait]
-impl ZeroPrivilegePlugin for PluginToolsPlugin {
-    fn manifest(&self) -> PluginManifestV2 {
-        Self::build_manifest()
-    }
-
-    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        let defs: Vec<Value> = [
-            PLUGIN_MARKET_TOOL,
-            PLUGIN_MANAGER_TOOL,
-            RUNTIME_INSPECT_TOOL,
-            SESSION_PLUGIN_TOOL,
-            PLUGIN_RECOMMEND_TOOL,
-        ]
-        .into_iter()
-        .filter_map(plugin_tool_spec)
-        .map(|def| {
-            json!({
-                "plugin_id": "agistack.plugin-tools",
-                "name": def.name,
-                "description": def.description,
-                "input_schema": def.input_schema,
-                "read_only": def.read_only,
-                "mutating": def.mutating,
-                "elevated": def.elevated,
-            })
+fn catalog_entries() -> Vec<Value> {
+    [
+        PLUGIN_MARKET_TOOL,
+        PLUGIN_MANAGER_TOOL,
+        RUNTIME_INSPECT_TOOL,
+        SESSION_PLUGIN_TOOL,
+        PLUGIN_RECOMMEND_TOOL,
+    ]
+    .into_iter()
+    .filter_map(plugin_tool_spec)
+    .map(|def| {
+        json!({
+            "plugin_id": "agistack.plugin-tools",
+            "name": def.name,
+            "description": def.description,
+            "input_schema": def.input_schema,
+            "read_only": def.read_only,
+            "mutating": def.mutating,
+            "elevated": def.elevated,
         })
-        .collect();
-
-        host.events_intercept(
-            "tools.catalog",
-            40,
-            Arc::new(move |mut env, next| {
-                let extra = defs.clone();
-                Box::pin(async move {
-                    let mut tools = env
-                        .payload
-                        .get("tools")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    tools.extend(extra);
-                    env.payload["tools"] = Value::Array(tools);
-                    next(env).await
-                })
-            }),
-        )?;
-
-        for (name, target_topic) in [
-            (PLUGIN_MARKET_TOOL, TOPIC_HOST_PLUGINS_MARKET),
-            (PLUGIN_MANAGER_TOOL, TOPIC_HOST_PLUGINS_MANAGE),
-            (RUNTIME_INSPECT_TOOL, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT),
-            (SESSION_PLUGIN_TOOL, TOPIC_HOST_PLUGINS_SESSION_PLUGIN),
-            (PLUGIN_RECOMMEND_TOOL, TOPIC_HOST_PLUGINS_RECOMMEND),
-        ] {
-            let host_c = host.clone();
-            let tool_topic = format!("tools.invoke.{name}");
-            let tool_topic_for_cb = tool_topic.clone();
-            host.events_handle(
-                tool_topic,
-                Arc::new(move |env| {
-                    let host_inner = host_c.clone();
-                    let topic_ref = tool_topic_for_cb.clone();
-                    Box::pin(async move {
-                        authorize_plugin_tool_caller(
-                            host_inner.runtime_profile(),
-                            &env,
-                            &topic_ref,
-                        )?;
-                        let mut caller = env.to_principal();
-                        if !env.caller_superadmin {
-                            // Propagate verified single-hop local Desktop/Headless agent-runtime
-                            // session_tool provenance strictly to the Host plugin event handler.
-                            caller.auth_method = "session_tool".to_string();
-                        }
-                        let args = env
-                            .payload
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| env.payload.clone());
-                        let out = host_inner
-                            .events_request(&caller, target_topic, args)
-                            .await?;
-                        let output = serde_json::to_string_pretty(&out).map_err(|e| {
-                            RuntimeError::Other(format!("serialize tool output: {e}"))
-                        })?;
-                        Ok(json!({ "output": output }))
-                    })
-                }),
-            )?;
-        }
-        Ok(())
-    }
+    })
+    .collect()
 }
 
-/// Fail-closed authorization guard for `tools.invoke.{plugin_manager,plugin_market,runtime_inspect}`:
-/// permits ONLY platform superadmin callers, OR a direct single-hop non-cloud agent turn
-/// originating from `agistack.agent-runtime` with `tenant_id == "default"`, `session:*` user ID,
-/// and unforgeable `caller_auth_method == "session_tool"`.
 fn authorize_plugin_tool_caller(
     profile_name: &str,
-    env: &agistack_plugin_sdk::native::EventEnvelope,
+    env: &EventEnvelope,
     topic: &str,
-) -> Result<(), RuntimeError> {
+) -> Result<(), PluginError> {
     if env.caller_superadmin {
         return Ok(());
     }
@@ -296,31 +203,90 @@ fn authorize_plugin_tool_caller(
     {
         return Ok(());
     }
-    Err(RuntimeError::PermissionDenied {
-        plugin: env.source_plugin.clone(),
-        capability: topic.to_string(),
-        reason: format!(
+    Err(PluginError::new(
+        "permission_denied",
+        format!(
             "tool topic '{topic}' requires platform superadmin or authorized local agent-runtime session turn"
         ),
-    })
+    ))
 }
 
-/// Zero-reference factory for `agistack.plugin-tools`.
+#[agistack_plugin(PluginToolsFactory)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PluginToolsFactory;
+pub struct PluginToolsPlugin;
 
+#[cfg(feature = "in-host")]
 impl PluginToolsFactory {
     pub fn new() -> Self {
         Self
     }
 }
 
-impl agistack_plugin_sdk::native::PluginFactory for PluginToolsFactory {
-    fn manifest(&self) -> PluginManifestV2 {
-        PluginToolsPlugin::build_manifest()
+#[cfg(feature = "in-host")]
+impl Default for PluginToolsFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PluginToolsPlugin {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg_attr(feature = "in-host", async_trait)]
+#[cfg_attr(not(feature = "in-host"), async_trait(?Send))]
+impl AgiStackPlugin for PluginToolsPlugin {
+    fn manifest() -> PluginManifestV2 {
+        Self::build_manifest()
     }
 
-    fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(PluginToolsPlugin::new())
+    async fn activate(&mut self, _host: &GuestHostApi) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    async fn handle_event(
+        &self,
+        mut env: EventEnvelope,
+        host: &GuestHostApi,
+    ) -> Result<Value, PluginError> {
+        if env.topic == "tools.catalog" {
+            let mut tools = env
+                .payload
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            tools.extend(catalog_entries());
+            env.payload["tools"] = Value::Array(tools);
+            return Ok(env.payload);
+        }
+
+        let target_topic = match env.topic.as_str() {
+            "tools.invoke.plugin_market" => TOPIC_HOST_PLUGINS_MARKET,
+            "tools.invoke.plugin_manager" => TOPIC_HOST_PLUGINS_MANAGE,
+            "tools.invoke.runtime_inspect" => TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
+            "tools.invoke.session_plugin" => TOPIC_HOST_PLUGINS_SESSION_PLUGIN,
+            "tools.invoke.plugin_recommend" => TOPIC_HOST_PLUGINS_RECOMMEND,
+            other => {
+                return Err(PluginError::new(
+                    "unknown_topic",
+                    format!("unsupported topic '{other}'"),
+                ));
+            }
+        };
+
+        let profile = host.runtime_profile().await?;
+        authorize_plugin_tool_caller(&profile, &env, &env.topic)?;
+        let args = env
+            .payload
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| env.payload.clone());
+        let out = host.events_request(target_topic, args).await?;
+        let output = serde_json::to_string_pretty(&out)
+            .map_err(|e| PluginError::new("encoding", format!("serialize tool output: {e}")))?;
+        Ok(json!({ "output": output }))
     }
 }

@@ -689,7 +689,8 @@ async fn spawn_subagent_and_schedule_create_blocked_in_plan_mode_and_read_only()
     use agistack_runtime::Volatile;
 
     use crate::plugins::orchestration::OrchestrationPlugin;
-    use agistack_subagent_team_plugin::SubagentTeamPlugin;
+    use agistack_runtime::PluginFactory;
+    use agistack_subagent_team_plugin::SubagentTeamFactory;
 
     let kernel = HostKernel::new("desktop");
     mount_minimal_agent_runtime(&kernel, "sess-plan-sub").await;
@@ -698,7 +699,7 @@ async fn spawn_subagent_and_schedule_create_blocked_in_plan_mode_and_read_only()
         .await
         .unwrap();
     kernel
-        .mount_plugin(Arc::new(SubagentTeamPlugin), None, None)
+        .mount_plugin(SubagentTeamFactory.build(), None, None)
         .await
         .unwrap();
     kernel

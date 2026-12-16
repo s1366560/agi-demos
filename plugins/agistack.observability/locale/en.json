@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Observability & Audit",
+    "description": "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
+  },
+  "ui": {}
+}

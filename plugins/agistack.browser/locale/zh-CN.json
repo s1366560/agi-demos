@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "浏览器桥接自动化 (MCP Sidecar)",
+    "description": "独立进程 MCP stdio 辅助服务（agistack-browser-mcp），用于 Chrome 浏览器桥接自动化。"
+  },
+  "ui": {}
+}

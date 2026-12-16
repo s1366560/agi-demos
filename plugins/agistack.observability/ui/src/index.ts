@@ -1,1 +1,1 @@
-export { ObservabilityPanel } from './ObservabilityPanel';
+export { ObservabilityPanel, ObservabilityPanel as default } from './ObservabilityPanel';

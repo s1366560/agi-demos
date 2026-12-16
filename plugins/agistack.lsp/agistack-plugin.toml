@@ -1,80 +1,66 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.lsp"
-name = "LSP Code Intelligence"
+name = "LSP Code Intelligence (MCP Sidecar)"
 version = "0.2.0"
-description = "On-demand stdio Language Server host (goToDefinition, findReferences, goToImplementation, hover)."
+description = "On-demand stdio Language Server MCP sidecar (`agistack-lsp-mcp`) for goToDefinition, findReferences, goToImplementation, and hover."
 category = "developer-tools"
-keywords = []
+keywords = ["lsp", "code-intelligence", "mcp", "rust-analyzer", "typescript"]
 listed_by_default = true
-provides = [
-    "capability:lsp",
-    "tool:lsp",
-]
+provides = ["capability:lsp"]
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "mcp"
 tools = []
 allowed_host_tools = []
-mcp_servers = []
+
+[[runtime.mcp_servers]]
+name = "agistack_lsp"
+transport = "stdio"
+sidecar_bin = "agistack-lsp-mcp"
+sidecar_setting = "sidecar_bin"
+env_passthrough = ["AGISTACK_WORKSPACE_ROOT", "AGISTACK_LSP_COMMAND", "AGISTACK_LSP_LANGUAGE", "AGISTACK_LSP_ARGS"]
+enabled = true
+
+[[runtime.mcp_servers.args_from_settings]]
+flag = "--command"
+setting = "command"
+
+[[runtime.mcp_servers.args_from_settings]]
+flag = "--language"
+setting = "language"
 
 [runtime.limits]
 
 [[dependencies]]
-target = "capability:dev-workspace"
-optional = true
+target = "agistack.mcp"
+optional = false
 
 [permissions]
 required = [
-    "event:intercept:tools.catalog",
-    "event:handle:tools.invoke.lsp",
-    "event:subscribe:workspace.switched",
-    "event:subscribe:workspace.reload",
+    "event:request:mcp.server.connect",
+    "event:request:mcp.server.disconnect",
     "route:register:/status",
-    "event:request:workspace.snapshot",
-    "event:subscribe:host.plugin.activated",
-    "event:subscribe:host.plugin.deactivated",
 ]
 optional = []
 declares = []
 
 [events]
 publishes = []
-
-[[events.subscribes]]
-topic = "workspace.switched"
-description = "Re-detect workspace LSP server on workspace switch"
-
-[[events.subscribes]]
-topic = "workspace.reload"
-description = "Revalidate mounted folders against the current workspace snapshot"
-
-[[events.subscribes]]
-topic = "host.plugin.activated"
-description = "Reconcile the workspace provider lifecycle"
-
-[[events.subscribes]]
-topic = "host.plugin.deactivated"
-description = "Reconcile the workspace provider lifecycle"
-
-[[events.handles]]
-topic = "tools.invoke.lsp"
-description = "Execute 4-operation LSP code intelligence query"
-
-[[events.intercepts]]
-topic = "tools.catalog"
-priority = 35
-description = "Advertise lsp tool when language server is active"
+subscribes = []
+handles = []
+intercepts = []
 
 [[routes]]
 response_mode = "unary"
 method = "GET"
 path = "/status"
 auth = "required"
-description = "Inspect active LSP server and detected languages"
+description = "Inspect LSP MCP sidecar connection status"
 
 [settings]
 placement = "plugin"
@@ -85,10 +71,6 @@ secret_fields = []
 [settings.schema]
 type = "object"
 
-[settings.schema.properties.auto_detect]
-title = "Auto-detect Workspace LSP"
-type = "boolean"
-
 [settings.schema.properties.command]
 title = "Explicit LSP Command (Optional)"
 type = "string"
@@ -97,13 +79,17 @@ type = "string"
 title = "Language ID (Optional)"
 type = "string"
 
+[settings.schema.properties.sidecar_bin]
+title = "agistack-lsp-mcp Binary Path (Optional)"
+type = "string"
+
 [settings.defaults]
-auto_detect = true
 command = ""
 language = ""
+sidecar_bin = ""
 
 [settings.ui_schema]
-search_keywords = "语言服务 自动检测 命令"
+search_keywords = "语言服务器 代码智能 跳转"
 
 [ui]
 views = []

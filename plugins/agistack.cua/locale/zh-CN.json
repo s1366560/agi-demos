@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "桌面计算机操控自动化 (MCP Sidecar)",
+    "description": "独立进程 MCP stdio 辅助服务（agistack-cua-mcp），用于原生桌面计算机操控自动化。"
+  },
+  "ui": {}
+}

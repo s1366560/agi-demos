@@ -1,10 +1,10 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.subagent-team"
 name = "Subagent & Team Task Board"
 version = "0.2.0"
 description = "Hierarchical subagent spawning and collaborative team task board orchestration."
 category = "collaboration"
-keywords = []
+keywords = ["subagent", "team", "tasks", "orchestration"]
 listed_by_default = true
 provides = [
     "capability:subagent-team",
@@ -19,10 +19,12 @@ provides = [
 projections = []
 
 [compatibility]
+host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -49,6 +51,7 @@ required = [
     "event:request:agent.subagent.cancel",
     "route:register:/status",
     "ui:view",
+    "ui:client_module",
 ]
 optional = []
 declares = []
@@ -118,15 +121,13 @@ nav_group = "workspace"
 order = 40
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.commands]]
 id = "open-team"
-title = "Open Team & Subagents"
-keywords = [
-    "team",
-    "subagent",
-    "tasks",
-]
+title = "Open Subagent & Team Board"
+keywords = ["team", "subagent", "tasks", "delegation"]
 view_id = "agistack.subagent-team:team"
 
 [assets]
+ui_dir = "ui"

@@ -109,30 +109,8 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
             }
         }
 
-        // 3. Connect declared MCP servers via decoupled Host Event Bus requests.
-        for cfg in &self.manifest.runtime.mcp_servers {
-            let enabled = cfg.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            if !enabled {
-                continue;
-            }
-            let server_name = cfg
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(&plugin_id)
-                .to_string();
-            if let Err(err) = host
-                .events_request_with_cleanup(
-                    &system,
-                    "mcp.server.connect",
-                    json!({ "plugin_id": plugin_id, "config": cfg }),
-                    "mcp.server.disconnect",
-                    json!({ "name": server_name }),
-                )
-                .await
-            {
-                tracing::warn!(plugin = %plugin_id, server = %server_name, error = %err, "failed to connect plugin MCP server");
-            }
-        }
+        // 3. Connect declared MCP servers (including declarative sidecars) via Host Event Bus.
+        super::mcp_sidecar::activate_mcp_servers(&self.manifest, host, &plugin_id).await?;
 
         Ok(())
     }

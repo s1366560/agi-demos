@@ -1,2 +1,2 @@
 import './styles.css';
-export { TeamBoardPanel, TeamBoardView } from './TeamBoardPanel';
+export { TeamBoardPanel, TeamBoardView, TeamBoardView as default } from './TeamBoardPanel';

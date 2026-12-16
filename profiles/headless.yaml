@@ -7,7 +7,6 @@ plugins:
   - agistack.agent-runtime
   - agistack.plan-todo
   - agistack.skills-rules
-  - agistack.plugin-tools
 host:
   bind: "none"
   telemetry:

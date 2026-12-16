@@ -88,6 +88,8 @@ async fn observability_guest_routes_use_the_host_caller_and_live_grants() {
     let package = dir.path().join("source");
     std::fs::create_dir_all(package.join("backend")).unwrap();
     std::fs::write(package.join("backend/plugin.wasm"), bytes).unwrap();
+    std::fs::create_dir_all(package.join("ui")).unwrap();
+    std::fs::write(package.join("ui/client.mjs"), "export default () => null;").unwrap();
     let source = package.join("agistack-plugin.json");
     std::fs::write(&source, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let manager = PluginManager::new(

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "可观测性与审计",
+    "description": "聚合 Token 与缓存遥测指标，以及 Agent-First 监督与路由审计日志。"
+  },
+  "ui": {}
+}

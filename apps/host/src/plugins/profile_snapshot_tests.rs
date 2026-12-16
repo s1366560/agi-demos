@@ -38,7 +38,7 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         let assembly = manager.ui_assembly().await;
         observations[profile.as_str()] = json!({
             "mode":mode["mode"],
-            "manager":events.has_handler("tools.invoke.plugin_manager"),
+            "skills":events.has_handler("skills.mount_dir"),
             "workspace":events.has_handler("workspace.snapshot"),
             "delegation":events.has_handler("bot.agent.v1"),
             "bot_view":assembly.views.iter().any(|v| v.full_view_id == "agistack.bot:workspace"),
@@ -46,27 +46,24 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         // ACP shares the headless YAML, but not its persisted override.
         if profile == HostProfile::Headless {
             manager
-                .toggle_plugin("agistack.plugin-tools", false, false)
+                .toggle_plugin("agistack.skills-rules", false, false)
                 .await
                 .unwrap();
-            assert!(!events.has_handler("tools.invoke.plugin_manager"));
+            assert!(!events.has_handler("skills.mount_dir"));
         }
         kernel.dispose().await;
     }
     assert_eq!(
         observations,
         json!({
-            "cloud":{"mode":"execute","manager":false,"workspace":false,"delegation":true,"bot_view":true},
-            "desktop":{"mode":"execute","manager":true,"workspace":true,"delegation":true,"bot_view":true},
-            "headless":{"mode":"execute","manager":true,"workspace":false,"delegation":false,"bot_view":false},
-            "acp":{"mode":"execute","manager":true,"workspace":false,"delegation":false,"bot_view":false},
+            "cloud":{"mode":"execute","skills":true,"workspace":false,"delegation":true,"bot_view":true},
+            "desktop":{"mode":"execute","skills":true,"workspace":true,"delegation":true,"bot_view":true},
+            "headless":{"mode":"execute","skills":true,"workspace":false,"delegation":false,"bot_view":false},
+            "acp":{"mode":"execute","skills":true,"workspace":false,"delegation":false,"bot_view":false},
         })
     );
     let reopened = boot_packaged_profile(HostProfile::Headless, &root).await;
-    assert!(!reopened
-        .kernel()
-        .events()
-        .has_handler("tools.invoke.plugin_manager"));
+    assert!(!reopened.kernel().events().has_handler("skills.mount_dir"));
     reopened.kernel().dispose().await;
 }
 

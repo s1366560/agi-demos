@@ -1,13 +1,19 @@
-schema_version = "2.0"
+schema_version = "2.1"
 id = "agistack.observability"
 name = "Observability & Audit"
 version = "0.2.0"
 description = "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
 category = "observability"
+keywords = ["observability", "telemetry", "audit", "tokens"]
 provides = ["capability:observability"]
 
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
 [runtime]
-kind = "native_module"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 
 [[dependencies]]
 target = "capability:agent-runtime"
@@ -18,7 +24,8 @@ required = [
   "event:request:agent.audit.list",
   "route:register:/summary",
   "route:register:/audit",
-  "ui:view"
+  "ui:view",
+  "ui:client_module"
 ]
 
 [[routes]]
@@ -42,9 +49,13 @@ nav_group = "workspace"
 order = 70
 chrome = "standard"
 renderer = "client_module"
+entry = "ui/client.mjs"
 
 [[ui.commands]]
 id = "open-observability"
 title = "Open Observability & Audit"
 keywords = ["telemetry", "tokens", "audit", "cost"]
 view_id = "agistack.observability:observability"
+
+[assets]
+ui_dir = "ui"

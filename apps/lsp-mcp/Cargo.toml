@@ -1,0 +1,15 @@
+[package]
+name = "agistack-lsp-mcp"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "agistack-lsp-mcp"
+path = "src/main.rs"
+
+[dependencies]
+agistack-core = { version = "0.2.0", path = "../../crates/core" }
+agistack-lsp = { version = "0.2.0", path = "../../crates/lsp" }
+serde_json = "1"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }

@@ -27,16 +27,93 @@ impl GuestHostApi {
         self.settings.clone()
     }
 
-    pub async fn events_request(&self, topic: &str, payload: Value) -> Result<Value, PluginError> {
+    fn require_active(&self) -> Result<(), PluginError> {
         if !self.activated {
             return Err(PluginError::new(
                 "missing_caller",
-                "event request requires a caller",
+                "host call requires an active invocation caller",
             ));
         }
+        Ok(())
+    }
+
+    pub async fn events_request(&self, topic: &str, payload: Value) -> Result<Value, PluginError> {
+        self.require_active()?;
         // Caller identity belongs to the current invocation in the host.
         let request = serde_json::json!({"topic": topic, "payload": payload});
         host_call("events_request", request)
+    }
+
+    pub async fn events_request_to(
+        &self,
+        target_plugin_id: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<Value, PluginError> {
+        self.require_active()?;
+        let request = serde_json::json!({
+            "target_plugin_id": target_plugin_id,
+            "topic": topic,
+            "payload": payload,
+        });
+        host_call("events_request_to", request)
+    }
+
+    pub async fn events_publish(&self, topic: &str, payload: Value) -> Result<(), PluginError> {
+        self.require_active()?;
+        let request = serde_json::json!({"topic": topic, "payload": payload});
+        host_call("events_publish", request)?;
+        Ok(())
+    }
+
+    pub async fn storage_get(&self, key: &str) -> Result<Option<Value>, PluginError> {
+        self.require_active()?;
+        let reply = host_call("storage_get", serde_json::json!({"key": key}))?;
+        let found = reply.get("found").and_then(Value::as_bool).unwrap_or(false);
+        if found {
+            Ok(Some(reply.get("value").cloned().unwrap_or(Value::Null)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub async fn storage_set(&self, key: &str, value: Value) -> Result<(), PluginError> {
+        self.require_active()?;
+        host_call(
+            "storage_set",
+            serde_json::json!({"key": key, "value": value}),
+        )?;
+        Ok(())
+    }
+
+    pub async fn storage_delete(&self, key: &str) -> Result<bool, PluginError> {
+        self.require_active()?;
+        let reply = host_call("storage_delete", serde_json::json!({"key": key}))?;
+        Ok(reply.as_bool().unwrap_or(false))
+    }
+
+    pub async fn storage_list(&self, prefix: &str) -> Result<Vec<String>, PluginError> {
+        self.require_active()?;
+        let reply = host_call("storage_list", serde_json::json!({"prefix": prefix}))?;
+        serde_json::from_value(reply)
+            .map_err(|_| PluginError::new("storage_list", "invalid key list from host"))
+    }
+
+    pub async fn runtime_profile(&self) -> Result<String, PluginError> {
+        self.require_active()?;
+        let reply = host_call("runtime_profile", serde_json::json!({}))?;
+        reply
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| PluginError::new("runtime_profile", "invalid profile from host"))
+    }
+
+    pub async fn clock_now_ms(&self) -> Result<i64, PluginError> {
+        self.require_active()?;
+        let reply = host_call("clock_now_ms", serde_json::json!({}))?;
+        reply
+            .as_i64()
+            .ok_or_else(|| PluginError::new("clock_now_ms", "invalid timestamp from host"))
     }
 }
 

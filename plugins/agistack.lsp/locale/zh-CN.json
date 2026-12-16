@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "LSP 代码智能 (MCP Sidecar)",
+    "description": "按需启动的 stdio 语言服务器 MCP 辅助服务（agistack-lsp-mcp），支持定义跳转、引用查找、实现跳转与悬停提示。"
+  },
+  "ui": {}
+}

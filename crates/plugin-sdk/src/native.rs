@@ -28,17 +28,88 @@ impl GuestHostApi {
         self.scoped.settings_get()
     }
 
-    pub async fn events_request(&self, topic: &str, payload: Value) -> Result<Value, PluginError> {
-        let principal = self.principal.as_ref().ok_or_else(|| {
+    fn require_principal(&self) -> Result<&PrincipalContext, PluginError> {
+        self.principal.as_ref().ok_or_else(|| {
             PluginError::new(
                 "missing_caller",
-                "event request requires an authenticated call context",
+                "host call requires an authenticated call context",
             )
-        })?;
+        })
+    }
+
+    pub async fn events_request(&self, topic: &str, payload: Value) -> Result<Value, PluginError> {
+        let principal = self.require_principal()?;
         self.scoped
             .events_request(principal, topic, payload)
             .await
             .map_err(|error| PluginError::new("event_request", error.to_string()))
+    }
+
+    pub async fn events_request_to(
+        &self,
+        target_plugin_id: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<Value, PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .events_request_to(principal, target_plugin_id, topic, payload)
+            .await
+            .map_err(|error| PluginError::new("event_request_to", error.to_string()))
+    }
+
+    pub async fn events_publish(&self, topic: &str, payload: Value) -> Result<(), PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .events_publish(principal, topic, payload)
+            .await
+            .map(|_| ())
+            .map_err(|error| PluginError::new("event_publish", error.to_string()))
+    }
+
+    pub async fn storage_get(&self, key: &str) -> Result<Option<Value>, PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .storage_get(&principal.tenant_id, key)
+            .await
+            .map_err(|error| PluginError::new("storage_get", error.to_string()))
+    }
+
+    pub async fn storage_set(&self, key: &str, value: Value) -> Result<(), PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .storage_set(&principal.tenant_id, key, value)
+            .await
+            .map_err(|error| PluginError::new("storage_set", error.to_string()))
+    }
+
+    pub async fn storage_delete(&self, key: &str) -> Result<bool, PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .storage_delete(&principal.tenant_id, key)
+            .await
+            .map_err(|error| PluginError::new("storage_delete", error.to_string()))
+    }
+
+    pub async fn storage_list(&self, prefix: &str) -> Result<Vec<String>, PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .storage_list(&principal.tenant_id, prefix)
+            .await
+            .map_err(|error| PluginError::new("storage_list", error.to_string()))
+    }
+
+    pub async fn runtime_profile(&self) -> Result<String, PluginError> {
+        let _ = self.require_principal()?;
+        Ok(self.scoped.runtime_profile().to_owned())
+    }
+
+    pub async fn clock_now_ms(&self) -> Result<i64, PluginError> {
+        let _ = self.require_principal()?;
+        Ok(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64)
     }
 }
 
@@ -119,6 +190,23 @@ struct NativeMount<P> {
     scoped: ScopedHostApi,
 }
 
+fn map_plugin_error(plugin_id: &str, topic: &str, error: PluginError) -> RuntimeError {
+    if error.code == "permission_denied"
+        || error
+            .message
+            .to_ascii_lowercase()
+            .contains("permission denied")
+    {
+        RuntimeError::PermissionDenied {
+            plugin: plugin_id.to_owned(),
+            capability: topic.to_owned(),
+            reason: error.message,
+        }
+    } else {
+        RuntimeError::Other(error.to_string())
+    }
+}
+
 #[async_trait]
 impl<P: AgiStackPlugin + Send + Sync> GuestCallbacks for NativeMount<P> {
     async fn tool(
@@ -132,21 +220,24 @@ impl<P: AgiStackPlugin + Send + Sync> GuestCallbacks for NativeMount<P> {
             scoped: self.scoped.clone(),
             principal: Some(principal),
         };
+        let pid = self.scoped.plugin_id().to_owned();
         self.plugin
             .handle_tool(name, args, ctx, &api)
             .await
-            .map_err(|error| RuntimeError::Other(error.to_string()))
+            .map_err(|error| map_plugin_error(&pid, name, error))
     }
 
     async fn event(&self, _: GuestEventKind, env: EventEnvelope) -> RuntimeResult<Value> {
+        let topic = env.topic.clone();
         let api = GuestHostApi {
             scoped: self.scoped.clone(),
             principal: Some(env.to_principal()),
         };
+        let pid = self.scoped.plugin_id().to_owned();
         self.plugin
             .handle_event(env.into(), &api)
             .await
-            .map_err(|error| RuntimeError::Other(error.to_string()))
+            .map_err(|error| map_plugin_error(&pid, &topic, error))
     }
 }
 

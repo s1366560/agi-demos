@@ -1,12 +1,8 @@
-//! agistack.subagent-team plugin.
+//! agistack.subagent-team plugin compiled to `wasm32-unknown-unknown` (`wasm_module`) or `in-host`.
+mod plugin;
+mod team_tasks;
+pub use plugin::*;
 
 pub fn manifest() -> agistack_plugin_sdk::PluginManifestV2 {
-    agistack_plugin_sdk::plugin_manifest!()
+    SubagentTeamPlugin::build_manifest()
 }
-
-#[cfg(feature = "in-host")]
-mod plugin;
-#[cfg(feature = "in-host")]
-mod team_tasks;
-#[cfg(feature = "in-host")]
-pub use plugin::*;
