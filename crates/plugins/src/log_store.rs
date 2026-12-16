@@ -169,6 +169,8 @@ impl PluginLogStore {
 pub struct InstalledVersionRecord {
     pub plugin_id: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
     pub source: String,
     pub installed_at_ms: i64,
     pub updated_at_ms: i64,

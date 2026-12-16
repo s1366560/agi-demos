@@ -3,7 +3,10 @@
 
 mod market;
 pub use market::{
-    MarketIndexConfigDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
+    AddTrustedPublisherRequest, MarketIndexConfigDto, MarketIndexRefreshRequest,
+    MarketIndexRefreshResultDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
+    PluginBatchUpdateRequest, PluginUpdateCandidateDto, PluginUpdateRequestDto,
+    TrustedPublisherDto,
 };
 
 use agistack_plugins::{
@@ -218,6 +221,10 @@ pub struct PluginInspectDto {
     pub compatibility: CompatibilityReportDto,
     pub installed: bool,
     pub installed_version: Option<String>,
+    #[serde(default)]
+    pub added_permissions: Vec<String>,
+    #[serde(default)]
+    pub removed_permissions: Vec<String>,
     pub readme_markdown: Option<String>,
     #[ts(type = "Record<string, unknown> | null")]
     pub config_schema: Option<Value>,
@@ -260,6 +267,8 @@ impl From<PluginInspectResult> for PluginInspectDto {
             compatibility: r.compatibility.into(),
             installed: r.installed,
             installed_version: r.installed_version,
+            added_permissions: r.added_permissions,
+            removed_permissions: r.removed_permissions,
             readme_markdown: r.readme_markdown,
             config_schema: r.config_schema,
         }

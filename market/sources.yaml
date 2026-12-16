@@ -1,0 +1,10 @@
+# AGI Stack Plugin Market Sources (GitHub Infrastructure)
+#
+# All official public plugins are published as signed .agipkg assets on
+# GitHub Releases and indexed automatically to GitHub Pages.
+
+trusted_keys: ./trusted-publishers.json
+
+sources:
+  - kind: git
+    url: https://api.github.com/repos/s1366560/agi-demos/releases?per_page=100

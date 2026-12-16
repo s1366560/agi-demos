@@ -129,6 +129,28 @@ pub(super) fn publish(path: &Path, index: &Value, icons: Vec<Icon>) -> Result<()
     Ok(())
 }
 
+pub(super) fn sig_path(index_path: &Path) -> PathBuf {
+    let mut os = index_path.as_os_str().to_os_string();
+    os.push(".sig");
+    PathBuf::from(os)
+}
+
+pub(super) fn sign_index(index_path: &Path, key_path: &Path) -> Result<String, String> {
+    let bytes = read_file(index_path, MAX_INDEX)?;
+    let (key_id, sig_bytes) = crate::agipkg::sign_detached(&bytes, key_path)?;
+    write_atomic(&sig_path(index_path), &sig_bytes)?;
+    Ok(key_id)
+}
+
+pub(crate) fn verify_index_bytes(
+    index_bytes: &[u8],
+    sig_bytes: &[u8],
+    trusted_keys: Option<&Path>,
+    expected_pubkey: Option<&str>,
+) -> Result<(String, bool), String> {
+    crate::agipkg::verify_detached(index_bytes, sig_bytes, trusted_keys, expected_pubkey)
+}
+
 // A standalone SVG can be opened as a document under the market origin.
 fn validate_svg(text: &str) -> Result<(), String> {
     use xmlparser::{ElementEnd, Token, Tokenizer};

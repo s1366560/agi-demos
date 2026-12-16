@@ -33,6 +33,17 @@ impl PluginMarketService {
         &self,
         spec: &str,
     ) -> Result<Option<ResolvedRemotePackage>, String> {
+        self.resolve_remote_download_preferring_index(spec, None)
+            .await
+    }
+
+    /// Resolve a remote install spec, preferring a specific market index if provided
+    /// (for example when updating a plugin installed from `market:<index_id>`).
+    pub async fn resolve_remote_download_preferring_index(
+        &self,
+        spec: &str,
+        preferred_index_id: Option<&str>,
+    ) -> Result<Option<ResolvedRemotePackage>, String> {
         let trimmed = spec.trim();
         if trimmed.starts_with("http://")
             || trimmed.starts_with("https://")
@@ -58,10 +69,11 @@ impl PluginMarketService {
         }
 
         let (plugin_id, wanted_version) = split_plugin_spec_version(trimmed);
-        let resp = self
-            .search(
+        let search_index = |index_filter: Option<String>| async move {
+            self.search(
                 &MarketSearchQuery {
                     query: Some(plugin_id.to_string()),
+                    index_id: index_filter,
                     page: 1,
                     page_size: 50,
                     ..Default::default()
@@ -69,14 +81,32 @@ impl PluginMarketService {
                 &BTreeMap::new(),
                 &CompatibilityStore::default(),
             )
-            .await;
+            .await
+        };
 
-        let Some(found) = resp
-            .items
-            .iter()
-            .find(|item| item.id == plugin_id)
-            .or_else(|| resp.items.iter().find(|item| item.name == plugin_id))
-        else {
+        let found = if let Some(pref) = preferred_index_id.filter(|s| !s.trim().is_empty()) {
+            let pref_resp = search_index(Some(pref.to_string())).await;
+            let pref_hit = pref_resp
+                .items
+                .into_iter()
+                .find(|item| item.id == plugin_id || item.name == plugin_id);
+            if pref_hit.is_some() {
+                pref_hit
+            } else {
+                let all_resp = search_index(None).await;
+                all_resp
+                    .items
+                    .into_iter()
+                    .find(|item| item.id == plugin_id || item.name == plugin_id)
+            }
+        } else {
+            let resp = search_index(None).await;
+            resp.items
+                .into_iter()
+                .find(|item| item.id == plugin_id || item.name == plugin_id)
+        };
+
+        let Some(found) = found else {
             return Ok(None);
         };
 

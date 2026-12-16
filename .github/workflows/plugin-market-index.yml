@@ -1,0 +1,162 @@
+name: Plugin Market Index
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - market/sources.yaml
+      - market/trusted-publishers.json
+      - crates/plugins/src/builtin_catalog.rs
+      - crates/plugins/examples/export_curated.rs
+      - .github/workflows/plugin-market-index.yml
+  pull_request:
+    paths:
+      - market/sources.yaml
+      - market/trusted-publishers.json
+  schedule:
+    - cron: "15 * * * *"
+  repository_dispatch:
+    types: [plugin-released]
+  workflow_dispatch:
+    inputs:
+      include_prerelease:
+        description: Include prerelease-only plugins
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: plugin-market-pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build agistack-host CLI and curated exporter
+        run: |
+          cargo build --bin agistack-host
+          cargo build -p agistack-plugins --example export_curated
+
+      - name: Publish official public plugins to GitHub Releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_SIGNING_KEY_B64: ${{ secrets.PLUGIN_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PLUGIN_SIGNING_KEY_B64:-}" ]; then
+            echo "PLUGIN_SIGNING_KEY_B64 not configured; skipping official plugin publish"
+            exit 0
+          fi
+
+          HOST=./target/debug/agistack-host
+          KEY="$RUNNER_TEMP/publisher.key"
+          SRC="$RUNNER_TEMP/curated-src"
+          DIST="$RUNNER_TEMP/curated-dist"
+          rm -rf "$SRC" "$DIST"
+          mkdir -p "$DIST"
+
+          printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$KEY"
+          chmod 600 "$KEY"
+
+          ./target/debug/examples/export_curated "$SRC"
+
+          for dir in "$SRC"/*; do
+            tag="$(basename "$dir")"
+            pkg_id="${tag%@*}"
+            pkg_ver="${tag#*@}"
+            pkg_file="${pkg_id}-${pkg_ver}.agipkg"
+
+            existing="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "$existing" | grep -Fxq "$pkg_file"; then
+              echo "Release $tag already has $pkg_file, skipping"
+              continue
+            fi
+
+            "$HOST" plugin pack "$dir" --prebuilt --out-dir "$DIST"
+            "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
+            "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
+
+            PRE_FLAG=""
+            if [[ "$pkg_ver" == *-* ]]; then
+              PRE_FLAG="--prerelease"
+            fi
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$DIST/$pkg_file" --clobber
+            else
+              gh release create "$tag" "$DIST/$pkg_file" \
+                --title "$tag" \
+                --notes "Official signed AGI Stack plugin package ($tag)." \
+                $PRE_FLAG
+            fi
+          done
+
+          rm -f "$KEY"
+
+      - name: Generate and verify static market index
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MARKET_SIGNING_KEY_B64: ${{ secrets.MARKET_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          HOST=./target/debug/agistack-host
+          mkdir -p site
+
+          SIGN_ARGS=()
+          if [ -n "${MARKET_SIGNING_KEY_B64:-}" ]; then
+            printf '%s' "$MARKET_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/market.key"
+            chmod 600 "$RUNNER_TEMP/market.key"
+            SIGN_ARGS=(--sign-key "$RUNNER_TEMP/market.key")
+          fi
+
+          PRE_ARGS=(--include-prerelease)
+          if [ "${{ inputs.include_prerelease }}" = "false" ]; then
+            PRE_ARGS=()
+          fi
+
+          "$HOST" plugin index-gen \
+            --input market/sources.yaml \
+            --output site/index.json \
+            --title "AGI Stack Official Market" \
+            "${SIGN_ARGS[@]}" \
+            "${PRE_ARGS[@]}"
+
+          if [ -n "${MARKET_SIGNING_KEY_B64:-}" ]; then
+            "$HOST" plugin index-verify site/index.json --trusted-keys market/trusted-publishers.json
+            rm -f "$RUNNER_TEMP/market.key"
+          else
+            "$HOST" plugin index-verify site/index.json
+          fi
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

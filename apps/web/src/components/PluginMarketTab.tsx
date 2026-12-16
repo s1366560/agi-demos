@@ -1,57 +1,111 @@
 import React, { useState } from 'react';
-import { Download, Eye, RefreshCw, Search, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, RefreshCw, Search, Star } from 'lucide-react';
 
-import { PluginInstallReview, PluginPublisher, type InstallPlugin } from './PluginInstallReview';
+import {
+  PluginInstallReview,
+  PluginPublisher,
+  type InstallPlugin,
+  type UpdatePlugin,
+} from './PluginInstallReview';
+import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
+import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 
 export interface PluginMarketTabProps {
   market: MarketSearchResponseDto | null;
+  indexes?: MarketIndexConfigDto[];
   loading: boolean;
   query: string;
   category: string;
+  kind?: string;
+  indexId?: string;
+  updatesOnly?: boolean;
+  page?: number;
   sort: string;
   onQueryChange: (q: string) => void;
   onCategoryChange: (cat: string) => void;
+  onKindChange?: (kind: string) => void;
+  onIndexIdChange?: (indexId: string) => void;
+  onUpdatesOnlyChange?: (updatesOnly: boolean) => void;
+  onPageChange?: (page: number) => void;
   onSortChange: (sort: string) => void;
   onSearch: () => void;
+  onRefreshIndexes?: () => Promise<void>;
+  onListVersions?: (pluginId: string) => Promise<MarketVersionDto[]>;
   onInstall: InstallPlugin;
   profile?: string;
-  onUpdate: (pluginId: string) => Promise<void>;
+  onUpdate: UpdatePlugin;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
+}
+
+function isSafeIconUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return url.startsWith('https://') || url.startsWith('data:image/svg+xml;base64,');
 }
 
 export function PluginMarketTab({
   market,
+  indexes = [],
   profile,
   loading,
   query,
   category,
+  kind = 'all',
+  indexId = '',
+  updatesOnly = false,
+  page = 1,
   sort,
   onQueryChange,
   onCategoryChange,
+  onKindChange,
+  onIndexIdChange,
+  onUpdatesOnlyChange,
+  onPageChange,
   onSortChange,
   onSearch,
+  onRefreshIndexes,
+  onListVersions,
   onInstall,
   onUpdate,
   onInspect,
 }: PluginMarketTabProps): React.JSX.Element {
   const [detail, setDetail] = useState<PluginInspectDto | null>(null);
+  const [detailVersions, setDetailVersions] = useState<MarketVersionDto[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ spec: string; report: PluginInspectDto } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [pending, setPending] = useState<{
+    spec: string;
+    report: PluginInspectDto;
+    mode: 'install' | 'update';
+  } | null>(null);
 
-  const handleInspect = async (spec: string, install = false): Promise<void> => {
+  const handleInspect = async (
+    spec: string,
+    mode?: 'install' | 'update',
+    pluginIdForVersions?: string,
+  ): Promise<void> => {
     setBusyId(spec);
     setPending(null);
     setDetail(null);
+    setDetailVersions([]);
     try {
       const report = await onInspect(spec);
-      if (report && install) setPending({ spec, report });
-      else setDetail(report);
+      if (report && mode) {
+        setPending({ spec, report, mode });
+      } else if (report) {
+        setDetail(report);
+        if (onListVersions) {
+          const versions = await onListVersions(pluginIdForVersions ?? report.id).catch(() => []);
+          setDetailVersions(versions);
+        }
+      }
     } finally {
       setBusyId(null);
     }
   };
+
+  const totalPages = market ? Math.max(1, Math.ceil(market.total / Math.max(1, market.page_size))) : 1;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -76,7 +130,7 @@ export function PluginMarketTab({
         <select
           aria-label="Filter category"
           className="text-input"
-          style={{ width: 150 }}
+          style={{ width: 140 }}
           value={category}
           onChange={(e) => onCategoryChange(e.target.value)}
         >
@@ -87,10 +141,43 @@ export function PluginMarketTab({
             </option>
           ))}
         </select>
+        {onKindChange && (
+          <select
+            aria-label="Filter plugin kind"
+            className="text-input"
+            style={{ width: 135 }}
+            value={kind}
+            onChange={(e) => onKindChange(e.target.value)}
+          >
+            <option value="all">All kinds</option>
+            <option value="wasm_js">WASM / JS</option>
+            <option value="wasm_module">Compiled WASM</option>
+            <option value="mcp">MCP</option>
+            <option value="declarative">Declarative</option>
+          </select>
+        )}
+        {onIndexIdChange && indexes.length > 1 && (
+          <select
+            aria-label="Filter market index"
+            className="text-input"
+            style={{ width: 150 }}
+            value={indexId}
+            onChange={(e) => onIndexIdChange(e.target.value)}
+          >
+            <option value="">All indexes</option>
+            {indexes
+              .filter((i) => i.enabled)
+              .map((idx) => (
+                <option key={idx.id} value={idx.id}>
+                  {idx.name}
+                </option>
+              ))}
+          </select>
+        )}
         <select
           aria-label="Sort plugins"
           className="text-input"
-          style={{ width: 140 }}
+          style={{ width: 130 }}
           value={sort}
           onChange={(e) => onSortChange(e.target.value)}
         >
@@ -100,10 +187,34 @@ export function PluginMarketTab({
           <option value="updated">Updated</option>
           <option value="name">Name</option>
         </select>
+        {onUpdatesOnlyChange && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={updatesOnly}
+              onChange={(e) => onUpdatesOnlyChange(e.target.checked)}
+            />
+            Updates only
+          </label>
+        )}
         <button type="button" className="btn" disabled={loading} onClick={onSearch}>
           <RefreshCw size={13} />
           {loading ? 'Searching...' : 'Search'}
         </button>
+        {onRefreshIndexes && (
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={refreshing || loading}
+            onClick={() => {
+              setRefreshing(true);
+              void onRefreshIndexes().finally(() => setRefreshing(false));
+            }}
+          >
+            <RefreshCw size={13} />
+            {refreshing ? 'Syncing...' : 'Sync Indexes'}
+          </button>
+        )}
       </div>
 
       {(market?.warnings ?? []).length > 0 && (
@@ -117,16 +228,19 @@ export function PluginMarketTab({
       )}
 
       {pending && (
-        <div className="card">
+        <div className="card" data-testid="plugin-install-review-card">
           <div className="card-title">
-            Install {pending.report.name} ({pending.report.id} v{pending.report.version})
+            {pending.mode === 'update' ? 'Update' : 'Install'} {pending.report.name} (
+            {pending.report.id} v{pending.report.version})
           </div>
           {pending.report.entry_error && <p role="alert">{pending.report.entry_error}</p>}
           <PluginInstallReview
             spec={pending.spec}
             report={pending.report}
             profile={profile}
+            mode={pending.mode}
             onInstall={onInstall}
+            onUpdate={onUpdate}
             onCancel={() => setPending(null)}
           />
         </div>
@@ -138,11 +252,46 @@ export function PluginMarketTab({
           return (
             <div key={item.id} className="card" data-testid={`market-card-${item.id}`}>
               <div className="card-title">
-                <span>{item.name}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {isSafeIconUrl(item.icon_url) && (
+                    <img
+                      src={item.icon_url ?? ''}
+                      alt=""
+                      width={18}
+                      height={18}
+                      style={{ borderRadius: 4, objectFit: 'contain' }}
+                    />
+                  )}
+                  {item.name}
+                </span>
                 <span className="pill">{item.kind}</span>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
                 {item.description}
+              </div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: 'var(--text-muted)',
+                  marginBottom: 8,
+                  display: 'flex',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                }}
+              >
+                <span>by {item.author}</span>
+                <span className="mono">{item.index_id}</span>
+                {item.repository?.startsWith('https://') && (
+                  <a
+                    href={item.repository}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    Repo <ExternalLink size={10} />
+                  </a>
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                 <span className="pill mono">v{item.version}</span>
@@ -171,16 +320,16 @@ export function PluginMarketTab({
                     type="button"
                     className="btn primary sm"
                     disabled={busyId !== null}
-                    onClick={() => void onUpdate(item.id)}
+                    onClick={() => void handleInspect(`${item.id}@${item.version}`, 'update')}
                   >
-                    Update
+                    Update to v{item.version}
                   </button>
                 ) : (
                   <button
                     type="button"
                     className={item.installed ? 'btn sm' : 'btn primary sm'}
                     disabled={busyId !== null}
-                    onClick={() => void handleInspect(item.install_spec, true)}
+                    onClick={() => void handleInspect(item.install_spec, 'install')}
                   >
                     <Download size={12} />
                     {item.installed ? 'Reinstall' : 'Install'}
@@ -190,7 +339,7 @@ export function PluginMarketTab({
                   type="button"
                   className="btn ghost sm"
                   disabled={busyId !== null}
-                  onClick={() => void handleInspect(item.install_spec)}
+                  onClick={() => void handleInspect(item.install_spec, undefined, item.id)}
                 >
                   <Eye size={12} />
                   Details
@@ -200,6 +349,35 @@ export function PluginMarketTab({
           );
         })}
       </div>
+
+      {onPageChange && market && totalPages > 1 && (
+        <div
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}
+          data-testid="market-pagination"
+        >
+          <span style={{ color: 'var(--text-muted)' }}>
+            Showing page {page} of {totalPages} ({market.total} plugins)
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={page <= 1 || loading}
+              onClick={() => onPageChange(page - 1)}
+            >
+              <ChevronLeft size={12} /> Prev
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={page >= totalPages || loading}
+              onClick={() => onPageChange(page + 1)}
+            >
+              Next <ChevronRight size={12} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {detail && (
         <div className="card" data-testid="plugin-detail-card">
@@ -231,6 +409,57 @@ export function PluginMarketTab({
               <span className="pill mono">{detail.permissions_required.length} perms</span>
             )}
           </div>
+          {detailVersions.length > 0 && (
+            <div style={{ marginBottom: 10 }} data-testid="market-versions-list">
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                Available Versions ({detailVersions.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {detailVersions.map((ver) => (
+                  <div
+                    key={ver.version}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      fontSize: 12,
+                      padding: '4px 8px',
+                      background: 'var(--bg-subtle)',
+                      borderRadius: 6,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <strong className="mono">v{ver.version}</strong>
+                      {ver.prerelease && <span className="pill">prerelease</span>}
+                      {ver.engine_range && <span className="pill mono">{ver.engine_range}</span>}
+                      {ver.published_at && (
+                        <span style={{ color: 'var(--text-muted)' }}>{ver.published_at.slice(0, 10)}</span>
+                      )}
+                      {ver.signer_key_id && (
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          key:{ver.signer_key_id.slice(0, 12)}
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busyId !== null}
+                      onClick={() =>
+                        void handleInspect(
+                          `${detail.id}@${ver.version}`,
+                          detail.installed ? 'update' : 'install',
+                        )
+                      }
+                    >
+                      {detail.installed ? `Switch to v${ver.version}` : `Install v${ver.version}`}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {detail.readme_markdown && (
             <pre
               className="mono"

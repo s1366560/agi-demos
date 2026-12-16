@@ -3,8 +3,10 @@ import { ShieldAlert, ShieldCheck } from 'lucide-react';
 
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
+import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
 
 export type InstallPlugin = (request: PluginInstallRequestDto) => Promise<void>;
+export type UpdatePlugin = (pluginId: string, request?: PluginUpdateRequestDto) => Promise<void>;
 
 function verified(report: PluginInspectDto): boolean {
   return report.trusted === true && Boolean(report.signer_key_id?.trim());
@@ -28,13 +30,17 @@ export function PluginInstallReview({
   report,
   spec,
   profile,
+  mode = 'install',
   onInstall,
+  onUpdate,
   onCancel,
 }: {
   report: PluginInspectDto;
   spec: string;
   profile: string | undefined;
+  mode?: 'install' | 'update';
   onInstall: InstallPlugin;
+  onUpdate?: UpdatePlugin;
   onCancel?: () => void;
 }): React.JSX.Element {
   const incompatible = report.compatibility.state === 'incompatible';
@@ -53,21 +59,38 @@ export function PluginInstallReview({
     (incompatible && !acceptCompatibility) ||
     (needsTrust && (!local || !acceptDevelopment));
 
+  const addedPerms = report.added_permissions ?? [];
+  const removedPerms = report.removed_permissions ?? [];
+
   async function submit() {
     if (blocked) return;
     setBusy(true);
     try {
-      await onInstall({
-        spec,
-        allow_incompatible: acceptCompatibility,
-        accept_risk: acceptCompatibility || acceptDevelopment,
-        risk_reason: reason.trim() || null,
-        ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
-      });
+      if (mode === 'update' && onUpdate) {
+        await onUpdate(report.id, {
+          target_version: report.version,
+          allow_incompatible: acceptCompatibility,
+          accept_risk: acceptCompatibility || acceptDevelopment,
+          risk_reason: reason.trim() || undefined,
+          allow_downgrade: false,
+          force: false,
+          ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
+        });
+      } else {
+        await onInstall({
+          spec,
+          allow_incompatible: acceptCompatibility,
+          accept_risk: acceptCompatibility || acceptDevelopment,
+          risk_reason: reason.trim() || null,
+          ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
+        });
+      }
     } finally {
       setBusy(false);
     }
   }
+
+  const actionLabel = mode === 'update' ? 'Update' : 'Install';
 
   return (
     <div
@@ -75,6 +98,29 @@ export function PluginInstallReview({
       data-testid={incompatible ? 'compat-risk-confirm' : undefined}
     >
       <PluginPublisher report={report} />
+      {report.installed && report.installed_version && (
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          Version change: <code className="mono">v{report.installed_version}</code> -&gt;{' '}
+          <code className="mono">v{report.version}</code>
+        </div>
+      )}
+      {(addedPerms.length > 0 || removedPerms.length > 0) && (
+        <div
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
+          data-testid="permission-diff-summary"
+        >
+          {addedPerms.map((p) => (
+            <span key={`add-${p}`} className="pill err mono">
+              + {p}
+            </span>
+          ))}
+          {removedPerms.map((p) => (
+            <span key={`rm-${p}`} className="pill mono">
+              - {p}
+            </span>
+          ))}
+        </div>
+      )}
       {missingDigest ? (
         <div role="alert">Missing or invalid inspection digest. Inspect the package again.</div>
       ) : report.package_sha256 && (
@@ -118,7 +164,7 @@ export function PluginInstallReview({
       )}
       <div style={{ display: 'flex', gap: 8 }}>
         <button type="button" className="btn primary" disabled={blocked} onClick={() => void submit()}>
-          {incompatible || needsTrust ? 'Accept Risk & Install' : 'Install'}
+          {incompatible || needsTrust ? `Accept Risk & ${actionLabel}` : actionLabel}
         </button>
         {onCancel && (
           <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>

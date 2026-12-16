@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, RefreshCw } from 'lucide-react';
 
+import { PluginInstallReview } from '@/components/PluginInstallReview';
 import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
 import {
@@ -21,6 +22,9 @@ import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
+import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
+import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
+import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 
 type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagnostics';
 
@@ -40,12 +44,20 @@ export function PluginsPanel({
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>> | null>(null);
   const [market, setMarket] = useState<MarketSearchResponseDto | null>(null);
   const [indexes, setIndexes] = useState<MarketIndexConfigDto[]>([]);
+  const [publishers, setPublishers] = useState<TrustedPublisherDto[]>([]);
+  const [updates, setUpdates] = useState<PluginUpdateCandidateDto[]>([]);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState<{ spec: string; report: PluginInspectDto } | null>(null);
   const [exemptions, setExemptions] = useState<CompatibilityExemptionDto[]>([]);
   const [logs, setLogs] = useState<PluginLogEntryDto[]>([]);
   const [diagnostics, setDiagnostics] = useState<PluginDiagnosticsDto | null>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
+  const [kind, setKind] = useState('all');
+  const [indexId, setIndexId] = useState('');
+  const [updatesOnly, setUpdatesOnly] = useState(false);
+  const [page, setPage] = useState(1);
   const [sort, setSort] = useState('relevance');
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -62,13 +74,17 @@ export function PluginsPanel({
       const result = await hostApiClient.searchPluginMarket({
         q: query.trim() || undefined,
         category: category === 'all' ? undefined : category,
+        kind: kind === 'all' ? undefined : kind,
+        index_id: indexId || undefined,
+        updates_only: updatesOnly || undefined,
+        page,
         sort,
       });
       if (request === marketRequest.current) setMarket(result);
     } catch (err) {
       if (request === marketRequest.current) setError(String(err));
     }
-  }, [category, query, sort]);
+  }, [category, indexId, kind, page, query, sort, updatesOnly]);
 
   const loadAll = useCallback(async () => {
     const request = ++overviewRequest.current;
@@ -86,13 +102,21 @@ export function PluginsPanel({
         if (request !== overviewRequest.current) return;
         setDiagnostics(next);
       }
+      if (tab === 'market') {
+        const idxs = await hostApiClient.listMarketIndexes().catch(() => []);
+        if (request !== overviewRequest.current) return;
+        setIndexes(idxs);
+      }
       if (tab === 'diagnostics') {
-        const [idxs, ex, lg] = await Promise.all([
-          hostApiClient.listMarketIndexes(), hostApiClient.listPluginExemptions(),
+        const [idxs, pubs, ex, lg] = await Promise.all([
+          hostApiClient.listMarketIndexes(),
+          hostApiClient.listTrustedPublishers().catch(() => []),
+          hostApiClient.listPluginExemptions(),
           hostApiClient.listPluginLogs({ limit: 80 }),
         ]);
         if (request !== overviewRequest.current) return;
         setIndexes(idxs);
+        setPublishers(pubs);
         setExemptions(ex);
         setLogs(lg);
       }
@@ -177,14 +201,66 @@ export function PluginsPanel({
     await Promise.allSettled([loadAll(), onAssemblyChanged?.()]);
   };
 
-  const handleUpdate = async (pluginId: string): Promise<void> => {
+  const handleUpdate = async (pluginId: string, req?: PluginUpdateRequestDto): Promise<void> => {
     try {
       setError(null);
-      const task = await hostApiClient.updatePlugin(pluginId);
+      const task = await hostApiClient.updatePlugin(pluginId, req);
+      setPendingUpdate(null);
       setNotice(`Queued update task ${task.id} for ${pluginId}`);
       setSubTab('tasks');
       await loadAll();
       await onAssemblyChanged?.();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    setCheckingUpdates(true);
+    setError(null);
+    try {
+      const found = await hostApiClient.checkPluginUpdates(true);
+      setUpdates(found);
+      setNotice(
+        found.length > 0
+          ? `Found ${found.length} plugin update(s) available.`
+          : 'All installed plugins are up to date.',
+      );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleUpdateAll = async (): Promise<void> => {
+    try {
+      setError(null);
+      const tasks = await hostApiClient.applyPluginUpdates();
+      setNotice(`Queued ${tasks.length} update task(s).`);
+      setSubTab('tasks');
+      await loadAll();
+      await onAssemblyChanged?.();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleReviewUpdate = async (pluginId: string, targetVersion: string): Promise<void> => {
+    const spec = `${pluginId}@${targetVersion}`;
+    const report = await handleInspect(spec);
+    if (report) {
+      setPendingUpdate({ spec, report });
+    }
+  };
+
+  const handleRefreshIndexes = async (targetIndexId?: string): Promise<void> => {
+    try {
+      setError(null);
+      const results = await hostApiClient.refreshMarketIndexes(targetIndexId);
+      const ok = results.filter((r) => r.ok).length;
+      setNotice(`Synced ${ok}/${results.length} market index(es).`);
+      await loadMarket();
     } catch (err) {
       setError(String(err));
     }
@@ -280,14 +356,25 @@ export function PluginsPanel({
       {selectedTab === 'market' && (
         <PluginMarketTab
           market={market}
+          indexes={indexes}
           loading={loading}
           query={query}
           category={category}
+          kind={kind}
+          indexId={indexId}
+          updatesOnly={updatesOnly}
+          page={page}
           sort={sort}
-          onQueryChange={setQuery}
-          onCategoryChange={setCategory}
+          onQueryChange={(q) => { setQuery(q); setPage(1); }}
+          onCategoryChange={(c) => { setCategory(c); setPage(1); }}
+          onKindChange={(k) => { setKind(k); setPage(1); }}
+          onIndexIdChange={(id) => { setIndexId(id); setPage(1); }}
+          onUpdatesOnlyChange={(v) => { setUpdatesOnly(v); setPage(1); }}
+          onPageChange={setPage}
           onSortChange={setSort}
           onSearch={() => void loadMarket()}
+          onRefreshIndexes={() => handleRefreshIndexes()}
+          onListVersions={(pluginId) => hostApiClient.listMarketVersions(pluginId)}
           profile={diagnostics?.profile}
           onInstall={handleInstall}
           onUpdate={handleUpdate}
@@ -296,18 +383,41 @@ export function PluginsPanel({
       )}
 
       {selectedTab === 'installed' && (
-        <PluginInstalledTab
-          plugins={overview?.plugins ?? []}
-          refreshing={loading}
-          patchRevision={overview?.patchRevision}
-          access={access}
-          sections={sections}
-          onConfigure={onConfigure}
-          onToggle={handleToggle}
-          onUpdatePermissions={handleUpdatePermissions}
-          onUpdate={handleUpdate}
-          onUninstall={handleUninstall}
-        />
+        <>
+          {pendingUpdate && (
+            <div className="card" data-testid="installed-update-review-card">
+              <div className="card-title">
+                Update {pendingUpdate.report.name} ({pendingUpdate.report.id} v{pendingUpdate.report.version})
+              </div>
+              <PluginInstallReview
+                spec={pendingUpdate.spec}
+                report={pendingUpdate.report}
+                profile={diagnostics?.profile}
+                mode="update"
+                onInstall={handleInstall}
+                onUpdate={handleUpdate}
+                onCancel={() => setPendingUpdate(null)}
+              />
+            </div>
+          )}
+          <PluginInstalledTab
+            plugins={overview?.plugins ?? []}
+            updates={updates}
+            checkingUpdates={checkingUpdates}
+            refreshing={loading}
+            patchRevision={overview?.patchRevision}
+            access={access}
+            sections={sections}
+            onConfigure={onConfigure}
+            onToggle={handleToggle}
+            onUpdatePermissions={handleUpdatePermissions}
+            onUpdate={(id) => handleUpdate(id)}
+            onCheckUpdates={handleCheckUpdates}
+            onUpdateAll={handleUpdateAll}
+            onReviewUpdate={handleReviewUpdate}
+            onUninstall={handleUninstall}
+          />
+        </>
       )}
 
       {selectedTab === 'custom' && (
@@ -332,6 +442,7 @@ export function PluginsPanel({
       {selectedTab === 'diagnostics' && (
         <PluginDiagnosticsTab
           indexes={indexes}
+          publishers={publishers}
           exemptions={exemptions}
           logs={logs}
           diagnostics={diagnostics}
@@ -339,6 +450,20 @@ export function PluginsPanel({
             const saved = await hostApiClient.replaceMarketIndexes(next);
             setIndexes(saved);
             await loadMarket();
+          }}
+          onRefreshIndexes={handleRefreshIndexes}
+          onAddPublisher={async (publicKeyEd25519, label) => {
+            const added = await hostApiClient.addTrustedPublisher({
+              public_key_ed25519: publicKeyEd25519,
+              ...(label ? { label } : {}),
+            });
+            setPublishers((prev) => [...prev.filter((p) => p.key_id !== added.key_id), added]);
+            setNotice(`Trusted publisher ${added.key_id}`);
+          }}
+          onRemovePublisher={async (keyId) => {
+            await hostApiClient.removeTrustedPublisher(keyId);
+            setPublishers((prev) => prev.filter((p) => p.key_id !== keyId));
+            setNotice(`Removed publisher ${keyId}`);
           }}
           onRevokeExemption={async (pluginId) => {
             await hostApiClient.revokePluginExemption(pluginId);

@@ -151,6 +151,35 @@ impl PluginManager {
         installed: bool,
         installed_version: Option<String>,
     ) -> PluginInspectResult {
+        let (added_permissions, removed_permissions) = if installed {
+            if let Some(current) = self.manifest_for(&manifest.id) {
+                let cur_set: std::collections::BTreeSet<&str> = current
+                    .permissions
+                    .required
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                let next_set: std::collections::BTreeSet<&str> = manifest
+                    .permissions
+                    .required
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                let added = next_set
+                    .difference(&cur_set)
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                let removed = cur_set
+                    .difference(&next_set)
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                (added, removed)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
         PluginInspectResult {
             trusted: false,
             requires_publisher_trust: false,
@@ -187,6 +216,8 @@ impl PluginManager {
             compatibility: self.evaluate_manifest_compat(manifest),
             installed,
             installed_version,
+            added_permissions,
+            removed_permissions,
             readme_markdown,
             config_schema: manifest.settings.schema.clone(),
         }
@@ -235,6 +266,157 @@ impl PluginManager {
             json!({}),
         );
         Ok(saved)
+    }
+
+    pub async fn refresh_indexes(
+        &self,
+        index_id: Option<&str>,
+    ) -> Vec<crate::market::MarketIndexRefreshResult> {
+        let results = self.market.refresh_indexes(index_id).await;
+        let ok_count = results.iter().filter(|r| r.ok).count();
+        self.logs.record(
+            "info",
+            "market",
+            None,
+            None,
+            format!(
+                "Refreshed market indexes ({ok_count}/{} succeeded)",
+                results.len()
+            ),
+            json!({ "index_id": index_id }),
+        );
+        results
+    }
+
+    pub fn list_trusted_publishers(&self) -> Result<Vec<agipkg::TrustedPublisherEntry>, String> {
+        agipkg::TrustedPublisherStore::for_profile(&self.profile_dir).list()
+    }
+
+    pub fn add_trusted_publisher(
+        &self,
+        public_key_ed25519: &str,
+        label: Option<String>,
+    ) -> Result<agipkg::TrustedPublisherEntry, String> {
+        let entry = agipkg::TrustedPublisherStore::for_profile(&self.profile_dir)
+            .add(public_key_ed25519, label)?;
+        self.logs.record(
+            "info",
+            "publishers",
+            None,
+            None,
+            format!("Added trusted publisher '{}'", entry.key_id),
+            json!({ "key_id": entry.key_id, "label": entry.label }),
+        );
+        Ok(entry)
+    }
+
+    pub fn remove_trusted_publisher(&self, key_id: &str) -> Result<bool, String> {
+        let removed =
+            agipkg::TrustedPublisherStore::for_profile(&self.profile_dir).remove(key_id)?;
+        if removed {
+            self.logs.record(
+                "warn",
+                "publishers",
+                None,
+                None,
+                format!("Removed trusted publisher '{key_id}'"),
+                json!({ "key_id": key_id }),
+            );
+        }
+        Ok(removed)
+    }
+
+    /// Check all disk-installed packages against enabled market indexes and return
+    /// every plugin that has a newer SemVer release available.
+    pub async fn check_updates(
+        &self,
+        force_refresh: bool,
+    ) -> Vec<crate::fiber_bridge::PluginUpdateCandidate> {
+        let resp = self
+            .search_market(&MarketSearchQuery {
+                installed_only: true,
+                updates_only: true,
+                force_refresh,
+                page: 1,
+                page_size: 100,
+                ..Default::default()
+            })
+            .await;
+
+        let ledger = self
+            .ledger
+            .read()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in resp.items {
+            let Some(current_version) = item.installed_version.clone() else {
+                continue;
+            };
+            let is_major_update = match (
+                crate::manifest::SemVer::parse(&item.version),
+                crate::manifest::SemVer::parse(&current_version),
+            ) {
+                (Ok(latest), Ok(cur)) => latest.major > cur.major,
+                _ => false,
+            };
+            let latest_entry = item
+                .versions
+                .iter()
+                .find(|v| v.version == item.version)
+                .or_else(|| item.versions.first());
+            let signer_key_id = latest_entry.and_then(|v| v.signer_key_id.clone());
+            let installed_signer = ledger
+                .packages
+                .get(&item.id)
+                .and_then(|r| r.package_trust.as_ref())
+                .and_then(|t| t.signer_key_id.clone());
+            let signer_matches_installed = match (&installed_signer, &signer_key_id) {
+                (Some(prev), Some(next)) => prev == next,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            let source = ledger
+                .packages
+                .get(&item.id)
+                .map(|r| r.source.clone())
+                .unwrap_or_else(|| format!("market:{}", item.index_id));
+            let compatibility = item.compatibility.unwrap_or_else(|| {
+                self.compatibility
+                    .read()
+                    .map(|c| {
+                        c.evaluate(
+                            &item.id,
+                            &item.version,
+                            item.engine_range.as_deref(),
+                            &item.platforms,
+                        )
+                    })
+                    .unwrap_or_else(|_| {
+                        crate::manifest::CompatibilityStore::default().evaluate(
+                            &item.id,
+                            &item.version,
+                            item.engine_range.as_deref(),
+                            &item.platforms,
+                        )
+                    })
+            });
+            out.push(crate::fiber_bridge::PluginUpdateCandidate {
+                plugin_id: item.id,
+                name: item.name,
+                current_version,
+                latest_version: item.version,
+                index_id: item.index_id,
+                source,
+                is_major_update,
+                signer_key_id,
+                signer_matches_installed,
+                compatibility,
+                available_versions: item.versions.into_iter().map(|v| v.version).collect(),
+            });
+        }
+        out
     }
 
     pub fn list_exemptions(&self) -> Vec<CompatibilityExemption> {

@@ -74,12 +74,17 @@ pub fn parse_dsh_v1_index(
                                 .as_str()
                                 .map(str::to_owned)
                         });
+                        let prerelease = vo
+                            .get("prerelease")
+                            .and_then(Value::as_bool)
+                            .unwrap_or_else(|| ver.contains('-'));
                         Some(MarketVersionEntry {
                             signer_key_id: vo
                                 .get("signer_key_id")
                                 .and_then(Value::as_str)
                                 .map(str::to_owned),
                             version: ver,
+                            prerelease,
                             engine_range,
                             published_at: vo
                                 .get("publishedAt")
@@ -302,6 +307,7 @@ pub fn parse_dsh_hub_catalog(
             updated_at: updated_at.clone(),
             versions: vec![MarketVersionEntry {
                 signer_key_id: None,
+                prerelease: version.contains('-'),
                 version,
                 engine_range: None,
                 published_at: updated_at,

@@ -7,6 +7,7 @@ import { categoryOf, type Access } from '@/host/settings/catalog';
 import type { UiAssemblySettingsSectionDto as Section } from '@/generated/UiAssemblySettingsSectionDto';
 import type { PluginRuntimeKind } from '@/generated/PluginRuntimeKind';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
+import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
 
 export interface PluginEditorOptions {
   access: Access;
@@ -16,22 +17,30 @@ export interface PluginEditorOptions {
 
 export interface PluginInstalledTabProps extends PluginEditorOptions {
   plugins: InstalledPluginDto[];
+  updates?: PluginUpdateCandidateDto[];
+  checkingUpdates?: boolean;
   patchRevision?: number;
   refreshing?: boolean;
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
   onUpdatePermissions: (pluginId: string, grantedPermissions: string[], revision: number) => Promise<void>;
   onUpdate: (pluginId: string) => Promise<void>;
+  onCheckUpdates?: () => Promise<void>;
+  onUpdateAll?: () => Promise<void>;
+  onReviewUpdate?: (pluginId: string, targetVersion: string) => Promise<void>;
   onUninstall: (pluginId: string) => Promise<void>;
 }
 
 type KindFilter = 'all' | PluginRuntimeKind;
 
 export function PluginInstalledTab({
-  plugins, patchRevision, refreshing,
+  plugins, updates = [], checkingUpdates = false, patchRevision, refreshing,
   access, sections = [], onConfigure,
   onToggle,
   onUpdatePermissions,
   onUpdate,
+  onCheckUpdates,
+  onUpdateAll,
+  onReviewUpdate,
   onUninstall,
 }: PluginInstalledTabProps): React.JSX.Element {
   const [filter, setFilter] = useState<KindFilter>('all');
@@ -40,6 +49,8 @@ export function PluginInstalledTab({
 
   const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
 
   const visible = plugins.filter((p) => {
     if (filter === 'all') return true;
@@ -72,17 +83,44 @@ export function PluginInstalledTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {filterButtons.filter(b => b.id === 'all' || plugins.some(p => p.kind === b.id)).map((btn) => (
-          <button
-            key={btn.id}
-            type="button"
-            className={`btn sm ${filter === btn.id ? 'primary' : 'ghost'}`}
-            onClick={() => setFilter(btn.id)}
-          >
-            {btn.label}
-          </button>
-        ))}
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {filterButtons.filter(b => b.id === 'all' || plugins.some(p => p.kind === b.id)).map((btn) => (
+            <button
+              key={btn.id}
+              type="button"
+              className={`btn sm ${filter === btn.id ? 'primary' : 'ghost'}`}
+              onClick={() => setFilter(btn.id)}
+            >
+              {btn.label}
+            </button>
+          ))}
+        </div>
+        {access.can_manage_plugins && (onCheckUpdates || (onUpdateAll && updates.length > 0)) && (
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            {onCheckUpdates && (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={checkingUpdates || refreshing}
+                onClick={() => void onCheckUpdates()}
+              >
+                <RefreshCw size={12} />
+                {checkingUpdates ? 'Checking...' : 'Check Updates'}
+              </button>
+            )}
+            {onUpdateAll && updates.length > 0 && (
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={checkingUpdates || refreshing}
+                onClick={() => void onUpdateAll()}
+              >
+                Update All ({updates.length})
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -92,6 +130,7 @@ export function PluginInstalledTab({
           const preconfigure = !plugin.enabled && access.can_manage_plugins && plugin.config_schema &&
             plugin.config_revision !== 0;
           const canConfigure = !!onConfigure && (section || preconfigure);
+          const pendingUpdate = updatesById.get(plugin.id);
           return (
             <div key={plugin.id} className="card installed-plugin" data-testid={`installed-plugin-${plugin.id}`}>
               <div className="plugin-summary">
@@ -103,6 +142,24 @@ export function PluginInstalledTab({
                   <strong>{plugin.name}</strong>
                   <span>{plugin.description}</span>
                 </button>
+                {pendingUpdate && access.can_manage_plugins && (
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    data-testid={`update-available-${plugin.id}`}
+                    disabled={busyId != null}
+                    onClick={() => {
+                      setBusyId(plugin.id);
+                      const action = onReviewUpdate
+                        ? onReviewUpdate(plugin.id, pendingUpdate.latest_version)
+                        : onUpdate(plugin.id);
+                      void action.finally(() => setBusyId(null));
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    Update v{pendingUpdate.current_version} -&gt; v{pendingUpdate.latest_version}
+                  </button>
+                )}
                 <span className={'pill ' + (!plugin.enabled ? '' : plugin.state === 'active' ? 'ok' : 'err')}>
                   {plugin.enabled ? plugin.state : t('common.disabled')}
                 </span>

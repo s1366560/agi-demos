@@ -52,7 +52,22 @@ sources:
 
 ## 部署和安装
 
-- 将 `site/index.json` 与同级 `icons/` 一起发布。宿主的市场配置使用 `dsh_v1` 索引及该 JSON 的 HTTPS 地址。
-- 根对象包含 `version: 1`、`title` 和 `packages`。每个插件需至少一个稳定版，摘要取最高稳定版。各版本按 SemVer 降序写入 `versions`，包含预发布版本。每项提供 `version`、`compatibility.host_api`、`download_url`、`sha256` 和 `signer_key_id`。使用插件 ID 安装默认稳定版，使用 `<id>@<version>` 指定版本。
+- 将 `site/index.json`、`site/index.json.sig`（如启用签名）与同级 `icons/` 一起发布。宿主的市场配置使用 `dsh_v1` 索引及该 JSON 的 HTTPS 地址，并可配置可选 `public_key`（Base64 Ed25519 公钥）强制校验证书签名。
+- 根对象包含 `version: 1`、`title`、`generated_at` 和 `packages`。每个插件默认需至少一个稳定版（传入 `--include-prerelease` 时允许仅含预发布版），摘要取最高稳定版，并自动包含 `updated_at`（以及 GitHub 仓库的 `stars`/`forks`）。各版本按 SemVer 降序写入 `versions`，每项提供 `version`、`prerelease`、`published_at`、`compatibility.host_api`、`download_url`、`sha256` 和 `signer_key_id`。使用插件 ID 安装默认稳定版，使用 `<id>@<version>` 指定版本。
 - `locales` 按语言保存最高稳定版 `locale/*.json` 的 `meta` 对象。使用静态 SVG 图标，禁止脚本、事件属性和外部引用。最多 16 KiB 的 `icon.svg` 以 Base64 数据 URL 内联，较大的图标写入 `icons/<id>-<hash8>.svg`，最大 256 KiB。生成器先写图标再替换索引，清理上一版中已过期且内容匹配的图标。最终索引上限为 8 MiB。
 - 下载时使用索引的归档摘要校验字节，安装预览中的 `package_sha256` 绑定解包后的实际文件和发布者信任状态。提交安装时将该值原样传入 `expected_sha256`。宿主独立检查签名和发布者信任，市场提供的密钥 ID 不授予安装权限。
+
+## 使用 GitHub 基础设施托管插件市场
+
+本仓库已内置完整的 GitHub 基础设施模板，可零自建服务器运行官方或社区插件市场：
+
+1. **制品分发**：插件作者使用 `.github/workflows/plugin-release.yml` 或本地执行 `agistack-host plugin publish` 将签名后的 `.agipkg` 发布到 **GitHub Releases** 或 **GHCR (`oci://ghcr.io/<org>/<repo>`)**。
+2. **注册表配置**：在 `market/sources.yaml` 中登记插件的 GitHub Releases 或 GHCR 源，并在 `market/trusted-publishers.json` 中登记受信任发布者的 Ed25519 公钥。
+3. **自动索引构建与签名**：`.github/workflows/plugin-market-index.yml` 在 PR 提交时执行校验，在合并到 `main`、每小时定时任务或收到 `repository_dispatch (plugin-released)` 时：
+   - 自动向 `https://api.github.com` 请求注入 `GITHUB_TOKEN`（严格限制主机为 `api.github.com`，不会向任何第三方域名转发凭证）以规避匿名 API 限流，并自动抓取仓库 `stars` / `forks` / `repository` / `homepage`；
+   - 使用可选 Secret `MARKET_SIGNING_KEY_B64`（`publisher.key` 的 Base64 编码）执行 `index-gen --sign-key` 生成 `site/index.json` 与旁路签名 `site/index.json.sig`，并运行 `index-verify` 校验；
+   - 将 `site/` 自动部署至 **GitHub Pages**。
+4. **宿主端接入与镜像加速**：
+   - 在宿主 Web UI（插件 -> `Indexes, Logs & Diagnostics`）或 `PUT /api/v1/plugins/market/indexes` 中添加 `dsh_v1` 索引 URL（例如 `https://<org>.github.io/<repo>/index.json`）并填入对应 Ed25519 公钥 `public_key`。
+   - 如需在境内或企业内网加速，可在 GitHub Pages 前端挂载 Cloudflare / 对象存储静态镜像；宿主通过 `public_key` 校验 `index.json.sig` 与 `.agipkg` 签名，即使镜像节点不可信也无法篡改或回滚版本。
+

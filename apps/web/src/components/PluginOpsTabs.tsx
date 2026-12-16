@@ -236,24 +236,38 @@ export function PluginTasksTab({
 
 export function PluginDiagnosticsTab({
   indexes,
+  publishers = [],
   exemptions,
   logs,
   diagnostics,
   onSaveIndexes,
+  onRefreshIndexes,
+  onAddPublisher,
+  onRemovePublisher,
   onRevokeExemption,
   onClearLogs,
 }: {
   indexes: MarketIndexConfigDto[];
+  publishers?: import('@/generated/TrustedPublisherDto').TrustedPublisherDto[];
   exemptions: CompatibilityExemptionDto[];
   logs: PluginLogEntryDto[];
   diagnostics: PluginDiagnosticsDto | null;
   onSaveIndexes: (next: MarketIndexConfigDto[]) => Promise<void>;
+  onRefreshIndexes?: (indexId?: string) => Promise<void>;
+  onAddPublisher?: (publicKeyEd25519: string, label?: string) => Promise<void>;
+  onRemovePublisher?: (keyId: string) => Promise<void>;
   onRevokeExemption: (pluginId: string) => Promise<void>;
   onClearLogs: () => Promise<void>;
 }): React.JSX.Element {
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [newKind, setNewKind] = useState<'dsh_v1' | 'dsh_hub_api'>('dsh_v1');
+  const [newPublicKey, setNewPublicKey] = useState('');
+  const [pubKeyInput, setPubKeyInput] = useState('');
+  const [pubLabelInput, setPubLabelInput] = useState('');
+  const [busyRefresh, setBusyRefresh] = useState(false);
+
+  const healthById = new Map((diagnostics?.index_checks ?? []).map((c) => [c.id, c]));
 
   const handleAddIndex = async (): Promise<void> => {
     if (!newName.trim() || !newUrl.trim()) return;
@@ -270,10 +284,19 @@ export function PluginDiagnosticsTab({
         kind: newKind,
         enabled: true,
         priority: indexes.length + 1,
+        ...(newPublicKey.trim() ? { public_key: newPublicKey.trim() } : {}),
       },
     ]);
     setNewName('');
     setNewUrl('');
+    setNewPublicKey('');
+  };
+
+  const handleAddPublisher = async (): Promise<void> => {
+    if (!onAddPublisher || !pubKeyInput.trim()) return;
+    await onAddPublisher(pubKeyInput.trim(), pubLabelInput.trim() || undefined);
+    setPubKeyInput('');
+    setPubLabelInput('');
   };
 
   return (
@@ -307,51 +330,99 @@ export function PluginDiagnosticsTab({
       )}
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div className="card-title">Market Indexes (DSH Format 1 &amp; dsh-plugin-hub API)</div>
-        {indexes.map((idx) => (
-          <div
-            key={idx.id}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 12,
-            }}
-          >
-            <span>
-              <CheckCircle2 size={12} style={{ marginRight: 6 }} />
-              <strong>{idx.name}</strong> ({idx.kind}) — <span className="mono">{idx.url}</span>
-            </span>
-            {idx.kind !== 'builtin' && (
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => void onSaveIndexes(indexes.filter((x) => x.id !== idx.id))}
-              >
-                <Trash2 size={12} />
-              </button>
-            )}
-          </div>
-        ))}
+        <div className="card-title">
+          <span>Market Indexes (DSH Format 1 &amp; dsh-plugin-hub API)</span>
+          {onRefreshIndexes && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={busyRefresh}
+              onClick={() => {
+                setBusyRefresh(true);
+                void onRefreshIndexes().finally(() => setBusyRefresh(false));
+              }}
+            >
+              {busyRefresh ? 'Refreshing...' : 'Refresh All'}
+            </button>
+          )}
+        </div>
+        {indexes.map((idx) => {
+          const check = healthById.get(idx.id);
+          return (
+            <div
+              key={idx.id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <CheckCircle2 size={12} />
+                <strong>{idx.name}</strong> ({idx.kind}, p={idx.priority}) —{' '}
+                <span className="mono">{idx.url}</span>
+                {idx.public_key && <span className="pill ok">signed</span>}
+                {check && (
+                  <span className={check.ok ? 'pill ok' : 'pill err'} title={check.message}>
+                    {check.ok ? 'healthy' : check.message}
+                  </span>
+                )}
+              </span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={idx.enabled}
+                    onChange={(e) =>
+                      void onSaveIndexes(
+                        indexes.map((x) => (x.id === idx.id ? { ...x, enabled: e.target.checked } : x)),
+                      )
+                    }
+                  />
+                  enabled
+                </label>
+                {idx.kind !== 'builtin' && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    aria-label={`Remove index ${idx.name}`}
+                    onClick={() => void onSaveIndexes(indexes.filter((x) => x.id !== idx.id))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
           <input
             className="text-input"
-            style={{ width: 160 }}
+            style={{ width: 150 }}
             placeholder="Index name"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
           />
           <input
             className="text-input mono"
-            style={{ flex: '1 1 220px' }}
+            style={{ flex: '1 1 200px' }}
             placeholder="https://example.com/index.json"
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
           />
+          <input
+            className="text-input mono"
+            style={{ flex: '1 1 180px' }}
+            placeholder="Ed25519 public key (optional)"
+            value={newPublicKey}
+            onChange={(e) => setNewPublicKey(e.target.value)}
+          />
           <select
             className="text-input"
-            style={{ width: 140 }}
+            style={{ width: 135 }}
             value={newKind}
             onChange={(e) => setNewKind(e.target.value as 'dsh_v1' | 'dsh_hub_api')}
           >
@@ -363,6 +434,68 @@ export function PluginDiagnosticsTab({
           </button>
         </div>
       </div>
+
+      {onAddPublisher && onRemovePublisher && (
+        <div
+          className="card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          data-testid="trusted-publishers-card"
+        >
+          <div className="card-title">Trusted Publishers ({publishers.length})</div>
+          {publishers.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              No custom trusted publisher keys configured in this profile.
+            </div>
+          ) : (
+            publishers.map((pub) => (
+              <div
+                key={pub.key_id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: 12,
+                }}
+              >
+                <span>
+                  <strong className="mono">{pub.key_id}</strong>
+                  {pub.label ? ` — ${pub.label}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  aria-label={`Remove publisher ${pub.key_id}`}
+                  onClick={() => void onRemovePublisher(pub.key_id)}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))
+          )}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+            <input
+              aria-label="Publisher label"
+              className="text-input"
+              style={{ width: 160 }}
+              placeholder="Label (optional)"
+              value={pubLabelInput}
+              onChange={(e) => setPubLabelInput(e.target.value)}
+            />
+            <input
+              aria-label="Publisher Ed25519 public key"
+              className="text-input mono"
+              style={{ flex: '1 1 240px' }}
+              placeholder="Base64 Ed25519 public key"
+              value={pubKeyInput}
+              onChange={(e) => setPubKeyInput(e.target.value)}
+            />
+            <button type="button" className="btn sm" onClick={() => void handleAddPublisher()}>
+              <Plus size={12} /> Trust Publisher
+            </button>
+          </div>
+        </div>
+      )}
 
       {exemptions.length > 0 && (
         <div className="card">

@@ -13,7 +13,7 @@ use std::sync::RwLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agistack_net_guard::{
-    read_response_json_strict, validate_url_static, NetGuardPolicy, ValidatedHttpClient,
+    read_response_bytes_strict, validate_url_static, NetGuardPolicy, ValidatedHttpClient,
 };
 use agistack_runtime::PluginRuntimeKind;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,8 @@ pub struct MarketIndexConfig {
     pub enabled: bool,
     #[serde(default)]
     pub priority: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -50,10 +52,24 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketIndexRefreshResult {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub item_count: usize,
+    pub signature_verified: bool,
+    pub fetched_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketVersionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_key_id: Option<String>,
     pub version: String,
+    #[serde(default)]
+    pub prerelease: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_range: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +131,8 @@ pub struct MarketSearchQuery {
     pub index_id: Option<String>,
     pub sort: Option<String>,
     pub installed_only: bool,
+    pub updates_only: bool,
+    pub force_refresh: bool,
     pub page: usize,
     pub page_size: usize,
 }
@@ -165,12 +183,23 @@ impl PluginMarketService {
         if !next.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
             next.insert(0, default_builtin_index());
         }
-        for idx in &next {
+        for idx in &mut next {
             if idx.id.trim().is_empty() || idx.name.trim().is_empty() {
                 return Err("market index id and name must not be empty".into());
             }
             if idx.kind != MarketIndexKind::Builtin {
                 validate_index_url(&idx.url)?;
+            }
+            if let Some(pk) = idx
+                .public_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                crate::agipkg::parse_public_key_b64(pk)?;
+                idx.public_key = Some(pk.to_owned());
+            } else {
+                idx.public_key = None;
             }
         }
         next.sort_by_key(|i| i.priority);
@@ -184,6 +213,46 @@ impl PluginMarketService {
             *guard = next.clone();
         }
         Ok(next)
+    }
+
+    /// Force-refresh all enabled market indexes (or one specific index by ID),
+    /// bypassing the 1-hour on-disk cache TTL.
+    pub async fn refresh_indexes(&self, index_id: Option<&str>) -> Vec<MarketIndexRefreshResult> {
+        let indexes = self.list_indexes();
+        let mut results = Vec::new();
+        for idx in indexes {
+            if !idx.enabled {
+                continue;
+            }
+            if let Some(target) = index_id.filter(|s| !s.trim().is_empty()) {
+                if idx.id != target {
+                    continue;
+                }
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let sig_required = idx.public_key.is_some();
+            match self.load_index_items_with_refresh(&idx, true).await {
+                Ok(items) => results.push(MarketIndexRefreshResult {
+                    id: idx.id,
+                    name: idx.name,
+                    ok: true,
+                    item_count: items.len(),
+                    signature_verified: sig_required,
+                    fetched_at_ms: now_ms,
+                    error: None,
+                }),
+                Err(err) => results.push(MarketIndexRefreshResult {
+                    id: idx.id,
+                    name: idx.name,
+                    ok: false,
+                    item_count: 0,
+                    signature_verified: false,
+                    fetched_at_ms: now_ms,
+                    error: Some(err),
+                }),
+            }
+        }
+        results
     }
 
     pub async fn search(
@@ -205,10 +274,13 @@ impl PluginMarketService {
                     continue;
                 }
             }
-            match self.load_index_items(&idx).await {
+            match self
+                .load_index_items_with_refresh(&idx, query.force_refresh)
+                .await
+            {
                 Ok(items) => {
                     for item in items {
-                        merged.entry(item.id.clone()).or_insert(item);
+                        merge_market_summary(&mut merged, item);
                     }
                 }
                 Err(err) => warnings.push(format!("index '{}' unavailable: {err}", idx.id)),
@@ -237,6 +309,9 @@ impl PluginMarketService {
             ));
 
             if query.installed_only && !item.installed {
+                continue;
+            }
+            if query.updates_only && !item.update_available {
                 continue;
             }
             if let Some(cat) = query
@@ -325,16 +400,6 @@ impl PluginMarketService {
     }
 
     pub async fn versions_for(&self, plugin_id: &str) -> Result<Vec<MarketVersionEntry>, String> {
-        if let Some(curated) = find_curated_plugin(plugin_id) {
-            return Ok(vec![MarketVersionEntry {
-                signer_key_id: None,
-                version: curated.version,
-                engine_range: Some(curated.engine_range),
-                published_at: Some(curated.updated_at),
-                download_url: None,
-                sha256: None,
-            }]);
-        }
         let resp = self
             .search(
                 &MarketSearchQuery {
@@ -357,9 +422,21 @@ impl PluginMarketService {
             }
             return Ok(vec![MarketVersionEntry {
                 signer_key_id: None,
+                prerelease: found.version.contains('-'),
                 version: found.version,
                 engine_range: found.engine_range,
                 published_at: found.updated_at,
+                download_url: None,
+                sha256: None,
+            }]);
+        }
+        if let Some(curated) = find_curated_plugin(plugin_id) {
+            return Ok(vec![MarketVersionEntry {
+                signer_key_id: None,
+                prerelease: curated.version.contains('-'),
+                version: curated.version,
+                engine_range: Some(curated.engine_range),
+                published_at: Some(curated.updated_at),
                 download_url: None,
                 sha256: None,
             }]);
@@ -369,9 +446,10 @@ impl PluginMarketService {
         ))
     }
 
-    async fn load_index_items(
+    async fn load_index_items_with_refresh(
         &self,
         idx: &MarketIndexConfig,
+        force_refresh: bool,
     ) -> Result<Vec<MarketPluginSummary>, String> {
         if idx.kind == MarketIndexKind::Builtin {
             return Ok(official_curated_plugins()
@@ -397,6 +475,7 @@ impl PluginMarketService {
                     updated_at: Some(c.updated_at.clone()),
                     versions: vec![MarketVersionEntry {
                         signer_key_id: None,
+                        prerelease: c.version.contains('-'),
                         version: c.version,
                         engine_range: Some(c.engine_range),
                         published_at: Some(c.updated_at),
@@ -419,9 +498,11 @@ impl PluginMarketService {
         let cached = std::fs::read_to_string(&cache_file)
             .ok()
             .and_then(|raw| serde_json::from_str::<CachedIndexFile>(&raw).ok());
-        if let Some(c) = &cached {
-            if now_secs.saturating_sub(c.fetched_at_secs) < CACHE_TTL_SECS {
-                return Ok(c.items.clone());
+        if !force_refresh {
+            if let Some(c) = &cached {
+                if now_secs.saturating_sub(c.fetched_at_secs) < CACHE_TTL_SECS {
+                    return Ok(c.items.clone());
+                }
             }
         }
 
@@ -439,6 +520,10 @@ impl PluginMarketService {
                 Ok(items)
             }
             Err(err) => {
+                // On explicit refresh or signature failure, never silently serve stale cache.
+                if force_refresh || err.contains("signature") {
+                    return Err(err);
+                }
                 // Stale cache fallback mirrors dsh-plugin-hub's resilient offline behavior.
                 if let Some(stale) = cached {
                     Ok(stale.items)
@@ -453,8 +538,17 @@ impl PluginMarketService {
         &self,
         idx: &MarketIndexConfig,
     ) -> Result<Vec<MarketPluginSummary>, String> {
-        let policy = market_net_guard_policy();
-        let (client, url) = ValidatedHttpClient::new(policy)
+        self.fetch_remote_index_with_policy(idx, market_net_guard_policy())
+            .await
+    }
+
+    pub(crate) async fn fetch_remote_index_with_policy(
+        &self,
+        idx: &MarketIndexConfig,
+        policy: NetGuardPolicy,
+    ) -> Result<Vec<MarketPluginSummary>, String> {
+        let guard = ValidatedHttpClient::new(policy);
+        let (client, url) = guard
             .prepare_url(&idx.url)
             .await
             .map_err(|e| format!("fetch {}: {e}", idx.url))?;
@@ -466,8 +560,42 @@ impl PluginMarketService {
         if !resp.status().is_success() {
             return Err(format!("HTTP {} from {}", resp.status(), idx.url));
         }
-        let payload: Value = read_response_json_strict(resp, MARKET_MAX_INDEX_BYTES)
+        let raw_bytes = read_response_bytes_strict(resp, MARKET_MAX_INDEX_BYTES)
             .await
+            .map_err(|e| format!("read {}: {e}", idx.url))?;
+
+        if let Some(expected_pk) = idx.public_key.as_deref() {
+            let sig_url = format!("{}.sig", idx.url);
+            let (sig_client, sig_target) = guard
+                .prepare_url(&sig_url)
+                .await
+                .map_err(|e| format!("fetch signature {sig_url}: {e}"))?;
+            let sig_resp = sig_client
+                .get(sig_target)
+                .send()
+                .await
+                .map_err(|e| format!("fetch signature {sig_url}: {e}"))?;
+            if !sig_resp.status().is_success() {
+                return Err(format!(
+                    "index signature unavailable (HTTP {}) from {sig_url}",
+                    sig_resp.status()
+                ));
+            }
+            let sig_bytes = read_response_bytes_strict(sig_resp, 4096)
+                .await
+                .map_err(|e| format!("read signature {sig_url}: {e}"))?;
+            let (_, trusted) = crate::market_index::output::verify_index_bytes(
+                &raw_bytes,
+                &sig_bytes,
+                None,
+                Some(expected_pk),
+            )?;
+            if !trusted {
+                return Err("index signature key does not match configured public_key".into());
+            }
+        }
+
+        let payload: Value = serde_json::from_slice(&raw_bytes)
             .map_err(|e| format!("decode JSON from {}: {e}", idx.url))?;
 
         match idx.kind {
@@ -478,11 +606,77 @@ impl PluginMarketService {
     }
 }
 
+/// Merge a plugin summary from a lower-priority index into the accumulated map:
+/// preserves all unique versions across indexes and promotes strictly newer
+/// SemVer releases while keeping higher-priority entries on version ties.
+fn merge_market_summary(
+    merged: &mut BTreeMap<String, MarketPluginSummary>,
+    incoming: MarketPluginSummary,
+) {
+    let Some(existing) = merged.get_mut(&incoming.id) else {
+        merged.insert(incoming.id.clone(), incoming);
+        return;
+    };
+
+    for ver in incoming.versions {
+        if !existing.versions.iter().any(|v| v.version == ver.version) {
+            existing.versions.push(ver);
+        }
+    }
+    existing.versions.sort_by(|a, b| {
+        match (SemVer::parse(&a.version), SemVer::parse(&b.version)) {
+            (Ok(sa), Ok(sb)) => sb.cmp(&sa),
+            _ => b.version.cmp(&a.version),
+        }
+    });
+    existing.stars = existing.stars.max(incoming.stars);
+    existing.forks = existing.forks.max(incoming.forks);
+
+    let incoming_newer = match (
+        SemVer::parse(&incoming.version),
+        SemVer::parse(&existing.version),
+    ) {
+        (Ok(inc), Ok(cur)) => inc > cur,
+        _ => false,
+    };
+    if incoming_newer {
+        existing.version = incoming.version;
+        existing.index_id = incoming.index_id;
+        existing.engine_range = incoming.engine_range.or(existing.engine_range.take());
+        existing.updated_at = incoming.updated_at.or(existing.updated_at.take());
+        if !incoming.description.is_empty() {
+            existing.description = incoming.description;
+        }
+        if incoming.icon_url.is_some() {
+            existing.icon_url = incoming.icon_url;
+        }
+        if !incoming.install_spec.is_empty() {
+            existing.install_spec = incoming.install_spec;
+        }
+    }
+}
+
 /// Validate and parse DeepSeek Harness Format 1 `index.json` (`plugin-market-index`)
 /// with exact JSON-path error diagnostics and descending SemVer version ordering.
 pub use crate::market_parsers::{
     parse_dsh_hub_catalog, parse_dsh_v1_index, read_package_readme, score_plugin_match,
 };
+
+pub const DEFAULT_GITHUB_MARKET_INDEX_URL: &str = "https://s1366560.github.io/agi-demos/index.json";
+
+fn default_github_index() -> MarketIndexConfig {
+    let pubkey = option_env!("AGISTACK_OFFICIAL_PUBLISHER_KEY")
+        .unwrap_or(crate::agipkg::DEFAULT_OFFICIAL_PUBLISHER_KEY);
+    MarketIndexConfig {
+        id: "agistack-github".into(),
+        name: "AGI Stack GitHub Market".into(),
+        url: DEFAULT_GITHUB_MARKET_INDEX_URL.into(),
+        kind: MarketIndexKind::DshV1,
+        enabled: true,
+        priority: 0,
+        public_key: (!pubkey.trim().is_empty()).then(|| pubkey.to_owned()),
+    }
+}
 
 fn default_builtin_index() -> MarketIndexConfig {
     MarketIndexConfig {
@@ -491,7 +685,8 @@ fn default_builtin_index() -> MarketIndexConfig {
         url: "builtin://agistack-official".into(),
         kind: MarketIndexKind::Builtin,
         enabled: true,
-        priority: 0,
+        priority: 10,
+        public_key: None,
     }
 }
 
@@ -499,12 +694,13 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<Vec<MarketIndexConfig>>(&raw) {
             if !parsed.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
-                parsed.insert(0, default_builtin_index());
+                parsed.push(default_builtin_index());
             }
+            parsed.sort_by_key(|i| i.priority);
             return parsed;
         }
     }
-    vec![default_builtin_index()]
+    vec![default_github_index(), default_builtin_index()]
 }
 
 fn market_net_guard_policy() -> NetGuardPolicy {
@@ -558,6 +754,7 @@ mod tests {
                 kind: MarketIndexKind::DshV1,
                 enabled: true,
                 priority: 10,
+                public_key: None,
             };
             let err = market.replace_indexes(vec![idx.clone()]).unwrap_err();
             assert!(
@@ -572,5 +769,87 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
+        let mut merged = BTreeMap::new();
+        let base = MarketPluginSummary {
+            locales: BTreeMap::new(),
+            id: "acme.demo".into(),
+            name: "Demo".into(),
+            version: "1.0.0".into(),
+            description: "Old".into(),
+            author: "acme".into(),
+            category: "tools".into(),
+            kind: PluginRuntimeKind::Declarative,
+            keywords: vec![],
+            index_id: "idx-a".into(),
+            engine_range: None,
+            platforms: vec![],
+            stars: 10,
+            forks: 1,
+            homepage: None,
+            repository: None,
+            icon_url: None,
+            updated_at: Some("2026-01-01T00:00:00Z".into()),
+            versions: vec![MarketVersionEntry {
+                signer_key_id: None,
+                version: "1.0.0".into(),
+                prerelease: false,
+                engine_range: None,
+                published_at: Some("2026-01-01T00:00:00Z".into()),
+                download_url: Some("https://a.example/1.0.0.agipkg".into()),
+                sha256: None,
+            }],
+            install_spec: "acme.demo".into(),
+            installed: false,
+            installed_version: None,
+            update_available: false,
+            compatibility: None,
+        };
+        let newer = MarketPluginSummary {
+            version: "1.2.0".into(),
+            description: "New".into(),
+            index_id: "idx-b".into(),
+            stars: 25,
+            updated_at: Some("2026-02-01T00:00:00Z".into()),
+            versions: vec![
+                MarketVersionEntry {
+                    signer_key_id: None,
+                    version: "1.2.0".into(),
+                    prerelease: false,
+                    engine_range: None,
+                    published_at: Some("2026-02-01T00:00:00Z".into()),
+                    download_url: Some("https://b.example/1.2.0.agipkg".into()),
+                    sha256: None,
+                },
+                MarketVersionEntry {
+                    signer_key_id: None,
+                    version: "1.0.0".into(),
+                    prerelease: false,
+                    engine_range: None,
+                    published_at: None,
+                    download_url: Some("https://b.example/1.0.0.agipkg".into()),
+                    sha256: None,
+                },
+            ],
+            ..base.clone()
+        };
+
+        merge_market_summary(&mut merged, base);
+        merge_market_summary(&mut merged, newer);
+        let item = &merged["acme.demo"];
+        assert_eq!(item.version, "1.2.0");
+        assert_eq!(item.index_id, "idx-b");
+        assert_eq!(item.stars, 25);
+        assert_eq!(item.versions.len(), 2);
+        assert_eq!(item.versions[0].version, "1.2.0");
+        assert_eq!(item.versions[1].version, "1.0.0");
+        // Tie on 1.0.0 preserves higher-priority idx-a download URL.
+        assert_eq!(
+            item.versions[1].download_url.as_deref(),
+            Some("https://a.example/1.0.0.agipkg")
+        );
     }
 }

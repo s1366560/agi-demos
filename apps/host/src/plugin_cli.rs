@@ -16,7 +16,9 @@ const HELP: &str = "Usage: agistack-host plugin <command>
   keygen --out <publisher.key>
   sign <package.agipkg> --key <publisher.key>
   verify <package.agipkg> [--trusted-keys <keys.json>]
-  index-gen --input <sources.yaml> --output <index.json> [--title <title>]";
+  publish <dir-or-agipkg> --key <publisher.key> --target <oci://...|dir://...> [--base-url <https://...>] [--index-out <index.json>] [--title <title>] [--sign-index] [--include-prerelease] [--prebuilt] [--dry-run]
+  index-gen --input <sources.yaml> --output <index.json> [--title <title>] [--sign-key <publisher.key>] [--include-prerelease]
+  index-verify <index.json> [--trusted-keys <keys.json>]";
 
 struct Args {
     positional: Option<PathBuf>,
@@ -34,7 +36,22 @@ impl Args {
             "keygen" => (false, &["--out"], &[]),
             "sign" => (true, &["--key"], &[]),
             "verify" => (true, &["--trusted-keys"], &[]),
-            "index-gen" => (false, &["--input", "--output", "--title"], &[]),
+            "publish" => (
+                true,
+                &["--key", "--target", "--base-url", "--index-out", "--title"],
+                &[
+                    "--sign-index",
+                    "--include-prerelease",
+                    "--prebuilt",
+                    "--dry-run",
+                ],
+            ),
+            "index-gen" => (
+                false,
+                &["--input", "--output", "--title", "--sign-key"],
+                &["--include-prerelease"],
+            ),
+            "index-verify" => (true, &["--trusted-keys"], &[]),
             _ => return Err(HELP.into()),
         };
         let mut result = Self {
@@ -164,18 +181,163 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
                 Sha256::digest(bytes)
             );
         }
+        "publish" => {
+            publish_package(&args).await?;
+        }
         "index-gen" => {
             let input = Path::new(args.require("--input")?);
             let output = Path::new(args.require("--output")?);
-            let title = args
-                .opts
-                .get("--title")
-                .map(String::as_str)
-                .unwrap_or("AGI Stack Market");
-            let count = agistack_plugins::generate_market_index(input, output, title).await?;
-            println!("Indexed {count} packages in {}", output.display());
+            let options = agistack_plugins::IndexGenOptions {
+                title: args
+                    .opts
+                    .get("--title")
+                    .cloned()
+                    .unwrap_or_else(|| "AGI Stack Market".into()),
+                sign_key: args.opts.get("--sign-key").map(PathBuf::from),
+                include_prerelease: args.flags.contains("--include-prerelease"),
+            };
+            let count =
+                agistack_plugins::generate_market_index_with_options(input, output, &options)
+                    .await?;
+            let signed_note = if options.sign_key.is_some() {
+                " (signed)"
+            } else {
+                ""
+            };
+            println!(
+                "Indexed {count} packages in {}{signed_note}",
+                output.display()
+            );
+        }
+        "index-verify" => {
+            let trusted = args.opts.get("--trusted-keys").map(Path::new);
+            let verified = agistack_plugins::verify_market_index(args.path(), trusted)?;
+            if trusted.is_some() && !verified.trusted {
+                return Err("index signature is missing or publisher is not trusted".into());
+            }
+            let sig_status = match (&verified.signer_key_id, verified.trusted) {
+                (Some(id), true) => format!("trusted publisher={id}"),
+                (Some(id), false) => format!("self-signed publisher={id}"),
+                (None, _) => "unsigned".into(),
+            };
+            println!(
+                "Verified index ({} packages) {sig_status}",
+                verified.package_count
+            );
         }
         _ => return Err(HELP.into()),
+    }
+    Ok(())
+}
+
+async fn publish_package(args: &Args) -> Result<(), String> {
+    let source = args.path();
+    let key = Path::new(args.require("--key")?);
+    let target = args.require("--target")?;
+    let dry_run = args.flags.contains("--dry-run");
+
+    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let artifact_path = if source.is_dir() {
+        let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let manifest = if args.flags.contains("--prebuilt") {
+            agipkg::stage_prebuilt(source, stage.path())?
+        } else {
+            project::build(source, stage.path(), true)?
+        };
+        prepare_bytecode(stage.path(), &manifest)?;
+        pack(stage.path(), work.path(), &manifest)?;
+        work.path()
+            .join(format!("{}-{}.agipkg", manifest.id, manifest.version))
+    } else {
+        let bytes = agipkg::read_archive(source)?;
+        let verified = agipkg::verify(&bytes, None)?;
+        let copy = work.path().join(format!(
+            "{}-{}.agipkg",
+            verified.manifest.id, verified.manifest.version
+        ));
+        fs::write(&copy, &bytes).map_err(|e| e.to_string())?;
+        copy
+    };
+
+    let pre_bytes = agipkg::read_archive(&artifact_path)?;
+    let pre_verified = agipkg::verify(&pre_bytes, None)?;
+    let signer_id = if let Some(existing) = pre_verified.signer_key_id {
+        existing
+    } else {
+        agipkg::sign(&artifact_path, key)?
+    };
+    let bytes = agipkg::read_archive(&artifact_path)?;
+    let verified = agipkg::verify(&bytes, None)?;
+    let filename = format!(
+        "{}-{}.agipkg",
+        verified.manifest.id, verified.manifest.version
+    );
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+
+    if dry_run {
+        println!(
+            "Dry-run publish {}@{} -> {target} publisher={signer_id} sha256={digest}",
+            verified.manifest.id, verified.manifest.version
+        );
+        return Ok(());
+    }
+
+    if target.starts_with("oci://") {
+        let pushed = agistack_plugins::push_oci_package(target, &bytes).await?;
+        println!(
+            "Published {}@{} to {pushed} publisher={signer_id} sha256={digest}",
+            verified.manifest.id, verified.manifest.version
+        );
+        return Ok(());
+    }
+
+    let Some(dir_target) = target.strip_prefix("dir://") else {
+        return Err("unsupported publish target (expected oci://... or dir://...)".into());
+    };
+    let dest_dir = Path::new(dir_target);
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let dest_file = dest_dir.join(&filename);
+    let tmp = dest_dir.join(format!(".publish-{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &dest_file).map_err(|e| e.to_string())?;
+    println!(
+        "Published {}@{} to {} publisher={signer_id} sha256={digest}",
+        verified.manifest.id,
+        verified.manifest.version,
+        dest_file.display()
+    );
+
+    if let Some(index_out) = args.opts.get("--index-out") {
+        let base_url = args.require("--base-url")?;
+        let sources_file = work.path().join("sources.yaml");
+        let abs_dir = dest_dir.canonicalize().map_err(|e| e.to_string())?;
+        let yaml = serde_json::json!({
+            "sources": [{
+                "kind": "directory",
+                "path": abs_dir.to_string_lossy(),
+                "base_url": base_url,
+            }]
+        });
+        fs::write(&sources_file, yaml.to_string()).map_err(|e| e.to_string())?;
+        let options = agistack_plugins::IndexGenOptions {
+            title: args
+                .opts
+                .get("--title")
+                .cloned()
+                .unwrap_or_else(|| "AGI Stack Market".into()),
+            sign_key: args
+                .flags
+                .contains("--sign-index")
+                .then(|| key.to_path_buf()),
+            include_prerelease: args.flags.contains("--include-prerelease"),
+        };
+        let count = agistack_plugins::generate_market_index_with_options(
+            &sources_file,
+            Path::new(index_out),
+            &options,
+        )
+        .await?;
+        println!("Updated market index {index_out} ({count} packages)");
     }
     Ok(())
 }

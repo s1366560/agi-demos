@@ -1,0 +1,102 @@
+name: Publish Plugin Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin_dir:
+        description: Path to plugin source directory
+        required: true
+        type: string
+      release_tag:
+        description: GitHub Release tag (e.g. v1.0.0 or acme.demo@1.0.0)
+        required: true
+        type: string
+      oci_target:
+        description: Optional OCI target (e.g. oci://ghcr.io/org/plugin-name)
+        required: false
+        type: string
+        default: ""
+      market_repo:
+        description: Optional market repo to trigger repository_dispatch (owner/repo)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build agistack-host CLI
+        run: cargo build --bin agistack-host
+
+      - name: Pack, sign, and verify .agipkg
+        env:
+          PLUGIN_SIGNING_KEY_B64: ${{ secrets.PLUGIN_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          HOST=./target/debug/agistack-host
+          if [ -z "${PLUGIN_SIGNING_KEY_B64:-}" ]; then
+            echo "Missing PLUGIN_SIGNING_KEY_B64 secret" >&2
+            exit 1
+          fi
+          printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/publisher.key"
+          chmod 600 "$RUNNER_TEMP/publisher.key"
+
+          "$HOST" plugin check "${{ inputs.plugin_dir }}" --strict
+          "$HOST" plugin pack "${{ inputs.plugin_dir }}" --out-dir dist
+          PKG=$(ls -1 dist/*.agipkg | head -n 1)
+          "$HOST" plugin sign "$PKG" --key "$RUNNER_TEMP/publisher.key"
+          "$HOST" plugin verify "$PKG"
+          echo "PKG_PATH=$PKG" >> "$GITHUB_ENV"
+
+      - name: Upload signed .agipkg to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.release_tag }}" "$PKG_PATH" --clobber
+          else
+            gh release create "${{ inputs.release_tag }}" "$PKG_PATH" --generate-notes
+          fi
+
+      - name: Push signed .agipkg to GHCR (optional)
+        if: inputs.oci_target != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '{"https://ghcr.io":{"bearer":"%s"}}' "$GITHUB_TOKEN" > "$RUNNER_TEMP/oci-auth.json"
+          chmod 600 "$RUNNER_TEMP/oci-auth.json"
+          AGISTACK_OCI_AUTH_FILE="$RUNNER_TEMP/oci-auth.json" \
+            ./target/debug/agistack-host plugin publish "$PKG_PATH" \
+            --key "$RUNNER_TEMP/publisher.key" \
+            --target "${{ inputs.oci_target }}"
+          rm -f "$RUNNER_TEMP/oci-auth.json"
+
+      - name: Notify market index repository (optional)
+        if: inputs.market_repo != ''
+        env:
+          GH_TOKEN: ${{ secrets.MARKET_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ inputs.market_repo }}/dispatches" \
+            -f event_type=plugin-released \
+            -f "client_payload[tag]=${{ inputs.release_tag }}"
+
+      - name: Cleanup signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/publisher.key"

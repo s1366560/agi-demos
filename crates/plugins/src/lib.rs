@@ -19,7 +19,11 @@ pub mod manifest;
 pub mod market;
 pub mod market_download;
 mod market_index;
-pub use market_index::generate_market_index;
+pub use agipkg::{TrustedPublisherEntry, TrustedPublisherStore};
+pub use market_index::{
+    generate_market_index, generate_market_index_with_options, push_oci_package,
+    verify_market_index, IndexGenOptions, VerifiedMarketIndex,
+};
 pub mod market_parsers;
 pub mod session_plugins;
 pub mod task_queue;
@@ -32,8 +36,9 @@ pub use config::patch::{BundleSelection, BundleToggle};
 pub use diagnostics::{IndexHealthCheck, PluginDiagnosticsReport};
 pub use fiber_bridge::{
     InstalledPluginView, PluginConfigUpdateResult, PluginInspectResult, PluginInstallRequest,
-    PluginPermissionsUpdateResult, PluginToggleResult, UiAssemblyCommand,
-    UiAssemblySettingsSection, UiAssemblySlot, UiAssemblySnapshot, UiAssemblyView,
+    PluginPermissionsUpdateResult, PluginToggleResult, PluginUpdateCandidate, PluginUpdateRequest,
+    UiAssemblyCommand, UiAssemblySettingsSection, UiAssemblySlot, UiAssemblySnapshot,
+    UiAssemblyView,
 };
 pub use host_plugin_events::{
     TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
@@ -51,8 +56,8 @@ pub use manifest::{
 };
 pub use market::{
     parse_dsh_hub_catalog, parse_dsh_v1_index, read_package_readme, MarketIndexConfig,
-    MarketIndexKind, MarketPluginSummary, MarketSearchQuery, MarketSearchResponse,
-    MarketVersionEntry, PluginMarketService,
+    MarketIndexKind, MarketIndexRefreshResult, MarketPluginSummary, MarketSearchQuery,
+    MarketSearchResponse, MarketVersionEntry, PluginMarketService,
 };
 pub use market_download::{download_remote_archive, ResolvedRemotePackage};
 pub use task_queue::{

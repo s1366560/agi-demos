@@ -11,13 +11,28 @@ use serde_json::json;
 use crate::agipkg;
 use crate::builtin_catalog::{find_curated_plugin, materialize_curated_plugin};
 use crate::diagnostics::{compute_dir_sha256, copy_dir_safe};
-use crate::fiber_bridge::{InstalledPackageState, PluginInstallRequest};
+use crate::fiber_bridge::{InstalledPackageState, PluginInstallRequest, PluginUpdateRequest};
 use crate::log_store::InstalledVersionRecord;
 use crate::manager::PluginManager;
-use crate::manifest::{load_package_manifest, verify_package_entries, CompatibilityState};
+use crate::manifest::{load_package_manifest, verify_package_entries, CompatibilityState, SemVer};
 use crate::market::read_package_readme;
 use crate::market_download::download_remote_archive;
 use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, TaskContext};
+
+#[derive(Default)]
+struct UpdateExecutionOptions {
+    preferred_index_id: Option<String>,
+    allow_downgrade: bool,
+    force: bool,
+}
+
+struct StagedInstallMeta<'a> {
+    source_label: &'a str,
+    req: &'a PluginInstallRequest,
+    download: Option<&'a crate::ResolvedRemotePackage>,
+    binding: agipkg::InstallBinding<'a>,
+    options: &'a UpdateExecutionOptions,
+}
 
 impl PluginManager {
     pub fn enqueue_install(
@@ -53,6 +68,7 @@ impl PluginManager {
                         expected_sha256: expected_sha256.as_deref(),
                         update_id: None,
                     },
+                    UpdateExecutionOptions::default(),
                 )
                 .await
             },
@@ -60,6 +76,14 @@ impl PluginManager {
     }
 
     pub fn enqueue_update(self: &Arc<Self>, plugin_id: &str) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_update_with_request(plugin_id, PluginUpdateRequest::default())
+    }
+
+    pub fn enqueue_update_with_request(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        update_req: PluginUpdateRequest,
+    ) -> Result<PluginTaskSnapshot, String> {
         let pid = plugin_id.trim().to_string();
         if !self
             .packages
@@ -75,19 +99,33 @@ impl PluginManager {
             .ok()
             .and_then(|l| l.packages.get(&pid).map(|r| r.source.clone()))
             .unwrap_or_else(|| pid.clone());
-        let mgr = Arc::clone(self);
-        let spec = if let Some(local) = source.strip_prefix("local:") {
+        let preferred_index_id = source.strip_prefix("market:").map(str::to_owned);
+        let target_ver = update_req
+            .target_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let spec = if let Some(ver) = target_ver {
+            format!("{pid}@{ver}")
+        } else if let Some(local) = source.strip_prefix("local:") {
             local.to_string()
         } else if let Some(url) = source.strip_prefix("url:") {
             url.to_string()
         } else {
             pid.clone()
         };
+        let mgr = Arc::clone(self);
+        let expected_sha256 = update_req.expected_sha256.clone();
         let req = PluginInstallRequest {
             spec: spec.clone(),
-            allow_incompatible: false,
-            accept_risk: false,
-            risk_reason: None,
+            allow_incompatible: update_req.allow_incompatible,
+            accept_risk: update_req.accept_risk,
+            risk_reason: update_req.risk_reason,
+        };
+        let options = UpdateExecutionOptions {
+            preferred_index_id,
+            allow_downgrade: update_req.allow_downgrade,
+            force: update_req.force,
         };
         self.tasks.enqueue(
             PluginTaskKind::Update,
@@ -99,13 +137,42 @@ impl PluginManager {
                     req,
                     &spec,
                     agipkg::InstallBinding {
-                        expected_sha256: None,
+                        expected_sha256: expected_sha256.as_deref(),
                         update_id: Some(&pid),
                     },
+                    options,
                 )
                 .await
             },
         )
+    }
+
+    /// Queue updates for all (or a selected subset of) installed plugins that have
+    /// newer versions available in enabled market indexes.
+    pub async fn enqueue_batch_update(
+        self: &Arc<Self>,
+        plugin_ids: Option<Vec<String>>,
+    ) -> Result<Vec<PluginTaskSnapshot>, String> {
+        let candidates = self.check_updates(false).await;
+        let filter: Option<std::collections::BTreeSet<String>> =
+            plugin_ids.map(|ids| ids.into_iter().map(|s| s.trim().to_owned()).collect());
+        let mut tasks = Vec::new();
+        for cand in candidates {
+            if let Some(allowed) = &filter {
+                if !allowed.contains(&cand.plugin_id) {
+                    continue;
+                }
+            }
+            let task = self.enqueue_update_with_request(
+                &cand.plugin_id,
+                PluginUpdateRequest {
+                    target_version: Some(cand.latest_version),
+                    ..PluginUpdateRequest::default()
+                },
+            )?;
+            tasks.push(task);
+        }
+        Ok(tasks)
     }
 
     pub fn enqueue_uninstall(
@@ -186,6 +253,7 @@ impl PluginManager {
         req: PluginInstallRequest,
         spec: &str,
         binding: agipkg::InstallBinding<'_>,
+        options: UpdateExecutionOptions,
     ) -> Result<TaskCompletion, String> {
         ctx.report(
             10,
@@ -233,10 +301,11 @@ impl PluginManager {
                     format!("local:{}", archive_path.display())
                 }
             }
-        } else if let Some(curated) = find_curated_plugin(spec) {
-            materialize_curated_plugin(&curated, &staging_dir)?;
-            "market:agistack-official".to_string()
-        } else if let Some(remote) = self.market.resolve_remote_download(spec).await? {
+        } else if let Some(remote) = self
+            .market
+            .resolve_remote_download_preferring_index(spec, options.preferred_index_id.as_deref())
+            .await?
+        {
             ctx.report(
                 18,
                 "downloading",
@@ -260,22 +329,23 @@ impl PluginManager {
             let label = remote.source_label.clone();
             download = Some(remote);
             label
+        } else if let Some(curated) = find_curated_plugin(spec) {
+            materialize_curated_plugin(&curated, &staging_dir)?;
+            "market:agistack-official".to_string()
         } else {
             return Err(format!(
                 "unable to resolve plugin spec '{spec}': pass an official catalog ID, market package, remote archive URL, or local directory/archive path"
             ));
         };
 
-        let result = self
-            .finalize_staged_install(
-                &ctx,
-                &staging_dir,
-                &source_label,
-                &req,
-                download.as_ref(),
-                binding,
-            )
-            .await;
+        let meta = StagedInstallMeta {
+            source_label: &source_label,
+            req: &req,
+            download: download.as_ref(),
+            binding,
+            options: &options,
+        };
+        let result = self.finalize_staged_install(&ctx, &staging_dir, meta).await;
         staging_guard.cleanup_now();
         result
     }
@@ -284,11 +354,15 @@ impl PluginManager {
         &self,
         ctx: &TaskContext,
         staging_dir: &Path,
-        source_label: &str,
-        req: &PluginInstallRequest,
-        download: Option<&crate::ResolvedRemotePackage>,
-        binding: agipkg::InstallBinding<'_>,
+        meta: StagedInstallMeta<'_>,
     ) -> Result<TaskCompletion, String> {
+        let StagedInstallMeta {
+            source_label,
+            req,
+            download,
+            binding,
+            options,
+        } = meta;
         ctx.check_cancelled()?;
         ctx.report(
             30,
@@ -331,6 +405,42 @@ impl PluginManager {
         );
         let serial = self.lock_profile().await?;
         self.prevent_downgrade(&manifest.id, &trust)?;
+
+        let sha256 = compute_dir_sha256(staging_dir)?;
+        if binding.update_id.is_some() {
+            let current_record = self
+                .ledger
+                .read()
+                .ok()
+                .and_then(|l| l.packages.get(&manifest.id).cloned());
+            if let Some(prev) = current_record {
+                if !options.force && prev.version == manifest.version && prev.sha256 == sha256 {
+                    drop(serial);
+                    return Ok(TaskCompletion {
+                        summary_line: Some(format!(
+                            "'{}' v{} is already up to date",
+                            manifest.id, manifest.version
+                        )),
+                        needs_restart: false,
+                        needs_reload: false,
+                    });
+                }
+                if !options.allow_downgrade {
+                    if let (Ok(target_sv), Ok(cur_sv)) = (
+                        SemVer::parse(&manifest.version),
+                        SemVer::parse(&prev.version),
+                    ) {
+                        if target_sv < cur_sv {
+                            return Err(format!(
+                                "version downgrade rejected for '{}': v{} -> v{} (pass allow_downgrade=true to roll back)",
+                                manifest.id, prev.version, manifest.version
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         let mut tx = self.begin_patch(None)?;
         if tx
             .next
@@ -363,7 +473,6 @@ impl PluginManager {
         }
         ctx.check_cancelled()?;
 
-        let sha256 = compute_dir_sha256(staging_dir)?;
         let client_assets = crate::ui::ClientAssetIndex::build(staging_dir, &manifest)?;
         let target_dir = self.installed_dir.join(&manifest.id);
         let backup_dir = self.profile_dir.join("staging").join(format!(
@@ -447,16 +556,21 @@ impl PluginManager {
                         .map_err(|_| "package ledger unavailable")?;
                     let mut next = ledger.clone();
                     let now = Utc::now().timestamp_millis();
-                    let installed_at_ms = next
-                        .packages
-                        .get(&manifest.id)
-                        .map(|r| r.installed_at_ms)
-                        .unwrap_or(now);
+                    let previous_entry = next.packages.get(&manifest.id);
+                    let installed_at_ms = previous_entry.map(|r| r.installed_at_ms).unwrap_or(now);
+                    let previous_version = previous_entry.and_then(|r| {
+                        if r.version != manifest.version {
+                            Some(r.version.clone())
+                        } else {
+                            r.previous_version.clone()
+                        }
+                    });
                     next.packages.insert(
                         manifest.id.clone(),
                         InstalledVersionRecord {
                             plugin_id: manifest.id.clone(),
                             version: manifest.version.clone(),
+                            previous_version,
                             source: source_label.to_owned(),
                             installed_at_ms,
                             updated_at_ms: now,

@@ -90,6 +90,10 @@ pub struct PluginInspectResult {
     pub compatibility: CompatibilityReport,
     pub installed: bool,
     pub installed_version: Option<String>,
+    #[serde(default)]
+    pub added_permissions: Vec<String>,
+    #[serde(default)]
+    pub removed_permissions: Vec<String>,
     pub readme_markdown: Option<String>,
     pub config_schema: Option<Value>,
 }
@@ -103,6 +107,41 @@ pub struct PluginInstallRequest {
     pub accept_risk: bool,
     #[serde(default)]
     pub risk_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub allow_incompatible: bool,
+    #[serde(default)]
+    pub accept_risk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_reason: Option<String>,
+    #[serde(default)]
+    pub allow_downgrade: bool,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdateCandidate {
+    pub plugin_id: String,
+    pub name: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub index_id: String,
+    pub source: String,
+    pub is_major_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key_id: Option<String>,
+    pub signer_matches_installed: bool,
+    pub compatibility: CompatibilityReport,
+    #[serde(default)]
+    pub available_versions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

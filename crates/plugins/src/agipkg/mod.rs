@@ -4,9 +4,11 @@ mod binding;
 pub(crate) use binding::InstallBinding;
 mod codec;
 mod policy;
+pub mod publishers;
 mod signature;
 pub use policy::PackageTrust;
 pub(crate) use policy::{copy_source, extract, has_metadata, is_package};
+pub use publishers::{TrustedPublisherEntry, TrustedPublisherStore};
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -15,7 +17,11 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use signature::{keygen, sign};
+pub use signature::{keygen, sign, DEFAULT_OFFICIAL_PUBLISHER_KEY};
+pub(crate) use signature::{
+    parse_public_key as parse_public_key_b64, read_signature_timestamp, sign_detached,
+    verify_detached,
+};
 
 const MANIFEST: &str = "agistack-plugin.json";
 const SIGNATURE: &str = "SIGNATURE.ed25519";

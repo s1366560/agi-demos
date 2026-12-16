@@ -255,7 +255,11 @@ async fn npm_bridge_reads_only_metadata_checks_integrity_and_never_runs_scripts(
     mock.0
         .insert(registry.into(), packument.to_string().into_bytes());
     mock.0.insert(tarball.into(), bytes.clone());
-    generate(&input, &out, "demo", &mock).await.unwrap();
+    let opts = IndexGenOptions {
+        title: "demo".into(),
+        ..Default::default()
+    };
+    generate(&input, &out, &opts, &mock).await.unwrap();
     let index: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     let pkg = &index["packages"][0];
     assert_eq!(pkg["id"], "demo-dsh-pack");
@@ -263,7 +267,7 @@ async fn npm_bridge_reads_only_metadata_checks_integrity_and_never_runs_scripts(
     assert!(pkg["versions"][0]["signer_key_id"].is_null());
     assert_eq!(pkg["versions"][0]["compatibility"]["host_api"], "^0.2.0");
     mock.0.insert(tarball.into(), b"corrupt".to_vec());
-    assert!(generate(&input, &out, "demo", &mock)
+    assert!(generate(&input, &out, &opts, &mock)
         .await
         .unwrap_err()
         .contains("integrity"));
@@ -298,7 +302,7 @@ async fn github_source_is_bound_to_release_identity_and_publisher() {
     let url = "https://github.com/org/demo/releases/download/v1.0.0/acme.demo-1.0.0.agipkg";
     let mut mock = Fixture::default();
     let release = |tag: &str| {
-        json!([{"tag_name":tag,"assets":[{"browser_download_url":url}]}])
+        json!([{"tag_name":tag,"published_at":"2026-04-01T12:00:00Z","assets":[{"browser_download_url":url}]}])
             .to_string()
             .into_bytes()
     };
@@ -312,19 +316,30 @@ async fn github_source_is_bound_to_release_identity_and_publisher() {
         format!("trusted_keys: trusted.json\nsources:\n  - kind: git\n    url: {endpoint}\n"),
     )
     .unwrap();
+    let opts = IndexGenOptions {
+        title: "demo".into(),
+        ..Default::default()
+    };
     fs::write(&trust, "{}").unwrap();
-    assert!(generate(&input, &out, "demo", &mock).await.is_err());
+    assert!(generate(&input, &out, &opts, &mock).await.is_err());
     assert!(!out.exists());
     fs::write(
         &trust,
         json!({id:fs::read_to_string(key.with_extension("pub")).unwrap().trim()}).to_string(),
     )
     .unwrap();
-    generate(&input, &out, "demo", &mock).await.unwrap();
+    generate(&input, &out, &opts, &mock).await.unwrap();
     let before = fs::read(&out).unwrap();
+    let idx: Value = serde_json::from_slice(&before).unwrap();
+    assert!(idx["generated_at"].as_str().is_some());
+    assert_eq!(idx["packages"][0]["updated_at"], "2026-04-01T12:00:00Z");
+    assert_eq!(
+        idx["packages"][0]["versions"][0]["published_at"],
+        "2026-04-01T12:00:00Z"
+    );
     for tag in ["other@1.0.0", "acme.demo@1.0.1"] {
         mock.0.insert(endpoint.into(), release(tag));
-        assert!(generate(&input, &out, "demo", &mock)
+        assert!(generate(&input, &out, &opts, &mock)
             .await
             .unwrap_err()
             .contains("identity"));
@@ -358,6 +373,7 @@ async fn market_selection_pins_latest_stable_version_instead_of_first_prerelease
             kind: crate::MarketIndexKind::DshV1,
             enabled: true,
             priority: 1,
+            public_key: None,
         }])
         .unwrap();
     let versions=["1.0.0","2.0.0-beta.1"].map(|v|json!({"version":v,"sha256":"a".repeat(64),"signer_key_id":"b".repeat(32),"download_url":format!("https://example.org/{v}.agipkg")}));
@@ -423,4 +439,184 @@ fn only_artifact_requests_can_redirect_to_specific_provider_cdn() {
     ] {
         assert!(!allowed(src, dst), "{src} -> {dst}");
     }
+}
+
+#[tokio::test]
+async fn directory_source_prerelease_and_signed_index_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let repo_dir = root.path().join("packages");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let key = root.path().join("publisher.key");
+    let key_id = crate::agipkg::keygen(&key).unwrap();
+
+    let stage = root.path().join("stage-pre");
+    fs::create_dir_all(&stage).unwrap();
+    let manifest = agistack_runtime::PluginManifestV2::new(
+        "acme.beta",
+        "Beta Plugin",
+        "1.0.0-rc.1",
+        agistack_runtime::PluginRuntimeKind::Declarative,
+    );
+    fs::write(
+        stage.join("agistack-plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let pkg_path = repo_dir.join("acme.beta-1.0.0-rc.1.agipkg");
+    crate::agipkg::pack(&stage, &pkg_path).unwrap();
+    crate::agipkg::sign(&pkg_path, &key).unwrap();
+
+    let input = root.path().join("sources.yaml");
+    fs::write(
+        &input,
+        "sources:\n  - kind: directory\n    path: packages\n    base_url: https://cdn.example.test/plugins\n",
+    )
+    .unwrap();
+    let out = root.path().join("site/index.json");
+    let mock = Fixture::default();
+
+    // Without include_prerelease, a prerelease-only plugin fails.
+    let err = generate(&input, &out, &IndexGenOptions::default(), &mock)
+        .await
+        .unwrap_err();
+    assert!(err.contains("no stable release"));
+
+    // With include_prerelease and sign_key, index + .sig are written and verified.
+    let opts = IndexGenOptions {
+        title: "Beta Market".into(),
+        sign_key: Some(key.clone()),
+        include_prerelease: true,
+    };
+    let count = generate(&input, &out, &opts, &mock).await.unwrap();
+    assert_eq!(count, 1);
+
+    let index_json: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(index_json["packages"][0]["version"], "1.0.0-rc.1");
+    assert_eq!(index_json["packages"][0]["versions"][0]["prerelease"], true);
+    assert!(index_json["packages"][0]["updated_at"].as_str().is_some());
+
+    let trust = root.path().join("trusted.json");
+    let pub_b64 = fs::read_to_string(key.with_extension("pub")).unwrap();
+    fs::write(&trust, json!([pub_b64.trim()]).to_string()).unwrap();
+
+    let verified = verify_market_index(&out, Some(&trust)).unwrap();
+    assert_eq!(verified.package_count, 1);
+    assert_eq!(verified.signer_key_id.as_deref(), Some(key_id.as_str()));
+    assert!(verified.trusted);
+
+    // Tampering with index.json invalidates the signature.
+    let mut tampered = fs::read(&out).unwrap();
+    tampered.push(b' ');
+    fs::write(&out, tampered).unwrap();
+    assert!(verify_market_index(&out, Some(&trust)).is_err());
+}
+
+#[test]
+fn github_token_is_strictly_scoped_to_api_github_com() {
+    use agistack_net_guard::url::Url;
+
+    let ok = Url::parse("https://api.github.com/repos/org/demo/releases?per_page=100").unwrap();
+    assert_eq!(
+        sources::github_api_auth_for_url(&ok, Some("ghp_secret")).as_deref(),
+        Some("Bearer ghp_secret")
+    );
+    assert_eq!(sources::github_api_auth_for_url(&ok, Some("   ")), None);
+    assert_eq!(sources::github_api_auth_for_url(&ok, None), None);
+
+    for bad in [
+        "http://api.github.com/repos/org/demo/releases",
+        "https://api.github.com:8443/repos/org/demo/releases",
+        "https://api.github.com.evil.example/repos/org/demo/releases",
+        "https://github.com/org/demo/releases/download/v1.0.0/demo.agipkg",
+        "https://gitlab.example.com/api/v4/projects/1/releases",
+    ] {
+        let u = Url::parse(bad).unwrap();
+        assert_eq!(
+            sources::github_api_auth_for_url(&u, Some("ghp_secret")),
+            None,
+            "must never attach GITHUB_TOKEN to {bad}"
+        );
+    }
+
+    assert_eq!(
+        sources::github_repo_metadata_url(
+            "https://api.github.com/repos/acme/plugin/releases?per_page=100"
+        )
+        .as_deref(),
+        Some("https://api.github.com/repos/acme/plugin")
+    );
+    assert_eq!(
+        sources::github_repo_metadata_url("https://gitlab.example.com/api/v4/projects/1/releases"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn github_source_enriches_stars_forks_and_repo_url_when_available() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("plugin");
+    fs::create_dir_all(&stage).unwrap();
+    let manifest = agistack_runtime::PluginManifestV2::new(
+        "acme.starred",
+        "Starred Demo",
+        "1.0.0",
+        agistack_runtime::PluginRuntimeKind::Declarative,
+    );
+    fs::write(
+        stage.join("agistack-plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let key = root.path().join("pub.key");
+    crate::agipkg::keygen(&key).unwrap();
+    let pkg = root.path().join("acme.starred-1.0.0.agipkg");
+    crate::agipkg::pack(&stage, &pkg).unwrap();
+    crate::agipkg::sign(&pkg, &key).unwrap();
+
+    let releases_url = "https://api.github.com/repos/acme/starred/releases?per_page=100";
+    let repo_url = "https://api.github.com/repos/acme/starred";
+    let asset_url =
+        "https://github.com/acme/starred/releases/download/v1.0.0/acme.starred-1.0.0.agipkg";
+
+    let mut mock = Fixture::default();
+    mock.0.insert(asset_url.into(), fs::read(&pkg).unwrap());
+    mock.0.insert(
+        releases_url.into(),
+        json!([{
+            "tag_name": "v1.0.0",
+            "published_at": "2026-06-01T00:00:00Z",
+            "assets": [{ "browser_download_url": asset_url }]
+        }])
+        .to_string()
+        .into_bytes(),
+    );
+    mock.0.insert(
+        repo_url.into(),
+        json!({
+            "stargazers_count": 420,
+            "forks_count": 37,
+            "html_url": "https://github.com/acme/starred",
+            "homepage": "https://acme.example.test/starred"
+        })
+        .to_string()
+        .into_bytes(),
+    );
+
+    let input = root.path().join("sources.yaml");
+    let out = root.path().join("index.json");
+    fs::write(
+        &input,
+        format!("sources:\n  - kind: git\n    url: {releases_url}\n"),
+    )
+    .unwrap();
+
+    generate(&input, &out, &IndexGenOptions::default(), &mock)
+        .await
+        .unwrap();
+    let idx: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let pkg_entry = &idx["packages"][0];
+    assert_eq!(pkg_entry["stars"], 420);
+    assert_eq!(pkg_entry["forks"], 37);
+    assert_eq!(pkg_entry["repository"], "https://github.com/acme/starred");
+    assert_eq!(pkg_entry["homepage"], "https://acme.example.test/starred");
 }

@@ -37,7 +37,9 @@ fn cli_uses_a_disjoint_command_parser_and_rejects_unknown_flags() {
         "keygen",
         "sign",
         "verify",
+        "publish",
         "index-gen",
+        "index-verify",
     ] {
         assert!(commands.contains(command));
     }
@@ -122,4 +124,84 @@ fn independent_project_reproducible_pack_and_public_key_verification() {
     fs::write(file, bytes).unwrap();
     assert!(!invoke(root, &["verify", file]).status.success());
     assert!(!root.join("unused").exists());
+}
+
+#[test]
+fn publish_to_directory_and_verify_signed_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init", "acme.pub", "--template", "declarative"]);
+    run(root, &["keygen", "--out", "pub.key"]);
+    let public = fs::read_to_string(root.join("pub.pub")).unwrap();
+    fs::write(
+        root.join("trusted.json"),
+        serde_json::json!([public.trim()]).to_string(),
+    )
+    .unwrap();
+
+    // Dry-run does not write target directory or index.
+    let dry = run(
+        root,
+        &[
+            "publish",
+            "acme.pub",
+            "--key",
+            "pub.key",
+            "--target",
+            "dir://repo",
+            "--dry-run",
+        ],
+    );
+    assert!(dry.contains("Dry-run publish acme.pub@"));
+    assert!(!root.join("repo").exists());
+
+    // Real publish to dir:// with signed index generation.
+    let out = run(
+        root,
+        &[
+            "publish",
+            "acme.pub",
+            "--key",
+            "pub.key",
+            "--target",
+            "dir://repo",
+            "--base-url",
+            "https://market.example.test/packages",
+            "--index-out",
+            "repo/index.json",
+            "--title",
+            "Acme Market",
+            "--sign-index",
+        ],
+    );
+    assert!(out.contains("Published acme.pub@"));
+    assert!(out.contains("Updated market index repo/index.json (1 packages)"));
+    assert!(root.join("repo/index.json").exists());
+    assert!(root.join("repo/index.json.sig").exists());
+
+    // Verify signed index against trusted keys.
+    let verified = run(
+        root,
+        &[
+            "index-verify",
+            "repo/index.json",
+            "--trusted-keys",
+            "trusted.json",
+        ],
+    );
+    assert!(verified.contains("Verified index (1 packages) trusted"));
+
+    // Untrusted keys fail index-verify.
+    fs::write(root.join("empty.json"), "[]").unwrap();
+    assert!(!invoke(
+        root,
+        &[
+            "index-verify",
+            "repo/index.json",
+            "--trusted-keys",
+            "empty.json",
+        ]
+    )
+    .status
+    .success());
 }

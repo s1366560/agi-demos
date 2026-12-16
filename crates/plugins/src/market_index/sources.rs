@@ -22,6 +22,7 @@ pub(super) struct Config {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Source {
     Package { path: PathBuf, url: String },
+    Directory { path: PathBuf, base_url: String },
     Git { url: String },
     Oci { url: String },
     Npm { url: String },
@@ -36,6 +37,49 @@ pub(super) struct Candidate {
     pub version: Option<String>,
     pub npm_name: Option<String>,
     pub integrity: Option<String>,
+    pub published_at: Option<String>,
+    pub stars: Option<u64>,
+    pub forks: Option<u64>,
+    pub repo_url: Option<String>,
+    pub homepage: Option<String>,
+}
+
+pub(super) fn github_api_auth_for_url(
+    url: &agistack_net_guard::url::Url,
+    token: Option<&str>,
+) -> Option<String> {
+    if url.scheme() == "https" && url.host_str() == Some("api.github.com") && url.port().is_none() {
+        token
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("Bearer {t}"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn github_repo_metadata_url(releases_url: &str) -> Option<String> {
+    let parsed = agistack_net_guard::url::Url::parse(releases_url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("api.github.com")
+        || parsed.port().is_some()
+    {
+        return None;
+    }
+    let segs: Vec<&str> = parsed.path_segments()?.collect();
+    if segs.len() >= 4
+        && segs[0] == "repos"
+        && !segs[1].is_empty()
+        && !segs[2].is_empty()
+        && segs[3] == "releases"
+    {
+        Some(format!(
+            "https://api.github.com/repos/{}/{}",
+            segs[1], segs[2]
+        ))
+    } else {
+        None
+    }
 }
 
 async fn metadata(fetch: &impl Fetch, url: &str) -> Result<Value, String> {
@@ -43,8 +87,10 @@ async fn metadata(fetch: &impl Fetch, url: &str) -> Result<Value, String> {
     if public.scheme() != "https" {
         return Err("metadata requires HTTPS".into());
     }
+    let token = std::env::var("GITHUB_TOKEN").ok();
+    let auth = github_api_auth_for_url(&public, token.as_deref());
     let bytes = fetch
-        .get(url, "application/json", None, MAX_INDEX)
+        .get(url, "application/json", auth.as_deref(), MAX_INDEX)
         .await?
         .body()?;
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid release metadata: {e}"))
@@ -61,7 +107,65 @@ impl Source {
                     ..Candidate::default()
                 }])
             }
-            Self::Git { url } => releases(&metadata(fetch, &url).await?),
+            Self::Directory { path, base_url } => {
+                transport::public_url(&base_url)?;
+                let dir = root.join(path);
+                let meta = std::fs::symlink_metadata(&dir)
+                    .map_err(|e| format!("directory source {}: {e}", dir.display()))?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err("directory source must be a real directory".into());
+                }
+                let mut entries: Vec<(String, PathBuf)> = Vec::new();
+                for item in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+                    let item = item.map_err(|e| e.to_string())?;
+                    let item_path = item.path();
+                    let item_meta =
+                        std::fs::symlink_metadata(&item_path).map_err(|e| e.to_string())?;
+                    if item_meta.file_type().is_symlink() || !item_meta.is_file() {
+                        continue;
+                    }
+                    let Some(name) = item_path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if name.ends_with(".agipkg") {
+                        entries.push((name.to_owned(), item_path));
+                    }
+                }
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                let prefix = base_url.trim_end_matches('/');
+                Ok(entries
+                    .into_iter()
+                    .map(|(name, item_path)| Candidate {
+                        path: Some(item_path),
+                        url: format!("{prefix}/{name}"),
+                        ..Candidate::default()
+                    })
+                    .collect())
+            }
+            Self::Git { url } => {
+                let mut list = releases(&metadata(fetch, &url).await?)?;
+                if let Some(repo_api) = github_repo_metadata_url(&url) {
+                    if let Ok(repo) = metadata(fetch, &repo_api).await {
+                        let stars = repo["stargazers_count"].as_u64();
+                        let forks = repo["forks_count"].as_u64();
+                        let repo_url = repo["html_url"]
+                            .as_str()
+                            .filter(|s| s.starts_with("https://"))
+                            .map(str::to_owned);
+                        let homepage = repo["homepage"]
+                            .as_str()
+                            .filter(|s| s.starts_with("https://"))
+                            .map(str::to_owned);
+                        for cand in &mut list {
+                            cand.stars = stars;
+                            cand.forks = forks;
+                            cand.repo_url = repo_url.clone();
+                            cand.homepage = homepage.clone();
+                        }
+                    }
+                }
+                Ok(list)
+            }
             Self::Oci { url } => {
                 let reference = oci::Reference::parse(&url)?;
                 Ok(vec![Candidate {
@@ -85,6 +189,7 @@ impl Source {
                             id: Some(item.id.clone()),
                             version: Some(entry.version),
                             integrity: entry.sha256,
+                            published_at: entry.published_at,
                             ..Candidate::default()
                         });
                     }
@@ -119,6 +224,10 @@ pub(super) fn releases(data: &Value) -> Result<Vec<Candidate>, String> {
             } else {
                 continue;
             };
+        let published_at = release["published_at"]
+            .as_str()
+            .or_else(|| release["released_at"].as_str())
+            .map(str::to_owned);
         let assets = &release["assets"];
         let Some(assets) = assets.as_array().or_else(|| assets["links"].as_array()) else {
             continue;
@@ -135,6 +244,7 @@ pub(super) fn releases(data: &Value) -> Result<Vec<Candidate>, String> {
                 id: id.clone(),
                 version: Some(version.to_owned()),
                 url: url.into(),
+                published_at: published_at.clone(),
                 ..Candidate::default()
             });
         }

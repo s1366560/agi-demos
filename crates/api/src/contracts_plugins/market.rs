@@ -1,8 +1,9 @@
 //! Marketplace catalogue and index configuration contracts.
 use super::{format_plugin_kind, CompatibilityReportDto};
 use agistack_plugins::{
-    MarketIndexConfig, MarketIndexKind, MarketPluginSummary, MarketSearchResponse,
-    MarketVersionEntry,
+    MarketIndexConfig, MarketIndexKind, MarketIndexRefreshResult, MarketPluginSummary,
+    MarketSearchResponse, MarketVersionEntry, PluginUpdateCandidate, PluginUpdateRequest,
+    TrustedPublisherEntry,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -19,6 +20,9 @@ pub struct MarketIndexConfigDto {
     pub kind: String,
     pub enabled: bool,
     pub priority: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_key: Option<String>,
 }
 
 impl From<MarketIndexConfig> for MarketIndexConfigDto {
@@ -30,6 +34,7 @@ impl From<MarketIndexConfig> for MarketIndexConfigDto {
             kind: format_index_kind(c.kind).to_string(),
             enabled: c.enabled,
             priority: c.priority,
+            public_key: c.public_key,
         }
     }
 }
@@ -50,7 +55,175 @@ impl TryFrom<MarketIndexConfigDto> for MarketIndexConfig {
             kind,
             enabled: d.enabled,
             priority: d.priority,
+            public_key: d.public_key,
         })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct MarketIndexRefreshRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub index_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct MarketIndexRefreshResultDto {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub item_count: usize,
+    pub signature_verified: bool,
+    #[ts(type = "number")]
+    pub fetched_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+impl From<MarketIndexRefreshResult> for MarketIndexRefreshResultDto {
+    fn from(r: MarketIndexRefreshResult) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            ok: r.ok,
+            item_count: r.item_count,
+            signature_verified: r.signature_verified,
+            fetched_at_ms: r.fetched_at_ms,
+            error: r.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct TrustedPublisherDto {
+    pub key_id: String,
+    pub public_key_ed25519: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+}
+
+impl From<TrustedPublisherEntry> for TrustedPublisherDto {
+    fn from(e: TrustedPublisherEntry) -> Self {
+        Self {
+            key_id: e.key_id,
+            public_key_ed25519: e.public_key_ed25519,
+            label: e.label,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AddTrustedPublisherRequest {
+    pub public_key_ed25519: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginUpdateRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub allow_incompatible: bool,
+    #[serde(default)]
+    pub accept_risk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub risk_reason: Option<String>,
+    #[serde(default)]
+    pub allow_downgrade: bool,
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl From<PluginUpdateRequestDto> for PluginUpdateRequest {
+    fn from(d: PluginUpdateRequestDto) -> Self {
+        Self {
+            target_version: d.target_version,
+            expected_sha256: d.expected_sha256,
+            allow_incompatible: d.allow_incompatible,
+            accept_risk: d.accept_risk,
+            risk_reason: d.risk_reason,
+            allow_downgrade: d.allow_downgrade,
+            force: d.force,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginBatchUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plugin_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginUpdateCandidateDto {
+    pub plugin_id: String,
+    pub name: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub index_id: String,
+    pub source: String,
+    pub is_major_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signer_key_id: Option<String>,
+    pub signer_matches_installed: bool,
+    pub compatibility: CompatibilityReportDto,
+    pub available_versions: Vec<String>,
+}
+
+impl From<PluginUpdateCandidate> for PluginUpdateCandidateDto {
+    fn from(c: PluginUpdateCandidate) -> Self {
+        Self {
+            plugin_id: c.plugin_id,
+            name: c.name,
+            current_version: c.current_version,
+            latest_version: c.latest_version,
+            index_id: c.index_id,
+            source: c.source,
+            is_major_update: c.is_major_update,
+            signer_key_id: c.signer_key_id,
+            signer_matches_installed: c.signer_matches_installed,
+            compatibility: c.compatibility.into(),
+            available_versions: c.available_versions,
+        }
     }
 }
 
@@ -67,6 +240,8 @@ pub struct MarketVersionDto {
     #[ts(optional)]
     pub sha256: Option<String>,
     pub version: String,
+    #[serde(default)]
+    pub prerelease: bool,
     pub engine_range: Option<String>,
     pub published_at: Option<String>,
     pub download_url: Option<String>,
@@ -78,6 +253,7 @@ impl From<MarketVersionEntry> for MarketVersionDto {
             signer_key_id: v.signer_key_id,
             sha256: v.sha256,
             version: v.version,
+            prerelease: v.prerelease,
             engine_range: v.engine_range,
             published_at: v.published_at,
             download_url: v.download_url,

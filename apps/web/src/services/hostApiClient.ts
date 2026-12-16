@@ -22,6 +22,7 @@ export {
   subscribeHostEvents,
 };
 
+import type { AddTrustedPublisherRequest } from '@/generated/AddTrustedPublisherRequest';
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
 import type { AuthLoginRequest } from '@/generated/AuthLoginRequest';
@@ -33,6 +34,7 @@ import type { EventAuditDto } from '@/generated/EventAuditDto';
 import type { EventCatalogDto } from '@/generated/EventCatalogDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
+import type { MarketIndexRefreshResultDto } from '@/generated/MarketIndexRefreshResultDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { MembershipDto } from '@/generated/MembershipDto';
@@ -51,12 +53,15 @@ import type { PluginOverviewDto } from '@/generated/PluginOverviewDto';
 import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import type { PluginToggleRequest } from '@/generated/PluginToggleRequest';
 import type { PluginToggleResponse } from '@/generated/PluginToggleResponse';
+import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
+import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { PublishEventRequest } from '@/generated/PublishEventRequest';
 import type { RegisteredRouteDto } from '@/generated/RegisteredRouteDto';
 import type { SecurityAuditDto } from '@/generated/SecurityAuditDto';
 import type { SetExemptionRequest } from '@/generated/SetExemptionRequest';
 import type { TenantDto } from '@/generated/TenantDto';
+import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UpdatePluginPermissionsRequest } from '@/generated/UpdatePluginPermissionsRequest';
 import type { UpdatePluginPermissionsResponse } from '@/generated/UpdatePluginPermissionsResponse';
@@ -241,10 +246,37 @@ export const hostApiClient = {
       },
     ),
 
-  updatePlugin: (pluginId: string): Promise<PluginTaskDto> =>
+  updatePlugin: (pluginId: string, req?: PluginUpdateRequestDto): Promise<PluginTaskDto> =>
     requestJson<PluginTaskDto>(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/update`, {
       method: 'POST',
+      ...(req ? { body: JSON.stringify(req) } : {}),
     }),
+
+  checkPluginUpdates: (refresh = false): Promise<PluginUpdateCandidateDto[]> =>
+    requestJson<PluginUpdateCandidateDto[]>(
+      `${API_BASE}/plugins/updates${refresh ? '?refresh=true' : ''}`,
+    ),
+
+  applyPluginUpdates: (pluginIds?: string[]): Promise<PluginTaskDto[]> =>
+    requestJson<PluginTaskDto[]>(`${API_BASE}/plugins/updates/apply`, {
+      method: 'POST',
+      ...(pluginIds ? { body: JSON.stringify({ plugin_ids: pluginIds }) } : {}),
+    }),
+
+  listTrustedPublishers: (): Promise<TrustedPublisherDto[]> =>
+    requestJson<TrustedPublisherDto[]>(`${API_BASE}/plugins/publishers`),
+
+  addTrustedPublisher: (req: AddTrustedPublisherRequest): Promise<TrustedPublisherDto> =>
+    requestJson<TrustedPublisherDto>(`${API_BASE}/plugins/publishers`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  removeTrustedPublisher: (keyId: string): Promise<{ key_id: string; removed: boolean }> =>
+    requestJson<{ key_id: string; removed: boolean }>(
+      `${API_BASE}/plugins/publishers/${encodeURIComponent(keyId)}`,
+      { method: 'DELETE' },
+    ),
 
   uninstallPlugin: (pluginId: string): Promise<PluginTaskDto> =>
     requestJson<PluginTaskDto>(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}`, {
@@ -269,6 +301,12 @@ export const hostApiClient = {
       body: JSON.stringify(indexes),
     }),
 
+  refreshMarketIndexes: (indexId?: string): Promise<MarketIndexRefreshResultDto[]> =>
+    requestJson<MarketIndexRefreshResultDto[]>(`${API_BASE}/plugins/market/indexes/refresh`, {
+      method: 'POST',
+      ...(indexId ? { body: JSON.stringify({ index_id: indexId }) } : {}),
+    }),
+
   searchPluginMarket: (opts?: {
     q?: string;
     category?: string;
@@ -276,6 +314,8 @@ export const hostApiClient = {
     index_id?: string;
     sort?: string;
     installed_only?: boolean;
+    updates_only?: boolean;
+    refresh?: boolean;
     page?: number;
     page_size?: number;
   }): Promise<MarketSearchResponseDto> => {
@@ -286,6 +326,8 @@ export const hostApiClient = {
     if (opts?.index_id) params.set('index_id', opts.index_id);
     if (opts?.sort) params.set('sort', opts.sort);
     if (opts?.installed_only) params.set('installed_only', 'true');
+    if (opts?.updates_only) params.set('updates_only', 'true');
+    if (opts?.refresh) params.set('refresh', 'true');
     if (opts?.page) params.set('page', String(opts.page));
     if (opts?.page_size) params.set('page_size', String(opts.page_size));
     const qs = params.toString();

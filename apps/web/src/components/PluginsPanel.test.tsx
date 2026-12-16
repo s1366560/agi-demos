@@ -291,6 +291,8 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     },
     installed: false,
     installed_version: null,
+    added_permissions: [],
+    removed_permissions: [],
     readme_markdown: '# Demo',
     config_schema: null,
   } satisfies PluginInspectDto;
