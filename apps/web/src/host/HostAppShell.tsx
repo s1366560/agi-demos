@@ -38,6 +38,8 @@ import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
 import { SettingsModal, type SettingsCategoryId } from '@/host/SettingsModal';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
+import { CLIENT_SLOTS_TOPICS, useClientSlotsBridge } from '@/host/useClientSlotsBridge';
+import { SESSION_DYNAMIC_PLUGIN_TOPICS, useSessionDynamicPlugins } from '@/host/useSessionDynamicPlugins';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, SlotSessionProvider, useSlotRegistry } from '@/slots/SlotRegistry';
@@ -169,10 +171,17 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         principal.permissions.includes('host:events:inspect')),
   );
 
-  // Live plugin hot-mount/toggle/uninstall sync via multiplexed Host SSE stream.
+  const handleClientSlotsFrame = useClientSlotsBridge(canInspectHostEvents, activeScopeKey, slotRegistry, true);
+  const handleSessionPluginFrame = useSessionDynamicPlugins(
+    canInspectHostEvents, activeScopeKey, slotRegistry, showNotice, refreshAssembly, true,
+  );
+  // Live plugin hot-mount/toggle/uninstall + client_slots + session plugins on 1 multiplexed SSE stream.
   useEffect(() => {
     if (!canInspectHostEvents) return;
-    return subscribeHostEvents(['host.plugin.activated', 'host.plugin.deactivated'], frame => {
+    const topics = ['host.plugin.activated', 'host.plugin.deactivated', ...CLIENT_SLOTS_TOPICS, ...SESSION_DYNAMIC_PLUGIN_TOPICS];
+    return subscribeHostEvents(topics, frame => {
+      if (frame.topic === 'host.ui.client_slots.request') { handleClientSlotsFrame(frame); return; }
+      if (frame.topic !== 'host.plugin.activated' && frame.topic !== 'host.plugin.deactivated') { handleSessionPluginFrame(frame); return; }
       if (frame.topic === 'host.plugin.deactivated' && frame.source_plugin === 'host') {
         const id = frame.payload.plugin_id;
         const prev = assemblyRef.current;
@@ -183,7 +192,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       }
       void refreshAssembly();
     });
-  }, [applyAssembly, canInspectHostEvents, refreshAssembly]);
+  }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, refreshAssembly]);
 
   const showPalette = useCallback(() => setPaletteOpen(true), []);
   const showSettings = useCallback(() => openSettings('general'), [openSettings]);

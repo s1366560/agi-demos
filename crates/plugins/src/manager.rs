@@ -73,6 +73,8 @@ pub struct PluginManager {
     pub(crate) market: Arc<PluginMarketService>,
     pub(crate) tasks: Arc<PluginTaskQueue>,
     pub(crate) logs: Arc<PluginLogStore>,
+    pub(crate) client_slots: Arc<crate::client_slots::ClientSlotsBroker>,
+    pub(crate) session_plugins: Arc<crate::session_plugins::SessionDynamicPluginManager>,
 }
 
 impl PluginManager {
@@ -97,6 +99,10 @@ impl PluginManager {
         let market = Arc::new(PluginMarketService::open(&profile_dir));
         let tasks = Arc::new(PluginTaskQueue::new());
         let logs = Arc::new(PluginLogStore::open(log_path));
+        let client_slots = Arc::new(crate::client_slots::ClientSlotsBroker::new());
+        let session_plugins = Arc::new(crate::session_plugins::SessionDynamicPluginManager::new(
+            &profile_dir,
+        ));
 
         let mgr = Arc::new(Self {
             strict_packages: std::sync::atomic::AtomicBool::new(false),
@@ -120,6 +126,8 @@ impl PluginManager {
             market,
             tasks,
             logs,
+            client_slots,
+            session_plugins,
         });
         mgr.register_host_event_handlers();
         mgr
@@ -140,6 +148,10 @@ impl PluginManager {
         self.kernel.context()
     }
 
+    pub fn ptc(&self) -> &Arc<dyn WasmJsExecutorPort> {
+        &self.ptc
+    }
+
     pub fn market(&self) -> &Arc<PluginMarketService> {
         &self.market
     }
@@ -150,6 +162,31 @@ impl PluginManager {
 
     pub fn logs(&self) -> &Arc<PluginLogStore> {
         &self.logs
+    }
+
+    pub fn session_plugins(&self) -> &Arc<crate::session_plugins::SessionDynamicPluginManager> {
+        &self.session_plugins
+    }
+
+    pub async fn inspect_client_slots(
+        &self,
+        tenant_id: &str,
+        session_id: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Result<serde_json::Value, String> {
+        self.client_slots
+            .request_snapshot(&self.kernel, tenant_id, session_id, timeout_ms)
+            .await
+    }
+
+    pub fn submit_client_slots_reply(
+        &self,
+        request_id: &str,
+        caller_tenant_id: &str,
+        snapshot: crate::client_slots::ClientSlotsSnapshot,
+    ) -> Result<(), String> {
+        self.client_slots
+            .submit_reply(request_id, caller_tenant_id, snapshot)
     }
 
     pub fn profile_name(&self) -> &str {

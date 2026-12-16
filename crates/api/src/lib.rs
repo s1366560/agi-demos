@@ -3,6 +3,7 @@
 
 mod client_assets;
 mod client_tickets;
+pub mod contracts_dynamic;
 pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod contracts_profile;
@@ -13,6 +14,7 @@ pub mod routes;
 pub mod routes_events_sse;
 pub mod routes_host_admin;
 pub mod routes_plugins;
+pub mod routes_session_plugins;
 pub mod state;
 pub mod ws;
 pub mod ws_ticket;

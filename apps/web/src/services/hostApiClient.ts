@@ -317,4 +317,47 @@ export const hostApiClient = {
 
   getPluginDiagnostics: (): Promise<PluginDiagnosticsDto> =>
     requestJson<PluginDiagnosticsDto>(`${API_BASE}/plugins/diagnostics`),
+
+  replyClientSlotsInspect: (
+    req: import('@/generated/ClientSlotsReplyRequest').ClientSlotsReplyRequest,
+  ): Promise<{ accepted: boolean; request_id: string }> =>
+    requestJson<{ accepted: boolean; request_id: string }>(`${API_BASE}/ui/client-slots/reply`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  approveSessionPlugin: (
+    sessionId: string,
+    req: import('@/generated/SessionPluginDecisionRequest').SessionPluginDecisionRequest,
+  ): Promise<Record<string, unknown>> =>
+    requestJson<Record<string, unknown>>(
+      `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}/approve`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
+
+  denySessionPlugin: (
+    sessionId: string,
+    req: import('@/generated/SessionPluginDecisionRequest').SessionPluginDecisionRequest,
+  ): Promise<Record<string, unknown>> =>
+    requestJson<Record<string, unknown>>(
+      `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}/deny`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
+
+  reportSessionPluginRenderError: (
+    sessionId: string,
+    req: import('@/generated/SessionPluginRenderErrorRequest').SessionPluginRenderErrorRequest,
+  ): Promise<{ recorded: boolean; session_id: string }> =>
+    requestJson<{ recorded: boolean; session_id: string }>(
+      `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}/render-error`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
+
+  disposeSessionPlugins: (
+    sessionId: string,
+  ): Promise<{ session_id: string; disposed_count: number }> =>
+    requestJson<{ session_id: string; disposed_count: number }>(
+      `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}/dispose`,
+      { method: 'POST' },
+    ),
 };

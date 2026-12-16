@@ -66,20 +66,19 @@ impl EventBusToolHost {
         allow_spawn: bool,
     ) -> Self {
         let session_id = session_id.into();
-        let requests = bus.request_snapshot(&principal);
+        let scope = agistack_runtime::ScopePath::for_session(&principal.tenant_id, &session_id);
+        let requests = bus.request_snapshot_in(&scope, &principal);
+        let env = EventEnvelope::new(
+            TOPIC_TOOLS_CATALOG,
+            "agistack.agent-runtime",
+            &principal,
+            json!({ "session_id": session_id, "tools": [], "can_spawn": allow_spawn }),
+        );
         let catalog = bus
-            .run_intercept(
-                EventEnvelope::new(
-                    TOPIC_TOOLS_CATALOG,
-                    "agistack.agent-runtime",
-                    &principal,
-                    json!({
-                        "session_id": session_id,
-                        "tools": [],
-                        "can_spawn": allow_spawn,
-                    }),
-                ),
-                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+            .run_intercept_in(
+                &scope,
+                env,
+                Arc::new(|e| Box::pin(async move { Ok(e.payload) })),
             )
             .await
             .unwrap_or_else(|_| json!({ "tools": [] }));
@@ -316,7 +315,10 @@ impl ToolHost for EventBusToolHost {
             res = async {
                 if self.tools[tool].read_only {
                     self.requests.request_to(&self.tools[tool].plugin_id, env).await
-                } else { self.bus.request(env).await }
+                } else {
+                    let s = agistack_runtime::ScopePath::for_session(&self.principal.tenant_id, &self.session_id);
+                    self.bus.request_in(&s, env).await
+                }
             } => res.map_err(|e| CoreError::Tool(e.to_string()))?
         };
 

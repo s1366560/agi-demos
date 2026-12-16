@@ -34,6 +34,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
         .route("/ui/boot-graph", get(crate::client_assets::boot_graph))
         .merge(host_admin_routes())
         .merge(plugin_api_routes())
+        .merge(crate::routes_session_plugins::session_plugin_routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
 
     let cors = build_cors_layer(&state.cors_origins);

@@ -4,6 +4,7 @@
 pub mod agipkg;
 pub mod archive;
 pub mod builtin_catalog;
+pub mod client_slots;
 pub mod compat;
 mod config;
 pub mod diagnostics;
@@ -20,6 +21,7 @@ pub mod market_download;
 mod market_index;
 pub use market_index::generate_market_index;
 pub mod market_parsers;
+pub mod session_plugins;
 pub mod task_queue;
 pub mod ui;
 pub use execution::wasm_host;
