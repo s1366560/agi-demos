@@ -3,7 +3,8 @@ use agistack_runtime::{collect_secret_field_names, redact_value, validate_json_s
 use serde_json::{Map, Value};
 
 use super::commit::{ConfigCommit, CONFLICT};
-use super::settings::{remove_json_path, secret_scope};
+use super::secret::secret_scope;
+use super::settings::remove_json_path;
 use crate::fiber_bridge::PluginConfigUpdateResult;
 use crate::manager::PluginManager;
 

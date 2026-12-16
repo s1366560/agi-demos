@@ -8,31 +8,12 @@ use agistack_runtime::{
 };
 use serde_json::{json, Value};
 
+use super::secret::{secret_scope, ConfigSecret};
 use crate::config::commit::{ConfigCommit, CONFLICT};
 use crate::fiber_bridge::PluginConfigUpdateResult;
 use crate::manager::PluginManager;
 
 pub(crate) const CONFIG_SECRET_TENANT: &str = "default";
-
-/// Build a colon-free, slash-free, dotdot-free vault key for a plugin config secret field.
-///
-/// Strictly satisfies `ApplicationCredentialVault::build_scoped_key` validation rules.
-pub(crate) fn config_secret_key(field_path: &str) -> String {
-    let mut encoded = String::with_capacity(field_path.len() + 16);
-    encoded.push_str("__host_cfg__.");
-    for ch in field_path.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
-            if ch == '.' && encoded.ends_with('.') {
-                encoded.push_str("_2e_");
-            } else {
-                encoded.push(ch);
-            }
-        } else {
-            encoded.push_str(&format!("_{:02x}_", ch as u32));
-        }
-    }
-    encoded
-}
 
 pub(crate) enum SecretVaultOp {
     Set(String, String),
@@ -242,20 +223,23 @@ impl PluginManager {
 
         let mut vault_ops: Vec<SecretVaultOp> = Vec::new();
         for field_path in &secret_fields {
-            let vault_key = config_secret_key(field_path);
-            let existing_secret = resolve_existing_secret(
-                self,
-                resource,
-                field_path,
-                &vault_key,
-                live_raw.as_ref(),
-                has_vault,
-            )
-            .await?;
-
+            let slot = ConfigSecret::new(self, manifest, field_path);
             let supplied = get_json_path(&next_config, field_path);
             let preserve =
                 supplied.is_none() || supplied.and_then(Value::as_str) == Some("[REDACTED]");
+            let existing_secret = if preserve {
+                resolve_existing_secret(
+                    self,
+                    resource,
+                    field_path,
+                    &slot,
+                    live_raw.as_ref(),
+                    manifest,
+                )
+                .await?
+            } else {
+                None
+            };
             let carries_key = if preserve {
                 existing_secret.is_some()
             } else {
@@ -279,12 +263,18 @@ impl PluginManager {
                     self.check_secret_scope(manifest, field_path, live_raw.as_ref(), &next_config)?;
                 }
             }
+            if has_vault && !preserve {
+                if let Some(legacy) = &slot.legacy {
+                    vault_ops.push(SecretVaultOp::Delete(legacy.clone()));
+                }
+            }
             match get_json_path(&next_config, field_path).cloned() {
                 Some(Value::String(s)) if s == "[REDACTED]" => {
                     if let Some(real) = existing_secret {
                         set_json_path(&mut next_config, field_path, Value::String(real.clone()));
                         if has_vault {
-                            vault_ops.push(SecretVaultOp::Set(vault_key, real));
+                            let record = slot.encode(real, &next_config)?;
+                            vault_ops.push(SecretVaultOp::Set(slot.key, record));
                         }
                     } else {
                         // Never store literal "[REDACTED]" into live config or vault.
@@ -295,12 +285,13 @@ impl PluginManager {
                     if !has_vault {
                         return Err("CONFIG_VAULT_ERROR".into());
                     }
-                    vault_ops.push(SecretVaultOp::Set(vault_key, s));
+                    let record = slot.encode(s, &next_config)?;
+                    vault_ops.push(SecretVaultOp::Set(slot.key, record));
                 }
                 Some(Value::String(_)) | Some(Value::Null) => {
                     // Empty string or null clears the secret from the vault; never pass "" to put().
                     if has_vault {
-                        vault_ops.push(SecretVaultOp::Delete(vault_key));
+                        vault_ops.push(SecretVaultOp::Delete(slot.key));
                     }
                 }
                 None => {
@@ -406,14 +397,16 @@ impl PluginManager {
         };
         let secret_fields = collect_secret_field_names(manifest);
         for field_path in secret_fields {
-            let key = config_secret_key(&field_path);
+            let slot = ConfigSecret::new(self, manifest, &field_path);
             match self
                 .kernel
-                .get_plugin_secret(CONFIG_SECRET_TENANT, &resource, &key)
+                .get_plugin_secret(CONFIG_SECRET_TENANT, &resource, &slot.key)
                 .await
             {
                 Ok(Some(secret)) if !secret.is_empty() => {
-                    set_json_path(cfg, &field_path, Value::String(secret));
+                    if let Some(value) = slot.decode(secret, cfg) {
+                        set_json_path(cfg, &field_path, Value::String(value));
+                    }
                 }
                 Ok(_) => {}
                 Err(_) => {
@@ -435,9 +428,7 @@ impl PluginManager {
         let Ok(resource) = self.resource_id(plugin_id) else {
             return;
         };
-        let secret_fields = collect_secret_field_names(manifest);
-        for field_path in secret_fields {
-            let key = config_secret_key(&field_path);
+        for key in self.config_secret_keys(manifest) {
             if self
                 .kernel
                 .delete_plugin_secret(CONFIG_SECRET_TENANT, &resource, &key)
@@ -446,7 +437,6 @@ impl PluginManager {
             {
                 tracing::warn!(
                     plugin = %plugin_id,
-                    field = %field_path,
                     "failed to purge uninstalled plugin config secret from vault"
                 );
             }
@@ -454,33 +444,13 @@ impl PluginManager {
     }
 }
 
-pub(super) fn secret_scope<'a>(
-    manifest: &'a PluginManifestV2,
-    secret: &str,
-) -> impl Iterator<Item = &'a str> {
-    manifest
-        .settings
-        .schema
-        .as_ref()
-        .and_then(|schema| {
-            schema
-                .get("properties")?
-                .get(secret)?
-                .get("x-secret-scope")?
-                .as_array()
-        })
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-}
-
 async fn resolve_existing_secret(
     manager: &PluginManager,
     resource: &str,
     field_path: &str,
-    vault_key: &str,
+    slot: &ConfigSecret<'_>,
     live_raw: Option<&Value>,
-    has_vault: bool,
+    manifest: &PluginManifestV2,
 ) -> Result<Option<String>, String> {
     if let Some(existing) = live_raw
         .and_then(|raw| get_json_path(raw, field_path))
@@ -489,14 +459,26 @@ async fn resolve_existing_secret(
     {
         return Ok(Some(existing.to_string()));
     }
-    if has_vault {
-        return manager
-            .kernel
-            .get_plugin_secret(CONFIG_SECRET_TENANT, resource, vault_key)
-            .await
-            .map_err(|_| "CONFIG_VAULT_ERROR".to_string());
+    if manager.kernel.secret_port().is_none() {
+        return Ok(None);
     }
-    Ok(None)
+    let Some(record) = manager
+        .kernel
+        .get_plugin_secret(CONFIG_SECRET_TENANT, resource, &slot.key)
+        .await
+        .map_err(|_| "CONFIG_VAULT_ERROR")?
+    else {
+        return Ok(None);
+    };
+    if slot.legacy.is_none() {
+        return Ok(Some(record));
+    }
+    let original = manager
+        .patch
+        .read()
+        .map_err(|_| CONFLICT)?
+        .config_for(&manifest.id, &manifest.settings.defaults);
+    Ok(slot.decode(record, &original))
 }
 
 pub(crate) fn get_json_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
