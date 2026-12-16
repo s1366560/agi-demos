@@ -38,7 +38,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", default-features = false }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
 agistack-adapters-mem = { path = "../adapters-mem" }
 agistack-ptc-wasm = { path = "../ptc-wasm" }
 tempfile = "3"
