@@ -33,8 +33,8 @@ async fn real_minio_rejects_overwrite_and_retries_only_identical_bytes() {
     let a = PreparedSpillObjects::bind_authorized_scope(first.clone(), "t", "p", "a", "s").unwrap();
     let b = PreparedSpillObjects::bind_authorized_scope(second, "t", "p", "a", "s").unwrap();
 
-    let left = "左侧🧪";
-    let right = "右侧🧪";
+    let left = "左侧\u{1F9EA}";
+    let right = "右侧\u{1F9EA}";
     assert_eq!(left.len(), right.len());
     let (result_a, result_b) = tokio::join!(a.put_once("same", left), b.put_once("same", right));
     let (winner, loser, error) = match (result_a, result_b) {

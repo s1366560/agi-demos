@@ -12,7 +12,7 @@ fn long_utf8_line_has_bounded_preview_and_lossless_read_pages() {
         let store = InMemorySpillStorage::default()
             .for_authorized_scope("t", "p", "a")
             .unwrap();
-        let data = format!("🧪{}\n末尾🐱\n", "甲🙂".repeat(2500));
+        let data = format!("\u{1F9EA}{}\n末尾\u{1F431}\n", "甲\u{1F642}".repeat(2500));
         let view = spill_if_needed(&store, "s", "blob", &data, 16)
             .await
             .unwrap();

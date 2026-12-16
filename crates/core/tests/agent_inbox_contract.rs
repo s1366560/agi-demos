@@ -161,7 +161,7 @@ fn limits_do_not_evict_settled_idempotency_records() {
     assert!(inbox.enqueue("\n", InboxLane::Steer, "body").is_err());
     assert!(inbox.enqueue("empty", InboxLane::Steer, "  ").is_err());
     assert!(inbox
-        .enqueue("large", InboxLane::Steer, &"🧪".repeat(4_097))
+        .enqueue("large", InboxLane::Steer, &"\u{1F9EA}".repeat(4_097))
         .is_err());
     inbox.activate_epoch(epoch(1)).unwrap();
     for index in 0..256 {
@@ -193,7 +193,7 @@ fn persisted_snapshot_roundtrips_and_rejects_corrupted_authority() {
     let mut original = AgentInbox::new_for_authorized_run(scope.clone());
     original.activate_epoch(epoch(1)).unwrap();
     original
-        .enqueue("first", InboxLane::Steer, "keep\0🧪")
+        .enqueue("first", InboxLane::Steer, "keep\0\u{1F9EA}")
         .unwrap();
     original
         .enqueue("second", InboxLane::Steer, "wait")

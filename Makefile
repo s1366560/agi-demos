@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs test-plugin-cli test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs test-plugin-cli test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -10,11 +10,12 @@ help:
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
-	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, and TS typecheck"
+	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, TS typecheck, and arch guards"
 	@echo "  make wasm         - Build the wasm32 core and run the SDK guest through Node and Wasmtime"
 	@echo "  make export-ts    - Regenerate platform and plugin DTOs from Rust"
 	@echo "  make check-export-ts - Check generated DTOs and repeatability without updating files"
 	@echo "  make check-plugins - Check Rust and frontend package boundaries"
+	@echo "  make check-arch   - Check workspace architectural invariants (LoC, purity, CSS tokens, zero-emoji)"
 	@echo "  make bench        - Run real compiled latency and RSS benchmarks"
 	@echo "  make ci           - Run full local CI gate"
 	@echo "  make disk-usage   - Inspect workspace and target disk usage"
@@ -54,6 +55,9 @@ check-plugins: check-workspace
 	node --test scripts/plugin-workspace.test.mjs
 	pnpm --filter @agistack/web check:plugins
 
+check-arch:
+	node scripts/check-arch-constraints.mjs
+
 test-rust: check-workspace check-export-ts
 	node --test scripts/*.test.mjs
 	cargo test --workspace --quiet
@@ -91,6 +95,7 @@ lint:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	pnpm -r typecheck
+	$(MAKE) check-arch
 
 bench:
 	cargo build -p agistack-bench-guest --release --target wasm32-unknown-unknown --no-default-features

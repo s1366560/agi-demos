@@ -59,7 +59,7 @@ impl SpillStorePort for ObservedStore<'_> {
 }
 
 const ID: &str = "tool-0-0";
-const TEXT: &str = "米[.] apples\n🧪 second [.] match\nfinal";
+const TEXT: &str = "米[.] apples\n\u{1F9EA} second [.] match\nfinal";
 
 fn read_args(spill_id: &str) -> String {
     json!({"spill_id":spill_id,"max_bytes":16,"max_lines":1}).to_string()

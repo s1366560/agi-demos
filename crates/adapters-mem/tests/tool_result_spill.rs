@@ -97,7 +97,7 @@ impl SpillStorePort for RejectingSpill {
 #[test]
 fn replay_preserves_tool_pair_and_original_transcript_with_bounded_model_view() {
     block_on(async {
-        let text = "完整🙂".repeat(2000);
+        let text = "完整\u{1F642}".repeat(2000);
         let mut log = seed(&text);
         let original = log.events().to_vec();
         let journal = InMemorySessionPersistence::new();
