@@ -14,7 +14,44 @@ import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/Ses
 import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
+export const DEFAULT_EVENTS_PAGE_LIMIT = 200;
+
+export interface SessionEventsPageOptions {
+  readonly beforeSeq?: number;
+  readonly limit?: number;
+}
+
+export interface SessionEventsPage {
+  readonly events: SessionEventDto[];
+  readonly hasMore: boolean;
+  readonly oldestSeq: number | null;
+}
+
 type RawSessionHeader = Partial<SessionSummaryDto> & Pick<SessionSummaryDto, 'session_id'>;
+
+function readHeaderCaseInsensitive(headers: Headers | undefined, name: string): string | null {
+  if (!headers || typeof headers.get !== 'function') return null;
+  const direct = headers.get(name);
+  if (direct !== null && direct !== undefined) return direct;
+  return headers.get(name.toLowerCase()) ?? headers.get(name.toUpperCase()) ?? null;
+}
+
+function parseNonNegativeSeqHeader(raw: string | null): number | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function computeMinEventSeq(events: readonly SessionEventDto[]): number | null {
+  if (events.length === 0) return null;
+  let minSeq = events[0].seq;
+  for (let i = 1; i < events.length; i += 1) {
+    if (events[i].seq < minSeq) minSeq = events[i].seq;
+  }
+  return Number.isSafeInteger(minSeq) && minSeq >= 0 ? minSeq : null;
+}
 
 export interface AgentRuntimeClient {
   listPresets: () => Promise<PresetSummaryDto[]>;
@@ -24,6 +61,10 @@ export interface AgentRuntimeClient {
   createSession: (req?: Partial<CreateSessionRequest>) => Promise<CreateSessionResponse>;
   getSnapshot: (sessionId: string) => Promise<SessionSnapshotDto>;
   getEvents: (sessionId: string) => Promise<SessionEventDto[]>;
+  getEventsPage: (
+    sessionId: string,
+    opts?: SessionEventsPageOptions,
+  ) => Promise<SessionEventsPage>;
   renameSession: (
     sessionId: string,
     req: RenameSessionRequest,
@@ -89,6 +130,43 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
 
     getEvents: (sessionId) =>
       sdk.routes.fetch<SessionEventDto[]>(`/sessions/${encodeURIComponent(sessionId)}/events`),
+
+    getEventsPage: async (sessionId, opts) => {
+      const params = new URLSearchParams();
+      if (
+        opts?.beforeSeq !== undefined &&
+        Number.isSafeInteger(opts.beforeSeq) &&
+        opts.beforeSeq >= 0
+      ) {
+        params.set('before_seq', String(opts.beforeSeq));
+      }
+      if (opts?.limit !== undefined && Number.isSafeInteger(opts.limit) && opts.limit > 0) {
+        params.set('limit', String(opts.limit));
+      }
+      const qs = params.toString();
+      const path = `/sessions/${encodeURIComponent(sessionId)}/events${qs ? `?${qs}` : ''}`;
+
+      let events: SessionEventDto[];
+      let headers: Headers | undefined;
+      if (sdk.routes.fetchWithHeaders) {
+        const res = await sdk.routes.fetchWithHeaders<SessionEventDto[]>(path);
+        events = Array.isArray(res.data) ? res.data : [];
+        headers = res.headers;
+      } else {
+        const data = await sdk.routes.fetch<SessionEventDto[]>(path);
+        events = Array.isArray(data) ? data : [];
+      }
+
+      const headerOldest = parseNonNegativeSeqHeader(
+        readHeaderCaseInsensitive(headers, 'X-Oldest-Seq'),
+      );
+      const oldestSeq = headerOldest ?? computeMinEventSeq(events);
+      const rawHasMore = readHeaderCaseInsensitive(headers, 'X-Has-More');
+      const headerHasMore = rawHasMore?.trim().toLowerCase() === 'true';
+      const hasMore = headerHasMore && events.length > 0 && oldestSeq !== null && oldestSeq > 0;
+
+      return { events, hasMore, oldestSeq };
+    },
 
     renameSession: (sessionId, req) =>
       sdk.routes

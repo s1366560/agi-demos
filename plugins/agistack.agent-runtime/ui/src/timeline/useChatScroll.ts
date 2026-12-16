@@ -1,8 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface SavedScrollPosition {
   scrollTop: number;
   pinnedToBottom: boolean;
+}
+
+interface PendingPrependAnchor {
+  sessionId: string | null;
+  prevScrollHeight: number;
+  prevScrollTop: number;
+  explicit: boolean;
+}
+
+interface CommittedScrollSnapshot {
+  sessionId: string | null;
+  oldestEventSeq: number | null;
+  scrollHeight: number;
+  scrollTop: number;
 }
 
 const sessionScrollCache = new Map<string, SavedScrollPosition>();
@@ -24,6 +38,7 @@ export interface UseChatScrollArgs {
   turnCount: number;
   contentSignal: number;
   isStreaming: boolean;
+  oldestEventSeq?: number | null;
 }
 
 export interface UseChatScrollResult {
@@ -33,6 +48,7 @@ export interface UseChatScrollResult {
   activeTurn: number | undefined;
   scrollToBottom: (behavior?: ScrollBehavior) => void;
   scrollToTurn: (turnNum: number) => void;
+  preparePrependAnchor: () => void;
 }
 
 /**
@@ -40,6 +56,8 @@ export interface UseChatScrollResult {
  * - Uses a callback ref so listeners always attach when transitioning from the
  *   empty Welcome stage to the active scrollable chat timeline.
  * - Snaps to bottom on first open of a session; restores saved position on revisit.
+ * - Preserves viewport scroll anchor in `useLayoutEffect` when older paginated
+ *   events prepend ahead of existing turns (`oldestEventSeq` decreases).
  * - Auto-follows streaming output within 24px threshold (sets `data-following` so CSS applies `overflow-anchor: none`).
  * - Immediately detaches on user `wheel` up, `pointerdown`, or `touchstart`.
  * - Tracks `activeTurn` in O(log n) via rAF-throttled binary search over `[data-turn-anchor]`.
@@ -49,6 +67,7 @@ export function useChatScroll({
   turnCount,
   contentSignal,
   isStreaming,
+  oldestEventSeq = null,
 }: UseChatScrollArgs): UseChatScrollResult {
   const containerNodeRef = useRef<HTMLDivElement | null>(null);
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null);
@@ -57,10 +76,37 @@ export function useChatScroll({
   const programmaticTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastSessionRef = useRef<string | null>(null);
+  const pendingPrependRef = useRef<PendingPrependAnchor | null>(null);
+  const committedSnapshotRef = useRef<CommittedScrollSnapshot>({
+    sessionId: null,
+    oldestEventSeq: null,
+    scrollHeight: 0,
+    scrollTop: 0,
+  });
 
   const [isFollowing, setIsFollowing] = useState(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [activeTurn, setActiveTurn] = useState<number | undefined>(undefined);
+
+  const normalizedOldestSeq = oldestEventSeq ?? null;
+
+  // Read-only capture of the live pre-commit geometry when `oldestEventSeq` shrinks
+  // for the same session (an implicit prepend). Nothing is written during render;
+  // the layout effect below closes over these values.
+  const prevCommitted = committedSnapshotRef.current;
+  const liveNode = containerNodeRef.current;
+  const isImplicitPrepend =
+    liveNode !== null &&
+    prevCommitted.sessionId === sessionId &&
+    prevCommitted.oldestEventSeq !== null &&
+    normalizedOldestSeq !== null &&
+    normalizedOldestSeq < prevCommitted.oldestEventSeq;
+  const implicitPrevScrollHeight = isImplicitPrepend
+    ? liveNode.scrollHeight !== prevCommitted.scrollHeight && prevCommitted.scrollHeight > 0
+      ? prevCommitted.scrollHeight
+      : liveNode.scrollHeight
+    : null;
+  const implicitPrevScrollTop = isImplicitPrepend ? liveNode.scrollTop : null;
 
   const scrollContainerRef = useCallback((node: HTMLDivElement | null) => {
     containerNodeRef.current = node;
@@ -74,6 +120,20 @@ export function useChatScroll({
       programmaticTimerRef.current = null;
     }
   }, []);
+
+  const preparePrependAnchor = useCallback(() => {
+    clearProgrammaticLock();
+    followingRef.current = false;
+    setIsFollowing(false);
+    const el = containerNodeRef.current;
+    if (!el) return;
+    pendingPrependRef.current = {
+      sessionId,
+      prevScrollHeight: el.scrollHeight,
+      prevScrollTop: el.scrollTop,
+      explicit: true,
+    };
+  }, [clearProgrammaticLock, sessionId]);
 
   const computeActiveTurn = useCallback((): number | undefined => {
     const container = containerNodeRef.current;
@@ -130,17 +190,83 @@ export function useChatScroll({
         pinnedToBottom: followingRef.current,
       });
     }
+    if (
+      pendingPrependRef.current &&
+      pendingPrependRef.current.explicit &&
+      pendingPrependRef.current.sessionId === sessionId
+    ) {
+      pendingPrependRef.current.prevScrollHeight = el.scrollHeight;
+      pendingPrependRef.current.prevScrollTop = el.scrollTop;
+    }
+    committedSnapshotRef.current = {
+      sessionId,
+      oldestEventSeq: committedSnapshotRef.current.oldestEventSeq,
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+    };
     const nextActive = computeActiveTurn();
     if (nextActive !== undefined) {
       setActiveTurn((prev) => (prev === nextActive ? prev : nextActive));
     }
   }, [clearProgrammaticLock, computeActiveTurn, sessionId]);
 
+  // Adjust scrollTop synchronously before paint when older paginated events prepend.
+  // The anchor is the explicit one captured by `preparePrependAnchor` or, for
+  // implicit prepends, the pre-commit geometry read during this render.
+  useLayoutEffect(() => {
+    const el = containerNodeRef.current;
+    const prevSnap = committedSnapshotRef.current;
+    if (pendingPrependRef.current && pendingPrependRef.current.sessionId !== sessionId) {
+      pendingPrependRef.current = null;
+    }
+    const didPrependOlder =
+      prevSnap.sessionId === sessionId &&
+      prevSnap.oldestEventSeq !== null &&
+      normalizedOldestSeq !== null &&
+      normalizedOldestSeq < prevSnap.oldestEventSeq;
+
+    const pending: PendingPrependAnchor | null =
+      pendingPrependRef.current ??
+      (implicitPrevScrollHeight !== null && implicitPrevScrollTop !== null
+        ? {
+            sessionId,
+            prevScrollHeight: implicitPrevScrollHeight,
+            prevScrollTop: implicitPrevScrollTop,
+            explicit: false,
+          }
+        : null);
+    if (didPrependOlder && el && pending) {
+      pendingPrependRef.current = null;
+      const delta = el.scrollHeight - pending.prevScrollHeight;
+      if (delta > 0) {
+        el.scrollTop = pending.prevScrollTop + delta;
+      }
+      followingRef.current = false;
+      setIsFollowing(false);
+      committedSnapshotRef.current = {
+        sessionId,
+        oldestEventSeq: normalizedOldestSeq,
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      };
+      syncScrollMetrics();
+      return;
+    }
+
+    committedSnapshotRef.current = {
+      sessionId,
+      oldestEventSeq: normalizedOldestSeq,
+      scrollHeight: el?.scrollHeight ?? 0,
+      scrollTop: el?.scrollTop ?? 0,
+    };
+  }, [normalizedOldestSeq, scrollContainer, sessionId, syncScrollMetrics, turnCount]);
+
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'smooth') => {
       const el = containerNodeRef.current;
       if (!el) return;
       clearProgrammaticLock();
+      pendingPrependRef.current = null;
       followingRef.current = true;
       setIsFollowing(true);
       setShowScrollBottom(false);
@@ -194,6 +320,7 @@ export function useChatScroll({
     if (turnCount === 0) return;
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
+    pendingPrependRef.current = null;
 
     const saved = sessionId ? sessionScrollCache.get(sessionId) : undefined;
     if (saved && !saved.pinnedToBottom) {
@@ -290,5 +417,6 @@ export function useChatScroll({
     activeTurn,
     scrollToBottom,
     scrollToTurn,
+    preparePrependAnchor,
   };
 }

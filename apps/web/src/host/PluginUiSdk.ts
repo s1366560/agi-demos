@@ -6,6 +6,7 @@ import { createUiServices } from '@/plugins/packages/uiServices';
 import { pluginRouteStream } from '@/services/pluginRouteStream';
 import { subscribePluginEvents, validateEventTopicPattern } from '@/services/hostEventStream';
 import { hostApiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl, pluginWsUrl, subscribeHostEvents } from '@/services/hostApiClient';
+import { pluginFetchWithHeaders } from '@/services/httpBase';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 
 export type * from '@agistack/plugin-ui-sdk';
@@ -61,6 +62,8 @@ export function createPluginUiSdk(
       wsUrl: (relativePath) => pluginWsUrl(pluginId, relativePath),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
         pluginFetch<T>(pluginId, relativePath, { ...init, signal: bind(init?.signal) }),
+      fetchWithHeaders: <T = unknown>(relativePath: string, init?: RequestInit) =>
+        pluginFetchWithHeaders<T>(pluginId, relativePath, { ...init, signal: bind(init?.signal) }),
     },
     assets: {
       url: (assetPath) => pluginAssetUrl(pluginId, assetPath),

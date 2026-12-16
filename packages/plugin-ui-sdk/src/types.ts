@@ -57,6 +57,10 @@ export interface PluginUiSdk {
     url: (relativePath: string) => string;
     wsUrl?: (relativePath: string) => string;
     fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;
+    fetchWithHeaders?: <T = unknown>(
+      relativePath: string,
+      init?: RequestInit,
+    ) => Promise<{ data: T; headers: Headers }>;
   };
   readonly scope: {
     getSnapshot: () => PluginScope;

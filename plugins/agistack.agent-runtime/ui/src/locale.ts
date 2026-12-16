@@ -16,6 +16,9 @@ export const en = {
   'settings.timeline.foldedAll': 'Keep all replies',
   'settings.timeline.foldedFinal': 'Final reply only',
   'timeline.welcomeHeading': 'What can we build together?',
+  'timeline.loadOlderEvents': 'Load earlier messages',
+  'timeline.loadingOlderEvents': 'Loading earlier messages...',
+  'timeline.loadOlderEventsFailed': 'Failed to load earlier messages',
   'timeline.welcomeSubtitle':
     'Type @ to reference workspace files, / for commands and skills, or press + for quick actions',
   'timeline.starter.diff.label': 'Inspect workspace Git diff',
@@ -208,6 +211,9 @@ export const zhCN: Record<I18nKey, string> = {
   'settings.timeline.foldedAll': '保留所有回复',
   'settings.timeline.foldedFinal': '仅保留最终回复',
   'timeline.welcomeHeading': '今天我们一起构建什么？',
+  'timeline.loadOlderEvents': '加载更早的消息',
+  'timeline.loadingOlderEvents': '正在加载更早的消息...',
+  'timeline.loadOlderEventsFailed': '加载更早的消息失败',
   'timeline.welcomeSubtitle':
     '输入 @ 引用工作区文件、/ 调用命令与技能，或点击 + 打开快捷菜单',
   'timeline.starter.diff.label': '检查工作区 Git 变更',

@@ -47,6 +47,7 @@ import {
   peekTurnOpensWithHitlResolution,
   settleToolsInTurn,
   unwrapPayloadData,
+  type TimelineBuilderState,
 } from './timelineTurnBuilder';
 
 export {
@@ -76,14 +77,12 @@ export {
  * mid-turn steering inputs, and terminal status nodes without dropping
  * persisted reasoning or leaving zombie streaming/awaiting state.
  */
-export function assembleTimeline(
+export function applyTimelineEvent(
+  state: TimelineBuilderState,
   events: readonly SessionEventDto[],
-  streaming?: ActiveStreamState,
-  snapshot?: SessionSnapshotDto,
-  pendingInputs?: readonly PendingUserInput[],
+  evIdx: number,
   resolvingApprovals?: Readonly<Record<string, ResolvingApproval>>,
-): TimelineTurn[] {
-  const state = createTimelineBuilderState(events, snapshot);
+): void {
   const {
     cardByCallId,
     turns,
@@ -99,13 +98,12 @@ export function assembleTimeline(
     cursor,
   } = state;
 
-  for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
-    const ev = events[evIdx];
-    const data = unwrapPayloadData(ev);
-    const evTurn = typeof data.turn === 'number' ? data.turn : 0;
-    const evStep = typeof data.step === 'number' ? data.step : 0;
+  const ev = events[evIdx];
+  const data = unwrapPayloadData(ev);
+  const evTurn = typeof data.turn === 'number' ? data.turn : 0;
+  const evStep = typeof data.step === 'number' ? data.step : 0;
 
-    switch (ev.event_type) {
+  switch (ev.event_type) {
       case 'turn_start': {
         const lastTurn = turns[turns.length - 1];
         if (lastTurn && lastTurn.status === 'awaiting_human') {
@@ -579,6 +577,18 @@ export function assembleTimeline(
       default:
         break;
     }
+}
+
+export function assembleTimeline(
+  events: readonly SessionEventDto[],
+  streaming?: ActiveStreamState,
+  snapshot?: SessionSnapshotDto,
+  pendingInputs?: readonly PendingUserInput[],
+  resolvingApprovals?: Readonly<Record<string, ResolvingApproval>>,
+): TimelineTurn[] {
+  const state = createTimelineBuilderState(events, snapshot);
+  for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
+    applyTimelineEvent(state, events, evIdx, resolvingApprovals);
   }
 
   appendSnapshotFallbackCards(state, snapshot);
@@ -587,8 +597,8 @@ export function assembleTimeline(
   mergeActiveStreamState(state, streaming, resolvingList);
   finalizeTimelineTurns(state, streaming, snapshot, resolvingList.length > 0);
 
-  for (const turn of turns) {
+  for (const turn of state.turns) {
     if (turn.uncertainTool && turn.status === 'completed') turn.status = 'stopped';
   }
-  return turns;
+  return state.turns;
 }

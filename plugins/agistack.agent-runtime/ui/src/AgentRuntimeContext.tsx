@@ -16,6 +16,7 @@ const noopAsync = async (): Promise<void> => {};
 const NOOP_AGENT_RUNTIME_ACTIONS: AgentRuntimeActions = {
   handleNewSession: noopAsync,
   selectAndHydrate: noopAsync,
+  handleLoadOlderEvents: noopAsync,
   handleRenameSession: noopAsync,
   handleUpdateSessionMeta: noopAsync,
   handleDeleteSession: noopAsync,

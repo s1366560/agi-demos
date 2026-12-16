@@ -1,5 +1,5 @@
 import { useAgentPorts } from './ports';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -28,7 +28,8 @@ import {
 } from './sessionStore';
 import { SlotHost } from '@agistack/plugin-ui-sdk';
 import { RunningStatus, UserAttachments } from './timeline/MessagePrimitives';
-import { assembleTimeline } from './timeline/timelineAssembler';
+import { IncrementalTimelineAssembler } from './timeline/incrementalTimeline';
+import { TimelineHistoryLoader } from './timeline/TimelineHistoryLoader';
 import { TimelineTurnView } from './timeline/TimelineTurnView';
 import { TurnNavigator } from './timeline/TurnNavigator';
 import { useChatScroll } from './timeline/useChatScroll';
@@ -104,7 +105,7 @@ export function ChatWorkbench({
   onToggleRightbar,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
-  const { restoreIssue, retryRestore } = useAgentRuntime();
+  const { restoreIssue, retryRestore, handleLoadOlderEvents } = useAgentRuntime();
   const routes = sdk.routes;
   const [draft, setDraftValue] = useState('');
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentMetaDto[]>([]);
@@ -123,6 +124,9 @@ export function ChatWorkbench({
     activeSessionId,
     activeSummary,
     events,
+    hasMoreEvents,
+    oldestEventSeq,
+    loadingOlderEvents,
     snapshot,
     approvals,
     resolvingApprovals,
@@ -141,6 +145,9 @@ export function ChatWorkbench({
         activeSessionId: sid,
         activeSummary: sid ? s.sessionSummaries[sid] : undefined,
         events: sid ? (s.eventsBySession[sid] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
+        hasMoreEvents: sid ? Boolean(s.hasMoreEventsBySession[sid]) : false,
+        oldestEventSeq: sid ? (s.oldestEventSeqBySession[sid] ?? null) : null,
+        loadingOlderEvents: sid ? Boolean(s.loadingOlderEventsBySession[sid]) : false,
         snapshot: sid ? s.snapshotsBySession[sid] : undefined,
         approvals: sid ? (s.approvalsBySession[sid] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS,
         resolvingApprovals: sid
@@ -199,9 +206,22 @@ export function ChatWorkbench({
     [pendingInputs],
   );
 
+  const timelineAssemblerRef = useRef<IncrementalTimelineAssembler | null>(null);
+  if (!timelineAssemblerRef.current) {
+    timelineAssemblerRef.current = new IncrementalTimelineAssembler();
+  }
+
   const timelineTurns = useMemo(
-    () => assembleTimeline(events, streaming, snapshot, turnPendingInputs, resolvingApprovals),
-    [events, resolvingApprovals, snapshot, streaming, turnPendingInputs],
+    () =>
+      timelineAssemblerRef.current!.assemble(
+        activeSessionId ?? '__none__',
+        events,
+        streaming,
+        snapshot,
+        turnPendingInputs,
+        resolvingApprovals,
+      ),
+    [activeSessionId, events, resolvingApprovals, snapshot, streaming, turnPendingInputs],
   );
 
   const attachmentMetaById = useMemo(() => {
@@ -244,12 +264,18 @@ export function ChatWorkbench({
     activeTurn,
     scrollToBottom,
     scrollToTurn,
+    preparePrependAnchor,
   } = useChatScroll({
     sessionId: activeSessionId,
     turnCount: timelineTurns.length,
     contentSignal,
     isStreaming: isTurnActivelyRunning,
+    oldestEventSeq,
   });
+
+  const onLoadOlderEvents = useCallback(() => {
+    void handleLoadOlderEvents(activeSessionId ?? undefined, preparePrependAnchor);
+  }, [activeSessionId, handleLoadOlderEvents, preparePrependAnchor]);
 
   const isWelcomeEmpty =
     timelineTurns.length === 0 &&
@@ -649,6 +675,12 @@ export function ChatWorkbench({
                     onSelectSession={onSelectSession}
                   />
                 )}
+
+                <TimelineHistoryLoader
+                  hasMore={hasMoreEvents}
+                  loading={loadingOlderEvents}
+                  onLoadOlder={onLoadOlderEvents}
+                />
 
                 <div
                   key={activeSessionId ?? 'no-session'}

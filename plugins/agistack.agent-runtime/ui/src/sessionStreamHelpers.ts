@@ -200,3 +200,62 @@ export function isHumanUserMessage(event: SessionEventDto): boolean {
   }
   return true;
 }
+
+export interface SessionEventsPaginationMeta {
+  readonly hasMore: boolean;
+  readonly oldestSeq: number | null;
+}
+
+/**
+ * Prepends an older page of events ahead of existing session events:
+ * - Deduplicates by `seq`, preserving existing event object references on collision
+ *   so incremental timeline suffix reuse keeps strict `Object.is` identity.
+ * - Sorts strictly ascending by `seq`.
+ * - Never drops existing events, guaranteeing `merged[merged.length - 1].seq`
+ *   never regresses (protecting WS `Subscribe { after_seq }` delta replay).
+ */
+export function mergeOlderEvents(
+  existing: readonly SessionEventDto[] | undefined,
+  older: readonly SessionEventDto[],
+): SessionEventDto[] {
+  const bySeq = new Map<number, SessionEventDto>();
+  for (const ev of older) {
+    if (!bySeq.has(ev.seq)) {
+      bySeq.set(ev.seq, ev);
+    }
+  }
+  if (existing) {
+    for (const ev of existing) {
+      bySeq.set(ev.seq, ev);
+    }
+  }
+  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * Resolves updated backward pagination bounds after prepending an older page.
+ * Fails closed (`hasMore: false`) when the returned page is empty, when the
+ * 0-based `seq` floor (`<= 0`) is reached, or when no backward progress occurred.
+ */
+export function resolvePrependedPagination(
+  prevOldest: number | null,
+  merged: readonly SessionEventDto[],
+  olderCount: number,
+  meta: SessionEventsPaginationMeta,
+): SessionEventsPaginationMeta {
+  const mergedMin = merged.length > 0 ? merged[0].seq : null;
+  let nextOldest: number | null = prevOldest;
+  for (const candidate of [mergedMin, meta.oldestSeq]) {
+    if (candidate !== null && Number.isSafeInteger(candidate) && candidate >= 0) {
+      nextOldest = nextOldest === null ? candidate : Math.min(nextOldest, candidate);
+    }
+  }
+
+  if (olderCount === 0 || !meta.hasMore || nextOldest === null || nextOldest <= 0) {
+    return { hasMore: false, oldestSeq: nextOldest };
+  }
+  if (prevOldest !== null && nextOldest >= prevOldest) {
+    return { hasMore: false, oldestSeq: nextOldest };
+  }
+  return { hasMore: true, oldestSeq: nextOldest };
+}

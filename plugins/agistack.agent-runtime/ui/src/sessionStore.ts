@@ -16,14 +16,23 @@ import {
   applyStreamFrame,
   extractUserEventTexts,
   isHumanUserMessage,
+  mergeOlderEvents,
+  resolvePrependedPagination,
   unwrapEventData,
   type ActiveStreamState,
   type ActiveStreamToolCall,
   type PendingUserInput,
   type ResolvingApproval,
+  type SessionEventsPaginationMeta,
 } from './sessionStreamHelpers';
 
-export type { ActiveStreamState, ActiveStreamToolCall, PendingUserInput, ResolvingApproval };
+export type {
+  ActiveStreamState,
+  ActiveStreamToolCall,
+  PendingUserInput,
+  ResolvingApproval,
+  SessionEventsPaginationMeta,
+};
 
 interface PendingStreamBatch {
   sessionId: string;
@@ -32,6 +41,11 @@ interface PendingStreamBatch {
 
 let pendingStreamQueue: PendingStreamBatch[] = [];
 let rafHandle: number | null = null;
+let storeResetEpoch = 0;
+
+export function getSessionStoreResetEpoch(): number {
+  return storeResetEpoch;
+}
 
 function insertEventOrdered(
   existing: readonly SessionEventDto[],
@@ -112,6 +126,9 @@ export interface SessionStoreState {
   selectedPresetId: string | null;
   permissionPreset: string;
   eventsBySession: Record<string, SessionEventDto[]>;
+  hasMoreEventsBySession: Record<string, boolean>;
+  oldestEventSeqBySession: Record<string, number | null>;
+  loadingOlderEventsBySession: Record<string, boolean>;
   snapshotsBySession: Record<string, SessionSnapshotDto>;
   approvalsBySession: Record<string, PendingApprovalDto[]>;
   resolvingApprovalsBySession: Record<string, Record<string, ResolvingApproval>>;
@@ -151,7 +168,14 @@ export interface SessionStoreState {
     sessionId: string,
     events: SessionEventDto[],
     snapshot: SessionSnapshotDto,
+    pagination?: SessionEventsPaginationMeta,
   ) => void;
+  prependOlderEvents: (
+    sessionId: string,
+    olderEvents: SessionEventDto[],
+    pagination: SessionEventsPaginationMeta,
+  ) => void;
+  setLoadingOlderEvents: (sessionId: string, loading: boolean) => void;
   ingestWireFrame: (frame: ServerWireFrame) => void;
   flushStreamBuffer: () => void;
   clearError: () => void;
@@ -168,6 +192,9 @@ const initialState = {
   selectedPresetId: null as string | null,
   permissionPreset: 'full_access',
   eventsBySession: {} as Record<string, SessionEventDto[]>,
+  hasMoreEventsBySession: {} as Record<string, boolean>,
+  oldestEventSeqBySession: {} as Record<string, number | null>,
+  loadingOlderEventsBySession: {} as Record<string, boolean>,
   snapshotsBySession: {} as Record<string, SessionSnapshotDto>,
   approvalsBySession: {} as Record<string, PendingApprovalDto[]>,
   resolvingApprovalsBySession: {} as Record<string, Record<string, ResolvingApproval>>,
@@ -254,6 +281,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       delete nextSummaries[sessionId];
       const nextEvents = { ...s.eventsBySession };
       delete nextEvents[sessionId];
+      const nextHasMore = { ...s.hasMoreEventsBySession };
+      delete nextHasMore[sessionId];
+      const nextOldest = { ...s.oldestEventSeqBySession };
+      delete nextOldest[sessionId];
+      const nextLoadingOlder = { ...s.loadingOlderEventsBySession };
+      delete nextLoadingOlder[sessionId];
       const nextSnaps = { ...s.snapshotsBySession };
       delete nextSnaps[sessionId];
       const nextApprovals = { ...s.approvalsBySession };
@@ -270,6 +303,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         sessions: nextSessions,
         sessionSummaries: nextSummaries,
         eventsBySession: nextEvents,
+        hasMoreEventsBySession: nextHasMore,
+        oldestEventSeqBySession: nextOldest,
+        loadingOlderEventsBySession: nextLoadingOlder,
         snapshotsBySession: nextSnaps,
         approvalsBySession: nextApprovals,
         resolvingApprovalsBySession: nextResolving,
@@ -380,7 +416,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return { pendingInputsBySession: nextPending };
     }),
 
-  hydrateSession: (sessionId, events, snapshot) =>
+  hydrateSession: (sessionId, events, snapshot, pagination) =>
     set((s) => {
       const mergedEvents = mergeHydratedEvents(s.eventsBySession[sessionId], events);
       const nextSnap =
@@ -417,15 +453,53 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         delete nextStreaming[sessionId];
       }
 
+      const mergedMin = mergedEvents.length > 0 ? mergedEvents[0].seq : null;
+      const prevOldest = s.oldestEventSeqBySession[sessionId] ?? null;
+      const rawOldest = pagination ? pagination.oldestSeq : prevOldest;
+      const nextOldest =
+        rawOldest !== null && mergedMin !== null
+          ? Math.min(rawOldest, mergedMin)
+          : (rawOldest ?? mergedMin);
+      const nextHasMore = Boolean(
+        (pagination ? pagination.hasMore : s.hasMoreEventsBySession[sessionId]) &&
+          mergedEvents.length > 0 &&
+          nextOldest !== null &&
+          nextOldest > 0,
+      );
+
       return {
         sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
         lastError: sessionId === s.activeSessionId && coveredByNetworkNotice(s.lastError, mergedEvents)
           ? null
           : s.lastError,
         eventsBySession: { ...s.eventsBySession, [sessionId]: mergedEvents },
+        hasMoreEventsBySession: { ...s.hasMoreEventsBySession, [sessionId]: nextHasMore },
+        oldestEventSeqBySession: { ...s.oldestEventSeqBySession, [sessionId]: nextOldest },
+        loadingOlderEventsBySession: { ...s.loadingOlderEventsBySession, [sessionId]: false },
         snapshotsBySession: { ...s.snapshotsBySession, [sessionId]: nextSnap },
         pendingInputsBySession: nextPending,
         streamingBySession: nextStreaming,
+      };
+    }),
+
+  prependOlderEvents: (sessionId, olderEvents, pagination) =>
+    set((s) => {
+      const merged = mergeOlderEvents(s.eventsBySession[sessionId], olderEvents);
+      const prevOldest = s.oldestEventSeqBySession[sessionId] ?? null;
+      const resolved = resolvePrependedPagination(prevOldest, merged, olderEvents.length, pagination);
+      return {
+        eventsBySession: { ...s.eventsBySession, [sessionId]: merged },
+        hasMoreEventsBySession: { ...s.hasMoreEventsBySession, [sessionId]: resolved.hasMore },
+        oldestEventSeqBySession: { ...s.oldestEventSeqBySession, [sessionId]: resolved.oldestSeq },
+        loadingOlderEventsBySession: { ...s.loadingOlderEventsBySession, [sessionId]: false },
+      };
+    }),
+
+  setLoadingOlderEvents: (sessionId, loading) =>
+    set((s) => {
+      if (Boolean(s.loadingOlderEventsBySession[sessionId]) === loading) return s;
+      return {
+        loadingOlderEventsBySession: { ...s.loadingOlderEventsBySession, [sessionId]: loading },
       };
     }),
 
@@ -603,6 +677,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   clearError: () => set({ lastError: null }),
 
   reset: () => {
+    storeResetEpoch += 1;
     pendingStreamQueue = [];
     if (rafHandle !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafHandle);
