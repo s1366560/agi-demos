@@ -66,6 +66,36 @@ it('isolates presets, does not expose inherited model identifiers and blocks unr
   expect(screen.getByRole('alert')).toHaveTextContent('Unavailable preset');
 });
 
+it('continues an existing hidden preset without adding it to the directory or other sessions', async () => {
+  const store = useSessionStore.getState();
+  const hidden = 'builtin:workspace-planner';
+  store.setPresets([{id:'public', name:'public', display_name:'Public', model:'inherit',
+    max_iterations:3, can_spawn:false, allowed_tools:[]}]);
+  store.setSessionSummaries(['a','b'].map(session_id => ({
+    session_id, agent_preset:hidden, agent_preset_available:session_id === 'a',
+    title:null, parent_session_id:null, workspace_root:null, pinned:false, archived:false,
+    created_at_ms:0, updated_at_ms:0,
+  })));
+  const {onSend} = setup();
+  act(() => { store.updateSessionTitle('a','Restored'); store.updateSessionMetaLocal('a',{pinned:true}); });
+  fireEvent.change(screen.getByRole('textbox'), {target:{value:'continue'}});
+  expect(screen.queryByText(/Unavailable preset/)).toBeNull();
+  const send = screen.getByRole('button', {name:'Send'});
+  expect(send).toBeEnabled();
+  await act(async () => { fireEvent.click(send); });
+  expect(onSend).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:/Session options.*workspace-planner/}));
+  expect(screen.getByLabelText(/Agent preset/)).toHaveValue(hidden);
+  expect(screen.getByRole('option',{name:hidden})).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/Agent preset/), {target:{value:'public'}});
+  fireEvent.click(screen.getByRole('button',{name:/Session options.*Public/}));
+  expect(screen.queryByRole('option',{name:hidden})).toBeNull();
+  act(() => store.setActiveSession('b'));
+  fireEvent.change(screen.getByRole('textbox'), {target:{value:'blocked'}});
+  expect(screen.getByRole('button',{name:'Send'})).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Unavailable preset');
+});
+
 it('does not read files dropped onto a modal over chat', () => {
   setup();
   render(<dialog open aria-modal="true"><input aria-label="Settings search" /></dialog>);

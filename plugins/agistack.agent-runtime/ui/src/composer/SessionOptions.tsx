@@ -4,9 +4,9 @@ import { ActionPopover } from '../ActionPopover';
 import type { ComposerDockProps } from './ComposerDock';
 
 type OptionsProps = Pick<ComposerDockProps,
-  'presets' | 'selectedPresetId' | 'onSelectPreset' | 'unavailablePreset'>;
+  'presets' | 'selectedPresetId' | 'onSelectPreset'>;
 
-export function SessionOptions({ presets, selectedPresetId, onSelectPreset, unavailablePreset }: OptionsProps) {
+export function SessionOptions({ presets, selectedPresetId, onSelectPreset }: OptionsProps) {
   const { t } = useI18n();
   if (!presets.length && !selectedPresetId) return null;
   const selected = presets.find(p => p.id === selectedPresetId || p.name === selectedPresetId);
@@ -22,7 +22,7 @@ export function SessionOptions({ presets, selectedPresetId, onSelectPreset, unav
         value={selected?.id ?? selectedPresetId ?? ''}
         onChange={e => { onSelectPreset(e.target.value || null); close(); }}>
         <option value="">{t('composer.defaultPreset')}</option>
-        {unavailablePreset && <option value={selectedPresetId ?? ''} disabled>{selectedPresetId}</option>}
+        {selectedPresetId && !selected && <option value={selectedPresetId} disabled>{selectedPresetId}</option>}
         {presets.map(p => <option key={p.id} value={p.id}>
           {p.display_name}{p.model && p.model !== 'inherit' ? ` · ${p.model}` : ''}
         </option>)}

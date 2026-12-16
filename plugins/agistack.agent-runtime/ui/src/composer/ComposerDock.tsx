@@ -605,7 +605,7 @@ export function ComposerDock({
                 <span>{permissions}</span>
               </button>
               {activeSessionId && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
-                onSelectPreset={onSelectPreset} unavailablePreset={unavailablePreset} />}
+                onSelectPreset={onSelectPreset} />}
               <UsageSummary snapshot={snapshot} />
               <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
               <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />

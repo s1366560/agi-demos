@@ -253,6 +253,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         sessionSummaries: {
           ...s.sessionSummaries,
           [sessionId]: {
+            ...prev,
             session_id: sessionId,
             title,
             parent_session_id: prev?.parent_session_id ?? null,
@@ -277,6 +278,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         sessionSummaries: {
           ...s.sessionSummaries,
           [sessionId]: {
+            ...prev,
             session_id: sessionId,
             title:
               update.title !== undefined && update.title !== null

@@ -192,7 +192,8 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
         return jsonRes({ preset: 'full_access' });
       }
       if (url === '/api/v1/p/agistack.agent-runtime/sessions') {
-        return jsonRes([{ session_id: 'sess-1', title: 'Initial' }]);
+        return jsonRes([{ session_id: 'sess-1', title: 'Initial',
+          agent_preset: 'builtin:workspace-planner', agent_preset_available: true }]);
       }
       if (url.startsWith('/api/v1/p/agistack.agent-runtime/sessions/sess-1/events')) return jsonRes([]);
       if (url === '/api/v1/p/agistack.agent-runtime/sessions/sess-1') {
@@ -225,6 +226,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(useSessionStore.getState().activeSessionId).toBe('sess-1');
+    expect(useSessionStore.getState().sessionSummaries['sess-1'].agent_preset_available).toBe(true);
     expect(hostRuntime.setActiveScopeKey).toHaveBeenCalledWith('sess-1');
     expect(sseListeners.has('plan.updated')).toBe(true);
     expect(sseListeners.has('plan.approved')).toBe(true);

@@ -153,9 +153,11 @@ export function ChatWorkbench({
     text: draft, staged: stagedAttachments, uploading, sending, error: uploadErr,
     setDraft, attachFiles, removeAttachment, send,
   } = useComposerDraft(activeSessionId, routes, locale);
-  const unavailablePreset = !!selectedPresetId && !presets.some(
+  const recordedAvailability = activeSummary?.agent_preset === selectedPresetId
+    ? activeSummary.agent_preset_available : undefined;
+  const unavailablePreset = !!selectedPresetId && !(recordedAvailability ?? presets.some(
     p => p.id === selectedPresetId || p.name === selectedPresetId,
-  );
+  ));
 
   const isStreaming = Boolean(streaming?.active);
   const resolvingIds = useMemo(
