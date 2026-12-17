@@ -321,8 +321,8 @@ impl BuiltinToolsHost {
             }
             "worktree" => {
                 let subprocess = opts.subprocess.or(self.subprocess.as_deref());
-                exec_tools::tool_worktree_with_options(
-                    ws,
+                exec_tools::tool_worktree_with_roots(
+                    roots,
                     input_json,
                     self.sandbox_mode(),
                     subprocess,
@@ -521,6 +521,7 @@ impl ToolHost for BuiltinToolsHost {
                     "required": ["action"],
                     "properties": {
                         "action": { "type": "string", "enum": ["list", "add", "remove"] },
+                        "folder_root": { "type": "string", "minLength": 1, "description": "Exact mounted folder path or workspace label. Defaults to the primary folder." },
                         "path": { "type": "string" },
                         "branch": { "type": "string" }
                     }

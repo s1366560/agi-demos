@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.deliverables"
 name = "Changes & Deliverables"
-version = "0.2.3"
+version = "0.2.4"
 description = "Git workspace diff/revert inspector and structured agent deliverable cards."
 category = "developer-tools"
 keywords = ["git", "diff", "deliverables", "changes", "review"]

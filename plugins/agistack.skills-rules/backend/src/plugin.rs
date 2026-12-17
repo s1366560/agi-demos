@@ -99,7 +99,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             .cloned()
                             .unwrap_or_default();
                         if phase == "workspace" {
-                            let roots = agistack_workspace_policy::resolve_call_roots(
+                            let roots = agistack_harness::event_bridge::resolve_call_roots(
                                 &env,
                                 r.workspace_roots(),
                                 is_cloud,
@@ -129,7 +129,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             &[],
             &[],
             move |env| {
-                let roots = agistack_workspace_policy::resolve_call_roots(
+                let roots = agistack_harness::event_bridge::resolve_call_roots(
                     env,
                     rules.workspace_roots(),
                     is_cloud,
@@ -244,6 +244,11 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             {
                                 Ok(roots) => s.scoped_to(&roots).page(&req, revision),
                                 Err(resp) => resp,
+                            }
+                        } else if let Some(raw) = req.query_param("selection") {
+                            match preview_folders(&api, &req.principal, raw).await {
+                                Ok(roots) => s.scoped_to(&roots).page(&req, revision),
+                                Err(err) => err,
                             }
                         } else {
                             s.page(&req, revision)
@@ -394,4 +399,54 @@ impl PluginFactory for SkillsRulesFactory {
             self.access.clone(),
         ))
     }
+}
+
+/// Preview only the directories the desktop workspace owner has authenticated.
+async fn preview_folders(
+    host: &ScopedHostApi,
+    principal: &agistack_plugin_sdk::native::PrincipalContext,
+    raw: &str,
+) -> Result<Vec<PathBuf>, PluginHttpResponse> {
+    use agistack_dev_workspace_contracts::{DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_SNAPSHOT};
+    let denied = || PluginHttpResponse::error(403, "workspace selection unavailable");
+    if !matches!(host.runtime_profile(), "desktop" | "test")
+        || principal.tenant_id != "default"
+        || !principal.is_platform_superadmin()
+        || host
+            .check_principal_permission(principal, "agistack.dev-workspace:read")
+            .is_err()
+    {
+        return Err(denied());
+    }
+    let selection: agistack_core::agent::session::SessionWorkspaceBinding =
+        serde_json::from_str(raw)
+            .map_err(|_| PluginHttpResponse::error(400, "invalid workspace selection"))?;
+    let mut result = host
+        .events_request_to(
+            principal,
+            DEV_WORKSPACE_PLUGIN_ID,
+            TOPIC_WORKSPACE_SNAPSHOT,
+            json!({"selection":selection}),
+        )
+        .await
+        .map_err(|_| denied())?;
+    let binding: agistack_core::agent::session::SessionWorkspaceBinding =
+        serde_json::from_value(result["binding"].take()).map_err(|_| denied())?;
+    if binding.workspace_id != selection.workspace_id
+        || binding.revision != selection.revision
+        || binding.folders.is_empty()
+        || binding.folders.len() != selection.folders.len()
+        || binding
+            .folders
+            .iter()
+            .zip(&selection.folders)
+            .any(|(a, b)| a.source_root != b.source_root || a.path != b.path)
+    {
+        return Err(denied());
+    }
+    Ok(binding
+        .folders
+        .into_iter()
+        .map(|f| PathBuf::from(f.path))
+        .collect())
 }

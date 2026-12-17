@@ -251,8 +251,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact);
   const { read, toggle: handleToggleRightbar, state: rightbarDock, available, toggleBottom } = dock;
   const handleOpenFile = useCallback((path: string, line?: number) => {
-    if (!read()?.nav.openResource(fileResource(composition.sources.workspace, path, line))) showNotice(t('shell.panelUnavailable'));
-  }, [read, composition.sources.workspace, showNotice, t]);
+    if (!read()?.nav.openResource(fileResource(composition.sources.workspace, path, line, undefined, composition.sources.session))) showNotice(t('shell.panelUnavailable'));
+  }, [read, composition.sources.workspace, composition.sources.session, showNotice, t]);
   const handleOpenChanges = useCallback((path?: string) => {
     if (!read()?.nav.openTab(changesTab(path))) showNotice(t('shell.panelUnavailable'));
   }, [read, showNotice, t]);

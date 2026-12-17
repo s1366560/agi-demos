@@ -35,6 +35,23 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                         if request.file.is_some() != (topic == TOPIC_WORKSPACE_REVERT) {
                             return Ok(json!(ReviewResponse::Forbidden));
                         }
+                        // Resolve the session before acquiring the registry lock.
+                        let selected = if let Some(sid) = &request.session_id {
+                            let roots = match provider.state.read() {
+                                Ok(state) => state.active_roots(),
+                                Err(_) => return Ok(json!(ReviewResponse::Unavailable)),
+                            };
+                            match crate::workspace_sync::session_roots::<P>(
+                                &host, roots, &principal, sid, false,
+                            )
+                            .await
+                            {
+                                Ok(paths) => Some(paths),
+                                Err(_) => return Ok(json!(ReviewResponse::Forbidden)),
+                            }
+                        } else {
+                            None
+                        };
                         // A switch may be publishing notifications. Do not wait on
                         // its lock from a callback that could itself block publication.
                         let Ok(serial) = provider.mutations.clone().try_lock_owned() else {
@@ -42,7 +59,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                         };
                         let result = tokio::task::spawn_blocking(move || {
                             let _serial = serial;
-                            provider.review_current(&host, &principal, topic, request)
+                            provider.review_current(&host, &principal, topic, request, selected)
                         })
                         .await
                         .unwrap_or(ReviewResponse::Unavailable);
@@ -60,13 +77,26 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
         principal: &PrincipalContext,
         topic: &str,
         request: ReviewRequest,
+        selected: Option<Vec<std::path::PathBuf>>,
     ) -> ReviewResponse {
-        let (current, roots) = match self.state.read() {
+        let (mut current, mut roots) = match self.state.read() {
             Ok(state) => (state.snapshot(), state.active_roots()),
             Err(_) => return ReviewResponse::Unavailable,
         };
         if current != request.snapshot {
             return ReviewResponse::Conflict;
+        }
+        if let (Some(sid), Some(selected)) = (&request.session_id, selected) {
+            roots = selected;
+            current.roots = roots
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let Some(root) = current.roots.first() else {
+                return ReviewResponse::Forbidden;
+            };
+            current.root = root.clone();
+            current.workspace_id = format!("session/{sid}");
         }
         let capability = format!("event:handle:{topic}");
         let permission = if request.file.is_some() {

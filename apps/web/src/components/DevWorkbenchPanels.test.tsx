@@ -39,7 +39,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/v1/p/agistack.deliverables/changes' && method === 'GET') {
+      if (url === '/api/v1/p/agistack.deliverables/changes?session_id=s-dev' && method === 'GET') {
         return jsonRes([
           {
             folder_root: '/project/a', revision: 7, file_version: 'hash-a', folder_name: 'a',
@@ -71,7 +71,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
           },
         ]);
       }
-      if (url === '/api/v1/p/agistack.deliverables/revert' && method === 'POST') {
+      if (url === '/api/v1/p/agistack.deliverables/revert?session_id=s-dev' && method === 'POST') {
         revertBodies.push(JSON.parse(String(init?.body ?? '{}')));
         return jsonRes({ path: 'src/lib.rs', reverted: true });
       }
@@ -85,7 +85,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
 
     expect(await screen.findByText('Latency Benchmark')).toBeInTheDocument();
     expect(screen.queryByText(/Working tree is clean/)).not.toBeInTheDocument();
-    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/v1/p/agistack.deliverables/changes', expect.anything());
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/v1/p/agistack.deliverables/changes?session_id=s-dev', expect.anything());
     act(() => useWorkspaceStore.getState().setWorkspaceInfo({
       current_root: '/project/a', revision: 7, recent_workspaces: [], workspaces: [],
       folders: [
@@ -113,15 +113,15 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       if (url === '/api/v1/p/agistack.dev-workspace/terminals' && method === 'GET') {
         return jsonRes([]);
       }
-      if (url === '/api/v1/p/agistack.dev-workspace/worktrees' && method === 'GET') {
-        return jsonRes([
+      if (url === '/api/v1/p/agistack.dev-workspace/worktrees?view=options&folder_root=%2Frepo&revision=3' && method === 'GET') {
+        return jsonRes({ branches: ['main'], remotes: [], worktrees: [
           {
             path: '/repo',
             head: 'abc123',
             branch: 'main',
             bare: false,
           },
-        ]);
+        ] });
       }
       if (url === '/api/v1/p/agistack.dev-workspace/worktrees' && method === 'POST') {
         createWtBodies.push(JSON.parse(String(init?.body ?? '{}')));
@@ -173,7 +173,8 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Create/i }));
     await waitFor(() =>
-      expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir', folder_root: '/repo', revision: 3 }]),
+      expect(createWtBodies).toEqual([{ branch: 'feat/wt', dir_name: 'wt-dir', folder_root: '/repo',
+        revision: 3, mode: 'new', base_ref: 'HEAD' }]),
     );
 
     expect(screen.getByLabelText('Execd transport mode').querySelectorAll('option')).toHaveLength(1);
@@ -196,6 +197,59 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
         },
       ]),
     );
+  });
+
+  it('scopes Git choices to the selected repository and ignores a late result for another folder', async () => {
+    const posts: unknown[] = [];
+    let finish!: (response: Response) => void;
+    const path = '/api/v1/p/agistack.dev-workspace/worktrees';
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === path + '?view=options&folder_root=%2Fclient&revision=8&workspace_id=group') {
+        return new Promise<Response>(resolve => { finish = resolve; });
+      }
+      if (url === path + '?view=options&folder_root=%2Fserver&revision=8&workspace_id=group') {
+        return jsonRes({branches:['main','release'], remotes:[], worktrees:[
+          {path:'/server', branch:'main', head:'abcd1234', bare:false},
+        ]});
+      }
+      if (url === path && init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return jsonRes({path:'/tree', branch:'feature/test', head:'abcd1234', bare:false});
+      }
+      return jsonRes([]);
+    });
+    const host = {
+      getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+      setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
+    };
+    useWorkspaceStore.getState().setWorkspaceInfo({
+      current_root: '/docs', revision: 8, workspace_id: 'group', recent_workspaces: [], workspaces: [],
+      folders: [
+        {path:'/docs', name:'docs', is_primary:true},
+        {path:'/client', name:'client', is_primary:false, git_branch:'main'},
+        {path:'/server', name:'server', is_primary:false, git_branch:'main'},
+      ],
+    });
+    render(<WorkspaceBindings sdk={createPluginUiSdk('agistack.dev-workspace', host)}>
+      <TerminalWorkspacesPanel />
+    </WorkspaceBindings>);
+    const select = await screen.findByRole('combobox', {name: /repository/i});
+    expect(select).toHaveValue('/client');
+    expect(select.querySelectorAll('option')).toHaveLength(2);
+    fireEvent.change(select,{target:{value:'/server'}});
+    expect(await screen.findByText('/server')).toBeInTheDocument();
+    await act(async () => finish(jsonRes({branches:['main'], remotes:[], worktrees:[
+      {path:'/client', branch:'main', head:'abcd1234', bare:false},
+    ]})));
+    expect(screen.queryByText('/client')).toBeNull();
+    fireEvent.change(screen.getByLabelText(/base ?branch/i), {target:{value:'refs/heads/release'}});
+    fireEvent.change(screen.getByLabelText('Worktree branch'), {target:{value:'feature/test'}});
+    fireEvent.click(screen.getByRole('button',{name:/create/i}));
+    await waitFor(() => expect(posts).toEqual([{
+      mode:'new', workspace_id:'group', folder_root:'/server', revision:8,
+      branch:'feature/test', base_ref:'refs/heads/release', dir_name:'',
+    }]));
   });
 
   it('locks the pending execd mount and drops its draft when the MCP provider changes', async () => {

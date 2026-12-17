@@ -82,6 +82,7 @@ async fn authorize_session(host: &GuestHostApi, session_id: &str) -> Result<(), 
 
 async fn review(
     host: &GuestHostApi,
+    session_id: Option<String>,
     file: Option<RevertFileRequest>,
 ) -> Result<PluginHttpResponse, PluginError> {
     let snapshot = host
@@ -110,7 +111,11 @@ async fn review(
         .events_request_to(
             DEV_WORKSPACE_PLUGIN_ID,
             topic,
-            json!(ReviewRequest { snapshot, file }),
+            json!(ReviewRequest {
+                session_id,
+                snapshot,
+                file
+            }),
         )
         .await;
     match result.ok().and_then(|v| serde_json::from_value(v).ok()) {
@@ -250,9 +255,9 @@ impl AgiStackPlugin for DeliverablesGuest {
                 }
                 records::read(host, sid, &req.query).await
             }
-            ("GET", "/changes") => review(host, None).await,
+            ("GET", "/changes") => review(host, req.query.get("session_id").cloned(), None).await,
             ("POST", "/revert") => match serde_json::from_slice(&req.body) {
-                Ok(file) => review(host, Some(file)).await,
+                Ok(file) => review(host, req.query.get("session_id").cloned(), Some(file)).await,
                 Err(_) => Ok(error_json(400, "invalid revert request")),
             },
             _ => Ok(PluginHttpResponse::not_found()),

@@ -502,9 +502,9 @@ async function pickWorkspaceFolder(): Promise<string | null> {
   return result.filePaths[0] ?? null;
 }
 
-async function pickWorkspaceFolders(): Promise<string[]> {
+async function pickWorkspaceFolders(title = 'Add Folder(s) to AGI Stack Workspace'): Promise<string[]> {
   const opts = {
-    title: 'Add Folder(s) to AGI Stack Workspace',
+    title,
     properties: ['openDirectory' as const, 'multiSelections' as const],
   };
   const result = mainWindow
@@ -528,8 +528,8 @@ function installAppMenu(locale = 'en'): void {
           label: isZh ? '打开工作区...' : 'Open Workspace...',
           accelerator: 'CmdOrCtrl+O',
           click: () => {
-            void pickWorkspaceFolder().then((chosen) => {
-              if (chosen && mainWindow && !mainWindow.isDestroyed()) {
+            void pickWorkspaceFolders(isZh ? '打开工作区' : 'Open AGI Stack Workspace').then((chosen) => {
+              if (chosen.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('desktop:workspace-picked', chosen);
               }
             });
@@ -539,7 +539,7 @@ function installAppMenu(locale = 'en'): void {
           label: isZh ? '向工作区添加文件夹...' : 'Add Folder to Workspace...',
           accelerator: 'CmdOrCtrl+Shift+O',
           click: () => {
-            void pickWorkspaceFolders().then((chosen) => {
+            void pickWorkspaceFolders(isZh ? '向工作区添加文件夹' : 'Add Folders to Workspace').then((chosen) => {
               if (chosen.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('desktop:folders-added', chosen);
               }

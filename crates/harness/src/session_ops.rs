@@ -8,7 +8,7 @@ use std::sync::Arc;
 use agistack_core::agent::ptc::{PtcQuota, PtcRequest, ToolPtcDispatch};
 use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionMetaUpdate,
-    SessionPersistencePort, SessionSeq,
+    SessionPersistencePort, SessionSeq, SessionWorkspaceBinding,
 };
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::ports::{CoreError, CoreResult};
@@ -177,6 +177,7 @@ fn build_session_header_for_tenant(
         agent_preset,
         title,
         workspace_root,
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms: now_ms,
@@ -273,11 +274,38 @@ impl HarnessRuntime {
         preset: Option<String>,
         ws: Option<String>,
     ) -> CoreResult<bool> {
+        let hdr = build_session_header_for_tenant(sid, tenant, title, preset, ws);
+        self.create_session_header_once(hdr).await
+    }
+
+    /// Install a provider-authorized desktop selection atomically with the header.
+    pub async fn create_bound_session_if_absent(
+        &self,
+        sid: &str,
+        tenant: &str,
+        title: Option<String>,
+        preset: Option<String>,
+        binding: SessionWorkspaceBinding,
+    ) -> CoreResult<bool> {
+        let primary = binding
+            .folders
+            .first()
+            .ok_or_else(|| CoreError::Plan("empty workspace binding".into()))?;
+        if normalize_tenant_id(tenant) != "default" {
+            return Err(CoreError::Plan("desktop workspace unavailable".into()));
+        }
+        let mut hdr =
+            build_session_header_for_tenant(sid, tenant, title, preset, Some(primary.path.clone()));
+        hdr.workspace_binding = Some(binding);
+        self.create_session_header_once(hdr).await
+    }
+
+    async fn create_session_header_once(&self, hdr: SessionHeader) -> CoreResult<bool> {
+        let sid = &hdr.session_id;
         if self.persistence.read_header(sid).await?.is_some() {
             return Ok(false);
         }
         let (slot, _turn_guard) = self.acquire_live_slot(sid).await;
-        let hdr = build_session_header_for_tenant(sid, tenant, title, preset, ws);
         let res = self.persistence.create_header_if_absent(&hdr).await;
         if matches!(res, Ok(true)) {
             if let Some(ws_root) = hdr
@@ -286,8 +314,7 @@ impl HarnessRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                self.fs_observations
-                    .set_session_workspace(sid, std::path::PathBuf::from(ws_root));
+                self.observe_session_workspace(sid, ws_root, hdr.workspace_binding.as_ref());
             }
             return Ok(true);
         }

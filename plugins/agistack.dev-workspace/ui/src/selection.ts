@@ -1,34 +1,33 @@
 import type { WorkspaceClient } from './workspaceClient';
 import { workspaceInfoFromSwitch } from './workspaceUtils';
 
-type Options =
+type Options = {revision?:number} & (
   | { mode: 'workspace' }
-  | { mode: 'add-folder'; root?: string; mounted?: ReadonlySet<string> };
+  | { mode: 'add-folder'; root?: string; mounted?: ReadonlySet<string> }
+);
 
-/** A multi-select open is one switch. Adding folders must use each preceding revision. */
+/** Commit the whole staged set against the revision the user saw. */
 export async function commitWorkspaceSelection(
   client: WorkspaceClient,
   paths: readonly string[],
   options: Options,
 ) {
   const unique = new Set(paths.map(path => path.trim()).filter(Boolean));
+  const version = options.revision == null ? {} : {revision:options.revision};
   if (options.mode === 'add-folder') {
-    for (const path of options.mounted ?? []) unique.delete(path);
+    const mounted = options.mounted ?? new Set(options.root ? [options.root] : []);
+    for (const path of mounted) unique.delete(path);
+    if (!unique.size) return null;
+    if (!mounted.size) throw new Error('Workspace is not ready');
+    const info = await client.updateWorkspaceFolders({
+      ...version, workspace_root: options.root, folders:[...mounted,...unique],
+    });
+    return {switched:null, info};
   }
   const folders = Array.from(unique);
   if (!folders.length) return null;
-  if (options.mode === 'workspace') {
-    const switched = await client.switchWorkspace({
-      path: folders[0], folders: folders.length > 1 ? folders : undefined,
-    });
-    return { switched, info: workspaceInfoFromSwitch(switched) };
-  }
-
-  let info;
-  for (const path of folders) {
-    info = await client.addWorkspaceFolder({
-      path, workspace_root: options.root, make_primary: false,
-    });
-  }
-  return info ? { switched: null, info } : null;
+  const switched = await client.switchWorkspace({
+    ...version, path: folders[0], folders: folders.length > 1 ? folders : undefined,
+  });
+  return { switched, info: workspaceInfoFromSwitch(switched) };
 }

@@ -1,122 +1,39 @@
 .ws-folders-tray {
-  margin: 2px 0 4px;
-  padding: 4px 5px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ws-folders-tray-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 1px 2px;
-}
-
-.ws-folders-tray-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 1px 2px;
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.ws-folders-tray-toggle:hover {
-  color: var(--text-primary);
-}
-
-.ws-folders-tray-add {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 0;
-}
-
-.ws-folders-tray-add:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.ws-folders-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 1px;
+  margin: 0 2px 4px 9px;
+  padding-left: 5px;
+  border-left: 1px solid var(--border-subtle);
 }
 
 .ws-folder-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  min-width: 0;
+  gap: 6px;
+  padding: 5px 6px;
+  background: transparent;
+  border: none;
   border-radius: 6px;
-  padding: 2px 3px 2px 5px;
-  transition: background 100ms ease;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
 }
 
 .ws-folder-row:hover {
   background: var(--bg-hover);
-}
-
-.ws-folder-main {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  padding: 2px 0;
-  text-align: left;
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.ws-folder-row:hover .ws-folder-main {
   color: var(--text-primary);
 }
 
+.ws-folder-row > svg { flex-shrink: 0; }
+
 .ws-folder-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
-.ws-folder-actions {
-  display: none;
-  align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
-}
-
-.ws-folder-row:hover .ws-folder-actions,
-.ws-folder-row:focus-within .ws-folder-actions {
-  display: inline-flex;
-}
-
-.ws-folder-actions .btn.icon-only {
-  width: 20px;
-  height: 20px;
-}
+.ws-folder-row .ws-branch-badge { max-width: 34%; }
 
 .miller-stage-strip {
   display: flex;

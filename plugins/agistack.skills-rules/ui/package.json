@@ -13,6 +13,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
+    "@agistack/plugin-contracts": "workspace:*",
     "@agistack/plugin-ui-sdk": "workspace:*",
     "@agistack/skills-rules-contracts": "workspace:*",
     "lucide-react": "^0.511.0"

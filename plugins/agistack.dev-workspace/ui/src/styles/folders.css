@@ -1,23 +1,17 @@
 .ws-group-header .ws-branch-badge {
-  flex-shrink: 0;
-  max-width: 76px;
+  flex: 0 2 auto;
+  max-width: 38%;
 }
 
 .ws-group-actions {
-  display: none;
-  align-items: center;
-  gap: 1px;
+  display: inline-flex;
   flex-shrink: 0;
 }
 
-.ws-group-header:hover .ws-group-actions,
-.ws-group-header:focus-within .ws-group-actions {
-  display: inline-flex;
-}
-
-.ws-group-actions .btn.icon-only {
-  width: 22px;
-  height: 22px;
+.ws-group-actions .ws-icon {
+  width: 24px;
+  height: 26px;
+  color: var(--text-muted);
 }
 
 .miller-crumbs-wrap {
@@ -31,6 +25,8 @@
 .miller-edit-path-btn {
   flex-shrink: 0;
 }
+
+button.ws-folder-count-pill { cursor: pointer; }
 
 .ws-folder-count-pill {
   display: inline-flex;
@@ -47,12 +43,9 @@
   flex-shrink: 0;
 }
 
-.ws-collapsed-count {
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-  padding-right: 4px;
+button.ws-folder-count-pill:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
 }
 
 .ws-primary-pill {

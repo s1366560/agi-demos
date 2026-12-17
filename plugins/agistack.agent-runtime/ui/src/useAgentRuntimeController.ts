@@ -1,4 +1,5 @@
-import { useAgentPorts, type SessionSocket } from './ports';
+import { useWorkspaceDraft, type LocalSession, type UploadStaged } from './useWorkspaceDraft';
+import { useAgentPorts, type SessionSocket, type WorkspaceDraft } from './ports';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lastContinuous, useAgentDelivery } from './useAgentDelivery';
 import { useShallow } from 'zustand/react/shallow';
@@ -17,6 +18,9 @@ type RestoreIssue = 'catalog' | 'history' | 'creation';
 export interface AgentRuntimeActions {
   readonly restoreIssue?: RestoreIssue;
   readonly retryRestore?: () => void;
+  readonly localSession?: LocalSession;
+  readonly editDraft?: (patch: Partial<Pick<LocalSession,'mode'|'selection'|'preset'>>) => void;
+  readonly copyEnvironment?: (selection: WorkspaceDraft) => void;
   readonly handleNewSession: (workspaceRoot?: string) => Promise<void>;
   readonly selectAndHydrate: (sessionId: string) => Promise<void>;
   readonly handleLoadOlderEvents: (sessionId?: string, onStart?: () => void) => Promise<void>;
@@ -26,7 +30,7 @@ export interface AgentRuntimeActions {
     update: Partial<UpdateSessionMetaRequest>,
   ) => Promise<void>;
   readonly handleDeleteSession: (sessionId: string) => Promise<void>;
-  readonly handleSendMessage: (message: string, attachmentIds?: string[]) => Promise<boolean | void>;
+  readonly handleSendMessage: (message: string, attachmentIds?: string[], upload?: UploadStaged) => Promise<boolean | void>;
   readonly handleSteer: (message: string) => Promise<boolean | void>;
   readonly handleCancel: () => Promise<void>;
   readonly handleFork: () => Promise<void>;
@@ -58,7 +62,8 @@ export function useAgentRuntimeController(
   sdk: PluginUiSdk,
   hostRuntime: HostRuntimeBridgeApi,
 ): AgentRuntimeActions {
-  const { workspace, createSocket, restoreStage, defaultWorkspaceRoot, refreshByTool, onResume } = useAgentPorts();
+  const { workspace, workspaceRevision, applyDraftMode, createSocket, restoreStage, defaultWorkspaceRoot, refreshByTool, onResume } = useAgentPorts();
+  const {session, start, edit, restore, create, finish, sending} = useWorkspaceDraft(workspace,workspaceRevision);
   const wsRef = useRef<SessionSocket | null>(null);
   const client = useMemo(() => createAgentRuntimeClient(sdk), [sdk]);
 
@@ -360,6 +365,7 @@ export function useAgentRuntimeController(
   // Mount WebSocket + initial agent-runtime session bootstrap.
   useEffect(() => {
     let cancelled = false;
+    const initialSelection = selectSeqRef.current;
     const ws = createSocket(ingestWireFrame, setWsConnected);
     wsRef.current = ws;
     ws.connect();
@@ -384,6 +390,16 @@ export function useAgentRuntimeController(
         setPresets(presets);
         setSessions(existing);
         setSessionSummaries(summaries);
+        if (initialSelection !== selectSeqRef.current) return;
+        if (workspace?.draft && !useSessionStore.getState().activeSessionId) {
+          const stale = () => cancelled || initialSelection !== selectSeqRef.current;
+          const saved = await restore(stale);
+          if (stale()) return;
+          if (saved || !existing.length) {
+            if (!saved) start();
+            return;
+          }
+        }
         if (existing.length > 0) {
           const active = useSessionStore.getState().activeSessionId;
           await selectAndHydrate(active && existing.includes(active) ? active : existing[0]);
@@ -426,7 +442,7 @@ export function useAgentRuntimeController(
     setSessionSummaries,
     setSessions,
     updateSessionMetaLocal,
-    workspace, createSocket, restoreStage,
+    workspace, createSocket, restoreStage, restore, start,
     restoreAttempt,
     setWsConnected,
   ]);
@@ -452,14 +468,32 @@ export function useAgentRuntimeController(
     [addSession, hostRuntime, refreshSummaries, seedSnapshotTracking, selectAndHydrate, updateSessionMetaLocal],
   );
 
+  const beginDraft = useCallback((root?:string, selection?:WorkspaceDraft) => {
+    selectSeqRef.current++;
+    creationSeqRef.current++;
+    setRestoreIssue(undefined);
+    // Global New doubles as the way back from a saved conversation. Keep
+    // the draft ID so the composer can recover its text and in-memory files.
+    const resume = !root && !selection && useSessionStore.getState().activeSessionId &&
+      session && !sending.current.has(session.id);
+    setActiveSession(null);
+    if (!resume) start(root,selection);
+    hostRuntime.navigate('agistack.agent-runtime:chat');
+  },[hostRuntime,setActiveSession,start,session,sending]);
+  const copyEnvironment = useCallback((selection:WorkspaceDraft) => beginDraft(undefined,selection),[beginDraft]);
+
   const handleNewSession = useCallback(
     (workspaceRoot?: string): Promise<void> => {
+      if (workspace?.draft) {
+        beginDraft(workspaceRoot);
+        return Promise.resolve();
+      }
       const root = workspaceRoot ?? defaultWorkspaceRoot;
       return openCreatedSession(client.createSession({
         title: null, preset_id: null, workspace_root: root,
       }), { root });
     },
-    [client, defaultWorkspaceRoot, openCreatedSession],
+    [client, defaultWorkspaceRoot, openCreatedSession, workspace, beginDraft],
   );
 
   // Desktop native menu 'new-session' command owned by agent-runtime plugin.
@@ -511,16 +545,45 @@ export function useAgentRuntimeController(
         removeSessionLocal(sessionId);
         const next = useSessionStore.getState().activeSessionId;
         if (wasActive && next) await selectAndHydrate(next);
+        else if (wasActive && workspace?.draft) beginDraft();
       } catch (err) {
         hostRuntime.notify(`Delete failed: ${String(err)}`);
       }
     },
-    [client, hostRuntime, invalidateSessionPagination, removeSessionLocal, selectAndHydrate],
+    [client, hostRuntime, invalidateSessionPagination, removeSessionLocal, selectAndHydrate, workspace, beginDraft],
   );
 
   const handleSendMessage = useCallback(
-    async (message: string, attachmentIds: string[] = []): Promise<boolean> => {
+    async (message: string, attachmentIds: string[] = [], upload?: UploadStaged): Promise<boolean> => {
       let sid = activeSessionId;
+      const epoch = getSessionStoreResetEpoch();
+      if (!sid && workspace?.draft) {
+        if (!session || sending.current.has(session.id) || useSessionStore.getState().activeSessionId) return false;
+        const selection = selectSeqRef.current;
+        sending.current.add(session.id);
+        try {
+          const row = await create(session,client);
+          if (!row || epoch !== getSessionStoreResetEpoch()) return false;
+          if (session.mode === 'plan' && !applyDraftMode) throw new Error('Plan mode unavailable');
+          await applyDraftMode?.(session.id,session.mode);
+          if (epoch !== getSessionStoreResetEpoch()) return false;
+          sid = session.id;
+          setSessionSummaries([row]);
+          addSession(sid);
+          if (selection === selectSeqRef.current) {
+            selectSeqRef.current++;
+            seedSnapshotTracking(sid);
+            setActiveSession(sid);
+            wsRef.current?.send({ type:'subscribe', session_id:sid });
+          }
+          finish(sid);
+        } catch (error) {
+          if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(String(error));
+          return false;
+        } finally {
+          sending.current.delete(session.id);
+        }
+      }
       if (!sid) {
         const epoch = getSessionStoreResetEpoch();
         const selection = selectSeqRef.current;
@@ -535,6 +598,8 @@ export function useAgentRuntimeController(
           setActiveSession(sid);
         }
       }
+      if (upload) attachmentIds = await upload(sid,attachmentIds);
+      if (epoch !== getSessionStoreResetEpoch()) return false;
       const trimmed = message.trim();
       if (trimmed) {
         const existingTitle = useSessionStore.getState().sessionSummaries[sid]?.title;
@@ -542,10 +607,10 @@ export function useAgentRuntimeController(
           updateSessionTitle(sid, trimmed.slice(0, 80));
         }
       }
-      return send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:selectedPresetId});
+      return send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:activeSessionId ? selectedPresetId : session?.preset ?? null});
     },
     [
-      activeSessionId,
+      activeSessionId, session, sending, create, finish, workspace, applyDraftMode, hostRuntime, setSessionSummaries,
       send,
       addSession,
       client,
@@ -624,6 +689,9 @@ export function useAgentRuntimeController(
 
   return useMemo(
     () => ({
+      localSession: !activeSessionId && workspace?.draft ? session ?? undefined : undefined,
+      editDraft: edit,
+      copyEnvironment,
       restoreIssue,
       retryRestore: () => {
         if (restoreIssue === 'history' && activeSessionId) void selectAndHydrate(activeSessionId);
@@ -642,7 +710,7 @@ export function useAgentRuntimeController(
       handleResolveApproval,
     }),
     [
-      activeSessionId,
+      activeSessionId, workspace, session, edit, copyEnvironment,
       restoreIssue,
       handleCancel,
       handleDeleteSession,

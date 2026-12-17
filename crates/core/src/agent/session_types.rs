@@ -141,6 +141,25 @@ impl SessionVisibility {
     }
 }
 
+/// Selection resolved by the workspace authority at session creation.
+/// Order defines both the primary root and labels for duplicate folder names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionWorkspaceBinding {
+    pub workspace_id: String,
+    pub revision: u32,
+    pub folders: Vec<SessionWorkspaceFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionWorkspaceFolder {
+    pub source_root: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionHeader {
     #[serde(default, skip_serializing_if = "SessionVisibility::is_public")]
@@ -159,6 +178,8 @@ pub struct SessionHeader {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_binding: Option<SessionWorkspaceBinding>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]

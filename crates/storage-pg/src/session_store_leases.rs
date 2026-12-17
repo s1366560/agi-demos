@@ -18,9 +18,7 @@ pub(crate) struct PgScope<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct LockedHeaderRow {
     pub raw_tenant_id: String,
-    pub visibility: String,
     pub tenant_id: String,
-    pub workspace_root: Option<String>,
     pub lease: RowLeaseState,
 }
 
@@ -43,7 +41,7 @@ pub(crate) async fn lock_header_for_update(
 ) -> CoreResult<Option<LockedHeaderRow>> {
     let mut rows = if let Some(tid) = scope.tenant_scope {
         sqlx::query(
-            "SELECT tenant_id, workspace_root, visibility, lease_owner, lease_epoch, lease_expires_at_ms
+            "SELECT tenant_id, lease_owner, lease_epoch, lease_expires_at_ms
              FROM session_headers
              WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3
              FOR UPDATE",
@@ -55,7 +53,7 @@ pub(crate) async fn lock_header_for_update(
         .await
     } else {
         sqlx::query(
-            "SELECT tenant_id, workspace_root, visibility, lease_owner, lease_epoch, lease_expires_at_ms
+            "SELECT tenant_id, lease_owner, lease_epoch, lease_expires_at_ms
              FROM session_headers
              WHERE project_id = $1 AND session_id = $2
              ORDER BY tenant_id LIMIT 2 FOR UPDATE",
@@ -75,9 +73,7 @@ pub(crate) async fn lock_header_for_update(
         let tenant_id = normalize_tenant(&raw_tenant_id);
         LockedHeaderRow {
             raw_tenant_id,
-            visibility: r.get("visibility"),
             tenant_id,
-            workspace_root: r.get("workspace_root"),
             lease: RowLeaseState {
                 owner: r.get("lease_owner"),
                 epoch: r.get("lease_epoch"),
@@ -103,8 +99,8 @@ pub(crate) fn check_scope_against_expected(
     Ok(expected_norm)
 }
 
-pub(crate) fn header_from_row(r: &sqlx::postgres::PgRow) -> SessionHeader {
-    SessionHeader {
+pub(crate) fn header_from_row(r: &sqlx::postgres::PgRow) -> CoreResult<SessionHeader> {
+    Ok(SessionHeader {
         visibility: agistack_storage_migrations::decode(r.get("visibility")),
         session_id: r.get("session_id"),
         tenant_id: normalize_tenant(&r.get::<String, _>("tenant_id")),
@@ -114,11 +110,15 @@ pub(crate) fn header_from_row(r: &sqlx::postgres::PgRow) -> SessionHeader {
         agent_preset: r.get("agent_preset"),
         title: r.get("title"),
         workspace_root: r.get("workspace_root"),
+        workspace_binding: r
+            .try_get::<Option<sqlx::types::Json<_>>, _>("workspace_binding")
+            .map_err(|e| CoreError::Storage(format!("pg decode workspace binding: {e}")))?
+            .map(|binding| binding.0),
         pinned: r.get("pinned"),
         archived: r.get("archived"),
         created_at_ms: r.get::<i64, _>("created_at_ms").max(0) as u64,
         updated_at_ms: r.get::<i64, _>("updated_at_ms").max(0) as u64,
-    }
+    })
 }
 
 pub(crate) async fn acquire_lease_tx(

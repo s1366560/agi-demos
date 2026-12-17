@@ -235,7 +235,8 @@ pub(crate) fn update_session_meta_tx(
                  pinned = COALESCE(?4, pinned),
                  archived = COALESCE(?5, archived),
                  updated_at_ms = ?6
-             WHERE session_id = ?1 AND tenant_id = ?7",
+             WHERE session_id = ?1 AND tenant_id = ?7
+               AND (?3 IS NULL OR workspace_binding IS NULL)",
             params![
                 session_id,
                 update.title.as_deref(),
@@ -255,7 +256,7 @@ pub(crate) fn update_session_meta_tx(
                  pinned = COALESCE(?4, pinned),
                  archived = COALESCE(?5, archived),
                  updated_at_ms = ?6
-             WHERE session_id = ?1",
+             WHERE session_id = ?1 AND (?3 IS NULL OR workspace_binding IS NULL)",
             params![
                 session_id,
                 update.title.as_deref(),
@@ -438,16 +439,16 @@ pub(crate) fn fork_session_tx(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| CoreError::Storage(format!("sqlite tx begin: {e}")))?;
 
-    let parent_row: Option<(Option<String>, Option<String>, String)> = tx
+    let parent_row: Option<Option<String>> = tx
         .query_row(
-            "SELECT tenant_id, workspace_root, visibility FROM session_headers WHERE session_id = ?1",
+            "SELECT tenant_id FROM session_headers WHERE session_id = ?1",
             params![parent_session_id],
-            |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
+            |r| r.get(0),
         )
         .optional()
         .map_err(|e| CoreError::Storage(e.to_string()))?;
 
-    let Some((parent_tenant_raw, parent_workspace, visibility)) = parent_row else {
+    let Some(parent_tenant_raw) = parent_row else {
         return Err(CoreError::Storage(if target_tenant.is_some() {
             format!("session '{parent_session_id}' no longer exists")
         } else {
@@ -527,15 +528,15 @@ pub(crate) fn fork_session_tx(
 
     tx.execute(
         "INSERT INTO session_headers
-         (session_id, tenant_id, format_version, parent_session_id, inherited_event_count, workspace_root, created_at_ms, updated_at_ms,visibility)
-         VALUES (?1, ?2, 3, ?3, ?4, ?5, ?6, ?6,?7)",
+         (session_id, tenant_id, format_version, parent_session_id, inherited_event_count, workspace_root, created_at_ms, updated_at_ms, visibility, workspace_binding)
+         SELECT ?1, ?2, 3, ?3, ?4, workspace_root, ?5, ?5, visibility, workspace_binding
+         FROM session_headers WHERE session_id = ?3",
         params![
             child_session_id,
             &parent_tenant,
             parent_session_id,
             inherited_event_count as i64,
-            parent_workspace,
-            now_ms,visibility
+            now_ms
         ],
     )
     .map_err(|e| CoreError::Storage(format!("insert child header: {e}")))?;

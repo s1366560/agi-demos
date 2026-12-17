@@ -25,15 +25,14 @@ describe('Dev Workspace provider', () => {
 
   it('owns native commands without Agent and checks the active view and revision', async () => {
     const host = createHost();
-    const { sdk } = createTestUiSdk('agistack.dev-workspace');
+    const { sdk } = createTestUiSdk('agistack.dev-workspace',{ui:{notify:vi.fn()}});
     const off = vi.fn();
-    const picked = vi.fn((_cb: (path: string) => void) => off);
+    const picked = vi.fn((_cb: (path: string, selected?:string[]) => void) => off);
     const added = vi.fn((_cb: (paths: string[]) => void) => off);
     const desktop = { onWorkspacePicked: picked, onFoldersAdded: added };
     vi.spyOn(sdk.events, 'subscribe').mockReturnValue(off);
     const fetchRoute = vi.spyOn(sdk.routes, 'fetch')
       .mockResolvedValueOnce(snapshot(2))
-      .mockResolvedValueOnce(snapshot(3))
       .mockResolvedValueOnce(snapshot(4));
     const state = useWorkspaceStore.getState;
     const { unmount } = render(
@@ -50,13 +49,18 @@ describe('Dev Workspace provider', () => {
     act(() => added.mock.calls[0]![0](['/a', '/b']));
     await waitFor(() => expect(state().workspaceInfo?.revision).toEqual(4));
     const writes = fetchRoute.mock.calls.slice(1);
-    expect(writes.map(([url]) => url)).toEqual(['/workspace/folders', '/workspace/folders']);
+    expect(writes.map(([url]) => url)).toEqual(['/workspace/folders']);
     expect(writes.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
-      { path: '/a', workspace_root: '/project', make_primary: false, revision: 2 },
-      { path: '/b', workspace_root: '/project', make_primary: false, revision: 3 },
+      { folders:['/project','/a','/b'], workspace_root:'/project', revision:2 },
     ]);
     state().setWorkspaceInfo(snapshot(3, '/old'));
     expect(state().workspaceInfo?.current_root).toBe('/project');
+    fetchRoute.mockResolvedValueOnce(snapshot(5,'/docs'));
+    act(()=>picked.mock.calls[0]![0]('/docs',['/docs','/src','/notes']));
+    await waitFor(()=>expect(state().workspaceInfo?.current_root).toBe('/docs'));
+    expect(fetchRoute).toHaveBeenLastCalledWith('/workspace/switch',{
+      method:'POST',body:JSON.stringify({revision:4,path:'/docs',folders:['/docs','/src','/notes']}),
+    });
     unmount();
     expect(state().workspaceInfo).toBeNull();
     expect(off).toHaveBeenCalledTimes(3);

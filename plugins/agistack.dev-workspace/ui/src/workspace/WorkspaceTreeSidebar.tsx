@@ -4,16 +4,16 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
-  FolderPlus,
+  Pencil,
   Layers,
   Pin,
   Plus,
-  Search,
-  SquarePen,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { WorkspaceFoldersTray } from '../folders';
+import { WorkspaceEditor } from './WorkspaceEditor';
+import { WorkspaceToolbar } from './WorkspaceToolbar';
 import { commitWorkspaceSelection } from '../selection';
 import {
   defaultSessionWorkspaceRoot,
@@ -30,7 +30,7 @@ import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/S
 import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
 import type { SwitchWorkspaceResponse } from '@agistack/dev-workspace-contracts/generated/SwitchWorkspaceResponse';
 import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceFolderDto';
-import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
+import type { WorkspaceProfileDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceProfileDto';
 
 const LazyMillerDirectoryModal = React.lazy(() =>
   import('./MillerDirectoryModal').then((mod) => ({
@@ -45,13 +45,6 @@ export interface WorkspaceTreeSidebarProps {
 
 const DEFAULT_WATERMARK = 5;
 
-interface ModalState {
-  open: boolean;
-  mode: 'workspace' | 'add-folder';
-  targetRoot?: string;
-  mountedFolders?: string[];
-}
-
 export function WorkspaceTreeSidebar({
   navigation: agentRuntime, host,
 }: WorkspaceTreeSidebarProps): React.JSX.Element {
@@ -65,7 +58,8 @@ export function WorkspaceTreeSidebar({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [collapsedFolderTrays, setCollapsedFolderTrays] = useState<Record<string, boolean>>({});
   const [expandedWatermarks, setExpandedWatermarks] = useState<Record<string, boolean>>({});
-  const [modalState, setModalState] = useState<ModalState>({ open: false, mode: 'workspace' });
+  const [browsing, setBrowsing] = useState(false);
+  const [editing, setEditing] = useState<{ profile: WorkspaceProfileDto; revision?: number }>();
 
   const { workspaceInfo, setWorkspaceInfo } = useWorkspaceStore(
     useShallow((s) => ({ workspaceInfo: s.workspaceInfo, setWorkspaceInfo: s.setWorkspaceInfo })),
@@ -76,7 +70,6 @@ export function WorkspaceTreeSidebar({
     () => (workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null),
     [workspaceInfo],
   );
-
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -102,6 +95,14 @@ export function WorkspaceTreeSidebar({
     return map;
   }, [searchHits]);
 
+  const matches = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return new Set(normalizedWs?.workspaces.filter(profile =>
+      query && (profile.name.toLowerCase().includes(query) ||
+        profile.folders.some(folder => folder.path.toLowerCase().includes(query))),
+    ).map(profile => profile.primary_root));
+  }, [normalizedWs, searchQuery]);
+
   const defaultWorkspaceRoot = defaultSessionWorkspaceRoot(normalizedWs);
   const normalizedSessions = useMemo<SessionSummaryDto[]>(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -126,10 +127,16 @@ export function WorkspaceTreeSidebar({
       .filter((s) => Boolean(s.archived) === showArchived)
       .filter((s) => {
         if (!q) return true;
+        const binding = s.workspace_binding;
+        const root = binding
+          ? normalizedWs?.workspaces.find(w => w.workspace_id === binding.workspace_id)?.primary_root
+          : s.workspace_root ?? normalizedWs?.current_root;
+        if (root && matches.has(root)) return true;
         return (
           s.session_id.toLowerCase().includes(q) ||
           (s.title ?? '').toLowerCase().includes(q) ||
           (s.workspace_root ?? '').toLowerCase().includes(q) ||
+          s.workspace_binding?.folders.some(f => (f.path + ' ' + (f.branch ?? '')).toLowerCase().includes(q)) ||
           hitBySession.has(s.session_id)
         );
       })
@@ -141,6 +148,8 @@ export function WorkspaceTreeSidebar({
     sessions,
     sessionSummaries,
     defaultWorkspaceRoot,
+    normalizedWs,
+    matches,
     showArchived,
     searchQuery,
     hitBySession,
@@ -155,12 +164,15 @@ export function WorkspaceTreeSidebar({
     };
     if (currentRoot) pushKey(currentRoot);
     for (const r of recent) pushKey(r);
+    for (const profile of normalizedWs?.workspaces ?? []) pushKey(profile.primary_root);
 
     const byKey = new Map<string, SessionSummaryDto[]>();
     for (const k of orderedKeys) byKey.set(k, []);
 
     for (const item of normalizedSessions) {
-      const key = item.workspace_root || currentRoot || '__ungrouped__';
+      const binding = item.workspace_binding;
+      const source = binding && normalizedWs?.workspaces.find(w => w.workspace_id === binding.workspace_id);
+      const key = binding ? source?.primary_root ?? '__ungrouped__' : item.workspace_root || currentRoot || '__ungrouped__';
       const arr = byKey.get(key) ?? [];
       arr.push(item);
       byKey.set(key, arr);
@@ -171,112 +183,36 @@ export function WorkspaceTreeSidebar({
       .map((key) => {
         const folders: WorkspaceFolderDto[] =
           key === '__ungrouped__' ? [] : getWorkspaceProfileFolders(normalizedWs, key);
+        const profile = normalizedWs?.workspaces.find(w => w.primary_root === key);
         return {
-          key,
-          label: key === '__ungrouped__' ? t('workspace.ungrouped') : folderBasename(key),
+          key, profile,
+          label: key === '__ungrouped__' ? t('workspace.ungrouped') : profile?.name ?? folderBasename(key),
           isCurrent: Boolean(currentRoot && key === currentRoot),
           folders,
           gitBranch: folders[0]?.git_branch ?? null,
           items: byKey.get(key) ?? [],
         };
       })
-      .filter((g) => g.isCurrent || g.items.length > 0 || !searchQuery.trim());
-  }, [normalizedWs, normalizedSessions, searchQuery, t]);
+      .filter(g => !searchQuery.trim() || matches.has(g.key) || g.items.length > 0);
+  }, [normalizedWs, normalizedSessions, searchQuery, matches, t]);
 
   const handleWorkspaceSwitched = (res: SwitchWorkspaceResponse): void => {
     setWorkspaceInfo(workspaceInfoFromSwitch(res));
-    const countSuffix =
-      res.folders && res.folders.length > 1
-        ? ` · ${t('workspace.foldersCount', { count: res.folders.length })}`
-        : '';
-    host.onNotify(
-      `Switched workspace to ${folderBasename(res.current_root)} (${res.current_root})${countSuffix}`,
-    );
-  };
-
-  const handleWorkspaceUpdated = (info: WorkspaceInfoDto): void => {
-    setWorkspaceInfo(info);
-    host.onNotify(
-      `${folderBasename(info.current_root)} · ${t('workspace.foldersCount', { count: info.folders.length })}`,
-    );
+    setGroupMode('workspace');
+    setSearchQuery('');
   };
 
   const handleAddWorkspaceClick = async (): Promise<void> => {
-    if (pickWorkspaceFolders) {
-      const picked = await pickWorkspaceFolders();
-      if (picked.length > 0) {
-        try {
-          const selection = await commitWorkspaceSelection(workspaceClient, picked, { mode: 'workspace' });
-          if (selection?.switched) handleWorkspaceSwitched(selection.switched);
-        } catch (err) {
-          host.onNotify(String(err));
-        }
-      }
+    if (!pickWorkspaceFolders && !pickWorkspace) {
+      setBrowsing(true);
       return;
     }
-    if (pickWorkspace) {
-      const picked = await pickWorkspace();
-      if (picked) {
-        try {
-          const res = await workspaceClient.switchWorkspace({ path: picked });
-          handleWorkspaceSwitched(res);
-        } catch (err) {
-          host.onNotify(String(err));
-        }
-      }
-      return;
-    }
-    setModalState({ open: true, mode: 'workspace' });
-  };
-
-  const handleAddFolderToWorkspace = async (
-    workspaceRoot: string,
-    mountedFolders: string[],
-  ): Promise<void> => {
-    if (pickWorkspaceFolders) {
-      const picked = await pickWorkspaceFolders();
-      if (picked.length === 0) return;
-      try {
-        const selection = await commitWorkspaceSelection(workspaceClient, picked, {
-          mode: 'add-folder', root: workspaceRoot, mounted: new Set(mountedFolders),
-        });
-        if (selection) handleWorkspaceUpdated(selection.info);
-      } catch (err) {
-        host.onNotify(String(err));
-      }
-      return;
-    }
-    setModalState({
-      open: true,
-      mode: 'add-folder',
-      targetRoot: workspaceRoot,
-      mountedFolders,
-    });
-  };
-
-  const handleSetPrimaryFolder = async (
-    workspaceRoot: string,
-    folders: WorkspaceFolderDto[],
-    targetPath: string,
-  ): Promise<void> => {
-    const reordered = [targetPath, ...folders.map((f) => f.path).filter((p) => p !== targetPath)];
     try {
-      const updated = await workspaceClient.updateWorkspaceFolders({
-        workspace_root: workspaceRoot,
-        folders: reordered,
+      const paths = pickWorkspaceFolders ? await pickWorkspaceFolders() : [await pickWorkspace?.() ?? ''];
+      const selection = await commitWorkspaceSelection(workspaceClient, paths, {
+        mode: 'workspace', revision: normalizedWs?.revision,
       });
-      setWorkspaceInfo(updated);
-      host.onNotify(`Primary folder set to ${folderBasename(targetPath)}`);
-    } catch (err) {
-      host.onNotify(String(err));
-    }
-  };
-
-  const handleRemoveFolder = async (workspaceRoot: string, folderPath: string): Promise<void> => {
-    try {
-      const updated = await workspaceClient.removeWorkspaceFolder(folderPath, workspaceRoot);
-      setWorkspaceInfo(updated);
-      host.onNotify(`Removed ${folderBasename(folderPath)} from workspace`);
+      if (selection?.switched) handleWorkspaceSwitched(selection.switched);
     } catch (err) {
       host.onNotify(String(err));
     }
@@ -296,6 +232,13 @@ export function WorkspaceTreeSidebar({
     workspaceRoot: string,
     folder: WorkspaceFolderDto,
   ): Promise<void> => {
+    const binding = activeSessionId ? sessionSummaries[activeSessionId]?.workspace_binding : undefined;
+    if (binding) {
+      const target = binding.folders.find(item => item.source_root === folder.path);
+      if (target) openFolder(activeSessionId!, target.path, t('rightbar.tab.files'));
+      else host.onNotify(t('rightbar.files.unmounted'));
+      return;
+    }
     if (workspaceRoot !== normalizedWs?.current_root) {
       await handleSelectWorkspace(workspaceRoot);
     }
@@ -333,6 +276,11 @@ export function WorkspaceTreeSidebar({
             {showWorkspaceBadge && s.workspace_root && (
               <span className="ws-mini-tag">{folderBasename(s.workspace_root)}</span>
             )}
+            {s.workspace_binding?.folders[0]?.branch && <span className="ws-mini-tag"
+              title={s.workspace_binding.folders.map(f => f.path).join('\n')}>
+              <span>{s.workspace_binding.folders[0].branch}</span>
+              {s.workspace_binding.folders.length > 1 && '+' + (s.workspace_binding.folders.length - 1)}
+            </span>}
             {s.updated_at_ms > 0 && <span>{formatRelativeTime(s.updated_at_ms)}</span>}
           </span>
           {hit && <span className="ws-search-snippet">{hit.snippet}</span>}
@@ -345,66 +293,14 @@ export function WorkspaceTreeSidebar({
 
   return (
     <div className="workspace-tree-sidebar" data-testid="workspace-tree-sidebar">
-      <div className="ws-sidebar-header">
-        <span className="ws-sidebar-label">{t('workspace.title')}</span>
-        <div className="ws-sidebar-header-actions">
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            aria-label={t('shell.newSession')}
-            title={t('shell.newSession')}
-            onClick={() => void agentRuntime.handleNewSession()}
-          >
-            <SquarePen size={13} />
-          </button>
-        </div>
-      </div>
-
-      <div className="sidebar-search">
-        <Search size={13} className="sidebar-search-icon" />
-        <input
-          aria-label="Search sessions (FTS5)"
-          className="text-input sidebar-search-input"
-          placeholder={t('shell.searchPlaceholder')}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-      </div>
-
-      <div className="ws-filter-strip">
-        <div className="segmented-xs">
-          <button
-            type="button"
-            className={!showArchived ? 'active' : ''}
-            onClick={() => setShowArchived(false)}
-          >
-            {t('workspace.filterAll')}
-          </button>
-          <button
-            type="button"
-            className={showArchived ? 'active' : ''}
-            onClick={() => setShowArchived(true)}
-          >
-            {t('workspace.filterArchived')}
-          </button>
-        </div>
-        <div className="segmented-xs">
-          <button
-            type="button"
-            className={groupMode === 'workspace' ? 'active' : ''}
-            onClick={() => setGroupMode('workspace')}
-          >
-            {t('workspace.groupByWorkspace')}
-          </button>
-          <button
-            type="button"
-            className={groupMode === 'flat' ? 'active' : ''}
-            onClick={() => setGroupMode('flat')}
-          >
-            {t('workspace.groupFlat')}
-          </button>
-        </div>
-      </div>
+      <WorkspaceToolbar
+        query={searchQuery} onSearch={setSearchQuery}
+        archived={showArchived} onArchived={setShowArchived}
+        groupMode={groupMode} onGroupMode={setGroupMode}
+        onNewSession={() => void agentRuntime.handleNewSession()}
+        onAdd={() => void handleAddWorkspaceClick()}
+        onBrowse={pickWorkspace || pickWorkspaceFolders ? () => setBrowsing(true) : undefined}
+      />
 
       <div className="ws-tree-scroll">
         {groupMode === 'flat' ? (
@@ -414,81 +310,76 @@ export function WorkspaceTreeSidebar({
             normalizedSessions.map((s) => renderSessionItem(s, true))
           )
         ) : (
-          workspaceGroups.map((group) => {
+          workspaceGroups.length === 0 && searchQuery.trim() ? (
+            <div className="ws-empty">{t('workspace.noMatches')}</div>
+          ) : workspaceGroups.map((group) => {
             const isCollapsed = Boolean(collapsedGroups[group.key]);
             const showAll = Boolean(expandedWatermarks[group.key]) || Boolean(searchQuery.trim());
             const visibleItems = showAll ? group.items : group.items.slice(0, DEFAULT_WATERMARK);
             const hiddenCount = group.items.length - visibleItems.length;
             const hasMultiFolders = group.folders.length > 1;
             const trayCollapsed = Boolean(collapsedFolderTrays[group.key]);
-            const mountedPaths = group.folders.map((f) => f.path);
+            const profile = group.profile;
 
             return (
-              <div key={group.key} className="ws-group" data-testid={`ws-group-${group.label}`}>
+              <div key={group.profile?.workspace_id ?? group.key} className="ws-group" data-testid={`ws-group-${group.label}`}>
                 <div className={`ws-group-header ${group.isCurrent ? 'current' : ''}`}>
                   <button
                     type="button"
-                    className="ws-group-toggle"
-                    title={
-                      hasMultiFolders
-                        ? group.folders.map((f) => f.path).join('\n')
-                        : group.key
-                    }
-                    onClick={() => {
-                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }));
-                      if (group.key !== '__ungrouped__') {
-                        void handleSelectWorkspace(group.key);
-                      }
-                    }}
+                    className="ws-group-expand"
+                    aria-label={group.label} aria-expanded={!isCollapsed}
+                    title={t('workspace.sessionsCount', { count: group.items.length })}
+                    onClick={() => setCollapsedGroups(prev => ({...prev,[group.key]:!prev[group.key]}))}
                   >
-                    <ChevronRight
-                      size={12}
-                      className={`tree-chevron ${!isCollapsed ? 'open' : ''}`}
-                    />
+                    <ChevronRight size={12} className={`tree-chevron ${!isCollapsed ? 'open' : ''}`} />
+                  </button>
+                  <button type="button" className="ws-group-toggle ws-group-switch"
+                    aria-current={group.isCurrent || undefined}
+                    title={group.label + ' · ' + t('workspace.switch') + ' · ' + group.folders.map(f => f.path).join('\n')}
+                    onClick={() => void handleSelectWorkspace(group.key)}>
                     {group.isCurrent ? <FolderOpen size={13} /> : <Folder size={13} />}
                     <span className="ws-group-name">{group.label}</span>
-                    {group.gitBranch && (
+                    {group.gitBranch && !hasMultiFolders && (
                       <span className="ws-branch-badge">{group.gitBranch}</span>
-                    )}
-                    {hasMultiFolders && (
-                      <span
-                        className="ws-folder-count-pill"
-                        title={t('workspace.foldersCount', { count: group.folders.length })}
-                        data-testid={`ws-folder-count-${group.label}`}
-                      >
-                        <Layers size={10} />
-                        {group.folders.length}
-                      </span>
                     )}
                     {group.isCurrent && <span className="ws-active-dot" />}
                   </button>
 
-                  {isCollapsed && group.items.length > 0 && (
-                    <span className="ws-collapsed-count">
-                      {t('workspace.sessionsCount', { count: group.items.length })}
-                    </span>
+                  {hasMultiFolders && profile && (
+                    <button type="button" className="ws-folder-count-pill"
+                      title={t('workspace.foldersCount', { count: group.folders.length })}
+                      aria-label={t('workspace.foldersCount', { count: group.folders.length })}
+                      data-testid={`ws-folder-count-${group.label}`}
+                      aria-expanded={!isCollapsed && !trayCollapsed}
+                      onClick={() => {
+                        if (isCollapsed) setCollapsedGroups(prev => ({ ...prev, [group.key]: false }));
+                        setCollapsedFolderTrays(prev => ({ ...prev, [group.key]: !isCollapsed && !trayCollapsed }));
+                      }}>
+                      <Layers size={11} />
+                      {group.folders.length}
+                    </button>
                   )}
 
-                  {group.key !== '__ungrouped__' && (
+                  {profile && (
                     <div className="ws-group-actions">
                       <button
-                        type="button"
-                        className="btn ghost icon-only ws-group-plus"
-                        aria-label={t('workspace.addFolderTo', { name: group.label })}
-                        title={t('workspace.addFolderTo', { name: group.label })}
-                        data-testid={`ws-add-folder-${group.label}`}
-                        onClick={() => void handleAddFolderToWorkspace(group.key, mountedPaths)}
+                        type="button" className="ws-icon"
+                        aria-label={t('workspace.editNamed', { name: group.label })}
+                        title={t('workspace.edit')}
+                        data-testid={`ws-edit-${group.label}`}
+                        onClick={() => setEditing({
+                          profile: { ...profile, folders: group.folders }, revision: normalizedWs?.revision,
+                        })}
                       >
-                        <FolderPlus size={12} />
+                        <Pencil size={13} />
                       </button>
                       <button
-                        type="button"
-                        className="btn ghost icon-only ws-group-plus"
+                        type="button" className="ws-icon"
                         aria-label={t('workspace.newSessionIn', { name: group.label })}
                         title={t('workspace.newSessionIn', { name: group.label })}
                         onClick={() => void agentRuntime.handleNewSession(group.key)}
                       >
-                        <Plus size={12} />
+                        <Plus size={16} />
                       </button>
                     </div>
                   )}
@@ -496,26 +387,12 @@ export function WorkspaceTreeSidebar({
 
                 {!isCollapsed && (
                   <div className="ws-group-items">
-                    {hasMultiFolders && (
+                    {hasMultiFolders && profile && !trayCollapsed && (
                       <WorkspaceFoldersTray
                         translate={t}
                         workspaceLabel={group.label}
                         folders={group.folders}
-                        collapsed={trayCollapsed}
-                        onToggleCollapsed={() =>
-                          setCollapsedFolderTrays((prev) => ({
-                            ...prev,
-                            [group.key]: !prev[group.key],
-                          }))
-                        }
-                        onAddFolder={() => void handleAddFolderToWorkspace(group.key, mountedPaths)}
-                        onOpenFolder={(folder) => void handleOpenFolderInFiles(group.key, folder)}
-                        onSetPrimary={(folderPath) =>
-                          void handleSetPrimaryFolder(group.key, group.folders, folderPath)
-                        }
-                        onRemoveFolder={(folderPath) =>
-                          void handleRemoveFolder(group.key, folderPath)
-                        }
+                        onOpenFolder={folder => void handleOpenFolderInFiles(group.key, folder)}
                       />
                     )}
 
@@ -550,41 +427,15 @@ export function WorkspaceTreeSidebar({
         )}
       </div>
 
-      <div className="ws-add-footer">
-        <button
-          type="button"
-          className="ws-add-btn"
-          data-testid="add-workspace-btn"
-          onClick={() => void handleAddWorkspaceClick()}
-        >
-          <FolderPlus size={14} />
-          <span>{t('workspace.add')}</span>
-        </button>
-        {(pickWorkspace || pickWorkspaceFolders) && (
-          <button
-            type="button"
-            className="btn ghost icon-only"
-            title={t('workspace.modalTitle')}
-            aria-label={t('workspace.modalTitle')}
-            onClick={() => setModalState({ open: true, mode: 'workspace' })}
-          >
-            <Plus size={13} />
-          </button>
-        )}
-      </div>
-
-      {modalState.open && (
+      {editing && <WorkspaceEditor {...editing} onClose={() => setEditing(undefined)} />}
+      {browsing && (
         <Suspense fallback={null}>
           <LazyMillerDirectoryModal
-            open={modalState.open}
-            mode={modalState.mode}
-            initialPath={modalState.targetRoot ?? normalizedWs?.current_root}
-            targetWorkspaceRoot={modalState.targetRoot}
-            mountedFolders={modalState.mountedFolders}
+            open mode="workspace"
+            initialPath={normalizedWs?.current_root}
             recentWorkspaces={normalizedWs?.recent_workspaces ?? []}
-            onClose={() => setModalState({ open: false, mode: 'workspace' })}
+            onClose={() => setBrowsing(false)}
             onSwitched={handleWorkspaceSwitched}
-            onWorkspaceUpdated={handleWorkspaceUpdated}
             onNotify={host.onNotify}
           />
         </Suspense>

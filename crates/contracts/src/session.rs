@@ -26,6 +26,30 @@ pub struct PresetSummaryDto {
     pub allowed_tools: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct SessionWorkspaceFolderDto {
+    pub source_root: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+/// A validated, ordered set of execution directories, primary first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct SessionWorkspaceBindingDto {
+    pub workspace_id: String,
+    pub revision: u32,
+    pub folders: Vec<SessionWorkspaceFolderDto>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[ts(
     export,
@@ -41,6 +65,9 @@ pub struct CreateSessionRequest {
     pub preset_id: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_binding: Option<SessionWorkspaceBindingDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -79,6 +106,9 @@ pub struct SessionSummaryDto {
     pub agent_preset_available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_binding: Option<SessionWorkspaceBindingDto>,
     pub pinned: bool,
     pub archived: bool,
     #[ts(type = "number")]
@@ -385,4 +415,23 @@ pub struct UploadAttachmentRequest {
     pub mime_type: String,
     #[serde(default)]
     pub data_base64: String,
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    #[test]
+    fn old_requests_remain_dynamic_and_fixed_requests_preserve_order() {
+        let old: CreateSessionRequest = serde_json::from_str("{}").unwrap();
+        assert!(old.workspace_binding.is_none());
+        let request: CreateSessionRequest = serde_json::from_value(serde_json::json!({
+            "workspace_binding":{"workspace_id":"a","revision":8,"folders":[
+                {"source_root":"/repo","path":"/wt","branch":"feat/ui","head":"0123456"},
+                {"source_root":"/docs","path":"/docs"}]}
+        }))
+        .unwrap();
+        let binding = request.workspace_binding.unwrap();
+        assert_eq!(binding.folders[0].path, "/wt");
+        assert_eq!(binding.folders[1].branch, None);
+    }
 }

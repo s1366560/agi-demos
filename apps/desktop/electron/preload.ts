@@ -29,10 +29,13 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
     ipcRenderer.invoke('desktop:set-theme-source', source),
   setLocale: (locale: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:set-locale', locale),
-  onWorkspacePicked: (cb: (workspacePath: string) => void): (() => void) => {
+  onWorkspacePicked: (cb: (workspacePath: string, selected?: string[]) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, workspacePath: unknown): void => {
       if (typeof workspacePath === 'string' && workspacePath.length > 0) {
         cb(workspacePath);
+      } else if (Array.isArray(workspacePath) && workspacePath.length &&
+        workspacePath.every(p => typeof p === 'string' && p.length > 0)) {
+        cb(workspacePath[0], workspacePath);
       }
     };
     ipcRenderer.on('desktop:workspace-picked', listener);

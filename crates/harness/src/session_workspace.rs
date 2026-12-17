@@ -3,15 +3,102 @@
 
 use std::path::{Path, PathBuf};
 
-use agistack_core::agent::session::{SessionEventPayload, SessionMetaUpdate};
-use agistack_core::ports::CoreResult;
+use agistack_core::agent::session::{
+    SessionEventPayload, SessionMetaUpdate, SessionWorkspaceBinding,
+};
+use agistack_core::ports::{CoreError, CoreResult};
 
 use crate::session_actor::{HarnessEvent, HarnessRuntime};
 use crate::session_ops::{normalize_tenant_id, WorkspaceReloadSummary};
 
 pub use agistack_workspace_policy::dev_workspace_fs::validate_session_workspace_root_syntax;
 
+/// An initial host root does not grant access to desktop session bindings.
+/// Only a versioned snapshot from the workspace provider activates them.
+#[derive(Default)]
+pub(crate) struct WorkspaceMounts {
+    roots: Vec<PathBuf>,
+    provider_active: bool,
+}
+
+impl WorkspaceMounts {
+    pub(crate) fn startup(root: Option<&Path>) -> Self {
+        Self {
+            roots: root.into_iter().map(Path::to_path_buf).collect(),
+            provider_active: false,
+        }
+    }
+}
+
 impl HarnessRuntime {
+    /// Resolve the complete binding before recording user input or invoking a model.
+    /// The first root mirrors the legacy header and durable root event.
+    pub(crate) async fn resolve_turn_workspace(
+        &self,
+        tenant: &str,
+        pinned: Option<&str>,
+        binding: Option<&SessionWorkspaceBinding>,
+    ) -> CoreResult<Vec<PathBuf>> {
+        if let Some(binding) = binding {
+            if tenant != "default"
+                || !self
+                    .workspace_mounts
+                    .read()
+                    .is_ok_and(|m| m.provider_active)
+                || binding.folders.first().map(|f| f.path.as_str()) != pinned
+            {
+                return Err(CoreError::Tool("session workspace unavailable".into()));
+            }
+            let binding = binding.clone();
+            return tokio::task::spawn_blocking(move || {
+                agistack_workspace_policy::bound_workspace_roots(&binding).map_err(CoreError::Tool)
+            })
+            .await
+            .map_err(|e| CoreError::Tool(format!("workspace verification failed: {e}")))?;
+        }
+        if let Some(path) = pinned {
+            return Ok(vec![PathBuf::from(path)]);
+        }
+        self.workspace_mounts
+            .read()
+            .map_err(|_| CoreError::Tool("workspace registry unavailable".into()))
+            .map(|mounts| mounts.roots.clone())
+    }
+
+    pub(crate) fn observe_session_workspace(
+        &self,
+        sid: &str,
+        root: &str,
+        binding: Option<&SessionWorkspaceBinding>,
+    ) {
+        if let Some(selection) = binding {
+            self.fs_observations.set_session_workspaces(
+                sid,
+                selection
+                    .folders
+                    .iter()
+                    .map(|folder| PathBuf::from(&folder.path))
+                    .collect(),
+            );
+        } else {
+            self.fs_observations.set_session_workspace(sid, root.into());
+        }
+    }
+
+    async fn require_legacy_workspace(&self, session_id: &str) -> CoreResult<()> {
+        if self
+            .persistence
+            .read_header(session_id)
+            .await?
+            .is_some_and(|h| h.workspace_binding.is_some())
+        {
+            return Err(CoreError::Plan(
+                "the session workspace is fixed at creation".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Append and persist `SessionEventPayload::WorkspaceRootChanged` idempotently while
     /// the caller ALREADY holds the per-session live turn lock from `acquire_live_slot`.
     pub(crate) async fn append_workspace_root_changed_locked(
@@ -87,6 +174,7 @@ impl HarnessRuntime {
                 .await;
         };
         let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
+        self.require_legacy_workspace(session_id).await?;
         let updated = self
             .persistence
             .update_session_meta(session_id, update, now_ms)
@@ -140,6 +228,7 @@ impl HarnessRuntime {
                 .await;
         };
         let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
+        self.require_legacy_workspace(session_id).await?;
         let updated = self
             .persistence
             .update_session_meta_for_tenant(session_id, expected_tenant, update, now_ms)
@@ -169,10 +258,10 @@ impl HarnessRuntime {
 
     /// Return the current active host-default workspace root (updated live by `switch_workspace`).
     pub fn default_workspace_root(&self) -> Option<PathBuf> {
-        self.default_workspace_roots
+        self.workspace_mounts
             .read()
             .ok()
-            .and_then(|g| g.first().cloned())
+            .and_then(|g| g.roots.first().cloned())
     }
 
     /// Return the explicit session binding only. None means ordered dynamic roots.
@@ -181,13 +270,35 @@ impl HarnessRuntime {
         session_id: &str,
         expected_tenant: &str,
     ) -> CoreResult<Option<String>> {
+        self.pinned_workspace(session_id, expected_tenant)
+            .await
+            .map(|(root, _)| root)
+    }
+
+    pub async fn pinned_workspace(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+    ) -> CoreResult<(Option<String>, Option<SessionWorkspaceBinding>)> {
         let header = self
             .verify_session_tenant(session_id, expected_tenant)
             .await?;
+        if let Some(binding) = &header.workspace_binding {
+            if binding.folders.is_empty()
+                || binding.folders.first().map(|f| &f.path) != header.workspace_root.as_ref()
+            {
+                return Err(CoreError::Storage(
+                    "invalid session workspace binding".into(),
+                ));
+            }
+            return Ok((header.workspace_root, header.workspace_binding));
+        }
         let log = self.load_session(session_id).await?;
-        Ok(log
-            .fold_workspace_root(header.workspace_root.as_deref())
-            .map(str::to_string))
+        Ok((
+            log.fold_workspace_root(header.workspace_root.as_deref())
+                .map(str::to_string),
+            None,
+        ))
     }
 
     /// Compute the effective workspace root for `session_id`:
@@ -214,8 +325,8 @@ impl HarnessRuntime {
 
     /// Provider loss must revoke the previous dynamic roots before any subsequent turn.
     pub fn clear_workspace_roots(&self) {
-        if let Ok(mut guard) = self.default_workspace_roots.write() {
-            guard.clear();
+        if let Ok(mut guard) = self.workspace_mounts.write() {
+            *guard = WorkspaceMounts::default();
             self.fs_observations.set_default_workspace(None);
             self.fs_observations.invalidate_workspace_observations();
         }
@@ -228,13 +339,25 @@ impl HarnessRuntime {
         new_root: &Path,
         additional: &[PathBuf],
     ) -> WorkspaceReloadSummary {
+        self.apply_workspace_snapshot(new_root, additional, 0)
+    }
+
+    pub fn apply_workspace_snapshot(
+        &self,
+        new_root: &Path,
+        additional: &[PathBuf],
+        revision: u32,
+    ) -> WorkspaceReloadSummary {
         let mut roots = vec![new_root.to_path_buf()];
         roots.extend_from_slice(additional);
-        if let Ok(mut guard) = self.default_workspace_roots.write() {
-            if *guard != roots {
+        if let Ok(mut guard) = self.workspace_mounts.write() {
+            if guard.roots != roots {
                 self.fs_observations.invalidate_workspace_observations();
             }
-            *guard = roots;
+            *guard = WorkspaceMounts {
+                roots,
+                provider_active: revision > 0,
+            };
         }
         self.fs_observations
             .set_default_workspace(Some(new_root.to_path_buf()));
@@ -459,5 +582,83 @@ mod tests {
                 .as_deref(),
             Some(ws_a.path().to_string_lossy().as_ref())
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_binding_stays_fixed_across_turns_and_child_sessions() {
+        use crate::subagent_tools::SubagentSpawnRequest;
+        use agistack_core::agent::session::SessionWorkspaceFolder;
+        use agistack_core::agent::subagent::SubagentMode;
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let paths = [first.path(), second.path()].map(|p| p.canonicalize().unwrap());
+        let binding = SessionWorkspaceBinding {
+            workspace_id: "workspace".into(),
+            revision: 9,
+            folders: paths
+                .iter()
+                .map(|path| SessionWorkspaceFolder {
+                    source_root: path.display().to_string(),
+                    path: path.display().to_string(),
+                    branch: None,
+                    head: None,
+                })
+                .collect(),
+        };
+        let rt = HarnessRuntime::new(
+            HarnessConfig::default(),
+            Arc::new(InMemorySessionPersistence::new()),
+            Arc::new(OneShotModel),
+        )
+        .into_arc();
+        rt.apply_workspace_snapshot(&paths[0], &paths[1..], 9);
+        assert!(rt
+            .create_bound_session_if_absent("bound", "default", None, None, binding.clone())
+            .await
+            .unwrap());
+        rt.send_message("bound", "first turn", None).await.unwrap();
+        rt.apply_workspace_snapshot(other.path(), &[], 10);
+        rt.send_message("bound", "second turn", None).await.unwrap();
+        assert_eq!(
+            rt.resolve_turn_workspace("default", paths[0].to_str(), Some(&binding))
+                .await
+                .unwrap(),
+            paths
+        );
+        assert!(rt
+            .update_session_meta(
+                "bound",
+                &SessionMetaUpdate {
+                    workspace_root: Some(other.path().display().to_string()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err());
+        for mode in [SubagentMode::Spawn, SubagentMode::Fork] {
+            let mut req = SubagentSpawnRequest::simple("bound", "child task", None, 1);
+            req.mode = mode;
+            let child = rt
+                .spawn_subagent_managed(req, Some("default"))
+                .await
+                .unwrap();
+            assert_eq!(
+                rt.pinned_workspace(&child.child_session_id, "default")
+                    .await
+                    .unwrap()
+                    .1
+                    .as_ref(),
+                Some(&binding)
+            );
+        }
+        let before = rt.load_session("bound").await.unwrap().next_seq();
+        rt.clear_workspace_roots();
+        assert!(rt.send_message("bound", "revoked", None).await.is_err());
+        rt.apply_workspace_snapshot(other.path(), &[], 11);
+        drop(second);
+        assert!(rt.send_message("bound", "missing", None).await.is_err());
+        assert_eq!(rt.load_session("bound").await.unwrap().next_seq(), before);
     }
 }

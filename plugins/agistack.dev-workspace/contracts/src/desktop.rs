@@ -92,7 +92,7 @@ pub struct FileContentResponse {
     pub folder_root: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct WorktreeDto {
@@ -102,10 +102,42 @@ pub struct WorktreeDto {
     pub bare: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct GitOptionsDto {
+    pub branches: Vec<String>,
+    pub remotes: Vec<String>,
+    // Local branch name to the full remote-tracking ref recorded by Git.
+    #[serde(default)]
+    pub upstreams: std::collections::BTreeMap<String, String>,
+    pub worktrees: Vec<WorktreeDto>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub enum WorktreeMode {
+    Existing,
+    Remote,
+    #[default]
+    New,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct CreateWorktreeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub mode: Option<WorktreeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub base_ref: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub revision: Option<u32>,

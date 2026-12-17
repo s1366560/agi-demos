@@ -104,7 +104,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
 
   it('WorkspaceTreeSidebar renders folder count, Git branch, mounted folders tray, set primary, and remove', async () => {
     act(() => {
-      useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+      useWorkspaceStore.getState().setWorkspaceInfo({...multiWorkspaceInfo, revision:17});
       useSessionStore.getState().setActiveSession('sess-1');
     });
 
@@ -113,7 +113,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       { path: '/repos/agi-demos', name: 'agi-demos', is_primary: false, git_branch: 'main' },
     ];
     const updateFoldersSpy = vi.spyOn(workspaceClient, 'updateWorkspaceFolders').mockResolvedValue({
-      current_root: '/repos/memory-cloud',
+      revision: 18, current_root: '/repos/memory-cloud',
       folders: promotedFolders,
       recent_workspaces: ['/repos/memory-cloud', '/repos/other'],
       workspaces: [
@@ -124,11 +124,6 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
         },
       ],
     });
-    const removeFolderSpy = vi.spyOn(workspaceClient, 'removeWorkspaceFolder').mockResolvedValue({
-      ...multiWorkspaceInfo,
-      folders: [multiWorkspaceInfo.folders[0]],
-    });
-
     const host = makeHost();
     render(<WorkspaceTreeSidebar sdk={testSdk('agent-runtime')} host={host} />);
 
@@ -146,25 +141,65 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       entryId: 'agistack.dev-workspace:files', contentId: 'guide', params: { folderRoot: '/repos/memory-cloud' },
     }));
 
-    // Promote secondary folder to primary
-    fireEvent.click(screen.getByRole('button', { name: /Set as primary folder: memory-cloud/i }));
-    await waitFor(() => {
-      expect(updateFoldersSpy).toHaveBeenCalledWith({
-        workspace_root: '/repos/agi-demos',
-        folders: ['/repos/memory-cloud', '/repos/agi-demos'],
-      });
+    fireEvent.click(screen.getByTestId('ws-folder-count-agi-demos'));
+    expect(screen.queryByTestId('ws-folders-tray-agi-demos')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove folder/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('ws-edit-agi-demos'));
+    fireEvent.click(screen.getByRole('button', { name: 'Set as primary folder memory-cloud' }));
+    expect(updateFoldersSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('workspace-save'));
+    await waitFor(() => expect(screen.queryByTestId('workspace-editor')).not.toBeInTheDocument());
+    expect(updateFoldersSpy).toHaveBeenCalledWith({
+      revision: 17, workspace_root: '/repos/agi-demos',
+      folders: ['/repos/memory-cloud', '/repos/agi-demos'],
     });
 
-    // Remove secondary folder (agi-demos is now secondary under memory-cloud)
-    await waitFor(() => {
-      expect(screen.getByTestId('ws-folder-row-agi-demos')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('ws-edit-memory-cloud'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove folder from workspace agi-demos' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(updateFoldersSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('ws-folder-row-agi-demos')).toBeInTheDocument();
+  });
+
+  it('keeps workspace actions above the list and edits an inactive group without activating it', async () => {
+    useWorkspaceStore.getState().setWorkspaceInfo({...multiWorkspaceInfo, revision:17});
+    const update = vi.spyOn(workspaceClient, 'updateWorkspaceFolders').mockResolvedValue({
+      ...multiWorkspaceInfo, revision: 18, workspaces: [
+        multiWorkspaceInfo.workspaces[0], { ...multiWorkspaceInfo.workspaces[1], name: 'Billing' },
+      ],
     });
-    fireEvent.click(
-      screen.getByRole('button', { name: /Remove folder from workspace: agi-demos/i }),
-    );
-    await waitFor(() => {
-      expect(removeFolderSpy).toHaveBeenCalledWith('/repos/agi-demos', '/repos/memory-cloud');
+    const switchWorkspace = vi.spyOn(workspaceClient, 'switchWorkspace');
+    render(<WorkspaceTreeSidebar sdk={testSdk('agent-runtime')} host={makeHost()} />);
+    const sidebar = screen.getByTestId('workspace-tree-sidebar');
+    expect(sidebar.querySelector('.ws-sidebar-header')).toContainElement(screen.getByTestId('add-workspace-btn'));
+    expect(sidebar.querySelector('.ws-add-footer')).toBeNull();
+    fireEvent.click(screen.getByTestId('ws-filters'));
+    fireEvent.click(screen.getByText('Flat'));
+    expect(screen.queryByTestId('ws-group-other')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('ws-filters'));
+    fireEvent.click(screen.getByText('Grouped'));
+    fireEvent.click(screen.getByTestId('ws-edit-other'));
+    fireEvent.change(screen.getByTestId('workspace-name-input'), {target: {value:'Unsaved'}});
+    fireEvent.keyDown(screen.getByTestId('workspace-name-input'), { key: 'Escape' });
+    expect(screen.queryByTestId('workspace-editor')).not.toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('ws-edit-other'));
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue('other');
+    fireEvent.change(screen.getByTestId('workspace-name-input'), {target: {value:'  Billing  '}});
+    fireEvent.click(screen.getByTestId('workspace-save'));
+    expect(await screen.findByTestId('ws-group-Billing')).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith({
+      revision: 17, workspace_root: '/repos/other', name: 'Billing', folders: ['/repos/other'],
     });
+    expect(switchWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('ws-search'));
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, {target: {value:'billing'}});
+    expect(screen.getByTestId('ws-group-Billing')).toBeInTheDocument();
+    expect(screen.queryByTestId('ws-group-agi-demos')).not.toBeInTheDocument();
+    fireEvent.keyDown(search, {key:'Escape'});
+    expect(screen.getByTestId('ws-group-agi-demos')).toBeInTheDocument();
   });
 
   it('MillerDirectoryModal stages multiple folders in workspace mode and adds folders in add-folder mode', async () => {
@@ -243,8 +278,8 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       expect(onSwitched).toHaveBeenCalledTimes(1);
     });
 
-    // Add-folder mode marks mounted folders and calls addWorkspaceFolder for new ones
-    const addFolderSpy = vi.spyOn(workspaceClient, 'addWorkspaceFolder').mockResolvedValue(multiWorkspaceInfo);
+    // Add-folder mode marks mounted folders and atomically updates workspace folders for new ones
+    const addFolderSpy = vi.spyOn(workspaceClient, 'updateWorkspaceFolders').mockResolvedValue(multiWorkspaceInfo);
     const onWorkspaceUpdated = vi.fn();
     rerender(
       <MillerDirectoryModal
@@ -268,9 +303,8 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     fireEvent.click(screen.getByTestId('miller-confirm-btn'));
     await waitFor(() => {
       expect(addFolderSpy).toHaveBeenCalledWith({
-        path: '/repos/memory-cloud',
+        folders: ['/repos/agi-demos', '/repos/memory-cloud'],
         workspace_root: '/repos/agi-demos',
-        make_primary: false,
       });
       expect(onWorkspaceUpdated).toHaveBeenCalledTimes(1);
     });
@@ -362,11 +396,11 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     const createTermSpy = vi.fn();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url === '/api/v1/p/agistack.deliverables/changes') return Response.json(changes);
+      if (url === '/api/v1/p/agistack.deliverables/changes?session_id=sess-1') return Response.json(changes);
       if (url === '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables?limit=32') {
         return Response.json([]);
       }
-      if (url === '/api/v1/p/agistack.deliverables/revert' && init?.method === 'POST') {
+      if (url === '/api/v1/p/agistack.deliverables/revert?session_id=sess-1' && init?.method === 'POST') {
         revertSpy(JSON.parse(String(init.body)));
         return Response.json({ path: 'README.md', reverted: true });
       }

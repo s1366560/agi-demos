@@ -1,3 +1,4 @@
+import { commitWorkspaceSelection } from './selection';
 import { useWorkspaceStore } from './activeWorkspace';
 import { createContext, useContext, useEffect, useMemo } from 'react';
 import type { ClientPluginProviderProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
@@ -10,7 +11,7 @@ import { createWorkspaceStore, type WorkspaceStore } from './workspaceStore';
 interface WorkspaceProviderProps extends ClientPluginProviderProps {
   store?: WorkspaceStore;
   desktop?: {
-    onWorkspacePicked?: (callback: (path: string) => void) => () => void;
+    onWorkspacePicked?: (callback: (path: string, selected?:string[]) => void) => () => void;
     onFoldersAdded?: (callback: (paths: string[]) => void) => () => void;
   };
 }
@@ -57,7 +58,7 @@ function createRuntime(sdk: PluginUiSdk, store = createWorkspaceStore()) {
 const Context = createContext<ReturnType<typeof createRuntime> | null>(null);
 export const useWorkspaceRuntime = () => useContext(Context);
 
-/** A settings entry may also be mounted without the host's provider tree. */
+/** The workspace switcher can also be mounted without the host's provider tree. */
 export function useWorkspaceSelection(sdk: PluginUiSdk) {
   const runtime = useWorkspaceRuntime();
   const store = useMemo(() => runtime?.store ?? createWorkspaceStore(), [runtime, sdk]);
@@ -89,27 +90,24 @@ export function WorkspaceProvider({
     const report = (error: unknown) => {
       if (visible()) sdk.ui.notify(String(error));
     };
-    const picked = desktop?.onWorkspacePicked?.((path) => {
+    const picked = desktop?.onWorkspacePicked?.((path, selected) => {
       if (!visible() || !path) return;
       void runtime.ensure().then(async (current) => {
         if (!current || !visible()) return;
-        const info = await runtime.client.switchWorkspace({ path, revision: current.revision });
-        if (visible()) sdk.ui.notify(folderBasename(info.current_root));
+        const result = await commitWorkspaceSelection(runtime.client, selected ?? [path], {
+          mode:'workspace', revision:current.revision,
+        });
+        if (result && visible()) sdk.ui.notify(folderBasename(result.info.current_root));
       }).catch(report);
     });
     const added = desktop?.onFoldersAdded?.((paths) => {
       if (!visible() || !paths.length) return;
       void runtime.ensure().then(async (current) => {
-        if (!current) return;
-        const workspace_root = current.current_root;
-        let revision = current.revision;
-        for (const path of paths) {
-          if (!visible()) return;
-          const next = await runtime.client.addWorkspaceFolder({
-            path, workspace_root, revision, make_primary: false,
-          });
-          revision = next.revision;
-        }
+        if (!current || !visible()) return;
+        await commitWorkspaceSelection(runtime.client, paths, {
+          mode:'add-folder', root:current.current_root, revision:current.revision,
+          mounted:new Set(current.folders.length ? current.folders.map(f => f.path) : [current.current_root]),
+        });
       }).catch(report);
     });
     return () => {

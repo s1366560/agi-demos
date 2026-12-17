@@ -222,19 +222,43 @@ pub(crate) async fn session_workspace<P: WorkspaceFolderPort>(
     let Some(primary) = roots.first() else {
         return Err(PluginHttpResponse::error(503, "workspace unavailable"));
     };
-    let (selected, pinned) = match scope.get("workspace_root") {
-        Some(Value::Null) => (roots, false),
-        Some(Value::String(path)) => {
-            let root = agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution_detailed(
+    let (selected, pinned) = if let Some(value) =
+        scope.get("workspace_binding").filter(|v| !v.is_null())
+    {
+        if !dynamic(host) || scope["tenant_id"] != "default" || scope["session_id"] != sid {
+            return Err(PluginHttpResponse::error(403, "invalid session workspace"));
+        }
+        let binding: agistack_core::agent::session::SessionWorkspaceBinding =
+            serde_json::from_value(value.clone())
+                .map_err(|_| PluginHttpResponse::error(403, "invalid session workspace"))?;
+        let paths = tokio::task::spawn_blocking(move || {
+            agistack_workspace_policy::bound_workspace_roots(&binding)
+        })
+        .await
+        .map_err(|_| PluginHttpResponse::error(503, "workspace verification failed"))?
+        .map_err(|msg| PluginHttpResponse::error(403, msg))?;
+        if paths.first().and_then(|p| p.to_str()) != scope["workspace_root"].as_str() {
+            return Err(PluginHttpResponse::error(
+                403,
+                "invalid session primary folder",
+            ));
+        }
+        (paths, true)
+    } else {
+        match scope.get("workspace_root") {
+            Some(Value::Null) => (roots, false),
+            Some(Value::String(path)) => {
+                let root = agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution_detailed(
                 std::path::Path::new(path),
                 Some(primary),
                 host.runtime_profile().eq_ignore_ascii_case("cloud"),
                 false,
             )
             .map_err(|e| PluginHttpResponse::error(403, e.to_string()))?;
-            (vec![root], true)
+                (vec![root], true)
+            }
+            _ => return Err(PluginHttpResponse::error(503, "session scope unavailable")),
         }
-        _ => return Err(PluginHttpResponse::error(503, "session scope unavailable")),
     };
     for root in &selected {
         P::mounted(root).map_err(|e| PluginHttpResponse::error(403, e))?;

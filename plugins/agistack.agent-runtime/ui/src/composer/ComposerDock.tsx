@@ -1,4 +1,6 @@
 import { SessionOptions, UsageSummary } from './SessionOptions';
+import { useAgentRuntime } from '../AgentRuntimeContext';
+import { useSessionStore } from '../sessionStore';
 import { useAgentPorts } from '../ports';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -123,6 +125,9 @@ export function ComposerDock({
   textareaRef,
 }: ComposerDockProps): React.JSX.Element {
   const { t } = useI18n();
+  const { localSession, editDraft, copyEnvironment } = useAgentRuntime();
+  const summary = useSessionStore(s => activeSessionId ? s.sessionSummaries[activeSessionId] : undefined);
+  const selection = localSession?.selection;
   const { workspace, workspaceRevision: revision, listSkills, ModelSelector, ModeToggle, TodoDock } = useAgentPorts();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -172,12 +177,12 @@ export function ComposerDock({
 
   useEffect(() => {
     setAtFiles([]);
-    if (activeMode !== 'at' || !workspace) return;
+    if (activeMode !== 'at' || !workspace || (!activeSessionId && workspace.draft && !selection)) return;
     const params = new URLSearchParams({ q: detected?.query ?? '', limit: '12' });
     if (activeSessionId) params.set('session_id', activeSessionId);
     let cancelled = false;
     const timer = setTimeout(() => {
-      void workspace.files(params)
+      void workspace.files(params,selection)
         .then((files) => {
           if (!cancelled) setAtFiles(files);
         })
@@ -189,13 +194,13 @@ export function ComposerDock({
       clearTimeout(timer);
       cancelled = true;
     };
-  }, [activeMode, activeSessionId, detected?.query, workspace, revision]);
+  }, [activeMode, activeSessionId, detected?.query, workspace, revision, selection]);
 
   useEffect(() => {
     setSkills([]);
-    if (activeMode !== 'slash') return;
+    if (activeMode !== 'slash' || (!activeSessionId && workspace?.draft && !selection)) return;
     let cancelled = false;
-    void listSkills(activeSessionId)
+    void listSkills(activeSessionId,selection)
       .then((list) => {
         if (!cancelled) setSkills(list.filter((s) => s.enabled));
       })
@@ -205,7 +210,7 @@ export function ComposerDock({
     return () => {
       cancelled = true;
     };
-  }, [activeMode, activeSessionId, listSkills, revision]);
+  }, [activeMode, activeSessionId, listSkills, revision, selection, workspace]);
 
   // Document-level drag & drop intake
   useEffect(() => {
@@ -269,7 +274,7 @@ export function ComposerDock({
       const base = buildCommandItems({ executionMode, t: (k) => t(k) })
         .filter(item => {
           if (activeMode === 'plus') return item.section === 'add' &&
-            (item.icon === 'at' ? !!workspace : !!activeSessionId);
+            (item.icon === 'at' ? !!workspace : !!activeSessionId || !!localSession);
           return item.section === 'commands' && !!slashCommands.get(item.value);
         });
       const skillItems: TriggerItem[] =
@@ -287,7 +292,7 @@ export function ComposerDock({
       return filterTriggerItems([...base, ...skillItems], query);
     }
     return [];
-  }, [activeMode, activeSessionId, atFiles, detected, executionMode, slashCommands, skills, t, workspace]);
+  }, [activeMode, activeSessionId, atFiles, detected, executionMode, slashCommands, skills, t, workspace, localSession]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -470,6 +475,14 @@ export function ComposerDock({
           </div>
         )}
 
+        {workspace?.WorkspaceSelector && (summary || localSession) &&
+          <React.Suspense fallback={null}>
+            <div data-plugin="agistack.dev-workspace">
+              <workspace.WorkspaceSelector session={summary ?? null} disabled={uploading}
+                value={selection ?? null} onChange={value => editDraft?.({selection:value})}
+                onCopy={value => copyEnvironment?.(value)}/>
+            </div>
+          </React.Suspense>}
         <div className="composer-pill">
           {unavailablePreset && <div role="alert" className="pill warn">{t('composer.missingPreset')}</div>}
           {uploadErr && <div className="pill err">{uploadErr}</div>}
@@ -596,7 +609,7 @@ export function ComposerDock({
                 <Plus size={15} />
               </button>
 
-              <ModeToggle onChangeExecutionMode={onChangeExecutionMode} />
+              <ModeToggle draftMode={localSession?.mode} onChangeExecutionMode={onChangeExecutionMode} />
               <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
               <button type="button" className={`session-action-btn permission-link ${permissionPreset ?? ''}`}
                 aria-label={permissionLabel} title={permissionLabel}
@@ -604,7 +617,7 @@ export function ComposerDock({
                 <Shield size={14} />
                 <span>{permissions}</span>
               </button>
-              {activeSessionId && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
+              {(activeSessionId || localSession) && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
                 onSelectPreset={onSelectPreset} />}
               <UsageSummary snapshot={snapshot} />
               <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />

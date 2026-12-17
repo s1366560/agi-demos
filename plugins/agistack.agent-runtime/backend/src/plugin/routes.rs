@@ -41,6 +41,7 @@ fn session_summary(header: SessionHeader, presets: &PresetCatalog) -> SessionSum
         agent_preset: header.agent_preset,
         agent_preset_available,
         workspace_root: header.workspace_root,
+        workspace_binding: header.workspace_binding.map(Into::into),
         pinned: header.pinned,
         archived: header.archived,
         created_at_ms: header.created_at_ms,
@@ -157,11 +158,13 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let api = host.clone();
             host.routes_register(
                 "POST",
                 "/sessions",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let api = api.clone();
                     async move {
                         let body: CreateSessionRequest = match req.json_body_or_default() {
                             Ok(v) => v,
@@ -200,8 +203,28 @@ impl AgentRuntimePlugin {
                             }
                         };
                         let owner_tenant = normalize_tenant_id(&req.principal.tenant_id);
-                        match rt
-                            .create_session_header_if_absent_for_tenant(
+                        let result = if let Some(selection) = body.workspace_binding {
+                            let binding = match super::workspace::resolve_binding(
+                                &api,
+                                &req.principal,
+                                selection,
+                                workspace_root.as_deref(),
+                            )
+                            .await
+                            {
+                                Ok(binding) => binding,
+                                Err(resp) => return resp,
+                            };
+                            rt.create_bound_session_if_absent(
+                                &session_id,
+                                &owner_tenant,
+                                title,
+                                preset_id,
+                                binding,
+                            )
+                            .await
+                        } else {
+                            rt.create_session_header_if_absent_for_tenant(
                                 &session_id,
                                 &owner_tenant,
                                 title,
@@ -209,7 +232,8 @@ impl AgentRuntimePlugin {
                                 workspace_root,
                             )
                             .await
-                        {
+                        };
+                        match result {
                             Ok(true) => {
                                 PluginHttpResponse::ok_json(&json!({ "session_id": session_id }))
                             }

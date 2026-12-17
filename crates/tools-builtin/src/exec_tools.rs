@@ -242,6 +242,8 @@ pub async fn tool_bash_with_root_options(
 struct WorktreeArgs {
     action: String,
     #[serde(default)]
+    folder_root: Option<String>,
+    #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     branch: Option<String>,
@@ -271,10 +273,43 @@ pub async fn tool_worktree_with_options(
     sandbox_mode: SandboxMode,
     subprocess: Option<&dyn SubprocessPort>,
 ) -> CoreResult<String> {
+    let root = tokio::fs::canonicalize(workspace)
+        .await
+        .map_err(|err| CoreError::Tool(format!("invalid worktree folder: {err}")))?;
+    tool_worktree_with_roots(&[root], input_json, sandbox_mode, subprocess).await
+}
+
+/// Never let Git discover a repository above a selected plain folder. The
+/// subprocess receives only its own mount, with no additional writable paths.
+pub(crate) async fn tool_worktree_with_roots(
+    roots: &[PathBuf],
+    input_json: &str,
+    sandbox_mode: SandboxMode,
+    subprocess: Option<&dyn SubprocessPort>,
+) -> CoreResult<String> {
     let args: WorktreeArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid worktree args: {e}")))?;
-
-    let mut git_args = hardened_git_args(["worktree"]);
+    let labeled = crate::workspace_roots::workspace_root_labels(roots);
+    let selected = match args.folder_root.as_deref() {
+        Some(raw) => labeled
+            .iter()
+            .find(|(label, root)| raw == label || root.to_str() == Some(raw)),
+        None => labeled.first(),
+    }
+    .ok_or_else(|| CoreError::Tool("worktree folder_root is not a workspace mount".into()))?;
+    let workspace = &selected.1;
+    if tokio::fs::canonicalize(workspace).await.as_ref().ok() != Some(workspace) {
+        return Err(CoreError::Tool(
+            "worktree folder unavailable or changed".into(),
+        ));
+    }
+    let metadata = tokio::fs::symlink_metadata(workspace.join(".git")).await;
+    if !metadata.is_ok_and(|m| m.is_file() || m.is_dir()) {
+        return Err(CoreError::Tool(
+            "selected folder is not a Git checkout".into(),
+        ));
+    }
+    let mut git_args = hardened_git_args(["--git-dir=.git", "--work-tree=.", "worktree"]);
     let effective_mode = match args.action.as_str() {
         "list" => {
             git_args.push("list".into());
@@ -456,6 +491,7 @@ mod tests {
             assert_eq!(recorded[0].timeout_ms, 5000);
         }
 
+        std::fs::create_dir(ws.path().join(".git")).unwrap();
         let mock_git = RecordingSubprocess {
             seen: Mutex::new(Vec::new()),
             response: SubprocessOutput {
@@ -487,6 +523,92 @@ mod tests {
         for (i, expected) in HARDENED_GIT_ARGS.iter().enumerate() {
             assert_eq!(git_reqs[0].args[i], *expected);
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_worktree_tool_limits_command_to_one_selected_mount() {
+        use crate::{BuiltinToolCallOptions, BuiltinToolsHost};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let roots = [root.join("a"), root.join("b")];
+        for path in &roots {
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+        }
+        let host = BuiltinToolsHost::new(&root, "default");
+        let git = RecordingSubprocess {
+            seen: Mutex::new(Vec::new()),
+            response: SubprocessOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                timed_out: false,
+                cancelled: false,
+                duration_ms: 1,
+                backend: "test".into(),
+                denial: None,
+            },
+        };
+        let invoke = async |input: serde_json::Value| {
+            host.call_with_roots(
+                "worktree",
+                &input.to_string(),
+                &roots,
+                BuiltinToolCallOptions {
+                    subprocess: Some(&git),
+                    ..Default::default()
+                },
+            )
+            .await
+        };
+        invoke(json!({"action":"list"})).await.unwrap();
+        invoke(json!({"action":"list","folder_root":"b"}))
+            .await
+            .unwrap();
+        invoke(json!({"action":"add","folder_root":roots[1],"path":"topic"}))
+            .await
+            .unwrap();
+        for invalid in [
+            root.clone(),
+            roots[0].join(".git"),
+            PathBuf::from("a/../b"),
+            PathBuf::from(""),
+        ] {
+            assert!(invoke(json!({"action":"list","folder_root":invalid}))
+                .await
+                .is_err());
+        }
+        assert!(
+            invoke(json!({"action":"remove","folder_root":"b","path":roots[0]}))
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir(roots[1].join(".git")).unwrap();
+        assert!(invoke(json!({"action":"list","folder_root":"b"}))
+            .await
+            .is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&roots[1]).unwrap();
+            std::os::unix::fs::symlink(&roots[0], &roots[1]).unwrap();
+            assert!(invoke(json!({"action":"list","folder_root":"b"}))
+                .await
+                .is_err());
+        }
+        let requests = git.seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(Path::new(&requests[0].workspace_root), roots[0]);
+        assert_eq!(requests[1].mode, SandboxMode::ReadOnly);
+        for request in &requests[1..] {
+            assert_eq!(Path::new(&request.workspace_root), roots[1]);
+            assert!(request.args.iter().any(|arg| arg == "--git-dir=.git"));
+            assert!(request.writable_paths.is_empty());
+        }
+        assert_eq!(
+            Path::new(requests[2].args.last().unwrap()),
+            roots[1].join("topic")
+        );
     }
 
     #[tokio::test]

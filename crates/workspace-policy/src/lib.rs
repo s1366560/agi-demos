@@ -1,12 +1,15 @@
 //! Shared directory policy used at admission and before every execution.
+mod binding;
+pub use binding::bound_workspace_roots;
 pub mod dev_workspace_auth;
 pub mod dev_workspace_fs;
+pub mod git;
 
 use agistack_core::ports::{CoreError, CoreResult};
 #[cfg(feature = "in-host")]
 mod dispatch;
 #[cfg(feature = "in-host")]
-pub use dispatch::resolve_call_roots;
+pub use dispatch::{resolve_call_roots, resolve_scoped_call_roots};
 
 /// Bind a turn to its ordered workspace grants without disclosing mount paths
 /// on the event bus. A digest is a consistency check, never an authorization.

@@ -37,7 +37,6 @@ pub mod turn_executor;
 mod workspace_model;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
@@ -67,6 +66,7 @@ use crate::runtime::approval_broker::{ApprovalBroker, ApprovalLedger, PendingApp
 use crate::runtime::snapshot::HarnessApprovalNotifier;
 use crate::runtime::subagent_coordinator::SubagentCoordinator;
 use crate::session_ops::normalize_tenant_id;
+use crate::session_workspace::WorkspaceMounts;
 use crate::supervisor::LlmSupervisor;
 
 pub use crate::runtime_types::{HarnessConfig, HarnessEvent};
@@ -75,7 +75,7 @@ pub use crate::runtime_types::{HarnessConfig, HarnessEvent};
 /// Single-mode EventBus architecture: zero direct feature-service coupling.
 pub struct HarnessRuntime {
     pub(crate) config: HarnessConfig,
-    pub(crate) default_workspace_roots: RwLock<Vec<PathBuf>>,
+    pub(crate) workspace_mounts: RwLock<WorkspaceMounts>,
     pub(crate) persistence: Arc<dyn SessionPersistencePort>,
     pub(crate) session_leases: Option<Arc<dyn SessionLeasePort>>,
     pub(crate) lease_owner_id: String,
@@ -132,7 +132,7 @@ impl HarnessRuntime {
             .default_workspace_root
             .as_ref()
             .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
-        let default_workspace_roots = RwLock::new(initial_root.iter().cloned().collect());
+        let workspace_mounts = RwLock::new(WorkspaceMounts::startup(initial_root.as_deref()));
         let fs_observations = FsObservationPolicy::new(initial_root);
         let repeat_tool_policy = RepeatToolReminderPolicy::new(2);
         let actors = Arc::new(SessionActorRegistry::new(
@@ -162,7 +162,7 @@ impl HarnessRuntime {
 
         Self {
             config,
-            default_workspace_roots,
+            workspace_mounts,
             persistence,
             session_leases: None,
             lease_owner_id: format!("host-{}", uuid::Uuid::new_v4().simple()),

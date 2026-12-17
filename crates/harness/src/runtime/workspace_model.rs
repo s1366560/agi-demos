@@ -3,7 +3,7 @@
 use super::{
     prompt_assembler::RUNTIME_REMINDER_PRODUCER, step_hooks::DynamicEventBusToolStepProvider,
 };
-use crate::event_bridge::collect_scoped_prompt_sections;
+use crate::event_bridge::collect_bound_prompt_sections;
 use agistack_core::agent::{
     loop_driver::{LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort},
     session::{
@@ -23,6 +23,7 @@ pub(super) struct WorkspaceModel {
     bus: HostEventBus,
     root: Option<String>,
     digest: Option<String>,
+    binding: Option<Arc<agistack_core::agent::session::SessionWorkspaceBinding>>,
     legacy_reminders: BTreeSet<SessionSeq>,
 }
 
@@ -56,6 +57,7 @@ impl WorkspaceModel {
             bus,
             root: step.effective_workspace_root.clone(),
             digest: step.workspace_snapshot.clone(),
+            binding: step.workspace_binding.clone(),
             legacy_reminders,
         })
     }
@@ -91,14 +93,14 @@ impl WorkspaceModel {
         let Some(root) = self.root.as_deref() else {
             return messages;
         };
-        let sections = collect_scoped_prompt_sections(
+        let sections = collect_bound_prompt_sections(
             &self.bus,
             &self.session_id,
             &self.principal,
             "workspace",
             turn,
             step,
-            (Some(root), self.digest.as_deref()),
+            (Some(root), self.digest.as_deref(), self.binding.as_ref()),
         )
         .await;
         if !sections.is_empty() {

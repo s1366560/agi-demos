@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.plan-todo"
 name = "Plan Mode & Todo Checklist"
-version = "0.2.3"
+version = "0.2.4"
 description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
 category = "workflow"
 keywords = ["plan", "todo", "checklist", "approval", "workflow"]

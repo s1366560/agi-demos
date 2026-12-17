@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
-version = "0.2.3"
+version = "0.2.4"
 description = "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
 category = "developer-tools"
 keywords = ["workspace", "terminal", "pty", "worktree", "files"]
@@ -213,28 +213,12 @@ auth = "required"
 permission = "agistack.dev-workspace:exec"
 description = "Stream interactive PTY terminal over WebSocket"
 
-[settings]
-placement = "settings"
-category = "workspace"
-schema = { type = "object", properties = {} }
-
 [[ui.views]]
 id = "terminal"
 title = "Terminals"
 description = "Embedded PTY shells, Git worktrees, and workspace switcher"
 icon = "terminal"
 nav_group = "workspace"
-order = 30
-chrome = "standard"
-renderer = "client_module"
-entry = "ui/client.mjs"
-
-[ui.settings_view]
-id = "workspace-folders"
-title = "Workspace folders"
-description = "Add, remove and reorder workspace folders."
-icon = "folder"
-nav_group = "settings"
 order = 30
 chrome = "standard"
 renderer = "client_module"

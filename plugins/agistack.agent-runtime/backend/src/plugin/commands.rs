@@ -64,11 +64,16 @@ impl AgentRuntimePlugin {
                         };
                         let mut answer = json!({ "session_id":sid,"tenant_id":owner });
                         if req.include_workspace {
-                            let pinned = rt
-                                .pinned_workspace_root(sid, &owner)
+                            let (pinned, binding) = rt
+                                .pinned_workspace(sid, &owner)
                                 .await
                                 .map_err(|e| RuntimeError::Other(e.to_string()))?;
                             answer["workspace_root"] = json!(pinned);
+                            if let Some(binding) = binding {
+                                answer["workspace_binding"] = json!(
+                                    agistack_contracts::SessionWorkspaceBindingDto::from(binding)
+                                );
+                            }
                         }
                         Ok(answer)
                     })

@@ -98,23 +98,18 @@ impl HarnessRuntime {
             allowed_tools_override,
             max_steps_override,
         } = req;
-        let (verified_tenant, broadcast_tenant, header_workspace_root) =
-            if let Some(expected) = expected_tenant {
-                let hdr = self.verify_session_tenant(session_id, expected).await?;
-                let norm = normalize_tenant_id(expected);
-                (Some(norm.clone()), Some(norm), hdr.workspace_root)
-            } else {
-                let hdr = self.persistence.read_header(session_id).await?;
-                let tenant = hdr
-                    .as_ref()
-                    .map(|h| normalize_tenant_id(&h.tenant_id))
-                    .unwrap_or_else(|| "default".to_string());
-                let ws = hdr.and_then(|h| h.workspace_root);
-                (None, Some(tenant), ws)
-            };
-        let session_tenant_id = broadcast_tenant
-            .clone()
+        let header = match expected_tenant {
+            Some(tenant) => Some(self.verify_session_tenant(session_id, tenant).await?),
+            None => self.persistence.read_header(session_id).await?,
+        };
+        let verified_tenant = expected_tenant.map(normalize_tenant_id);
+        let session_tenant_id = header
+            .as_ref()
+            .map(|h| normalize_tenant_id(&h.tenant_id))
             .unwrap_or_else(|| "default".to_string());
+        let broadcast_tenant = Some(session_tenant_id.clone());
+        let header_workspace_root = header.as_ref().and_then(|h| h.workspace_root.as_deref());
+        let workspace_binding = header.as_ref().and_then(|h| h.workspace_binding.as_ref());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
         let (turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
@@ -137,15 +132,16 @@ impl HarnessRuntime {
         }
 
         let mut session = self.load_session(session_id).await?;
-        let pinned = session.fold_workspace_root(header_workspace_root.as_deref());
-        let roots = match pinned {
-            Some(path) => vec![std::path::PathBuf::from(path)],
-            None => self.default_workspace_roots.read()
-                .map_err(|_| CoreError::Tool("workspace registry unavailable".into()))?.clone(),
-        };
+        let pinned = session.fold_workspace_root(header_workspace_root);
+        let roots = self.resolve_turn_workspace(&session_tenant_id, pinned, workspace_binding).await?;
         let effective_workspace_root = roots.first().map(|p| p.to_string_lossy().into_owned());
-        let workspace_snapshot = (pinned.is_none() && !roots.is_empty())
-            .then(|| workspace_snapshot_digest(&roots)).transpose()?;
+        let workspace_snapshot = if workspace_binding.is_some() {
+            Some(format!("bound:{}", workspace_snapshot_digest(&roots)?))
+        } else if pinned.is_none() && !roots.is_empty() {
+            Some(workspace_snapshot_digest(&roots)?)
+        } else {
+            None
+        };
         self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
         self.fs_observations.set_session_workspaces(session_id, roots);
 
@@ -169,7 +165,7 @@ impl HarnessRuntime {
                     preset: &preset,
                     prompt,
                     source: &source,
-                    header_workspace_root: header_workspace_root.as_deref(),
+                    header_workspace_root,
                     now_ms,
                 },
             )
@@ -271,6 +267,7 @@ impl HarnessRuntime {
             tool_principal: tool_principal.clone(),
             effective_workspace_root,
             workspace_snapshot,
+            workspace_binding: workspace_binding.cloned().map(Arc::new),
             can_spawn_subagents: preset.can_spawn && depth < effective_max_spawn_depth,
             allowed_patterns,
             concurrency_safe_tools: self.config.concurrency_safe_tools.clone(),
@@ -408,7 +405,7 @@ impl HarnessRuntime {
         slot.set_turn_running(false);
         std::sync::atomic::fence(Ordering::SeqCst);
 
-        let active_tenant = broadcast_tenant.as_deref().unwrap_or("default");
+        let active_tenant = tool_step_provider.session_tenant_id.as_str();
         let mut post_turn_next_step = false;
         let mut flushed_first = false;
         loop {
@@ -610,12 +607,7 @@ impl HarnessRuntime {
                 )));
             }
         } else {
-            let existing = self
-                .persistence
-                .read_header(session_id)
-                .await
-                .ok()
-                .flatten();
+            let existing = self.persistence.read_header(session_id).await?;
             let title = existing
                 .as_ref()
                 .and_then(|h| h.title.clone())
@@ -642,6 +634,7 @@ impl HarnessRuntime {
                     agent_preset: Some(preset.id.clone()),
                     title,
                     workspace_root: existing.as_ref().and_then(|h| h.workspace_root.clone()),
+                    workspace_binding: existing.as_ref().and_then(|h| h.workspace_binding.clone()),
                     pinned: existing.as_ref().is_some_and(|h| h.pinned),
                     archived: existing.as_ref().is_some_and(|h| h.archived),
                     created_at_ms: existing.as_ref().map_or(now_ms, |h| h.created_at_ms),

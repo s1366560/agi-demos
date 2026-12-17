@@ -13,7 +13,14 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
   assert.equal(initial.current_root, root);
   const tree = page.getByTestId('workspace-tree-sidebar');
   const group = tree.getByTestId('ws-group-' + path.basename(root));
+  // A new installation now opens a local draft. Seed a persisted conversation
+  // for the export checks without sending traffic to the scripted Bot model.
+  const { session_id } = await api(page, 'p/agistack.agent-runtime/sessions', {
+    title: 'Workspace verification', preset_id: null, workspace_root: root,
+  });
+  await page.reload();
   await group.locator('.ws-group-header.current').waitFor();
+  await group.getByTestId('session-item-' + session_id).locator('.ws-session-main').click();
   const actions = page.locator('.chat-topbar').getByRole('button', { name: 'Session actions' });
   await actions.click();
   const markdown = page.getByRole('link', { name: 'Export Markdown' });
@@ -38,7 +45,8 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
     assert.equal(response.status(), 200, 'Workspace switch rejected');
   };
   if (kind === 'electron') {
-    await tree.locator('.ws-add-footer .icon-only').click();
+    await tree.getByTestId('ws-filters').click();
+    await page.getByTestId('ws-browse-workspace').click();
   } else {
     await tree.getByTestId('add-workspace-btn').click();
   }
@@ -50,14 +58,21 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
   assert.equal(await picker.locator('.miller-stage-chip').count(), 2);
   await switchVia(picker.getByTestId('miller-confirm-btn'));
   await picker.waitFor({ state: 'hidden' });
-  await tree.getByTestId('ws-folder-row-review-beta').waitFor();
+  const selectedGroup = tree.getByTestId('ws-group-review-alpha');
+  await selectedGroup.locator('.ws-group-header.current').waitFor();
+  await selectedGroup.locator('.ws-group-switch').hover();
+  await selectedGroup.getByTestId('ws-edit-review-alpha').click();
+  const editor = page.getByTestId('workspace-editor');
+  await editor.getByRole('button', { name: 'Remove folder from workspace review-beta', exact: true }).waitFor();
+  await shot('workspace-folders');
+  await page.keyboard.press('Escape');
+  await editor.waitFor({ state:'hidden' });
   const selected = await info();
   assert(selected.workspace_id && Number.isInteger(selected.revision));
   assert.equal(selected.current_root, folders[0]);
   assert.deepEqual(selected.folders.map(f => f.path), folders);
   assert.deepEqual(selected.folders.map(f => f.is_primary), [true, false]);
   assert.equal(await composer.inputValue(), draft);
-  await shot('workspace-folders');
 
   await page.getByTestId('open-bot-workspace').click();
   const bot = page.locator('.bot-app');
@@ -73,7 +88,7 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
   await back.click();
   await bot.waitFor({ state: 'hidden' });
   assert.equal(await composer.inputValue(), draft);
-  await switchVia(group.locator('.ws-group-toggle'));
+  await switchVia(group.locator('.ws-group-switch'));
   await group.locator('.ws-group-header.current').waitFor();
   const restored = await info();
   assert.equal(restored.workspace_id, initial.workspace_id);
@@ -82,10 +97,9 @@ module.exports = async function exerciseWorkspace(page, kind, workspace, api, sh
   assert.deepEqual(restored.folders, initial.folders);
   assert.equal(await composer.inputValue(), draft);
   await composer.fill(before);
-  const [created] = await Promise.all([
-    page.waitForResponse(r => r.url().endsWith('/agistack.agent-runtime/sessions') && r.request().method() === 'POST'),
-    newSession(),
-  ]);
-  assert.equal(created.status(), 200);
+  const beforeNew = await sessions();
+  await newSession();
+  await page.getByTestId('environment-workspace').waitFor();
+  assert.deepEqual(await sessions(),beforeNew, 'New draft created an empty server session');
   console.log(kind, 'Multi-root switch, stable revisions, draft preservation and active menu dispatch verified.');
 };

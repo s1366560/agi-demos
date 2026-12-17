@@ -84,24 +84,10 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
                             .query_param("limit")
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(200);
-                        let mut roots = match checked_roots(&s) {
+                        let roots = match scoped_roots::<P>(&s, &api, &req).await {
                             Ok(roots) => roots,
                             Err(resp) => return resp,
                         };
-                        if let Some(sid) = req.query_param("session_id") {
-                            roots = match crate::workspace_sync::session_roots::<P>(
-                                &api,
-                                roots,
-                                &req.principal,
-                                sid,
-                                false,
-                            )
-                            .await
-                            {
-                                Ok(roots) => roots,
-                                Err(resp) => return resp,
-                            };
-                        }
                         let labeled = workspace_folder_labels(&roots);
                         PluginHttpResponse::ok_json(&P::list_files(&labeled, query, limit))
                     }
@@ -123,24 +109,10 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
                         let max_bytes = req
                             .query_param("max_bytes")
                             .and_then(|v| v.parse::<usize>().ok());
-                        let mut roots = match checked_roots(&s) {
+                        let roots = match scoped_roots::<P>(&s, &api, &req).await {
                             Ok(roots) => roots,
                             Err(resp) => return resp,
                         };
-                        if let Some(sid) = req.query_param("session_id") {
-                            roots = match crate::workspace_sync::session_roots::<P>(
-                                &api,
-                                roots,
-                                &req.principal,
-                                sid,
-                                false,
-                            )
-                            .await
-                            {
-                                Ok(roots) => roots,
-                                Err(resp) => return resp,
-                            };
-                        }
                         match read_workspace_file_content_in_roots(
                             &roots,
                             target,
@@ -181,4 +153,23 @@ impl<P: DesktopPort> PluginFactory for DevWorkspaceFactory<P> {
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(DevWorkspacePlugin::<P>::new(self.workspace_root.clone()))
     }
+}
+
+async fn scoped_roots<P: DesktopPort>(
+    state: &Arc<RwLock<WorkspaceRegistryState<P>>>,
+    api: &ScopedHostApi,
+    req: &agistack_plugin_sdk::native::PluginHttpRequest,
+) -> Result<Vec<PathBuf>, PluginHttpResponse> {
+    if let Some(sid) = req.query_param("session_id") {
+        let roots = state
+            .read()
+            .map_err(|_| PluginHttpResponse::error(503, "workspace unavailable"))?
+            .active_roots();
+        return crate::workspace_sync::session_roots::<P>(api, roots, &req.principal, sid, false)
+            .await;
+    }
+    if let Some(selection) = req.query_param("selection") {
+        return crate::routes::selection_roots::<P>(state, &req.principal, selection).await;
+    }
+    checked_roots(state)
 }

@@ -1,12 +1,14 @@
 //! Desktop owns its scoped settings, including upgrades from path-keyed profiles.
 use std::sync::Arc;
 
+use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
 use agistack_dev_workspace_contracts::{
     TOPIC_WORKSPACE_SNAPSHOT as SNAPSHOT, TOPIC_WORKSPACE_SWITCHED,
 };
 use agistack_plugin_sdk::native::{
     PluginHttpResponse, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
 };
+use serde_json::json;
 
 use super::WorkspaceRoutes;
 use crate::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
@@ -35,6 +37,29 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             reason: "desktop workspace requires platform authorization".into(),
                         });
                     }
+                    if let Some(value) = env.payload.get("selection") {
+                        if !matches!(
+                            env.source_plugin.as_str(),
+                            AGENT_RUNTIME_PLUGIN_ID | "agistack.skills-rules"
+                        ) {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: env.source_plugin,
+                                capability: SNAPSHOT.into(),
+                                reason: "workspace selection caller denied".into(),
+                            });
+                        }
+                        let Ok(selection) = serde_json::from_value(value.clone()) else {
+                            return Ok(
+                                json!({"status": 400, "error": "invalid workspace selection"}),
+                            );
+                        };
+                        return Ok(
+                            match super::selection::resolve(&registry, selection).await {
+                                Ok(binding) => json!({"binding": binding}),
+                                Err((status, error)) => json!({"status": status, "error": error}),
+                            },
+                        );
+                    }
                     let state = registry.read().map_err(|_| poison())?;
                     for root in state.active_roots() {
                         P::mounted(&root).map_err(RuntimeError::Other)?;
@@ -52,7 +77,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
         host: &ScopedHostApi,
         principal: &PrincipalContext,
         revision: Option<u32>,
-        update: impl FnOnce(&mut WorkspaceRegistryState<P>) -> Result<bool, String>,
+        update: impl FnOnce(&mut WorkspaceRegistryState<P>) -> Result<bool, (u16, String)>,
     ) -> PluginHttpResponse {
         if !principal.is_platform_superadmin() || principal.tenant_id != "default" {
             return PluginHttpResponse::error(403, "workspace changes require platform superadmin");
@@ -71,10 +96,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
         next.revision = revision;
         let active = match update(&mut next) {
             Ok(active) => active,
-            Err(msg) if msg == "workspace primary conflict" => {
-                return PluginHttpResponse::error(409, msg)
-            }
-            Err(msg) => return PluginHttpResponse::error(400, msg),
+            Err((code, msg)) => return PluginHttpResponse::error(code, msg),
         };
         let roots = next.active_roots();
         if active {

@@ -1,5 +1,5 @@
 //! Single-file SQLite schema validation (`PRAGMA application_id`) and
-//! transactional incremental `PRAGMA user_version` migrations up to v9.
+//! transactional incremental `PRAGMA user_version` migrations up to v10.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ pub(crate) use crate::schema_preflight::{preflight_file, validate_existing_db};
 pub const AGISTACK_APPLICATION_ID: u32 = 0x4147_4953;
 
 /// Latest SQLite schema version supported by this binary.
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 const CONNECTION_PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -434,6 +434,18 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
         }
     }
 
+    if version < 10 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v10 migration: {e}")))?;
+        if !migration_advanced(&tx, 9)? {
+            ensure_session_header_columns(&tx, &["workspace_binding"])?;
+            tx.pragma_update(None, "user_version", 10)
+                .map_err(|e| CoreError::Storage(format!("set sqlite schema version: {e}")))?;
+            tx.commit()
+                .map_err(|e| CoreError::Storage(format!("commit sqlite v10 migration: {e}")))?;
+        }
+    }
     Ok(())
 }
 
@@ -470,6 +482,10 @@ fn ensure_session_header_columns(tx: &Transaction<'_>, needed: &[&str]) -> CoreR
         (
             "workspace_root",
             "ALTER TABLE session_headers ADD COLUMN workspace_root TEXT",
+        ),
+        (
+            "workspace_binding",
+            "ALTER TABLE session_headers ADD COLUMN workspace_binding TEXT",
         ),
         (
             "pinned",

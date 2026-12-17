@@ -5,7 +5,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./settings": "./src/WorkspaceFoldersSettingsCard.tsx",
     "./folders": "./src/folders.tsx",
     "./runtime": "./src/runtime.ts",
     "./picker": "./src/workspace/MillerDirectoryModal.tsx",

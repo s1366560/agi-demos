@@ -49,7 +49,7 @@ export async function exerciseSettings(page, app) {
     assert.equal(await modal.getByTestId('unified-settings-assembler').count(), 0);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
     if (theme !== 'system') assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
-    assert.equal(await modal.getByTestId('settings-cat-workspace').count(), app ? 1 : 0);
+    assert.equal(await modal.getByTestId('settings-cat-workspace').count(), 0);
     assert.equal(await modal.getByTestId('settings-cat-extensions').count(), 0);
     assert.equal(await modal.getByTestId('settings-cat-skills-mcp').count(), 0);
     assert.ok(await modal.evaluate(el => el.clientWidth >= el.scrollWidth && el.getBoundingClientRect().left >= 0));

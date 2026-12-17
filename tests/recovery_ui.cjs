@@ -75,8 +75,8 @@ async function login(page) {
 }
 async function session(page) {
   await page.locator(editor).waitFor();
-  const title = page.locator('.session-title-chip[data-session-id]');
-  await title.waitFor();
+  const title = page.locator('.session-title-chip');
+  await page.locator('.session-title-chip[data-session-id], [data-testid="workspace-environment"]').first().waitFor();
   return title.getAttribute('data-session-id');
 }
 async function restored(page,text) {

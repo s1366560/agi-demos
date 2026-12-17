@@ -75,6 +75,7 @@ fn make_header(sid: &str, tenant: &str, ts: u64) -> SessionHeader {
         agent_preset: Some("builtin:all-access".into()),
         title: Some(format!("Title {sid}")),
         workspace_root: Some("/ws/root".into()),
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms: ts,
@@ -197,7 +198,17 @@ async fn pg_session_store_full_20_method_and_lease_fencing_parity() {
     let reservations = store.spill_reservations();
 
     // Create headers for two tenants atomically.
-    let h_a = make_header("sess-a", "tenant-a", 1_000);
+    let mut h_a = make_header("sess-a", "tenant-a", 1_000);
+    h_a.workspace_binding = Some(agistack_core::agent::session::SessionWorkspaceBinding {
+        workspace_id: "project".into(),
+        revision: 23,
+        folders: vec![agistack_core::agent::session::SessionWorkspaceFolder {
+            source_root: "/project".into(),
+            path: "/ws/root".into(),
+            branch: Some("feature".into()),
+            head: Some("abc".into()),
+        }],
+    });
     let h_b = make_header("sess-b", "tenant-b", 2_000);
     assert!(sessions.create_header_if_absent(&h_a).await.unwrap());
     assert!(!sessions.create_header_if_absent(&h_a).await.unwrap());
@@ -261,6 +272,29 @@ async fn pg_session_store_full_20_method_and_lease_fencing_parity() {
     // Fork + fork-safe delete + no duplicate FTS hits on forked child.
     assert!(sessions
         .fork_session_zero_copy_for_tenant("sess-a", "tenant-a", "sess-a-fork", 2, 3_000)
+        .await
+        .unwrap());
+    assert_eq!(
+        sessions
+            .read_header("sess-a-fork")
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_binding,
+        h_a.workspace_binding
+    );
+    assert!(!sessions
+        .update_session_meta_for_tenant(
+            "sess-a-fork",
+            "tenant-a",
+            &SessionMetaUpdate {
+                workspace_root: Some("/other".into()),
+                title: None,
+                pinned: None,
+                archived: None,
+            },
+            3_100
+        )
         .await
         .unwrap());
     let fork_evs = sessions.load_events("sess-a-fork").await.unwrap();

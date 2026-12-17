@@ -300,7 +300,7 @@ impl SessionPersistencePort for PgSessionStore {
         let rows = if let Some(ref scope) = self.tenant_scope {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
-                        inherited_event_count, agent_preset, title, workspace_root,
+                        inherited_event_count, agent_preset, title, workspace_root, workspace_binding,
                         pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
                  WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3",
@@ -313,7 +313,7 @@ impl SessionPersistencePort for PgSessionStore {
         } else {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
-                        inherited_event_count, agent_preset, title, workspace_root,
+                        inherited_event_count, agent_preset, title, workspace_root, workspace_binding,
                         pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
                  WHERE project_id = $1 AND session_id = $2
@@ -329,7 +329,7 @@ impl SessionPersistencePort for PgSessionStore {
         if rows.len() > 1 {
             return Err(CoreError::Storage("ambiguous project session".into()));
         }
-        Ok(rows.first().map(header_from_row))
+        rows.first().map(header_from_row).transpose()
     }
 
     async fn write_header(&self, header: &SessionHeader) -> CoreResult<()> {
@@ -486,7 +486,7 @@ impl SessionPersistencePort for PgSessionStore {
         let rows = if let Some(ref scope) = self.tenant_scope {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
-                        inherited_event_count, agent_preset, title, workspace_root,
+                        inherited_event_count, agent_preset, title, workspace_root, workspace_binding,
                         pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers
                  WHERE tenant_id = $1 AND project_id = $2 AND visibility=''
@@ -499,7 +499,7 @@ impl SessionPersistencePort for PgSessionStore {
         } else {
             sqlx::query(
                 "SELECT session_id, tenant_id, format_version, parent_session_id,
-                        inherited_event_count, agent_preset, title, workspace_root,
+                        inherited_event_count, agent_preset, title, workspace_root, workspace_binding,
                         pinned, archived, created_at_ms, updated_at_ms, visibility
                  FROM session_headers h
                  WHERE project_id = $1 AND visibility=''
@@ -514,6 +514,6 @@ impl SessionPersistencePort for PgSessionStore {
         }
         .map_err(|e| CoreError::Storage(format!("pg list session headers: {e}")))?;
 
-        Ok(rows.iter().map(header_from_row).collect())
+        rows.iter().map(header_from_row).collect()
     }
 }
