@@ -407,7 +407,9 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
     let (_kernel, _harness, pm, catalogs) =
         build_harness_and_pm(tmp.path(), model, PermissionPreset::FullAccess).await;
 
-    // 1. Install official declarative Release Pack bundle.
+    // Keep this snapshot on the embedded Release Pack. A remote market can
+    // otherwise shadow the fixture with a different published version.
+    pm.replace_indexes(vec![]).unwrap();
     let t = pm
         .enqueue_install(PluginInstallRequest {
             spec: "agistack-plugin-release-pack".into(),
@@ -417,7 +419,7 @@ async fn scenario_plugin_declarative_bundle_and_dsh_package_json_compatibility()
         })
         .unwrap();
     let done = pm.tasks().wait_for(&t.id, 90_000).await.unwrap();
-    assert_eq!(done.status, PluginTaskStatus::Done);
+    assert_eq!(done.status, PluginTaskStatus::Done, "{:?}", done.error);
 
     // Skills, Project Rules, Workflows, and UI Slots are all live immediately!
     assert!(catalogs
