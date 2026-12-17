@@ -4,7 +4,7 @@ import test from 'node:test';
 import {basename, join} from 'node:path';
 import {copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync} from 'node:fs';
 import {signedPackages} from './lib/signed_packages.mjs';
-import {assertBinaryExists} from './lib/env.mjs';
+import {assertBinaryExists, DEFAULT_TIMEOUT_MS} from './lib/env.mjs';
 import {verifyPublication} from '../../scripts/check-market-publication.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
@@ -71,16 +71,18 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   assert.ok(initial.every(p=>p.installed_count===0));
   const grouped = new Set(initial.flatMap(p=>p.plugin_ids));
   const specs = [...initial.map(p=>'pack:'+p.id), ...ids.filter(id=>!grouped.has(id))];
-  const plan = await host.json('POST','/api/v1/plugins/market/plan',{json:{specs}});
+  // Full-catalog inspection and confirmation each validate every guest sequentially.
+  const catalogTimeout = Math.max(DEFAULT_TIMEOUT_MS,ids.length * 12000);
+  const plan = await host.json('POST','/api/v1/plugins/market/plan',{json:{specs},timeoutMs:catalogTimeout});
   assert.deepEqual(plan.unresolved,[]);
   assert.equal(plan.to_install_count,ids.length);
   assert.deepEqual(plan.steps.map(s=>s.plugin_id).sort(),ids);
   const order = plan.steps.map(s=>s.plugin_id);
   assert.ok(order.indexOf('agistack.mcp') < order.indexOf('agistack.lsp'));
-  const batch = await host.json('POST','/api/v1/plugins/install/batch',{json:{specs,plan_sha256:plan.plan_sha256}});
+  const batch = await host.json('POST','/api/v1/plugins/install/batch',{json:{specs,plan_sha256:plan.plan_sha256},timeoutMs:catalogTimeout});
   assert.equal(batch.enqueued_tasks.length,ids.length);
   for (const entry of batch.enqueued_tasks) {
-    const task=await host.pollPluginTask(entry.id,{timeoutMs:60000});
+    const task=await host.pollPluginTask(entry.id,{timeoutMs:Math.max(60000,DEFAULT_TIMEOUT_MS)});
     assert.equal(task.status,'done',entry.plugin_id+' '+(task.error||task.status));
   }
   assert.ok((await packs()).every(p=>p.installed_count===p.total_count));
@@ -126,7 +128,7 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   host=await startHost({...kit.options,disableExternalPlugins:true});
   await assertStates('disposed');
   await host.stop();
-  host=await startHost({...kit.options,bootTimeoutMs:60000});
+  host=await startHost({...kit.options,bootTimeoutMs:catalogTimeout});
   await assertStates('active');
   assert.equal((await items())[0].content,'Package result');
   assert.ok((await get('subagent-team/status')).active);

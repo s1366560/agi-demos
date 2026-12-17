@@ -134,7 +134,7 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   await waitUntil(async () => {
     const root = (await task()).find(t => t.task_id === receipt.task_id);
     return ['completed','failed','waiting_approval','waiting_input'].includes(root?.state);
-  },{timeoutMs:30000,label:'Bot delegates and reviews both replies'});
+  },{label:'Bot delegates and reviews both replies'});
   const tasks = await task();
   assert.equal(tasks.length,3,JSON.stringify(tasks.map(({state,result,target}) => ({state,result,target}))));
   assert.ok(tasks.every(t => t.state === 'completed'),JSON.stringify(tasks.map(({state,result,target}) => ({state,result,target}))));

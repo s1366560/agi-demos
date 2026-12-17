@@ -78,7 +78,9 @@ jobs:
           test -x /usr/bin/clangd || (sudo apt-get update && sudo apt-get install -y clangd)
       - name: Build, sign and exercise local packages
         env:
-          AGISTACK_E2E_HOST_TIMEOUT_MS: "60000"
+          # The unoptimized host compiles each guest during inspection and mount.
+          AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
+          AGISTACK_E2E_TIMEOUT_MS: "120000"
         run: make test-plugin-packages
 
   frontend:

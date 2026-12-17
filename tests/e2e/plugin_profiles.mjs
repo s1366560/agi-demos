@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {signedPackages} from './lib/signed_packages.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
-import {assertBinaryExists,waitUntil} from './lib/env.mjs';
+import {assertBinaryExists,DEFAULT_TIMEOUT_MS,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startCloudWithSuperadmin, provisionTenantActors} from './lib/scenario_helpers.mjs';
 
@@ -24,7 +24,7 @@ test('signed package bootstrap, lifecycle and four runtime profiles', async t =>
   const minimal = args(['llm-router','agent-runtime']);
   const run = (profile,extraArgs,input = '') => spawnSync(assertBinaryExists('host'),[
     '--profile',profile,'--workspace',workspaceDir,'--data-dir',dataDir,...extraArgs,
-  ],{input,encoding:'utf8',timeout:30000,cwd:workspaceDir,env:{...env,AGISTACK_MODELS_DEV_OFFLINE:'1'}});
+  ],{input,encoding:'utf8',timeout:DEFAULT_TIMEOUT_MS,cwd:workspaceDir,env:{...env,AGISTACK_MODELS_DEV_OFFLINE:'1'}});
 
   await t.test('1. untrusted, damaged and missing prerequisites leave no partial installs', () => {
     assert.notEqual(run('headless',minimal).status,0);

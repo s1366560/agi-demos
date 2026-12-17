@@ -2,10 +2,10 @@
 // a fresh profile. No bootstrap case needs a network request or a user key.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync} from 'node:fs';
+import {copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
-import {assertBinaryExists, randomSecret, waitUntil} from './lib/env.mjs';
+import {assertBinaryExists, DEFAULT_TIMEOUT_MS, randomSecret, waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {provisionTenantActors, startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
@@ -21,10 +21,10 @@ async function settled(host, auth) {
   return waitUntil(async () => {
     const state = await host.json('GET', bootstrap, {auth});
     return ['completed','failed'].includes(state.status) && state;
-  }, {label:'default plugin provisioning',timeoutMs:30000});
+  }, {label:'default plugin provisioning'});
 }
 
-test('first boot and starter packs with signed release archives', {timeout:480000}, async t => {
+test('first boot and starter packs with signed release archives', {timeout:Math.max(480000, 6 * DEFAULT_TIMEOUT_MS)}, async t => {
   const kit = signedPackages();
   t.after(() => kit.cleanup());
   const seeds = join(kit.stage,'seeds');
@@ -50,10 +50,15 @@ test('first boot and starter packs with signed release archives', {timeout:48000
   });
 
   await t.test('a valid signed package under the wrong name fails, restart and concurrent retry resume once', async () => {
+    // A timeout or failed assertion must not contaminate another profile's seeds.
+    const recovery = join(kit.stage,'recovery');
+    cpSync(seeds,recovery,{recursive:true});
+    const recoveryOpts = {...opts,extraArgs:['--seed-plugins-dir',recovery]};
     const target = core[2];
-    copyFileSync(source(core[0]),seed(target));
+    const damaged = join(recovery,target+'-0.2.1.agipkg');
+    copyFileSync(source(core[0]),damaged);
     for (let restart=0; restart<2; restart++) {
-      const host = await startHost(opts);
+      const host = await startHost(recoveryOpts);
       try {
         const state = await settled(host);
         assert.equal(state.status,'failed',JSON.stringify(state));
@@ -62,7 +67,7 @@ test('first boot and starter packs with signed release archives', {timeout:48000
         assert.deepEqual(state.installed_plugins,desktop.filter(id=>id!==target));
         assert.equal(diskState('desktop').completed,false);
         if (!restart) continue;
-        copyFileSync(source(target),seed(target));
+        copyFileSync(source(target),damaged);
         const before = (await host.json('GET',tasks)).length;
         const replies = await Promise.all(Array.from({length:6},()=>host.json('POST',bootstrap+'/retry')));
         assert.ok(replies.every(s=>s.status==='running'||s.status==='completed'));
@@ -75,7 +80,7 @@ test('first boot and starter packs with signed release archives', {timeout:48000
         assert.equal((await host.pollPluginTask(del.id)).status,'done');
       } finally { await host.stop(); }
     }
-    const host = await startHost(opts);
+    const host = await startHost(recoveryOpts);
     try {
       assert.ok((await host.json('POST',bootstrap+'/retry')).completed);
       assert.deepEqual(await host.json('GET',tasks),[]);
@@ -145,7 +150,7 @@ test('first boot and starter packs with signed release archives', {timeout:48000
       const result = spawnSync(assertBinaryExists('host'),[
         '--profile',profile,'--workspace',workspaceDir,'--data-dir',dataDir,
         ...(profile==='headless'?['--prompt',message]:[]),
-      ],{input,encoding:'utf8',timeout:30000,cwd:workspaceDir,env:{...env,AGISTACK_SEED_PLUGINS_DIR:seeds,AGISTACK_MODELS_DEV_OFFLINE:'1'}});
+      ],{input,encoding:'utf8',timeout:DEFAULT_TIMEOUT_MS,cwd:workspaceDir,env:{...env,AGISTACK_SEED_PLUGINS_DIR:seeds,AGISTACK_MODELS_DEV_OFFLINE:'1'}});
       assert.equal(result.status,0,result.stderr.slice(-450));
       assert.deepEqual(diskState(profile).installed_plugins,core);
       assert.ok(diskState(profile).completed);
