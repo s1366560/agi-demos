@@ -1,9 +1,11 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   clientPluginRegistry, createPluginUiSdk, disposePluginUiSdk, forSettingsEditor,
-  type PluginSettingsViewProps, type PluginUiSdk,
+  type HostViewContext, type PluginSettingsViewProps, type PluginUiSdk,
 } from '@/host/PluginUiSdk';
-import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
+import { settingsModuleUrl } from './settings/catalog';
+import { PluginSdkProvider, type PluginSettingsViewComponent } from '@agistack/plugin-ui-sdk';
+import { useClientModule } from './useClientModule';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -28,7 +30,7 @@ export interface UnifiedSettingsAssemblerProps extends
 export function UnifiedSettingsAssembler(props: UnifiedSettingsAssemblerProps) {
   const { principal: p, section: s, canManageConfig, inactive } = props;
   const key = JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id, s.plugin_id,
-    p?.role, p?.permissions.slice().sort(), s.settings_view?.id, s.settings_asset_url, inactive, canManageConfig]);
+    p?.role, p?.permissions.slice().sort(), s.settings_view?.id, s.settings_module_url, s.settings_asset_url, inactive, canManageConfig]);
   return <Editor key={key} {...props} />;
 }
 
@@ -36,6 +38,9 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   const { section, canManageConfig, registerCloseGuard, initialTarget, inactive, onClose, makeSdk } = props;
   const id = section.plugin_id;
   const { t } = useI18n();
+  const view = section.settings_view;
+  const moduleUrl = inactive ? undefined : settingsModuleUrl(section);
+  const loaded = useClientModule(id, moduleUrl, view?.id, undefined, 'settings');
   const latest = useRef(props);
   latest.current = props;
   const refresh = () => {
@@ -43,16 +48,17 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
       .catch(() => latest.current.onNotify(t('settings.refreshFailed')));
   };
   // Inactive instances never execute plugin code. Embedded editors own their fallback SDK.
-  const [sdk] = useState(() => inactive ? null : makeSdk ? forSettingsEditor(makeSdk(id)) : createPluginUiSdk(id, {
+  const shared = !inactive && makeSdk ? makeSdk(id) : undefined;
+  const sdk = useMemo(() => inactive ? null : shared ? forSettingsEditor(shared) : createPluginUiSdk(id, {
     getPrincipal: () => latest.current.principal,
     navigate: view => latest.current.onNavigateView(view),
     notify: message => latest.current.onNotify(message),
     onSettingsUpdated: refresh,
-  }));
+  }), [inactive, shared, id]);
   const [snapshot, setSnapshot] = useState<ConfigSnapshot>();
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
-  const needsRead = canManageConfig && !!section.schema && !section.settings_asset_url;
+  const needsRead = canManageConfig && !!section.schema && (moduleUrl != null || !section.settings_asset_url);
   const writing = useRef(false);
   const current = useRef(false);
   useEffect(() => {
@@ -125,15 +131,43 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   </div>;
   if (needsRead && !snapshot) return status(t('common.loading'));
 
-  const view = section.settings_view;
   const viewId = id + ':' + view?.id;
-  const Component = view?.renderer === 'client_module' && clientPluginRegistry.getSettingsView(viewId);
+  const Component = moduleUrl ? loaded?.component as PluginSettingsViewComponent | undefined
+    : !view?.entry && !section.settings_asset_url && view?.renderer === 'client_module' && clientPluginRegistry.getSettingsView(viewId);
   const Action = !inactive && clientPluginRegistry.getSettingsAction(id);
   const value = snapshot?.config ?? section.value;
   const revision = snapshot?.revision ?? section.revision;
 
+  // An unversioned View export uses the legacy host callbacks as well as its scoped SDK.
+  const legacy = moduleUrl && loaded?.exports && !('agistackUi' in loaded.exports) ? {
+    config: loaded.config,
+    host: {
+      principal: props.principal,
+      sidebarOpen: false,
+      rightbarOpen: false,
+      onToggleSidebar: () => {},
+      onToggleRightbar: () => {},
+      onOpenFile: () => {},
+      onOpenChanges: () => {},
+      onOpenSettings: () => {},
+      onOpenCommandPalette: () => {},
+      onNavigateView: props.onNavigateView,
+      onNotify: props.onNotify,
+      onAssemblyChanged: props.onRefreshAssembly,
+      onCloseView: onClose,
+    } satisfies HostViewContext,
+  } : {};
+
   function content() {
-    if (sdk && Component) return <Component
+    if (moduleUrl && loaded?.error) return <div role="alert">
+      {t('settings.unavailable')} <button className="btn sm" onClick={loaded.retry}>{t('auth.retry')}</button>
+    </div>;
+    if (moduleUrl && !Component) return status(t('common.loading'));
+    if (sdk && Component) return <PluginSdkProvider sdk={sdk}><div data-plugin={id} style={{display:'contents'}}>
+      <Component {...legacy}
+      {...(moduleUrl && id === 'agistack.dev-workspace' && loaded?.exports && 'MillerDirectoryModal' in loaded.exports
+        ? { DirectoryPicker: loaded.exports.MillerDirectoryModal, pickWorkspaceFolders: window.agistackDesktop?.pickWorkspaceFolders }
+        : {})}
       sdk={sdk} initialTarget={initialTarget?.viewId === viewId ? initialTarget : undefined}
       section={{ ...section, value, revision }} onClose={onClose} registerCloseGuard={registerCloseGuard}
       canManageConfig={canManageConfig} onRefreshAssembly={props.onRefreshAssembly}
@@ -145,31 +179,8 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
         const result = await save(plugin, config, revision, snapshot?.patchRevision);
         props.onNotify(t(result.applied === false ? 'settings.pending' : 'common.saved'));
       }}
-    />;
-    if (sdk && view?.renderer === 'client_module' && section.settings_asset_url) {
-      return <ExternalClientModuleHost
-        fullViewId={viewId}
-        title={view.title || section.plugin_name}
-        moduleUrl={section.settings_asset_url}
-        sdk={sdk}
-        host={{
-          principal: props.principal,
-          sidebarOpen: false,
-          rightbarOpen: false,
-          onToggleSidebar: () => {},
-          onToggleRightbar: () => {},
-          onOpenFile: () => {},
-          onOpenChanges: () => {},
-          onOpenSettings: () => {},
-          onOpenCommandPalette: () => {},
-          onNavigateView: props.onNavigateView,
-          onNotify: props.onNotify,
-          onAssemblyChanged: props.onRefreshAssembly,
-          onCloseView: onClose,
-        }}
-      />;
-    }
-    if (sdk && section.settings_asset_url) return <SandboxIframeHost
+    /></div></PluginSdkProvider>;
+    if (sdk && view?.renderer === 'sandbox_iframe' && section.settings_asset_url) return <SandboxIframeHost
       pluginId={id} title={section.plugin_name} assetUrl={section.settings_asset_url} sdk={sdk} height={360} />;
     if (!section.schema && !inactive) return status(t('settings.unavailable'));
     return <SchemaSettingsRenderer

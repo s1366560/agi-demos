@@ -7,6 +7,7 @@
 //! - 1-hour on-disk index cache with stale fallback + CJK-bigram-aware fuzzy search.
 //! - Safe package README/detail reader (1 MiB cap, traversal guard, frontmatter strip).
 
+mod cache;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::builtin_catalog::{find_curated_plugin, official_curated_plugins};
-use crate::manifest::{sanitize_plugin_id, CompatibilityReport, CompatibilityStore, SemVer};
+use crate::manifest::{CompatibilityReport, CompatibilityStore, SemVer};
 
 const CACHE_TTL_SECS: u64 = 3600;
 const MARKET_MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
@@ -158,6 +159,7 @@ pub struct PluginMarketService {
     config_path: PathBuf,
     cache_dir: PathBuf,
     indexes: RwLock<Vec<MarketIndexConfig>>,
+    requests: cache::Requests,
 }
 
 impl PluginMarketService {
@@ -169,6 +171,7 @@ impl PluginMarketService {
             config_path,
             cache_dir,
             indexes: RwLock::new(indexes),
+            requests: Default::default(),
         }
     }
 
@@ -183,7 +186,11 @@ impl PluginMarketService {
         if !next.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
             next.insert(0, default_builtin_index());
         }
+        let mut ids = std::collections::BTreeSet::new();
         for idx in &mut next {
+            if !ids.insert(idx.id.trim().to_string()) {
+                return Err("duplicate market index id".into());
+            }
             if idx.id.trim().is_empty() || idx.name.trim().is_empty() {
                 return Err("market index id and name must not be empty".into());
             }
@@ -207,11 +214,13 @@ impl PluginMarketService {
             std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
         }
         let body = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-        std::fs::write(&self.config_path, body)
-            .map_err(|e| format!("write {}: {e}", self.config_path.display()))?;
-        if let Ok(mut guard) = self.indexes.write() {
-            *guard = next.clone();
-        }
+        let mut guard = self
+            .indexes
+            .write()
+            .map_err(|_| "market settings unavailable")?;
+        crate::agipkg::write_atomic(&self.config_path, body.as_bytes())?;
+        self.requests.invalidate();
+        *guard = next.clone();
         Ok(next)
     }
 
@@ -262,6 +271,7 @@ impl PluginMarketService {
         compat: &CompatibilityStore,
     ) -> MarketSearchResponse {
         let indexes = self.list_indexes();
+        let initial = indexes.clone();
         let mut merged: BTreeMap<String, MarketPluginSummary> = BTreeMap::new();
         let mut warnings = Vec::new();
 
@@ -287,12 +297,19 @@ impl PluginMarketService {
             }
         }
 
+        if self.list_indexes() != initial {
+            merged.clear();
+            warnings.push("market sources changed during search; retry".into());
+        }
         let mut categories_set = std::collections::BTreeSet::new();
         let mut scored: Vec<(i64, MarketPluginSummary)> = Vec::new();
 
         for mut item in merged.into_values() {
             categories_set.insert(item.category.clone());
-            if let Some(inst_ver) = installed_versions.get(&item.id) {
+            if let Some(inst_ver) = installed_versions
+                .get(&item.id)
+                .filter(|_| !item.install_spec.is_empty())
+            {
                 item.installed = true;
                 item.installed_version = Some(inst_ver.clone());
                 item.update_available =
@@ -301,12 +318,14 @@ impl PluginMarketService {
                         _ => item.version != *inst_ver,
                     };
             }
-            item.compatibility = Some(compat.evaluate(
-                &item.id,
-                &item.version,
-                item.engine_range.as_deref(),
-                &item.platforms,
-            ));
+            item.compatibility = (!item.install_spec.is_empty()).then(|| {
+                compat.evaluate(
+                    &item.id,
+                    &item.version,
+                    item.engine_range.as_deref(),
+                    &item.platforms,
+                )
+            });
 
             if query.installed_only && !item.installed {
                 continue;
@@ -446,6 +465,23 @@ impl PluginMarketService {
         ))
     }
 
+    pub(crate) async fn default_catalog(&self) -> Result<Vec<MarketPluginSummary>, String> {
+        let expected = default_github_index();
+        let idx = self
+            .list_indexes()
+            .into_iter()
+            .find(|i| {
+                i.enabled
+                    && i.id == expected.id
+                    && i.kind == expected.kind
+                    && i.url == expected.url
+                    && i.public_key.is_some()
+                    && i.public_key == expected.public_key
+            })
+            .ok_or("official signed index disabled or changed")?;
+        self.load_index_items_with_refresh(&idx, true).await
+    }
+
     async fn load_index_items_with_refresh(
         &self,
         idx: &MarketIndexConfig,
@@ -491,47 +527,7 @@ impl PluginMarketService {
                 .collect());
         }
 
-        let cache_file = self
-            .cache_dir
-            .join(format!("{}.json", sanitize_plugin_id(&idx.id)));
-        let now_secs = now_epoch_secs();
-        let cached = std::fs::read_to_string(&cache_file)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<CachedIndexFile>(&raw).ok());
-        if !force_refresh {
-            if let Some(c) = &cached {
-                if now_secs.saturating_sub(c.fetched_at_secs) < CACHE_TTL_SECS {
-                    return Ok(c.items.clone());
-                }
-            }
-        }
-
-        let fetch_res = self.fetch_remote_index(idx).await;
-        match fetch_res {
-            Ok(items) => {
-                let _ = std::fs::create_dir_all(&self.cache_dir);
-                let payload = CachedIndexFile {
-                    fetched_at_secs: now_secs,
-                    items: items.clone(),
-                };
-                if let Ok(raw) = serde_json::to_string(&payload) {
-                    let _ = std::fs::write(&cache_file, raw);
-                }
-                Ok(items)
-            }
-            Err(err) => {
-                // On explicit refresh or signature failure, never silently serve stale cache.
-                if force_refresh || err.contains("signature") {
-                    return Err(err);
-                }
-                // Stale cache fallback mirrors dsh-plugin-hub's resilient offline behavior.
-                if let Some(stale) = cached {
-                    Ok(stale.items)
-                } else {
-                    Err(err)
-                }
-            }
-        }
+        self.cached_index(idx, force_refresh).await
     }
 
     async fn fetch_remote_index(
@@ -589,7 +585,8 @@ impl PluginMarketService {
                 &sig_bytes,
                 None,
                 Some(expected_pk),
-            )?;
+            )
+            .map_err(|e| format!("index signature verification failed: {e}"))?;
             if !trusted {
                 return Err("index signature key does not match configured public_key".into());
             }
@@ -618,6 +615,13 @@ fn merge_market_summary(
         return;
     };
 
+    if incoming.install_spec.is_empty() {
+        return;
+    }
+    if existing.install_spec.is_empty() {
+        *existing = incoming;
+        return;
+    }
     for ver in incoming.versions {
         if !existing.versions.iter().any(|v| v.version == ver.version) {
             existing.versions.push(ver);

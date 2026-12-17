@@ -41,6 +41,10 @@ impl PluginManager {
         enabled_by_default: &[String],
         options: PluginBootstrapOptions,
     ) {
+        self.external_disabled.store(
+            options.disable_external_plugins,
+            std::sync::atomic::Ordering::Release,
+        );
         let _serial = match self.lock_profile_inner(true).await {
             Ok(guard) => guard,
             Err(error) => {

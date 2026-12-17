@@ -25,6 +25,19 @@ pub use crate::compat::{
 const MAX_PLUGIN_ASSET_BYTES: u64 = 2 * 1024 * 1024;
 const PLUGIN_MANIFEST_FILENAME: &str = "agistack-plugin.json";
 
+/// Disk adapters must never silently omit a declared transport.
+pub fn check_package_transport(m: &PluginManifestV2) -> Result<(), String> {
+    if m.routes.iter().any(|r| r.method.eq_ignore_ascii_case("WS"))
+        && (m.runtime.kind != PluginRuntimeKind::WasmModule
+            || agistack_runtime::scoped_api::service::service_name(m)
+                .map_err(|e| e.to_string())?
+                .is_none())
+    {
+        return Err("WebSocket requires a scoped duplex service".into());
+    }
+    Ok(())
+}
+
 /// Parse a plugin package directory into canonical Schema v2 [`PluginManifestV2`].
 pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, String> {
     let native_path = package_dir.join(PLUGIN_MANIFEST_FILENAME);
@@ -376,7 +389,7 @@ struct DshManifestBlock {
 #[serde(rename_all = "camelCase")]
 struct DshBundleBlock {
     #[serde(default)]
-    patch: Option<String>,
+    patch: Value,
     #[serde(default)]
     platforms: Vec<String>,
     #[serde(default)]
@@ -404,6 +417,12 @@ pub(crate) fn parse_package_json(raw: &[u8]) -> Result<PluginManifestV2, String>
     let dsh = pkg.dsh.unwrap_or_default();
     let bundle = dsh.bundle.unwrap_or_default();
     let client = dsh.client.unwrap_or_default();
+    let patches = crate::dsh_preview::patch_files(&bundle.patch)?;
+    if patches.len() > 1 {
+        return Err(
+            "multiple DSH patches are preview-only; use plugin preview package.json".into(),
+        );
+    }
 
     let mut platforms = bundle.platforms;
     for p in client.platform {
@@ -446,7 +465,7 @@ pub(crate) fn parse_package_json(raw: &[u8]) -> Result<PluginManifestV2, String>
         "platforms": platforms,
         "listed_by_default": bundle.listed_by_default.unwrap_or(true),
         "inject": client.inject,
-        "patch_file": bundle.patch,
+        "patch_file": patches.first(),
     });
 
     if let Some(Value::Object(ext)) = pkg.agistack {

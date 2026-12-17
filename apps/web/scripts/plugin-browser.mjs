@@ -11,7 +11,17 @@ import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
 import { exerciseSettings } from './settings-client.mjs';
 import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
-import { installLocalPluginAndWait, installSignedPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
+import { signedPackages } from '../../../tests/e2e/lib/signed_packages.mjs';
+import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
+
+const kit = signedPackages();
+test.after(kit.cleanup);
+const packages = ['llm-router', 'agent-runtime', 'tools-workspace', 'plan-todo', 'bot-agent-bridge', 'bot'];
+// No backend is implicitly installed on a fresh profile. Build once before
+// either isolated browser starts so compilation does not spend its UI timeout.
+test.before(() => {
+  for (const plugin of [...packages, 'dev-workspace']) kit.pack(plugin);
+});
 
 const id = 'browser.demo';
 const webDist = path.join(REPO_ROOT, 'apps/web/dist');
@@ -119,7 +129,10 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   const { host, adminAuth, adminEmail, adminPassword, cleanup } = await startCloudWithSuperadmin(t, {
     adminPassword: randomSecret(), hostOpts: { env: localModelEnv(), extraArgs: ['--web-dist', webDist] },
   });
-  const task = await installSignedPluginAndWait(host, pkg, { auth: adminAuth });
+  await kit.install(host, packages, adminAuth);
+  const task = await installLocalPluginAndWait(host, kit.pack(id, pkg, { prebuilt: true }), {
+    auth: adminAuth, acceptRisk: false,
+  });
   assert.equal(task.status, 'done', task.error);
   const executablePath = process.env.CHROME_BIN || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined);
@@ -132,7 +145,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   const failures = [];
   page.on('response', response => {
     const { pathname } = new URL(response.url());
-    if (pathname.includes('/modules/')) assetPaths.add(pathname);
+    if (pathname.startsWith('/api/v1/plugins/' + id + '/modules/')) assetPaths.add(pathname);
     if (response.status() >= 400 && (pathname.includes('/modules/') || pathname.includes('boot-graph'))) {
       failures.push([pathname, response.status()]);
     }
@@ -194,6 +207,7 @@ test('Electron restores workspace folders, checks install consent and renders th
     profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, env: localModelEnv(),
   });
   try {
+    await kit.install(seed, ['dev-workspace', ...packages]);
     const current = await seed.json('GET', workspace);
     const snapshot = await seed.json('POST', workspace + '/folders', {
       json: { path: secondary, revision: current.revision },

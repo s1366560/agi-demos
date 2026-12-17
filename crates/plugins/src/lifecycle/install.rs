@@ -25,6 +25,8 @@ use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, Task
 
 #[derive(Default)]
 struct UpdateExecutionOptions {
+    only_missing: bool,
+    pinned_remote: Option<crate::ResolvedRemotePackage>,
     preferred_index_id: Option<String>,
     allow_downgrade: bool,
     force: bool,
@@ -51,6 +53,50 @@ impl PluginManager {
         req: PluginInstallRequest,
         expected_sha256: Option<String>,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_install_with_options(req, expected_sha256, UpdateExecutionOptions::default())
+    }
+
+    pub(crate) fn enqueue_missing_at_digest(
+        self: &Arc<Self>,
+        req: PluginInstallRequest,
+        expected_sha256: Option<String>,
+    ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_install_with_options(
+            req,
+            expected_sha256,
+            UpdateExecutionOptions {
+                only_missing: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn enqueue_default_remote(
+        self: &Arc<Self>,
+        req: PluginInstallRequest,
+        remote: crate::ResolvedRemotePackage,
+        expected_sha256: Option<String>,
+    ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_install_with_options(
+            req,
+            expected_sha256,
+            UpdateExecutionOptions {
+                only_missing: true,
+                pinned_remote: Some(remote),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn enqueue_install_with_options(
+        self: &Arc<Self>,
+        req: PluginInstallRequest,
+        expected_sha256: Option<String>,
+        options: UpdateExecutionOptions,
+    ) -> Result<PluginTaskSnapshot, String> {
+        if options.only_missing && self.external_plugins_disabled() {
+            return Err("external plugins disabled".into());
+        }
         let spec = req.spec.trim().to_string();
         if spec.is_empty() {
             return Err("install spec must not be empty".into());
@@ -72,7 +118,7 @@ impl PluginManager {
                         expected_sha256: expected_sha256.as_deref(),
                         update_id: None,
                     },
-                    UpdateExecutionOptions::default(),
+                    options,
                 )
                 .await
             },
@@ -130,6 +176,7 @@ impl PluginManager {
             preferred_index_id,
             allow_downgrade: update_req.allow_downgrade,
             force: update_req.force,
+            ..Default::default()
         };
         self.tasks.enqueue(
             PluginTaskKind::Update,
@@ -274,7 +321,12 @@ impl PluginManager {
         let mut staging_guard = TempDirCleanup::new(staging_dir.clone());
 
         let mut download = None;
-        let source_label = if let Some(local_src) = resolve_local_source(spec)? {
+        let local_src = if options.pinned_remote.is_some() {
+            None
+        } else {
+            resolve_local_source(spec)?
+        };
+        let source_label = if let Some(local_src) = local_src {
             match local_src {
                 LocalPluginSource::Directory(local_path) => {
                     agipkg::copy_source(&local_path, &staging_dir)?;
@@ -305,11 +357,17 @@ impl PluginManager {
                     format!("local:{}", archive_path.display())
                 }
             }
-        } else if let Some(remote) = self
-            .market
-            .resolve_remote_download_preferring_index(spec, options.preferred_index_id.as_deref())
-            .await?
-        {
+        } else if let Some(remote) = match &options.pinned_remote {
+            Some(remote) => Some(remote.clone()),
+            None => {
+                self.market
+                    .resolve_remote_download_preferring_index(
+                        spec,
+                        options.preferred_index_id.as_deref(),
+                    )
+                    .await?
+            }
+        } {
             ctx.report(
                 18,
                 "downloading",
@@ -408,6 +466,32 @@ impl PluginManager {
             Some("Evaluating SemVer & platform compatibility".into()),
         );
         let serial = self.lock_profile().await?;
+        if options.only_missing {
+            if self.external_plugins_disabled()
+                || !self
+                    .patch
+                    .read()
+                    .map_err(|_| "profile patch unavailable")?
+                    .is_enabled(&manifest.id, true)
+            {
+                return Err(format!("{} is disabled", manifest.id));
+            }
+            if self.manifest_for(&manifest.id).is_some() {
+                return Ok(TaskCompletion {
+                    summary_line: Some("already installed".into()),
+                    needs_restart: false,
+                    needs_reload: false,
+                });
+            }
+            if self
+                .installed_dir
+                .join(&manifest.id)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!("{} requires explicit repair", manifest.id));
+            }
+        }
         self.prevent_downgrade(&manifest.id, &trust)?;
 
         let sha256 = compute_dir_sha256(staging_dir)?;

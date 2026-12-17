@@ -177,6 +177,9 @@ impl PluginManager {
                     value,
                     settings_view: manifest.ui.settings_view.clone(),
                     settings_asset_url,
+                    settings_module_url: manifest.ui.settings_view.as_ref().and_then(|view| {
+                        self.compute_client_module_url(&pid, view.renderer, view.entry.as_deref())
+                    }),
                 });
             }
         }

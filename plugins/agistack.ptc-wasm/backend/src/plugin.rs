@@ -12,7 +12,9 @@ use agistack_plugin_sdk::native::{
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use agistack_agent_runtime_contracts::{tool_invoke_topic, TOPIC_TOOLS_CATALOG};
+use agistack_agent_runtime_contracts::{
+    tool_invoke_topic, AGENT_RUNTIME_PLUGIN_ID, TOPIC_TOOLS_CATALOG,
+};
 use agistack_core::agent::ptc::{
     PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
 };
@@ -44,8 +46,9 @@ impl PtcToolInvoker for EventBusPtcCallbackInvoker {
         };
         let reply = self
             .host
-            .events_request(
+            .events_request_to(
                 &self.principal,
+                AGENT_RUNTIME_PLUGIN_ID,
                 topic,
                 json!({
                     "call_id": call_id,
@@ -70,19 +73,7 @@ impl PtcWasmPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        let mut manifest = crate::manifest();
-        if !manifest
-            .permissions
-            .required
-            .iter()
-            .any(|p| p == "event:request:ptc.callback.*")
-        {
-            manifest
-                .permissions
-                .required
-                .push("event:request:ptc.callback.*".into());
-        }
-        manifest
+        crate::manifest()
     }
 }
 
@@ -171,7 +162,12 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         .payload
                         .get("callback_topic")
                         .and_then(Value::as_str)
-                        .filter(|s| s.starts_with("ptc.callback."))
+                        .filter(|s| {
+                            env.source_plugin == AGENT_RUNTIME_PLUGIN_ID
+                                && s.strip_prefix("ptc.callback.").is_some_and(|id| {
+                                    id.len() == 32 && uuid::Uuid::parse_str(id).is_ok()
+                                })
+                        })
                         .map(str::to_string);
 
                     let allowed_tools = resolve_effective_allowed_tools(

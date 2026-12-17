@@ -17,6 +17,9 @@ pub fn parse_dsh_v1_index(
     index_id: &str,
     base_url: &str,
 ) -> Result<Vec<MarketPluginSummary>, String> {
+    if payload.get("format").is_some() {
+        return crate::dsh_preview::index(payload, index_id, base_url);
+    }
     let obj = payload
         .as_object()
         .ok_or_else(|| "$: expected JSON object for DSH Format 1 index".to_string())?;

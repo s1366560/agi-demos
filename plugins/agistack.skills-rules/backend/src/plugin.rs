@@ -8,10 +8,11 @@
 
 use agistack_dev_workspace_contracts::WorkspaceAccess;
 use agistack_plugin_sdk::native::{
-    route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, RuntimeError,
+    package_dir, package_owner, route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2,
     RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::{
@@ -145,17 +146,9 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 Arc::new(move |env| {
                     let s = skills.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        let dir = env
-                            .payload
-                            .get("dir")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| RuntimeError::Other("missing dir".into()))?;
-                        s.register_plugin_root(pid, PathBuf::from(dir));
+                        let pid = package_owner(&env)?;
+                        let dir = package_dir(&env)?;
+                        s.register_plugin_root(pid, dir);
                         Ok(json!({ "mounted": true, "skills_count": s.list().len() }))
                     })
                 }),
@@ -168,11 +161,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 Arc::new(move |env| {
                     let s = skills.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
+                        let pid = package_owner(&env)?;
                         s.unregister_plugin_root(pid);
                         Ok(json!({ "unmounted": true }))
                     })
@@ -186,17 +175,9 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 Arc::new(move |env| {
                     let r = rules.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        let dir = env
-                            .payload
-                            .get("dir")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| RuntimeError::Other("missing dir".into()))?;
-                        r.register_plugin_dir(pid, PathBuf::from(dir));
+                        let pid = package_owner(&env)?;
+                        let dir = package_dir(&env)?;
+                        r.register_plugin_dir(pid, dir);
                         Ok(json!({ "mounted": true, "rules_count": r.list().len() }))
                     })
                 }),
@@ -209,11 +190,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 Arc::new(move |env| {
                     let r = rules.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
+                        let pid = package_owner(&env)?;
                         r.unregister_plugin_dir(pid);
                         Ok(json!({ "unmounted": true }))
                     })
@@ -224,12 +201,15 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         // 4. Subscribe to `workspace.switched` and `workspace.reload`.
         let skills = self.skills.clone();
         let rules = self.rules.clone();
+        let revision = Arc::new(AtomicU32::new(0));
+        let updated = revision.clone();
         self.access
             .subscribe(
                 host,
-                Arc::new(move |roots, _| {
+                Arc::new(move |roots, version| {
                     skills.set_workspace_roots(&roots);
                     rules.set_workspace_roots(&roots);
+                    updated.store(version, Ordering::Release);
                 }),
             )
             .await?;
@@ -240,6 +220,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             let access = self.access.clone();
             let catalog = self.rules.clone();
             let api = host.clone();
+            let version = revision.clone();
             host.routes_register(
                 "GET",
                 "/skills",
@@ -248,6 +229,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let api = api.clone();
                     let catalog = catalog.clone();
                     let access = access.clone();
+                    let revision = version.load(Ordering::Acquire);
                     async move {
                         if let Some(sid) = req.query_param("session_id") {
                             match access
@@ -260,13 +242,11 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 )
                                 .await
                             {
-                                Ok(roots) => {
-                                    PluginHttpResponse::ok_json(&s.scoped_to(&roots).list())
-                                }
+                                Ok(roots) => s.scoped_to(&roots).page(&req, revision),
                                 Err(resp) => resp,
                             }
                         } else {
-                            PluginHttpResponse::ok_json(&s.list())
+                            s.page(&req, revision)
                         }
                     }
                 }),
@@ -309,6 +289,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             let access = self.access.clone();
             let catalog = self.rules.clone();
             let api = host.clone();
+            let version = revision.clone();
             host.routes_register(
                 "GET",
                 "/rules",
@@ -317,6 +298,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                     let api = api.clone();
                     let catalog = catalog.clone();
                     let access = access.clone();
+                    let revision = version.load(Ordering::Acquire);
                     async move {
                         if let Some(sid) = req.query_param("session_id") {
                             match access
@@ -329,13 +311,11 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 )
                                 .await
                             {
-                                Ok(roots) => {
-                                    PluginHttpResponse::ok_json(&r.scoped_to(&roots).list())
-                                }
+                                Ok(roots) => r.scoped_to(&roots).page(&req, revision),
                                 Err(resp) => resp,
                             }
                         } else {
-                            PluginHttpResponse::ok_json(&r.list())
+                            r.page(&req, revision)
                         }
                     }
                 }),

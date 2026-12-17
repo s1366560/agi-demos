@@ -574,3 +574,17 @@ fn standalone_harness_retains_explicit_parallel_tool_configuration() {
         .unwrap()
         .is_concurrency_safe("ping"));
 }
+
+#[tokio::test]
+async fn an_authorized_write_never_retargets_a_replacement() {
+    let bus = HostEventBus::new();
+    let source = mount_catalog_tool(&bus, "write", "tools.invoke.write", false);
+    let (old, _) = discover_step(&bus).await;
+    assert_eq!(old.call("write", "{}").await.unwrap(), "write");
+    source.dispose().await;
+    let replacement = mount_catalog_tool(&bus, "write", "tools.invoke.write", false);
+    assert!(old.call("write", "{}").await.is_err());
+    let (new, _) = discover_step(&bus).await;
+    assert_eq!(new.call("write", "{}").await.unwrap(), "write");
+    replacement.dispose().await;
+}

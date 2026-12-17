@@ -182,6 +182,11 @@ export const hostApiClient = {
   listEventAudit: (limit = 100): Promise<EventAuditDto[]> =>
     requestJson<EventAuditDto[]>(`${API_BASE}/events/log?limit=${limit}`),
 
+  publishPluginEvent: (id: string, generation: string, req: PublishEventRequest, signal: AbortSignal) =>
+    requestJson<{ topic: string; delivered: number }>(`${API_BASE}/ui/plugins/${encodeURIComponent(id)}/events`, {
+      method: 'POST', signal, headers: { 'x-agistack-plugin-generation': generation }, body: JSON.stringify(req),
+    }),
+
   publishEvent: (req: PublishEventRequest): Promise<{ topic: string; delivered: number }> =>
     requestJson<{ topic: string; delivered: number }>(`${API_BASE}/events/publish`, {
       method: 'POST',
@@ -204,8 +209,8 @@ export const hostApiClient = {
       body: JSON.stringify(req),
     }),
 
-  getBootstrapStatus: (): Promise<BootstrapStateDto> =>
-    requestJson<BootstrapStateDto>(`${API_BASE}/plugins/bootstrap`, { cache: 'no-store' }),
+  getBootstrapStatus: (signal?: AbortSignal): Promise<BootstrapStateDto> =>
+    requestJson<BootstrapStateDto>(`${API_BASE}/plugins/bootstrap`, { cache: 'no-store', signal }),
 
   retryBootstrap: (): Promise<BootstrapStateDto> =>
     requestJson<BootstrapStateDto>(`${API_BASE}/plugins/bootstrap/retry`, {
@@ -416,7 +421,7 @@ export const hostApiClient = {
     }),
 
   listSessionPlugins: (sessionId: string) =>
-    requestJson<{ session_id: string; plugins: Record<string, unknown>[] }>(
+    requestJson<{ session_id: string; plugins: import('@/generated/SessionPluginView').SessionPluginView[] }>(
       `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}`,
     ),
 

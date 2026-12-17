@@ -1,3 +1,4 @@
+import { resolveTab, usePackageBindings } from '@/plugins/packages/composition';
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
@@ -11,6 +12,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { useShallow } from 'zustand/react/shallow';
 
 import {
@@ -48,6 +50,7 @@ export function RightSidebarHost({
   host,
   makeSdk,
 }: RightSidebarHostProps): React.JSX.Element | null {
+  const bindings = usePackageBindings();
   const { t } = useI18n();
   const containerRef = useRef<HTMLElement | null>(null);
   const [canSplitByWidth, setCanSplitByWidth] = useState(true);
@@ -143,8 +146,8 @@ export function RightSidebarHost({
       );
     }
 
-    const reg = clientPluginRegistry.getRightbarTab(tab.kind);
-    if (!reg || !activePlugins.includes(reg.pluginId)) {
+    const reg = registeredTabs.find(entry => entry.kind === tab.kind);
+    if (!reg) {
       return (
         <div className="rightbar-empty">
           <p>{t('rightbar.files.empty')}</p>
@@ -152,7 +155,7 @@ export function RightSidebarHost({
       );
     }
 
-    const TabComp = reg.component;
+    const TabComp = resolveTab(reg, bindings);
     const sdk = makeSdk(reg.pluginId);
     return (
       <SlotEntryBoundary
@@ -172,7 +175,11 @@ export function RightSidebarHost({
             </div>
           }
         >
-          <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+          <div data-plugin={reg.pluginId} style={{ display: 'contents' }}>
+            <PluginSdkProvider sdk={sdk} sessionId={sessionId === 'default' ? null : sessionId}>
+              <TabComp sdk={sdk} host={host} params={tab.params} revision={tab.revision} />
+            </PluginSdkProvider>
+          </div>
         </Suspense>
       </SlotEntryBoundary>
     );

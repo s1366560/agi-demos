@@ -17,3 +17,11 @@ pub struct DeliverableDto {
     #[cfg_attr(test, ts(type = "number"))]
     pub created_at_ms: i64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct DeliverablePage {
+    pub items: Vec<DeliverableDto>,
+    pub next_cursor: Option<usize>,
+}

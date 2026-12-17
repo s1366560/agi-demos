@@ -359,7 +359,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/p/agistack.deliverables/changes') return Response.json(changes);
-      if (url === '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables') {
+      if (url === '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables?limit=32') {
         return Response.json([]);
       }
       if (url === '/api/v1/p/agistack.deliverables/revert' && init?.method === 'POST') {

@@ -58,7 +58,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
           },
         ]);
       }
-      if (url === '/api/v1/p/agistack.deliverables/sessions/s-dev/deliverables' && method === 'GET') {
+      if (url === '/api/v1/p/agistack.deliverables/sessions/s-dev/deliverables?limit=32' && method === 'GET') {
         return jsonRes([
           {
             id: 'deliv-1',

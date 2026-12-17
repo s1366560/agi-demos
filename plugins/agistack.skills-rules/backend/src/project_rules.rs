@@ -1,4 +1,6 @@
 //! Discover scoped project rules and deduplicate canonical files.
+use crate::catalog::ScanReport;
+use agistack_plugin_sdk::native::{PluginHttpRequest, PluginHttpResponse};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -6,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 
 const MAX_RULE_BYTES: usize = 32 * 1024;
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProjectRuleEntry {
     pub name: String,
     pub path: String,
@@ -24,6 +26,7 @@ pub struct ProjectRulesCatalog {
     workspace_roots: Arc<RwLock<Vec<PathBuf>>>,
     plugin_dirs: Arc<RwLock<std::collections::BTreeMap<String, PathBuf>>>,
     rules: Arc<RwLock<Vec<LoadedRule>>>,
+    scan: Arc<RwLock<ScanReport>>,
 }
 
 impl ProjectRulesCatalog {
@@ -39,6 +42,7 @@ impl ProjectRulesCatalog {
             workspace_roots: Arc::new(RwLock::new(vec![workspace_root.to_path_buf()])),
             plugin_dirs: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
             rules: Arc::new(RwLock::new(Vec::new())),
+            scan: Default::default(),
         };
         catalog.reload();
         catalog
@@ -107,6 +111,7 @@ impl ProjectRulesCatalog {
             .unwrap_or_default();
         let mut seen_canon = BTreeSet::<PathBuf>::new();
         let mut loaded = Vec::<LoadedRule>::new();
+        let mut report = ScanReport::default();
         let multi = roots.len() > 1;
 
         for (idx, root) in roots.iter().enumerate() {
@@ -125,7 +130,14 @@ impl ProjectRulesCatalog {
 
             for rel in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
                 let lbl = label_for(rel);
-                try_load_rule(root, &root.join(rel), &lbl, &mut seen_canon, &mut loaded);
+                try_load_rule(
+                    root,
+                    &root.join(rel),
+                    &lbl,
+                    &mut seen_canon,
+                    &mut loaded,
+                    &mut report,
+                );
             }
 
             let rules_dir = root.join(".agistack").join("rules");
@@ -148,7 +160,7 @@ impl ProjectRulesCatalog {
                         .to_string_lossy()
                         .replace('\\', "/");
                     let lbl = label_for(&rel);
-                    try_load_rule(root, &p, &lbl, &mut seen_canon, &mut loaded);
+                    try_load_rule(root, &p, &lbl, &mut seen_canon, &mut loaded, &mut report);
                 }
             }
         }
@@ -169,7 +181,7 @@ impl ProjectRulesCatalog {
                 for p in paths {
                     let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or("rule.md");
                     let rel = format!("plugin:{plugin_id}/{file_name}");
-                    try_load_rule(&dir, &p, &rel, &mut seen_canon, &mut loaded);
+                    try_load_rule(&dir, &p, &rel, &mut seen_canon, &mut loaded, &mut report);
                 }
             }
         }
@@ -177,8 +189,18 @@ impl ProjectRulesCatalog {
         let count = loaded.len();
         if let Ok(mut guard) = self.rules.write() {
             *guard = loaded;
+            if let Ok(mut scan) = self.scan.write() {
+                *scan = report;
+            }
         }
         count
+    }
+
+    pub(super) fn page(&self, req: &PluginHttpRequest, revision: u32) -> PluginHttpResponse {
+        let (Ok(rules), Ok(report)) = (self.rules.read(), self.scan.read()) else {
+            return PluginHttpResponse::error(503, "rule index unavailable");
+        };
+        report.response(req, revision, rules.iter().map(|rule| &rule.meta))
     }
 
     pub fn list(&self) -> Vec<ProjectRuleEntry> {
@@ -212,6 +234,7 @@ fn try_load_rule(
     rel_label: &str,
     seen_canon: &mut BTreeSet<PathBuf>,
     out: &mut Vec<LoadedRule>,
+    scan: &mut ScanReport,
 ) {
     if !path.is_file() {
         return;
@@ -219,21 +242,17 @@ fn try_load_rule(
     let (Ok(canon), Ok(base)) = (path.canonicalize(), root.canonicalize()) else {
         return;
     };
-    if !canon.starts_with(base) || !seen_canon.insert(canon) {
+    if !canon.starts_with(base) || !seen_canon.insert(canon.clone()) {
         return;
     }
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = scan.read(&canon, MAX_RULE_BYTES, true) else {
         return;
     };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return;
     }
-    let mut end = trimmed.len().min(MAX_RULE_BYTES);
-    while end > 0 && !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    let content = trimmed[..end].to_string();
+    let content = trimmed.to_owned();
     let name = path
         .file_name()
         .and_then(|s| s.to_str())

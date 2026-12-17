@@ -2,7 +2,7 @@ import { onHostAuthTokenChange, requestPluginStream } from './httpBase';
 
 /** Read a scoped SSE response lazily. Do not retry POSTs or replay across accounts. */
 export async function* pluginRouteStream<T>(
-  pluginId: string, path: string, body: unknown, signal?: AbortSignal,
+  pluginId: string, path: string, body: unknown, signal?: AbortSignal, generation?: string,
 ): AsyncGenerator<T> {
   const controller = new AbortController();
   signal?.throwIfAborted();
@@ -13,7 +13,7 @@ export async function* pluginRouteStream<T>(
   const cancel = () => { void reader?.cancel().catch(() => {}); };
   controller.signal.addEventListener('abort', cancel);
   try {
-    const response = await requestPluginStream(pluginId, path, body, controller.signal);
+    const response = await requestPluginStream(pluginId, path, body, controller.signal, generation);
     reader = response.body?.getReader();
     if (!reader || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
       throw new Error('Expected an SSE response');

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.plan-todo"
 name = "Plan Mode & Todo Checklist"
-version = "0.2.0"
+version = "0.2.1"
 description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
 category = "workflow"
 keywords = ["plan", "todo", "checklist", "approval", "workflow"]
@@ -20,6 +20,7 @@ target = "capability:agent-runtime"
 
 [permissions]
 required = [
+  "event:request:host.service.plan-todo",
   "event:intercept:prompt.assemble",
   "event:intercept:tools.catalog",
   "event:intercept:tools.pipeline",
@@ -77,6 +78,7 @@ description = "Advertise submit_plan, todo_read, and todo_write tools"
 
 [[events.intercepts]]
 topic = "tools.pipeline"
+short_circuit = true
 priority = 10
 description = "Block mutating tools while session is in Plan Mode"
 

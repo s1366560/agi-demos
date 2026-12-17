@@ -41,7 +41,7 @@ export function PlanPreviewTab({ host, sdk }: { host: HostViewContext; sdk: Plug
             <Button
               type="button"
               className="btn primary sm"
-              onClick={() => void approve(true)}
+              onClick={() => void approve(true, plan.version)}
             >
               <CheckCircle2 size={12} />
               {t('hitl.planApprove')}
@@ -50,7 +50,7 @@ export function PlanPreviewTab({ host, sdk }: { host: HostViewContext; sdk: Plug
               type="button"
               className="btn ghost sm"
               onClick={() =>
-                void approve(false, 'Please refine this plan.')
+                void approve(false, plan.version, 'Please refine this plan.')
               }
             >
               <RefreshCw size={12} />

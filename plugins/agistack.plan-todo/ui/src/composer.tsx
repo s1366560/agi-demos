@@ -12,8 +12,11 @@ export function PlanReviewCard({ onApprovePlan }: {
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const submit = (accepted: boolean) => {
-    if (planBusy) return;
-    const result = (onApprovePlan ?? approve)(accepted, planFeedback.trim() || undefined);
+    if (planBusy || !plan) return;
+    const feedback = planFeedback.trim() || undefined;
+    const result = onApprovePlan
+      ? onApprovePlan(accepted, feedback)
+      : approve(accepted, plan.version, feedback);
     setPlanFeedback('');
     if (result) {
       setPlanBusy(true);

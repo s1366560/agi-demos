@@ -54,6 +54,7 @@ pub(super) fn source(dir: &Path, strict: bool) -> Result<PluginManifestV2, Strin
     {
         return Err("standalone UI builds require assets.ui_dir = ui".into());
     }
+    agistack_plugins::manifest::check_package_transport(&manifest)?;
     permissions(&manifest, strict)?;
     Ok(manifest)
 }
@@ -97,6 +98,16 @@ fn permissions(m: &PluginManifestV2, strict: bool) -> Result<(), String> {
     for tool in &m.runtime.tools {
         needed.insert("event:intercept:tools.catalog".into());
         needed.insert(format!("event:handle:tools.invoke.{}", tool.name));
+    }
+    // The program executor calls a fresh, single-invocation topic supplied by
+    // the tool pipeline. It never needs a wildcard over tools.invoke.
+    if needed.contains("event:handle:tools.invoke.run_code")
+        && m.permissions
+            .required
+            .iter()
+            .any(|g| g == "event:request:host.service.ptc-wasm")
+    {
+        needed.insert("event:request:ptc.callback.*".into());
     }
     if !m.runtime.mcp_servers.is_empty() {
         needed.insert("event:request:mcp.server.connect".into());

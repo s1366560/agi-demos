@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
-version = "0.2.0"
+version = "0.2.1"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
 keywords = ["agent", "sessions", "chat", "loop", "approvals"]
@@ -64,7 +64,7 @@ required = [
     "event:subscribe:sandbox.config.updated",
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
-    "event:request:host.agent.op",
+    "event:request:host.service.agent-runtime",
     "llm:use",
     "route:register:/operations/{id}",
     "route:register:/operations/{id}/review",

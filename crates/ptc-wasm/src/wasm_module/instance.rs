@@ -178,6 +178,22 @@ async fn dispatch_host_op(
                 .map(Value::Bool)
                 .map_err(|e| map_host_err("storage_delete", e)))
         }
+        b"storage_delete_many" => {
+            let keys: Vec<String> =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid storage keys"))?;
+            if keys.len() > 32 {
+                return Err(Error::msg("too many guest storage keys"));
+            }
+            for key in &keys {
+                validate_key(key)?;
+            }
+            for key in keys {
+                if let Err(err) = host.storage_delete(&principal.tenant_id, &key).await {
+                    return Ok(Err(map_host_err("storage_delete", err)));
+                }
+            }
+            Ok(Ok(Value::Null))
+        }
         b"storage_list" => {
             let req: PrefixReq =
                 serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
@@ -373,7 +389,11 @@ impl Guest {
         reset(&mut self.store, self.limits)?;
         let (ptr, len) = self.write(encode(request)?).await?;
         self.previous = Some(principal.clone());
-        self.store.data_mut().caller = Some((host.clone(), principal));
+        // A service continuation selects an operation only. It never receives
+        // host imports, credentials, request bodies or a privileged actor.
+        if kind != 5 {
+            self.store.data_mut().caller = Some((host.clone(), principal));
+        }
         let result = self
             .invoke
             .call_async(&mut self.store, (kind, ptr, len))

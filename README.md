@@ -32,11 +32,22 @@ The [Bot architecture guide](docs/bot-architecture.md) covers reconnects, per-me
 
 ### Local Development
 
+New profiles install the LLM router, Agent runtime and workspace tools.
+Desktop also installs the developer workspace. The host prefers signed packages
+in `AGISTACK_SEED_PLUGINS_DIR` and checks the signed official market for missing
+archives. Use `make plugin-seeds` to build a matching set from this checkout
+and follow the printed commands for isolated development profiles.
+`--skip-default-plugins` skips automatic installation. Explicit
+`--plugin-package` arguments install only the requested missing packages.
+Existing disabled packages stay disabled. See the
+[installation guide](docs/plugin-cli.md) and
+[implementation notes](docs/plugin-architecture-implementation.md).
+
 ```bash
 # Install frontend workspace dependencies
 make init
 
-# Run a headless CLI turn (works offline with built-in local echo model, or set API keys)
+# Build and sign two temporary packages and run a local echo turn
 make headless
 
 # Start the unified HTTP + WebSocket host on http://127.0.0.1:8000
@@ -66,8 +77,10 @@ Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `agistack-h
 ## Plugin development
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
-boundaries, and DTO generation. The [architecture design](docs/plugin-architecture-design.md)
-describes how the native and Web registries assemble the 21 backends and 13 UI packages.
+boundaries, and DTO generation. The [architecture audit](docs/plugin-architecture-audit.md)
+reviews all 21 first-party packages, the Web registry, and the migration from
+native factories to 18 Wasm modules and 3 MCP packages. The
+[architecture design](docs/plugin-architecture-design.md) records the earlier design and migration phases.
 The [developer CLI guide](docs/plugin-cli.md) walks through all five project
 templates, reproducible builds, signing and local installation. Use the
 [market guide](docs/plugin-market.md) to generate a static package index.
@@ -79,6 +92,7 @@ make lint        # rustfmt --check + strict clippy -D warnings + TS typecheck
 make wasm        # Build core, runtime, ABI and the guest, then run it in Node and Wasmtime
 make test-quickjs # Build and install the TypeScript SDK example in a temporary profile
 make test-plugin-cli # Build, sign and install out-of-tree sample plugins
+make test-plugin-packages # Exercise signed packages on all four profiles
 make test-plugin-clients # Exercise the built SPA with real Chrome and Electron
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets

@@ -44,6 +44,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
         .merge(crate::client_assets::resource_routes())
         .route("/api/v1/ws", get(ws_handler))
         .route("/api/v1/events/stream", get(stream_events))
+        .route("/api/v1/ui/stream", get(stream_events))
         .route(
             "/api/v1/p/{plugin_id}/events/stream",
             get(crate::plugin_events::stream),

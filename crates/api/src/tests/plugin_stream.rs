@@ -174,3 +174,87 @@ async fn sse_route_rejects_buffered_success() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn ui_stream_only_invalidates_on_authorized_lifecycle_changes() {
+    let state = setup().await;
+    let viewer = PrincipalContext {
+        role: "viewer".into(),
+        ..member()
+    };
+    let path = "/api/v1/ui/stream?topics=host.ui.changed";
+    let denied = open(&state, viewer.clone(), "/api/v1/ui/stream?topics=*").await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let response = open(&state, viewer.clone(), path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(stream.next().await.unwrap().unwrap().starts_with(b":"));
+    let bus = state.kernel.events();
+    for (source, tenant, topic) in [
+        ("other", "acme", "host.plugin.activated"),
+        ("host", "foreign", "host.plugin.activated"),
+        ("host", "acme", "host.other"),
+    ] {
+        let caller = PrincipalContext {
+            tenant_id: tenant.into(),
+            ..viewer.clone()
+        };
+        bus.publish(EventEnvelope::new(topic, source, &caller, json!({})))
+            .await;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), stream.next())
+            .await
+            .is_err()
+    );
+    for _ in 0..512 {
+        bus.publish(EventEnvelope::new(
+            "host.plugin.deactivated",
+            "host",
+            &viewer,
+            json!({"plugin_id": "not-forwarded", "private_data": "not-forwarded"}),
+        ))
+        .await;
+    }
+    let frame = tokio::time::timeout(Duration::from_secs(1), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame = String::from_utf8(frame.to_vec()).unwrap();
+    assert!(frame.contains("host.ui.changed") && !frame.contains("not-forwarded"));
+    // One dirty bit is sufficient while a client is busy. The client always reloads the complete snapshot.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), stream.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn stale_ui_routes_cannot_call_a_replacement() {
+    let state = setup().await.with_ipc_secret("test-ipc");
+    let id = "demo.hello";
+    let current = crate::plugin_events::generation(&state, id).unwrap();
+    let app = build_router(state.clone(), None);
+    for (generation, status) in [
+        (current.as_str(), StatusCode::OK),
+        ("previous", StatusCode::CONFLICT),
+    ] {
+        for query in [true, false] {
+            let mut req = Request::builder().header("authorization", "Bearer test-ipc");
+            let mut path = format!("/api/v1/p/{id}/greet");
+            if query {
+                path.push_str(&format!("?__agistack_generation={generation}"));
+            } else {
+                req = req.header("x-agistack-plugin-generation", generation);
+            }
+            let response = app
+                .clone()
+                .oneshot(req.uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
+}

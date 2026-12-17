@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.2.0"
+version = "0.2.1"
 description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
@@ -44,7 +44,7 @@ required = [
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
     "event:request:agent.command.authorize",
-    "event:request:host.fs.catalog",
+    "event:request:host.service.skills-rules",
     "storage:kv:self",
     "route:register:/skills",
     "route:register:/skills/{name}",

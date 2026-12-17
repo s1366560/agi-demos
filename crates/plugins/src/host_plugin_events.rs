@@ -36,11 +36,7 @@ impl PluginManager {
                     let weak_inner = weak.clone();
                     Box::pin(async move {
                         let mgr = upgrade_manager(&weak_inner)?;
-                        authorize_host_plugin_caller(
-                            &mgr.profile_name,
-                            &env,
-                            TOPIC_HOST_PLUGINS_MARKET,
-                        )?;
+                        authorize_host_plugin_caller(&mgr, &env, TOPIC_HOST_PLUGINS_MARKET)?;
                         handle_market_action(&mgr, &env.payload)
                             .await
                             .map_err(RuntimeError::Other)
@@ -59,11 +55,7 @@ impl PluginManager {
                     let weak_inner = weak.clone();
                     Box::pin(async move {
                         let mgr = upgrade_manager(&weak_inner)?;
-                        authorize_host_plugin_caller(
-                            &mgr.profile_name,
-                            &env,
-                            TOPIC_HOST_PLUGINS_MANAGE,
-                        )?;
+                        authorize_host_plugin_caller(&mgr, &env, TOPIC_HOST_PLUGINS_MANAGE)?;
                         handle_manager_action(&mgr, &env.payload)
                             .await
                             .map_err(RuntimeError::Other)
@@ -83,7 +75,7 @@ impl PluginManager {
                     Box::pin(async move {
                         let mgr = upgrade_manager(&weak_inner)?;
                         authorize_host_plugin_caller(
-                            &mgr.profile_name,
+                            &mgr,
                             &env,
                             TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
                         )?;
@@ -106,7 +98,7 @@ impl PluginManager {
                     Box::pin(async move {
                         let mgr = upgrade_manager(&weak_inner)?;
                         authorize_host_plugin_caller(
-                            &mgr.profile_name,
+                            &mgr,
                             &env,
                             crate::session_plugins::TOPIC_HOST_PLUGINS_SESSION_PLUGIN,
                         )?;
@@ -128,11 +120,7 @@ impl PluginManager {
                     let weak_inner = weak.clone();
                     Box::pin(async move {
                         let mgr = upgrade_manager(&weak_inner)?;
-                        authorize_host_plugin_caller(
-                            &mgr.profile_name,
-                            &env,
-                            TOPIC_HOST_PLUGINS_RECOMMEND,
-                        )?;
+                        authorize_host_plugin_caller(&mgr, &env, TOPIC_HOST_PLUGINS_RECOMMEND)?;
                         handle_recommend_action(&mgr, &env)
                             .await
                             .map_err(RuntimeError::Other)
@@ -174,18 +162,43 @@ impl PluginManager {
 }
 
 fn authorize_host_plugin_caller(
-    profile_name: &str,
+    manager: &PluginManager,
     env: &EventEnvelope,
     topic: &str,
 ) -> Result<(), RuntimeError> {
     if env.caller_superadmin {
         return Ok(());
     }
-    if !profile_name.eq_ignore_ascii_case("cloud")
-        && env.source_plugin == "agistack.plugin-tools"
+    // A session may propose a change, never grant permissions, accept risk,
+    // replace code or modify the global profile. Those require an admin.
+    let read_only = match topic {
+        TOPIC_HOST_PLUGINS_MANAGE => env.payload["action"] == "list",
+        TOPIC_HOST_PLUGINS_RUNTIME_INSPECT => matches!(
+            env.payload["scope"].as_str(),
+            Some("services" | "plugins" | "runtime" | "tools" | "client_slots")
+        ),
+        TOPIC_HOST_PLUGINS_MARKET => matches!(
+            env.payload["action"].as_str(),
+            Some("list_indexes" | "search" | "versions")
+        ),
+        TOPIC_HOST_PLUGINS_RECOMMEND
+        | crate::session_plugins::TOPIC_HOST_PLUGINS_SESSION_PLUGIN => true,
+        _ => false,
+    };
+    if read_only
+        && !manager.profile_name.eq_ignore_ascii_case("cloud")
+        && manager
+            .kernel
+            .permissions()
+            .check_plugin_capability(
+                &env.source_plugin,
+                &env.tenant_id,
+                agistack_runtime::scoped_api::guest::MANAGEMENT_DELEGATION,
+            )
+            .is_ok()
         && env.tenant_id == "default"
         && env.user_id.starts_with("session:")
-        && env.caller_auth_method == "session_tool"
+        && env.caller_auth_method == "session_delegate"
     {
         return Ok(());
     }
@@ -454,8 +467,8 @@ pub(crate) async fn handle_inspect_action(
                 .run_intercept(
                     EventEnvelope::new(
                         "tools.catalog",
-                        "agistack.plugin-tools",
-                        &PrincipalContext::system(),
+                        "host",
+                        &env.to_principal(),
                         json!({ "tools": [] }),
                     ),
                     Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
@@ -555,6 +568,32 @@ async fn handle_session_plugin_action(
     }
 }
 
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(
+    test,
+    ts(
+        export,
+        export_to = "../../../packages/plugin-contracts/src/generated/"
+    )
+)]
+pub struct PluginRecommendation {
+    recommendation_id: String,
+    session_id: Option<String>,
+    tenant_id: String,
+    plugin_id: String,
+    title: String,
+    reason: String,
+    #[cfg_attr(test, ts(type = "'install' | 'enable'"))]
+    action: String,
+    version: Option<String>,
+    source: Option<String>,
+    permissions: Vec<String>,
+    already_installed: bool,
+    already_enabled: bool,
+    requires_user_confirmation: bool,
+}
+
 async fn handle_recommend_action(
     manager: &Arc<PluginManager>,
     env: &EventEnvelope,
@@ -592,21 +631,22 @@ async fn handle_recommend_action(
         .await
         .into_iter()
         .find(|p| p.id == plugin_id);
-    let payload = json!({
-        "recommendation_id": recommendation_id,
-        "session_id": session_id,
-        "tenant_id": env.tenant_id,
-        "plugin_id": plugin_id,
-        "title": title,
-        "reason": reason,
-        "action": action,
-        "version": version,
-        "source": source,
-        "permissions": permissions,
-        "already_installed": installed.is_some(),
-        "already_enabled": installed.as_ref().is_some_and(|p| p.enabled),
-        "requires_user_confirmation": true,
-    });
+    let payload = serde_json::to_value(PluginRecommendation {
+        recommendation_id,
+        session_id: session_id.map(str::to_owned),
+        tenant_id: env.tenant_id.clone(),
+        plugin_id: plugin_id.to_owned(),
+        title: title.to_owned(),
+        reason: reason.to_owned(),
+        action: action.to_owned(),
+        version: version.map(str::to_owned),
+        source: source.map(str::to_owned),
+        permissions,
+        already_installed: installed.is_some(),
+        already_enabled: installed.as_ref().is_some_and(|p| p.enabled),
+        requires_user_confirmation: true,
+    })
+    .map_err(|e| e.to_string())?;
 
     let mut principal = PrincipalContext::system();
     principal.tenant_id = env.tenant_id.clone();

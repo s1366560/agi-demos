@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
@@ -23,6 +23,9 @@ use crate::secret_store::{
     DiskMcpServerConfig, McpSecretStore, PersistedMcpServerConfig,
 };
 use crate::stdio::StdioMcpClient;
+
+mod catalog;
+mod sidecar;
 
 enum ConnectedTransport {
     Stdio(StdioMcpClient),
@@ -69,6 +72,8 @@ fn binding(endpoint: &[u8; 32], tool: &McpToolInfo) -> CoreResult<String> {
 }
 
 struct ServerEntry {
+    registration: u64,
+    sidecar_owner: Option<String>,
     endpoint: [u8; 32],
     persisted: PersistedMcpServerConfig,
     /// Only populated in pure ephemeral in-memory mode (`config_path` and `secret_store` both `None`).
@@ -88,6 +93,8 @@ pub struct McpManager {
     config_path: RwLock<Option<PathBuf>>,
     secret_store: RwLock<Option<Arc<dyn McpSecretStore>>>,
     persist_lock: tokio::sync::Mutex<()>,
+    registration_lock: tokio::sync::Mutex<()>,
+    next_registration: AtomicU64,
     has_unmigrated_legacy: AtomicBool,
     #[cfg(test)]
     net_guard_policy_override: RwLock<Option<agistack_net_guard::NetGuardPolicy>>,
@@ -308,6 +315,8 @@ impl McpManager {
         let gen = transport.tools_changed_generation();
         let name = config.name.clone();
 
+        let _registration = self.registration_lock.lock().await;
+        self.reject_sidecar(&name).await?;
         let persisted = {
             let mut inactive = self.inactive_persisted.write().await;
             match inactive.remove(&name) {
@@ -321,6 +330,8 @@ impl McpManager {
             guard.insert(
                 name,
                 ServerEntry {
+                    registration: self.next_registration.fetch_add(1, Ordering::Relaxed),
+                    sidecar_owner: None,
                     endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config: None,
@@ -352,7 +363,9 @@ impl McpManager {
         {
             let active = self.servers.read().await;
             for (name, entry) in active.iter() {
-                combined.insert(name.clone(), entry.persisted.clone());
+                if entry.sidecar_owner.is_none() {
+                    combined.insert(name.clone(), entry.persisted.clone());
+                }
             }
         }
         let ordered: Vec<PersistedMcpServerConfig> = combined.into_values().collect();
@@ -364,6 +377,7 @@ impl McpManager {
         &self,
         config: McpServerConfig,
     ) -> Result<Vec<McpToolInfo>, McpError> {
+        self.reject_sidecar(&config.name).await?;
         // Step 1: Pre-flight fail-closed secret & key validation BEFORE dialing transport.
         let (persisted, secrets) = plan_scrubbed_config(&config)?;
         let has_secrets = !secrets.is_empty();
@@ -386,6 +400,8 @@ impl McpManager {
         let tools = transport.list_tools().await?;
         let gen = transport.tools_changed_generation();
 
+        let _registration = self.registration_lock.lock().await;
+        self.reject_sidecar(&config.name).await?;
         // Step 3: Persist secrets into vault BEFORE mutating active state or disk.
         let old_keys = self.existing_secret_keys(&config.name).await;
         let new_keys = persisted.secret_keys();
@@ -418,6 +434,8 @@ impl McpManager {
             guard.insert(
                 name.clone(),
                 ServerEntry {
+                    registration: self.next_registration.fetch_add(1, Ordering::Relaxed),
+                    sidecar_owner: None,
                     endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config,
@@ -465,7 +483,15 @@ impl McpManager {
     }
 
     pub async fn disconnect_server(&self, name: &str) -> bool {
+        let _registration = self.registration_lock.lock().await;
         let removed_active = self.servers.write().await.remove(name);
+        if removed_active
+            .as_ref()
+            .is_some_and(|entry| entry.sidecar_owner.is_some())
+        {
+            self.rebuild_cached_defs().await;
+            return true;
+        }
         let removed_inactive = self.inactive_persisted.write().await.remove(name);
         let mut keys_to_delete = BTreeSet::new();
         if let Some(entry) = &removed_active {
@@ -515,6 +541,7 @@ impl McpManager {
     /// Reconnect an already-registered MCP server by re-hydrating its latest vaulted secrets
     /// and refreshing its tool definitions live.
     pub async fn reload_server(&self, name: &str) -> Result<Vec<McpToolInfo>, McpError> {
+        self.reject_sidecar(name).await?;
         let (persisted, ephemeral_config) = {
             let guard = self.servers.read().await;
             guard
@@ -563,57 +590,6 @@ impl McpManager {
             self.rebuild_cached_defs().await;
         }
         Ok(refreshed)
-    }
-
-    /// Tool definitions and stable fingerprints for callers using scoped grants.
-    pub async fn bound_definitions(&self) -> CoreResult<Vec<(ToolDefinition, String)>> {
-        let entries = self.servers.read().await;
-        let mut tools = Vec::new();
-        for (name, entry) in entries.iter() {
-            if !entry.persisted.enabled
-                || entry.client.tools_changed_generation() != entry.last_synced_gen
-            {
-                continue;
-            }
-            for info in &entry.tools {
-                tools.push((
-                    info.to_tool_definition(name),
-                    binding(&entry.endpoint, info)?,
-                ));
-            }
-        }
-        Ok(tools)
-    }
-
-    /// Capture the checked client under the catalog lock, then release it
-    /// before awaiting the remote request.
-    pub async fn call_bound(&self, tool: &str, expected: &str, args: Value) -> CoreResult<Value> {
-        let (server, raw_tool) = parse_namespaced_tool(tool)
-            .ok_or_else(|| CoreError::ToolObservation("Invalid MCP tool name".into()))?;
-        let client = {
-            let guard = self.servers.read().await;
-            let entry = guard
-                .get(server)
-                .filter(|e| e.persisted.enabled)
-                .ok_or_else(|| CoreError::ToolObservation("MCP server unavailable".into()))?;
-            let info = entry
-                .tools
-                .iter()
-                .find(|info| info.name == raw_tool)
-                .ok_or_else(|| CoreError::ToolObservation("MCP tool unavailable".into()))?;
-            if binding(&entry.endpoint, info)? != expected
-                || entry.last_synced_gen != entry.client.tools_changed_generation()
-            {
-                return Err(CoreError::ToolObservation(
-                    "MCP tool changed after authorization".into(),
-                ));
-            }
-            Arc::clone(&entry.client)
-        };
-        client
-            .call_tool(raw_tool, args)
-            .await
-            .map_err(|e| CoreError::Tool(e.to_string()))
     }
 
     /// Return redacted configs for all live servers (zero secrets exposed).

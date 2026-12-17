@@ -139,21 +139,28 @@ async fn install(state: &ApiState, dir: &std::path::Path, id: &str, imports: &[&
     std::fs::write(pkg.join("ui/main.mjs"), "export {Panel} from './part.mjs';").unwrap();
     std::fs::write(pkg.join("ui/part.mjs"), "export function Panel(){}").unwrap();
     std::fs::write(pkg.join("private.js"), "throw Error();").unwrap();
-    std::fs::write(
-        pkg.join("agistack-plugin.json"),
-        json!({
-            "schema_version":"2.1", "id":id, "name":"Test", "version":"1.0.0",
-            "runtime":{"kind":"declarative"},
-            "settings":{"schema":{"type":"object"},"secret_fields":["token"]},
-            "permissions":{"required":["ui:client_module","ui:slot:header.actions"]},
-            "ui":{"external_imports":imports, "slots":[{"slot":"header.actions","id":"panel",
-                "title":"Panel", "renderer":"client_module","scope":"session_maybe",
-                "entry":"ui/main.mjs","export_name":"Panel","match_key":"test"}]},
-            "assets":{"ui_dir":"ui"}
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut spec = json!({
+        "schema_version":"2.1", "id":id, "name":"Test", "version":"1.0.0",
+        "runtime":{"kind":"declarative"},
+        "settings":{"schema":{"type":"object"},"secret_fields":["token"]},
+        "permissions":{"required":["ui:client_module","ui:slot:header.actions"]},
+        "ui":{"external_imports":imports, "slots":[{"slot":"header.actions","id":"panel",
+            "title":"Panel", "renderer":"client_module","scope":"session_maybe",
+            "entry":"ui/main.mjs","export_name":"Panel","match_key":"test"}]},
+        "assets":{"ui_dir":"ui"}
+    });
+    if id == "ext.actions" {
+        spec["permissions"] = json!({
+            "required":["ui:view","ui:client_module","ui:slot:header.actions","event:publish:ext.actions.click"],
+            "declares":[{"id":"ext.actions:write","description":"Click","default_roles":["member"]}]
+        });
+        spec["events"] = json!({"publishes":[{"topic":"ext.actions.click","client_visible":true}]});
+        spec["ui"]["settings_view"] = json!({"id":"prefs","title":"Preferences",
+            "renderer":"client_module","entry":"ui/main.mjs"});
+        spec["ui"]["commands"] =
+            json!([{"id":"click","title":"Click","event_topic":"ext.actions.click"}]);
+    }
+    std::fs::write(pkg.join("agistack-plugin.json"), spec.to_string()).unwrap();
     let task = state
         .plugin_manager
         .enqueue_install(agistack_plugins::PluginInstallRequest {
@@ -344,5 +351,68 @@ async fn graph_redacts_scoped_config_and_rejects_modified_chunks_and_demoted_ses
     assert_eq!(fetch(&app, entry, ticket).await.status(), 401);
     assert_eq!(fetch(&app, graph, &jwt).await.status(), 401);
     state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn ui_commands_are_authorized_per_instance_and_settings_use_the_same_revision() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    let id = "ext.actions";
+    install(&state, &dir, id, &[]).await;
+    let app = build_router(state.clone(), None);
+    let snapshot = parse(fetch(&app, "/api/v1/ui/assembly", &jwt).await).await;
+    let generation = snapshot["plugin_generations"][id].as_str().unwrap();
+    let settings = &snapshot["settings_sections"][0];
+    assert!(settings["settings_module_url"].is_string());
+    assert_eq!(
+        settings["settings_module_url"],
+        snapshot["slots"][0]["module_url"]
+    );
+    let send = |generation: &str, topic: &str| {
+        let req = Request::post(format!("/api/v1/ui/plugins/{id}/events"))
+            .header(header::AUTHORIZATION, &jwt)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-agistack-plugin-generation", generation)
+            .body(Body::from(json!({"topic": topic,"payload":{}}).to_string()))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    assert_eq!(
+        send(generation, "ext.actions.click")
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        send("invalid", "ext.actions.click").await.unwrap().status(),
+        409
+    );
+    assert_eq!(
+        send(generation, "ext.actions.other")
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        send(generation, "host.plugin.activated")
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    state
+        .kernel
+        .permissions()
+        .set_plugin_grants(id, ["ui:client_module".into()]);
+    assert_eq!(
+        send(generation, "ext.actions.click")
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

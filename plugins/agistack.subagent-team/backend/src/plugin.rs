@@ -30,6 +30,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
             "input_schema": {
                 "type": "object",
                 "required": ["prompt"],
+                "additionalProperties": false,
                 "properties": {
                     "prompt": { "type": "string" },
                     "preset_id": { "type": "string" },
@@ -38,7 +39,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
                     "external_backend": { "type": "string" },
                     "wait": { "type": "boolean" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" } },
-                    "max_steps": { "type": "integer", "minimum": 1 },
+                    "max_steps": { "type": "integer", "minimum": 1, "maximum": u32::MAX },
                     "writable_scopes": { "type": "array", "items": { "type": "string" } }
                 }
             },
@@ -54,6 +55,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
         "input_schema": {
             "type": "object",
             "required": ["target"],
+            "additionalProperties": false,
             "properties": { "target": { "type": "string" } }
         },
         "read_only": true,
@@ -64,7 +66,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
         "plugin_id": TEAM_PLUGIN_ID,
         "name": LIST_SUBAGENTS_TOOL,
         "description": "List subagents in this session tree.",
-        "input_schema": { "type": "object", "properties": {} },
+        "input_schema": { "type": "object", "properties": {}, "additionalProperties": false },
         "read_only": true,
         "mutating": false,
         "elevated": false,
@@ -76,6 +78,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
         "input_schema": {
             "type": "object",
             "required": ["target"],
+            "additionalProperties": false,
             "properties": { "target": { "type": "string" } }
         },
         "read_only": false,
@@ -141,16 +144,7 @@ impl AgiStackPlugin for SubagentTeamPlugin {
         }
 
         if env.topic == tool_invoke_topic(SPAWN_SUBAGENT_TOOL) {
-            let sid = env
-                .payload
-                .get("session_id")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
-            let mut req_payload = env
-                .payload
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let (sid, mut req_payload) = checked_request(SPAWN_SUBAGENT_TOOL, &env)?;
             let role_label = req_payload
                 .get("role")
                 .and_then(Value::as_str)
@@ -173,16 +167,7 @@ impl AgiStackPlugin for SubagentTeamPlugin {
             (CANCEL_SUBAGENT_TOOL, TOPIC_AGENT_SUBAGENT_CANCEL),
         ] {
             if env.topic == tool_invoke_topic(tool_name) {
-                let sid = env
-                    .payload
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-                let mut req_payload = env
-                    .payload
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                let (sid, mut req_payload) = checked_request(tool_name, &env)?;
                 if let Some(obj) = req_payload.as_object_mut() {
                     obj.insert("session_id".into(), json!(sid));
                 }
@@ -198,6 +183,36 @@ impl AgiStackPlugin for SubagentTeamPlugin {
             format!("unsupported topic '{}'", env.topic),
         ))
     }
+}
+
+// Treat both session identity and argument shape as part of the tool contract.
+// A malformed request must not silently inherit a default session or spawn mode.
+fn checked_request<'a>(
+    tool: &str,
+    env: &'a EventEnvelope,
+) -> Result<(&'a str, Value), PluginError> {
+    let sid = crate::team_tasks::bound_session(tool, env)?;
+    let schema = catalog_tools(true)
+        .into_iter()
+        .find(|def| def["name"] == tool)
+        .and_then(|mut def| def.get_mut("input_schema").map(Value::take))
+        .ok_or_else(|| PluginError::new("missing_schema", "unknown subagent tool"))?;
+    let args = &env.payload["arguments"];
+    agistack_runtime::validate_json_schema(&schema, args, "$")
+        .map_err(|e| PluginError::new("invalid_arguments", e))?;
+    for key in ["prompt", "target"] {
+        if args
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(PluginError::new(
+                "invalid_arguments",
+                format!("empty {key}"),
+            ));
+        }
+    }
+    Ok((sid, args.clone()))
 }
 
 fn build_spawn_tool_reply(sid: &str, role_label: &str, res: &Value) -> Value {
@@ -238,6 +253,41 @@ fn build_spawn_tool_reply(sid: &str, role_label: &str, res: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_commands_require_the_invoking_session_and_agent() {
+        let caller = agistack_runtime::PrincipalContext {
+            user_id: "session:lead".into(),
+            auth_method: "session_tool".into(),
+            ..agistack_runtime::PrincipalContext::anonymous("tenant-a")
+        };
+        for tool in [
+            SPAWN_SUBAGENT_TOOL,
+            WAIT_SUBAGENT_TOOL,
+            CANCEL_SUBAGENT_TOOL,
+            LIST_SUBAGENTS_TOOL,
+        ] {
+            let args = match tool {
+                SPAWN_SUBAGENT_TOOL => json!({"prompt":"check"}),
+                LIST_SUBAGENTS_TOOL => json!({}),
+                _ => json!({"target":"child"}),
+            };
+            let original = agistack_runtime::EventEnvelope::new(
+                tool_invoke_topic(tool),
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                &caller,
+                json!({"tool":tool, "session_id":"lead", "arguments":args}),
+            );
+            let mut env: EventEnvelope =
+                serde_json::from_value(serde_json::to_value(original).unwrap()).unwrap();
+            assert_eq!(checked_request(tool, &env).unwrap().0, "lead");
+            env.payload["session_id"] = json!("other");
+            assert!(checked_request(tool, &env).is_err());
+            env.payload["session_id"] = json!("lead");
+            env.source_plugin = "unrelated.plugin".into();
+            assert!(checked_request(tool, &env).is_err());
+        }
+    }
 
     #[test]
     fn only_a_successful_spawn_creates_a_child_catalog_event() {

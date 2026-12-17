@@ -11,6 +11,12 @@ export function categoryOf(section: Section) {
   return common.includes(category) ? category : 'section:' + section.plugin_id;
 }
 
+// Earlier Hosts supplied the authorized client entry in the same field as iframe assets.
+export function settingsModuleUrl(section?: Section) {
+  if (section?.settings_view?.renderer !== 'client_module') return undefined;
+  return section.settings_module_url ?? section.settings_asset_url ?? undefined;
+}
+
 export const targetOf = (section: Section) => section.plugin_id + ':' + (section.settings_view?.id ?? 'config');
 
 export function canOpen(id: string, access?: Access) {

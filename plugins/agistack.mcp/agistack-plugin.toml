@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.mcp"
 name = "MCP Client Manager"
-version = "0.2.0"
+version = "0.2.1"
 description = "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
 category = "integrations"
 keywords = ["mcp", "tools", "stdio", "http", "websocket"]
@@ -27,9 +27,11 @@ mcp_servers = []
 required = [
     "event:intercept:tools.catalog",
     "event:handle:mcp.server.connect",
+    "event:handle:mcp.server.status",
+    "event:handle:tools.invoke.mcp__*",
     "event:handle:mcp.server.disconnect",
     "event:handle:tools.invoke.bot_mcp",
-    "event:request:host.mcp.op",
+    "event:request:host.service.mcp",
     "route:register:/servers",
     "route:register:/servers/{name}",
     "route:register:/servers/{name}/reload",
@@ -86,6 +88,14 @@ description = "Disconnect an MCP server on plugin unload"
 [[events.handles]]
 topic = "tools.invoke.bot_mcp"
 description = "Handle authorized Bot requests"
+
+[[events.handles]]
+topic = "mcp.server.status"
+description = "Check a live MCP sidecar owned by the requester"
+
+[[events.handles]]
+topic = "tools.invoke.mcp__*"
+description = "Invoke an advertised tool on a connected MCP server"
 
 [[events.intercepts]]
 topic = "tools.catalog"

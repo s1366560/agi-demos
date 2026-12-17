@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use agistack_core::agent::loop_driver::{ModelStepOutput, SurfaceModelPort};
 use agistack_core::agent::ptc::PtcRuntimePort;
 use agistack_core::agent::session::{
-    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
-    ToolCallSpec,
+    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
+    SessionEventPayload, StopReason, ToolCallSpec, TurnEndReason,
 };
 use agistack_core::ports::{CoreResult, ToolHost};
 use agistack_harness::event_bridge::EventBusToolHost;
@@ -543,10 +543,10 @@ async fn scenario_agent_self_referential_plugin_tools_and_readonly_guard() {
         "ReadOnly mode MUST prevent plugin_manager from installing plugins"
     );
 
-    // Under FullAccess: agent installs text-metrics via plugin_manager cleanly!
+    // A FullAccess session still lacks platform administrative authority.
     harness.set_permission_preset(PermissionPreset::FullAccess);
     let model2 = Arc::new(ScriptedTurnModel::new(vec![tool_call_step(
-        "call-install-ok",
+        "call-install-nonadmin",
         "plugin_manager",
         json!({ "action": "install", "spec": "agistack-plugin-text-metrics", "wait": true }),
     )]));
@@ -555,12 +555,14 @@ async fn scenario_agent_self_referential_plugin_tools_and_readonly_guard() {
         .send_message("sess-fa", "Install text metrics plugin", None)
         .await
         .unwrap();
-    assert!(turn2
-        .final_text
-        .unwrap_or_default()
-        .contains("agistack-plugin-text-metrics"));
-    assert!(bus_has_tool(&kernel, "text_metrics").await);
-    assert!(pm.diagnostics().await.installed_packages_count >= 1);
+    assert_eq!(turn2.reason, TurnEndReason::Error);
+    let events = harness.load_events_range("sess-fa", 0, None).await.unwrap();
+    assert!(events.iter().any(|ev| matches!(&ev.payload,
+        SessionEventPayload::ToolResult { call_id, is_error: true, error: Some(error), .. }
+        if call_id == "call-install-nonadmin" && error.reason.as_deref().is_some_and(|s| s.contains("superadmin"))
+    )));
+    assert!(!bus_has_tool(&kernel, "text_metrics").await);
+    assert_eq!(pm.diagnostics().await.installed_packages_count, 0);
 }
 
 #[test]

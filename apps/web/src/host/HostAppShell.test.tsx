@@ -1,4 +1,5 @@
 import React from 'react';
+import { usePluginSdk } from '@agistack/plugin-ui-sdk';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -173,7 +174,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
   it('dynamically assembles plugin views, sandboxed iframes, declarative views, and sidebar widgets from /api/v1/ui/assembly', async () => {
     disposers.push(
       clientPluginRegistry.registerView('demo.alpha:main', ({ sdk }) => (
-        <div data-testid="alpha-client-view">Alpha Mounted ({sdk.pluginId})</div>
+        <div data-testid="alpha-client-view">Alpha Mounted ({sdk.pluginId}) via {usePluginSdk().pluginId}</div>
       )),
     );
     disposers.push(
@@ -181,7 +182,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
         pluginId: 'demo.alpha',
         id: 'alpha-sidebar',
         order: 1,
-        component: () => <div data-testid="alpha-sidebar-widget">Alpha Sidebar</div>,
+        component: () => <div data-testid="alpha-sidebar-widget">Alpha Sidebar {usePluginSdk().pluginId}</div>,
       }),
     );
 
@@ -196,8 +197,8 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
       expect(screen.getByTestId('nav-view-demo.declarative:analyzer')).toBeInTheDocument();
       expect(screen.getByTestId('nav-view-demo.sandbox:playground')).toBeInTheDocument();
-      expect(screen.getByTestId('alpha-client-view')).toHaveTextContent('Alpha Mounted (demo.alpha)');
-      expect(screen.getByTestId('alpha-sidebar-widget')).toBeInTheDocument();
+      expect(screen.getByTestId('alpha-client-view')).toHaveTextContent('Alpha Mounted (demo.alpha) via demo.alpha');
+      expect(screen.getByTestId('alpha-sidebar-widget')).toHaveTextContent('Alpha Sidebar demo.alpha');
     });
 
     // Switch to sandbox_iframe view and verify strict opaque sandbox without allow-same-origin
@@ -496,7 +497,8 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       await waitFor(() => {
         expect(screen.getByTestId('nav-view-demo.alpha:main')).toBeInTheDocument();
       });
-      expect(openedUrls).toHaveLength(0);
+      expect(openedUrls).toHaveLength(1);
+      expect(openedUrls.shift()).toContain('/api/v1/ui/stream?topics=host.ui.changed');
       unmount();
 
       // Member with host:events:inspect DOES open the multiplexed SSE stream.

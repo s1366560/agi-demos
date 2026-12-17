@@ -265,3 +265,80 @@ pub(crate) async fn stream(
     )
         .into_response())
 }
+
+pub(crate) fn generation(state: &ApiState, plugin: &str) -> Option<String> {
+    static BOOT: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    state
+        .kernel
+        .context()
+        .plugin_registry()
+        .active_generation(plugin)
+        .map(|seq| format!("{}-{seq}", *BOOT))
+}
+
+/// UI actions retain the authenticated principal and never impersonate a
+/// backend publisher. Both the command and the publish grant must be live.
+pub(crate) async fn publish(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    axum::Extension(caller): axum::Extension<PrincipalContext>,
+    headers: HeaderMap,
+    axum::Json(req): axum::Json<crate::contracts_host::PublishEventRequest>,
+) -> Result<axum::Json<Value>, StatusCode> {
+    let expected = headers
+        .get("x-agistack-plugin-generation")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    let active = || generation(&state, &id).as_deref() == Some(expected);
+    if !active() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let m = state
+        .kernel
+        .active_manifest(&id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let topic = req.topic.as_str();
+    let permissions = state.kernel.permissions();
+    let granted = |capability: &str| {
+        permissions
+            .check_plugin_capability(&id, &caller.tenant_id, capability)
+            .is_ok()
+    };
+    let command =
+        m.ui.commands
+            .iter()
+            .any(|cmd| cmd.event_topic.as_deref() == Some(topic));
+    let slot = m.ui.slots.iter().any(|slot| {
+        slot.action_event.as_deref() == Some(topic) && granted(&format!("ui:slot:{}", slot.slot))
+    });
+    if !(command || slot)
+        || caller.tenant_id.is_empty()
+        || caller.tenant_id == "*"
+        || topic.is_empty()
+        || topic.contains('*')
+        || topic.starts_with("host.")
+        || !req.payload.is_object()
+        || !visible(&m.events.publishes, topic)
+        || !m.events.publishes.iter().any(|spec| spec.topic == topic)
+        || !granted(&format!("event:publish:{topic}"))
+        || permissions
+            .check_principal_permission(&caller, &format!("{id}:write"))
+            .is_err()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !active() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let delivered = state
+        .kernel
+        .events()
+        .publish(EventEnvelope::new(
+            topic,
+            format!("ui:{id}"),
+            &caller,
+            req.payload,
+        ))
+        .await;
+    Ok(axum::Json(json!({"topic":topic, "delivered":delivered})))
+}

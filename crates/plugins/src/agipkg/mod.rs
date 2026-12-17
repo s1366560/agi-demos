@@ -17,11 +17,11 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use signature::{keygen, sign, DEFAULT_OFFICIAL_PUBLISHER_KEY};
 pub(crate) use signature::{
-    parse_public_key as parse_public_key_b64, read_signature_timestamp, sign_detached,
-    verify_detached,
+    key_id_from_public, parse_public_key as parse_public_key_b64, read_signature_timestamp,
+    sign_detached, verify_detached,
 };
+pub use signature::{keygen, sign, DEFAULT_OFFICIAL_PUBLISHER_KEY};
 
 const MANIFEST: &str = "agistack-plugin.json";
 const SIGNATURE: &str = "SIGNATURE.ed25519";
@@ -114,6 +114,7 @@ fn normalize_map(bytes: &[u8], base: &str) -> Result<Vec<u8>, String> {
 
 fn validate_manifest(manifest: &PluginManifestV2, files: &Files) -> Result<(), String> {
     manifest.validate()?;
+    crate::manifest::check_package_transport(manifest)?;
     semver::Version::parse(&manifest.version).map_err(err)?;
     if manifest.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
         || manifest.runtime.kind == PluginRuntimeKind::NativeModule

@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Download, Layers, Loader2 } from 'lucide-react';
 
+import { useI18n } from '@/i18n/localeRuntime';
 import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 
 export interface PluginMarketPacksProps {
   packs: MarketPackSummaryDto[];
   onPlanInstall: (specs: string[]) => Promise<InstallPlanDto | null>;
-  onBatchInstall: (specs: string[]) => Promise<void>;
+  onBatchInstall: (specs: string[], planSha256: string) => Promise<void>;
 }
 
 export function PluginMarketPacks({
@@ -15,15 +16,24 @@ export function PluginMarketPacks({
   onPlanInstall,
   onBatchInstall,
 }: PluginMarketPacksProps): React.JSX.Element | null {
+  const { t } = useI18n();
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
-  const [previewPack, setPreviewPack] = useState<{
+  const [preview, setPreviewPack] = useState<{
     pack: MarketPackSummaryDto;
     plan: InstallPlanDto;
   } | null>(null);
 
   if (packs.length === 0) return null;
+  const previewPack = preview && packs.some(pack => pack.id === preview.pack.id &&
+    pack.installed_count === preview.pack.installed_count && pack.total_count === preview.pack.total_count)
+    ? preview : null;
+  const plan = previewPack?.plan;
+  const incomplete = !plan?.plan_sha256 || !plan.steps.length || plan.unresolved.length > 0;
+  const blocked = busyPackId !== null || incomplete || !plan?.to_install_count;
 
   const handlePreview = async (pack: MarketPackSummaryDto): Promise<void> => {
+    if (busyPackId !== null) return;
+    setPreviewPack(null);
     setBusyPackId(pack.id);
     try {
       const plan = await onPlanInstall([`pack:${pack.id}`]);
@@ -36,11 +46,11 @@ export function PluginMarketPacks({
   };
 
   const handleConfirmInstall = async (): Promise<void> => {
-    if (!previewPack) return;
+    if (!previewPack || blocked) return;
     const targetId = previewPack.pack.id;
     setBusyPackId(targetId);
     try {
-      await onBatchInstall([`pack:${targetId}`]);
+      await onBatchInstall([`pack:${targetId}`], previewPack.plan.plan_sha256);
       setPreviewPack(null);
     } finally {
       setBusyPackId(null);
@@ -60,13 +70,13 @@ export function PluginMarketPacks({
         }}
       >
         <Layers size={15} />
-        <span>Official Starter Packs</span>
+        <span>{t('plugin.packHeading')}</span>
       </div>
 
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))',
           gap: 10,
         }}
       >
@@ -76,6 +86,7 @@ export function PluginMarketPacks({
           return (
             <div
               key={pack.id}
+              data-testid={`market-pack-${pack.id}`}
               className="card"
               style={{
                 display: 'flex',
@@ -110,17 +121,17 @@ export function PluginMarketPacks({
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}
                   >
                     <CheckCircle2 size={12} />
-                    <span>Installed</span>
+                    <span>{t('plugin.installed')}</span>
                   </span>
                 ) : (
                   <button
                     type="button"
                     className="btn sm primary"
-                    disabled={busy}
+                    disabled={busyPackId !== null}
                     onClick={() => void handlePreview(pack)}
                   >
                     {busy ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                    <span>Install Pack</span>
+                    <span>{t('plugin.packInstall')}</span>
                   </button>
                 )}
               </div>
@@ -136,32 +147,40 @@ export function PluginMarketPacks({
           style={{ marginTop: 10, borderColor: 'var(--accent)' }}
         >
           <div style={{ fontWeight: 600, marginBottom: 6 }}>
-            Install Plan: {previewPack.pack.name} ({previewPack.plan.to_install_count} to install)
+            {t('plugin.packReview', { name: previewPack.pack.name, count: previewPack.plan.to_install_count })}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-            {previewPack.plan.steps.map((step) => (
-              <span key={step.plugin_id} className="badge" style={{ fontSize: 11 }}>
-                {step.plugin_id}@{step.version}
-                {step.already_installed ? ' (installed)' : ''}
-                {step.required_by.length > 0 ? ` (dep)` : ''}
-              </span>
+          {incomplete && <div role="alert" style={{ overflowWrap: 'anywhere' }}>
+            {previewPack.plan.unresolved.length
+              ? t('plugin.packUnresolved', { ids: previewPack.plan.unresolved.join(', ') })
+              : t('plugin.packIncomplete')}
+          </div>}
+          <ol style={{ paddingLeft: 20, marginBottom: 10, overflowWrap: 'anywhere' }}>
+            {previewPack.plan.steps.map(step => (
+              <li key={step.plugin_id}>
+                <code>{step.plugin_id}@{step.version}</code> · {step.runtime_kind}
+                {step.already_installed && <span className="badge">{t('plugin.installed')}</span>}
+                {!step.official && !step.already_installed && <span className="badge">{t('plugin.packOther')}</span>}
+                {step.required_by.length > 0 && <div>{t('plugin.packRequired', { ids: step.required_by.join(', ') })}</div>}
+                {step.permissions.length > 0 && <div>{t('plugin.packPermissions', { ids: step.permissions.join(', ') })}</div>}
+              </li>
             ))}
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          </ol>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <button
               type="button"
               className="btn sm primary"
-              disabled={busyPackId !== null || previewPack.plan.to_install_count === 0}
+              disabled={blocked}
               onClick={() => void handleConfirmInstall()}
             >
-              Confirm & Install ({previewPack.plan.to_install_count})
+              {t('plugin.packConfirm', { count: previewPack.plan.to_install_count })}
             </button>
             <button
               type="button"
               className="btn sm ghost"
+              disabled={busyPackId !== null}
               onClick={() => setPreviewPack(null)}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
         </div>

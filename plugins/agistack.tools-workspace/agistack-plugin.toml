@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.tools-workspace"
 name = "Workspace & Sandbox Tools"
-version = "0.2.0"
+version = "0.2.1"
 description = "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
 category = "developer-tools"
 keywords = ["workspace", "sandbox", "tools", "bash", "files"]
@@ -37,10 +37,9 @@ required = [
     "event:handle:tools.invoke.grep",
     "event:handle:tools.invoke.patch",
     "event:handle:tools.invoke.bash",
-    "event:handle:tools.invoke.worktree_list",
-    "event:handle:tools.invoke.worktree_create",
+    "event:handle:tools.invoke.worktree",
     "event:handle:tools.invoke.web_fetch",
-    "event:request:host.sandbox.tool_exec",
+    "event:request:host.service.tools-workspace",
     "event:subscribe:workspace.switched",
     "event:subscribe:workspace.reload",
     "event:publish:sandbox.config.updated",
@@ -131,12 +130,8 @@ topic = "tools.invoke.bash"
 description = "Execute bash"
 
 [[events.handles]]
-topic = "tools.invoke.worktree_list"
-description = "Execute worktree_list"
-
-[[events.handles]]
-topic = "tools.invoke.worktree_create"
-description = "Execute worktree_create"
+topic = "tools.invoke.worktree"
+description = "Manage a workspace worktree"
 
 [[events.handles]]
 topic = "tools.invoke.web_fetch"

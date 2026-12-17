@@ -45,6 +45,10 @@ pub fn host_admin_routes() -> Router<ApiState> {
         .route("/events/publish", post(publish_admin_event))
         .route("/routes", get(list_registered_routes))
         .route("/ui/assembly", get(get_ui_assembly))
+        .route(
+            "/ui/plugins/{id}/events",
+            post(crate::plugin_events::publish),
+        )
         .route("/ui/client-slots/reply", post(reply_client_slots))
 }
 
@@ -505,6 +509,14 @@ async fn get_ui_assembly(
             section.settings_view.is_some()
         });
     }
+    dto.plugin_generations = Some(
+        dto.active_plugins
+            .iter()
+            .filter_map(|id| {
+                crate::plugin_events::generation(&state, id).map(|version| (id.clone(), version))
+            })
+            .collect(),
+    );
     dto.host_access = Some(actions);
     (
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],

@@ -8,6 +8,11 @@ import { localeRuntime } from '@/i18n/localeRuntime';
 import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 import { fetchCapabilitiesStatus } from './capabilities';
 
+export interface ScopeSources {
+  session?: typeof activeSession;
+  workspace?: typeof workspaceScope;
+}
+
 const empty = Object.freeze({});
 const inactiveScope: PluginScope = Object.freeze({ sessionId: null, folderCount: 0, locale: 'en', projections: empty });
 function freeze(value: unknown): unknown {
@@ -20,9 +25,12 @@ function freeze(value: unknown): unknown {
 
 /** Only publish detached, plugin-owned projections. Never hand the stores to client modules. */
 export function createUiServices(pluginId: string, opts: {
+  sources?: ScopeSources;
   getActivePlugins?: () => readonly string[];
   getPrincipal: () => PrincipalDto | null;
 }, lifetime: AbortSignal) {
+  const sessionSource = opts.sources?.session ?? activeSession;
+  const workspaceSource = opts.sources?.workspace ?? workspaceScope;
   let previous: PluginScope | undefined;
   let previousSource: unknown;
   let previousTeam: unknown;
@@ -36,7 +44,7 @@ export function createUiServices(pluginId: string, opts: {
     subscribe: (listener) => {
       if (lifetime.aborted) return () => {};
       const subscriptions = [
-        activeSession.subscribe(listener), workspaceScope.subscribe(listener), localeRuntime.subscribe(listener),
+        sessionSource.subscribe(listener), workspaceSource.subscribe(listener), localeRuntime.subscribe(listener),
       ];
       const stop = () => {
         lifetime.removeEventListener('abort', stop);
@@ -47,9 +55,9 @@ export function createUiServices(pluginId: string, opts: {
     },
     getSnapshot: () => {
       if (lifetime.aborted) return inactiveScope;
-      const { sessionId, projections: source, teamTasks } = activeSession.getSnapshot();
+      const { sessionId, projections: source, teamTasks } = sessionSource.getSnapshot();
       const team = pluginId === 'agistack.subagent-team' ? teamTasks : undefined;
-      const workspace = workspaceScope.getSnapshot();
+      const workspace = workspaceSource.getSnapshot();
       const workspaceRevision = workspace.revision;
       const locale = localeRuntime.getSnapshot().active;
       if (reportsCapabilities) {

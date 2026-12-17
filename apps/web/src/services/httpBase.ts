@@ -357,9 +357,12 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-export function requestPluginStream(pluginId: string, path: string, body: unknown, signal: AbortSignal) {
+export function requestPluginStream(pluginId: string, path: string, body: unknown, signal: AbortSignal, generation?: string) {
   return request(pluginRouteUrl(pluginId, path), {
-    method: 'POST', headers: { Accept: 'text/event-stream' }, body: JSON.stringify(body),
+    method: 'POST', headers: {
+      Accept: 'text/event-stream',
+      ...(generation ? { 'x-agistack-plugin-generation': generation } : {}),
+    }, body: JSON.stringify(body),
     cache: 'no-store', redirect: 'error', signal,
   });
 }
@@ -676,9 +679,9 @@ export class AgiStackTerminalWsClient {
 
   private openSocket(seq: number, ticket: string | null): void {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ticketQs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
     const path = `/terminals/${encodeURIComponent(this.terminalId)}`;
     const wsPath = this.scopedWsUrl?.(path) ?? pluginWsUrl(PLUGIN_IDS.DEV_WORKSPACE, path);
+    const ticketQs = ticket ? (wsPath.includes('?') ? '&' : '?') + 'ticket=' + encodeURIComponent(ticket) : '';
     const url = `${proto}//${window.location.host}${wsPath}${ticketQs}`;
     const ws = new WebSocket(url);
     this.ws = ws;

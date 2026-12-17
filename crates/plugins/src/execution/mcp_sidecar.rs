@@ -1,10 +1,15 @@
 //! Declarative MCP sidecar resolution for portable `runtime.kind = "mcp"` bundles.
 
+use agistack_runtime::management::McpSidecarRequest;
 use agistack_runtime::{
     route_handler, PluginHttpResponse, PluginManifestV2, PluginRuntimeKind, PrincipalContext,
     RuntimeResult, ScopedHostApi,
 };
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+mod live;
+use live::LiveSidecar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedMcpServer {
@@ -49,7 +54,7 @@ fn setting_str<'a>(settings: &'a Value, key: &str, default: Option<&'a str>) -> 
 }
 
 /// Expand declarative sidecar directives (`sidecar_bin`, `sidecar_setting`,
-/// `args_from_settings`, `env_from_settings`, `env_passthrough`) against live
+/// `args_from_settings`, `env_from_settings`) against live
 /// plugin settings into a standard `mcp.server.connect` payload.
 pub(crate) fn resolve_mcp_server_config(
     raw: &Value,
@@ -140,17 +145,9 @@ pub(crate) fn resolve_mcp_server_config(
         }
     }
 
-    if let Some(Value::Array(keys)) = cfg.remove("env_passthrough") {
-        for key in keys {
-            if let Some(env_key) = key.as_str().filter(|k| !k.is_empty()) {
-                if let Ok(val) = std::env::var(env_key) {
-                    if !val.is_empty() {
-                        env_map.insert(env_key.to_string(), Value::String(val));
-                    }
-                }
-            }
-        }
-    }
+    // A package must not select arbitrary environment variables from the host.
+    cfg.remove("env_passthrough");
+    cfg.remove("workspace_snapshot");
 
     if !env_map.is_empty() {
         cfg.insert("env".into(), Value::Object(env_map));
@@ -173,40 +170,15 @@ pub(crate) async fn activate_mcp_servers(
     host: &ScopedHostApi,
     plugin_id: &str,
 ) -> RuntimeResult<()> {
-    let system = PrincipalContext::system();
     let settings = host.settings_get();
-    let mut statuses = Vec::new();
-
+    let mut servers = Vec::new();
     for raw in &manifest.runtime.mcp_servers {
         let Some(resolved) = resolve_mcp_server_config(raw, plugin_id, &settings) else {
             continue;
         };
-        let connected = match host
-            .events_request_with_cleanup(
-                &system,
-                "mcp.server.connect",
-                json!({ "plugin_id": plugin_id, "config": resolved.config }),
-                "mcp.server.disconnect",
-                json!({ "name": resolved.name }),
-            )
-            .await
-        {
-            Ok(_) => true,
-            Err(err) => {
-                tracing::warn!(
-                    plugin = %plugin_id,
-                    server = %resolved.name,
-                    error = %err,
-                    "failed to connect plugin MCP server"
-                );
-                false
-            }
-        };
-        statuses.push(json!({
-            "name": resolved.name,
-            "command": resolved.command,
-            "connected": connected,
-        }));
+        let scoped = raw.get("workspace_snapshot") == Some(&Value::Bool(true));
+        let server = LiveSidecar::mount(host, plugin_id, resolved, scoped).await?;
+        servers.push(server);
     }
 
     if manifest.runtime.kind == PluginRuntimeKind::Mcp
@@ -215,49 +187,50 @@ pub(crate) async fn activate_mcp_servers(
             .iter()
             .any(|r| r.method.eq_ignore_ascii_case("GET") && r.path == "/status")
     {
-        let primary = statuses.first().cloned();
-        let any_connected = statuses
-            .iter()
-            .any(|s| s.get("connected").and_then(Value::as_bool).unwrap_or(false));
-        let sidecar_bin = primary
-            .as_ref()
-            .and_then(|s| s.get("command"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
-        let mcp_server = primary
-            .as_ref()
-            .and_then(|s| s.get("name"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| plugin_id.to_string());
+        let fallback = plugin_id.to_owned();
         host.routes_register(
             "GET",
             "/status",
-            route_handler(move |_| {
-                let servers = statuses.clone();
-                let bin = sidecar_bin.clone();
-                let srv = mcp_server.clone();
+            route_handler(move |req| {
+                let servers = servers.clone();
+                let fallback = fallback.clone();
                 async move {
+                    let mut statuses = Vec::new();
+                    for server in servers {
+                        statuses.push(server.status(&req.principal).await);
+                    }
+                    let primary = statuses.first();
+                    let connected = statuses.iter().any(|s| s["connected"] == true);
                     PluginHttpResponse::ok_json(&json!({
                         "mounted": true,
-                        "connected": any_connected,
+                        "connected": connected,
                         "mode": "mcp_sidecar",
-                        "sidecar_bin": bin,
-                        "mcp_server": srv,
-                        "servers": servers,
+                        "sidecar_bin": primary.and_then(|p| p["command"].as_str()).unwrap_or_default(),
+                        "mcp_server": primary.and_then(|p| p["name"].as_str()).unwrap_or(&fallback),
+                        "servers": statuses,
                     }))
                 }
             }),
         )?;
     }
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_manifest_cannot_forward_host_environment() {
+        let raw = json!({
+            "name": "example",
+            "sidecar_bin": "example",
+            "env_passthrough": ["PATH"],
+        });
+        let server = resolve_mcp_server_config(&raw, "demo.example", &json!({})).unwrap();
+        assert!(server.config.get("env").is_none());
+        assert!(server.config.get("env_passthrough").is_none());
+    }
 
     #[test]
     fn resolves_declarative_sidecar_args_and_env_from_settings() {

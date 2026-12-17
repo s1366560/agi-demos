@@ -526,6 +526,17 @@ async fn sse_events_stream_enforces_auth_rbac_tenant_isolation_redaction_and_dro
         "prompt_tokens must be preserved: {ev_text}"
     );
 
+    // The subscriber cannot infer lost events from sequence numbers after tenant filtering.
+    // Force a reconnect and a fresh UI baseline instead of continuing a partial stream.
+    for _ in 0..257 {
+        state
+            .kernel
+            .events()
+            .publish(EventEnvelope::new("demo.a", "test", &alpha_p, json!({})))
+            .await;
+    }
+    assert!(body_stream.next().await.is_none());
+
     // Dropping the SSE stream immediately unsubscribes via EffectStack::dispose_sync()!
     drop(body_stream);
     assert_eq!(

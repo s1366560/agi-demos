@@ -47,6 +47,7 @@ pub struct OrchestrationPlugin {
     jobs: JobsService,
     schedules: ScheduleService,
     schedule_owners: ScheduleOwnersMap,
+    restore_failed: bool,
 }
 
 impl OrchestrationPlugin {
@@ -55,13 +56,14 @@ impl OrchestrationPlugin {
         schedule_store: Option<Arc<dyn SchedulePersistencePort>>,
     ) -> Self {
         let goals = GoalService::new();
-        if let Some(st) = state_store {
-            let _ = goals.attach_persistence(st);
-        }
+        let goals_failed = state_store.is_some_and(|st| goals.attach_persistence(st).is_err());
         let schedules = schedule_store
-            .and_then(|store| ScheduleService::with_persistence(store).ok())
-            .unwrap_or_default();
+            .map(ScheduleService::with_persistence)
+            .transpose();
+        let restore_failed = goals_failed || schedules.is_err();
+        let schedules = schedules.ok().flatten().unwrap_or_default();
         Self {
+            restore_failed,
             goals,
             jobs: JobsService::new(),
             schedules,
@@ -81,7 +83,12 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        hydrate_schedule_owners(&self.schedules, &self.schedule_owners, host).await;
+        if self.restore_failed {
+            return Err(RuntimeError::Other(
+                "goal or schedule restore failed".into(),
+            ));
+        }
+        hydrate_schedule_owners(&self.schedules, &self.schedule_owners, host).await?;
 
         // 1. Advertise tools on `tools.catalog`.
         let sample = OrchestrationTools::new(
@@ -336,13 +343,46 @@ impl OrchestrationPlugin {
         req: PluginHttpRequest,
     ) -> PluginHttpResponse {
         let sid = req.param("session_id").unwrap_or("");
-        if let Err(resp) = authorize_session_via_bus(&host, &req.principal, sid).await {
-            return resp;
+        let owner = match authorize_session_via_bus(&host, &req.principal, sid).await {
+            Ok(owner) => owner,
+            Err(resp) => return resp,
+        };
+        if req.query_param("legacy") == Some("1") {
+            if !req.principal.is_platform_superadmin() || owner != req.principal.tenant_id {
+                return PluginHttpResponse::error(
+                    403,
+                    "legacy export requires administrator in current tenant",
+                );
+            }
+            return match host.storage_get(&owner, &format!("goal:{sid}")).await {
+                Ok(Some(raw)) => match serde_json::from_value::<SessionGoal>(raw) {
+                    Ok(goal) => {
+                        PluginHttpResponse::ok_json(&goal).with_header("Cache-Control", "no-store")
+                    }
+                    Err(_) => PluginHttpResponse::error(503, "invalid legacy goal"),
+                },
+                Ok(None) => PluginHttpResponse::error(404, "legacy goal not found"),
+                Err(_) => PluginHttpResponse::error(503, "legacy storage unavailable"),
+            };
         }
         PluginHttpResponse::ok_json(&self.goals.get_goal(sid))
     }
 
     fn register_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        for method in ["GET", "POST"] {
+            let (sc, ow, h) = (
+                self.schedules.clone(),
+                Arc::clone(&self.schedule_owners),
+                host.clone(),
+            );
+            host.routes_register(
+                method,
+                "/legacy",
+                route_handler(move |req| {
+                    crate::schedules::legacy::handle(sc.clone(), Arc::clone(&ow), h.clone(), req)
+                }),
+            )?;
+        }
         {
             let (sc, ow, h) = (
                 self.schedules.clone(),

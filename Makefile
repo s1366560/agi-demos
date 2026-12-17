@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless test test-rust test-web test-quickjs test-plugin-cli test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds test test-rust test-web test-quickjs test-plugin-cli test-plugin-packages test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -6,9 +6,11 @@ help:
 	@echo "  make dev          - Start agistack-host --profile cloud on :8000"
 	@echo "  make dev-web      - Start Vite dev server on :3000 (proxying :8000)"
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
+	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
+	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
 	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, TS typecheck, and arch guards"
 	@echo "  make wasm         - Build the wasm32 core and run the SDK guest through Node and Wasmtime"
@@ -39,8 +41,13 @@ dev-desktop:
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop start $(DEV_DESKTOP_ARGS)
 
+plugin-seeds:
+	cargo build --locked -p agistack-host
+	node scripts/plugin-seeds.mjs
+
 headless:
-	cargo run -p agistack-host -- --profile headless --prompt "Summarize workspace status"
+	cargo build --locked -p agistack-host
+	node scripts/headless.mjs
 
 export-ts:
 	node scripts/export-ts.mjs
@@ -70,11 +77,16 @@ test-plugin-cli:
 	cargo test --locked -p agistack-host --test plugin_cli
 	node --test tests/e2e/plugin_cli.mjs
 
+test-plugin-packages:
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	node --test --test-concurrency=2 tests/e2e/plugin_profiles.mjs tests/e2e/plugin_workspace.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_market.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_deliverables.mjs tests/e2e/plugin_first_boot.mjs
+	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
+
 test-plugin-clients:
 	cargo build --locked -p agistack-host
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
-	node --test apps/web/scripts/plugin-browser.mjs
+	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_first_boot_ui.mjs
 
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs

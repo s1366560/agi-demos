@@ -4,6 +4,9 @@ use agistack_runtime::scoped_api::guest::{bind_guest, GuestCallbacks, GuestEvent
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+mod package_assets;
+pub use package_assets::{package_dir, package_owner};
+
 use super::{async_trait, AgiStackPlugin, PluginError};
 pub use agistack_plugin_abi::management;
 pub use agistack_runtime::{
@@ -230,15 +233,7 @@ impl<P: AgiStackPlugin + Send + Sync> GuestCallbacks for NativeMount<P> {
     async fn event(&self, _: GuestEventKind, env: EventEnvelope) -> RuntimeResult<Value> {
         let topic = env.topic.clone();
         let pid = self.scoped.plugin_id().to_owned();
-        let mut principal = env.to_principal();
-        if pid == "agistack.plugin-tools"
-            && !env.caller_superadmin
-            && env.source_plugin == "agistack.agent-runtime"
-            && env.caller_auth_method == "session_tool"
-            && env.user_id.starts_with("session:")
-        {
-            principal.auth_method = "session_tool".to_string();
-        }
+        let principal = agistack_runtime::scoped_api::guest::guest_principal(&self.scoped, &env);
         let api = GuestHostApi {
             scoped: self.scoped.clone(),
             principal: Some(principal),

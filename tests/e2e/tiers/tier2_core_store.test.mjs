@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {signedPackages} from '../lib/signed_packages.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -228,7 +229,7 @@ test('T2-CORE-04: Plan Mode denies mutations, allows read and submit_plan, resum
   assert.equal(planDoc.status, 'pending_approval');
   mockLlm.enqueueTurns([{ text: 'Continuing the approved plan' }]);
   const base = `/api/v1/p/agistack.plan-todo/sessions/${sessionId}`;
-  const approval = await host.json('POST', `${base}/plan/approve`, { json: { approve: true } });
+  const approval = await host.json('POST', `${base}/plan/approve`, { json: { approve: true, version: planDoc.version } });
   assert.equal(approval.plan.status, 'approved');
   assert.equal(approval.turn.reason, 'completed');
   const history = await host.json('GET', `/api/v1/p/agistack.agent-runtime/sessions/${sessionId}/events`);
@@ -342,8 +343,9 @@ test('T2-CORE-06: WS protocol returns error on malformed JSON & unknown command,
 
 test('T2-CORE-07: a deliverables revert requires the exact reviewed workspace and file version', async (t) => {
   const cleanup = registerCleanup(t);
-  const dirs = await createEphemeralDirs('agistack-file-review-');
-  cleanup.add(() => dirs.cleanup());
+  const kit = signedPackages();
+  const dirs = kit.options;
+  cleanup.add(() => kit.cleanup());
   const file = path.join(dirs.workspaceDir, 'review.txt');
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null',
@@ -354,8 +356,14 @@ test('T2-CORE-07: a deliverables revert requires the exact reviewed workspace an
   git('add', 'review.txt');
   git('commit', '-qm', 'test: create review fixture');
   await fsp.writeFile(file, 'edit');
-  const host = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
-  cleanup.add(() => host.stop({ keepDirs: true }));
+  const host = await startHost(kit.options);
+  cleanup.add(() => host.stop({keepDirs:true}));
+  await kit.install(host, ['llm-router','agent-runtime','deliverables']);
+  const route = '/api/v1/p/agistack.deliverables';
+  assert.equal((await host.request('GET',route+'/changes')).status,503);
+  const {session_id} = await host.createSession({title:'No workspace'});
+  assert.deepEqual(await host.json('GET',route+'/sessions/'+session_id+'/deliverables'),[]);
+  await kit.install(host,['dev-workspace']);
 
   const routes = '/api/v1/p/agistack.deliverables';
   const review = async () => {

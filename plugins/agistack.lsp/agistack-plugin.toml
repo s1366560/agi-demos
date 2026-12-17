@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.lsp"
 name = "LSP Code Intelligence (MCP Sidecar)"
-version = "0.2.0"
+version = "0.2.1"
 description = "On-demand stdio Language Server MCP sidecar (`agistack-lsp-mcp`) for goToDefinition, findReferences, goToImplementation, and hover."
 category = "developer-tools"
 keywords = ["lsp", "code-intelligence", "mcp", "rust-analyzer", "typescript"]
@@ -23,8 +23,8 @@ name = "agistack_lsp"
 transport = "stdio"
 sidecar_bin = "agistack-lsp-mcp"
 sidecar_setting = "sidecar_bin"
-env_passthrough = ["AGISTACK_WORKSPACE_ROOT", "AGISTACK_LSP_COMMAND", "AGISTACK_LSP_LANGUAGE", "AGISTACK_LSP_ARGS"]
 enabled = true
+workspace_snapshot = true
 
 [[runtime.mcp_servers.args_from_settings]]
 flag = "--command"
@@ -40,20 +40,41 @@ setting = "language"
 target = "agistack.mcp"
 optional = false
 
+[[dependencies]]
+target = "agistack.dev-workspace"
+optional = true
+
 [permissions]
 required = [
     "event:request:mcp.server.connect",
+    "event:request:mcp.server.status",
     "event:request:mcp.server.disconnect",
     "route:register:/status",
+    "event:request:workspace.snapshot",
+    "event:subscribe:workspace.switched",
+    "event:subscribe:workspace.reload",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:host.plugin.deactivated",
 ]
 optional = []
 declares = []
 
 [events]
 publishes = []
-subscribes = []
 handles = []
 intercepts = []
+
+[[events.subscribes]]
+topic = "workspace.switched"
+
+[[events.subscribes]]
+topic = "workspace.reload"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+
+[[events.subscribes]]
+topic = "host.plugin.deactivated"
 
 [[routes]]
 response_mode = "unary"

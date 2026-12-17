@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
-version = "0.2.0"
+version = "0.2.1"
 description = "Independent personal Bots, conversations and delegated tasks"
 category = "productivity"
 keywords = ["bot", "assistant", "chat", "delegation"]
@@ -44,6 +44,7 @@ optional = true
 
 [permissions]
 required = [
+    "event:request:host.service.bot",
     "event:publish:bot.v1.changed",
     "storage:journal:self",
     "storage:kv:self",
@@ -61,6 +62,7 @@ required = [
     "event:request:tools.invoke.bot_mcp",
     "event:request:bot.agent.v1",
     "event:request:bot.acp.v1",
+    "route:register:/legacy",
     "route:register:/acp/files",
     "route:register:/acp/preview",
     "route:register:/acp/messages",
@@ -112,6 +114,22 @@ description = "Notify subscribers after a durable Bot delivery"
 [[events.subscribes]]
 topic = "host.plugin.activated"
 description = "Wake pending work when a provider starts"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/legacy"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Review preserved legacy records"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/legacy"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Claim a reviewed legacy record"
 
 [[routes]]
 response_mode = "unary"

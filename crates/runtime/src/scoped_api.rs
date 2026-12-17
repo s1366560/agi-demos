@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 mod events;
 pub mod guest;
+pub mod service;
 
 use serde_json::Value;
 
@@ -28,6 +29,7 @@ use crate::ws_routes::{auth_mode_is_at_least_as_strict, ScopedWsHandler, ScopedW
 /// [`crate::PermissionGrantTable`] and strict `(tenant_id, plugin_id)` isolation.
 #[derive(Clone)]
 pub struct ScopedHostApi {
+    pub(crate) service: Option<service::Service>,
     pub(crate) package_id: String,
     pub(crate) resource_id: String,
     pub(crate) plugin_id: String,
@@ -153,13 +155,13 @@ impl ScopedHostApi {
         self.require_capability(self.mount_tenant(), &cap)?;
         let api = self.clone();
         let handler: PluginRouteHandler = Arc::new(move |req| {
-            if api
-                .require_capability(&req.principal.tenant_id, &cap)
-                .is_err()
-            {
-                return Box::pin(async { crate::PluginHttpResponse::error(403, "forbidden") });
-            }
-            handler(req)
+            let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
+            Box::pin(async move {
+                if api.check_operation(&req.principal, &cap).await.is_err() {
+                    return crate::PluginHttpResponse::error(403, "forbidden");
+                }
+                handler(req).await
+            })
         });
         self.kernel
             .routes()
@@ -248,13 +250,13 @@ impl ScopedHostApi {
 
         let api = self.clone();
         let handler: ScopedWsHandler = Arc::new(move |session| {
-            if api
-                .require_capability(&session.principal.tenant_id, &cap)
-                .is_err()
-            {
-                return Box::pin(async {});
-            }
-            handler(session)
+            let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
+            Box::pin(async move {
+                if api.check_operation(&session.principal, &cap).await.is_err() {
+                    return;
+                }
+                handler(session).await
+            })
         });
         let effective_spec = PluginRouteSpec {
             response_mode: crate::RouteResponseMode::DuplexWs,

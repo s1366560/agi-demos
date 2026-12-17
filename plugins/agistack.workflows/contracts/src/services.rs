@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkflowStep {
+    #[serde(alias = "agent")]
     AgentPrompt {
         id: String,
         prompt: String,
         #[serde(default)]
         preset_id: Option<String>,
     },
+    #[serde(alias = "ptc")]
     PtcScript {
         id: String,
         source: String,
@@ -21,6 +23,7 @@ pub enum WorkflowStep {
     },
     Parallel {
         id: String,
+        #[serde(alias = "steps")]
         branches: Vec<WorkflowStep>,
     },
     ApprovalGate {

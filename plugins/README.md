@@ -16,9 +16,17 @@ continue to live under the active profile's data directory.
   workspace boundaries and `make test` for the full suite. Build-time checks
   complement runtime permission checks.
 - Workspace membership does not activate a plugin. The
-  [native host](../apps/host/src/plugins/mod.rs) wires the factories and
-  the [Web shell](../apps/web/src/plugins/packages/index.tsx) wires public UI
-  entries. Profiles, grants and dependencies determine the active set.
-  Cloud omits the management tools factory.
+  [host](../apps/host/src/plugins/mod.rs) wires scoped Rust services. Fourteen
+  Wasm packages opt into a matching service. They require a trusted signer and
+  a compatible host build. A service alone exposes no plugin endpoints.
+  [Profile startup](../crates/plugins/src/lifecycle/bootstrap.rs) discovers
+  installed plugins and activates them in dependency order.
+  [First boot](../crates/plugins/src/lifecycle/first_boot.rs) installs
+  `default_plugins` on fresh profiles using signed packages. The
+  [Web shell](../apps/web/src/plugins/packages/index.tsx) still registers
+  first-party UI components alongside dynamically loaded contributions.
 
-See [the architecture and migration plan](../docs/plugin-architecture-design.md#7-代码结构重构与模块边界).
+Run `make test-plugin-packages` for signed profiles and `make test-plugin-clients`
+for Chrome and Electron. See the [implementation notes](../docs/plugin-architecture-implementation.md),
+the [architecture audit and recommendations](../docs/plugin-architecture-audit.md)
+and the [original migration plan](../docs/plugin-architecture-design.md#7-代码结构重构与模块边界).

@@ -3,6 +3,7 @@ use agistack_agent_runtime_contracts::{
     normalize_tenant_id, tool_invoke_topic, AGENT_RUNTIME_PLUGIN_ID, TOPIC_AGENT_SESSION_DELETED,
     TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG, TOPIC_TOOLS_PIPELINE,
 };
+use agistack_core::agent::tool_pipeline::ToolPolicyDecision;
 use agistack_core::ports::ToolHost;
 use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::{json, Value};
@@ -193,11 +194,18 @@ impl PlanTodoPlugin {
                             env.payload["mutating"].as_bool().unwrap_or(true),
                             env.payload["elevated"].as_bool().unwrap_or(true),
                         ) {
-                                env.payload["denied_code"] =
-                                    Value::String("PLAN_MODE_ACTIVE".into());
-                                env.payload["denied_reason"] = Value::String(format!(
-                                    "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
-                                ));
+                            let reason = format!(
+                                "PLAN_MODE_ACTIVE: tool '{tool}' is blocked in Plan Mode. Call `submit_plan` for approval first."
+                            );
+                            let code = "PLAN_MODE_ACTIVE";
+                            env.payload["decision"] = json!(ToolPolicyDecision::Deny {
+                                code: code.into(),
+                                reason: reason.clone(),
+                            });
+                            // Older callers still inspect these two fields.
+                            env.payload["denied_code"] = json!(code);
+                            env.payload["denied_reason"] = Value::String(reason);
+                            return Ok(env.payload);
                         }
                         next(env).await
                     })

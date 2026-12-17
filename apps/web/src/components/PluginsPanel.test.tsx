@@ -300,6 +300,11 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(hostApiClient, 'getPluginsOverview').mockResolvedValue({ ...sampleOverview, patchRevision: 6 });
+    vi.spyOn(hostApiClient, 'getBootstrapStatus').mockResolvedValue({
+      completed: true, status: 'completed', requested_plugins: [], installed_plugins: [],
+      failed_plugins: {}, updated_at_ms: 1,
+    });
+    vi.spyOn(hostApiClient, 'listMarketPacks').mockResolvedValue([]);
     vi.spyOn(hostApiClient, 'searchPluginMarket').mockResolvedValue(sampleMarket);
     vi.spyOn(hostApiClient, 'listMarketIndexes').mockResolvedValue([
       {
@@ -595,5 +600,60 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     await waitFor(() => expect(write).toHaveBeenLastCalledWith(plugin.id, {
       granted_permissions:[], expected_patch_revision:9,
     }));
+  });
+
+  const pack = {
+    id: 'core-agent', name: 'Core Agent Essentials', description: 'Core plugins', category: 'runtime',
+    plugin_ids: ['demo.agent', 'demo.router'], installed_count: 1, total_count: 2,
+  };
+  const plan = {
+    requested: ['pack:core-agent'], plan_sha256: 'a'.repeat(64), unresolved: [], to_install_count: 1,
+    steps: [{
+      plugin_id: 'demo.agent', name: 'Demo Agent', version: '1.0.0', runtime_kind: 'wasm_module',
+      already_installed: false, required_by: [], permissions: ['events.handle:agent.*'], official: true,
+    }],
+  };
+
+  it('confirms only the reviewed plan and surfaces its scheduled tasks without authorizing risks', async () => {
+    vi.mocked(hostApiClient.listMarketPacks).mockResolvedValue([pack]);
+    const preview = vi.spyOn(hostApiClient, 'planMarketInstall').mockResolvedValue(plan);
+    const install = vi.spyOn(hostApiClient, 'installPluginBatch').mockResolvedValue({
+      requested: plan.requested, enqueued_tasks: sampleOverview.tasks, skipped_already_installed: ['demo.router'],
+      unresolved: [],
+    });
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(<PluginsPanel access={admin} onAssemblyChanged={refresh} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+    fireEvent.click(await screen.findByText('Install Pack'));
+    await screen.findByText(/events.handle:agent/);
+    expect(preview).toHaveBeenCalledWith(plan.requested);
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Confirm & Install/ }));
+    await screen.findByTestId('plugin-task-ptask-1234');
+    expect(install).toHaveBeenCalledWith({
+      specs: plan.requested, plan_sha256: plan.plan_sha256, accept_risk: false, accept_compat_exception: false,
+    });
+    expect(refresh).toHaveBeenCalled();
+    vi.mocked(hostApiClient.listMarketPacks).mockResolvedValue([{ ...pack, installed_count: 2 }]);
+    fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+    await screen.findByText('2/2');
+    expect(screen.queryByText('Install Pack')).toBeNull();
+  });
+
+  it('blocks incomplete plans and clears a previous review if a subsequent preview fails', async () => {
+    vi.mocked(hostApiClient.listMarketPacks).mockResolvedValue([pack]);
+    vi.spyOn(hostApiClient, 'planMarketInstall')
+      .mockResolvedValueOnce({ ...plan, unresolved: ['missing.router'] })
+      .mockRejectedValueOnce(new Error('index offline'));
+    const install = vi.spyOn(hostApiClient, 'installPluginBatch');
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+    fireEvent.click(await screen.findByText('Install Pack'));
+    await screen.findByText(/missing.router/);
+    expect(screen.getByRole('button', { name: /Confirm & Install/ })).toBeDisabled();
+    fireEvent.click(screen.getByText('Install Pack'));
+    await screen.findByText(/index offline/);
+    expect(screen.queryByTestId('pack-install-plan-preview')).toBeNull();
+    expect(install).not.toHaveBeenCalled();
   });
 });

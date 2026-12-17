@@ -34,6 +34,7 @@ pub enum SettlePlanOutcome {
     Settled(PlanDocument),
     NoSubmittedPlan,
     SessionOwnershipMismatch,
+    StalePlan,
 }
 
 #[derive(Default)]
@@ -57,7 +58,16 @@ impl PlanService {
         let rows = store.load_plan_states()?;
         if let Ok(mut guard) = self.inner.write() {
             for row in rows {
-                guard.modes.insert(row.session_id.clone(), row.mode);
+                let mode = if row
+                    .plan
+                    .as_ref()
+                    .is_some_and(|doc| doc.status == PlanStatus::PendingApproval)
+                {
+                    ExecutionMode::Plan
+                } else {
+                    row.mode
+                };
+                guard.modes.insert(row.session_id.clone(), mode);
                 if let Some(doc) = row.plan {
                     guard.plans.insert(row.session_id, doc);
                 }
@@ -68,15 +78,21 @@ impl PlanService {
     }
 
     pub fn mode(&self, session_id: &str) -> ExecutionMode {
-        self.inner
-            .read()
-            .ok()
-            .and_then(|g| g.modes.get(session_id).copied())
-            .unwrap_or(ExecutionMode::Execute)
+        self.inner.read().map_or(ExecutionMode::Plan, |g| {
+            g.modes.get(session_id).copied().unwrap_or_default()
+        })
     }
 
-    pub fn set_mode(&self, session_id: &str, mode: ExecutionMode) {
+    pub fn set_mode(&self, session_id: &str, mode: ExecutionMode) -> bool {
         if let Ok(mut guard) = self.inner.write() {
+            if mode == ExecutionMode::Execute
+                && guard
+                    .plans
+                    .get(session_id)
+                    .is_some_and(|doc| doc.status == PlanStatus::PendingApproval)
+            {
+                return false;
+            }
             guard.modes.insert(session_id.to_string(), mode);
             let plan = guard.plans.get(session_id).cloned();
             if let Some(store) = &guard.persistence {
@@ -87,7 +103,9 @@ impl PlanService {
                     updated_at_ms: Utc::now().timestamp_millis(),
                 });
             }
+            return true;
         }
+        false
     }
 
     pub fn set_mode_for_tenant(
@@ -101,6 +119,13 @@ impl PlanService {
             .write()
             .map_err(|_| CoreError::Storage("plan service lock poisoned".into()))?;
         let plan = guard.plans.get(session_id).cloned();
+        if mode == ExecutionMode::Execute
+            && plan
+                .as_ref()
+                .is_some_and(|doc| doc.status == PlanStatus::PendingApproval)
+        {
+            return Ok(false);
+        }
         if let Some(store) = &guard.persistence {
             let written = store.save_plan_state_for_tenant(
                 &PersistedPlanState {
@@ -139,11 +164,8 @@ impl PlanService {
                 status: PlanStatus::PendingApproval,
                 updated_at_ms: now_ms,
             };
-            let mode = guard
-                .modes
-                .get(session_id)
-                .copied()
-                .unwrap_or(ExecutionMode::Execute);
+            let mode = ExecutionMode::Plan;
+            guard.modes.insert(session_id.to_string(), mode);
             guard.plans.insert(session_id.to_string(), doc.clone());
             if let Some(store) = &guard.persistence {
                 let _ = store.save_plan_state(&PersistedPlanState {
@@ -190,11 +212,7 @@ impl PlanService {
             status: PlanStatus::PendingApproval,
             updated_at_ms: now_ms,
         };
-        let mode = guard
-            .modes
-            .get(session_id)
-            .copied()
-            .unwrap_or(ExecutionMode::Execute);
+        let mode = ExecutionMode::Plan;
         if let Some(store) = &guard.persistence {
             let written = store.save_plan_state_for_tenant(
                 &PersistedPlanState {
@@ -209,6 +227,7 @@ impl PlanService {
                 return Ok(None);
             }
         }
+        guard.modes.insert(session_id.to_string(), mode);
         guard.plans.insert(session_id.to_string(), doc.clone());
         Ok(Some(doc))
     }
@@ -223,6 +242,9 @@ impl PlanService {
     pub fn settle_plan(&self, session_id: &str, approve: bool) -> Option<PlanDocument> {
         let mut guard = self.inner.write().ok()?;
         let doc = guard.plans.get_mut(session_id)?;
+        if doc.status != PlanStatus::PendingApproval {
+            return None;
+        }
         doc.status = if approve {
             PlanStatus::Approved
         } else {
@@ -255,6 +277,7 @@ impl PlanService {
         &self,
         session_id: &str,
         expected_tenant: &str,
+        version: u32,
         approve: bool,
     ) -> CoreResult<SettlePlanOutcome> {
         let mut guard = self
@@ -264,6 +287,9 @@ impl PlanService {
         let Some(existing) = guard.plans.get(session_id).cloned() else {
             return Ok(SettlePlanOutcome::NoSubmittedPlan);
         };
+        if existing.status != PlanStatus::PendingApproval || existing.version != version {
+            return Ok(SettlePlanOutcome::StalePlan);
+        }
         let mut updated = existing;
         updated.status = if approve {
             PlanStatus::Approved

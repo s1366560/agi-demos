@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
-version = "0.2.0"
+version = "0.2.1"
 description = "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
 category = "developer-tools"
 keywords = ["workspace", "terminal", "pty", "worktree", "files"]
@@ -21,7 +21,7 @@ required = [
   "event:publish:workspace.switched",
   "event:publish:workspace.reload",
   "event:request:agent.command.authorize",
-  "event:request:host.dev_workspace.op",
+  "event:request:host.service.dev-workspace",
   "route:register:/workspace",
   "route:register:/workspace/switch",
   "route:register:/workspace/folders",

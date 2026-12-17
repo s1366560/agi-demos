@@ -55,6 +55,9 @@ pub struct UiAssemblySettingsSectionDto {
     pub value: Value,
     pub settings_view: Option<PluginUiViewDto>,
     pub settings_asset_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub settings_module_url: Option<String>,
 }
 
 impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
@@ -74,6 +77,7 @@ impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
             value: s.value,
             settings_view: s.settings_view.map(Into::into),
             settings_asset_url: s.settings_asset_url,
+            settings_module_url: s.settings_module_url,
         }
     }
 }
@@ -87,6 +91,9 @@ pub struct UiAssemblyDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub host_access: Option<UiHostAccessDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string>")]
+    pub plugin_generations: Option<std::collections::BTreeMap<String, String>>,
     pub active_plugins: Vec<String>,
     pub views: Vec<UiAssemblyViewDto>,
     pub slots: Vec<UiAssemblySlotDto>,
@@ -98,6 +105,7 @@ impl From<UiAssemblySnapshot> for UiAssemblyDto {
     fn from(s: UiAssemblySnapshot) -> Self {
         Self {
             host_access: None,
+            plugin_generations: None,
             active_plugins: s.active_plugins,
             views: s.views.into_iter().map(Into::into).collect(),
             slots: s.slots.into_iter().map(Into::into).collect(),

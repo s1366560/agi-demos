@@ -16,7 +16,6 @@ use crate::cli::HostProfile;
 async fn snapshot_packaged_profiles_keep_their_own_scopes() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let mut observations = json!({});
     for profile in [
         HostProfile::Cloud,
         HostProfile::Desktop,
@@ -25,27 +24,26 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
     ] {
         let manager = boot_packaged_profile(profile, &root).await;
         let kernel = manager.kernel();
-        let events = kernel.events();
-        observations[profile.as_str()] = json!({
-            "ptc_seam":events.has_handler("host.ptc.eval"),
-            "fs_catalog_seam":events.has_handler("host.fs.catalog"),
-            "sandbox_seam":events.has_handler("host.sandbox.tool_exec"),
-            "mcp_seam":events.has_handler("host.mcp.op"),
-            "dev_workspace_seam":events.has_handler("host.dev_workspace.op"),
-            "llm_seam":events.has_handler("host.llm.op"),
-            "agent_seam":events.has_handler("host.agent.op"),
-        });
+        assert!(kernel.active_manifests().is_empty());
+        assert!(!kernel.events().has_handler("host.agent.op"));
+        assert!(!kernel.events().has_handler(TOPIC_AGENT_CMD_AUTHORIZE));
+        kernel
+            .preflight_guest_service(&agistack_agent_runtime::manifest())
+            .unwrap();
+        kernel
+            .preflight_guest_service(&agistack_llm_router::manifest())
+            .unwrap();
+        assert_eq!(
+            kernel
+                .preflight_guest_service(&agistack_dev_workspace::build_manifest())
+                .is_ok(),
+            profile == HostProfile::Desktop
+        );
+        let mut weakened = agistack_agent_runtime::manifest();
+        weakened.routes[0].permission = None;
+        assert!(kernel.preflight_guest_service(&weakened).is_err());
         kernel.dispose().await;
     }
-    assert_eq!(
-        observations,
-        json!({
-            "cloud":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
-            "desktop":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
-            "headless":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
-            "acp":{"ptc_seam":true,"fs_catalog_seam":true,"sandbox_seam":true,"mcp_seam":true,"dev_workspace_seam":true,"llm_seam":true,"agent_seam":true},
-        })
-    );
 }
 
 #[tokio::test]
@@ -211,7 +209,7 @@ async fn snapshot_cloud_delegation_replays_only_for_the_originating_tenant() {
 /// as the plugin manager UI. Dependency order comes from live provider edges,
 /// including capability-based injection and adapters outside the default set.
 #[tokio::test]
-async fn every_packaged_factory_survives_ordered_shutdown_and_reassembly() {
+async fn test_agent_factory_survives_ordered_shutdown_and_reassembly() {
     use crate::wiring::load_runtime_profile;
     use agistack_plugins::PluginManager;
     use std::collections::BTreeSet;
@@ -265,8 +263,9 @@ async fn every_packaged_factory_survives_ordered_shutdown_and_reassembly() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let manager = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    let manager = boot_packaged_profile_with_agent(HostProfile::Desktop, &root).await;
     let (rows, _) = manager.list_plugins_versioned().await.unwrap();
+    assert!(!rows.is_empty());
     let mut ids = BTreeSet::new();
     let mut dormant = Vec::new();
     for row in rows {
@@ -313,7 +312,7 @@ async fn every_packaged_factory_survives_ordered_shutdown_and_reassembly() {
     manager.kernel().dispose().await;
     drop(manager);
 
-    let restarted = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    let restarted = boot_packaged_profile_with_agent(HostProfile::Desktop, &root).await;
     let (rows, _) = restarted.list_plugins_versioned().await.unwrap();
     assert_eq!(rows.len(), ids.len());
     assert!(rows.iter().all(|row| !row.enabled));
@@ -327,7 +326,7 @@ async fn every_packaged_factory_survives_ordered_shutdown_and_reassembly() {
     restarted.kernel().dispose().await;
     drop(restarted);
 
-    let restored = boot_packaged_profile(HostProfile::Desktop, &root).await;
+    let restored = boot_packaged_profile_with_agent(HostProfile::Desktop, &root).await;
     assert!(
         restored.ui_assembly().await == assembly,
         "restored assembly changed"

@@ -97,8 +97,13 @@ impl PluginManager {
         let mut cfg = self
             .patch
             .read()
-            .map(|p| p.config_for(plugin_id, &manifest.settings.defaults))
-            .unwrap_or_else(|_| manifest.settings.defaults.clone());
+            .map(|p| {
+                p.config_for(
+                    plugin_id,
+                    &self.kernel.effective_settings(&manifest).defaults,
+                )
+            })
+            .unwrap_or_else(|_| self.kernel.effective_settings(&manifest).defaults.clone());
         self.hydrate_config_secrets(plugin_id, &manifest, &mut cfg)
             .await;
 
@@ -306,7 +311,7 @@ impl PluginManager {
             }
         }
 
-        if let Some(schema) = &manifest.settings.schema {
+        if let Some(schema) = &self.kernel.effective_settings(manifest).schema {
             validate_json_schema(schema, &next_config, "$")?;
         }
         // Run registered pre-commit validators BEFORE mutating ScopedSecretPort so rejected
@@ -319,7 +324,7 @@ impl PluginManager {
         // Strip every detected secret path from both persist_cfg and persist_defaults so
         // profile.patch.yaml contains neither plaintext secrets nor "[REDACTED]".
         let mut persist_cfg = next_config.clone();
-        let mut persist_defaults = manifest.settings.defaults.clone();
+        let mut persist_defaults = self.kernel.effective_settings(manifest).defaults.clone();
         for field_path in &secret_fields {
             remove_json_path(&mut persist_cfg, field_path);
             remove_json_path(&mut persist_defaults, field_path);
@@ -367,11 +372,10 @@ impl PluginManager {
         }) {
             active
         } else {
-            persisted = self
-                .patch
-                .read()
-                .map_err(|_| CONFLICT)?
-                .config_for(&manifest.id, &manifest.settings.defaults);
+            persisted = self.patch.read().map_err(|_| CONFLICT)?.config_for(
+                &manifest.id,
+                &self.kernel.effective_settings(manifest).defaults,
+            );
             &persisted
         };
         for key in scope {
@@ -473,11 +477,10 @@ async fn resolve_existing_secret(
     if slot.legacy.is_none() {
         return Ok(Some(record));
     }
-    let original = manager
-        .patch
-        .read()
-        .map_err(|_| CONFLICT)?
-        .config_for(&manifest.id, &manifest.settings.defaults);
+    let original = manager.patch.read().map_err(|_| CONFLICT)?.config_for(
+        &manifest.id,
+        &manager.kernel.effective_settings(manifest).defaults,
+    );
     Ok(slot.decode(record, &original))
 }
 

@@ -122,6 +122,28 @@ async fn measure(label: &str, plugin: Arc<dyn ZeroPrivilegePlugin>) -> [f64; 2] 
     let rss = rss_kib();
     assert!(rss > 0);
     println!("{label} n={COUNT} each, tool P95={tool:.2} us, intercept P95={event:.2} us, VmRSS={rss} KiB");
+    if label == "wasm_module" {
+        let mut samples = Vec::with_capacity(COUNT);
+        for i in 0..COUNT {
+            let caller = PrincipalContext::anonymous(format!("tenant-{}", i % 2));
+            let env = EventEnvelope::new(
+                "tools.invoke.increment",
+                "bench",
+                &caller,
+                json!({"arguments":{"n":i}}),
+            );
+            let start = Instant::now();
+            let result = kernel.events().request(env).await.unwrap();
+            samples.push(start.elapsed().as_nanos());
+            let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+            assert_eq!(output, json!({"n": i+1}));
+        }
+        println!(
+            "wasm_module alternating tenants n={COUNT}, tool P95={:.2} us, VmRSS={} KiB",
+            p95_us(samples),
+            rss_kib()
+        );
+    }
     kernel.dispose().await;
     [tool, event]
 }

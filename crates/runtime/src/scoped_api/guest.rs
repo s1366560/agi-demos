@@ -23,6 +23,36 @@ pub trait GuestCallbacks: Send + Sync {
     async fn event(&self, kind: GuestEventKind, env: EventEnvelope) -> RuntimeResult<Value>;
 }
 
+/// Session delegation is a single, non-transitive hop to the management
+/// endpoints. Other calls reconstruct a normal, unprivileged event caller.
+pub const MANAGEMENT_DELEGATION: &str = "session:delegate:management";
+
+pub fn guest_principal(host: &ScopedHostApi, env: &EventEnvelope) -> PrincipalContext {
+    let mut principal = env.to_principal();
+    if !env.caller_superadmin
+        && host.runtime_profile() != "cloud"
+        && env.caller_auth_method == "session_tool"
+        && env.tenant_id == "default"
+        && env
+            .user_id
+            .strip_prefix("session:")
+            .is_some_and(|s| !s.is_empty())
+        && env.topic.starts_with("tools.invoke.")
+        && host
+            .manifest()
+            .permissions
+            .required
+            .iter()
+            .any(|p| p == MANAGEMENT_DELEGATION)
+        && host
+            .require_capability(&env.tenant_id, MANAGEMENT_DELEGATION)
+            .is_ok()
+    {
+        principal.auth_method = "session_delegate".into();
+    }
+    principal
+}
+
 pub fn bind_guest(host: &ScopedHostApi, guest: Arc<dyn GuestCallbacks>) -> RuntimeResult<()> {
     let manifest = host.manifest();
     if !manifest.runtime.tools.is_empty() {

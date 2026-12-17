@@ -99,10 +99,6 @@ pub struct PersistedPlanState {
     pub updated_at_ms: i64,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
@@ -128,20 +124,12 @@ pub struct PlanDocumentDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+#[serde(deny_unknown_fields)]
 pub struct ApprovePlanRequest {
-    #[serde(default = "default_true")]
+    pub version: u32,
     pub approve: bool,
     #[serde(default)]
     pub feedback: Option<String>,
-}
-
-impl Default for ApprovePlanRequest {
-    fn default() -> Self {
-        Self {
-            approve: true,
-            feedback: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

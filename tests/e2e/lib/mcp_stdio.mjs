@@ -188,7 +188,7 @@ export class McpStdioClient {
   }
 }
 
-export async function startMockBrowserBridgeServer({ expectedToken = null } = {}) {
+export async function startMockBrowserBridgeServer({ expectedToken = null, tabs = null } = {}) {
   const upgrades = [];
   const sockets = new Set();
 
@@ -251,7 +251,13 @@ export async function startMockBrowserBridgeServer({ expectedToken = null } = {}
           // Echo back JSON messages with an ack for self-testing.
           try {
             const parsed = JSON.parse(frame.payload.toString('utf8'));
-            if (parsed && parsed.echo) {
+            if (tabs && parsed?.method === 'getTabs') {
+              socket.write(encodeWsFrame({
+                opcode: 0x1,
+                payload: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: {tabs} })),
+                masked: false,
+              }));
+            } else if (parsed && parsed.echo) {
               socket.write(
                 encodeWsFrame({
                   opcode: 0x1,

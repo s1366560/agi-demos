@@ -196,9 +196,10 @@ fn authorize_plugin_tool_caller(
         return Ok(());
     }
     if !profile_name.eq_ignore_ascii_case("cloud")
-        && env.source_plugin == "agistack.agent-runtime"
         && env.tenant_id == "default"
-        && env.user_id.starts_with("session:")
+        && env.user_id.strip_prefix("session:").is_some_and(|id| {
+            !id.is_empty() && env.payload.get("session_id").is_none_or(|s| s == id)
+        })
         && env.caller_auth_method == "session_tool"
     {
         return Ok(());

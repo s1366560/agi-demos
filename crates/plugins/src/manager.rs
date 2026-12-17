@@ -52,6 +52,7 @@ pub enum PluginRowOp {
 /// Treats statically packaged `native_module` plugins and disk-installed
 /// external packages identically through `HostKernel::mount_plugin`.
 pub struct PluginManager {
+    pub(crate) external_disabled: std::sync::atomic::AtomicBool,
     pub(crate) strict_packages: std::sync::atomic::AtomicBool,
     pub(crate) profile_name: String,
     pub(crate) profile_dir: PathBuf,
@@ -81,6 +82,11 @@ pub struct PluginManager {
 }
 
 impl PluginManager {
+    pub(crate) fn external_plugins_disabled(&self) -> bool {
+        self.external_disabled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn new(
         profile_name: impl Into<String>,
         data_dir: &Path,
@@ -112,6 +118,7 @@ impl PluginManager {
         .unwrap_or_default();
 
         let mgr = Arc::new(Self {
+            external_disabled: std::sync::atomic::AtomicBool::new(false),
             strict_packages: std::sync::atomic::AtomicBool::new(false),
             profile_name,
             profile_dir,
@@ -298,7 +305,10 @@ impl PluginManager {
                 .patch
                 .read()
                 .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-            let cfg = patch.config_for(&manifest.id, &manifest.settings.defaults);
+            let cfg = patch.config_for(
+                &manifest.id,
+                &self.kernel.effective_settings(manifest).defaults,
+            );
             let grants = staged_grants.unwrap_or_else(|| {
                 patch.granted_permissions_for(&manifest.id, &manifest.permissions.required)
             });
@@ -457,7 +467,7 @@ impl PluginManager {
                 ui_commands: manifest.ui.commands.clone(),
                 settings_scope: manifest.settings.scope,
                 has_settings_view: manifest.ui.settings_view.is_some(),
-                config_schema: manifest.settings.schema.clone(),
+                config_schema: self.kernel.effective_settings(&manifest).schema.clone(),
                 ui_schema: manifest.settings.ui_schema.clone(),
                 secret_fields: manifest.settings.effective_secret_fields(),
                 config,

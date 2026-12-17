@@ -218,11 +218,7 @@ pub(super) async fn retry_bootstrap(
     Extension(principal): Extension<PrincipalContext>,
 ) -> Result<Json<crate::contracts_plugins::BootstrapStateDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
-    let pm = std::sync::Arc::clone(&state.plugin_manager);
-    tokio::spawn(async move {
-        let _ = pm.retry_first_boot().await;
-    });
-    Ok(Json(state.plugin_manager.bootstrap_state().into()))
+    Ok(Json(state.plugin_manager.start_bootstrap_retry().into()))
 }
 
 pub(super) async fn list_market_packs(
@@ -253,7 +249,12 @@ pub(super) async fn install_plugin_batch(
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let result = state
         .plugin_manager
-        .enqueue_batch_install(&req.specs, req.accept_risk, req.accept_compat_exception)
+        .enqueue_batch_install_at_digest(
+            &req.specs,
+            req.accept_risk,
+            req.accept_compat_exception,
+            &req.plan_sha256,
+        )
         .await
         .map_err(bad_request)?;
     Ok(Json(result.into()))

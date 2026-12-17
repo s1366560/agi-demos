@@ -58,6 +58,8 @@ pub struct UiAssemblySettingsSection {
     pub settings_view: Option<PluginUiViewSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_asset_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_module_url: Option<String>,
 }
 
 /// Authoritative UI assembly payload aggregated by the Host from all active plugins.

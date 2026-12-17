@@ -71,6 +71,37 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     expect(current.auth.getPrincipal()).toBeNull();
   });
 
+  it('retires only the replaced activation, including the same version after reconnect', async () => {
+    const hook = renderHook((generation: string) => {
+      const make = useHostPluginSdk(['demo', 'other'], null, vi.fn(), vi.fn(), vi.fn(),
+        { demo: generation, other: '1' });
+      return [make('demo'), make('other')];
+    }, { initialProps: '1', wrapper: StrictMode });
+    const [old, other] = hook.result.current;
+    hook.rerender('2');
+    expect(hook.result.current[0]).not.toBe(old);
+    expect(hook.result.current[1]).toBe(other);
+    expect(old!.scope.getSnapshot().sessionId).toBeNull();
+    await expect(old!.settings.get()).rejects.toThrow();
+  });
+
+  it('pins HTTP, media and socket requests to the current activation even with custom headers', async () => {
+    const sdk = createPluginUiSdk('demo', {
+      generation: 'activation-2', getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    });
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+    globalThis.fetch = request;
+    await sdk.routes.fetch('/jobs', { headers: { 'X-Agistack-Plugin-Generation': 'stale', 'Accept': 'application/json' } });
+    expect(request.mock.calls[0][1]?.headers).toMatchObject({
+      'x-agistack-plugin-generation': 'activation-2', accept: 'application/json',
+    });
+    expect(sdk.routes.url('/file?q=1')).toContain('?q=1&__agistack_generation=activation-2');
+    expect(sdk.routes.wsUrl?.('/live')).toContain('?__agistack_generation=activation-2');
+    disposePluginUiSdk(sdk);
+    expect(() => sdk.routes.url('/file')).toThrow();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+
   it('does not advance a settings draft after a write with an unconfirmed profile version', async () => {
     const response = { plugin_id: 'demo', config: {}, revision: 2 };
     globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json(response));
@@ -257,11 +288,11 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
 
   it('rejects wildcard topics in sdk.events.publish and forwards concrete topics', async () => {
     const pubSpy = vi
-      .spyOn(hostApiClient, 'publishEvent')
+      .spyOn(hostApiClient, 'publishPluginEvent')
       .mockResolvedValue({ topic: 'demo.ready', delivered: 2 });
 
     const sdk = createPluginUiSdk('demo.plugin', {
-      getPrincipal: () => null,
+      getPrincipal: () => null, generation: 'a1',
       navigate: vi.fn(),
       notify: vi.fn(),
     });
@@ -271,7 +302,7 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
 
     const out = await sdk.events.publish('demo.ready', { ok: true });
     expect(out).toEqual({ delivered: 2 });
-    expect(pubSpy).toHaveBeenCalledWith({ topic: 'demo.ready', payload: { ok: true } });
+    expect(pubSpy).toHaveBeenCalledWith('demo.plugin', 'a1', { topic: 'demo.ready', payload: { ok: true } }, expect.any(AbortSignal));
   });
 
   it('registers, sorts, filters, and disposes ClientPluginProvider entries deterministically', () => {

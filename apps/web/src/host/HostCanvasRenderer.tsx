@@ -1,5 +1,7 @@
 import React, { Suspense } from 'react';
 
+import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
+import type { PluginNavigation } from '@/components/PluginsPanel';
 import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
 import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
 import {
@@ -23,6 +25,7 @@ export interface HostCanvasRendererProps {
   activeViewId: string;
   activePluginView: UiAssemblyViewDto | undefined;
   assembly: UiAssemblyDto;
+  navigation?: PluginNavigation;
   onConfigure?: (plugin: InstalledPluginDto) => void;
   principal: PrincipalDto | null;
   hostContext: HostViewContext;
@@ -36,7 +39,7 @@ export function HostCanvasRenderer({
   activeViewId,
   activePluginView,
   assembly,
-  onConfigure,
+  navigation, onConfigure,
   hostContext,
   makeSdk,
   onNotify,
@@ -62,6 +65,7 @@ export function HostCanvasRenderer({
         <Suspense fallback={loadingFallback}>
           <div className="workspace-body">
             <LazyPluginsPanel
+              navigation={navigation}
               access={assembly.host_access}
               sections={assembly.settings_sections}
               onConfigure={onConfigure}
@@ -110,9 +114,12 @@ export function HostCanvasRenderer({
         </div>
       );
     }
-    const ClientComp = clientPluginRegistry.getView(activePluginView.full_view_id);
+    const ClientComp = !activePluginView.module_url && !activePluginView.view.entry
+      && clientPluginRegistry.getView(activePluginView.full_view_id);
     if (ClientComp) {
-      return <ClientComp sdk={sdk} host={hostContext} />;
+      return <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
+        <PluginSdkProvider sdk={sdk}><ClientComp sdk={sdk} host={hostContext} /></PluginSdkProvider>
+      </div>;
     }
     if (activePluginView.module_url) {
       return (
@@ -140,7 +147,7 @@ export function HostCanvasRenderer({
 
   return (
     <SlotEntryBoundary
-      key={activePluginView.module_url ?? activePluginView.full_view_id}
+      key={JSON.stringify([activeViewId, activePluginView.module_url, assembly.plugin_generations?.[activePluginView.plugin_id]])}
       entryId={activePluginView.full_view_id}
       onAbdicate={() =>
         onNotify(`Plugin view '${activePluginView.full_view_id}' crashed and was isolated.`)

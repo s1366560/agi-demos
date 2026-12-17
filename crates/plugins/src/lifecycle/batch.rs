@@ -165,7 +165,8 @@ impl PluginManager {
             let (config, update_live) = if let Some(prepared) = configs.remove(id) {
                 prepared
             } else {
-                let mut config = next.config_for(id, &manifest.settings.defaults);
+                let mut config =
+                    next.config_for(id, &self.kernel.effective_settings(manifest).defaults);
                 if active {
                     if let Some(live) = self.runtime().settings().get_raw(&format!("plugin:{id}")) {
                         config = live;
@@ -173,7 +174,7 @@ impl PluginManager {
                 } else if !plan.inserted.contains(id) {
                     self.hydrate_config_secrets(id, manifest, &mut config).await;
                 }
-                if let Some(schema) = &manifest.settings.schema {
+                if let Some(schema) = &self.kernel.effective_settings(manifest).schema {
                     validate_json_schema(schema, &config, "$").map_err(|_| INVALID_CONFIG)?;
                 }
                 (config, None)

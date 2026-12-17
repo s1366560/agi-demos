@@ -1,0 +1,109 @@
+// Run after building agistack-host and apps/web. All seed files and keys are ephemeral.
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { randomSecret, REPO_ROOT } from './lib/env.mjs';
+import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { signedPackages } from './lib/signed_packages.mjs';
+
+const { chromium } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
+const webDist = process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist');
+
+async function openProfile(t, kit, browser, seeds, skipDefaultPlugins) {
+  const dataDir = join(kit.stage, skipDefaultPlugins ? 'market' : 'bootstrap');
+  kit.trust(dataDir, 'cloud');
+  const { host, adminEmail, adminPassword, adminAuth } = await startCloudWithSuperadmin(t, {
+    adminPassword: randomSecret() + '!Aa',
+    hostOpts: {
+      ...kit.options, dataDir, profile: 'cloud', skipDefaultPlugins,
+      extraArgs: ['--web-dist', webDist, '--seed-plugins-dir', seeds],
+    },
+  });
+  const page = await browser.newPage({ locale: 'en-US' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(30000);
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.name));
+  await page.goto(host.url);
+  await page.getByTestId('host-login-email').fill(adminEmail);
+  await page.getByTestId('host-login-password').fill(adminPassword);
+  await page.getByTestId('host-login-submit').click();
+  const core = page.getByTestId('market-pack-core-agent');
+  const preview = page.getByTestId('pack-install-plan-preview');
+  const verify = async () => {
+    await core.getByText('3/3', { exact: true }).waitFor();
+    await core.getByText('Installed', { exact: true }).waitFor();
+    await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+    await page.getByTestId('composer-plus-btn').waitFor();
+    assert.deepEqual(errors, []);
+  };
+  return { host, adminAuth, page, core, preview, verify };
+}
+
+test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async t => {
+  const kit = signedPackages();
+  t.after(kit.cleanup);
+  const seeds = join(kit.stage, 'seeds');
+  mkdirSync(seeds);
+  const seed = id => join(seeds, 'agistack.' + id + '.agipkg');
+  for (const id of ['llm-router', 'agent-runtime']) copyFileSync(kit.pack(id), seed(id));
+  const workspace = kit.pack('tools-workspace');
+  const browser = await chromium.launch({
+    headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }),
+  });
+  t.after(() => browser.close());
+
+  await t.test('recovers a failed local seed and refreshes an open market', async child => {
+    // A present but invalid archive forces local failure without a network fallback.
+    writeFileSync(seed('tools-workspace'), 'invalid local seed');
+    const { host, adminAuth, page, core, preview, verify } = await openProfile(child, kit, browser, seeds, false);
+    const setup = page.getByTestId('first-boot-setup-overlay');
+    await setup.getByRole('button', { name: 'Import Local .agipkg' }).click();
+    await page.getByLabel('Custom plugin spec or local path').waitFor();
+    await setup.getByRole('button', { name: 'Browse Market' }).click();
+    await core.getByText('2/3', { exact: true }).waitFor();
+    await core.getByRole('button', { name: 'Install Pack' }).click();
+    await preview.getByRole('alert').waitFor();
+    assert.ok(await preview.getByRole('button', { name: /Confirm & Install/ }).isDisabled());
+    await preview.getByRole('button', { name: 'Cancel' }).click();
+
+    copyFileSync(workspace, seed('tools-workspace'));
+    const retry = page.waitForResponse(res => res.url().endsWith('/plugins/bootstrap/retry'));
+    await setup.getByRole('button', { name: 'Retry Core Setup' }).click();
+    assert.ok((await retry).ok());
+    await setup.waitFor({ state: 'detached' });
+    await verify();
+    const state = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
+    assert.equal(state.status, 'completed');
+    assert.deepEqual(state.failed_plugins, {});
+  });
+
+  await t.test('installs all three signed packages from a reviewed plan on an empty profile', async child => {
+    copyFileSync(workspace, seed('tools-workspace'));
+    const { page, core, preview, verify } = await openProfile(child, kit, browser, seeds, true);
+    await page.getByRole('tab', { name: 'Market' }).click();
+    await core.getByText('0/3', { exact: true }).waitFor();
+    const plan = page.waitForResponse(res => res.url().endsWith('/plugins/market/plan'));
+    await core.getByRole('button', { name: 'Install Pack' }).click();
+    const { plan_sha256 } = await (await plan).json();
+    assert.match(plan_sha256, /^[a-f0-9]{64}$/);
+    await preview.getByText(/event:request:host.service.agent-runtime/).waitFor();
+    const batch = page.waitForResponse(res => res.url().endsWith('/plugins/install/batch'));
+    await preview.getByRole('button', { name: /Confirm & Install/ }).click();
+    const response = await batch;
+    assert.ok(response.ok(), 'batch install HTTP ' + response.status());
+    assert.deepEqual(response.request().postDataJSON(), {
+      specs: ['pack:core-agent'], plan_sha256, accept_risk: false, accept_compat_exception: false,
+    });
+    const result = await response.json();
+    assert.equal(result.enqueued_tasks.length, 3);
+    for (const task of result.enqueued_tasks) {
+      await page.getByTestId('plugin-task-' + task.id).getByText(/^done \(100%\)$/).waitFor();
+    }
+    await page.getByRole('tab', { name: 'Market' }).click();
+    await verify();
+  });
+});

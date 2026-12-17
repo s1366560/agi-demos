@@ -1,3 +1,5 @@
+import { usePackageBindings } from './composition';
+import { PackageRecovery } from './RecoveryProvider';
 import { GeneralSettingsContribution } from '@/host/settings/GeneralSettingsContributions';
 import { TimelineSettings } from '@agistack/agent-runtime-ui/preferences';
 import type { ReactNode } from 'react';
@@ -17,23 +19,29 @@ const createSocket: AgentPorts['createSocket'] = (frame, status) => new AgiStack
 
 export function AgentBindings({ children }: { children: ReactNode }) {
   const { plan, mode, todos, sdk, changeMode } = usePlan();
+  const bindings = usePackageBindings();
+  const Ports = bindings.agent?.AgentPortsProvider ?? AgentPortsProvider;
+  const useWorkspace = bindings.workspace?.useAgentWorkspace ?? useAgentWorkspace;
   const ports: AgentPorts = {
     ...useSessionExtensions(),
-    ...useAgentWorkspace(),
+    ...useWorkspace(),
     createSocket, restoreStage, listSkills: useListSkills(),
     mode, pendingApproval: plan?.status === 'pending_approval', todoCount: todos.length,
     changeMode: sdk ? changeMode : undefined,
-    PlanReviewCard, ModeToggle, TodoDock, ModelSelector: ActiveModelSelector,
+    PlanReviewCard, ModeToggle, TodoDock, ModelSelector: bindings.llm?.ActiveModelSelector ?? ActiveModelSelector,
   };
-  return <AgentPortsProvider value={ports}>{children}</AgentPortsProvider>;
+  return <Ports value={ports}>{children}</Ports>;
 }
 
 export function AgentProvider(props: ClientPluginProviderProps) {
-  return <AgentBindings>
+  const { agent } = usePackageBindings();
+  const Timeline = agent?.TimelineSettings ?? TimelineSettings;
+  const Runtime = agent?.AgentRuntimeProvider ?? AgentRuntimeProvider;
+  return <PackageRecovery sdk={props.sdk} Provider={agent?.RecoveryProvider}><AgentBindings>
     <AttachmentUrlProvider value={id => props.sdk.routes.url('/attachments/' + encodeURIComponent(id))}>
-      <GeneralSettingsContribution section={<TimelineSettings />}>
-        <AgentRuntimeProvider {...props} />
+      <GeneralSettingsContribution section={<div data-plugin={props.sdk.pluginId} style={{ display: 'contents' }}><Timeline /></div>}>
+        <Runtime {...props} />
       </GeneralSettingsContribution>
     </AttachmentUrlProvider>
-  </AgentBindings>;
+  </AgentBindings></PackageRecovery>;
 }

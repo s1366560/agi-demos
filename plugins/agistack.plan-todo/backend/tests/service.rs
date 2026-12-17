@@ -155,7 +155,7 @@ fn plan_service_tenant_fenced_mutations_and_remove_session_persistence() {
     assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
     assert_eq!(
         plans
-            .settle_plan_for_tenant("s1", "tenant-a", true)
+            .settle_plan_for_tenant("s1", "tenant-a", 1, true)
             .unwrap(),
         SettlePlanOutcome::NoSubmittedPlan
     );
@@ -174,7 +174,7 @@ fn plan_service_tenant_fenced_mutations_and_remove_session_persistence() {
     assert_eq!(plans.mode("s1"), ExecutionMode::Plan);
     assert_eq!(
         plans
-            .settle_plan_for_tenant("s1", "tenant-a", true)
+            .settle_plan_for_tenant("s1", "tenant-a", 1, true)
             .unwrap(),
         SettlePlanOutcome::SessionOwnershipMismatch
     );
@@ -184,4 +184,31 @@ fn plan_service_tenant_fenced_mutations_and_remove_session_persistence() {
     assert_eq!(plans.mode("s1"), ExecutionMode::Execute);
     assert!(plans.get_plan("s1").is_none());
     assert_eq!(*port.deleted_plans.lock().unwrap(), vec!["s1".to_string()]);
+}
+
+#[test]
+fn only_the_current_pending_plan_can_enter_execution() {
+    let plans = PlanService::new();
+    let submit = || {
+        plans
+            .submit_plan_for_tenant("s", "tenant", "plan".into(), "body".into())
+            .unwrap()
+            .unwrap()
+    };
+    let v1 = submit();
+    let v2 = submit();
+    assert_eq!(plans.mode("s"), ExecutionMode::Plan);
+    assert!(!plans
+        .set_mode_for_tenant("s", "tenant", ExecutionMode::Execute)
+        .unwrap());
+    let settle = |version| {
+        plans
+            .settle_plan_for_tenant("s", "tenant", version, true)
+            .unwrap()
+    };
+    assert_eq!(settle(v1.version), SettlePlanOutcome::StalePlan);
+    assert_eq!(plans.mode("s"), ExecutionMode::Plan);
+    assert!(matches!(settle(v2.version), SettlePlanOutcome::Settled(_)));
+    assert_eq!(plans.mode("s"), ExecutionMode::Execute);
+    assert_eq!(settle(v2.version), SettlePlanOutcome::StalePlan);
 }

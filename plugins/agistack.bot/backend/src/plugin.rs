@@ -1,5 +1,6 @@
 //! Bot plugin. Only this boundary knows the Host, user roles and plugin topics.
 pub mod bot_ports;
+mod legacy;
 use agistack_bot_protocol::*;
 use agistack_bot_runtime::{Caller, MeteringBinding, Owner, Ports, Runtime, Store};
 use agistack_contracts::recovery::{FailureDomain, FailureInfo};
@@ -34,6 +35,7 @@ impl PluginFactory for BotFactory {
 
 struct Providers {
     host: ScopedHostApi,
+    claims: tokio::sync::Mutex<()>,
 }
 fn caller(p: &PrincipalContext) -> Caller {
     let mut auth = p.clone();
@@ -255,7 +257,10 @@ impl ZeroPrivilegePlugin for BotFactory {
     }
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let store = Store::new(host.journal(USE)?);
-        let ports = Arc::new(Providers { host: host.clone() });
+        let ports = Arc::new(Providers {
+            host: host.clone(),
+            claims: tokio::sync::Mutex::new(()),
+        });
         let rt = Runtime::new(store, ports.clone());
         if host.require_capability("default", SUBSCRIBE).is_ok() {
             let scheduler = rt.clone();
@@ -396,6 +401,7 @@ async fn handle(
         _ if r.path_params.contains_key("id") => {
             json!(rt.operation(key, &r.path_params["id"]).await?)
         }
+        "/legacy" => return legacy::handle(rt, ports, &r).await,
         "/runs" => json!(
             rt.routine_history(
                 key,

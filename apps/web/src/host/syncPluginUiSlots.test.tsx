@@ -121,6 +121,23 @@ describe('client_module slots', () => {
     expect(dispose).toHaveBeenCalledTimes(2);
   });
 
+  it('reacquires the boot graph after a transient module failure without retiring adjacent slots', async () => {
+    const registry = new SlotRegistry();
+    const fetch = vi.fn(graph);
+    vi.stubGlobal('fetch', fetch);
+    const load = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Network failure'))
+      .mockResolvedValueOnce({ ChatNode: () => <span>restored slot</span> });
+    syncPluginUiSlots(registry, [item], undefined, create, load);
+    render(<SlotRegistryProvider registry={registry}>
+      <SlotHost name={item.slot} props={{ sessionId: 's1' }} />
+    </SlotRegistryProvider>);
+    fireEvent.click(await screen.findByRole('button'));
+    expect(await screen.findByText('restored slot')).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    act(() => clearPluginUiSlots(registry));
+  });
+
   it('drops a late import after the plugin has been disabled and refuses a foreign URL', async () => {
     vi.stubGlobal('fetch', vi.fn(graph));
     const registry = new SlotRegistry();
@@ -172,5 +189,36 @@ it('keeps child outlets local to one mounted component and closes stale registra
   } finally {
     clearPluginUiSlots(registry);
     vi.unstubAllGlobals();
+  }
+});
+
+it('opens the owning Bot view through the signed module header and retires it on unmount', async () => {
+  const { BotHeaderAction } = await import('@agistack/bot-ui/header');
+  const registry = new SlotRegistry();
+  const id = 'agistack.bot';
+  const target = id + ':workspace';
+  const navigate = vi.fn();
+  const sdk = createPluginUiSdk(id, { navigate, getPrincipal: () => null, notify: vi.fn() });
+  const entry = 'ui/client.mjs';
+  const module_url = '/api/v1/plugins/' + id + '/assets/' + entry + '?rev=' + rev;
+  const load = vi.fn(async () => ({ BotHeaderAction }));
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => input.endsWith('/status')
+    ? Response.json({ unread: 1, pending_approvals: 0 })
+    : Response.json({ plugins: [{
+      plugin_id: id, rev, config: {}, external_imports: [],
+      entries: ['/api/v1/plugins/' + id + '/modules/' + rev + '/' + entry],
+    }] })));
+  try {
+    syncPluginUiSlots(registry, [{ ...header(id), entry, module_url, export_name: 'BotHeaderAction' }],
+      navigate, () => sdk, load);
+    render(<SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>);
+    fireEvent.click(await screen.findByTestId('open-bot-workspace'));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+    act(() => clearPluginUiSlots(registry));
+    expect(screen.queryByTestId('open-bot-workspace')).toBeNull();
+  } finally {
+    clearPluginUiSlots(registry);
+    vi.unstubAllGlobals();
+    cleanup();
   }
 });

@@ -201,9 +201,21 @@ async fn offline_index_verifies_signed_packages_and_uses_latest_stable_metadata(
         .as_str()
         .unwrap()
         .starts_with("data:image/svg+xml;base64,"));
-    generate_market_index(&input, &output, "demo")
-        .await
-        .unwrap();
+    // Rebuild with the same publication instant even across a wall-clock tick.
+    let published = parsed["generated_at"].as_str().unwrap().parse().unwrap();
+    let options = IndexGenOptions {
+        title: "demo".into(),
+        ..Default::default()
+    };
+    generate_at(
+        &input,
+        &output,
+        &options,
+        &transport::Client(remote_download_net_guard_policy()),
+        published,
+    )
+    .await
+    .unwrap();
     assert_eq!(first, fs::read(&output).unwrap());
     let invalid = root.path().join("acme.test-1.1.0.agipkg");
     fs::remove_file(&invalid).unwrap();
@@ -382,8 +394,14 @@ async fn market_selection_pins_latest_stable_version_instead_of_first_prerelease
     let cache = dir.path().join("market-cache");
     fs::create_dir_all(&cache).unwrap();
     fs::write(
-        cache.join("demo.json"),
-        json!({"fetched_at_secs":u64::MAX,"items":parsed}).to_string(),
+        market.cache_path(
+            &market
+                .list_indexes()
+                .into_iter()
+                .find(|i| i.id == "demo")
+                .unwrap(),
+        ),
+        json!({"fetched_at_secs":chrono::Utc::now().timestamp(),"items":parsed}).to_string(),
     )
     .unwrap();
     let package = market

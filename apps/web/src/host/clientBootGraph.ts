@@ -4,7 +4,20 @@ import { API_BASE, onHostAuthTokenChange, requestJson } from '@/services/httpBas
 
 type BootPlugin = ClientBootGraphDto['plugins'][number];
 export type ModuleLoader = (url: string) => Promise<object>;
-export const nativeImport: ModuleLoader = url => import(/* @vite-ignore */ url);
+// Browsers cache a rejected import for the lifetime of a document. Only a
+// host-generated retry suffix is allowed, after graph and revision validation.
+// Retain the successful URL so all views and providers share one ESM namespace.
+const attempts = new Map<string, number>();
+export const nativeImport: ModuleLoader = async url => {
+  const attempt = attempts.get(url) ?? 0;
+  const entry = attempt === 0 ? url : url + (url.includes('?') ? '&' : '?') + 'retry=' + attempt;
+  try {
+    return await import(/* @vite-ignore */ entry);
+  } catch (error) {
+    attempts.set(url, Math.max(attempts.get(url) ?? 0, attempt + 1));
+    throw error;
+  }
+};
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const SHA = /^[0-9a-f]{64}$/;

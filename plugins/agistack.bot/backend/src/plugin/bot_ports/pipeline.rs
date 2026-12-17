@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 use agistack_core::agent::session::{ContentBlock, ToolCallSpec};
 use agistack_core::agent::tool_pipeline::{
     PostExecutePolicy, PreExecutePolicy, PreToolDecision, ToolExecutionPipeline, ToolExecutionView,
-    ToolPipelineOutcome, ToolRiskMetadata, ToolStep,
+    ToolPipelineOutcome, ToolPolicyDecision, ToolRiskMetadata, ToolStep,
 };
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
@@ -167,18 +167,17 @@ impl PreExecutePolicy for Dispatch {
             Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
         );
         match tokio::time::timeout(self.limit, policy).await {
-            Ok(Ok(reply))
-                if reply.get("denied_reason") == Some(&Value::Null)
-                    && self.terminal_ready == Some(false) =>
-            {
-                PreToolDecision::Deny {
-                    code: "SANDBOX_UNAVAILABLE".into(),
-                    reason: "Terminal sandbox unavailable. Command not started.".into(),
+            Ok(Ok(reply)) => match ToolPolicyDecision::from_response(&reply) {
+                PreToolDecision::Allow | PreToolDecision::Ask { .. }
+                    if self.terminal_ready == Some(false) =>
+                {
+                    PreToolDecision::Deny {
+                        code: "SANDBOX_UNAVAILABLE".into(),
+                        reason: "Terminal sandbox unavailable. Command not started.".into(),
+                    }
                 }
-            }
-            Ok(Ok(reply)) if reply.get("denied_reason") == Some(&Value::Null) => {
-                PreToolDecision::Allow
-            }
+                decision => decision,
+            },
             _ => PreToolDecision::Deny {
                 code: "BOT_POLICY".into(),
                 reason: "Policy denied the tool or could not be verified".into(),

@@ -36,6 +36,15 @@ fn compiler(program: &str, dir: &Path) -> Command {
 pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
     let backend = dir.join("backend");
     let mut cargo = compiler("cargo", &backend);
+    let sdk = sdk_root()?;
+    // Share wasm dependencies only for sources inside this SDK workspace.
+    let workspace = sdk
+        .as_ref()
+        .filter(|root| dir.parent() == Some(root.join("plugins").as_path()));
+    let target = workspace.map_or_else(
+        || backend.join("target"),
+        |root| root.join("target/plugin-wasm"),
+    );
     cargo
         .args([
             "build",
@@ -47,9 +56,12 @@ pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
             "--message-format=json-render-diagnostics",
             "--target-dir",
         ])
-        .arg(backend.join("target"));
-    let mut flags = vec![format!("--remap-path-prefix={}=/plugin", dir.display())];
-    if let Some(sdk) = sdk_root()? {
+        .arg(target);
+    let mut flags = Vec::new();
+    if workspace.is_none() {
+        flags.push(format!("--remap-path-prefix={}=/plugin", dir.display()));
+    }
+    if let Some(sdk) = sdk {
         // The generated crate is a separate Cargo workspace and needs no source edits
         // to switch between an installed SDK and the local, pre-publication version.
         let path = serde_json::to_string(&sdk.join("crates/plugin-sdk")).map_err(io)?;

@@ -9,6 +9,9 @@ pub(crate) async fn handle_list_schedules(
     req: PluginHttpRequest,
 ) -> PluginHttpResponse {
     let caller = &req.principal;
+    if req.query_param("unconfirmed") == Some("1") {
+        return super::delivery::unconfirmed(&host, caller).await;
+    }
     let admin = caller.is_platform_superadmin();
     let tenant = normalize_tenant_id(&caller.tenant_id);
     let namespace = tenant_schedule_scope(&tenant);

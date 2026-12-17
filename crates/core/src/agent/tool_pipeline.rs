@@ -1,7 +1,10 @@
 //! Frozen-argument ToolExecutionPipeline, monotonic ToolGuard, ToolStep, and
 //! declarative ToolCallView / ToolResultView cards (ADR-0016, ADR-0018).
 
+mod policy;
 mod types;
+
+pub use policy::ToolPolicyDecision;
 
 pub use types::{
     partition_tool_batch, ApprovalPort, AroundExecuteMiddleware, ConcurrencyPredicate,

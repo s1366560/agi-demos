@@ -26,13 +26,13 @@ pub trait SchedulePersistencePort: Send + Sync {
     fn save_schedule(&self, record: &ManagedSchedule) -> CoreResult<()>;
     fn load_schedules(&self) -> CoreResult<Vec<ManagedSchedule>>;
     fn cancel_schedule(&self, id: &str, now_ms: i64) -> CoreResult<bool>;
-    fn update_schedule_fire(
+    fn claim_schedule_fire(
         &self,
         id: &str,
+        expected_due_ms: i64,
         next_fire_at_ms: Option<i64>,
-        active: bool,
         now_ms: i64,
-    ) -> CoreResult<()>;
+    ) -> CoreResult<bool>;
 }
 
 pub trait GoalStore: Send + Sync {

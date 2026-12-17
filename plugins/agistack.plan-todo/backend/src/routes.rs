@@ -4,7 +4,8 @@ use agistack_plan_todo_contracts::{
     ApprovePlanRequest, ExecutionModeDto, TOPIC_PLAN_APPROVED, TOPIC_PLAN_UPDATED,
 };
 use agistack_plugin_sdk::native::{
-    route_handler, PluginHttpResponse, RuntimeError, RuntimeResult, ScopedHostApi,
+    route_handler, PluginHttpRequest, PluginHttpResponse, RuntimeError, RuntimeResult,
+    ScopedHostApi,
 };
 use serde_json::json;
 
@@ -99,9 +100,18 @@ impl PlanTodoPlugin {
                     let h = host_c.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
-                        {
-                            return resp;
+                        let owner = match authorize_session_via_bus(&h, &req.principal, sid).await {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
+                        if req.query_param("legacy") == Some("1") {
+                            if owner != req.principal.tenant_id {
+                                return PluginHttpResponse::error(
+                                    403,
+                                    "legacy export requires matching tenant",
+                                );
+                            }
+                            return legacy_export(&h, &req, sid, false).await;
                         }
                         PluginHttpResponse::ok_json(&plans_c.get_plan(sid))
                     }
@@ -125,15 +135,16 @@ impl PlanTodoPlugin {
                             Ok(owner) => owner,
                             Err(resp) => return resp,
                         };
-                        let body: ApprovePlanRequest = match req.json_body_or_default() {
+                        let body: ApprovePlanRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let approve = body.approve;
                         let feedback = body.feedback.as_deref();
-                        let doc = match plans_c.settle_plan_for_tenant(&sid, &owner_tenant, approve)
+                        let doc = match plans_c.settle_plan_for_tenant(&sid, &owner_tenant, body.version, approve)
                         {
                             Ok(SettlePlanOutcome::Settled(d)) => d,
+                            Ok(SettlePlanOutcome::StalePlan) => return PluginHttpResponse::error(409,"plan changed or already settled"),
                             Ok(SettlePlanOutcome::NoSubmittedPlan) => {
                                 if let Err(resp) =
                                     authorize_session_via_bus(&h, &req.principal, &sid).await
@@ -217,9 +228,18 @@ impl PlanTodoPlugin {
                     let h = host_c.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
-                        {
-                            return resp;
+                        let owner = match authorize_session_via_bus(&h, &req.principal, sid).await {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
+                        if req.query_param("legacy") == Some("1") {
+                            if owner != req.principal.tenant_id {
+                                return PluginHttpResponse::error(
+                                    403,
+                                    "legacy export requires matching tenant",
+                                );
+                            }
+                            return legacy_export(&h, &req, sid, true).await;
                         }
                         PluginHttpResponse::ok_json(&todos_c.list(sid))
                     }
@@ -229,4 +249,43 @@ impl PlanTodoPlugin {
 
         Ok(())
     }
+}
+
+// The old KV model had tenant-wide visibility. Never treat a reused session
+// identifier as proof that a normal user may inspect the previous contents.
+async fn legacy_export(
+    host: &ScopedHostApi,
+    req: &PluginHttpRequest,
+    sid: &str,
+    todos: bool,
+) -> PluginHttpResponse {
+    let principal = &req.principal;
+    if !principal.is_platform_superadmin() {
+        return PluginHttpResponse::error(403, "legacy export requires platform administrator");
+    }
+    let key = if todos {
+        format!("todos:{sid}")
+    } else {
+        format!("plan:{sid}")
+    };
+    let raw = match host.storage_get(&principal.tenant_id, &key).await {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return PluginHttpResponse::error(404, "legacy record not found"),
+        Err(_) => return PluginHttpResponse::error(503, "legacy storage unavailable"),
+    };
+    let result = if todos {
+        serde_json::from_value::<Vec<crate::TodoItem>>(raw)
+            .ok()
+            .map(|items| PluginHttpResponse::ok_json(&items))
+    } else {
+        serde_json::from_value::<crate::PersistedPlanState>(raw)
+            .ok()
+            .filter(|row| {
+                row.session_id == sid && row.plan.as_ref().is_none_or(|doc| doc.session_id == sid)
+            })
+            .map(|row| PluginHttpResponse::ok_json(&row))
+    };
+    result
+        .unwrap_or_else(|| PluginHttpResponse::error(503, "invalid legacy record"))
+        .with_header("Cache-Control", "no-store")
 }

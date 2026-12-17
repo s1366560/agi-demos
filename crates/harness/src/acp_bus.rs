@@ -31,21 +31,24 @@ use agistack_plan_todo_contracts::{ExecutionMode, PlanDocument};
 const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 const ACP_SOURCE_ID: &str = "host.acp";
 
-/// Verify that `agistack.agent-runtime` is active and serving EventBus commands.
+/// An alternate agent provider must own the live command, not merely
+/// advertise a matching capability.
 pub fn ensure_agent_runtime_active(kernel: &HostKernel) -> Result<(), String> {
-    if !kernel
-        .context()
-        .plugin_registry()
-        .is_active(AGENT_RUNTIME_PLUGIN_ID)
-    {
-        return Err(format!(
-            "plugin '{AGENT_RUNTIME_PLUGIN_ID}' is disabled or inactive; cannot start ACP/headless mode"
-        ));
-    }
-    if !kernel.events().has_handler(TOPIC_AGENT_CMD_SEND) {
-        return Err(format!(
-            "plugin '{AGENT_RUNTIME_PLUGIN_ID}' is missing active handler for '{TOPIC_AGENT_CMD_SEND}'"
-        ));
+    let active = kernel
+        .events()
+        .handled_topics()
+        .into_iter()
+        .any(|(topic, owner)| {
+            topic == TOPIC_AGENT_CMD_SEND
+                && kernel.active_manifest(&owner).is_some_and(|m| {
+                    owner == AGENT_RUNTIME_PLUGIN_ID
+                        || m.provides
+                            .iter()
+                            .any(|cap| cap == "capability:agent-runtime")
+                })
+        });
+    if !active {
+        return Err(format!("missing active {TOPIC_AGENT_CMD_SEND} provider; install a signed {AGENT_RUNTIME_PLUGIN_ID} package with --plugin-package or enable the installed provider"));
     }
     Ok(())
 }
@@ -421,10 +424,14 @@ async fn run_prompt_via_bus(
     preset: Option<String>,
 ) {
     let turn_effects = EffectStack::new();
+    // A fast model may finish before the asynchronous wire bridge catches up.
+    // Serialize completion with in-flight deltas and close this turn's stream.
+    let text_stream = Arc::new(tokio::sync::Mutex::new(Some(false)));
     let emitted_approvals = Arc::new(Mutex::new(BTreeSet::<String>::new()));
     let last_seen_seq = Arc::new(Mutex::new(Option::<u64>::None));
 
     {
+        let stream = text_stream.clone();
         let sid_sub = sid.clone();
         let tx_sub = tx.clone();
         let bus_sub = bus.clone();
@@ -436,6 +443,7 @@ async fn run_prompt_via_bus(
             "wire.*",
             "*",
             Arc::new(move |env| {
+                let stream = stream.clone();
                 let target_sid = sid_sub.clone();
                 let tx_inner = tx_sub.clone();
                 let bus_inner = bus_sub.clone();
@@ -454,6 +462,11 @@ async fn run_prompt_via_bus(
                     match env.topic.as_str() {
                         TOPIC_WIRE_STREAM_FRAME => {
                             if let Some(update) = wire_stream_frame_to_acp_update(&env.payload) {
+                                let mut state = stream.lock().await;
+                                let Some(sent) = state.as_mut() else {
+                                    return;
+                                };
+                                *sent |= update["sessionUpdate"] == "agent_message_chunk";
                                 send_update(&tx_inner, &target_sid, update).await;
                             }
                         }
@@ -587,6 +600,23 @@ async fn run_prompt_via_bus(
         .await;
 
     turn_effects.dispose().await;
+    let empty = text_stream.lock().await.take() == Some(false);
+    if let Some(text) = result
+        .as_ref()
+        .ok()
+        .and_then(|v| v["final_text"].as_str())
+        .filter(|text| empty && !text.is_empty())
+    {
+        send_update(
+            &tx,
+            &sid,
+            json!({
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":text}
+            }),
+        )
+        .await;
+    }
 
     if let Some(plan) = bus_get_plan(&bus, &principal, &sid).await {
         send_update(

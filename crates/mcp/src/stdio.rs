@@ -34,6 +34,25 @@ impl StdioMcpClient {
         call_timeout_ms: u64,
     ) -> Result<Self, McpError> {
         let mut cmd = Command::new(command);
+        // Do not inherit the host vault bootstrap, desktop IPC secret or API keys.
+        // Explicit per-server settings are applied after the system allowlist.
+        cmd.env_clear();
+        for key in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "SystemRoot",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -99,6 +118,10 @@ impl StdioMcpClient {
         };
         client.initialize().await?;
         Ok(client)
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.tools_changed_rx.has_changed().is_ok()
     }
 
     pub fn tools_changed_generation(&self) -> u64 {

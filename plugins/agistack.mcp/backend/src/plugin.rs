@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 use crate::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
 use agistack_agent_runtime_contracts::TOPIC_TOOLS_CATALOG;
-use agistack_core::ports::ToolHost;
+
 use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTransportConfig};
 use agistack_mcp_contracts::{
     AddMcpServerRequest, ConnectExecdRequest, McpCapabilitiesDto, McpServerSummaryDto,
 };
-use agistack_mcp_contracts::{TOPIC_MCP_CONNECT, TOPIC_MCP_DISCONNECT};
+mod sidecars;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -65,12 +65,7 @@ impl McpClientPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        let mut m = crate::manifest();
-        let legacy_perm = "event:handle:tools.invoke.mcp__*".to_string();
-        if !m.permissions.required.contains(&legacy_perm) {
-            m.permissions.required.push(legacy_perm);
-        }
-        m
+        crate::manifest()
     }
 }
 
@@ -93,7 +88,8 @@ fn parse_mcp_config_from_json(v: &Value, is_cloud: bool) -> Result<McpServerConf
         .get("name")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| (400, "missing MCP server name".to_string()))?
+        .filter(|s| !s.contains("__") && !s.chars().any(char::is_control))
+        .ok_or_else(|| (400, "missing or invalid MCP server name".to_string()))?
         .to_string();
     let transport_kind = v
         .get("transport")
@@ -259,24 +255,16 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             return next(env).await;
                         }
                         let _ = m.sync_changed_catalogs().await;
-                        let defs = if is_bot {
-                            m.bound_definitions().await.unwrap_or_default()
-                        } else {
-                            m.tool_definitions()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|d| (d, String::new()))
-                                .collect()
-                        };
+                        let defs = m.catalog_entries(is_bot).await.unwrap_or_default();
                         let mut arr = env
                             .payload
                             .get("tools")
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        for (d, binding) in defs {
-                            let risk = m.tool_risk(&d.name);
-                            let mut item = json!({
+                        for (d, risk, binding) in defs {
+                            let item = json!({
+                                "binding": binding,
                                 "plugin_id": MCP_PLUGIN_ID,
                                 "name": d.name,
                                 "description": d.description,
@@ -285,9 +273,6 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                                 "mutating": risk.mutating,
                                 "elevated": risk.elevated,
                             });
-                            if !binding.is_empty() {
-                                item["binding"] = Value::String(binding);
-                            }
                             arr.push(item);
                         }
                         env.payload["tools"] = Value::Array(arr);
@@ -323,10 +308,18 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        let raw = serde_json::to_string(&args)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let binding = env.payload.get("binding").and_then(Value::as_str);
+                        if binding.is_none() && !env.caller_superadmin {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: env.source_plugin,
+                                capability: "mcp:execute".into(),
+                                reason: "MCP tool must be discovered before invocation".into(),
+                            });
+                        }
+                        let workspace_root =
+                            env.payload.get("workspace_root").and_then(Value::as_str);
                         let result = m
-                            .call_with_content(tool_name, &raw)
+                            .call_discovered(tool_name, binding, workspace_root, args)
                             .await
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
                         let mut resp = json!({ "output": result.output_json });
@@ -340,69 +333,7 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
 
-        // External & sidecar MCP plugin connect / disconnect handlers.
-        {
-            let mgr = Arc::clone(&self.manager);
-            host.events_handle(
-                TOPIC_MCP_CONNECT,
-                Arc::new(move |env| {
-                    let m = Arc::clone(&mgr);
-                    Box::pin(async move {
-                        if is_cloud && !env.caller_superadmin {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: MCP_PLUGIN_ID.into(),
-                                capability: "mcp:admin".into(),
-                                reason: "forbidden: platform superadmin required for cloud MCP administration"
-                                    .into(),
-                            });
-                        }
-                        let cfg_json = env.payload.get("config").unwrap_or(&env.payload);
-                        let cfg = match parse_mcp_config_from_json(cfg_json, is_cloud) {
-                            Ok(c) => c,
-                            Err((403, reason)) => {
-                                return Err(RuntimeError::PermissionDenied {
-                                    plugin: MCP_PLUGIN_ID.into(),
-                                    capability: "mcp:transport:stdio".into(),
-                                    reason,
-                                });
-                            }
-                            Err((_, msg)) => return Err(RuntimeError::Other(msg)),
-                        };
-                        let tools = m
-                            .connect_server(cfg)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "connected": true, "tool_count": tools.len() }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let mgr = Arc::clone(&self.manager);
-            host.events_handle(
-                TOPIC_MCP_DISCONNECT,
-                Arc::new(move |env| {
-                    let m = Arc::clone(&mgr);
-                    Box::pin(async move {
-                        if is_cloud && !env.caller_superadmin {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: MCP_PLUGIN_ID.into(),
-                                capability: "mcp:admin".into(),
-                                reason: "forbidden: platform superadmin required for cloud MCP administration"
-                                    .into(),
-                            });
-                        }
-                        let name = env
-                            .payload
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let disconnected = m.disconnect_server(name).await;
-                        Ok(json!({ "disconnected": disconnected }))
-                    })
-                }),
-            )?;
-        }
+        sidecars::register(host, &self.manager, is_cloud)?;
 
         // HTTP routes under `/api/v1/p/agistack.mcp/*`.
         // An older profile may have pinned a smaller set of route grants.

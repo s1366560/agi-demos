@@ -251,32 +251,31 @@ impl ScheduleService {
 
     pub fn mark_fired(&self, id: &str, observed_ms: i64) -> Option<ManagedSchedule> {
         let observed = chrono::DateTime::<Utc>::from_timestamp_millis(observed_ms)?;
-        let updated = {
-            let mut guard = self.records.write().ok()?;
-            let rec = guard.get_mut(id)?;
-            if rec.spec.is_one_shot() {
-                rec.active = false;
-                rec.next_fire_at_ms = None;
-            } else {
-                match rec.spec.next_fire_after(observed) {
-                    Ok(Some(next)) => rec.next_fire_at_ms = Some(next.timestamp_millis()),
-                    _ => {
-                        rec.active = false;
-                        rec.next_fire_at_ms = None;
-                    }
-                }
-            }
-            rec.clone()
+        let mut guard = self.records.write().ok()?;
+        let rec = guard.get_mut(id)?;
+        let due = rec.next_fire_at_ms?;
+        if !rec.active || due > observed_ms {
+            return None;
+        }
+        let next = if rec.spec.is_one_shot() {
+            None
+        } else {
+            rec.spec
+                .next_fire_after(observed)
+                .ok()?
+                .map(|next| next.timestamp_millis())
         };
         if let Some(store) = &self.store {
-            let _ = store.update_schedule_fire(
-                &updated.id,
-                updated.next_fire_at_ms,
-                updated.active,
-                observed_ms,
-            );
+            // A lost claim, a concurrent cancellation or a failed write must
+            // never authorize dispatch. Keep transient storage failures retryable.
+            if !store.claim_schedule_fire(id, due, next, observed_ms).ok()? {
+                guard.remove(id);
+                return None;
+            }
         }
-        Some(updated)
+        rec.next_fire_at_ms = next;
+        rec.active = next.is_some();
+        Some(rec.clone())
     }
 
     /// Cancel a schedule persistently (`active = false`, `next_fire_at_ms = None`)
@@ -473,29 +472,24 @@ impl SchedulePort for ScheduleService {
     }
 
     async fn cancel_schedule(&self, scope_id: &str, schedule_id: &str) -> CoreResult<bool> {
-        let cancelled = {
-            let mut guard = self
-                .records
-                .write()
-                .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
-            if let Some(rec) = guard.get_mut(schedule_id) {
-                if rec.scope_id == scope_id {
-                    rec.active = false;
-                    rec.next_fire_at_ms = None;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+        let mut guard = self
+            .records
+            .write()
+            .map_err(|_| CoreError::Storage("schedule lock poisoned".into()))?;
+        let Some(rec) = guard
+            .get_mut(schedule_id)
+            .filter(|rec| rec.scope_id == scope_id)
+        else {
+            return Ok(false);
         };
-        if cancelled {
-            if let Some(store) = &self.store {
-                let _ = store.cancel_schedule(schedule_id, Utc::now().timestamp_millis());
+        if let Some(store) = &self.store {
+            if !store.cancel_schedule(schedule_id, Utc::now().timestamp_millis())? {
+                return Ok(false);
             }
         }
-        Ok(cancelled)
+        rec.active = false;
+        rec.next_fire_at_ms = None;
+        Ok(true)
     }
 }
 

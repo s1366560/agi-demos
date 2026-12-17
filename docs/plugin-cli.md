@@ -61,11 +61,36 @@ agistack-host plugin verify "$pkg" --trusted-keys trusted-keys.json
 
 `sign` 校验原包后原子替换文件。`verify` 要求有效签名，输出签名后整个文件的 SHA-256 和发布者 ID。`self-signed` 只表明签名有效。`--trusted-keys` 还要求匹配受信发布者。只有受信签名包中与当前 QuickJS 引擎、原始源码及执行包装一致的字节码才能进入实例池，其余可接受的包从源码编译。签名或摘要无效时整个包被拒绝。
 
+同版本重新发布时可用 `plugin verify <新包> --trusted-keys trusted-keys.json --same-payload-as <已发布包>` 检查两份签名、签名者和完整内容摘要。时间戳不同不影响比较。内容或签名者变化时应递增版本。
+
 ## 宿主安装与更新
 
-1. 通过独立可信渠道核对发布者公钥。宿主从 `<data-dir>/profiles/<profile>/trusted_publishers.json` 读取公钥数组，也接受由密钥 ID 到公钥的映射。可选的官方根公钥在构建宿主时通过 `AGISTACK_OFFICIAL_PUBLISHER_KEY` 配置。默认没有预填官方公钥。CLI 使用的本地公钥表不会自动更改运行中宿主的信任配置。
+1. 通过独立可信渠道核对发布者公钥。宿主从 `<data-dir>/profiles/<profile>/trusted_publishers.json` 读取公钥数组，也接受由密钥 ID 到公钥的映射。[验签实现](../crates/plugins/src/agipkg/signature.rs)默认内置官方发布者公钥，构建时可通过 `AGISTACK_OFFICIAL_PUBLISHER_KEY` 覆盖。CLI 使用的本地公钥表不会自动更改运行中宿主的信任配置。
 2. 在插件管理页预检宿主可访问的制品路径或市场条目。Web 与 Desktop 展示宿主验签结果。`POST /api/v1/plugins/inspect` 返回的 `package_sha256` 绑定解包内容和信任判断，安装时通过 `expected_sha256` 回传。发布后下载校验使用整个制品的 SHA-256。两者用途不同。
 3. Cloud 对外部安装要求受信发布者。当前安装在整个 Profile 生效，暂不提供租户级开发例外。Desktop 与 Headless 可显式接受开发风险并留下记录。兼容性豁免需另行确认。任何环境都拒绝无效签名和篡改。随宿主发布的内置目录条目沿用原有来源校验。
 4. 更新前保留已验签的旧版本。安装失败时检查旧路由和配置。启动和重新挂载会复核内容与信任。签名机制引入前安装的旧包仅在原安装记录与目录内容相符时兼容读取。撤销公钥后应停用已运行的实例，避免等待下一次重新挂载。紧急恢复可用 `--disable-external-plugins` 启动宿主。
 
 使用 `plugin index-gen` 生成市场索引时，参见[静态插件市场](plugin-market.md)。生成索引不对外发布文件。
+
+### 首次安装
+
+`default_plugins` 定义首次安装的包。Cloud、Headless 和 ACP 安装 `agistack.llm-router`、`agistack.agent-runtime` 和 `agistack.tools-workspace`。Desktop 还安装 `agistack.dev-workspace`。Cloud 与 Desktop 在后台执行，Headless 与 ACP 等待安装完成后再接受首个请求。
+
+1. 用 `--seed-plugins-dir <路径>` 或环境变量 `AGISTACK_SEED_PLUGINS_DIR` 指向宿主可读的签名制品目录，启动参数优先。先匹配 `<id>.agipkg`，否则选择 `<id>-<版本>.agipkg` 中最高的稳定语义版本。只有缺包时才访问内置官方签名索引。已找到的包校验失败会直接报错。
+2. 仓库开发可运行 `make plugin-seeds`，按输出设置两个临时目录变量并选择 Cloud 或 Desktop 启动命令。该目标构建四个签名包，仅将临时发布者公钥写入新目录的各个 Profile。结束时删除临时私钥。需要脱机首装时请备齐对应 Profile 所需的所有包。
+3. 已有安装目录、配置补丁或版本记录的 Profile 不自动补装。首次安装状态保存在 `<data-dir>/profiles/<profile>/.bootstrap-state.json`，中断后从未成功的步骤继续。管理员通过 `GET /api/v1/plugins/bootstrap` 查询进度，修复错误后通过 `POST /api/v1/plugins/bootstrap/retry` 重试。已成功的步骤在用户停用、卸载后不会重做。
+4. `--skip-default-plugins` 仅跳过本次自动安装。显式传入 `--plugin-package` 时也跳过默认列表。安全模式 `--disable-external-plugins` 同时禁止启动补装、首装重试和市场批量安装。这些选项不会清除先前进度。
+
+### 无 HTTP 的启动补装
+
+在目标 Profile 已经信任发布者、且两个制品来自同一套兼容构建时，可直接运行下面的本地回合。
+
+```sh
+LLM_PROVIDER=local LLM_MODEL=echo AGISTACK_MODELS_DEV_OFFLINE=1 agistack-host \
+  --profile headless --data-dir ./local-data --workspace "$PWD" \
+  --plugin-package ./dist/agistack.llm-router-0.2.1.agipkg \
+  --plugin-package ./dist/agistack.agent-runtime-0.2.1.agipkg \
+  --prompt "Hello"
+```
+
+四种 Profile 均支持重复传入本地 `--plugin-package`。预检会验证签名、兼容性、路由传输和必需依赖。使用 `event:request:host.service.*` 的包必须明确声明一个具体服务，并且始终需要受信发布者。启动参数仅补装缺失的包，跳过已安装项，切换和升级使用管理接口。预检成功后按依赖逐包提交，实际挂载失败只回滚该包。`--disable-external-plugins` 优先于补装。`make headless` 使用临时密钥和目录执行同一流程。

@@ -56,13 +56,14 @@ impl SchedulePersistencePort for SqliteSchedulePortAdapter {
         self.0.cancel(id, now_ms)
     }
 
-    fn update_schedule_fire(
+    fn claim_schedule_fire(
         &self,
         id: &str,
+        expected_due_ms: i64,
         next_fire_at_ms: Option<i64>,
-        active: bool,
         now_ms: i64,
-    ) -> CoreResult<()> {
-        self.0.update_next_fire(id, next_fire_at_ms, active, now_ms)
+    ) -> CoreResult<bool> {
+        self.0
+            .claim_fire(id, expected_due_ms, next_fire_at_ms, now_ms)
     }
 }

@@ -31,10 +31,24 @@ pub struct RegisterWorkflowRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+#[serde(deny_unknown_fields)]
 pub struct RunWorkflowRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub session_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub decision: Option<WorkflowDecision>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowDecision {
+    pub run_id: String,
+    pub approval_call_id: String,
+    pub approve: bool,
 }
 
 /// Step execution summary inlined into [`WorkflowRunDto`] (intentionally NOT exported

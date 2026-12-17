@@ -92,6 +92,14 @@ impl GuestHostApi {
         Ok(reply.as_bool().unwrap_or(false))
     }
 
+    /// Deletes up to 32 keys from this plugin's own tenant storage.
+    /// A retry after partial completion is safe.
+    pub async fn storage_delete_many(&self, keys: &[String]) -> Result<(), PluginError> {
+        self.require_active()?;
+        host_call("storage_delete_many", serde_json::json!(keys))?;
+        Ok(())
+    }
+
     pub async fn storage_list(&self, prefix: &str) -> Result<Vec<String>, PluginError> {
         self.require_active()?;
         let reply = host_call("storage_list", serde_json::json!({"prefix": prefix}))?;
@@ -218,6 +226,12 @@ impl<P: AgiStackPlugin> Instance<P> {
                     event,
                 } = memory::decode(ptr, len)?;
                 memory::encode(&plugin.fold_projection(&projection_id, state, &event))
+            }
+            5 => {
+                let op: String = memory::decode(ptr, len)?;
+                memory::encode(&plugin.service(&op).ok_or_else(|| {
+                    PluginError::new("permission_denied", "undeclared service operation")
+                }))
             }
             _ => return Err(PluginError::new("invalid_kind", "unknown operation")),
         })

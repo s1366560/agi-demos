@@ -9,9 +9,10 @@ use std::sync::{Arc, RwLock};
 use agistack_core::ports::{CoreError, CoreResult};
 #[cfg(test)]
 use async_trait::async_trait;
-use chrono::Utc;
-use serde_json::{json, Value};
-use uuid::Uuid;
+#[cfg(test)]
+use serde_json::json;
+
+mod checkpoint;
 
 use crate::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowStep, WorkflowStepOutcome,
@@ -152,16 +153,20 @@ impl WorkflowService {
     }
 
     pub fn register(&self, def: WorkflowDefinition) -> WorkflowDefinition {
-        let persist = if let Ok(mut guard) = self.inner.write() {
-            guard.defs.insert(def.id.clone(), def.clone());
-            guard.persistence.clone()
-        } else {
-            None
-        };
-        if let Some(store) = persist {
-            let _ = store.save_workflow(&def);
-        }
+        let _ = self.save_definition(def.clone());
         def
+    }
+
+    pub(crate) fn save_definition(&self, def: WorkflowDefinition) -> CoreResult<()> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("workflow lock poisoned".into()))?;
+        if let Some(store) = &guard.persistence {
+            store.save_workflow(&def)?;
+        }
+        guard.defs.insert(def.id.clone(), def);
+        Ok(())
     }
 
     pub fn list(&self) -> Vec<WorkflowDefinition> {
@@ -214,7 +219,8 @@ impl WorkflowService {
         let def = self
             .get(workflow_id)
             .ok_or_else(|| CoreError::Plan(format!("unknown workflow '{workflow_id}'")))?;
-        self.run_definition(def, session_id, executor).await
+        self.run_definition(&def, session_id, executor, "", None)
+            .await
     }
 
     pub async fn run_scoped(
@@ -229,50 +235,8 @@ impl WorkflowService {
             .into_iter()
             .find(|d| d.id == workflow_id)
             .ok_or_else(|| CoreError::Plan(format!("unknown workflow '{workflow_id}'")))?;
-        self.run_definition(def, session_id, executor).await
-    }
-
-    async fn run_definition(
-        &self,
-        def: WorkflowDefinition,
-        session_id: &str,
-        executor: &dyn WorkflowExecutorPort,
-    ) -> CoreResult<WorkflowRunResult> {
-        let run_id = format!("wf-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let mut outcomes = Vec::new();
-        let mut overall_status = "completed".to_string();
-
-        for step in &def.steps {
-            let (step_outcomes, paused) = execute_step(step, session_id, executor).await?;
-            outcomes.extend(step_outcomes);
-            if paused {
-                overall_status = "awaiting_approval".to_string();
-                break;
-            }
-        }
-
-        let result = WorkflowRunResult {
-            run_id,
-            workflow_id: def.id,
-            session_id: session_id.to_string(),
-            status: overall_status,
-            steps: outcomes,
-        };
-
-        let persist = if let Ok(mut guard) = self.inner.write() {
-            guard.runs.insert(0, result.clone());
-            if guard.runs.len() > 100 {
-                guard.runs.truncate(100);
-            }
-            guard.persistence.clone()
-        } else {
-            None
-        };
-        if let Some(store) = persist {
-            let _ = store.save_workflow_run(&result, Utc::now().timestamp_millis());
-        }
-
-        Ok(result)
+        self.run_definition(&def, session_id, executor, "", None)
+            .await
     }
 }
 
@@ -301,98 +265,6 @@ fn load_workflows_from_dir(dir: &Path) -> Vec<WorkflowDefinition> {
         }
     }
     loaded
-}
-
-fn execute_step<'a>(
-    step: &'a WorkflowStep,
-    session_id: &'a str,
-    executor: &'a dyn WorkflowExecutorPort,
-) -> futures::future::BoxFuture<'a, CoreResult<(Vec<WorkflowStepOutcome>, bool)>> {
-    Box::pin(async move {
-        match step {
-            WorkflowStep::AgentPrompt {
-                id,
-                prompt,
-                preset_id,
-            } => {
-                let out = executor
-                    .run_agent_prompt(session_id, prompt, preset_id.as_deref())
-                    .await?;
-                Ok((
-                    vec![WorkflowStepOutcome {
-                        step_id: id.clone(),
-                        kind: "agent_prompt".into(),
-                        status: "completed".into(),
-                        output: out,
-                    }],
-                    false,
-                ))
-            }
-            WorkflowStep::PtcScript {
-                id,
-                source,
-                allowed_tools,
-            } => {
-                let out = executor
-                    .run_ptc_script(session_id, id, source, allowed_tools)
-                    .await?;
-                Ok((
-                    vec![WorkflowStepOutcome {
-                        step_id: id.clone(),
-                        kind: "ptc_script".into(),
-                        status: "completed".into(),
-                        output: out,
-                    }],
-                    false,
-                ))
-            }
-            WorkflowStep::Parallel { id, branches } => {
-                let futs = branches
-                    .iter()
-                    .map(|branch| execute_step(branch, session_id, executor));
-                let settled = futures::future::join_all(futs).await;
-                let mut combined = Vec::new();
-                let mut paused = false;
-                for res in settled {
-                    let (branch_out, branch_paused) = res?;
-                    combined.extend(branch_out);
-                    paused |= branch_paused;
-                }
-                let summary: Vec<Value> = combined
-                    .iter()
-                    .map(|o| json!({ "step_id": o.step_id, "status": o.status }))
-                    .collect();
-                combined.push(WorkflowStepOutcome {
-                    step_id: id.clone(),
-                    kind: "parallel".into(),
-                    status: if paused {
-                        "awaiting_approval".into()
-                    } else {
-                        "completed".into()
-                    },
-                    output: json!({ "branches": summary }).to_string(),
-                });
-                Ok((combined, paused))
-            }
-            WorkflowStep::ApprovalGate { id, prompt } => {
-                let call_id = executor.request_gate_approval(session_id, id, prompt);
-                Ok((
-                    vec![WorkflowStepOutcome {
-                        step_id: id.clone(),
-                        kind: "approval_gate".into(),
-                        status: "awaiting_approval".into(),
-                        output: json!({
-                            "approval_call_id": call_id,
-                            "prompt": prompt,
-                            "paused_at_ms": Utc::now().timestamp_millis(),
-                        })
-                        .to_string(),
-                    }],
-                    true,
-                ))
-            }
-        }
-    })
 }
 
 #[cfg(test)]
@@ -504,3 +376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+#[path = "service/tests.rs"]
+mod checkpoint_tests;
