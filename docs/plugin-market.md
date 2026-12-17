@@ -86,3 +86,7 @@ sources:
    - 在宿主 Web UI（插件 -> `Indexes, Logs & Diagnostics`）或 `PUT /api/v1/plugins/market/indexes` 中添加 `dsh_v1` 索引 URL（例如 `https://<org>.github.io/<repo>/index.json`）并填入对应 Ed25519 公钥 `public_key`。
    - 如需在境内或企业内网加速，可在 GitHub Pages 前端挂载 Cloudflare 或对象存储静态镜像。宿主使用索引的 `public_key` 校验 `index.json.sig`，再按独立的发布者信任配置验证 `.agipkg`。有效签名不能证明索引是最新版本。更新已安装包时，宿主另行检查版本降级策略。
 
+
+## 发布后在线验收
+
+确认 Pages 发布完成后，在 `main` 手动运行工作流 [Verify live plugin provisioning](../.github/workflows/plugin-online.yml)。也可在已安装工作区依赖、已编译当前宿主的环境运行 `node --test tests/e2e/plugin_online.mjs`。测试先验签公开索引并核对仓库版本，然后分别使用空白 Desktop 和 Cloud 数据目录。它不传入种子包或自定义信任文件，会检查安装来源、发布者、版本和激活状态，最后通过安装的 Agent 完成本地 echo 回合。需要可用的公网 DNS 和 HTTPS 连接。
