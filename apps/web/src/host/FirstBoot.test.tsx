@@ -12,7 +12,7 @@ const empty: UiAssemblyDto = {
   host_access: {
     can_inspect_plugins: true, can_manage_plugins: true, can_manage_grants: true, can_manage_users: false,
     can_admin_tenants: false, can_create_tenants: false, can_inspect_events: false,
-    can_publish_events: false, can_inspect_routes: false,
+    can_publish_events: false, can_inspect_routes: false, can_manage_network_policy: true,
   },
   views: [], active_plugins: [], slots: [], settings_sections: [], commands: [],
 };

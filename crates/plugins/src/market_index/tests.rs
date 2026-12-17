@@ -19,20 +19,26 @@ fn provider_assets_are_matched_only_to_release_tags() {
     assert!(assets[2].url.ends_with("build.agipkg"));
 }
 
-#[test]
-fn oci_reference_rejects_path_confusion_and_unsafe_endpoints() {
-    for input in [
-        "oci://ghcr.io/acme/probe",
-        "oci://ghcr.io/acme/../probe:1.0.0",
-        "oci://ghcr.io/acme%2fother/probe:1.0.0",
-        "oci://ghcr.io/acme\\other/probe:1.0.0",
-        "oci://ghcr.io/acme/probe:1.0.0?token=bad",
-        "oci://user@ghcr.io/acme/probe:1.0.0",
-        "oci://127.0.0.1/acme/probe:1.0.0",
-        "oci://169.254.169.254/foo:1.0.0",
-    ] {
-        assert!(oci::Reference::parse(input).is_err(), "{input}");
-    }
+#[tokio::test]
+async fn oci_reference_rejects_path_confusion_and_unsafe_endpoints() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            for input in [
+                "oci://ghcr.io/acme/probe",
+                "oci://ghcr.io/acme/../probe:1.0.0",
+                "oci://ghcr.io/acme%2fother/probe:1.0.0",
+                "oci://ghcr.io/acme\\other/probe:1.0.0",
+                "oci://ghcr.io/acme/probe:1.0.0?token=bad",
+                "oci://user@ghcr.io/acme/probe:1.0.0",
+                "oci://127.0.0.1/acme/probe:1.0.0",
+                "oci://169.254.169.254/foo:1.0.0",
+            ] {
+                assert!(oci::Reference::parse(input).is_err(), "{input}");
+            }
+        },
+    )
+    .await;
 }
 
 #[test]

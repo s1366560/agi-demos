@@ -24,6 +24,7 @@ pub struct UiHostAccessDto {
     pub can_inspect_events: bool,
     pub can_publish_events: bool,
     pub can_inspect_routes: bool,
+    pub can_manage_network_policy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

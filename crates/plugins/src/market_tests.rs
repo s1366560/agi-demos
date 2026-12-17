@@ -2,43 +2,50 @@ use super::*;
 
 #[tokio::test]
 async fn market_replace_and_fetch_block_ssrf_targets() {
-    let dir = std::env::temp_dir().join(format!("agistack-market-ssrf-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let market = PluginMarketService::open(&dir);
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            let dir =
+                std::env::temp_dir().join(format!("agistack-market-ssrf-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let market = PluginMarketService::open(&dir);
 
-    for bad in [
-        "http://127.0.0.1:8000/index.json",
-        "http://localhost./index.json",
-        "http://[::1]:8000/index.json",
-        "http://[::ffff:127.0.0.1]:8000/index.json",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://10.0.0.1/index.json",
-        "http://100.64.0.1/index.json",
-        "http://metadata.google.internal/index.json",
-        "file:///etc/passwd",
-    ] {
-        let idx = MarketIndexConfig {
-            id: "evil".into(),
-            name: "Evil Index".into(),
-            url: bad.into(),
-            kind: MarketIndexKind::DshV1,
-            enabled: true,
-            priority: 10,
-            public_key: None,
-        };
-        let err = market.replace_indexes(vec![idx.clone()]).unwrap_err();
-        assert!(
-            err.contains("SSRF_DENIED"),
-            "replace_indexes must reject {bad} with SSRF_DENIED, got {err}"
-        );
-        let fetch_err = market.fetch_remote_index(&idx).await.unwrap_err();
-        assert!(
-            fetch_err.contains("SSRF_DENIED"),
-            "fetch_remote_index must reject {bad} with SSRF_DENIED, got {fetch_err}"
-        );
-    }
+            for bad in [
+                "http://127.0.0.1:8000/index.json",
+                "http://localhost./index.json",
+                "http://[::1]:8000/index.json",
+                "http://[::ffff:127.0.0.1]:8000/index.json",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.1/index.json",
+                "http://100.64.0.1/index.json",
+                "http://metadata.google.internal/index.json",
+                "file:///etc/passwd",
+            ] {
+                let idx = MarketIndexConfig {
+                    id: "evil".into(),
+                    name: "Evil Index".into(),
+                    url: bad.into(),
+                    kind: MarketIndexKind::DshV1,
+                    enabled: true,
+                    priority: 10,
+                    public_key: None,
+                };
+                let err = market.replace_indexes(vec![idx.clone()]).unwrap_err();
+                assert!(
+                    err.contains("SSRF_DENIED"),
+                    "replace_indexes must reject {bad} with SSRF_DENIED, got {err}"
+                );
+                let fetch_err = market.fetch_remote_index(&idx).await.unwrap_err();
+                assert!(
+                    fetch_err.contains("SSRF_DENIED"),
+                    "fetch_remote_index must reject {bad} with SSRF_DENIED, got {fetch_err}"
+                );
+            }
 
-    let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&dir);
+        },
+    )
+    .await;
 }
 
 #[test]

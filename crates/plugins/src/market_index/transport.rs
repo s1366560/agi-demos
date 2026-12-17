@@ -40,7 +40,7 @@ pub(crate) fn web_url(raw: &str, policy: &NetGuardPolicy) -> Result<Url, String>
 }
 
 pub(super) fn public_url(raw: &str) -> Result<Url, String> {
-    let url = web_url(raw, &NetGuardPolicy::strict())?;
+    let url = web_url(raw, &NetGuardPolicy::global())?;
     if url.scheme() != "https" || url.query().is_some() {
         return Err("public artifact requires a stable HTTPS URL without query".into());
     }

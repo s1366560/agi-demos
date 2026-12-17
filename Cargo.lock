@@ -136,6 +136,7 @@ name = "agistack-api"
 version = "0.2.0"
 dependencies = [
  "agistack-contracts",
+ "agistack-net-guard",
  "agistack-plugins",
  "agistack-runtime",
  "agistack-vault-auth",

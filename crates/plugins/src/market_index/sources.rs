@@ -83,7 +83,7 @@ pub(super) fn github_repo_metadata_url(releases_url: &str) -> Option<String> {
 }
 
 async fn metadata(fetch: &impl Fetch, url: &str) -> Result<Value, String> {
-    let public = transport::web_url(url, &agistack_net_guard::NetGuardPolicy::strict())?;
+    let public = transport::web_url(url, &agistack_net_guard::NetGuardPolicy::global())?;
     if public.scheme() != "https" {
         return Err("metadata requires HTTPS".into());
     }

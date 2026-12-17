@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { CanonicalModelsTab } from './llm/CanonicalModelsTab';
@@ -15,7 +15,6 @@ import type { ConfigureLlmProviderResponse } from '@agistack/llm-router-contract
 import type { LlmRouterStatusDto } from '@agistack/llm-router-contracts/generated/LlmRouterStatusDto';
 import type { ModelsDevCatalogResponseDto } from '@agistack/llm-router-contracts/generated/ModelsDevCatalogResponseDto';
 
-const NetworkSecurityTab = lazy(() => import('./llm/NetworkSecurityTab'));
 const special = ['auto','local','openai_compatible','ollama'];
 
 function defaultProvider(catalog:ModelsDevCatalogResponseDto) {
@@ -24,18 +23,11 @@ function defaultProvider(catalog:ModelsDevCatalogResponseDto) {
 }
 
 export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
-  const { sdk, onRefreshAssembly, initialTarget, onClose, registerCloseGuard } = props;
+  const { sdk, onRefreshAssembly, initialTarget, registerCloseGuard } = props;
   const { t } = useI18n();
-  const networkTarget = initialTarget?.tab === 'network' ? initialTarget : undefined;
-  const initialTab = networkTarget ? 'network' : initialTarget?.tab === 'runtime' && props.onPatch ? 'runtime' : 'providers';
+  const initialTab: PanelTab = initialTarget?.tab === 'runtime' && props.onPatch ? 'runtime' : 'providers';
   const [tab, setTab] = useState<PanelTab>(initialTab);
   const [advanced, setAdvanced] = useState(initialTab !== 'providers');
-  const [networkProvider, setNetworkProvider] = useState(networkTarget && (networkTarget.params?.provider ?? ''));
-  const networkGuard = useRef<(() => boolean) | undefined>(undefined);
-  const registerNetworkGuard = useCallback((guard: () => boolean) => {
-    networkGuard.current = guard;
-    return () => { networkGuard.current = undefined; };
-  }, []);
   const source = useCatalogSource(props);
   const [catalog, setCatalog] = useState<ModelsDevCatalogResponseDto>();
   const [status, setStatus] = useState<LlmRouterStatusDto>();
@@ -52,7 +44,7 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
   const blocked = busy || notice === 'verify';
 
   useEffect(() => registerCloseGuard?.(() =>
-    !busy && (networkGuard.current?.() ?? true) && (!dirty || window.confirm(t('models.discard')))),
+    !busy && (!dirty || window.confirm(t('models.discard')))),
   [registerCloseGuard,busy,dirty,t]);
 
   const revoke = useCallback(() => {
@@ -98,7 +90,7 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
     }
   }, [sdk,revokeRead]);
 
-  const needCatalog = tab !== 'network' && !catalog && !failed;
+  const needCatalog = !catalog && !failed;
   useEffect(() => {
     current.current = true;
     return () => { current.current = false; request.current?.abort(); };
@@ -108,16 +100,15 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
   }, [needCatalog,load]);
 
   useEffect(() => {
-    if (initialTab === 'runtime' && !busy && (!networkGuard.current || networkGuard.current())) {
+    if (initialTab === 'runtime' && !busy) {
       setAdvanced(true);
       setTab('runtime');
     }
   }, [initialTarget]);
 
-  function changeTab(next:PanelTab, provider?:string) {
+  function changeTab(next:PanelTab) {
     if (next === tab) return true;
-    if (busy || networkGuard.current && !networkGuard.current()) return false;
-    setNetworkProvider(provider);
+    if (busy) return false;
     setTab(next);
     if (next !== 'providers') setAdvanced(true);
     return true;
@@ -211,19 +202,10 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
         if (busy || (advanced && !changeTab('providers'))) return;
         setAdvanced(!advanced);
       }}/>
-    {tab === 'network' ? <Suspense fallback={<div>{t('common.loading')}</div>}>
-      <NetworkSecurityTab sdk={sdk} provider={networkProvider}
-        diagnosticId={networkTarget?.params?.diagnosticId} recovery={!!networkTarget}
-        onClose={onClose && (() => {
-          if (registerCloseGuard || !networkGuard.current || networkGuard.current()) onClose();
-        })}
-        registerGuard={registerNetworkGuard}/>
-    </Suspense> : <>
       {failed && <div role="alert" className="llm-key-actions">
         {t('models.loadFailed')}
         {notice !== 'verify' && <button className="btn sm" disabled={busy}
           onClick={() => void load(true)}>{t('common.refresh')}</button>}
-        <button className="btn ghost sm" onClick={() => changeTab('network')}>{t('models.tab.network')}</button>
       </div>}
       {notice && <div role="status" className="llm-key-actions" data-testid="llm-settings-notice">
         {t(`models.write.${notice}`)}
@@ -256,14 +238,12 @@ export function LlmModelsSettingsPanel(props:PluginSettingsViewProps) {
           configured={status?.configured_providers?.includes(draft.id) === true}
           hasVaultKey={vault?.has(draft.id)}
           busy={blocked} choose={choose} update={next => {update(next);setNotice(undefined);}} revoke={revoke}
-          save={payload => void write('configure',payload)} remove={() => void write('remove')}
-          network={() => changeTab('network',draft.id)}/>}
+          save={payload => void write('configure',payload)} remove={() => void write('remove')}/>}
       </>}
       {catalog && tab === 'models' && <CanonicalModelsTab sdk={sdk} revokeRead={revokeRead}
         onJumpToProvider={canConfigure && !blocked ? choose : undefined}/>}
       {catalog && tab === 'runtime' && <RuntimeModesTab catalog={source} status={catalog.status}
         busy={blocked} canConfigure={canConfigure} sync={() => void write('sync')}
         configure={payload => void write('configure',payload)}/>}
-    </>}
   </div>;
 }

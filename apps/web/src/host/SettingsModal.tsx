@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Boxes, Cpu, FolderCog, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
+import { ArrowUpRight, Boxes, Cpu, FolderCog, Globe, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
+import { NetworkSecurityPane } from '@/host/settings/NetworkSecurityPane';
 import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
 import { UnifiedSettingsAssembler, type UnifiedSettingsAssemblerProps } from '@/host/UnifiedSettingsAssembler';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -89,9 +90,10 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
   });
   const entries = [
     { id: 'general', label: t('settings.cat.general'), icon: Sliders, keywords: 'general 通用 语言 language theme 外观 主题 font 字号 message 消息 shortcuts 快捷键' },
-    { id: 'models', label: t('settings.cat.models'), icon: Cpu, keywords: 'models 模型 api key provider 提供商 目录 网络 network' },
+    { id: 'models', label: t('settings.cat.models'), icon: Cpu, keywords: 'models 模型 api key provider 提供商 目录' },
     { id: 'agent-loop', label: t('settings.cat.agentLoop'), icon: Workflow, keywords: 'agent 智能体 permissions 权限 预设 preset' },
     { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder' },
+    { id: 'network', label: t('settings.cat.network'), icon: Globe, keywords: 'network 网络 安全 ssrf proxy 代理 白名单 黑名单 allowlist blocklist policy 策略' },
     ...catalog.filter(s => categoryOf(s).startsWith('section:')).map(s =>
       ({ id: categoryOf(s), label: s.plugin_name, icon: Sliders, keywords: '' })),
     { id: 'security', label: t('settings.cat.security'), icon: Shield, keywords: 'users security 用户 角色 租户 权限' },
@@ -159,6 +161,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
           </header>
           <div className="settings-content-scroll" key={category}>
             {category === 'general' && <><GeneralSettingsPane /><SlotHost name="settings.section" props={{}} /></>}
+            {category === 'network' && <NetworkSecurityPane registerCloseGuard={registerCloseGuard} onNotify={onNotify} />}
             {selected && <>
               {category !== 'plugin' && group.length > 1 && !term && <div className="settings-targets">
                 {group.map(s => <button key={s.plugin_id} className={'btn sm ' + (s === selected ? 'primary' : 'ghost')}

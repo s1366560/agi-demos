@@ -21,7 +21,6 @@ pub const ACTIVE_BINDING_STORAGE_KEY: &str = "active_binding";
 
 #[derive(Clone)]
 pub struct LlmRouteDeps {
-    pub(super) network: Arc<super::llm_network::NetworkSettings>,
     /// Local display metadata `(provider, model, llm_intelligence)` owned by `llm-router`.
     pub active_meta: Arc<RwLock<(String, String, bool)>>,
     pub(super) bound_endpoint: Arc<RwLock<String>>,

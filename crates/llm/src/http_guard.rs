@@ -20,15 +20,17 @@ pub const LLM_ERROR_SNIPPET_BYTES: usize = 64 * 1024;
 pub const LLM_MODELS_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const LLM_EMBEDDINGS_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-// This setting applies only to model API requests. A domain must match
-// exactly and net-guard still validates every resolved address and pins DNS.
+// Model API requests follow the Host-managed global network security policy.
 fn model_policy(allow_loopback: bool) -> NetGuardPolicy {
-    let strict = NetGuardPolicy::strict().with_allow_loopback(allow_loopback);
+    let mut base = NetGuardPolicy::global();
+    if allow_loopback {
+        base.allow_loopback = true;
+    }
     match std::env::var("AGISTACK_LLM_FAKE_DNS_HOST") {
-        Ok(host) if !host.trim().is_empty() => strict.with_synthetic_dns_host(host.trim()),
-        // Keep deployment control locked, with a value that cannot match.
-        Err(std::env::VarError::NotUnicode(_)) => strict.with_synthetic_dns_host(""),
-        _ => strict,
+        Ok(host) if !host.trim().is_empty() && !base.allow_synthetic_dns => {
+            base.with_synthetic_dns_host(host.trim())
+        }
+        _ => base,
     }
 }
 

@@ -45,9 +45,7 @@ export function FailureNotice({ failure, fallback, compact }: {failure: FailureI
     <span className="bot-text">{message ? copy(...message) : fallback}</span>
     <div className="bot-row bot-wrap">
       {settings && failure.actions.includes('open_settings') && <button className="btn sm"
-        onClick={() => settings('models', network ? {
-          viewId:'agistack.llm-router:models-config', tab:'network', params:{diagnosticId:failure.diagnostic_id},
-        } : undefined)}>{network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}
+        onClick={() => settings(network ? 'network' : 'models')}>{network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}
       {!compact && <details>
         <summary>{copy('查看诊断','View diagnostic')}</summary>
         <code className="bot-text">{failure.code} · {failure.diagnostic_id}</code>

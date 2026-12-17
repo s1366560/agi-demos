@@ -459,4 +459,26 @@ export const hostApiClient = {
       `${API_BASE}/ui/session-plugins/${encodeURIComponent(sessionId)}/dispose`,
       { method: 'POST' },
     ),
+
+  getGlobalNetworkPolicy: (): Promise<import('@/generated/GlobalNetworkPolicyDto').GlobalNetworkPolicyDto> =>
+    requestJson<import('@/generated/GlobalNetworkPolicyDto').GlobalNetworkPolicyDto>(
+      `${API_BASE}/security/network-policy`,
+      { cache: 'no-store' },
+    ),
+
+  updateGlobalNetworkPolicy: (
+    req: import('@/generated/UpdateGlobalNetworkPolicyRequest').UpdateGlobalNetworkPolicyRequest,
+  ): Promise<import('@/generated/GlobalNetworkPolicyDto').GlobalNetworkPolicyDto> =>
+    requestJson<import('@/generated/GlobalNetworkPolicyDto').GlobalNetworkPolicyDto>(
+      `${API_BASE}/security/network-policy`,
+      { method: 'PUT', body: JSON.stringify(req) },
+    ),
+
+  testGlobalNetworkPolicy: (
+    req: import('@/generated/TestGlobalNetworkPolicyRequest').TestGlobalNetworkPolicyRequest,
+  ): Promise<import('@/generated/TestGlobalNetworkPolicyResponse').TestGlobalNetworkPolicyResponse> =>
+    requestJson<import('@/generated/TestGlobalNetworkPolicyResponse').TestGlobalNetworkPolicyResponse>(
+      `${API_BASE}/security/network-policy/test`,
+      { method: 'POST', body: JSON.stringify(req) },
+    ),
 };

@@ -86,11 +86,9 @@ pub(super) async fn check_custom_endpoint_keys(
             .api_key,
         "sk-responses-canary"
     );
-    let network = agistack_llm::NetworkPolicy::default();
     let build_ctx = || HostModelBuildContext {
         host: &boot_keys,
         image_resolver: None,
-        network: &network,
         catalog: &catalog,
         allow_loopback: false,
     };

@@ -52,7 +52,7 @@ impl PluginMarketService {
             let tag = if trimmed.starts_with("oci://") {
                 Some(Reference::parse(trimmed)?.tag)
             } else {
-                let parsed = transport::web_url(trimmed, &NetGuardPolicy::strict())?;
+                let parsed = transport::web_url(trimmed, &NetGuardPolicy::global())?;
                 if parsed.query().is_some() {
                     return Err("direct market URL must not contain query credentials".into());
                 }
@@ -207,7 +207,7 @@ pub(crate) async fn download_remote_archive_with_policy(
 }
 
 pub(crate) fn remote_download_net_guard_policy() -> NetGuardPolicy {
-    NetGuardPolicy::strict()
+    NetGuardPolicy::global()
         .with_timeout(Duration::from_secs(30))
         .with_connect_timeout(Duration::from_secs(10))
         .with_max_response_bytes(MAX_PACKAGE)
@@ -280,17 +280,23 @@ mod tests {
 
     #[tokio::test]
     async fn production_download_blocks_loopback_and_private_ssrf() {
-        for bad in [
-            "http://127.0.0.1:9/pkg.tar.gz",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://10.0.0.1/pkg.tar.gz",
-        ] {
-            let err = download_remote_archive(bad, None).await.unwrap_err();
-            assert!(
-                err.contains("SSRF_DENIED"),
-                "expected SSRF_DENIED for {bad}, got {err}"
-            );
-        }
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                for bad in [
+                    "http://127.0.0.1:9/pkg.tar.gz",
+                    "http://169.254.169.254/latest/meta-data/",
+                    "http://10.0.0.1/pkg.tar.gz",
+                ] {
+                    let err = download_remote_archive(bad, None).await.unwrap_err();
+                    assert!(
+                        err.contains("SSRF_DENIED"),
+                        "expected SSRF_DENIED for {bad}, got {err}"
+                    );
+                }
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

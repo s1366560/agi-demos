@@ -325,36 +325,43 @@ fn openai_accumulator_emits_tool_name_before_and_with_argument_deltas() {
     );
 }
 
-#[test]
-fn openai_client_enforces_ssrf_policy_and_loopback_toggle() {
-    for blocked in [
-        "http://127.0.0.1:11434/v1",
-        "http://localhost:11434/v1",
-        "http://169.254.169.254/v1",
-        "http://10.0.0.1/v1",
-        "http://100.64.0.1/v1",
-        "http://[::ffff:169.254.169.254]/v1",
-    ] {
-        let cfg = LlmProviderConfig::openai_compatible(blocked, "k", "m");
-        let err = OpenAiCompatibleClient::new(cfg).err().unwrap().to_string();
-        assert!(
-            err.contains("SSRF_DENIED"),
-            "expected SSRF_DENIED for {blocked}, got {err}"
-        );
-    }
+#[tokio::test]
+async fn openai_client_enforces_ssrf_policy_and_loopback_toggle() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            for blocked in [
+                "http://127.0.0.1:11434/v1",
+                "http://localhost:11434/v1",
+                "http://169.254.169.254/v1",
+                "http://10.0.0.1/v1",
+                "http://100.64.0.1/v1",
+                "http://[::ffff:169.254.169.254]/v1",
+            ] {
+                let cfg = LlmProviderConfig::openai_compatible(blocked, "k", "m");
+                let err = OpenAiCompatibleClient::new(cfg).err().unwrap().to_string();
+                assert!(
+                    err.contains("SSRF_DENIED"),
+                    "expected SSRF_DENIED for {blocked}, got {err}"
+                );
+            }
 
-    let loopback_ok = LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "llama3.2")
-        .with_allow_loopback(true);
-    assert!(OpenAiCompatibleClient::new(loopback_ok).is_ok());
+            let loopback_ok =
+                LlmProviderConfig::ollama(Some("http://127.0.0.1:11434/v1"), "llama3.2")
+                    .with_allow_loopback(true);
+            assert!(OpenAiCompatibleClient::new(loopback_ok).is_ok());
 
-    let metadata_still_blocked =
-        LlmProviderConfig::openai_compatible("http://169.254.169.254/v1", "k", "m")
-            .with_allow_loopback(true);
-    let err = OpenAiCompatibleClient::new(metadata_still_blocked)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(err.contains("SSRF_DENIED"));
+            let metadata_still_blocked =
+                LlmProviderConfig::openai_compatible("http://169.254.169.254/v1", "k", "m")
+                    .with_allow_loopback(true);
+            let err = OpenAiCompatibleClient::new(metadata_still_blocked)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.contains("SSRF_DENIED"));
+        },
+    )
+    .await;
 }
 
 #[test]

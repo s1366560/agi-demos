@@ -8,7 +8,6 @@ use crate::plugin::ordered_catalog_provider_ids;
 use agistack_core::agent::loop_driver::SurfaceModelPort;
 use agistack_llm::{
     build_surface_model_with_media, echo::LocalEchoModel, ImageBlobResolver, ModelsDevCatalog,
-    NetworkPolicy,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -48,14 +47,12 @@ pub async fn select_initial_model(
             explicit_base_url.as_deref(),
         )
     });
-    let network = NetworkPolicy::default();
     for (name, requested, base) in saved.into_iter().chain(configured) {
         let ctx = HostModelBuildContext {
             host: keys,
             image_resolver: image_resolver.clone(),
             catalog,
             allow_loopback,
-            network: &network,
         };
         if let Ok(binding) =
             build_model_from_settings_via_host(name, requested, base, None, ctx).await

@@ -2,9 +2,8 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { ProviderLogo } from './ProviderLogo';
 import type { ModelsDevCatalogResponseDto } from '@agistack/llm-router-contracts/generated/ModelsDevCatalogResponseDto';
-import './networkSecurity.css';
 
-const tabs = ['providers', 'models', 'runtime', 'network'] as const;
+const tabs = ['providers', 'models', 'runtime'] as const;
 export type PanelTab = (typeof tabs)[number];
 
 interface Props {
@@ -20,7 +19,7 @@ export function ModelSettingsHeader({ catalog, tab, enabled, advanced, toggle, o
   const { t } = useI18n();
   const active = catalog?.providers.find(p => p.active);
   return <>
-    {catalog && tab !== 'network' && <div className="llm-active-banner">
+    {catalog && <div className="llm-active-banner">
       <div className="llm-active-left">
         <ProviderLogo src={active?.logo_url} name={active?.name ?? catalog.active_provider ?? 'LLM'} size={26} />
         <div className="llm-active-meta">

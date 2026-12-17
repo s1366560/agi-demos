@@ -51,29 +51,67 @@ impl ValidatedHttpClient {
     }
 
     /// Validate, resolve, and pin `raw_url` and build a `reqwest::Client` configured with
-    /// both `connect_timeout` and total request `timeout`, `Policy::none()` redirects,
-    /// `no_proxy()`, and a fail-closed fallback DNS resolver.
+    /// both `connect_timeout` and total request `timeout`.
+    ///
+    /// When the policy is unrestricted or allows system proxy, skips DNS pinning and
+    /// honors system proxy / redirect settings while still validating URL syntax, scheme,
+    /// and any configured host allowlist/blocklist.
     pub async fn prepare_url(
         &self,
         raw_url: &str,
     ) -> Result<(reqwest::Client, Url), NetGuardError> {
-        let target = validate_and_resolve(raw_url, &self.policy).await?;
-        let client = self.build_pinned_client(&target, true)?;
-        Ok((client, target.into_url()))
+        self.prepare_inner(raw_url, true).await
     }
 
-    /// Validate, resolve, and pin `raw_url` for long-lived streaming responses (e.g. LLM SSE).
-    ///
-    /// Applies `connect_timeout`, `Policy::none()` redirects, `no_proxy()`, and fail-closed
-    /// DNS pinning WITHOUT a total-body `timeout`, allowing callers to enforce per-chunk
-    /// idle timeouts without terminating active streams early.
+    /// Validate, resolve, and pin `raw_url` for long-lived streaming responses (e.g. LLM SSE)
+    /// WITHOUT a total-body `timeout`.
     pub async fn prepare_streaming_url(
         &self,
         raw_url: &str,
     ) -> Result<(reqwest::Client, Url), NetGuardError> {
+        self.prepare_inner(raw_url, false).await
+    }
+
+    async fn prepare_inner(
+        &self,
+        raw_url: &str,
+        apply_total_timeout: bool,
+    ) -> Result<(reqwest::Client, Url), NetGuardError> {
+        if self.policy.is_unrestricted() || self.policy.allow_system_proxy {
+            let url = crate::validate_url_static(raw_url, &self.policy)?;
+            let client = self.build_standard_client(apply_total_timeout)?;
+            return Ok((client, url));
+        }
         let target = validate_and_resolve(raw_url, &self.policy).await?;
-        let client = self.build_pinned_client(&target, false)?;
+        let client = self.build_pinned_client(&target, apply_total_timeout)?;
         Ok((client, target.into_url()))
+    }
+
+    fn build_standard_client(
+        &self,
+        apply_total_timeout: bool,
+    ) -> Result<reqwest::Client, NetGuardError> {
+        let redirect_policy = if self.policy.follow_redirects {
+            reqwest::redirect::Policy::limited(10)
+        } else {
+            reqwest::redirect::Policy::none()
+        };
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(self.policy.connect_timeout)
+            .redirect(redirect_policy)
+            .retry(reqwest::retry::never());
+        if !self.policy.allow_system_proxy {
+            builder = builder.no_proxy();
+        }
+        if apply_total_timeout {
+            builder = builder.timeout(self.policy.timeout);
+        }
+        if let Some(ua) = &self.policy.user_agent {
+            builder = builder.user_agent(ua.as_str());
+        }
+        builder
+            .build()
+            .map_err(|e| NetGuardError::ClientInit(e.to_string()))
     }
 
     fn build_pinned_client(
@@ -81,26 +119,40 @@ impl ValidatedHttpClient {
         target: &ValidatedTarget,
         apply_total_timeout: bool,
     ) -> Result<reqwest::Client, NetGuardError> {
-        if self.policy.follow_redirects {
-            return Err(NetGuardError::RedirectsDisallowed);
-        }
+        let redirect_policy = if self.policy.follow_redirects {
+            let policy = self.policy.clone();
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("too many redirects");
+                }
+                if let Err(err) = crate::validate_url_static(attempt.url().as_str(), &policy) {
+                    return attempt.error(err);
+                }
+                attempt.follow()
+            })
+        } else {
+            reqwest::redirect::Policy::none()
+        };
         let mut builder = reqwest::Client::builder()
             .connect_timeout(self.policy.connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(redirect_policy)
             // The caller owns authorization, idempotency and billing. Even a
             // transport retry must obtain a new grant and repeat validation.
             .retry(reqwest::retry::never())
-            .no_proxy()
-            .dns_resolver(Arc::new(FailClosedDnsResolver));
+            .no_proxy();
+
+        if !self.policy.follow_redirects {
+            builder = builder.dns_resolver(Arc::new(FailClosedDnsResolver));
+            if let Some(domain) = target.pin_host() {
+                builder = builder.resolve_to_addrs(domain, target.addrs());
+            }
+        }
 
         if apply_total_timeout {
             builder = builder.timeout(self.policy.timeout);
         }
         if let Some(ua) = &self.policy.user_agent {
             builder = builder.user_agent(ua.as_str());
-        }
-        if let Some(domain) = target.pin_host() {
-            builder = builder.resolve_to_addrs(domain, target.addrs());
         }
 
         builder
@@ -241,14 +293,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follow_redirects_true_policy_fails_closed() {
+    async fn follow_redirects_true_allows_valid_redirect_targets() {
         let policy = NetGuardPolicy::strict()
             .with_allow_loopback(true)
             .with_follow_redirects(true);
         let guard = ValidatedHttpClient::new(policy);
-        let err = guard.prepare_url("http://127.0.0.1:1/").await.unwrap_err();
-        assert!(matches!(err, NetGuardError::RedirectsDisallowed));
-        assert!(err.to_string().starts_with("SSRF_DENIED: "));
+        let (_client, url) = guard.prepare_url("http://127.0.0.1:1/").await.unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:1/");
     }
 
     #[tokio::test]

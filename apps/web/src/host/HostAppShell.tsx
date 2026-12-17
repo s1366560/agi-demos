@@ -126,7 +126,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   }, [openSettings]);
 
   const setActiveViewId = useCallback((id: string) => {
-    if (['host:settings', 'host:security', 'host:inspector'].includes(id)) {
+    if (['host:settings', 'host:network', 'host:security', 'host:inspector'].includes(id)) {
       openSettings(id === 'host:settings' ? 'general' : id.slice(5));
       return;
     }
@@ -393,6 +393,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       ...([
         ['plugins', t('settings.cat.plugins'), '插件 市场 plugins market wasm mcp native'],
         ['settings', t('settings.title'), '设置 配置 外观 语言 settings config schema secrets theme language'],
+        ['network', t('settings.cat.network'), '网络安全 network security ssrf proxy allowlist blocklist policy'],
         ['security', t('settings.cat.security'), '用户 权限 security tenants users roles api keys audit'],
         ['inspector', t('settings.cat.inspector'), '事件 路由 events bus routes inspector'],
       ] as const).map(([id, label, keywords]) => ({

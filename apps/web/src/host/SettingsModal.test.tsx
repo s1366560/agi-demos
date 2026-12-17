@@ -206,4 +206,38 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('button',{name:/Streaming/}));
     expect(field).toHaveFocus();
   });
+
+  it('opens the global network security settings pane from the sidebar', async () => {
+    vi.spyOn(hostApiClient, 'getGlobalNetworkPolicy').mockResolvedValue({
+      profile: 'desktop',
+      can_manage: true,
+      revision: 0,
+      policy: {
+        mode: 'unrestricted',
+        allow_loopback: true,
+        allow_private_ips: true,
+        allow_synthetic_dns: true,
+        allow_special_ips: true,
+        allow_redirects: true,
+        allow_system_proxy: true,
+        allowed_hosts: [],
+        blocked_hosts: [],
+      },
+    });
+    render(
+      <SettingsModal
+        open
+        principal={null}
+        sections={[]}
+        access={{ can_manage_network_policy: true }}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onRefreshAssembly={vi.fn()}
+        onNavigateView={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('settings-cat-network'));
+    expect(await screen.findByTestId('network-security-pane')).toBeInTheDocument();
+    expect(await screen.findByTestId('network-mode-unrestricted')).toHaveAttribute('aria-checked', 'true');
+  });
 });

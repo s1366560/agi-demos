@@ -200,7 +200,7 @@ impl HostKernel {
         }
     }
 
-    pub(crate) fn storage_port(&self) -> RuntimeResult<Arc<dyn ScopedStoragePort>> {
+    pub fn storage_port(&self) -> RuntimeResult<Arc<dyn ScopedStoragePort>> {
         self.storage
             .read()
             .map(|g| Arc::clone(&g))

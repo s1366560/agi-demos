@@ -485,14 +485,14 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     expect(activate).toBeEnabled();
   });
 
-  it('keeps network diagnostics independently accessible when provider configuration is unavailable', async () => {
+  it('hides provider controls when provider configuration is unavailable and omits legacy model network tab', async () => {
     render(<LlmModelsSettingsPanel sdk={createMockSdk(async path => path === '/status' ? {can_configure:false} : sampleCatalog)}
       section={llmSettingsSection} onRefreshAssembly={vi.fn()} onSave={vi.fn()} />);
     await screen.findByTestId('llm-active-model');
     expect(screen.queryByTestId('llm-provider-select')).toBeNull();
     expect(screen.queryByTestId('llm-add-provider')).toBeNull();
     fireEvent.click(screen.getByTestId('llm-advanced'));
-    expect(screen.getByTestId('llm-tab-network')).toBeEnabled();
+    expect(screen.queryByTestId('llm-tab-network')).toBeNull();
   });
 
   it('drops the private draft and cached catalog when read access is revoked in model search', async () => {

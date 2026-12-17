@@ -23,7 +23,7 @@ const MCP_ERROR_SNIPPET_BYTES: usize = 64 * 1024;
 const MCP_CONNECT_TIMEOUT_CAP_SECS: u64 = 10;
 
 fn mcp_net_guard_policy(call_timeout: Duration) -> NetGuardPolicy {
-    NetGuardPolicy::strict()
+    NetGuardPolicy::global()
         .with_timeout(call_timeout)
         .with_connect_timeout(call_timeout.min(Duration::from_secs(MCP_CONNECT_TIMEOUT_CAP_SECS)))
         .with_max_response_bytes(MCP_HTTP_MAX_RESPONSE_BYTES)
@@ -389,7 +389,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn mcp_http_and_ws_strictly_reject_ssrf_targets_by_default() {
+    async fn mcp_http_and_ws_strictly_reject_ssrf_targets_under_strict_policy() {
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                mcp_http_and_ws_ssrf_inner().await;
+            },
+        )
+        .await;
+    }
+
+    async fn mcp_http_and_ws_ssrf_inner() {
         for bad_http in [
             "http://127.0.0.1:8080/mcp",
             "http://localhost:8080/mcp",

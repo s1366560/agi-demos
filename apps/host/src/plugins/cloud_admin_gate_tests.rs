@@ -149,6 +149,16 @@ async fn disable_llm_autosync(pm: &PluginManager) {
 
 #[tokio::test]
 async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_exfil() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            cloud_llm_router_gates_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn cloud_llm_router_gates_inner() {
     let dir = std::env::temp_dir().join(format!("agistack-llm-cloud-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
@@ -404,6 +414,16 @@ async fn cloud_llm_router_gates_admin_routes_and_blocks_custom_base_url_vault_ex
 
 #[tokio::test]
 async fn cloud_mcp_gates_admin_routes_execd_and_eventbus_while_preserving_stdio_ban() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            cloud_mcp_gates_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn cloud_mcp_gates_inner() {
     let dir = std::env::temp_dir().join(format!("agistack-mcp-cloud-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
