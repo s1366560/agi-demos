@@ -2,7 +2,7 @@ import type { RightbarOpen } from '@agistack/plugin-ui-sdk';
 import { getActiveWorkspaceFolders } from './workspaceUtils';
 import { createWorkspaceStore } from './workspaceStore';
 
-// File, terminal, and workspace settings views share one mounted selection.
+// File, terminal, and workspace sidebar views share one mounted selection.
 export const useWorkspaceStore = createWorkspaceStore();
 
 function readScope() {
@@ -17,10 +17,10 @@ useWorkspaceStore.subscribe((state, previous) => {
 
 // Resolve a link against the same selection as the tree. Paths outside a
 // mounted root stay absolute for the server to check. Never collapse '..'.
-function fileResource(path: string, line?: number, folderRoot?: string): RightbarOpen {
+function fileResource(path: string, line?: number, folderRoot?: string, sessionRoots?: readonly string[]): RightbarOpen {
   const clean = folderRoot ? path : path.trim().replace(/^@/, '');
   const absolute = /^(?:[A-Za-z]:)?[\\/]/.test(clean);
-  const folders = getActiveWorkspaceFolders(useWorkspaceStore.getState().workspaceInfo);
+  const folders = sessionRoots?.map(path=>({path})) ?? getActiveWorkspaceFolders(useWorkspaceStore.getState().workspaceInfo);
   const prefix = (root: string) => root.replace(/[\\/]+$/, '');
   const contains = (root: string) => clean.startsWith(prefix(root) + '/') || clean.startsWith(prefix(root) + '\\');
   const root = folderRoot ?? (absolute

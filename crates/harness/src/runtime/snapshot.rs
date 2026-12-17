@@ -302,7 +302,7 @@ impl HarnessRuntime {
         let verified_parent = if let Some(exp) = expected_tenant {
             Some(self.verify_session_tenant(parent_id, exp).await?)
         } else {
-            self.persistence.read_header(parent_id).await.ok().flatten()
+            self.persistence.read_header(parent_id).await?
         };
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let mut parent = self.load_session(parent_id).await?;
@@ -353,7 +353,9 @@ impl HarnessRuntime {
                 .as_ref()
                 .map(|h| h.visibility.clone())
                 .unwrap_or_default();
-            let parent_workspace = parent_header.and_then(|h| h.workspace_root);
+            let parent_workspace = parent_header
+                .as_ref()
+                .and_then(|h| h.workspace_root.clone());
             let child_header = SessionHeader {
                 visibility,
                 session_id: child_id.to_string(),
@@ -364,6 +366,7 @@ impl HarnessRuntime {
                 agent_preset: None,
                 title: None,
                 workspace_root: parent_workspace,
+                workspace_binding: parent_header.and_then(|h| h.workspace_binding),
                 pinned: false,
                 archived: false,
                 created_at_ms: now_ms,

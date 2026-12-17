@@ -12,12 +12,14 @@ const noRefresh = async () => {};
 const inactive = {
   refreshPlanAndMode: noRefresh, refreshTodos: noRefresh,
   changeMode: noRefresh, approve: noRefresh,
+  applyDraftMode: async () => { throw new Error('Session mode unavailable'); },
   onResume: () => () => {},
 };
 type Actions = {
   refreshPlanAndMode: (id: string) => Promise<void>;
   refreshTodos: (id: string) => Promise<void>;
   changeMode: (mode: 'execute' | 'plan') => Promise<void>;
+  applyDraftMode: (sessionId: string, mode: 'execute' | 'plan') => Promise<void>;
   approve: (approved: boolean, version: number, feedback?: string) => Promise<void>;
   onResume: (fn: (id: string) => void) => () => void;
 };
@@ -39,6 +41,24 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     function update(id: string, patch: Partial<Snapshot>) {
       if (id !== active()) return;
       setState(prev => ({ ...(prev.id === id ? prev : initial), ...patch, id }));
+    }
+    async function writeMode(id: string, mode: 'execute' | 'plan') {
+      if (!id || writes.has(id)) throw new Error('Session mode unavailable');
+      if (id === active()) ++modeGeneration;
+      const writing = Symbol();
+      writes.set(id, writing);
+      try {
+        const result = await sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode', {
+          method: 'PUT', body: JSON.stringify({ mode } satisfies ExecutionModeDto),
+        });
+        if (writes.get(id) !== writing || result.mode !== mode) throw new Error('Session mode unconfirmed');
+        update(id, { mode });
+      } catch (err) {
+        if (writes.get(id) === writing) update(id, { mode: 'unknown' });
+        throw err;
+      } finally {
+        if (writes.get(id) === writing) writes.delete(id);
+      }
     }
     return {
       async refreshPlanAndMode(id) {
@@ -65,23 +85,19 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
         const todos = await sdk.routes.fetch<TodoItemDto[]>(path(id) + '/todos').catch(() => []);
         if (generation === todoGeneration) update(id, { todos });
       },
+      async applyDraftMode(id, mode) {
+        await writeMode(id, mode);
+        // The controller focuses a draft only after its mode is confirmed.
+        // This snapshot stays hidden until the scope matches the new session.
+        if (!active()) setState({ ...initial, id, mode });
+      },
       async changeMode(mode) {
         const id = active();
         if (!id || writes.has(id)) return;
-        ++modeGeneration;
-        const writing = Symbol();
-        writes.set(id, writing);
         try {
-          const result = await sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode', {
-            method: 'PUT', body: JSON.stringify({ mode } satisfies ExecutionModeDto),
-          });
-          if (writing === writes.get(id)) update(id, { mode: result.mode });
+          await writeMode(id, mode);
         } catch (err) {
-          if (writing !== writes.get(id) || id !== active()) return;
-          update(id, { mode: 'unknown' });
-          sdk.ui.notify(`Mode change failed: ${String(err)}`);
-        } finally {
-          if (writing === writes.get(id)) writes.delete(id);
+          if (active() === id) sdk.ui.notify(`Mode change failed: ${String(err)}`);
         }
       },
       async approve(approve, version, feedback) {

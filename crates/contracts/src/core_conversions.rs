@@ -192,3 +192,44 @@ impl From<&AssistantStreamFrame> for StreamFrameDto {
 #[cfg(test)]
 #[path = "core_conversions_tests.rs"]
 mod tests;
+
+use crate::{SessionWorkspaceBindingDto, SessionWorkspaceFolderDto};
+use agistack_core::agent::session::{SessionWorkspaceBinding, SessionWorkspaceFolder};
+
+impl From<SessionWorkspaceBindingDto> for SessionWorkspaceBinding {
+    fn from(value: SessionWorkspaceBindingDto) -> Self {
+        Self {
+            workspace_id: value.workspace_id,
+            revision: value.revision,
+            folders: value
+                .folders
+                .into_iter()
+                .map(|f| SessionWorkspaceFolder {
+                    source_root: f.source_root,
+                    path: f.path,
+                    branch: f.branch,
+                    head: f.head,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<SessionWorkspaceBinding> for SessionWorkspaceBindingDto {
+    fn from(value: SessionWorkspaceBinding) -> Self {
+        Self {
+            workspace_id: value.workspace_id,
+            revision: value.revision,
+            folders: value
+                .folders
+                .into_iter()
+                .map(|f| SessionWorkspaceFolderDto {
+                    source_root: f.source_root,
+                    path: f.path,
+                    branch: f.branch,
+                    head: f.head,
+                })
+                .collect(),
+        }
+    }
+}

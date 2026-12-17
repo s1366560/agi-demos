@@ -24,6 +24,7 @@ fn make_header(sid: &str, tenant: &str) -> SessionHeader {
         agent_preset: None,
         title: Some(sid.into()),
         workspace_root: None,
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms: 100,

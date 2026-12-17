@@ -198,6 +198,7 @@ async fn event_bus_policy_with_persistence_fails_closed_on_missing_and_error_hea
         agent_preset: None,
         title: None,
         workspace_root: None,
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms: 1000,

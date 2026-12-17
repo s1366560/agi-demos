@@ -377,32 +377,54 @@ pub fn inspect_workspace_metadata(dir: &Path) -> WorkspaceMetadataDto {
     }
 }
 
+/// A profile scan must not follow .git or HEAD symlinks, block on FIFOs,
+/// or read arbitrary amounts of data from malformed checkout metadata.
+fn read_git_line(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 16 * 1024;
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > LIMIT {
+        return None;
+    }
+    let line = text.trim_end_matches(['\r', '\n']);
+    (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
+}
+
 pub fn read_git_branch(dir: &Path) -> Option<String> {
     validate_mounted_root(dir).ok()?;
     let dot_git = dir.join(".git");
-    let head_path = if dot_git.is_dir() {
-        dot_git.join("HEAD")
-    } else if dot_git.is_file() {
-        let raw = fs::read_to_string(&dot_git).ok()?;
-        let gitdir = raw.trim().strip_prefix("gitdir:")?.trim();
-        let resolved = Path::new(gitdir);
-        if resolved.is_absolute() {
-            resolved.join("HEAD")
-        } else {
-            dir.join(resolved).join("HEAD")
+    let metadata = dot_git.symlink_metadata().ok()?;
+    let git_dir = if metadata.is_dir() {
+        dot_git
+    } else {
+        let raw = read_git_line(&dot_git)?;
+        let target = raw.strip_prefix("gitdir: ")?.trim();
+        if target.is_empty() {
+            return None;
         }
-    } else {
-        return None;
+        // Git permits both absolute paths and paths relative to the gitfile.
+        let path = dir.join(target);
+        if !path.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        validate_mounted_root(&canonical).ok()?;
+        canonical
     };
-    let head = fs::read_to_string(head_path).ok()?;
-    let trimmed = head.trim();
-    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
-        Some(branch.to_string())
-    } else if trimmed.len() >= 7 {
-        Some(trimmed[..7].to_string())
-    } else {
-        None
+    let head = read_git_line(&git_dir.join("HEAD"))?;
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        return (!branch.is_empty() && !branch.contains(' ')).then(|| branch.to_owned());
     }
+    (matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| head[..7].to_owned())
 }
 
 fn detect_language(path: &str) -> String {

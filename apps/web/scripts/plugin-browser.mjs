@@ -10,6 +10,7 @@ import { startHost } from '../../../tests/e2e/lib/host_process.mjs';
 import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
 import { exerciseSettings } from './settings-client.mjs';
+import { exerciseWorkspace } from './workspace-client.mjs';
 import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
 import { signedPackages } from '../../../tests/e2e/lib/signed_packages.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
@@ -195,7 +196,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   assert.ok(await preview.getByRole('button', { name: 'Install', exact: true }).isEnabled());
 });
 
-test('Electron restores workspace folders, checks install consent and renders the external slot through IPC', {timeout: 90000}, async t => {
+test('Electron edits workspace folders atomically, restores session checkouts and verifies plugin consent and IPC', {timeout: 90000}, async t => {
   const dirs = await createEphemeralDirs('agistack-electron-');
   t.after(() => dirs.cleanup());
   const desktop = path.join(REPO_ROOT, 'apps/desktop');
@@ -242,26 +243,17 @@ test('Electron restores workspace folders, checks install consent and renders th
     assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
     assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
+    await exerciseWorkspace(page, app, dirs.workspaceDir);
     await exerciseSettings(page, app);
     await inspectDevelopmentPackage(page, pkg, 'desktop');
-    await page.getByTestId('nav-host:settings').click();
-    await page.getByTestId('settings-cat-workspace').click();
-    const folders = page.getByTestId('workspace-folders-settings');
-    const remove = folders.getByRole('button', { name: /secondary-project$/ });
-    await remove.waitFor({ timeout: 10000 });
-    const changed = page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return url.pathname === workspace + '/folders' && response.request().method() === 'DELETE';
-    }, { timeout: 10000 });
-    await remove.click();
-    const response = await changed;
-    assert.equal(response.status(), 200);
-    const url = new URL(response.url());
-    assert.equal(url.searchParams.get('path'), secondary);
-    assert.match(url.searchParams.get('revision') ?? '', /^\d+$/);
-    assert.equal((await response.json()).folders.length, 1);
-    await remove.waitFor({ state: 'detached', timeout: 5000 });
     assert.equal(await realpath(secondary), secondary);
+  } catch (error) {
+    const screenshot = process.env.AGISTACK_EDITOR_SCREENSHOT || process.env.AGISTACK_SIDEBAR_SCREENSHOT ||
+      process.env.AGISTACK_SELECTOR_SCREENSHOT;
+    if (screenshot && app.windows().length) {
+      await app.windows()[0].screenshot({path: screenshot + '.failed.png'});
+    }
+    throw error;
   } finally {
     await app.close();
   }

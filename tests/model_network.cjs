@@ -145,17 +145,11 @@ async function askBot(api, id, allowed) {
 
 async function askAgent(page) {
   stage = 'Agent denial';
-  const create = page.getByTestId('workspace-tree-sidebar').locator('.ws-sidebar-header button');
+  const create = page.getByTestId('workspace-tree-sidebar').getByTestId('ws-new-session');
   const sidebar = page.getByRole('button', { name: /^(Open sidebar|展开左侧边栏)$/i });
   if (!await create.isVisible() && await sidebar.isVisible()) await sidebar.click();
-  const [response] = await Promise.all([
-    page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/agistack.agent-runtime/sessions')),
-    create.click(),
-  ]);
-  assert(response.ok());
-  const { session_id } = await response.json();
-  await page.waitForFunction(id =>
-    document.querySelector('.chat-workbench .session-title-chip')?.dataset.sessionId === id, session_id);
+  await create.click();
+  await page.getByTestId('workspace-environment').waitFor();
   await page.locator(editor).waitFor();
   await page.waitForFunction(() => /deepseek.*flash/i.test(
     document.querySelector('[data-testid="composer-model-selector"]')?.title || '',
@@ -163,7 +157,14 @@ async function askAgent(page) {
   assert.equal(await page.locator(turns).count(), 0);
   assert(!await page.locator(editor).inputValue());
   await page.locator(editor).fill(challenge);
-  await page.locator('.chat-workbench .composer-send-btn').click();
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/agistack.agent-runtime/sessions')),
+    page.locator('.chat-workbench .composer-send-btn').click(),
+  ]);
+  assert(response.ok());
+  const { session_id } = await response.json();
+  await page.waitForFunction(id =>
+    document.querySelector('.chat-workbench .session-title-chip')?.dataset.sessionId === id, session_id);
   const turn = page.locator(turns).first();
   const diagnostic = await turn.locator('[data-testid^="turn-network-error-"] code').textContent({ timeout: 90000 });
   assert(/^NET-[0-9A-F]{16}$/.test(diagnostic));

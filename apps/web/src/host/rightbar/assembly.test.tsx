@@ -83,6 +83,7 @@ it('revokes navigation from retired slot callbacks even if the user returns to t
     navigate() {}, notify() {},
     sources: { session: {
       subscribe: () => () => {},
+      getWorkspaceSummary: () => undefined,
       getSnapshot: () => ({ sessionId, projections: {}, teamTasks: [] }),
     } },
     readNavigation: () => ({ sessionId, nav: {

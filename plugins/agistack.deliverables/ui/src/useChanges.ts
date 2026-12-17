@@ -13,8 +13,10 @@ export function diffLineClass(line: string): string {
   return 'diff-line ctx';
 }
 
-async function inspectChanges(sdk: PluginUiSdk, signal: AbortSignal) {
-  const read = () => sdk.routes.fetch<WorkspaceChangeDto[]>('/changes', { signal });
+const sessionScope = (id: string | null) => id ? '?session_id=' + encodeURIComponent(id) : '';
+
+async function inspectChanges(sdk: PluginUiSdk, signal: AbortSignal, sessionId: string | null) {
+  const read = () => sdk.routes.fetch<WorkspaceChangeDto[]>('/changes' + sessionScope(sessionId), { signal });
   try {
     return await read();
   } catch (error) {
@@ -43,7 +45,7 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
     setInspection('loading');
     if (sessionId) void refreshDeliverables(sessionId);
     try {
-      const next = await inspectChanges(sdk, request.signal);
+      const next = await inspectChanges(sdk, request.signal, sessionId);
       if (request.signal.aborted) return;
       setChanges(next);
       setInspection('ready');
@@ -79,7 +81,7 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
     }
     setBusyKey(changeKey(file));
     try {
-      const result = await sdk.routes.fetch<{ path: string; reverted: boolean }>('/revert', {
+      const result = await sdk.routes.fetch<{ path: string; reverted: boolean }>('/revert' + sessionScope(sessionId), {
         method: 'POST',
         body: JSON.stringify({ path, folder_root, revision, file_version } satisfies RevertFileRequest),
       });

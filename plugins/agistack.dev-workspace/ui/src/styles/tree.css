@@ -1,15 +1,5 @@
 /* 4. Workspace Tree Sidebar & Miller Directory Browser Modal */
 
-.ws-tree {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
 .ws-group {
   display: flex;
   flex-direction: column;
@@ -20,8 +10,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  padding: 5px 6px;
+  gap: 2px;
+  padding: 3px 1px 3px 2px;
   border-radius: 8px;
   color: var(--text-secondary);
   transition: background 110ms ease, color 110ms ease;
@@ -29,10 +19,6 @@
 
 .ws-group-header:hover {
   background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.ws-group-header.active {
   color: var(--text-primary);
 }
 
@@ -52,11 +38,13 @@
   font-weight: 600;
 }
 
+.ws-group-toggle > svg { flex-shrink: 0; }
+
 .ws-group-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 48px;
+  min-width: 0;
 }
 
 .ws-branch-badge {
@@ -71,35 +59,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ws-children {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-left: 12px;
-}
-
-.ws-add-btn {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px dashed var(--border-subtle);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
-}
-
-.ws-add-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
 }
 
 .miller-modal {
@@ -215,28 +174,6 @@
   gap: 6px;
 }
 
-.ws-sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 4px;
-}
-
-.ws-sidebar-label {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-}
-
-.ws-filter-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
-
 .ws-tree-scroll {
   flex: 1;
   min-height: 0;
@@ -256,14 +193,6 @@
   border-radius: var(--radius-pill);
   background: var(--success);
   flex-shrink: 0;
-}
-
-.ws-group-plus {
-  opacity: 0.65;
-}
-
-.ws-group-header:hover .ws-group-plus {
-  opacity: 1;
 }
 
 .ws-group-items {
@@ -330,6 +259,8 @@
 }
 
 .ws-session-meta {
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -337,7 +268,16 @@
   color: var(--text-muted);
 }
 
+.ws-session-meta > span,
+.ws-mini-tag > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .ws-mini-tag {
+  display: inline-flex;
+  gap: 4px;
   padding: 0 5px;
   border-radius: 5px;
   background: var(--bg-pill-neutral);
@@ -374,9 +314,13 @@
   color: var(--text-muted);
 }
 
-.ws-add-footer {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-top: 4px;
+.ws-group-expand {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 5px;
+  color: inherit;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
+.ws-group-expand:hover {background: var(--bg-control);}

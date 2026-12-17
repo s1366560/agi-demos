@@ -21,12 +21,11 @@ import {
 } from './workspaceUtils';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 
-import type { CreateWorktreeRequest } from '@agistack/dev-workspace-contracts/generated/CreateWorktreeRequest';
+import { WorkspaceWorktrees } from '../WorkspaceWorktrees';
 import type { DirectoryListResponse } from '@agistack/dev-workspace-contracts/generated/DirectoryListResponse';
 import { useWorkspaceStore } from '../activeWorkspace';
 import { commitWorkspaceSelection } from '../selection';
 import { useFolderSelection, WorkspaceStagedFolders } from '../folders';
-import type { WorktreeDto } from '@agistack/dev-workspace-contracts/generated/WorktreeDto';
 import type { MillerDirectoryModalProps } from './MillerDirectoryModal';
 
 type ModalTab = 'local' | 'worktree';
@@ -37,8 +36,10 @@ export function DirectoryDialog({
   initialPath,
   targetWorkspaceRoot,
   mountedFolders,
+  existingOnly,
   recentWorkspaces,
   onClose,
+  onPick,
   onSwitched,
   onWorkspaceUpdated,
   onNotify,
@@ -46,7 +47,8 @@ export function DirectoryDialog({
   const scope = useWorkspaceStore((s) => s.workspaceInfo);
   const { files: workspaceClient } = useWorkspacePorts();
   const { t } = useI18n();
-  const isAddFolder = mode === 'add-folder';
+  const [revision] = useState(scope?.revision);
+  const isAddFolder = mode === 'add-folder' || !!onPick;
   const [tab, setTab] = useState<ModalTab>('local');
   const [showHidden, setShowHidden] = useState(false);
   const [leftCol, setLeftCol] = useState<DirectoryListResponse | null>(null);
@@ -59,11 +61,6 @@ export function DirectoryDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [recentList, setRecentList] = useState<string[]>(recentWorkspaces);
-
-  // Worktree tab state
-  const [worktrees, setWorktrees] = useState<WorktreeDto[]>([]);
-  const [wtBranch, setWtBranch] = useState('');
-  const [wtDir, setWtDir] = useState('');
 
   const {
     mountedSet, stagedPaths, toggleStagePath, effectiveTargets,
@@ -108,12 +105,8 @@ export function DirectoryDialog({
     if (!open) return;
     if (tab === 'local') {
       void loadDirectoryPair(initialPath || targetWorkspaceRoot || undefined);
-    } else if (tab === 'worktree') {
-      void workspaceClient.routes.fetch<WorktreeDto[]>('/worktrees')
-        .then(setWorktrees)
-        .catch(() => setWorktrees([]));
     }
-  }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair, workspaceClient]);
+  }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,9 +163,16 @@ export function DirectoryDialog({
     setBusy(true);
     setError(null);
     try {
+      if (onPick) {
+        const picked = [...new Set([...stagedPaths, ...paths])].filter(path => !mountedSet.has(path));
+        if (!picked.length) return;
+        onPick(picked);
+        onClose();
+        return;
+      }
       const result = await commitWorkspaceSelection(workspaceClient, paths, isAddFolder
-        ? { mode: 'add-folder', root: targetWorkspaceRoot, mounted: mountedSet }
-        : { mode: 'workspace' },
+        ? { mode: 'add-folder', revision, root: targetWorkspaceRoot, mounted: mountedSet }
+        : { mode: 'workspace', revision },
       );
       if (!result) return;
       if (result.switched) onSwitched?.(result.switched);
@@ -191,31 +191,6 @@ export function DirectoryDialog({
       setRecentList(res.recent_workspaces);
     } catch (err) {
       setError(String(err));
-    }
-  };
-
-  const handleCreateWorktree = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault();
-    if (!wtBranch.trim() || !wtDir.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await workspaceClient.routes.fetch<WorktreeDto>('/worktrees', {
-        method: 'POST',
-        body: JSON.stringify({
-          folder_root: scope?.current_root,
-          revision: scope?.revision,
-          branch: wtBranch.trim(),
-          dir_name: wtDir.trim(),
-        } satisfies CreateWorktreeRequest),
-      });
-      setWtBranch('');
-      setWtDir('');
-      onNotify(`Created Git worktree ${created.branch}`);
-      await commitFolders([created.path]);
-    } catch (err) {
-      setError(String(err));
-      setBusy(false);
     }
   };
 
@@ -343,18 +318,18 @@ export function DirectoryDialog({
                   {selectedIsStaged ? <Check size={13} /> : <Plus size={13} />}
                   {t('workspace.stageFolder')}
                 </button>
-                <button
+                {!onPick && <button
                   type="button"
                   className="btn ghost sm"
                   onClick={() => setCreatingDir((v) => !v)}
                 >
                   <FolderPlus size={13} />
                   {t('workspace.newFolder')}
-                </button>
+                </button>}
               </div>
             </div>
 
-            {creatingDir && (
+            {!onPick && creatingDir && (
               <form className="miller-mkdir-bar" onSubmit={(e) => void handleCreateDir(e)}>
                 <input
                   type="text"
@@ -511,7 +486,7 @@ export function DirectoryDialog({
               </div>
             )}
 
-            {!isAddFolder && recentList.length > 0 && (
+            {mode === 'workspace' && recentList.length > 0 && (
               <div className="miller-recent-strip">
                 <span className="miller-recent-label">{t('workspace.recentWorkspaces')}:</span>
                 {recentList.slice(0, 5).map((r) => (
@@ -524,14 +499,14 @@ export function DirectoryDialog({
                     >
                       {folderBasename(r)}
                     </button>
-                    <button
+                    {!onPick && <button
                       type="button"
                       className="miller-recent-del"
                       aria-label={`${t('workspace.remove')} ${folderBasename(r)}`}
                       onClick={() => void handleRemoveRecent(r)}
                     >
                       <X size={10} />
-                    </button>
+                    </button>}
                   </span>
                 ))}
               </div>
@@ -567,50 +542,9 @@ export function DirectoryDialog({
 
         {tab === 'worktree' && (
           <div className="miller-alt-body">
-            <div className="miller-alt-list">
-              {worktrees.map((wt) => (
-                <div key={wt.path} className="miller-alt-row">
-                  <div>
-                    <div className="mono" style={{ fontWeight: 600 }}>
-                      {wt.branch}
-                    </div>
-                    <div className="mono muted-sm">{wt.path}</div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={busy || (isAddFolder && mountedSet.has(wt.path))}
-                    onClick={() => void commitFolders([wt.path])}
-                  >
-                    {isAddFolder && mountedSet.has(wt.path)
-                      ? t('workspace.mountedBadge')
-                      : isAddFolder
-                        ? t('workspace.addFolderConfirm')
-                        : t('common.open')}
-                  </button>
-                </div>
-              ))}
-            </div>
-            <form className="miller-alt-form" onSubmit={(e) => void handleCreateWorktree(e)}>
-              <input
-                type="text"
-                className="text-input"
-                placeholder="Branch name (e.g. feat/ui-v2)"
-                value={wtBranch}
-                onChange={(e) => setWtBranch(e.target.value)}
-              />
-              <input
-                type="text"
-                className="text-input"
-                placeholder="Worktree folder name"
-                value={wtDir}
-                onChange={(e) => setWtDir(e.target.value)}
-              />
-              <button type="submit" className="btn primary sm" disabled={busy}>
-                <FolderGit2 size={13} />
-                {t('common.create')}
-              </button>
-            </form>
+            <WorkspaceWorktrees existingOnly={!!onPick || existingOnly} targetWorkspaceRoot={targetWorkspaceRoot} revision={revision}
+              busy={busy} mounted={isAddFolder ? mountedSet : undefined}
+              onOpen={path => commitFolders([path])} onNotify={onNotify} />
           </div>
         )}
       </div>

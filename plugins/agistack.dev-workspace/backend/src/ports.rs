@@ -2,7 +2,9 @@
 //! to one activation and follows only that activation's mounted directories.
 use crate::WorkspaceFolderPort;
 use agistack_core::ports::CoreResult;
-use agistack_dev_workspace_contracts::{TerminalSessionDto, WorkspaceFileEntryDto, WorktreeDto};
+use agistack_dev_workspace_contracts::{
+    CreateWorktreeRequest, GitOptionsDto, TerminalSessionDto, WorkspaceFileEntryDto, WorktreeDto,
+};
 use std::path::PathBuf;
 use tokio::sync::broadcast;
 
@@ -15,7 +17,11 @@ pub trait DesktopPort: WorkspaceFolderPort {
         limit: usize,
     ) -> Vec<WorkspaceFileEntryDto>;
     fn list_worktrees(root: PathBuf) -> CoreResult<Vec<WorktreeDto>>;
-    fn create_worktree(root: PathBuf, branch: &str, name: &str) -> CoreResult<WorktreeDto>;
+    fn git_options(root: PathBuf) -> Result<GitOptionsDto, (u16, String)>;
+    fn create_worktree(
+        root: PathBuf,
+        request: CreateWorktreeRequest,
+    ) -> Result<WorktreeDto, (u16, String)>;
     fn remove_worktree(root: PathBuf, path: &str) -> CoreResult<()>;
 }
 

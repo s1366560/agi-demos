@@ -2,9 +2,12 @@
 use super::dev_workspace_registry::DesktopFolders;
 use agistack_core::ports::CoreResult;
 use agistack_dev_workspace::{DesktopPort, TerminalPort};
-use agistack_dev_workspace_contracts::{TerminalSessionDto, WorkspaceFileEntryDto, WorktreeDto};
+use agistack_dev_workspace_contracts::{
+    CreateWorktreeRequest, GitOptionsDto, TerminalSessionDto, WorkspaceFileEntryDto, WorktreeDto,
+};
 use agistack_harness::{
-    list_workspace_files_multi, TerminalManager, TerminalSessionInfo, WorktreeInfo, WorktreeService,
+    list_workspace_files_multi, worktree::WorktreeError, TerminalManager, TerminalSessionInfo,
+    WorktreeService,
 };
 use std::path::PathBuf;
 use tokio::sync::broadcast;
@@ -37,28 +40,37 @@ impl DesktopPort for DesktopFolders {
             .collect()
     }
     fn list_worktrees(root: PathBuf) -> CoreResult<Vec<WorktreeDto>> {
-        Ok(WorktreeService::new(root)
-            .list()?
-            .into_iter()
-            .map(worktree)
-            .collect())
+        WorktreeService::from_mount(root).list()
     }
-    fn create_worktree(root: PathBuf, branch: &str, name: &str) -> CoreResult<WorktreeDto> {
-        WorktreeService::new(root)
-            .create(branch, name)
-            .map(worktree)
+    fn git_options(root: PathBuf) -> Result<GitOptionsDto, (u16, String)> {
+        WorktreeService::from_mount(root)
+            .options()
+            .map_err(worktree_error)
+    }
+    fn create_worktree(
+        root: PathBuf,
+        request: CreateWorktreeRequest,
+    ) -> Result<WorktreeDto, (u16, String)> {
+        WorktreeService::from_mount(root)
+            .prepare(
+                request.mode.unwrap_or_default(),
+                &request.branch,
+                request.base_ref.as_deref(),
+                &request.dir_name,
+            )
+            .map_err(worktree_error)
     }
     fn remove_worktree(root: PathBuf, path: &str) -> CoreResult<()> {
-        WorktreeService::new(root).remove(path)
+        WorktreeService::from_mount(root).remove(path)
     }
 }
 
-fn worktree(info: WorktreeInfo) -> WorktreeDto {
-    WorktreeDto {
-        path: info.path,
-        head: info.head,
-        branch: info.branch,
-        bare: info.bare,
+fn worktree_error(error: WorktreeError) -> (u16, String) {
+    match error {
+        WorktreeError::Invalid(msg) => (400, msg),
+        WorktreeError::Forbidden(msg) => (403, msg),
+        WorktreeError::Conflict(msg) => (409, msg),
+        WorktreeError::Unavailable(msg) => (503, msg),
     }
 }
 
@@ -217,3 +229,7 @@ mod terminal_tests {
         kernel.dispose().await;
     }
 }
+
+#[cfg(test)]
+#[path = "dev_workspace_git_tests.rs"]
+mod git_tests;

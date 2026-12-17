@@ -104,6 +104,10 @@ pub struct AddWorkspaceFolderRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct UpdateWorkspaceFoldersRequest {
+    // Omit to keep the profile name. An empty name restores the folder label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub name: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub revision: Option<u32>,

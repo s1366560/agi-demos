@@ -217,3 +217,156 @@ fn pinned_session_rejects_a_directory_replaced_by_a_symlink() {
         authorize_workspace_root_for_execution_with_env(&pinned, None, false, false, None).is_err()
     );
 }
+
+#[tokio::test]
+async fn session_workspace_binding_resolves_an_inactive_profile_and_uses_its_secondary_folder() {
+    use crate::plugins::dev_workspace::{DevWorkspacePlugin, DEV_WORKSPACE_PLUGIN_ID};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let primary = base.join("frontend");
+    let extra = base.join("backend");
+    let other = base.join("other");
+    for dir in [&primary, &extra, &other] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(extra.join("note.txt"), "original").unwrap();
+    let kernel = HostKernel::new("desktop");
+    kernel
+        .mount_plugin(
+            Arc::new(DevWorkspacePlugin::new(primary.clone())),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    mount_tools(&kernel, &primary).await;
+    let model = ScriptedModel::new(vec![
+        call("read-extra", "read", json!({"path":"backend/note.txt"})),
+        call(
+            "write-extra",
+            "write",
+            json!({"path":"backend/note.txt","content":"bound session"}),
+        ),
+    ]);
+    let harness = HarnessRuntime::new(
+        HarnessConfig {
+            default_permission_preset: PermissionPreset::FullAccess,
+            default_workspace_root: Some(primary.clone()),
+            ..HarnessConfig::default()
+        },
+        Arc::new(SqliteStore::open_in_memory().unwrap().sessions()),
+        Arc::new(model),
+    )
+    .with_event_bus(kernel.events().clone())
+    .with_fs_factory(Arc::new(|ws| Arc::new(LocalFileSystemAdapter::new(ws))))
+    .into_arc();
+    kernel
+        .mount_plugin(
+            Arc::new(test_agent(harness.clone(), "full_access".into())),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let owner = PrincipalContext::local_desktop();
+    let (status, saved) = call_route(
+        &kernel,
+        DEV_WORKSPACE_PLUGIN_ID,
+        "PUT",
+        "/workspace/folders",
+        owner.clone(),
+        Some(json!({"folders":[primary, extra]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, active) = call_route(
+        &kernel,
+        DEV_WORKSPACE_PLUGIN_ID,
+        "POST",
+        "/workspace/switch",
+        owner.clone(),
+        Some(json!({"path":other, "revision":saved["revision"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{active}");
+    let mut selection = json!({
+        "workspace_id":saved["workspace_id"], "revision":saved["revision"],
+        "folders":[{"source_root": primary, "path": primary, "branch":null, "head":null},
+                   {"source_root": extra, "path": extra, "branch":null, "head":null}],
+    });
+    let create = |principal, binding: &Value| {
+        call_route(
+            &kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "POST",
+            "/sessions",
+            principal,
+            Some(json!({"session_id":"bound-workspace","workspace_binding":binding})),
+        )
+    };
+    assert_eq!(create(owner.clone(), &selection).await.0, 409);
+    selection["revision"] = active["revision"].clone();
+    assert_eq!(create(member_principal("default"), &selection).await.0, 403);
+    let mut wrong = selection.clone();
+    wrong["folders"][0]["source_root"] = json!(other);
+    assert_eq!(create(owner.clone(), &wrong).await.0, 403);
+    assert!(harness
+        .read_session_header("bound-workspace")
+        .await
+        .unwrap()
+        .is_none());
+    let (status, created) = create(owner.clone(), &selection).await;
+    assert_eq!(status, 200, "{created}");
+    assert_eq!(create(owner.clone(), &selection).await.0, 409);
+    let (_, summaries) = call_route(
+        &kernel,
+        AGENT_RUNTIME_PLUGIN_ID,
+        "GET",
+        "/sessions",
+        owner.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(summaries[0]["workspace_binding"], selection);
+    assert_eq!(summaries[0]["workspace_root"], json!(primary));
+    let auth = kernel
+        .events()
+        .request_to(
+            AGENT_RUNTIME_PLUGIN_ID,
+            EventEnvelope::new(
+                "agent.command.authorize",
+                DEV_WORKSPACE_PLUGIN_ID,
+                &owner,
+                json!({"session_id":"bound-workspace","include_workspace":true}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth["workspace_binding"], selection);
+    assert_eq!(harness.default_workspace_root().as_ref(), Some(&other));
+    harness
+        .send_message("bound-workspace", "edit secondary folder", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(extra.join("note.txt")).unwrap(),
+        "bound session"
+    );
+    assert!(!other.join("backend/note.txt").exists());
+    let (status, _) = call_route(
+        &kernel,
+        AGENT_RUNTIME_PLUGIN_ID,
+        "PUT",
+        "/sessions/bound-workspace/meta",
+        owner,
+        Some(json!({"workspace_root":other})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    fs::rename(&extra, base.join("moved")).unwrap();
+    assert!(harness
+        .send_message("bound-workspace", "stale", None)
+        .await
+        .is_err());
+    kernel.dispose().await;
+}

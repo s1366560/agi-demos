@@ -19,6 +19,7 @@ fn make_header(sid: &str, tenant: &str, title: Option<&str>, ws: Option<&str>) -
         agent_preset: None,
         title: title.map(str::to_string),
         workspace_root: ws.map(str::to_string),
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms: 1000,
@@ -651,4 +652,89 @@ fn private_header_is_immutable_inherited_and_filtered_before_limit() {
             1
         );
     });
+}
+
+#[tokio::test]
+async fn workspace_binding_survives_reopen_and_zero_copy_fork_without_rebinding_legacy_sessions() {
+    use agistack_core::agent::session::{SessionWorkspaceBinding, SessionWorkspaceFolder};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("bindings.db");
+    let binding = SessionWorkspaceBinding {
+        workspace_id: "project".into(),
+        revision: 7,
+        folders: ["/worktrees/frontend", "/projects/backend"]
+            .map(|path| SessionWorkspaceFolder {
+                source_root: path.into(),
+                path: path.into(),
+                branch: None,
+                head: None,
+            })
+            .to_vec(),
+    };
+    {
+        let sessions = SqliteStore::open(&db).unwrap().sessions();
+        let mut header = make_header("bound", "default", None, Some("/worktrees/frontend"));
+        header.workspace_binding = Some(binding.clone());
+        assert!(sessions.create_header_if_absent(&header).await.unwrap());
+        let redirect = SessionMetaUpdate {
+            workspace_root: Some("/other".into()),
+            title: None,
+            pinned: None,
+            archived: None,
+        };
+        assert!(!sessions
+            .update_session_meta("bound", &redirect, 1001)
+            .await
+            .unwrap());
+        assert!(!sessions
+            .update_session_meta_for_tenant("bound", "default", &redirect, 1002)
+            .await
+            .unwrap());
+        let events = make_closed_turn_log("bound", "hello");
+        sessions
+            .append_events("bound", events.events())
+            .await
+            .unwrap();
+        sessions.fork_session("bound", "child", 3, 5000).unwrap();
+        sessions
+            .write_header(&make_header("legacy", "default", None, None))
+            .await
+            .unwrap();
+    }
+    let sessions = SqliteStore::open(&db).unwrap().sessions();
+    assert_eq!(
+        sessions
+            .read_header("legacy")
+            .unwrap()
+            .unwrap()
+            .workspace_binding,
+        None
+    );
+    assert_eq!(
+        sessions
+            .read_header("bound")
+            .unwrap()
+            .unwrap()
+            .workspace_binding
+            .as_ref(),
+        Some(&binding)
+    );
+    let child = sessions
+        .list_session_headers()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.session_id == "child")
+        .unwrap();
+    assert_eq!(child.workspace_binding, Some(binding));
+    sessions
+        .conn()
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE session_headers SET workspace_binding='invalid' WHERE session_id='bound'",
+            [],
+        )
+        .unwrap();
+    assert!(sessions.read_header("bound").is_err());
 }

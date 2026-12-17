@@ -376,6 +376,7 @@ impl SubagentCoordinator {
                     resolved_preset: &ctx.resolved_preset,
                     prompt: &req.prompt,
                     inherited_workspace: ctx.inherited_workspace.as_deref(),
+                    workspace_binding: ctx.workspace_binding.as_ref(),
                 },
             )
             .await;

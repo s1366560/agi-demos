@@ -1,5 +1,6 @@
 import { usePackageBindings } from './composition';
-import { useMemo, type ReactNode } from 'react';
+import { activeSession } from '@agistack/agent-runtime-ui/scope';
+import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { useMcpCommands } from '@agistack/mcp-ui/provider';
 import {
   createFileClient, WorkspacePortsProvider, MountedWorkspaceProvider,
@@ -19,8 +20,15 @@ export function WorkspaceBindings({ sdk, children, files }: {
   const Ports = bindings.workspace?.WorkspacePortsProvider ?? WorkspacePortsProvider;
   const createFiles = bindings.workspace?.createFileClient ?? createFileClient;
   const desktop = window.agistackDesktop;
+  const source = bindings.agent?.activeSession ?? activeSession;
+  const summary = useSyncExternalStore(source.subscribe, () => source.getWorkspaceSummary?.());
+  const client = useMemo(() => files ?? createFiles(sdk), [files,createFiles,sdk]);
   const ports = useMemo<WorkspacePorts>(() => ({
-    mcp, files: files ?? createFiles(sdk),
+    mcp, files: client,
+    sessionWorkspace: summary && {
+      session_id: summary.session_id, workspace_root: summary.workspace_root,
+      workspace_binding: structuredClone(summary.workspace_binding),
+    },
     terminal: (id, receive, status, sessionId) => new AgiStackTerminalWsClient(id, receive, status, sdk.routes.wsUrl, sessionId),
     pickWorkspace: desktop?.pickWorkspace,
     pickWorkspaceFolders: desktop?.pickWorkspaceFolders,
@@ -31,7 +39,7 @@ export function WorkspaceBindings({ sdk, children, files }: {
         entryId: sdk.pluginId + ':files', contentId: 'guide', title, params: { folderRoot },
       });
     },
-  }), [sdk, mcp, files, desktop, createFiles]);
+  }), [sdk, mcp, client, desktop, summary]);
   return <Ports value={ports}>{children}</Ports>;
 }
 

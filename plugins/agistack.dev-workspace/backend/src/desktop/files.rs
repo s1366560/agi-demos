@@ -1,5 +1,6 @@
 //! Bind directory and Git operations to the chosen root before dispatch.
 use super::*;
+use agistack_plugin_sdk::native::PrincipalContext;
 
 fn select_root<P: DesktopPort>(
     state: &RwLock<WorkspaceRegistryState<P>>,
@@ -13,7 +14,49 @@ fn select_root<P: DesktopPort>(
     if revision.is_some_and(|v| v != state.revision()) {
         return Err(PluginHttpResponse::error(409, "workspace revision changed"));
     }
-    let roots = state.active_roots();
+    choose_root::<P>(&state.active_roots(), selected, writing)
+}
+
+fn git_root<P: DesktopPort>(
+    state: &RwLock<WorkspaceRegistryState<P>>,
+    principal: &PrincipalContext,
+    workspace_id: Option<&str>,
+    selected: Option<&str>,
+    revision: Option<u32>,
+    writing: bool,
+) -> Result<PathBuf, PluginHttpResponse> {
+    let Some(id) = workspace_id else {
+        return select_root(state, selected, revision, writing);
+    };
+    if !principal.is_platform_superadmin() || principal.tenant_id != "default" {
+        return Err(PluginHttpResponse::error(
+            403,
+            "workspace selection unavailable",
+        ));
+    }
+    if selected.is_none() || revision.is_none() {
+        return Err(PluginHttpResponse::error(
+            400,
+            "folder_root and revision required",
+        ));
+    }
+    let registry = state
+        .read()
+        .map_err(|_| PluginHttpResponse::error(503, "workspace unavailable"))?;
+    if revision != Some(registry.revision()) {
+        return Err(PluginHttpResponse::error(409, "workspace revision changed"));
+    }
+    let roots = registry
+        .profile_roots(id)
+        .ok_or_else(|| PluginHttpResponse::error(403, "workspace is not available"))?;
+    choose_root::<P>(roots, selected, writing)
+}
+
+fn choose_root<P: DesktopPort>(
+    roots: &[PathBuf],
+    selected: Option<&str>,
+    writing: bool,
+) -> Result<PathBuf, PluginHttpResponse> {
     let root = match selected {
         Some(folder) => roots
             .iter()
@@ -22,7 +65,9 @@ fn select_root<P: DesktopPort>(
         None if writing && roots.len() != 1 => {
             return Err(PluginHttpResponse::error(400, "folder_root required"))
         }
-        None => &roots[0],
+        None => roots
+            .first()
+            .ok_or_else(|| PluginHttpResponse::error(503, "workspace unavailable"))?,
     };
     P::mounted(root).map_err(|msg| PluginHttpResponse::error(403, msg))?;
     Ok(root.clone())
@@ -58,33 +103,20 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                         let show_hidden =
                             matches!(req.query_param("show_hidden"), Some("1" | "true" | "yes"));
                         let selected = req.query_param("folder_root");
-                        let root = match select_root(&s, selected, None, false) {
+                        let restricted = req.query_param("session_id").is_some()
+                            || req.query_param("selection").is_some();
+                        let result = if restricted {
+                            scoped_roots::<P>(&s, &api, &req)
+                                .await
+                                .and_then(|roots| choose_root::<P>(&roots, selected, false))
+                        } else {
+                            select_root(&s, selected, None, false)
+                        };
+                        let root = match result {
                             Ok(root) => root,
                             Err(resp) => return resp,
                         };
-                        let sid = req.query_param("session_id");
-                        if let Some(sid) = sid {
-                            let mounts = match checked_roots(&s) {
-                                Ok(roots) => roots,
-                                Err(resp) => return resp,
-                            };
-                            match crate::workspace_sync::session_roots::<P>(
-                                &api,
-                                mounts,
-                                &req.principal,
-                                sid,
-                                false,
-                            )
-                            .await
-                            {
-                                Ok(roots) if roots.contains(&root) => {}
-                                Ok(_) => {
-                                    return PluginHttpResponse::error(403, "folder outside session")
-                                }
-                                Err(resp) => return resp,
-                            }
-                        }
-                        let directory = if sid.is_some()
+                        let directory = if restricted
                             || selected.is_some()
                             || !req.principal.is_platform_superadmin()
                         {
@@ -197,15 +229,31 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                     let serial = serial.clone();
                     async move {
                         let _lock = serial.lock().await;
-                        let root = match select_root(
+                        let options = req.query_param("view") == Some("options");
+                        let revision = req.query_param("revision").map(|v| v.parse().unwrap_or(0));
+                        let root = match git_root(
                             &state,
+                            &req.principal,
+                            req.query_param("workspace_id"),
                             req.query_param("folder_root"),
-                            None,
+                            revision,
                             false,
                         ) {
                             Ok(path) => path,
                             Err(resp) => return resp,
                         };
+                        if options {
+                            return match tokio::task::spawn_blocking(move || P::git_options(root))
+                                .await
+                            {
+                                Ok(Ok(value)) => PluginHttpResponse::ok_json(&value),
+                                Ok(Err((status, msg))) => PluginHttpResponse::error(status, msg),
+                                Err(e) => PluginHttpResponse::error(
+                                    500,
+                                    format!("Git options unavailable: {e}"),
+                                ),
+                            };
+                        }
                         match tokio::task::spawn_blocking(move || P::list_worktrees(root)).await {
                             Ok(Ok(list)) => PluginHttpResponse::ok_json(&list),
                             Ok(Err(e)) => PluginHttpResponse::error(500, e.to_string()),
@@ -232,8 +280,18 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let _lock = serial.lock().await;
-                        let root = match select_root(
+                        if body.mode.is_some()
+                            && (body.folder_root.is_none() || body.revision.is_none())
+                        {
+                            return PluginHttpResponse::error(
+                                400,
+                                "folder_root and revision required",
+                            );
+                        }
+                        let root = match git_root(
                             &state,
+                            &req.principal,
+                            body.workspace_id.as_deref(),
                             body.folder_root.as_deref(),
                             body.revision,
                             true,
@@ -241,19 +299,11 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                             Ok(path) => path,
                             Err(resp) => return resp,
                         };
-                        let branch = body.branch;
-                        let dir_name = if body.dir_name.trim().is_empty() {
-                            branch.clone()
-                        } else {
-                            body.dir_name
-                        };
-                        match tokio::task::spawn_blocking(move || {
-                            P::create_worktree(root, &branch, &dir_name)
-                        })
-                        .await
+                        match tokio::task::spawn_blocking(move || P::create_worktree(root, body))
+                            .await
                         {
                             Ok(Ok(info)) => PluginHttpResponse::ok_json(&info),
-                            Ok(Err(e)) => PluginHttpResponse::error(400, e.to_string()),
+                            Ok(Err((status, msg))) => PluginHttpResponse::error(status, msg),
                             Err(e) => {
                                 PluginHttpResponse::error(500, format!("worktree task failed: {e}"))
                             }

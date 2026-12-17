@@ -143,6 +143,7 @@ pub(crate) struct DynamicEventBusToolStepProvider {
     pub tool_principal: PrincipalContext,
     pub effective_workspace_root: Option<String>,
     pub workspace_snapshot: Option<String>,
+    pub workspace_binding: Option<Arc<agistack_core::agent::session::SessionWorkspaceBinding>>,
     pub can_spawn_subagents: bool,
     pub allowed_patterns: Vec<String>,
     pub concurrency_safe_tools: Vec<String>,
@@ -186,6 +187,7 @@ impl DynamicEventBusToolStepProvider {
             .await
             .with_workspace_root(self.effective_workspace_root.clone())
             .with_workspace_snapshot(self.workspace_snapshot.clone())
+            .with_workspace_binding(self.workspace_binding.clone())
             .with_fs_observations(self.fs_observations.clone());
             for name in eb.concurrency_safe_names() {
                 if !safe_names.contains(&name) {

@@ -61,6 +61,8 @@ export function createUiServices(pluginId: string, opts: {
       const team = pluginId === 'agistack.subagent-team' ? teamTasks : undefined;
       const workspace = workspaceSource.getSnapshot();
       const workspaceRevision = workspace.revision;
+      const summary = sessionSource.getWorkspaceSummary?.();
+      const folderCount = summary?.workspace_binding?.folders.length ?? (summary?.workspace_root ? 1 : workspace.folderCount);
       const locale = localeRuntime.getSnapshot().active;
       if (reportsCapabilities) {
         const next = [PLUGIN_IDS.LSP, PLUGIN_IDS.TOOLS_WORKSPACE, PLUGIN_IDS.BROWSER,
@@ -70,7 +72,7 @@ export function createUiServices(pluginId: string, opts: {
           capabilityGeneration++;
         }
       }
-      if (previous && previous.capabilityGeneration === capabilityGeneration && previous.sessionId === sessionId && previousWorkspace === workspace
+      if (previous && previous.capabilityGeneration === capabilityGeneration && previous.sessionId === sessionId && previousWorkspace === workspace && previous.folderCount === folderCount
         && previous.locale === locale && source === previousSource && previousTeam === team) return previous;
       const prefix = pluginId + ':';
       const owned = source ? Object.freeze(Object.fromEntries(Object.entries(source)
@@ -84,7 +86,7 @@ export function createUiServices(pluginId: string, opts: {
         workspaceGeneration++;
       }
       previous = Object.freeze({
-        sessionId, locale, projections, workspaceRevision, workspaceGeneration, capabilityGeneration, folderCount: workspace.folderCount,
+        sessionId, locale, projections, workspaceRevision, workspaceGeneration, capabilityGeneration, folderCount,
       });
       return previous;
     },
@@ -124,7 +126,7 @@ export function createUiServices(pluginId: string, opts: {
       }
       if (name === 'workspace.openFile' && typeof args?.path === 'string') {
         const spec = fileResource(workspaceSource, args.path, typeof args.line === 'number' ? args.line : undefined,
-          typeof args.folderRoot === 'string' ? args.folderRoot : undefined);
+          typeof args.folderRoot === 'string' ? args.folderRoot : undefined, sessionSource);
         if (!binding.nav.openResource(spec)) throw new Error('File preview unavailable');
         return undefined as T;
       }

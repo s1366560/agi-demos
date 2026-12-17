@@ -282,8 +282,8 @@ pub(crate) async fn write_header_tx(scope: PgScope<'_>, header: &SessionHeader) 
             "INSERT INTO session_headers
              (tenant_id, project_id, session_id, format_version, parent_session_id,
               inherited_event_count, agent_preset, title, workspace_root, pinned, archived,
-              created_at_ms, updated_at_ms, visibility)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+              created_at_ms, updated_at_ms, visibility, workspace_binding)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&desired_tenant)
         .bind(scope.project_id)
@@ -299,6 +299,7 @@ pub(crate) async fn write_header_tx(scope: PgScope<'_>, header: &SessionHeader) 
         .bind(header.created_at_ms as i64)
         .bind(header.updated_at_ms as i64)
         .bind(agistack_storage_migrations::encode(&header.visibility))
+        .bind(header.workspace_binding.as_ref().map(sqlx::types::Json))
         .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("pg insert header: {e}")))?;
@@ -344,8 +345,8 @@ pub(crate) async fn create_header_if_absent_tx(
         "INSERT INTO session_headers
          (tenant_id, project_id, session_id, format_version, parent_session_id,
           inherited_event_count, agent_preset, title, workspace_root, pinned, archived,
-          created_at_ms, updated_at_ms, visibility)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          created_at_ms, updated_at_ms, visibility, workspace_binding)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (tenant_id, project_id, session_id) DO NOTHING",
     )
     .bind(&desired_tenant)
@@ -362,6 +363,7 @@ pub(crate) async fn create_header_if_absent_tx(
     .bind(header.created_at_ms as i64)
     .bind(header.updated_at_ms as i64)
     .bind(agistack_storage_migrations::encode(&header.visibility))
+    .bind(header.workspace_binding.as_ref().map(sqlx::types::Json))
     .execute(&mut *tx)
     .await
     .map_err(|e| CoreError::Storage(format!("pg create header if absent: {e}")))?;
@@ -444,17 +446,17 @@ pub(crate) async fn fork_session_tx(
     sqlx::query(
         "INSERT INTO session_headers
          (tenant_id, project_id, session_id, format_version, parent_session_id,
-          inherited_event_count, workspace_root, created_at_ms, updated_at_ms,visibility)
-         VALUES ($1, $2, $3, 3, $4, $5, $6, $7, $7,$8)",
+          inherited_event_count, workspace_root, created_at_ms, updated_at_ms, visibility, workspace_binding)
+         SELECT $1, $2, $3, 3, $4, $5, workspace_root, $6, $6, visibility, workspace_binding
+         FROM session_headers WHERE tenant_id = $7 AND project_id = $2 AND session_id = $4",
     )
     .bind(&parent.tenant_id)
     .bind(scope.project_id)
     .bind(child_id)
     .bind(parent_id)
     .bind(inherited_event_count as i64)
-    .bind(&parent.workspace_root)
     .bind(now_ms as i64)
-    .bind(&parent.visibility)
+    .bind(&parent.raw_tenant_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| CoreError::Storage(format!("pg fork insert child header: {e}")))?;
@@ -610,7 +612,8 @@ pub(crate) async fn update_session_meta_tx(
                  pinned = COALESCE($6, pinned),
                  archived = COALESCE($7, archived),
                  updated_at_ms = $8
-             WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3",
+             WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3
+               AND ($5 IS NULL OR workspace_binding IS NULL)",
         )
         .bind(tid)
         .bind(scope.project_id)
@@ -631,6 +634,7 @@ pub(crate) async fn update_session_meta_tx(
                  archived = COALESCE($6, archived),
                  updated_at_ms = $7
              WHERE project_id = $1 AND session_id = $2
+               AND ($4 IS NULL OR workspace_binding IS NULL)
                AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1",
         )
         .bind(scope.project_id)

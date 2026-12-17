@@ -1,6 +1,7 @@
 // Test the installed packages and child processes through the public Desktop API.
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, readFileSync, realpathSync, truncateSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, truncateSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {randomSecret, waitUntil} from './lib/env.mjs';
@@ -311,4 +312,109 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   host = await startHost(kit.options);
   assert.deepEqual((await get(servers)).map(s=>s.name),['probe']);
   assert.ok((await get(memories)).some(item => item.id === saved.id && item.content === 'workspace-memory'));
+});
+
+test('signed multi-repo workspace keeps the session worktree across workspace switches', async t => {
+  const kit = signedPackages();
+  let host;
+  t.after(async () => { await host?.stop(); kit.cleanup(); });
+  const root = realpathSync(kit.stage);
+  const first = realpathSync(kit.options.workspaceDir);
+  const second = join(root, 'second repo');
+  const docs = join(root, 'docs');
+  const other = join(root, 'unrelated');
+  for (const dir of [second, docs, other]) mkdirSync(dir);
+  const probe = 'common.txt';
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd, encoding: 'utf8', env: {HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1'},
+  }).trim();
+  for (const dir of [first, second, other]) {
+    git(dir, 'init', '-q', '-b', 'main');
+    writeFileSync(join(dir, probe), 'initial\n');
+    git(dir, 'add', probe);
+    git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial');
+  }
+  writeFileSync(join(second, probe), 'original checkout edits\n');
+  writeFileSync(join(docs, probe), 'notes\n');
+  host = await startHost(kit.options);
+  await kit.install(host, ['dev-workspace', 'tools-workspace', 'llm-router', 'agent-runtime', 'deliverables']);
+  const current = await host.json('GET', workspace + '/workspace');
+  const profile = await host.json('PUT', workspace + '/workspace/folders', {
+    json: {revision: current.revision, folders: [first, second, docs], name: 'Client and server'},
+  });
+  assert.equal(profile.workspaces[0].name, 'Client and server');
+  const {workspace_id, revision} = profile;
+  const target = {workspace_id, revision, folder_root: second};
+  const options = await host.json('GET', workspace + '/worktrees', {query: {...target, view: 'options'}});
+  assert.deepEqual(options.branches, ['main']);
+  assert.equal(options.worktrees[0].path, second);
+  const tree = await host.json('POST', workspace + '/worktrees', {
+    json: {...target, mode: 'new', branch: 'topic/feature', base_ref: 'refs/heads/main'},
+  });
+  assert.equal(tree.branch, 'topic/feature');
+  assert.equal(tree.head, options.worktrees[0].head);
+  assert.notEqual(tree.path, second);
+  assert.equal(git(second, 'branch', '--show-current'), 'main');
+  assert.equal(git(tree.path, 'branch', '--show-current'), tree.branch);
+  const binding = {workspace_id, revision, folders: [
+    {source_root: second, path: tree.path, branch: tree.branch, head: tree.head},
+    {source_root: first, path: first, branch: 'main', head: null},
+    {source_root: docs, path: docs, branch: null, head: null},
+  ]};
+  const matches = await host.json('GET', workspace + '/files', {
+    query: {selection: JSON.stringify(binding), q: probe},
+  });
+  assert.deepEqual(matches.map(f => f.folder_root).sort(), [tree.path, first, docs].sort());
+  const {session_id} = await host.createSession({title: 'Checkout', workspace_binding: binding});
+  const parallel = await host.createSession({title: 'Original', workspace_binding: {
+    workspace_id, revision, folders: [{source_root:second, path:second, branch:'main', head:null}],
+  }});
+  const original = {session_id:parallel.session_id, folder_root:second};
+  const changed = await host.json('PUT', workspace + '/workspace/folders', {
+    json:{revision, workspace_root:first, folders:[docs,first]},
+  });
+  assert.equal(changed.workspace_id, workspace_id);
+  await host.json('POST', workspace + '/workspace/switch', {json: {revision:changed.revision, path: other}});
+  const stale = await host.request('POST', api + 'agent-runtime/sessions', {json: {workspace_binding: binding}});
+  assert.equal(stale.status, 409, stale.text);
+  const query = {session_id, folder_root: tree.path};
+  const list = await host.json('GET', workspace + '/fs/list', {query});
+  assert.ok(list.entries.some(f => f.path === probe && f.folder_root === tree.path));
+  for (const folder_root of [second, other]) {
+    const denied = await host.request('GET', workspace + '/fs/list', {query: {session_id, folder_root}});
+    assert.equal(denied.status, 403, denied.text);
+  }
+  writeFileSync(join(other, probe), 'global checkout edits\n');
+  writeFileSync(join(tree.path, probe), 'session edits\n');
+  const [changes, originalChanges, denied] = await Promise.all([
+    host.json('GET', api + 'deliverables/changes', {query:{session_id}}),
+    host.json('GET', api + 'deliverables/changes', {query:{session_id:parallel.session_id}}),
+    host.request('GET', workspace + '/fs/list', {query:{...original,folder_root:tree.path}}),
+  ]);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(originalChanges.map(c=>c.folder_root), [second]);
+  assert.equal(changes.length, 1);
+  const {folder_root, path, revision: version, file_version} = changes[0];
+  assert.equal(folder_root, tree.path);
+  assert.equal(path, probe);
+  const reverted = await host.json('POST', api + 'deliverables/revert', {
+    query: {session_id}, json: {folder_root, path, revision: version, file_version},
+  });
+  assert.equal(reverted.reverted, true);
+  assert.equal(readFileSync(join(tree.path, probe), 'utf8'), 'initial\n');
+  assert.equal(readFileSync(join(second, probe), 'utf8'), 'original checkout edits\n');
+  assert.equal(readFileSync(join(other, probe), 'utf8'), 'global checkout edits\n');
+
+  await host.stop();
+  host = await startHost(kit.options);
+  const restored = await host.json('GET', workspace + '/workspace');
+  assert.equal(restored.current_root, other);
+  assert.equal(restored.workspaces.find(p => p.workspace_id === workspace_id)?.name, 'Client and server');
+  const file = await host.json('GET', workspace + '/files/content', {query: {...query, path: probe}});
+  assert.equal(file.content, 'initial\n');
+  renameSync(docs,join(root,'moved-notes'));
+  const missing = await host.request('GET', workspace + '/files/content', {query:{...query,path:probe}});
+  assert.equal(missing.status, 403);
+  const independent = await host.json('GET', workspace + '/files/content', {query:{...original,path:probe}});
+  assert.equal(independent.content, 'original checkout edits\n');
 });

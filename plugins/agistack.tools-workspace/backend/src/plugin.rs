@@ -30,7 +30,7 @@ mod scoped_subprocess;
 use agistack_dev_workspace_contracts::WorkspaceAccess;
 pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
 use crate::plugin::scoped_subprocess::ScopedHostSubprocessAdapter;
-use agistack_workspace_policy::resolve_call_roots;
+use agistack_harness::event_bridge::resolve_tool_roots;
 
 pub struct WorkspaceToolsPlugin {
     access: Arc<dyn WorkspaceAccess>,
@@ -289,12 +289,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
 
                         let snapshot = tools_c.workspace_roots();
-                        let (env, roots) = tokio::task::spawn_blocking(move || {
-                            let roots = resolve_call_roots(&env, snapshot, is_cloud)?;
-                            Ok::<_, RuntimeError>((env, roots))
-                        })
-                        .await
-                        .map_err(|e| RuntimeError::Other(e.to_string()))??;
+                        let (env, roots) = resolve_tool_roots(env, snapshot, is_cloud).await?;
 
                         let fs_intent: Option<FsWriteIntent> = match env.payload.get("fs_guard") {
                             Some(v) if !v.is_null() => {

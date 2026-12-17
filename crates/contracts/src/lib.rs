@@ -23,8 +23,9 @@ pub use session::{
     AttachmentMetaDto, CreateSessionRequest, CreateSessionResponse, ForkSessionRequest,
     PendingApprovalDto, PermissionPresetDto, PresetSummaryDto, RenameSessionRequest,
     ResolveApprovalRequest, SendMessageRequest, SendMessageResponse, SessionLineageDto,
-    SessionSearchHitDto, SessionSnapshotDto, SessionSummaryDto, SteerRequest, TeamTaskDto,
-    TokenUsageDto, ToolCardDto, ToolCardViewDto, UpdateSessionMetaRequest, UploadAttachmentRequest,
+    SessionSearchHitDto, SessionSnapshotDto, SessionSummaryDto, SessionWorkspaceBindingDto,
+    SessionWorkspaceFolderDto, SteerRequest, TeamTaskDto, TokenUsageDto, ToolCardDto,
+    ToolCardViewDto, UpdateSessionMetaRequest, UploadAttachmentRequest,
 };
 pub use session_events::{
     CompactStreamFrameDto, ContentBlockDto, EpochHeaderDto, MessageSourceDto, QueuedInputDto,

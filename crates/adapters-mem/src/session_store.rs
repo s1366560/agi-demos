@@ -99,8 +99,29 @@ impl SessionPersistencePort for InMemorySessionPersistence {
             .headers
             .lock()
             .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
-        guard.insert(header.session_id.clone(), header.clone());
+        let mut stored = header.clone();
+        if let Some(previous) = guard.get(&header.session_id) {
+            stored.workspace_binding = previous.workspace_binding.clone();
+            if previous.workspace_root.is_some() {
+                stored.workspace_root.clone_from(&previous.workspace_root);
+            }
+        }
+        guard.insert(header.session_id.clone(), stored);
         Ok(())
+    }
+
+    async fn create_header_if_absent(&self, header: &SessionHeader) -> CoreResult<bool> {
+        let mut guard = self
+            .headers
+            .lock()
+            .map_err(|_| CoreError::Storage("header lock poisoned".into()))?;
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            guard.entry(header.session_id.clone())
+        else {
+            return Ok(false);
+        };
+        entry.insert(header.clone());
+        Ok(true)
     }
 
     async fn rename_session(&self, session_id: &str, title: &str, now_ms: u64) -> CoreResult<bool> {
@@ -129,6 +150,9 @@ impl SessionPersistencePort for InMemorySessionPersistence {
         let Some(hdr) = guard.get_mut(session_id) else {
             return Ok(false);
         };
+        if update.workspace_root.is_some() && hdr.workspace_binding.is_some() {
+            return Ok(false);
+        }
         if let Some(t) = &update.title {
             hdr.title = Some(t.clone());
         }

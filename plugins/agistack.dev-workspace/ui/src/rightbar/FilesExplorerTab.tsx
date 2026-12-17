@@ -14,7 +14,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
+import { useSessionFolders } from '../useSessionFolders';
 
 import { MarkdownBody } from '@agistack/ui-primitives';
 import { MillerDirectoryModal } from '../workspace/MillerDirectoryModal';
@@ -98,12 +98,8 @@ export function FilesExplorerTab({
   const expandedRootsRef = useRef<Record<string, boolean>>({});
   expandedRootsRef.current = expandedRoots;
 
-  const { workspaceInfo, setWorkspaceInfo } = useWorkspaceStore(
-    useShallow((s) => ({
-      workspaceInfo: s.workspaceInfo,
-      setWorkspaceInfo: s.setWorkspaceInfo,
-    })),
-  );
+  const setWorkspaceInfo = useWorkspaceStore(s => s.setWorkspaceInfo);
+  const { workspaceInfo, pinned } = useSessionFolders(sessionId);
 
   const normalizedWs = useMemo(
     () => (workspaceInfo ? normalizeWorkspaceInfo(workspaceInfo) : null),
@@ -417,7 +413,7 @@ export function FilesExplorerTab({
           {toolbarPathLabel}
         </span>
         <div className="rightbar-toolbar-actions">
-          <button
+          {!pinned && <button
             type="button"
             className="btn ghost icon-only"
             aria-label={t('workspace.addFolder')}
@@ -426,7 +422,7 @@ export function FilesExplorerTab({
             onClick={() => setAddFolderOpen(true)}
           >
             <FolderPlus size={13} />
-          </button>
+          </button>}
           {isMarkdown && previewVisible && (
             <button
               type="button"
@@ -554,7 +550,7 @@ export function FilesExplorerTab({
                             <span className="ws-primary-pill">{t('workspace.primaryBadge')}</span>
                           )}
                         </button>
-                        <button
+                        {!pinned && <button
                           type="button"
                           className="file-tree-root-unlink"
                           aria-label={`${t('workspace.removeFolder')}: ${folder.name}`}
@@ -562,7 +558,7 @@ export function FilesExplorerTab({
                           onClick={() => void handleRemoveFolder(folder.path)}
                         >
                           <X size={10} />
-                        </button>
+                        </button>}
                       </div>
                       {isOpen && renderRoot(folder.path, 1)}
                     </div>

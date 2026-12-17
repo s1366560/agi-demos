@@ -149,15 +149,19 @@ export function TodoDock() {
   </>;
 }
 
-type ModeProps = { onChangeExecutionMode?: (mode: 'execute' | 'plan') => void };
+type ModeProps = {
+  draftMode?: 'execute' | 'plan';
+  onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
+};
 
-export function ModeToggle({ onChangeExecutionMode }: ModeProps) {
-  const { mode: executionMode, sdk, refreshPlanAndMode } = usePlan();
+export function ModeToggle({ draftMode, onChangeExecutionMode }: ModeProps) {
+  const { mode, sdk, refreshPlanAndMode } = usePlan();
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const sessionId = sdk.scope.getSnapshot().sessionId;
-  if (!sessionId) return null;
+  const executionMode = draftMode ?? (sessionId ? mode : undefined);
   if (executionMode !== 'plan' && executionMode !== 'execute') {
+    if (!sessionId) return null;
     return <Button type="button" className="btn ghost sm"
       title={t('composer.mode.retry')} onClick={() => void refreshPlanAndMode(sessionId)}>
       <RefreshCw size={12} />{t('composer.mode.unknown')}

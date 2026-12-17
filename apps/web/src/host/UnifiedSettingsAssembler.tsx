@@ -165,9 +165,6 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     if (moduleUrl && !Component) return status(t('common.loading'));
     if (sdk && Component) return <PluginSdkProvider sdk={sdk}><div data-plugin={id} style={{display:'contents'}}>
       <Component {...legacy}
-      {...(moduleUrl && id === 'agistack.dev-workspace' && loaded?.exports && 'MillerDirectoryModal' in loaded.exports
-        ? { DirectoryPicker: loaded.exports.MillerDirectoryModal, pickWorkspaceFolders: window.agistackDesktop?.pickWorkspaceFolders }
-        : {})}
       sdk={sdk} initialTarget={initialTarget?.viewId === viewId ? initialTarget : undefined}
       section={{ ...section, value, revision }} onClose={onClose} registerCloseGuard={registerCloseGuard}
       canManageConfig={canManageConfig} onRefreshAssembly={props.onRefreshAssembly}

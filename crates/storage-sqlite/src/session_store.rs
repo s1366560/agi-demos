@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::session::{
     ContentBlock, SessionEventEnvelope, SessionEventPayload, SessionHeader, SessionMetaUpdate,
-    SessionPersistencePort, SessionSeq,
+    SessionPersistencePort, SessionSeq, SessionWorkspaceBinding,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
@@ -39,6 +39,8 @@ pub struct SqliteSessionHeader {
     pub agent_preset: Option<String>,
     pub title: Option<String>,
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub workspace_binding: Option<SessionWorkspaceBinding>,
     pub pinned: bool,
     pub archived: bool,
     pub created_at_ms: i64,
@@ -63,6 +65,18 @@ fn map_sqlite_header(r: &rusqlite::Row<'_>) -> rusqlite::Result<SqliteSessionHea
         agent_preset: r.get(5)?,
         title: r.get(6)?,
         workspace_root: r.get(7)?,
+        workspace_binding: r
+            .get::<_, Option<String>>(13)?
+            .map(|raw| {
+                serde_json::from_str(&raw).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        13,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })
+            })
+            .transpose()?,
         pinned: r.get::<_, i64>(8)? != 0,
         archived: r.get::<_, i64>(9)? != 0,
         created_at_ms: r.get(10)?,
@@ -82,6 +96,7 @@ impl From<SqliteSessionHeader> for SessionHeader {
             agent_preset: h.agent_preset,
             title: h.title,
             workspace_root: h.workspace_root,
+            workspace_binding: h.workspace_binding,
             pinned: h.pinned,
             archived: h.archived,
             created_at_ms: h.created_at_ms.max(0) as u64,
@@ -165,7 +180,7 @@ impl SqliteSessionStore {
 fn read_header_on(conn: &Connection, session_id: &str) -> CoreResult<Option<SqliteSessionHeader>> {
     conn.query_row(
         "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility
+                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility, workspace_binding
          FROM session_headers WHERE session_id = ?1",
         params![session_id],
         map_sqlite_header,
@@ -285,6 +300,12 @@ fn exec_header_insert(
             header.created_at_ms as i64,
             header.updated_at_ms as i64,
             agistack_storage_migrations::encode(&header.visibility),
+            header
+                .workspace_binding
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
         ],
     )
 }
@@ -420,8 +441,8 @@ impl SessionPersistencePort for SqliteSessionStore {
                     conn,
                     "INSERT INTO session_headers
                      (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility, workspace_binding)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(session_id) DO UPDATE SET
                        tenant_id = CASE
                          WHEN trim(session_headers.tenant_id) = '' THEN excluded.tenant_id
@@ -453,8 +474,8 @@ impl SessionPersistencePort for SqliteSessionStore {
                     conn,
                     "INSERT INTO session_headers
                      (session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                      agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility, workspace_binding)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(session_id) DO NOTHING",
                     &header,
                 )
@@ -693,7 +714,7 @@ impl SessionPersistencePort for SqliteSessionStore {
                 let mut stmt = conn
                     .prepare(
                         "SELECT session_id, tenant_id, format_version, parent_session_id, inherited_event_count,
-                                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility
+                                agent_preset, title, workspace_root, pinned, archived, created_at_ms, updated_at_ms, visibility, workspace_binding
                          FROM session_headers WHERE visibility=''
                          ORDER BY pinned DESC, updated_at_ms DESC, session_id ASC",
                     )

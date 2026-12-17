@@ -263,3 +263,46 @@ fn redirected_mount_cannot_be_used_for_git() {
     );
     assert_eq!(std::fs::read_to_string(other.join("a")).unwrap(), "edited");
 }
+
+#[test]
+fn workspace_branch_reads_relative_worktree_metadata_and_rejects_invalid_head() {
+    use crate::filesystem::read_git_branch;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let checkout = root.join("checkout");
+    let metadata = root.join("source/.git/worktrees/checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    let gitfile = checkout.join(".git");
+    let head = metadata.join("HEAD");
+    std::fs::write(&gitfile, "gitdir: ../source/.git/worktrees/checkout\n").unwrap();
+    std::fs::write(&head, "ref: refs/heads/feature/分支\n").unwrap();
+    assert_eq!(read_git_branch(&checkout).as_deref(), Some("feature/分支"));
+    for length in [40, 64] {
+        std::fs::write(&head, "a".repeat(length)).unwrap();
+        assert_eq!(read_git_branch(&checkout).as_deref(), Some("aaaaaaa"));
+    }
+    for invalid in [
+        "中文分支",
+        "1234567",
+        "ref: refs/heads/",
+        "ref: refs/heads/a\nb",
+    ] {
+        std::fs::write(&head, invalid).unwrap();
+        assert_eq!(read_git_branch(&checkout), None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let other = root.join("other");
+        std::fs::write(&other, "ref: refs/heads/private").unwrap();
+        std::fs::remove_file(&head).unwrap();
+        symlink(&other, &head).unwrap();
+        assert_eq!(read_git_branch(&checkout), None);
+        std::fs::remove_file(&head).unwrap();
+        std::fs::write(&head, "ref: refs/heads/private").unwrap();
+        std::fs::remove_file(&gitfile).unwrap();
+        symlink(&metadata, &gitfile).unwrap();
+        assert_eq!(read_git_branch(&checkout), None);
+    }
+}

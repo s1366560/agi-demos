@@ -7,8 +7,8 @@ mod folders;
 pub use access::{WorkspaceAccess, WorkspaceUpdate};
 pub use desktop::{
     CreateDirectoryRequest, CreateTerminalRequest, CreateWorktreeRequest, DirectoryEntryDto,
-    DirectoryListResponse, FileContentResponse, TerminalSessionDto, WorkspaceFileEntryDto,
-    WorkspaceMetadataDto, WorktreeDto,
+    DirectoryListResponse, FileContentResponse, GitOptionsDto, TerminalSessionDto,
+    WorkspaceFileEntryDto, WorkspaceMetadataDto, WorktreeDto, WorktreeMode,
 };
 
 pub use folders::{
@@ -36,6 +36,8 @@ pub struct WorkspaceSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub snapshot: WorkspaceSnapshot,
     pub file: Option<RevertFileRequest>,
 }

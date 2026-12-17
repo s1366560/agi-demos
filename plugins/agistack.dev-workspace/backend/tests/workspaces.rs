@@ -31,6 +31,28 @@ impl WorkspaceFolderPort for Folders {
 type Registry = WorkspaceRegistryState<Folders>;
 
 #[test]
+fn names_and_selection_follow_the_saved_profile_across_primary_changes() {
+    let mut state = Registry::new("/allowed/a".into(), vec![], Default::default());
+    let id = state.snapshot().workspace_id;
+    state.set_name(None, "  API and docs  ").unwrap();
+    state.add_folder(None, "/allowed/b".into(), true).unwrap();
+    state.switch_workspace("/allowed/c".into(), None);
+    let mut restored = state.restore(state.persist_json()).unwrap();
+    let profile = &restored.snapshot_dto().workspaces[1];
+    assert_eq!(profile.name, "API and docs");
+    assert_eq!(profile.workspace_id.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        restored.profile_roots(&id).unwrap(),
+        [PathBuf::from("/allowed/b"), PathBuf::from("/allowed/a")]
+    );
+    assert!(restored.profile_roots("missing").is_none());
+    restored.set_name(Some("/allowed/b"), "").unwrap();
+    assert_eq!(restored.snapshot_dto().workspaces[1].name, "b");
+    restored.remove_recent("/allowed/b");
+    assert!(restored.profile_roots(&id).is_none());
+}
+
+#[test]
 fn primary_promotion_preserves_identity_and_conflict_does_not_mutate() {
     let a = PathBuf::from("/allowed/a");
     let b = PathBuf::from("/allowed/b");

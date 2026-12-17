@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::session::{
     ContentBlock, InboxTarget, MessageSource, QueuedInput, SessionEventPayload, SessionHeader,
-    SessionLog, TurnEndReason,
+    SessionLog, SessionWorkspaceBinding, TurnEndReason,
 };
 use agistack_core::agent::subagent::{
     SubagentCapabilities, SubagentMode, SubagentProvider, SubagentRecord, SubagentRecordSummary,
@@ -111,6 +111,7 @@ pub(crate) struct ChildStorageInit<'a> {
     pub resolved_preset: &'a str,
     pub prompt: &'a str,
     pub inherited_workspace: Option<&'a str>,
+    pub workspace_binding: Option<&'a SessionWorkspaceBinding>,
 }
 
 pub(crate) async fn prepare_child_storage(
@@ -127,6 +128,7 @@ pub(crate) async fn prepare_child_storage(
         resolved_preset,
         prompt,
         inherited_workspace,
+        workspace_binding,
     } = init;
     let last_closed = if mode == SubagentMode::Fork {
         parent_log
@@ -176,9 +178,7 @@ pub(crate) async fn prepare_child_storage(
                         .await?;
                 }
             }
-            runtime
-                .fs_observations
-                .set_session_workspace(child_session_id, std::path::PathBuf::from(ws));
+            runtime.observe_session_workspace(child_session_id, ws, workspace_binding);
         }
         return Ok(child_log.inherited_event_count() as usize);
     }
@@ -198,6 +198,7 @@ pub(crate) async fn prepare_child_storage(
             agent_preset: Some(resolved_preset.to_string()),
             title: Some(prompt.chars().take(80).collect()),
             workspace_root: inherited_workspace.map(str::to_string),
+            workspace_binding: workspace_binding.cloned(),
             pinned: false,
             archived: false,
             created_at_ms: now_ms,
@@ -233,6 +234,7 @@ pub(crate) async fn prepare_child_storage(
                 agent_preset: Some(resolved_preset.to_string()),
                 title: Some(prompt.chars().take(80).collect()),
                 workspace_root: inherited_workspace.map(str::to_string),
+                workspace_binding: workspace_binding.cloned(),
                 pinned: false,
                 archived: false,
                 created_at_ms: now_ms,
@@ -241,9 +243,7 @@ pub(crate) async fn prepare_child_storage(
             .await?;
     }
     if let Some(ws) = inherited_workspace.map(str::trim).filter(|s| !s.is_empty()) {
-        runtime
-            .fs_observations
-            .set_session_workspace(child_session_id, std::path::PathBuf::from(ws));
+        runtime.observe_session_workspace(child_session_id, ws, workspace_binding);
     }
     Ok(0)
 }
@@ -380,6 +380,7 @@ pub(crate) struct ParentSpawnContext {
     pub child_expected_tenant: Option<String>,
     pub parent_log: SessionLog,
     pub inherited_workspace: Option<String>,
+    pub workspace_binding: Option<SessionWorkspaceBinding>,
     pub active_parent_cancel: Option<LoopCancellation>,
     pub active_spawn_policy: Option<ActiveSpawnPolicy>,
     pub parent_max_depth: u32,
@@ -406,12 +407,7 @@ pub(crate) async fn resolve_parent_spawn_context(
             .await?;
         (Some(hdr), Some(normalize_tenant_id(exp)))
     } else {
-        let hdr = runtime
-            .persistence
-            .read_header(parent_session_id)
-            .await
-            .ok()
-            .flatten();
+        let hdr = runtime.persistence.read_header(parent_session_id).await?;
         let tenant = hdr.as_ref().map(|h| normalize_tenant_id(&h.tenant_id));
         (hdr, tenant)
     };
@@ -480,6 +476,7 @@ pub(crate) async fn resolve_parent_spawn_context(
         child_expected_tenant,
         parent_log,
         inherited_workspace,
+        workspace_binding: parent_header.and_then(|h| h.workspace_binding),
         active_parent_cancel,
         active_spawn_policy,
         parent_max_depth,

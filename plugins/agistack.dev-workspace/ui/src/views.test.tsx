@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
-import { WorkspaceFoldersSettingsCard, WorkspaceSwitcher, WorkspaceStagedFolders, useFolderSelection } from './index';
+import { agistackUi, TerminalWorkspacesPanel, WorkspaceSwitcher, WorkspaceStagedFolders, useFolderSelection } from './index';
 
 const primary = { name: 'agi-demos', path: '/repos/agi-demos', is_primary: true };
 const extra = { name: 'memory-cloud', path: '/repos/memory-cloud', is_primary: false };
@@ -30,21 +30,12 @@ function setup() {
   return { fetch, sdk, notify };
 }
 
-describe('Workspace selection and settings', () => {
+describe('Workspace selection', () => {
   afterEach(cleanup);
 
-  it('lists mounted folders, switches saved workspaces and protects the last folder', async () => {
-    const { sdk, fetch } = setup();
-    render(<WorkspaceFoldersSettingsCard sdk={sdk} />);
-    expect(screen.getByTestId('workspace-folders-settings')).toBeInTheDocument();
-    expect(await screen.findByText(primary.path)).toBeInTheDocument();
-    expect(screen.getByText(extra.path)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'other' }));
-    expect(await screen.findByText(other.path)).toBeInTheDocument();
-    expect(screen.getByLabelText('workspace.removeFolder other')).toBeDisabled();
-    expect(fetch).toHaveBeenCalledWith('/workspace/switch', {
-      method: 'POST', body: JSON.stringify({ revision: 42, path: other.path }),
-    });
+  it('exposes the terminal view without a second workspace editor in settings', () => {
+    expect(agistackUi.views.terminal).toBe(TerminalWorkspacesPanel);
+    expect(agistackUi).not.toHaveProperty('settings.workspace-folders');
   });
 
   it('supports both inline browser selection and an explicitly supplied native picker', async () => {

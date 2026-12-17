@@ -111,7 +111,15 @@ pub(super) fn register(
                         None
                     };
                     let result = if desktop {
-                        match directed(&scoped, principal, file, &generation).await {
+                        match directed(
+                            &scoped,
+                            principal,
+                            req.query_param("session_id"),
+                            file,
+                            &generation,
+                        )
+                        .await
+                        {
                             Ok(result) => result,
                             Err(RuntimeError::PermissionDenied { .. }) => ReviewResponse::Forbidden,
                             Err(_) => ReviewResponse::Unavailable,
@@ -130,6 +138,7 @@ pub(super) fn register(
 async fn directed(
     host: &ScopedHostApi,
     principal: &PrincipalContext,
+    session_id: Option<&str>,
     file: Option<RevertFileRequest>,
     generation: &AtomicU64,
 ) -> RuntimeResult<ReviewResponse> {
@@ -168,7 +177,11 @@ async fn directed(
             principal,
             DEV_WORKSPACE_PLUGIN_ID,
             topic,
-            json!(ReviewRequest { snapshot, file }),
+            json!(ReviewRequest {
+                session_id: session_id.map(str::to_owned),
+                snapshot,
+                file
+            }),
         )
         .await?;
     if !write && before != generation.load(Ordering::Acquire) {

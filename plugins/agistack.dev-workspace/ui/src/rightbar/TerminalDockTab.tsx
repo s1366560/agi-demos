@@ -3,7 +3,7 @@ import { FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useI18n, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import type { CreateTerminalRequest } from '@agistack/dev-workspace-contracts/generated/CreateTerminalRequest';
 import type { TerminalSessionDto } from '@agistack/dev-workspace-contracts/generated/TerminalSessionDto';
-import { useWorkspaceStore } from '../activeWorkspace';
+import { useSessionFolders } from '../useSessionFolders';
 import { useWorkspacePorts } from '../ports';
 import { folderBasename, getActiveWorkspaceFolders } from '../workspaceUtils';
 
@@ -27,7 +27,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
 } = {}) {
   const { files: { routes } } = useWorkspacePorts();
   const { t } = useI18n();
-  const info = useWorkspaceStore(s => s.workspaceInfo);
+  const {workspaceInfo:info} = useSessionFolders(sessionId);
   const folders = useMemo(() => getActiveWorkspaceFolders(info), [info]);
   const [directory, setDirectory] = useState('');
   const [bound, setBound] = useState(selected);

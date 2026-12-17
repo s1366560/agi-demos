@@ -716,28 +716,31 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     unmount();
   });
 
-  it.each([1, 2])('uses the workspace scope only for implicit multi-folder sessions (initial count %i)', async count => {
+  it.each([1, 2])('defers every desktop entry and reconciles a lost create response (%i folders)', async count => {
     const { sdk, hostRuntime } = makeSdkAndHost();
-    const roots: (string | null)[] = [];
+    const folders = [
+      { path: '/repo/a', name: 'a', is_primary: true },
+      { path: '/repo/b', name: 'b', is_primary: false },
+    ].slice(0,count);
     const info = {
-      current_root: '/repo/a',
-      recent_workspaces: ['/repo/a', '/repo/c'],
-      workspaces: [],
-      folders: [
-        { path: '/repo/a', name: 'a', is_primary: true },
-        { path: '/repo/b', name: 'b', is_primary: false },
+      current_root: '/repo/a', workspace_id:'alpha', revision:5,
+      recent_workspaces: ['/repo/a', '/repo/c'], folders,
+      workspaces: [
+        {workspace_id:'alpha',primary_root:'/repo/a',name:'a',folders},
+        {workspace_id:'other',primary_root:'/repo/c',name:'c',folders:[{path:'/repo/c',name:'c',is_primary:true}]},
       ],
     };
+    const posted: import('@/generated/CreateSessionRequest').CreateSessionRequest[] = [];
+    let actions!: AgentRuntimeActions;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/workspace')) return jsonRes({ ...info, folders: info.folders.slice(0, count) });
+      if (url.endsWith('/workspace')) return jsonRes(info);
       if (url.endsWith('/sessions') && init?.method === 'POST') {
-        expect(JSON.parse(String(init.body)).preset_id).toBeNull();
-        roots.push(JSON.parse(String(init.body)).workspace_root);
-        return jsonRes({ session_id: 'sess-1' });
+        posted.push(JSON.parse(String(init.body)));
+        throw new Error('lost response');
       }
+      if (url.endsWith('/sessions')) return jsonRes(posted.map(row=>({...row,workspace_root:'/repo/a'})));
       if (url.endsWith('/permissions')) return jsonRes({ preset: 'workspace_write' });
-      if (url.endsWith('/sessions/sess-1')) return jsonRes(makeSnapshot());
       if (url.endsWith('/mode')) return jsonRes({ mode: 'execute' });
       if (url.endsWith('/plan')) return jsonRes(null);
       return jsonRes([]);
@@ -745,6 +748,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     const { getByRole, unmount } = render(
       <WorkspaceProvider sdk={workspaceSdk(sdk)} hostRuntime={hostRuntime}>
       <AgentRuntimeProvider sdk={sdk} hostRuntime={hostRuntime}>
+        <ActionsProbe onActions={value=>{actions=value;}}/>
         <WorkspaceTreeSidebar sdk={sdk} host={{
           principal: null, sidebarOpen: true, rightbarOpen: false,
           onToggleSidebar: vi.fn(), onToggleRightbar: vi.fn(),
@@ -760,26 +764,25 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       fireEvent.click(getByRole('button', { name }));
       await vi.advanceTimersByTimeAsync(10);
     });
-    const defaultRoot = count === 1 ? info.current_root : null;
-    expect(roots).toEqual([defaultRoot]);
-    act(() => {
-      useSessionStore.getState().setSelectedPresetId('explicit-preset');
-      useSessionStore.getState().updateSessionTitle('sess-1', 'Draft');
-      useSessionStore.getState().updateSessionMetaLocal('sess-1', { pinned: true });
-    });
-    expect(useSessionStore.getState().sessionSummaries['sess-1'].workspace_root).toBe(defaultRoot);
-    await click('Manage Draft');
-    await click('Unpin');
-    expect(useSessionStore.getState().sessionSummaries['sess-1'].pinned).toBe(false);
+    expect(actions.localSession?.selection?.folders).toHaveLength(count);
     await click('New session');
-    await click('New session in a');
     await click('New session in c');
-    expect(roots).toEqual([defaultRoot, defaultRoot, '/repo/a', '/repo/c']);
-
-    // Changing the folder count alone must invalidate the default binding.
-    act(() => useWorkspaceStore.getState().setWorkspaceInfo({ ...info, folders: info.folders.slice(0, 3 - count) }));
-    await click('New session');
-    expect(roots.at(-1)).toBe(count === 1 ? null : info.current_root);
+    expect(actions.localSession?.selection?.workspace_id).toBe('other');
+    expect(useWorkspaceStore.getState().workspaceInfo?.current_root).toBe('/repo/a');
+    await click('New session in a');
+    expect(posted).toEqual([]);
+    const id = actions.localSession!.id;
+    act(()=>actions.editDraft?.({preset:'chosen'}));
+    await act(async () => {
+      await Promise.all([actions.handleSendMessage('hello'),actions.handleSendMessage('hello')]);
+    });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({session_id:id,preset_id:'chosen',workspace_binding:{
+      workspace_id:'alpha',revision:5,folders:folders.map(f=>({source_root:f.path,path:f.path})),
+    }});
+    expect(useSessionStore.getState().activeSessionId).toBe(id);
+    expect(useSessionStore.getState().sessionSummaries[id].workspace_binding?.folders).toHaveLength(count);
+    expect(screen.getByTestId('plan-mode').textContent).toBe('execute');
     unmount();
   });
 

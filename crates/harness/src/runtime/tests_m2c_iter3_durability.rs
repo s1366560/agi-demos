@@ -690,6 +690,7 @@ fn mk_test_header(session_id: &str, tenant_id: &str, created_at_ms: u64) -> Sess
         agent_preset: None,
         title: None,
         workspace_root: None,
+        workspace_binding: None,
         pinned: false,
         archived: false,
         created_at_ms,

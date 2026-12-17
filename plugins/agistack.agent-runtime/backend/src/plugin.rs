@@ -33,6 +33,7 @@ mod live_input;
 mod operations;
 mod plugin_event;
 mod routes;
+mod workspace;
 
 pub const RECENT_WIRE_SESSIONS_CAP: usize = 64;
 
@@ -337,9 +338,9 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
         self.workspace
             .subscribe_with_optional_reload(
                 host,
-                Arc::new(move |roots, _| {
+                Arc::new(move |roots, revision| {
                     if let Some((primary, extra)) = roots.split_first() {
-                        harness.switch_workspace_roots(primary, extra);
+                        harness.apply_workspace_snapshot(primary, extra, revision);
                     } else {
                         harness.clear_workspace_roots();
                     }

@@ -109,6 +109,7 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
         agent_preset: r.agent_preset ?? null,
         agent_preset_available: r.agent_preset_available,
         workspace_root: r.workspace_root ?? null,
+        workspace_binding: r.workspace_binding,
         pinned: Boolean(r.pinned),
         archived: Boolean(r.archived),
         created_at_ms: r.created_at_ms ?? 0,
@@ -120,6 +121,8 @@ export function createAgentRuntimeClient(sdk: PluginUiSdk): AgentRuntimeClient {
       sdk.routes.fetch<CreateSessionResponse>('/sessions', {
         method: 'POST',
         body: JSON.stringify({
+          session_id: req.session_id,
+          workspace_binding: req.workspace_binding,
           title: req.title ?? null,
           preset_id: req.preset_id ?? null,
           workspace_root: req.workspace_root ?? null,

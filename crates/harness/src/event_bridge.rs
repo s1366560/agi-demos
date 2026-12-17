@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::loop_driver::LoopCancellation;
-use agistack_core::agent::session::{SessionEventPayload, SessionPersistencePort};
+use agistack_core::agent::session::{
+    SessionEventPayload, SessionPersistencePort, SessionWorkspaceBinding,
+};
 use agistack_core::agent::tool_pipeline::{
     PreExecutePolicy, PreToolDecision, ToolExecutionView, ToolPolicyDecision, ToolRiskMetadata,
 };
@@ -45,6 +47,7 @@ pub struct EventBusToolHost {
     tools: BTreeMap<String, DiscoveredEventTool>,
     workspace_root: Option<String>,
     workspace_snapshot: Option<String>,
+    workspace_binding: Option<Arc<SessionWorkspaceBinding>>,
     fs_observations: Option<FsObservationPolicy>,
     pending_session_events: Arc<Mutex<Vec<SessionEventPayload>>>,
 }
@@ -156,6 +159,7 @@ impl EventBusToolHost {
             tools,
             workspace_root: None,
             workspace_snapshot: None,
+            workspace_binding: None,
             fs_observations: None,
             pending_session_events: Arc::new(Mutex::new(Vec::new())),
         }
@@ -168,6 +172,14 @@ impl EventBusToolHost {
 
     pub(crate) fn with_workspace_snapshot(mut self, digest: Option<String>) -> Self {
         self.workspace_snapshot = digest;
+        self
+    }
+
+    pub(crate) fn with_workspace_binding(
+        mut self,
+        binding: Option<Arc<SessionWorkspaceBinding>>,
+    ) -> Self {
+        self.workspace_binding = binding;
         self
     }
 
@@ -320,7 +332,8 @@ impl ToolHost for EventBusToolHost {
                     "TOOL_CANCELLED: '{tool}' cancelled while awaiting EventBus response"
                 )));
             }
-            res = self.requests.request_to(&self.tools[tool].plugin_id, env) => res.map_err(|e| CoreError::Tool(e.to_string()))?
+            res = workspace::with_binding(&self.session_id, self.workspace_binding.as_ref(),
+                self.requests.request_to(&self.tools[tool].plugin_id, env)) => res.map_err(|e| CoreError::Tool(e.to_string()))?
         };
 
         if let Some(arr) = resp.get("session_events").and_then(Value::as_array) {
@@ -532,6 +545,31 @@ pub async fn collect_scoped_prompt_sections(
     step: u32,
     (root, digest): (Option<&str>, Option<&str>),
 ) -> Vec<String> {
+    collect_bound_prompt_sections(
+        bus,
+        session_id,
+        principal,
+        phase,
+        turn,
+        step,
+        (root, digest, None),
+    )
+    .await
+}
+
+pub(crate) async fn collect_bound_prompt_sections(
+    bus: &HostEventBus,
+    session_id: &str,
+    principal: &PrincipalContext,
+    phase: &str,
+    turn: u32,
+    step: u32,
+    (root, digest, binding): (
+        Option<&str>,
+        Option<&str>,
+        Option<&Arc<SessionWorkspaceBinding>>,
+    ),
+) -> Vec<String> {
     let mut payload = json!({
         "session_id": session_id,
         "phase": phase,
@@ -545,16 +583,16 @@ pub async fn collect_scoped_prompt_sections(
     if let Some(digest) = digest {
         payload["workspace_snapshot"] = json!(digest);
     }
-    let res = bus
-        .run_intercept(
-            EventEnvelope::new(
-                TOPIC_PROMPT_ASSEMBLE,
-                "agistack.agent-runtime",
-                principal,
-                payload,
-            ),
-            Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
-        )
+    let sections = bus.run_intercept(
+        EventEnvelope::new(
+            TOPIC_PROMPT_ASSEMBLE,
+            "agistack.agent-runtime",
+            principal,
+            payload,
+        ),
+        Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+    );
+    let res = workspace::with_binding(session_id, binding, sections)
         .await
         .unwrap_or_else(|_| json!({ "sections": [] }));
 
@@ -572,6 +610,8 @@ pub async fn collect_scoped_prompt_sections(
     out
 }
 
+mod workspace;
+pub use workspace::{resolve_call_roots, resolve_tool_roots};
 mod registration;
 pub use registration::{
     mount_tool_host_on_bus, register_scoped_tool_host, register_tool_host_on_event_bus,

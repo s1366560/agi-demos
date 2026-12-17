@@ -1,7 +1,9 @@
 //! The seven desktop workspace routes share the registry and mutation lock
 //! used by file operations, deliverable review and terminal creation.
 mod review;
+mod selection;
 mod snapshot;
+pub(crate) use selection::selection_roots;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -14,7 +16,16 @@ use agistack_plugin_sdk::native::{
     route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi,
 };
 
-use crate::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
+use crate::{WorkspaceFolderPort, WorkspaceRegistryState};
+
+fn registry_error(message: String) -> (u16, String) {
+    let status = match message.as_str() {
+        "workspace primary conflict" => 409,
+        "workspace folder target changed" => 403,
+        _ => 400,
+    };
+    (status, message)
+}
 
 /// Workspace state can redirect a terminal's roots, but has no access to
 /// terminal creation, process handles, command execution or a network client.
@@ -78,21 +89,14 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let canon = match P::resolve(&body.path) {
-                            Ok(p) => p,
-                            Err((code, msg)) => return PluginHttpResponse::error(code, msg),
-                        };
-                        let explicit_folders = match body
-                            .folders
-                            .as_deref()
-                            .map(validated_folders::<P>)
-                            .transpose()
-                        {
-                            Ok(roots) => roots,
-                            Err((code, msg)) => return PluginHttpResponse::error(code, msg),
-                        };
                         plugin
                             .update_workspace(&host_c, &req.principal, body.revision, |g| {
+                                let canon = g.resolve_folder(&body.path)?;
+                                let explicit_folders = body
+                                    .folders
+                                    .as_deref()
+                                    .map(|folders| g.resolve_folders(folders))
+                                    .transpose()?;
                                 g.switch_workspace(canon, explicit_folders);
                                 Ok(true)
                             })
@@ -115,15 +119,13 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let canon = match P::resolve(&body.path) {
-                            Ok(p) => p,
-                            Err((code, msg)) => return PluginHttpResponse::error(code, msg),
-                        };
                         let target_ws = body.workspace_root.as_deref();
                         let make_primary = body.make_primary.unwrap_or(false);
                         plugin
                             .update_workspace(&host_c, &req.principal, body.revision, |g| {
+                                let canon = g.resolve_folder(&body.path)?;
                                 g.add_folder(target_ws, canon, make_primary)
+                                    .map_err(registry_error)
                             })
                             .await
                     }
@@ -150,7 +152,10 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                                 &host_c,
                                 &req.principal,
                                 req.query_param("revision").map(|s| s.parse().unwrap_or(0)),
-                                |g| g.remove_folder(target_ws, target_folder),
+                                |g| {
+                                    g.remove_folder(target_ws, target_folder)
+                                        .map_err(registry_error)
+                                },
                             )
                             .await
                     }
@@ -171,14 +176,12 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let validated = match validated_folders::<P>(&body.folders) {
-                            Ok(roots) => roots,
-                            Err((code, msg)) => return PluginHttpResponse::error(code, msg),
-                        };
                         let target_ws = body.workspace_root.as_deref();
                         plugin
                             .update_workspace(&host_c, &req.principal, body.revision, |g| {
-                                g.replace_folders(target_ws, validated)
+                                let validated = g.resolve_folders(&body.folders)?;
+                                g.edit_folders(target_ws, validated, body.name.as_deref())
+                                    .map_err(registry_error)
                             })
                             .await
                     }

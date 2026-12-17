@@ -24,6 +24,7 @@ export interface TerminalSocket {
 }
 
 export interface WorkspacePorts {
+  readonly sessionWorkspace?: Pick<SessionSummaryDto,'session_id' | 'workspace_root' | 'workspace_binding'>;
   readonly files: ReturnType<typeof createFileClient>;
   readonly terminal: (id: string, receive: (frame: TerminalServerFrame) => void,
     status: (connected: boolean) => void, sessionId: string | null) => TerminalSocket;

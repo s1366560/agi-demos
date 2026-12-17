@@ -1,3 +1,4 @@
+import type { UploadStaged } from './useWorkspaceDraft';
 import { useAgentPorts } from './ports';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -46,7 +47,7 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 export interface ChatWorkbenchProps {
   sdk: PluginUiSdk;
-  onSend: (message: string, attachmentIds?: string[]) => void | Promise<boolean | void>;
+  onSend: (message: string, attachmentIds?: string[], upload?: UploadStaged) => void | Promise<boolean | void>;
   onSteer: (message: string) => void | Promise<boolean | void>;
   onCancel: () => void;
   onFork: () => void;
@@ -96,10 +97,12 @@ export function ChatWorkbench({
   onToggleBottom,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
-  const { restoreIssue, retryRestore, handleLoadOlderEvents } = useAgentRuntime();
+  const { restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
-  const { mode: executionMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
-  const onChangeExecutionMode = changeModeOverride ?? changeMode;
+  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
+  const executionMode = localSession?.mode ?? savedMode;
+  const onChangeExecutionMode = localSession && changeMode
+    ? (mode:'execute'|'plan') => editDraft?.({mode}) : changeModeOverride ?? changeMode;
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineage, setLineage] = useState<SessionLineageDto | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -119,7 +122,7 @@ export function ChatWorkbench({
     streaming,
     pendingInputs,
     presets,
-    selectedPresetId,
+    selectedPresetId: recordedPreset,
     permissionPreset,
     setSelectedPresetId,
   } = useSessionStore(
@@ -154,8 +157,9 @@ export function ChatWorkbench({
 
   const {
     text: draft, staged: stagedAttachments, uploading, sending, error: uploadErr,
-    setDraft, attachFiles, removeAttachment, send,
-  } = useComposerDraft(activeSessionId, routes, locale);
+    setDraft, attachFiles, removeAttachment, send, uploadStaged,
+  } = useComposerDraft(activeSessionId, routes, locale, localSession?.id);
+  const selectedPresetId = localSession ? localSession.preset : recordedPreset;
   const recordedAvailability = activeSummary?.agent_preset === selectedPresetId
     ? activeSummary.agent_preset_available : undefined;
   const unavailablePreset = !!selectedPresetId && !(recordedAvailability ?? presets.some(
@@ -306,8 +310,8 @@ export function ChatWorkbench({
     setDraft('');
   };
   const slashCommands = new Map<string, (() => void) | undefined>([
-    ['/plan', activeSessionId && onChangeExecutionMode ? command(() => onChangeExecutionMode('plan')) : undefined],
-    ['/execute', activeSessionId && onChangeExecutionMode ? command(() => onChangeExecutionMode('execute')) : undefined],
+    ['/plan', (activeSessionId || localSession) && onChangeExecutionMode ? command(() => onChangeExecutionMode('plan')) : undefined],
+    ['/execute', (activeSessionId || localSession) && onChangeExecutionMode ? command(() => onChangeExecutionMode('execute')) : undefined],
     ['/fork', activeSessionId ? command(onFork) : undefined],
     ['/reload', workspace && onReloadWorkspace ? command(onReloadWorkspace) : undefined],
     ['/export-md', activeSessionId ? command(() => window.open(exportUrl('md'), '_blank', 'noopener,noreferrer')) : undefined],
@@ -317,13 +321,17 @@ export function ChatWorkbench({
   const text = draft.trim();
   const key = text.startsWith('/') ? text.toLowerCase() : '';
   const steer = isTurnActivelyRunning && !stagedAttachments.length;
-  const canSubmit = !sending && !uploading && (!!text || !!stagedAttachments.length)
+  const ready = activeSessionId || !workspace?.draft || (localSession?.selection?.folders.length &&
+    localSession.selection.folders.every(f=>!f.mode || !!f.branch?.trim()));
+  const canSubmit = !!ready && !sending && !uploading && (!!text || !!stagedAttachments.length)
     && (slashCommands.has(key) ? !!slashCommands.get(key) : steer || !unavailablePreset);
   const submit = () => {
     if (!canSubmit) return;
     if (slashCommands.has(key)) return slashCommands.get(key)?.();
     void send(() => steer ? onSteer(text) : stagedAttachments.length
-      ? onSend(text, stagedAttachments.map(a => a.id))
+      ? stagedAttachments.some(a=>a.id.startsWith('local-'))
+        ? onSend(text, stagedAttachments.map(a => a.id), uploadStaged)
+        : onSend(text, stagedAttachments.map(a => a.id))
       : onSend(text), () => scrollToBottom('smooth'));
   };
 
@@ -406,7 +414,7 @@ export function ChatWorkbench({
         )}
 
         <ComposerDock
-          key={activeSessionId}
+          key={activeSessionId ?? localSession?.id}
           canSubmit={canSubmit}
           steer={steer}
           unavailablePreset={unavailablePreset}
@@ -419,7 +427,7 @@ export function ChatWorkbench({
           permissionPreset={permissionPreset}
           presets={presets}
           selectedPresetId={selectedPresetId}
-          onSelectPreset={setSelectedPresetId}
+          onSelectPreset={localSession ? preset => editDraft?.({preset}) : setSelectedPresetId}
           onOpenPermissionsSettings={onOpenPermissionsSettings}
           onChangeExecutionMode={onChangeExecutionMode}
           onOpenModelsSettings={onOpenModelsSettings}

@@ -20,7 +20,7 @@ const createSocket: AgentPorts['createSocket'] = (frame, status) => new AgiStack
 export function AgentBindings({ children }: { children: ReactNode }) {
   const bindings = usePackageBindings();
   const useBoundPlan = bindings.plan?.usePlan ?? usePlan;
-  const { plan, mode, todos, sdk, changeMode } = useBoundPlan();
+  const { plan, mode, todos, sdk, changeMode, applyDraftMode } = useBoundPlan();
   const Ports = bindings.agent?.AgentPortsProvider ?? AgentPortsProvider;
   const useWorkspace = bindings.workspace?.useAgentWorkspace ?? useAgentWorkspace;
   const ports: AgentPorts = {
@@ -28,6 +28,7 @@ export function AgentBindings({ children }: { children: ReactNode }) {
     ...useWorkspace(),
     createSocket, restoreStage, listSkills: useListSkills(),
     mode, pendingApproval: plan?.status === 'pending_approval', todoCount: todos.length,
+    applyDraftMode: sdk ? applyDraftMode : undefined,
     changeMode: sdk ? changeMode : undefined,
     PlanReviewCard: bindings.plan?.PlanReviewCard ?? PlanReviewCard,
     ModeToggle: bindings.plan?.ModeToggle ?? ModeToggle,

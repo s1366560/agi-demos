@@ -92,7 +92,21 @@ pub fn register_scoped_tool_host(
                 let select = Arc::clone(&select);
                 let tname = name.clone();
                 Box::pin(async move {
-                    let th_inner = select(&env)?;
+                    let (env, th_inner) = if env
+                        .payload
+                        .get("workspace_snapshot")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.starts_with("bound:"))
+                    {
+                        workspace::blocking(move || {
+                            let th = select(&env)?;
+                            Ok((env, th))
+                        })
+                        .await?
+                    } else {
+                        let th = select(&env)?;
+                        (env, th)
+                    };
                     let args = env
                         .payload
                         .get("arguments")
