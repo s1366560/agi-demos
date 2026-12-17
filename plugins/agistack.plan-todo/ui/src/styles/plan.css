@@ -130,15 +130,69 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
   background: var(--bg-canvas);
+}
+
+.plan-preview-tab .rightbar-toolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-preview-tab .rightbar-toolbar-left {
+  flex: 1 1 240px;
+}
+
+.plan-preview-tab .rightbar-toolbar-left > svg {
+  flex-shrink: 0;
+}
+
+.plan-preview-tab .rightbar-toolbar-left strong,
+.plan-preview-tab .pill {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.plan-preview-tab .pill {
+  flex: none;
+  max-width: 55%;
+}
+
+.plan-preview-tab .rightbar-toolbar-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.plan-preview-tab .rightbar-toolbar-actions .btn {
+  padding-inline: 5px;
+  gap: 3px;
+  white-space: normal;
+  height: auto;
+  min-height: 28px;
 }
 
 .plan-preview-scroll {
   flex: 1;
+  min-height: 72px;
   overflow-y: auto;
-  padding: 16px 18px;
+  overflow-wrap: anywhere;
+  padding: 14px 12px;
   background: var(--bg-canvas);
+}
+
+.plan-preview-scroll .rightbar-empty {
+  padding: 8px;
+}
+
+.plan-preview-scroll .rightbar-empty:only-child {
+  min-height: 100%;
+}
+
+.plan-preview-scroll .rightbar-empty p {
+  margin: 0;
+  line-height: 1.6;
 }
 
 .plan-preview-todos {

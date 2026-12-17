@@ -120,3 +120,15 @@ it('does not start a shell for a missing persisted PTY', async () => {
   expect(fetch.mock.calls[0][1]?.method).toBeUndefined();
   expect(terminal).not.toHaveBeenCalled();
 });
+
+it('offers a new terminal after shell exit while keeping the final output readable', async () => {
+  const { tab, terminal, send } = setup();
+  render(tab('s1', 'term-42'));
+  await waitFor(() => expect(pty.write).toHaveBeenCalledWith('replay'));
+  expect(screen.queryByTestId('terminal-create')).toBeNull();
+  act(() => terminal.mock.calls[0][1]({ type: 'exit', message: 'Done' }));
+  expect(screen.getByTestId('terminal-create')).toBeEnabled();
+  expect(screen.getByTestId('pty-output')).toHaveAttribute('data-status', 'exited');
+  pty.onInput('ls\r');
+  expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'input' }));
+});

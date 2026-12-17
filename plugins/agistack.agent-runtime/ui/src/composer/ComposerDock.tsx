@@ -617,31 +617,25 @@ export function ComposerDock({
               {isStreaming && (
                 <button
                   type="button"
-                  className="btn danger sm"
+                  className="btn danger sm composer-stop-btn"
                   onClick={onCancel}
                   title={t('composer.stop')}
+                  aria-label={t('composer.stop')}
                 >
                   <Square size={12} />
-                  {t('composer.stop')}
+                  <span>{t('composer.stop')}</span>
                 </button>
               )}
               <button
                 type="button"
                 className="btn primary composer-send-btn"
+                aria-label={t(steer ? 'composer.steer' : 'composer.send')}
+                title={t(steer ? 'composer.steer' : 'composer.send')}
                 disabled={!canSubmit}
                 onClick={onSubmit}
               >
-                {steer ? (
-                  <>
-                    <Zap size={13} />
-                    {t('composer.steer')}
-                  </>
-                ) : (
-                  <>
-                    <ArrowUp size={14} />
-                    {t('composer.send')}
-                  </>
-                )}
+                {steer ? <Zap size={13} /> : <ArrowUp size={14} />}
+                <span>{t(steer ? 'composer.steer' : 'composer.send')}</span>
               </button>
             </div>
           </div>

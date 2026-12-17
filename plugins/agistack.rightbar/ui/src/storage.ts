@@ -11,13 +11,17 @@ export const defaults: Preferences = { rows: 6, order: [], hidden: [] };
 const key = (identity: string, session?: string | null) =>
   'agistack.rightbar.v2.' + JSON.stringify(session === undefined ? [identity] : [identity, session]);
 
-function read(name: string) {
-  try { return JSON.parse(localStorage.getItem(name) ?? 'null'); }
+function read(name: string, saved?: string | null) {
+  try { return JSON.parse((saved === undefined ? localStorage.getItem(name) : saved) ?? 'null'); }
   catch { return null; }
 }
 
-function write(name: string, value: unknown) {
-  try { localStorage.setItem(name, JSON.stringify(value)); }
+function write(name: string, value: unknown, save?: (json: string) => void) {
+  try {
+    const json = JSON.stringify(value);
+    if (save) save(json);
+    else localStorage.setItem(name, json);
+  }
   catch { /* Keep the live layout usable when storage is unavailable. */ }
 }
 
@@ -27,13 +31,13 @@ const numeric = (n: unknown, fallback: number, min: number, max: number): number
 const ids = (value: unknown): string[] =>
   Array.isArray(value) ? Array.from(new Set(value.filter(id => !!text(id)))) : [];
 
-export function loadPreferences(identity: string): Preferences {
-  const raw = read(key(identity));
+export function loadPreferences(identity: string, saved?: string | null): Preferences {
+  const raw = read(key(identity), saved);
   return { rows: Math.round(numeric(raw?.rows, defaults.rows, 1, 12)), order: ids(raw?.order), hidden: ids(raw?.hidden) };
 }
 
-export function savePreferences(identity: string, prefs: Preferences) {
-  write(key(identity), prefs);
+export function savePreferences(identity: string, prefs: Preferences, save?: (json: string) => void) {
+  write(key(identity), prefs, save);
 }
 
 // Navigation is intentionally narrow. Arbitrary plugin props, titles, editor
@@ -75,10 +79,10 @@ function parseTabs(raw: unknown): Tab[] {
   return tabs;
 }
 
-export function loadLayout(identity: string, session: string | null): Layout {
-  const raw = read(key(identity, session));
+export function loadLayout(identity: string, session: string | null, saved?: string | null): Layout {
+  const raw = read(key(identity, session), saved);
   // Older layouts were shared between identities. Restore only geometry.
-  const legacy = raw ? null : read('agistack.rightbar.v1.' + (session ?? 'default'));
+  const legacy = raw || saved !== undefined ? null : read('agistack.rightbar.v1.' + (session ?? 'default'));
   const tabs = parseTabs(raw?.tabs);
   const panel = (region: Region) => {
     const item = raw?.[region];
@@ -100,9 +104,9 @@ export function loadLayout(identity: string, session: string | null): Layout {
   };
 }
 
-export function storeLayout(identity: string, session: string | null, state: Layout) {
+export function storeLayout(identity: string, session: string | null, state: Layout, save?: (json: string) => void) {
   const { right, bottom, recent, width, height } = state;
   const tabs = state.tabs.map(({ id, entryId, location, params, contentId, bounds, pinned }) =>
     ({ id, entryId, location, params: navigation(params), contentId: text(contentId), bounds, pinned }));
-  write(key(identity, session), { right, bottom, recent, width, height, tabs });
+  write(key(identity, session), { right, bottom, recent, width, height, tabs }, save);
 }

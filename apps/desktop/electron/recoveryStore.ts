@@ -9,7 +9,33 @@ type Change = { draft?: string; put?: Entry; clearMatchingDraft?: boolean; remov
 
 // Serialize read-modify-write across renderer lifetimes in this main process.
 // Atomic rename alone cannot protect two simultaneous readers from lost updates.
-const inFlight = new Map<string, Promise<Contents>>();
+const inFlight = new Map<string, Promise<unknown>>();
+
+async function withLocalFile<T>(dir: string, key: string, access: (file: string) => Promise<T>): Promise<T> {
+  const file = path.join(dir, crypto.createHash('sha256').update(key).digest('hex') + '.json');
+  const previous = inFlight.get(file);
+  const run = () => access(file);
+  const current = previous ? previous.then(run, run) : run();
+  inFlight.set(file, current);
+  try {
+    return await current;
+  } finally {
+    if (inFlight.get(file) === current) inFlight.delete(file);
+  }
+}
+
+async function writeAtomic(file: string, body: string): Promise<void> {
+  const tmp = file + '.' + crypto.randomUUID();
+  const handle = await fs.open(tmp, 'wx', 0o600);
+  try {
+    try { await handle.writeFile(body); }
+    finally { await handle.close(); }
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true });
+    throw error;
+  }
+}
 
 function bounded(input: unknown, max: number): string {
   if (typeof input !== 'string' || input.length > max) throw new Error('Invalid recovery field');
@@ -43,16 +69,7 @@ export async function localRecovery(root: string, owner: string, rawKey: unknown
     throw new Error('Invalid recovery scope');
   }
   const dir = path.join(root, 'local-drafts');
-  const file = path.join(dir, crypto.createHash('sha256').update(key).digest('hex') + '.json');
-  const previous = inFlight.get(file);
-  const run = () => accessRecoveryFile(dir, file, change);
-  const current = previous ? previous.then(run, run) : run();
-  inFlight.set(file, current);
-  try {
-    return await current;
-  } finally {
-    if (inFlight.get(file) === current) inFlight.delete(file);
-  }
+  return withLocalFile(dir, key, file => accessRecoveryFile(dir, file, change));
 }
 
 async function accessRecoveryFile(dir: string, file: string, change?: Change): Promise<Contents> {
@@ -83,13 +100,76 @@ async function accessRecoveryFile(dir: string, file: string, change?: Change): P
     const body = JSON.stringify(data);
     if (Buffer.byteLength(body) > 8388608) throw new Error('Local draft limit');
     await fs.mkdir(dir, {recursive:true,mode:0o700});
-    const tmp = file + '.' + crypto.randomUUID();
-    try {
-      await fs.writeFile(tmp, body, {flag:'wx',mode:0o600});
-      await fs.rename(tmp,file);
-    } finally { await fs.rm(tmp,{force:true}); }
+    await writeAtomic(file, body);
   }
   return data;
+}
+
+const PANEL_BYTES = 256 * 1024;
+
+function parsePanelJson(value: string): unknown {
+  try { return JSON.parse(value); }
+  catch { throw new Error('Invalid panel JSON'); }
+}
+
+function panelObject(value: unknown): string {
+  if (typeof value !== 'string' || Buffer.byteLength(value) > PANEL_BYTES) {
+    throw new Error('Invalid panel state size');
+  }
+  const parsed = parsePanelJson(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid panel state');
+  }
+  return value;
+}
+
+// Layouts are replaceable. The selected layout defines the object schema.
+// A null session selects only its account-level preferences.
+export async function localPanelState(
+  root: string, owner: string, rawKey: unknown, value?: unknown,
+): Promise<string | null> {
+  const scope = parsePanelJson(bounded(rawKey, 2048));
+  if (!Array.isArray(scope) || scope.length !== 3 || !owner || scope[0] !== owner) {
+    throw new Error('Invalid panel owner');
+  }
+  const [, plugin, session] = scope;
+  if (typeof plugin !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(plugin) ||
+      plugin === 'host' || plugin.includes('..') ||
+      (session !== null && !bounded(session, 512))) {
+    throw new Error('Invalid panel scope');
+  }
+  const body = value === undefined ? undefined : panelObject(value);
+  const dir = path.join(root, 'panel-state');
+  return withLocalFile(dir, JSON.stringify(scope), async file => {
+    if (body !== undefined) await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const directory = await fs.lstat(dir).catch(missing);
+    if (!directory) return null;
+    if (!directory.isDirectory()) throw new Error('Invalid panel directory');
+    const info = await fs.lstat(file).catch(missing);
+    if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('Invalid panel file');
+    if (body !== undefined) {
+      await writeAtomic(file, body);
+      return body;
+    }
+    if (!info) return null;
+    const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== info.dev ||
+          opened.ino !== info.ino || opened.size > PANEL_BYTES) {
+        throw new Error('Invalid panel file');
+      }
+      // Bound the read even if a different process changes the file after stat.
+      const buffer = Buffer.alloc(opened.size + 1);
+      const { bytesRead } = await handle.read(buffer);
+      if (bytesRead !== opened.size) throw new Error('Panel file changed');
+      return panelObject(buffer.toString('utf8', 0, bytesRead));
+    } finally { await handle.close(); }
+  });
+}
+
+function missing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== 'ENOENT') throw error;
 }
 
 export function identityForRecovery(port: number, secret: string): Promise<string> {
@@ -102,4 +182,40 @@ export function identityForRecovery(port: number, secret: string): Promise<strin
       if (!user.tenant_id || !user.user_id) throw new Error('Identity unavailable');
       return JSON.stringify([user.tenant_id, user.user_id, user.project_id ?? 'default']);
     });
+}
+
+type ActiveHost = { handshake: { port: number }; secret: string };
+
+export function bindRecoveryStores(
+  ipc: Electron.IpcMain,
+  verify: (event: Electron.IpcMainInvokeEvent) => void,
+  getHost: () => ActiveHost | undefined,
+  dataDir: () => string,
+): void {
+  let cached: { handshake: ActiveHost['handshake']; identity: Promise<string> } | undefined;
+  async function owner(event: Electron.IpcMainInvokeEvent) {
+    verify(event);
+    const host = getHost();
+    if (!host) throw new Error('No active Host');
+    const { handshake, secret } = host;
+    if (cached?.handshake !== handshake) {
+      const identity = identityForRecovery(handshake.port, secret);
+      cached = { handshake, identity };
+      void identity.catch(() => { if (cached?.identity === identity) cached = undefined; });
+    }
+    const current = await cached.identity;
+    if (getHost()?.handshake !== handshake) throw new Error('Host changed');
+    verify(event);
+    return current;
+  }
+
+  ipc.handle('desktop:recovery', async (event, key: unknown, change) => {
+    const current = await owner(event);
+    return localRecovery(dataDir(), current, key, change);
+  });
+  ipc.handle('desktop:panel-state', async (event, key: unknown, value: unknown) => {
+    const current = await owner(event);
+    try { return await localPanelState(dataDir(), current, key, value); }
+    catch { throw new Error('Panel state unavailable'); }
+  });
 }

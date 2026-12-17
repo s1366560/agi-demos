@@ -11,8 +11,9 @@ import type { Layout, Region, Tab } from './layout';
 import type { Preferences } from './storage';
 import type { Copy } from './locale';
 
-interface Popup {
-  id?: string;
+export interface Popup {
+  region: Region;
+  id: string;
   x: number;
   y: number;
 }
@@ -59,18 +60,23 @@ export function Tool({ title, children, ...props }: ComponentPropsWithoutRef<'bu
   return <button type="button" className="rb-tool" title={title} aria-label={title} {...props}>{children}</button>;
 }
 
-export function useWidth(ref: RefObject<HTMLElement | null>) {
-  const [width, setWidth] = useState(0);
+export function useSize(ref: RefObject<HTMLElement | null>) {
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
     const host = ref.current;
     if (!host) return;
-    setWidth(host.clientWidth);
+    const measure = () => {
+      const width = host.clientWidth;
+      const height = host.clientHeight;
+      setSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
+    };
+    measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(host);
+    const observer = new ResizeObserver(measure);
+    observer.observe(host, { box: 'border-box' });
     return () => observer.disconnect();
   }, [ref]);
-  return width;
+  return size;
 }
 
 /** Pointer capture keeps dragging local even across a provider's iframe. */

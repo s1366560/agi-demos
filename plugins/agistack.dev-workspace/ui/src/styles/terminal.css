@@ -38,14 +38,16 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
+  background: var(--bg-canvas);
 }
 
 .pty-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 4px 8px;
   flex-wrap: wrap;
   border-bottom: 1px solid var(--border-hairline);
 }
@@ -54,6 +56,10 @@
   flex: 1;
   min-width: 90px;
   max-width: 240px;
+}
+
+.pty-actions:has(.pty-name) {
+  padding-block: 2px;
 }
 
 .pty-name, .pty-feedback {
@@ -87,9 +93,13 @@
 }
 
 .pty-screen {
+  /* FitAddon measures computed width and height. Keep padding out of that box. */
+  box-sizing: content-box;
   flex: 1;
-  min-height: 0;
-  padding: 6px 8px;
+  /* The PTY accepts at least 20 columns and 5 rows, even in a short split. */
+  min-width: calc(20ch + 14px);
+  min-height: 6em;
+  padding: 2px 4px;
   overflow: hidden;
   background: var(--bg-pty);
   color: var(--text-pty);

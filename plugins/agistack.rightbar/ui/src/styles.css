@@ -42,6 +42,8 @@
 }
 .rb-tab {
   height: 30px;
+  max-width: 100%;
+  min-width: 0;
   padding: 0 4px 0 0;
   flex-shrink: 0;
   border-radius: var(--radius-sm);
@@ -60,7 +62,8 @@
   cursor: pointer;
   padding: 0;
 }
-.rb-tab > [role="tab"] { padding: 0 6px 0 9px; font-size: 12.5px; height: 100%; }
+.rb-tab > [role="tab"] { padding: 0 6px 0 9px; font-size: 12.5px; height: 100%; min-width: 0; }
+.rb-tab > [role="tab"] > svg { flex-shrink: 0; }
 .rb-tab > [role="tab"] .rb-label { max-width: 132px; }
 .rb-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rb-tab:hover, .rb-menu button:hover, .rb-tool:not(:disabled):hover, .rb-link:hover {
@@ -153,6 +156,8 @@
   padding: 20px 16px;
 }
 .rb-start, .rb-settings { max-width: 670px; margin: auto 0; width: 100%; }
+.rb-empty { text-align: center; max-width: 310px; }
+.rb-empty > svg { margin-bottom: 8px; color: var(--text-secondary); }
 .rb-start h3, .rb-settings h3 {
   font-size: 17px;
   font-weight: 600;
@@ -193,6 +198,13 @@
 .rb-card-text strong { font-size: 13px; font-weight: 550; }
 .rb-card-text small { display: block; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .rb-card > svg { flex-shrink: 0; color: var(--text-muted); }
+.rb-guide[data-short="true"] { padding: 6px 12px; }
+.rb-guide[data-short="true"] .rb-kicker { display: none; }
+.rb-guide[data-short="true"] .rb-line { min-height: 28px; }
+.rb-guide[data-short="true"] h3 { font-size: 14px; }
+.rb-guide[data-short="true"] .rb-cards { margin-top: 4px; }
+.rb-guide[data-short="true"] .rb-card { min-height: 48px; padding: 6px 10px; }
+.rb-guide[data-short="true"] .rb-icon { width: 28px; height: 28px; }
 .rb-link {
   color: var(--text-secondary);
   font-size: 12px;
@@ -255,6 +267,7 @@
   z-index: 10000;
 }
 .rb-menu button { width: 100%; padding: 7px 8px; border-radius: 7px; gap: 9px; font-size: 12.5px; }
+.rb-menu button[aria-current="true"] { background: var(--bg-active); }
 .rb-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--border-subtle); }
 
 @media (prefers-reduced-motion: no-preference) {

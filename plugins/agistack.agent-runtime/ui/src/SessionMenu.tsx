@@ -61,7 +61,10 @@ function SessionActions({ id, close }: { id: string; close: () => void }) {
 export function SessionMenu({ id }: { id: string }) {
   const { t } = useI18n();
   const name = useSessionStore(s => s.sessionSummaries[id]?.title || id);
-  return <ActionPopover label={t('session.manage', { name })}>
-    {close => <SessionActions id={id} close={close} />}
-  </ActionPopover>;
+  // The workspace tree can embed this menu inside its own CSS scope.
+  return <div data-plugin="agistack.agent-runtime" style={{ display: 'contents' }}>
+    <ActionPopover label={t('session.manage', { name })}>
+      {close => <SessionActions id={id} close={close} />}
+    </ActionPopover>
+  </div>;
 }

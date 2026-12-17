@@ -97,14 +97,76 @@
   user-select: none;
 }
 
-.files-explorer-tab,
-.terminal-dock-tab {
+.files-explorer-tab {
   display: flex;
+  container-type: inline-size;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-canvas);
+}
+
+.files-explorer-tab .rightbar-toolbar {
+  padding-inline: 6px;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.files-explorer-tab .rightbar-toolbar .icon-only {
+  flex: none;
+  height: 28px;
+  width: 28px;
+}
+
+.files-explorer-tab .rightbar-toolbar-actions {
+  gap: 2px;
+}
+
+@container (max-width: 259px) {
+  .files-explorer-tab .rightbar-toolbar {
+    flex-wrap: wrap;
+    gap: 0;
+    padding: 2px 4px;
+  }
+
+  .files-explorer-tab .rightbar-toolbar:has(> button) .rightbar-toolbar-actions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0;
+  }
+
+  .files-explorer-tab .rightbar-toolbar .icon-only {
+    height: 25px;
+    width: 25px;
+  }
+}
+
+.files-explorer-tab[data-compact="true"] .files-tree-pane {
+  width: 100%;
+  border: none;
+}
+
+.files-preview-pane[hidden] {
+  display: none;
+}
+
+.files-preview-pane .rightbar-empty {
+  padding: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.files-preview-pane .pill.err {
+  white-space: normal;
+}
+
+.files-tree-scroll .ws-mini-tag {
+  max-width: 35%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .files-explorer-split {
@@ -116,6 +178,7 @@
 
 .files-tree-pane {
   width: 196px;
+  min-width: 0;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -174,6 +237,7 @@
 .files-markdown-preview {
   flex: 1;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 16px 18px;
   background: var(--bg-canvas);
 }

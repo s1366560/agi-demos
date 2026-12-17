@@ -220,3 +220,81 @@ it('reveals the latest resource on compact screens even with an open floating wi
   expect(right.getByLabelText(files.id)).toBeVisible();
   expect(overlay.getByLabelText(notes.id)).toBe(draft);
 });
+
+it('offers help instead of empty start page controls until a provider is installed', () => {
+  const { right, change } = setup();
+  change([]);
+  expect(right.getByText(/install or enable/i)).toBeVisible();
+  expect(right.queryByTestId('rightbar-settings-btn')).toBeNull();
+  expect(right.queryByTestId('rightbar-add-btn')).toBeNull();
+  expect(right.queryByTestId('rightbar-split-btn')).toBeNull();
+  change([files]);
+  expect(right.getByTestId('rightbar-guide-files')).toBeVisible();
+  expect(right.getByTestId('rightbar-settings-btn')).toBeVisible();
+  expect(right.queryByTestId('rightbar-bottom-btn')).toBeNull();
+  change(entries);
+  expect(right.getByTestId('rightbar-bottom-btn')).toBeVisible();
+});
+
+it('keeps unavailable tools in their previous order while customizing a partial installation', () => {
+  const { right, change, bottom, nav } = setup();
+  fireEvent.click(right.getByTestId('rightbar-settings-btn'));
+  fireEvent.click(right.getByLabelText('Move up Shell'));
+  change([notes, files]);
+  fireEvent.click(right.getByLabelText('Move up Files'));
+  change(entries);
+  fireEvent.click(right.getByText('Done'));
+  const cards = right.getAllByTestId(/^rightbar-guide-/);
+  expect(cards.map(node => node.dataset.testid)).toEqual([
+    'rightbar-guide-files', 'rightbar-guide-shell', 'rightbar-guide-notes',
+  ]);
+  act(() => nav.toggleBottom());
+  fireEvent.click(bottom.getByTestId('rightbar-settings-btn'));
+  expect(bottom.queryByTestId('rightbar-preference-files')).toBeNull();
+  expect(bottom.getByTestId('rightbar-preference-shell')).toBeVisible();
+});
+
+it('only marks visible tabs as selected and blocks creating hidden splits in compact mode', () => {
+  const { nav, compact, right, overlay } = setup();
+  act(() => {
+    nav.openTab({ entryId: notes.id });
+    nav.openTab({ entryId: files.id });
+  });
+  fireEvent.click(right.getByTestId('rightbar-split-btn'));
+  compact(true);
+  expect(overlay.getAllByRole('tab', { selected: true })).toHaveLength(1);
+  fireEvent.contextMenu(overlay.getByTestId('rightbar-tab-files'));
+  expect(overlay.queryByTestId('rightbar-split-tab')).toBeNull();
+  fireEvent.keyDown(overlay.getByRole('menu'), { key: 'Escape' });
+  fireEvent.keyDown(overlay.getByTestId('rightbar-tab-files'), { key: 's', ctrlKey: true, altKey: true });
+  compact(false);
+  expect(right.getByTestId('rightbar-secondary-pane')).toBeVisible();
+});
+
+it('ignores drag previews for a tool that does not support the target panel', () => {
+  const { right, bottom, nav } = setup();
+  act(() => {
+    nav.openTab({ entryId: files.id });
+    nav.toggleBottom();
+  });
+  const tab = right.getByTestId('rightbar-tab-files');
+  const target = bottom.getByTestId('rightbar-primary-pane').parentElement!;
+  fireEvent.dragStart(tab, { dataTransfer: { setData: vi.fn() } });
+  fireEvent.dragOver(target);
+  expect(target).not.toHaveAttribute('data-zone');
+  fireEvent.dragEnd(tab);
+});
+
+it('can switch to a hidden file tab from the start page without horizontal scrolling', () => {
+  const { nav, right, overlay } = setup();
+  act(() => {
+    nav.openTab({ entryId: files.id, title: 'a/first-long-file-name.ts' });
+    nav.openTab({ entryId: files.id, title: 'b/second-long-file-name.ts' });
+  });
+  fireEvent.click(right.getByTestId('rightbar-add-btn'));
+  fireEvent.click(right.getByTestId('rightbar-options'));
+  fireEvent.click(overlay.getByTestId('rightbar-switch'));
+  fireEvent.click(overlay.getByText('a/first-long-file-name.ts'));
+  expect(right.getByRole('tab', { selected: true })).toHaveTextContent('a/first-long-file-name.ts');
+  expect(overlay.queryByTestId('rightbar-menu')).toBeNull();
+});

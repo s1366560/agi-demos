@@ -6,14 +6,19 @@ import {
 import type { RightbarEntry } from '@agistack/plugin-ui-sdk';
 import { clamp, guideId, type Region } from './layout';
 import { defaults } from './storage';
-import { EntryIcon, suffix, Tool, useWidth, useWorkspace } from './ui';
+import { EntryIcon, suffix, Tool, useSize, useWorkspace } from './ui';
 
 function Settings({ items, done }: { items: RightbarEntry[]; done: () => void }) {
-  const { t, prefs, setPrefs } = useWorkspace();
+  const { t, prefs, setPrefs, port } = useWorkspace();
   const drag = useRef<string | null>(null);
   const move = (index: number, step: number) => {
-    const order = items.map(item => item.id);
-    order.splice(index + step, 0, ...order.splice(index, 1));
+    const local = items.map(item => item.id);
+    local.splice(index + step, 0, ...local.splice(index, 1));
+    // Keep the slots of disabled plugins and of tools that can't dock here.
+    const visible = new Set(local);
+    const previous = new Set([...prefs.order, ...port.entries.map(entry => entry.id)]);
+    let i = 0;
+    const order = [...previous].map(id => visible.has(id) ? local[i++] : id);
     setPrefs({ ...prefs, order });
   };
   return <div className="rb-settings" data-testid="rightbar-settings">
@@ -85,7 +90,7 @@ function Card({ entry, region }: { entry: RightbarEntry; region: Region }) {
 export function Guide({ region }: { region: Region }) {
   const { t, prefs, port } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
-  const width = useWidth(ref);
+  const { width, height } = useSize(ref);
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const rank = new Map(prefs.order.map((id, i) => [id, i]));
@@ -94,12 +99,16 @@ export function Guide({ region }: { region: Region }) {
     a.order - b.order || a.id.localeCompare(b.id));
   const available = region === 'right' ? sorted : sorted.filter(item => item.locations.includes('bottom'));
   const items = available.filter(item => !prefs.hidden.includes(item.id));
-  const columns = width >= 520 ? 2 : 1;
+  const columns = width >= 552 ? 2 : 1;
   const capacity = columns * prefs.rows;
   const shown = items.slice(0, expanded ? undefined : capacity);
   const RegionIcon = region === 'right' ? PanelRight : PanelBottom;
-  return <div ref={ref} className="rb-guide" data-testid="rightbar-guide">
-    {editing ? <Settings items={sorted} done={() => setEditing(false)} /> :
+  return <div ref={ref} className="rb-guide" data-testid="rightbar-guide" data-short={height > 0 && height < 190}>
+    {!available.length ? <div className="rb-start rb-empty" role="status">
+      <RegionIcon size={24} aria-hidden="true" />
+      <h3>{t.empty}</h3>
+      <p>{t.install}</p>
+    </div> : editing ? <Settings items={available} done={() => setEditing(false)} /> :
       <div className="rb-start">
         <div className="rb-kicker">
           <RegionIcon size={15} />
@@ -114,7 +123,7 @@ export function Guide({ region }: { region: Region }) {
         <div className="rb-cards" style={{ gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))' }}>
           {shown.map(item => <Card key={item.id} entry={item} region={region} />)}
         </div>
-        {items.length === 0 && <p>{available.length > 0 ? t.hidden : t.empty}</p>}
+        {items.length === 0 && <p>{t.hidden}</p>}
         {items.length > capacity && <button type="button" className="rb-link" onClick={() => setExpanded(!expanded)}>
           {expanded ? <ChevronUp size={15} /> : <Ellipsis size={15} />}
           {expanded ? t.less : t.more + ' (' + (items.length - capacity) + ')'}

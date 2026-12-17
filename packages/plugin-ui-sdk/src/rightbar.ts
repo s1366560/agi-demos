@@ -50,6 +50,14 @@ export interface RightbarPresentation {
 export interface RightbarLayoutProps {
   sessionId: string | null;
   storageKey: string;
+  /** Desktop storage follows the account across ephemeral loopback ports.
+   * The selected layout serializes its own non-sensitive navigation state. */
+  persisted?: {
+    preferences: string | null;
+    layout: string | null;
+    savePreferences(json: string): void;
+    saveLayout(json: string): void;
+  };
   /** True when the shell cannot fit a panel beside the main view. */
   compact?: boolean;
   entries: readonly RightbarEntry[];

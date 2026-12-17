@@ -1,0 +1,48 @@
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
+import { ChangesReviewTab } from './ChangesReviewTab';
+import { DeliverablesProvider } from './provider';
+
+afterEach(cleanup);
+
+it('keeps session deliverables available without a workspace, then follows workspace activation and removal', async () => {
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/changes') return [{ path: 'src/lib.rs', diff: '+line' }];
+    return [{ id: 'report', title: 'Findings', content: 'Task complete', kind: 'text', path: null }];
+  });
+  const { sdk, setScope } = createTestUiSdk('agistack.deliverables', { scope: { sessionId: 's1' }, fetch });
+  const host = { onNotify: vi.fn(), onOpenFile: vi.fn() };
+  render(<DeliverablesProvider sdk={sdk}><ChangesReviewTab sdk={sdk} host={host} revision={1}/></DeliverablesProvider>);
+  fireEvent.click(await screen.findByText('rightbar.changes.deliverables'));
+  expect(screen.getByText('rightbar.changes.workspaceRequired')).toBeInTheDocument();
+  expect(screen.queryByText('rightbar.changes.clean')).toBeNull();
+  expect(fetch.mock.calls.some(([url]) => url === '/changes')).toBe(false);
+  fireEvent.click(screen.getByText('Findings'));
+  expect(screen.getByText('Task complete')).toBeInTheDocument();
+  expect(host.onOpenFile).not.toHaveBeenCalled();
+
+  act(() => setScope({ folderCount: 1, workspaceRevision: 1 }));
+  expect(await screen.findByText('+line')).toBeInTheDocument();
+  expect(screen.queryByTitle('timeline.openFile')).toBeNull();
+  act(() => setScope({ folderCount: 0, workspaceRevision: undefined }));
+  expect(screen.queryByText('+line')).toBeNull();
+  expect(screen.getByText('rightbar.changes.workspaceRequired')).toBeInTheDocument();
+});
+
+it('only reports a clean working tree after a successful inspection and offers retry after failures', async () => {
+  let fail!: (error: Error) => void;
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockResolvedValueOnce([]);
+  const { sdk } = createTestUiSdk('agistack.deliverables', { scope: { folderCount: 1 }, fetch });
+  render(<ChangesReviewTab sdk={sdk} host={{ onNotify: vi.fn(), onOpenFile: vi.fn() }} revision={1}/>);
+  expect(screen.getByRole('status')).toHaveTextContent('common.loading');
+  expect(screen.queryByText('rightbar.changes.clean')).toBeNull();
+  await act(async () => fail(new Error('503 workspace unavailable')));
+  expect(screen.getByRole('alert')).toHaveTextContent('rightbar.changes.failed');
+  expect(screen.queryByText('rightbar.changes.clean')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'rightbar.changes.retry' }));
+  expect(await screen.findByText('rightbar.changes.clean')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

@@ -1,67 +1,80 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
-import type { HostViewContext, PluginUiSdk, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
+import { usePluginScope, type HostViewContext, type PluginUiSdk, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
 import { usePlan } from './provider';
 
+function PlanHeading({ sdk }: { sdk: PluginUiSdk }) {
+  const { plan, approve } = usePlan();
+  const [busy, setBusy] = useState(false);
+  if (!plan) return null;
+  const t = sdk.ui.translate;
+  const title = t('hitl.planReview', { version: plan.version, title: plan.title });
+  const pending = plan.status === 'pending_approval';
+  const status = pending ? t('hitl.planPending')
+    : plan.status === 'approved' ? t('rightbar.plan.approved')
+    : plan.status === 'rejected' ? t('rightbar.plan.rejected')
+    : t('rightbar.plan.draft');
+  const submit = (accept: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    void approve(accept, plan.version, accept ? undefined : t('rightbar.plan.revisionNote'))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="rightbar-toolbar">
+      <div className="rightbar-toolbar-left">
+        <ClipboardList size={13} />
+        <strong title={title}>{title}</strong>
+        <span className={`pill ${pending ? 'warn' : plan.status === 'approved' ? 'ok' : 'neutral'}`}>
+          {status}
+        </span>
+      </div>
+      {pending && (
+        <div className="rightbar-toolbar-actions">
+          <Button className="btn primary sm" disabled={busy} onClick={() => submit(true)}>
+            <CheckCircle2 size={12} />
+            {busy ? t('hitl.planResolving') : t('hitl.planApprove')}
+          </Button>
+          <Button className="btn ghost sm" disabled={busy} onClick={() => submit(false)}>
+            <RefreshCw size={12} />
+            {t('hitl.planRevise')}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PlanPreviewTab({ host, sdk }: { host: Pick<HostViewContext, 'onOpenFile'>; sdk: PluginUiSdk }): React.JSX.Element {
   const { translate: t, Markdown } = sdk.ui;
-  const { plan, todos, changeMode, approve } = usePlan();
-
-  if (!plan) {
-    return (
-      <div className="rightbar-empty" data-testid="rightbar-plan-tab">
-        <ClipboardList size={20} />
-        <p>{t('composer.cmd.planDesc')}</p>
-        <Button
-          type="button"
-          className="btn ghost sm"
-          onClick={() => void changeMode('plan')}
-        >
-          {t('composer.cmd.plan')}
-        </Button>
-      </div>
-    );
-  }
+  const { sessionId } = usePluginScope(sdk);
+  const { plan, todos, mode, changeMode, sdk: provider } = usePlan();
+  const canPlan = !!sessionId && !!provider;
+  const [switching, setSwitching] = useState(false);
 
   return (
     <div className="plan-preview-tab" data-testid="rightbar-plan-tab">
-      <div className="rightbar-toolbar">
-        <div className="rightbar-toolbar-left">
-          <ClipboardList size={13} />
-          <strong>
-            {t('hitl.planReview', { version: plan.version, title: plan.title })}
-          </strong>
-          <span className={`pill ${plan.status === 'pending_approval' ? 'warn' : 'ok'}`}>
-            {plan.status}
-          </span>
-        </div>
-        {plan.status === 'pending_approval' && (
-          <div className="rightbar-toolbar-actions">
-            <Button
-              type="button"
-              className="btn primary sm"
-              onClick={() => void approve(true, plan.version)}
-            >
-              <CheckCircle2 size={12} />
-              {t('hitl.planApprove')}
-            </Button>
-            <Button
-              type="button"
-              className="btn ghost sm"
-              onClick={() =>
-                void approve(false, plan.version, 'Please refine this plan.')
-              }
-            >
-              <RefreshCw size={12} />
-              {t('hitl.planRevise')}
-            </Button>
+      {plan && <PlanHeading sdk={sdk} key={JSON.stringify([sessionId, plan.version])} />}
+      <div className="plan-preview-scroll">
+        {plan ? (
+          <Markdown text={plan.content_markdown}
+            onOpenFile={sdk.commands.available('workspace.openFile') ? host.onOpenFile : undefined} />
+        ) : (
+          <div className="rightbar-empty">
+            <ClipboardList size={20} />
+            <p role="status">{!canPlan ? t('rightbar.plan.sessionRequired')
+              : mode === 'plan' ? t('rightbar.plan.waiting') : t('composer.cmd.planDesc')}</p>
+            {canPlan && mode !== 'plan' && (
+              <Button className="btn ghost sm" disabled={switching} onClick={() => {
+                setSwitching(true);
+                void changeMode('plan').finally(() => setSwitching(false));
+              }}>
+                {t('composer.cmd.plan')}
+              </Button>
+            )}
           </div>
         )}
-      </div>
-
-      <div className="plan-preview-scroll">
-        <Markdown text={plan.content_markdown} onOpenFile={host.onOpenFile} />
 
         {todos.length > 0 && (
           <div className="plan-preview-todos">

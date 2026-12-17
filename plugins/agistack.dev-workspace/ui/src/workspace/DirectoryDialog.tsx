@@ -385,12 +385,12 @@ export function DirectoryDialog({
                       {formatShortPath(leftCol.path, homePath)}
                     </span>
                     <span className="miller-col-count">
-                      {t('workspace.itemsCount', { count: leftDirs.length })}
+                      {t('workspace.folderCount', { count: leftDirs.length })}
                     </span>
                   </div>
                 )}
                 {leftDirs.length === 0 ? (
-                  <div className="miller-empty">{t('workspace.emptyDir')}</div>
+                  <div className="miller-empty">{t('workspace.noSubfolders')}</div>
                 ) : (
                   leftDirs.map((entry) => {
                     const active = entry.path === selectedPath;

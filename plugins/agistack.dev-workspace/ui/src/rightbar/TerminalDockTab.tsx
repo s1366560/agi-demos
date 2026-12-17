@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useI18n, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import type { CreateTerminalRequest } from '@agistack/dev-workspace-contracts/generated/CreateTerminalRequest';
@@ -32,6 +32,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
   const [directory, setDirectory] = useState('');
   const [bound, setBound] = useState(selected);
   const [items, setItems] = useState<TerminalSessionDto[]>();
+  const [exited, setExited] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
@@ -43,6 +44,10 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
   const update = tab?.update;
   const cwd = folders.length > 1 && folders.some(f => f.path === directory) ? directory : null;
   const canChoose = !tab || !active?.alive;
+  const markExited = useCallback((id: string) => {
+    setExited(id);
+    setItems(list => list?.map(item => item.terminal_id === id ? { ...item, alive: false } : item));
+  }, []);
 
   // The saved layout intentionally omits titles. Derive the chip from the verified PTY.
   useEffect(() => {
@@ -55,6 +60,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
     setBusy(false);
     setError(undefined);
     setItems(undefined);
+    setExited(undefined);
     void routes.fetch<TerminalSessionDto[]>('/terminals' + scope, { signal: controller.signal }).then(list => {
       if (serial.current !== request) return;
       // Never resume an unbound or foreign shell from a stale server response.
@@ -66,6 +72,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
   }, [routes, scope, sessionId, info?.revision, refresh]);
 
   const bind = (item?: TerminalSessionDto) => {
+    setExited(undefined);
     focusRequested.current = !!item?.alive;
     setBound(item?.terminal_id);
     onSelect?.(item?.terminal_id);
@@ -142,9 +149,9 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
       </button>}
     </div>
     {error && <div className="pty-feedback" role="alert">{error}</div>}
-    {active?.alive ? <Suspense fallback={<div className="pty-feedback">{t('common.loading')}</div>}>
+    {active && (active.alive || exited === active.terminal_id) ? <Suspense fallback={<div className="pty-feedback">{t('common.loading')}</div>}>
       <TerminalScreen key={active.terminal_id} terminalId={active.terminal_id} sessionId={sessionId}
-        focusRequested={focusRequested} />
+        focusRequested={focusRequested} onExit={markExited} />
     </Suspense> : !error && <div className="pty-feedback" role="status">
       {!items ? t('common.loading') : active ? t('terminal.exited') :
         terminalId ? t('terminal.missing') : t('terminal.choose')}

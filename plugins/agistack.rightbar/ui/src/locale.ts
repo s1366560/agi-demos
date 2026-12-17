@@ -2,7 +2,8 @@ export const en = {
   sidebar: 'Workspace tools', bottom: 'Bottom panel', start: 'Start', cardTitle: 'Open a tool',
   settings: 'Customize start page', rows: 'Rows', hide: 'Hide', show: 'Show', up: 'Move up',
   down: 'Move down', reset: 'Reset to defaults', done: 'Done', more: 'More', less: 'Less',
-  empty: 'No tools are available for this panel.', hidden: 'All tools are hidden.',
+  empty: 'No tools available', hidden: 'All tools are hidden.',
+  install: 'Install or enable a plugin that provides tools for this panel. Some tools require an active chat.',
   newTab: 'New tab', split: 'Split panel', unsplit: 'Merge panes', full: 'Full screen',
   restore: 'Restore', pin: 'Keep on top', unpin: 'Unpin', maximize: 'Maximize',
   collapse: 'Collapse panel', toggleBottom: 'Toggle bottom panel', close: 'Close tab',
@@ -12,7 +13,7 @@ export const en = {
   unavailable: 'This tool is unavailable.', missing: 'Enable its plugin to resume this tab.',
   options: 'Tab actions', resizeWindow: 'Resize window', workspace: 'Workspace',
   bottomWorkspace: 'Bottom panel', moveLeft: 'Move left', moveRight: 'Move right',
-  emptyHistory: 'No recently closed tabs', window: 'Floating window',
+  emptyHistory: 'No recently closed tabs', window: 'Floating window', switchTab: 'Switch tab',
 } as const;
 
 export type Copy = Record<keyof typeof en, string>;
@@ -20,7 +21,8 @@ export const zhCN: Copy = {
   sidebar: '工作区工具', bottom: '底部面板', start: '开始', cardTitle: '打开工具',
   settings: '自定义开始页', rows: '显示行数', hide: '隐藏', show: '显示', up: '上移',
   down: '下移', reset: '恢复默认', done: '完成', more: '更多', less: '收起',
-  empty: '此面板暂无可用工具。', hidden: '所有工具均已隐藏。',
+  empty: '暂无可用工具', hidden: '所有工具均已隐藏。',
+  install: '请在插件管理中安装或启用支持此面板的插件。部分工具需要先打开会话。',
   newTab: '新建标签页', split: '分栏显示', unsplit: '合并分栏', full: '全屏',
   restore: '还原', pin: '置顶', unpin: '取消置顶', maximize: '最大化',
   collapse: '收起面板', toggleBottom: '切换底部面板', close: '关闭标签页',
@@ -30,5 +32,5 @@ export const zhCN: Copy = {
   unavailable: '此工具暂不可用。', missing: '启用对应插件后可恢复此标签页。',
   options: '标签页操作', resizeWindow: '调整浮窗大小', workspace: '工作区',
   bottomWorkspace: '底部面板', moveLeft: '左移', moveRight: '右移',
-  emptyHistory: '暂无最近关闭的标签页', window: '浮窗',
+  emptyHistory: '暂无最近关闭的标签页', window: '浮窗', switchTab: '切换标签页',
 };

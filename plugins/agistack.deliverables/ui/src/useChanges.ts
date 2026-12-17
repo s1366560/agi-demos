@@ -13,38 +13,61 @@ export function diffLineClass(line: string): string {
   return 'diff-line ctx';
 }
 
+async function inspectChanges(sdk: PluginUiSdk, signal: AbortSignal) {
+  const read = () => sdk.routes.fetch<WorkspaceChangeDto[]>('/changes', { signal });
+  try {
+    return await read();
+  } catch (error) {
+    // Activation and folder switches temporarily lock the review snapshot.
+    // Only retry this read. Reverts must keep their original reviewed identity.
+    if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 409) throw error;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (signal.aborted) throw error;
+    return read();
+  }
+}
+
 export function useChanges(sdk: PluginUiSdk, revision?: number) {
   const { workspaceRevision, workspaceGeneration, sessionId, folderCount } = usePluginScope(sdk);
+  const autoInspect = workspaceRevision !== undefined || folderCount > 0;
   const { id, items, refreshDeliverables } = useDeliverables();
   const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [inspection, setInspection] = useState<'loading' | 'ready' | 'unavailable' | 'failed'>('loading');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const current = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     current.current?.abort();
     const request = new AbortController();
     current.current = request;
-    setError(null);
+    setInspection('loading');
     if (sessionId) void refreshDeliverables(sessionId);
     try {
-      const next = await sdk.routes.fetch<WorkspaceChangeDto[]>('/changes', { signal: request.signal });
+      const next = await inspectChanges(sdk, request.signal);
       if (request.signal.aborted) return;
       setChanges(next);
+      setInspection('ready');
       setSelectedKey(prev => prev && next.some(c => changeKey(c) === prev) ? prev :
         next[0] ? changeKey(next[0]) : null);
-    } catch (err) {
+    } catch {
       if (request.signal.aborted) return;
       setChanges([]);
-      setError(`Failed to inspect workspace changes: ${String(err)}`);
+      setInspection('failed');
     }
   }, [sessionId, refreshDeliverables, sdk]);
 
   useEffect(() => {
     setChanges([]);
-    void load();
+    if (autoInspect) {
+      void load();
+    } else {
+      // Session artifacts do not require a workspace. A manual refresh can still
+      // probe a replacement provider with no file browser or scope metadata.
+      setInspection('unavailable');
+      if (sessionId) void refreshDeliverables(sessionId);
+    }
     return () => current.current?.abort();
-  }, [load, workspaceRevision, workspaceGeneration, revision]);
+  }, [load, workspaceRevision, workspaceGeneration, revision, autoInspect, sessionId, refreshDeliverables]);
 
   async function revert(file: WorkspaceChangeDto) {
     const { path, folder_root, revision, file_version } = file;
@@ -68,7 +91,7 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
   }
 
   return {
-    changes, selectedKey, setSelectedKey, busyKey, load, error, revert,
+    changes, selectedKey, setSelectedKey, busyKey, load, inspection, revert,
     deliverables: id === sessionId ? items : [], isMultiFolder: folderCount > 1,
   };
 }

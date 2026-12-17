@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
     ipcRenderer.invoke('desktop:restore-stage', stage, result, elapsed),
   startupRecovery: () => ipcRenderer.invoke('desktop:startup-recovery'),
   recovery: (key: string, update?: unknown) => ipcRenderer.invoke('desktop:recovery', key, update),
+  panelState: (key: string, value?: string): Promise<string | null> =>
+    ipcRenderer.invoke('desktop:panel-state', key, value),
   getInfo: (): Promise<DesktopInfo> => ipcRenderer.invoke('desktop:get-info'),
   openExternal: (url: string): Promise<boolean> =>
     ipcRenderer.invoke('desktop:open-external', url),

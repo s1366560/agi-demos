@@ -1,5 +1,5 @@
 import { useWorkspacePorts } from '../ports';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -60,14 +60,28 @@ export function FilesExplorerTab({
 
   const { files: workspaceClient, openPathInApp } = useWorkspacePorts();
   const { routes } = workspaceClient;
+  const pane = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [compactTree, setCompactTree] = useState(false);
   const [treeOpen, setTreeOpen] = useState(true);
+  useLayoutEffect(() => {
+    if (!pane.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      // A parked tab has zero width. Keep its active view until it is visible again.
+      if (width) setCompact(width < 420);
+    });
+    observer.observe(pane.current);
+    return () => observer.disconnect();
+  }, []);
   const [filter, setFilter] = useState('');
-  const [rootEntriesByPath, setRootEntriesByPath] = useState<Record<string, DirectoryEntryDto[]>>(
+  const [rootEntriesByPath, setRootEntriesByPath] = useState<Record<string, DirectoryEntryDto[] | null>>(
     {},
   );
   const [expandedRoots, setExpandedRoots] = useState<Record<string, boolean>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, DirectoryEntryDto[]>>({});
   const [searchResults, setSearchResults] = useState<WorkspaceFileEntryDto[] | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [addFolderOpen, setAddFolderOpen] = useState(false);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -102,32 +116,39 @@ export function FilesExplorerTab({
   const isMultiFolder = folders.length > 1;
   const primaryRoot = normalizedWs?.current_root ?? folders[0]?.path ?? '';
   const folderSignature = JSON.stringify([
-    normalizedWs?.workspace_id, normalizedWs?.revision, ...folders.map((f) => f.path),
+    sessionId, normalizedWs?.workspace_id, normalizedWs?.revision, ...folders.map((f) => f.path),
   ]);
 
   const folderVersion = useRef(0);
   useEffect(() => { folderVersion.current++; }, [folderSignature]);
   const loadFolderEntries = useCallback(async (folderPath: string) => {
+    const version = folderVersion.current;
     try {
-      const version = folderVersion.current;
       const listed = await workspaceClient.listDirectory(folderPath, false, folderPath, sessionId);
       if (version !== folderVersion.current) return;
       setRootEntriesByPath((prev) => ({ ...prev, [folderPath]: listed.entries }));
     } catch {
-      // Optional when folder unreadable
+      if (version !== folderVersion.current) return;
+      setRootEntriesByPath((prev) => ({ ...prev, [folderPath]: null }));
     }
   }, [workspaceClient, sessionId]);
 
   const loadWorkspaceRoots = useCallback(async () => {
+    const version = folderVersion.current;
     try {
       let info = workspaceInfo;
       if (!info) {
         info = await workspaceClient.getWorkspaceInfo();
+        if (version !== folderVersion.current) return;
         setWorkspaceInfo(info);
+        return;
       }
       const norm = normalizeWorkspaceInfo(info);
       const activeFolders = norm.folders;
-      if (activeFolders.length === 0) return;
+      if (activeFolders.length === 0) {
+        setRootEntriesByPath({ '': [] });
+        return;
+      }
 
       const primary = activeFolders[0].path;
       const curExpanded = expandedRootsRef.current;
@@ -145,13 +166,9 @@ export function FilesExplorerTab({
         }),
       );
     } catch {
-      // Optional when workspace plugin unavailable
+      if (version === folderVersion.current) setRootEntriesByPath({ '': null });
     }
   }, [workspaceInfo, setWorkspaceInfo, loadFolderEntries, workspaceClient]);
-
-  useEffect(() => {
-    void loadWorkspaceRoots();
-  }, [folderSignature, loadWorkspaceRoots]);
 
   const requestId = useRef(0);
   useEffect(() => {
@@ -166,9 +183,14 @@ export function FilesExplorerTab({
     setSearchResults(null);
   }, [folderSignature]);
 
+  useEffect(() => {
+    void loadWorkspaceRoots();
+  }, [folderSignature, loadWorkspaceRoots]);
+
   const openFile = useCallback(
     async (relOrAbsPath: string, line?: number | null, folderRoot?: string | null) => {
       const ticket = ++requestId.current;
+      setCompactTree(false);
       setFileData(null);
       setSelectedPath(relOrAbsPath);
       setSelectedFolderRoot(folderRoot ?? null);
@@ -206,8 +228,7 @@ export function FilesExplorerTab({
       if (workspaceInfo) setFileError(t('rightbar.files.unmounted'));
       return;
     }
-    if (paramFolderRoot) {
-      setTreeOpen(true);
+    if (paramFolderRoot && paramFolderRoot !== primaryRoot) {
       setExpandedRoots((prev) => ({ ...prev, [paramFolderRoot]: true }));
       void loadFolderEntries(paramFolderRoot);
     }
@@ -224,6 +245,7 @@ export function FilesExplorerTab({
 
   useEffect(() => {
     const q = filter.trim();
+    setSearchFailed(false);
     if (!q) {
       setSearchResults(null);
       return;
@@ -235,7 +257,11 @@ export function FilesExplorerTab({
       void routes
         .fetch<WorkspaceFileEntryDto[]>(`/files?${searchParams.toString()}`)
         .then((hits) => { if (current) setSearchResults(hits); })
-        .catch(() => { if (current) setSearchResults([]); });
+        .catch(() => {
+          if (!current) return;
+          setSearchResults([]);
+          setSearchFailed(true);
+        });
     }, 150);
     return () => { current = false; clearTimeout(timer); };
   }, [filter, folderSignature, routes, sessionId]);
@@ -301,7 +327,8 @@ export function FilesExplorerTab({
           <button
             type="button"
             className={`file-tree-row ${isSelected ? 'active' : ''}`}
-            style={{ paddingLeft: 10 + depth * 12 }}
+            title={entry.path}
+            style={{ paddingLeft: `min(35%, ${10 + depth * 12}px)` }}
             onClick={() => {
               if (entry.is_dir) {
                 void toggleDir(entry.path, folderRoot);
@@ -333,6 +360,15 @@ export function FilesExplorerTab({
       );
     });
 
+  const renderRoot = (root: string, depth: number) => {
+    const entries = rootEntriesByPath[root];
+    if (entries?.length) return renderDirEntries(entries, depth, root);
+    return <div className="ws-empty" role={entries === null ? 'alert' : 'status'}>
+      {t(entries === null ? 'rightbar.files.readFailed'
+        : entries ? 'rightbar.files.emptyFolder' : 'common.loading')}
+    </div>;
+  };
+
   const resolvedFolderRoot = fileData?.folder_root ?? selectedFolderRoot ?? primaryRoot;
   const resolvedFolderName =
     fileData?.folder_name ?? (resolvedFolderRoot ? folderBasename(resolvedFolderRoot) : '');
@@ -359,20 +395,24 @@ export function FilesExplorerTab({
   };
 
   const isMarkdown = fileData?.language === 'markdown';
+  const hasPreview = !!(selectedPath || fileError);
+  const treeVisible = !hasPreview || (compact ? compactTree : treeOpen);
+  const previewVisible = !compact || !treeVisible;
   const lines = fileData ? fileData.content.split('\n') : [];
 
   return (
-    <div className="files-explorer-tab" data-testid="rightbar-files-tab">
+    <div ref={pane} className="files-explorer-tab" data-compact={compact} data-testid="rightbar-files-tab">
       <div className="rightbar-toolbar">
-        <button
+        {hasPreview && <button
           type="button"
-          className={`btn ghost icon-only ${treeOpen ? 'active-chrome' : ''}`}
+          className={`btn ghost icon-only ${treeVisible ? 'active-chrome' : ''}`}
+          aria-pressed={treeVisible}
           aria-label={t('rightbar.files.navigatorToggle')}
           title={t('rightbar.files.navigatorToggle')}
-          onClick={() => setTreeOpen((v) => !v)}
+          onClick={() => compact ? setCompactTree(v => !v) : setTreeOpen(v => !v)}
         >
           <PanelLeft size={13} />
-        </button>
+        </button>}
         <span className="mono rightbar-path-label" title={selectedPath ?? primaryRoot}>
           {toolbarPathLabel}
         </span>
@@ -387,26 +427,30 @@ export function FilesExplorerTab({
           >
             <FolderPlus size={13} />
           </button>
-          {isMarkdown && (
+          {isMarkdown && previewVisible && (
             <button
               type="button"
-              className={`btn ghost sm ${renderMarkdown ? 'active-chrome' : ''}`}
+              className={`btn ghost sm ${compact ? 'icon-only' : ''} ${renderMarkdown ? 'active-chrome' : ''}`}
+              aria-label={t('rightbar.tab.preview')}
+              aria-pressed={renderMarkdown}
+              title={t('rightbar.tab.preview')}
               onClick={() => setRenderMarkdown((v) => !v)}
             >
               <Eye size={12} />
-              {t('rightbar.tab.preview')}
+              {!compact && t('rightbar.tab.preview')}
             </button>
           )}
-          <button
+          {previewVisible && fileData && !fileData.is_binary && !(isMarkdown && renderMarkdown) && <button
             type="button"
             className={`btn ghost icon-only ${wrapLines ? 'active-chrome' : ''}`}
+            aria-pressed={wrapLines}
             aria-label={t('rightbar.preview.wrap')}
             title={t('rightbar.preview.wrap')}
             onClick={() => setWrapLines((v) => !v)}
           >
             <WrapText size={13} />
-          </button>
-          {selectedPath && (
+          </button>}
+          {previewVisible && selectedPath && (
             <button
               type="button"
               className="btn ghost icon-only"
@@ -417,7 +461,7 @@ export function FilesExplorerTab({
               <Copy size={13} />
             </button>
           )}
-          {fileData && selectedPath && openPathInApp && (
+          {previewVisible && fileData && selectedPath && openPathInApp && (
             <button
               type="button"
               className="btn ghost icon-only"
@@ -447,7 +491,7 @@ export function FilesExplorerTab({
       </div>
 
       <div className="files-explorer-split">
-        {treeOpen && (
+        {treeVisible && (
           <div className="files-tree-pane">
             <div className="files-tree-filter">
               <input
@@ -460,7 +504,11 @@ export function FilesExplorerTab({
               />
             </div>
             <div className="files-tree-scroll">
-              {searchResults ? (
+              {searchResults?.length === 0 ? (
+                <div className="ws-empty" role="status">
+                  {t(searchFailed ? 'rightbar.files.searchFailed' : 'rightbar.files.noMatches')}
+                </div>
+              ) : searchResults ? (
                 searchResults.map((hit) => (
                   <button
                     key={`${hit.folder_root ?? ''}::${hit.path}`}
@@ -483,7 +531,6 @@ export function FilesExplorerTab({
               ) : isMultiFolder ? (
                 folders.map((folder) => {
                   const isOpen = Boolean(expandedRoots[folder.path]);
-                  const rootEntries = rootEntriesByPath[folder.path] ?? [];
                   return (
                     <div
                       key={folder.path}
@@ -517,18 +564,18 @@ export function FilesExplorerTab({
                           <X size={10} />
                         </button>
                       </div>
-                      {isOpen && renderDirEntries(rootEntries, 1, folder.path)}
+                      {isOpen && renderRoot(folder.path, 1)}
                     </div>
                   );
                 })
               ) : (
-                renderDirEntries(rootEntriesByPath[primaryRoot] ?? [], 0, primaryRoot)
+                renderRoot(primaryRoot, 0)
               )}
             </div>
           </div>
         )}
 
-        <div className="files-preview-pane">
+        <div className="files-preview-pane" hidden={!previewVisible}>
           {loadingFile ? (
             <div className="rightbar-empty">{t('common.loading')}</div>
           ) : fileError ? (

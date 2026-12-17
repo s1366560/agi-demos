@@ -21,7 +21,7 @@ const displayName = (file: WorkspaceChangeDto) =>
 
 export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
   const { changes, selectedKey: selectedPath, setSelectedKey: setSelectedPath, busyKey: busyPath,
-    load, revert, deliverables, error } = useChanges(sdk);
+    load, revert, deliverables, inspection } = useChanges(sdk);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
@@ -52,7 +52,6 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
 
   return (
     <Panel className="workspace-body panel-stack">
-      {error && <div role="alert" className="pill err">{error}</div>}
       {statusMsg && (
         <div>
           <span className="pill ok">{statusMsg}</span>
@@ -81,7 +80,13 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
           </div>
         </div>
 
-        {changes.length === 0 ? (
+        {inspection === 'unavailable' ? (
+          <div className="empty-state">{sdk.ui.translate('rightbar.changes.workspaceRequired')}</div>
+        ) : inspection === 'failed' ? (
+          <div role="alert" className="empty-state">{sdk.ui.translate('rightbar.changes.failed')}</div>
+        ) : inspection === 'loading' ? (
+          <div role="status" className="empty-state">{sdk.ui.translate('common.loading')}</div>
+        ) : changes.length === 0 ? (
           <div className="empty-state">
             Working tree is clean. Edits made by the agent will appear here for line-by-line review
             or single-file revert.

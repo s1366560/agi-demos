@@ -1,12 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, Columns2, CopyX, GripHorizontal, History,
-  Maximize2, Minimize2, PanelBottom, PanelRight, Pin, PinOff, X, type LucideIcon,
+  List, Maximize2, Minimize2, PanelBottom, PanelRight, Pin, PinOff, X, type LucideIcon,
 } from 'lucide-react';
 import type { RightbarLocation } from '@agistack/plugin-ui-sdk';
 import { clamp, type Bounds, type Tab } from './layout';
 import { Seat } from './Panels';
-import { EntryIcon, tabName, Tool, useDrag, useWorkspace } from './ui';
+import { EntryIcon, tabName, Tool, useDrag, useWorkspace, type Popup } from './ui';
 
 export function fit(bounds: Bounds) {
   const width = clamp(bounds.width, 300, window.innerWidth);
@@ -67,21 +67,21 @@ export function Floating({ tab, order }: { tab: Tab; order: number }) {
   </section>;
 }
 
-export function Menu({ x, y, id }: { x: number; y: number; id?: string }) {
-  const { entries, layout, model, menu, t } = useWorkspace();
-  const [history, setHistory] = useState(false);
+export function Menu({ x, y, id, region }: Popup) {
+  const { entries, layout, model, menu, t, mobile } = useWorkspace();
+  const [section, setSection] = useState<'actions' | 'history' | 'tabs'>('actions');
   const ref = useRef<HTMLDivElement>(null);
   const close = () => menu(null);
   const tab = layout.tabs.find(item => item.id === id);
   const entry = tab && entries.get(tab.entryId);
-  const local = layout.tabs.filter(item => item.location === tab?.location);
+  const local = layout.tabs.filter(item => item.location === region);
   const index = local.indexOf(tab!);
   useLayoutEffect(() => {
     const popup = ref.current!;
     const original = document.activeElement;
     popup.style.left = clamp(x, 8, window.innerWidth - popup.offsetWidth - 8) + 'px';
     popup.style.top = clamp(y, 8, window.innerHeight - popup.offsetHeight - 8) + 'px';
-    popup.querySelector('button')?.focus();
+    popup.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     const dismiss = (event: PointerEvent) => {
       if (!popup.contains(event.target as Node)) menu(null);
     };
@@ -90,7 +90,7 @@ export function Menu({ x, y, id }: { x: number; y: number; id?: string }) {
       document.removeEventListener('pointerdown', dismiss, true);
       if (original instanceof HTMLElement && original.isConnected && popup.contains(document.activeElement)) original.focus();
     };
-  }, [x, y, history, menu]);
+  }, [x, y, section, menu]);
 
   const action = (label: string, Icon: LucideIcon, run: () => void, key: string, disabled = false) =>
     <button type="button" role="menuitem" key={key} disabled={disabled} data-testid={'rightbar-' + key}
@@ -110,13 +110,11 @@ export function Menu({ x, y, id }: { x: number; y: number; id?: string }) {
       const current = items.indexOf(event.target as HTMLButtonElement);
       items[(current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
     }}>
-    {!history && tab && <>
+    {section === 'actions' && tab && <>
       {move(t.float, ArrowUpRight, 'float')}
       {move(t.rightDock, PanelRight, 'right')}
       {move(t.bottomDock, PanelBottom, 'bottom')}
-      {tab.location !== 'float' && action(t.side, Columns2, () => {
-        if (tab.location !== 'float') model.split(tab.location, tab.id);
-      }, 'split-tab', local.length < 2)}
+      {!mobile && action(t.side, Columns2, () => model.split(region, tab.id), 'split-tab', local.length < 2)}
       {local.length > 1 && <>
         {action(t.moveLeft, ArrowLeft, () => model.moveTab(tab.id, tab.location, local[index - 1].id),
           'reorder-left', index < 1)}
@@ -128,11 +126,25 @@ export function Menu({ x, y, id }: { x: number; y: number; id?: string }) {
       {action(t.closeOthers, CopyX, () => model.closeOthers(tab.id), 'close-others', local.length < 2)}
       <hr />
     </>}
-    <button type="button" role="menuitem" aria-expanded={history} data-testid="rightbar-history"
-      onClick={() => setHistory(!history)}>
+    {section !== 'history' && local.length > 0 &&
+      <button type="button" role="menuitem" aria-expanded={section === 'tabs'} data-testid="rightbar-switch"
+        onClick={() => setSection(section === 'tabs' ? 'actions' : 'tabs')}>
+        <List size={14} /><span className="rb-label">{t.switchTab}</span><ChevronDown size={13} />
+      </button>}
+    {section === 'tabs' && local.map(item => {
+      const source = entries.get(item.entryId);
+      const label = tabName(item, source);
+      return <button type="button" key={item.id} role="menuitem" aria-current={item.id === layout[region].active}
+        title={typeof item.params?.path === 'string' ? item.params.path : label}
+        onClick={() => { model.focusTab(item.id); close(); }}>
+        <EntryIcon entry={source} size={14} /><span className="rb-label">{label}</span>
+      </button>;
+    })}
+    {section !== 'tabs' && <button type="button" role="menuitem" aria-expanded={section === 'history'}
+      data-testid="rightbar-history" onClick={() => setSection(section === 'history' ? 'actions' : 'history')}>
       <History size={14} /><span className="rb-label">{t.recent}</span><ChevronDown size={13} />
-    </button>
-    {history && (!layout.closed.length ? <p>{t.emptyHistory}</p> :
+    </button>}
+    {section === 'history' && (!layout.closed.length ? <p>{t.emptyHistory}</p> :
       layout.closed.map(item => action(tabName(item, entries.get(item.entryId)), History,
         () => model.reopen(item.id), 'reopen-' + item.id, !entries.has(item.entryId))))}
   </div>;
