@@ -29,7 +29,7 @@ export interface Panel {
 export interface Layout {
   right: Panel;
   bottom: Panel;
-  recent: Region;
+  recent: RightbarLocation;
   fullscreen: boolean;
   width: number;
   height: number;

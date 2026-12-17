@@ -65,9 +65,15 @@ function useShortcuts(model: DockModel) {
 }
 
 function visibility(layout: Layout, mobile: boolean) {
-  const right = layout.right.open && (!mobile || !layout.bottom.open || layout.recent === 'right');
-  const bottom = layout.bottom.open && !layout.fullscreen && (!mobile || !right);
-  return { right, bottom };
+  const floats = layout.tabs.filter(tab => tab.location === 'float');
+  const right = layout.right.open;
+  const bottom = layout.bottom.open && !layout.fullscreen;
+  if (!mobile) return { right, bottom, floats };
+  if (floats.length && (layout.recent === 'float' || (!right && !bottom))) {
+    return { right: false, bottom: false, floats: floats.slice(-1) };
+  }
+  const showRight = right && (!bottom || layout.recent !== 'bottom');
+  return { right: showRight, bottom: bottom && !showRight, floats: [] };
 }
 
 function surface(children: ReactNode, target: HTMLElement, key: string) {
@@ -88,8 +94,7 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
   const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
   const { locale } = useI18n();
   const mobile = port.compact || viewport[0] < 768;
-  const floats = layout.tabs.filter(tab => tab.location === 'float');
-  const show = mobile && floats.length ? { right: false, bottom: false } : visibility(layout, mobile);
+  const show = visibility(layout, mobile);
   const right = mobile ? port.overlay : port.right;
   const bottom = mobile ? port.overlay : port.bottom;
   const bottomHeight = show.bottom && !mobile ? Math.min(layout.height, Math.floor(viewport[1] * 0.72)) : 0;
@@ -114,7 +119,7 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
     const entry = byId.get(tab.entryId);
     if (!entry?.locations.includes(tab.location)) return null;
     const region = tab.location;
-    const visible = region === 'float' ? !!port.overlay && (!mobile || floats.at(-1) === tab) :
+    const visible = region === 'float' ? !!port.overlay && (!mobile || show.floats[0] === tab) :
       show[region] && !!(region === 'right' ? right : bottom) &&
       (layout[region].active === tab.id || (!mobile && layout[region].side === tab.id));
     if (!visible && !entry.keep_mounted) return null;
@@ -139,8 +144,7 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
     {show.right && right && surface(<Panel region="right" />, right, 'right')}
     {show.bottom && bottom && surface(<Panel region="bottom" />, bottom, 'bottom')}
     {port.overlay && surface(<>
-      {floats.map((tab, index) => !mobile || tab === floats.at(-1)
-        ? <Floating key={tab.id} tab={tab} order={index} /> : null)}
+      {show.floats.map((tab, index) => <Floating key={tab.id} tab={tab} order={index} />)}
       {popup && <Menu {...popup} />}
     </>, port.overlay, 'overlay')}
     {contents}

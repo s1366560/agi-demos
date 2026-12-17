@@ -93,7 +93,7 @@ export function loadLayout(identity: string, session: string | null): Layout {
   };
   return {
     tabs, closed: [], right: panel('right'), bottom: panel('bottom'),
-    recent: raw?.recent === 'bottom' ? 'bottom' : 'right',
+    recent: raw?.recent === 'bottom' || raw?.recent === 'float' ? raw.recent : 'right',
     width: numeric(raw?.width ?? read('agistack.layout.rightWidth'), 460, 300, 8192),
     height: numeric(raw?.height, 288, 156, 8192),
     fullscreen: false,

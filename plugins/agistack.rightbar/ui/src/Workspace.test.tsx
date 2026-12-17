@@ -196,3 +196,27 @@ it('switches to a visible bottom tool and back when host space forces a compact 
   compact(false);
   expect(right.getByTestId('rightbar-guide')).toBeVisible();
 });
+
+it('reveals the latest resource on compact screens even with an open floating window', () => {
+  const { nav, compact, right, overlay } = setup();
+  let floating!: string;
+  act(() => { floating = nav.openTab({ entryId: notes.id, location: 'float' })!; });
+  compact(true);
+  const draft = overlay.getByLabelText(notes.id);
+  expect(draft).toBeVisible();
+  let preview!: string;
+  act(() => { preview = nav.openResource({ entryId: files.id, contentId: 'example.ts' })!; });
+  expect(overlay.getByLabelText(files.id)).toBeVisible();
+  expect(overlay.queryByTestId('rightbar-window')).toBeNull();
+  expect(draft).toHaveAttribute('data-visible', 'false');
+  act(() => nav.focusTab(floating));
+  expect(overlay.getByLabelText(notes.id)).toBe(draft);
+  act(() => { nav.openTab({ entryId: shell.id }); });
+  expect(overlay.getByLabelText(shell.id)).toBeVisible();
+  expect(overlay.queryByTestId('rightbar-window')).toBeNull();
+  act(() => nav.focusTab(preview));
+  expect(overlay.getByLabelText(files.id)).toBeVisible();
+  compact(false);
+  expect(right.getByLabelText(files.id)).toBeVisible();
+  expect(overlay.getByLabelText(notes.id)).toBe(draft);
+});

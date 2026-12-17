@@ -22,8 +22,8 @@ function select(layout: Layout, region: Region, id: string, split = false): Layo
 
 function reveal(layout: Layout, tab: Tab): Layout {
   if (tab.location !== 'float') return select(layout, tab.location, tab.id);
-  if (layout.tabs.at(-1) === tab) return layout;
-  return { ...layout, tabs: [...layout.tabs.filter(t => t !== tab), tab] };
+  if (layout.tabs.at(-1) === tab && layout.recent === 'float') return layout;
+  return { ...layout, recent: 'float', tabs: [...layout.tabs.filter(t => t !== tab), tab] };
 }
 
 /** One instance per mounted session. Navigation always returns the allocated id synchronously. */
