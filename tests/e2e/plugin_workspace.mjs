@@ -117,7 +117,9 @@ async function terminal(host, revision) {
   const socket = await connectRawWs(url,{headers:host.authHeaders()});
   try {
     socket.sendJson({type:'resize', cols:80, rows:24});
-    socket.sendJson({type:'input', data:'cat probe.txt\r'});
+    // The host has both credentials. Check presence without reading either value.
+    const clean = 'test -z "${AGISTACK_IPC_SECRET+x}${AGISTACK_BROWSER_BRIDGE_TOKEN+x}"';
+    socket.sendJson({type:'input', data:`sh -c '${clean} && cat probe.txt'\r`});
     await socket.waitForJson(frame => frame.type === 'output' && frame.data.includes('alpha-result'), 12000);
   } finally {
     await socket.close();
