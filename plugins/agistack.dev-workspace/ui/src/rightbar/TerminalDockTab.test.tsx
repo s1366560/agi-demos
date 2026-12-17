@@ -114,7 +114,9 @@ it('never binds a late create result into a different session', async () => {
 it('does not start a shell for a missing persisted PTY', async () => {
   const { tab, fetch, terminal } = setup();
   render(tab('s2', 'missing'));
-  expect(await screen.findByRole('status')).toHaveTextContent('terminal.missing');
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('terminal.missing'));
   expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0][0]).toBe('/terminals?session_id=s2');
+  expect(fetch.mock.calls[0][1]?.method).toBeUndefined();
   expect(terminal).not.toHaveBeenCalled();
 });
