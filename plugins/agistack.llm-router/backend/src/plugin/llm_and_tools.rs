@@ -84,7 +84,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let committed_gen = Arc::new(AtomicU64::new(1));
         let rebind_commit_lock = Arc::new(Mutex::new(()));
 
-        let network = super::llm_network::NetworkSettings::load(host).await;
         let initial_settings = host.settings_get();
         let validation_registry = Arc::clone(&self.models_registry);
         host.register_settings_validator(move |settings| {
@@ -136,7 +135,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             boot_api_key,
             HostModelBuildContext {
                 host,
-                network: &network.policy,
                 image_resolver: self.image_resolver.clone(),
                 catalog: &catalog,
                 allow_loopback,
@@ -235,7 +233,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let resolver = self.image_resolver.clone();
         let host_for_cb = host.clone();
 
-        let network_cb = network.policy.clone();
         let bound_cb = bound_endpoint.clone();
         host.on_settings_update(move |previous, val| {
             if previous.get("catalog_url") != val.get("catalog_url") {
@@ -294,7 +291,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let reg = Arc::clone(&registry_cb);
             let res = resolver.clone();
             let h = host_for_cb.clone();
-            let policy = network_cb.clone();
             let bound_async = bound_cb.clone();
             let meta_async = Arc::clone(&meta_cb);
             let base_async = Arc::clone(&active_base_cb);
@@ -316,7 +312,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                     fresh_key.as_deref(),
                     HostModelBuildContext {
                         host: &h,
-                        network: &policy,
                         image_resolver: res,
                         catalog: &catalog,
                         allow_loopback,
@@ -398,7 +393,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
 
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
         let deps = LlmRouteDeps {
-            network,
             bound_endpoint,
             active_meta,
             active_base_url,
@@ -410,7 +404,6 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             allow_loopback,
         };
         bot_ports::register_model(host, deps.clone())?;
-        super::llm_network::register(host, &deps)?;
         register_llm_routes(host, deps, is_cloud)?;
 
         Ok(())

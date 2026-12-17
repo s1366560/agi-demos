@@ -133,6 +133,16 @@ pub(super) fn cloud_superadmin(kernel: &HostKernel) -> PrincipalContext {
 
 #[tokio::test]
 async fn cloud_llm_blocks_loopback_and_private_ssrf_for_openai_compatible_and_anthropic() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            cloud_llm_blocks_loopback_and_private_ssrf_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn cloud_llm_blocks_loopback_and_private_ssrf_inner() {
     let (_dir, kernel, _pm) = boot_llm_router("cloud").await;
     let (mock_base, hits, srv) = spawn_mock_models_server(&["local-model"]).await;
     let superadmin = cloud_superadmin(&kernel);
@@ -222,6 +232,16 @@ async fn cloud_llm_blocks_loopback_and_private_ssrf_for_openai_compatible_and_an
 #[tokio::test]
 async fn desktop_and_headless_llm_allow_loopback_for_openai_and_anthropic_but_still_block_metadata()
 {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            desktop_and_headless_llm_allow_loopback_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn desktop_and_headless_llm_allow_loopback_inner() {
     for profile in ["desktop", "headless"] {
         let (_dir, kernel, _pm) = boot_llm_router(profile).await;
         let (mock_base, hits, srv) =
@@ -344,6 +364,16 @@ async fn desktop_and_headless_llm_allow_loopback_for_openai_and_anthropic_but_st
 
 #[tokio::test]
 async fn mcp_blocks_loopback_http_and_ws_in_both_desktop_and_cloud_profiles() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            mcp_blocks_loopback_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn mcp_blocks_loopback_inner() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));

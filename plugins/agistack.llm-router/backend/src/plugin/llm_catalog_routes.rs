@@ -113,7 +113,6 @@ pub fn register_llm_routes(
                             body.base_url.as_deref(),
                             body.api_key.as_deref(),
                             HostModelBuildContext {
-                                network: &d_c.network.policy,
                                 host: &h,
                                 image_resolver: d_c.image_resolver.clone(),
                                 catalog: &catalog,
@@ -187,7 +186,6 @@ pub fn register_llm_routes(
                         })
                         .unwrap_or_default();
 
-                    let cfg = super::llm_network::bind_known_probe(&h, &d_c, &prov_id, cfg).await;
                     match probe_provider_models(&cfg).await {
                         Ok(live_models) => {
                             let verified = !live_models.is_empty();

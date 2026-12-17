@@ -5,7 +5,6 @@ mod llm_and_tools;
 mod llm_catalog_config_routes;
 mod llm_catalog_dto;
 mod llm_catalog_routes;
-mod llm_network;
 pub mod llm_secrets;
 mod policy;
 pub use llm_and_tools::{LlmRouterFactory, LlmRouterPlugin, LLM_PLUGIN_ID};

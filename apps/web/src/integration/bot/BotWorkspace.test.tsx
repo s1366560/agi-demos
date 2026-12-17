@@ -546,7 +546,7 @@ describe('Bot operation recovery', () => {
     expect(screen.queryByRole('button', {name:'Retry'})).toBeNull();
   });
 
-  it('offers network diagnostics through the trusted models settings view', async () => {
+  it('offers network diagnostics through the global network settings view', async () => {
     const { sdk } = setup({
       tasks:[task({state:'failed',failure:{domain:'model',code:'SSRF_DENIED',severity:'error',effect:'none',diagnostic_id:'diag1',actions:['open_settings']}})],
       messages:[{...message,type:'task.failed',payload:{...message.payload,text:'internal diagnostic'}}],
@@ -554,7 +554,7 @@ describe('Bot operation recovery', () => {
     const open=vi.fn();
     render(<BotWorkspace sdk={sdk} host={{onOpenSettings:open}} />);
     fireEvent.click(await screen.findByRole('button',{name:'Check network settings'}));
-    expect(open).toHaveBeenCalledWith('models',{viewId:'agistack.llm-router:models-config',tab:'network',params:{diagnosticId:'diag1'}});
+    expect(open).toHaveBeenCalledWith('network');
     expect(screen.queryByText('internal diagnostic')).toBeNull();
   });
 });

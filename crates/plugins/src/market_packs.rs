@@ -37,7 +37,7 @@ pub(crate) fn official_remote(
         .ok_or("missing release URL")?;
     let parsed = crate::market_index::transport::web_url(
         url,
-        &agistack_net_guard::NetGuardPolicy::strict(),
+        &agistack_net_guard::NetGuardPolicy::global(),
     )?;
     let hash = version.sha256.as_deref().ok_or("missing release digest")?;
     let hash = hash.strip_prefix("sha256:").unwrap_or(hash);

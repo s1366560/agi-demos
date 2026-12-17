@@ -22,14 +22,7 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       onSelectSession={(sid) => void agentRuntime.selectAndHydrate(sid)}
       onReloadWorkspace={workspace?.reload}
       onOpenCommandPalette={host.onOpenCommandPalette}
-      onOpenModelsSettings={(error) => host.onOpenSettings('models', error ? {
-        viewId: 'agistack.llm-router:models-config',
-        tab: 'network',
-        params: {
-          diagnosticId: error.diagnostic_id,
-          ...(error.provider && error.provider !== 'unknown' ? { provider: error.provider } : {}),
-        },
-      } : undefined)}
+      onOpenModelsSettings={(error) => host.onOpenSettings(error ? 'network' : 'models')}
       onOpenFile={host.onOpenFile}
       onOpenChanges={host.onOpenChanges}
       sidebarOpen={host.sidebarOpen}

@@ -2,7 +2,37 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::policy::host_matches_pattern;
 use crate::{NetGuardError, NetGuardPolicy};
+
+/// Check `blocked_hosts` (deny takes precedence) and `allowed_hosts` (if non-empty).
+pub(crate) fn validate_host_lists(
+    host: &str,
+    policy: &NetGuardPolicy,
+) -> Result<(), NetGuardError> {
+    if policy
+        .blocked_hosts
+        .iter()
+        .any(|pat| host_matches_pattern(host, pat))
+    {
+        return Err(NetGuardError::BlockedHost {
+            host: host.to_string(),
+            reason: "host matched blocklist",
+        });
+    }
+    if !policy.allowed_hosts.is_empty()
+        && !policy
+            .allowed_hosts
+            .iter()
+            .any(|pat| host_matches_pattern(host, pat))
+    {
+        return Err(NetGuardError::BlockedHost {
+            host: host.to_string(),
+            reason: "host not in allowlist",
+        });
+    }
+    Ok(())
+}
 
 /// Validate a domain hostname before DNS resolution.
 ///
@@ -20,10 +50,13 @@ pub fn validate_hostname(domain: &str, policy: &NetGuardPolicy) -> Result<(), Ne
         });
     }
 
-    if normalized == "metadata.google.internal"
-        || normalized == "metadata.goog"
-        || normalized == "instance-data"
-        || normalized.ends_with(".internal")
+    validate_host_lists(&normalized, policy)?;
+
+    if !policy.allow_special_ips
+        && (normalized == "metadata.google.internal"
+            || normalized == "metadata.goog"
+            || normalized == "instance-data"
+            || normalized.ends_with(".internal"))
     {
         return Err(NetGuardError::BlockedHost {
             host: domain.to_string(),
@@ -69,6 +102,34 @@ pub fn validate_ipv4(v4: Ipv4Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
         };
     }
 
+    // RFC 1918 private networks: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
+    if v4.is_private() {
+        return if policy.allow_private_ips {
+            Ok(())
+        } else {
+            Err(NetGuardError::BlockedIp {
+                ip,
+                reason: "RFC1918 private address",
+            })
+        };
+    }
+
+    // Benchmarking / synthetic DNS 198.18.0.0/15 (RFC 2544).
+    if crate::is_synthetic_ip(ip) {
+        return if policy.allow_synthetic_dns {
+            Ok(())
+        } else {
+            Err(NetGuardError::BlockedIp {
+                ip,
+                reason: "benchmarking address (198.18.0.0/15)",
+            })
+        };
+    }
+
+    if policy.allow_special_ips {
+        return Ok(());
+    }
+
     // Unspecified / "This network" 0.0.0.0/8 (RFC 1122 / RFC 6890).
     if a == 0 {
         return Err(NetGuardError::BlockedIp {
@@ -93,18 +154,6 @@ pub fn validate_ipv4(v4: Ipv4Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
         });
     }
 
-    // RFC 1918 private networks: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
-    if v4.is_private() {
-        return if policy.allow_private_ips {
-            Ok(())
-        } else {
-            Err(NetGuardError::BlockedIp {
-                ip,
-                reason: "RFC1918 private address",
-            })
-        };
-    }
-
     // IETF Protocol Assignments 192.0.0.0/24 (RFC 6890).
     if a == 192 && b == 0 && c == 0 {
         return Err(NetGuardError::BlockedIp {
@@ -126,14 +175,6 @@ pub fn validate_ipv4(v4: Ipv4Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
         return Err(NetGuardError::BlockedIp {
             ip,
             reason: "6to4 relay anycast address (192.88.99.0/24)",
-        });
-    }
-
-    // Benchmarking 198.18.0.0/15 (RFC 2544).
-    if crate::is_synthetic_ip(ip) {
-        return Err(NetGuardError::BlockedIp {
-            ip,
-            reason: "benchmarking address (198.18.0.0/15)",
         });
     }
 
@@ -173,19 +214,47 @@ pub fn validate_ipv6(v6: Ipv6Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
         };
     }
 
-    // Unspecified ::.
-    if v6.is_unspecified() {
-        return Err(NetGuardError::BlockedIp {
-            ip,
-            reason: "IPv6 unspecified address (::)",
-        });
-    }
-
     // IPv4-mapped IPv6 ::ffff:0:0/96 -- recursively apply exact IPv4 rules.
     if let Some(v4) = v6.to_ipv4_mapped() {
         return validate_ipv4(v4, policy).map_err(|err| match err {
             NetGuardError::BlockedIp { reason, .. } => NetGuardError::BlockedIp { ip, reason },
             other => other,
+        });
+    }
+
+    // AWS IPv6 IMDS fd00:ec2::254 (controlled by allow_special_ips, never allow_private_ips).
+    if seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254] {
+        return if policy.allow_special_ips {
+            Ok(())
+        } else {
+            Err(NetGuardError::BlockedIp {
+                ip,
+                reason: "AWS IPv6 metadata address (fd00:ec2::254)",
+            })
+        };
+    }
+
+    // Unique Local Address (ULA, RFC 4193) fc00::/7.
+    if (seg[0] & 0xfe00) == 0xfc00 {
+        return if policy.allow_private_ips {
+            Ok(())
+        } else {
+            Err(NetGuardError::BlockedIp {
+                ip,
+                reason: "IPv6 unique local address (fc00::/7)",
+            })
+        };
+    }
+
+    if policy.allow_special_ips {
+        return Ok(());
+    }
+
+    // Unspecified ::.
+    if v6.is_unspecified() {
+        return Err(NetGuardError::BlockedIp {
+            ip,
+            reason: "IPv6 unspecified address (::)",
         });
     }
 
@@ -227,26 +296,6 @@ pub fn validate_ipv6(v6: Ipv6Addr, policy: &NetGuardPolicy) -> Result<(), NetGua
             ip,
             reason: "Teredo address (2001::/32)",
         });
-    }
-
-    // AWS IPv6 IMDS fd00:ec2::254 (blocked unconditionally, even if allow_private_ips is set).
-    if seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254] {
-        return Err(NetGuardError::BlockedIp {
-            ip,
-            reason: "AWS IPv6 metadata address (fd00:ec2::254)",
-        });
-    }
-
-    // Unique Local Address (ULA, RFC 4193) fc00::/7.
-    if (seg[0] & 0xfe00) == 0xfc00 {
-        return if policy.allow_private_ips {
-            Ok(())
-        } else {
-            Err(NetGuardError::BlockedIp {
-                ip,
-                reason: "IPv6 unique local address (fc00::/7)",
-            })
-        };
     }
 
     // Link-Local Unicast fe80::/10 (RFC 4291).

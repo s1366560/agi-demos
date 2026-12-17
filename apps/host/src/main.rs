@@ -449,6 +449,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .with_cors_origins(profile_cfg.host.cors_origins.clone());
             state.project_id = project_id;
+            state
+                .network_policy
+                .load_from_storage(&kernel, cli.profile.as_str())
+                .await;
 
             if cli.profile == HostProfile::Desktop {
                 if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {

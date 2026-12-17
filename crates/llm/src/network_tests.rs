@@ -54,33 +54,39 @@ fn settings_are_live_on_existing_clients_and_exactly_scoped() {
 
 #[tokio::test]
 async fn blocked_targets_produce_only_a_controlled_diagnostic() {
-    for raw in [
-        "http://127.0.0.1/secret",
-        "https://198.18.0.97/?key=secret",
-        "https://metadata.google.internal/secret",
-    ] {
-        let cfg = LlmProviderConfig::openai_compatible(raw, "", "fixture")
-            .with_network_policy("custom", &NetworkPolicy::default());
-        let err = probe_provider_models(&cfg).await.unwrap_err();
-        let CoreError::ModelNetwork(report) = err else {
-            panic!("unexpected error type")
-        };
-        assert_eq!(report.code, "denied");
-        assert_eq!(report.provider, "custom");
-        assert!(report.diagnostic_id.starts_with("NET-"));
-        assert_eq!(report.diagnostic_id.len(), 20);
-        assert!(!report.to_string().contains("secret"));
-        assert_eq!(diagnose_network(raw, false).await.kind, "denied");
-    }
-    assert_eq!(
-        diagnose_network("http://127.0.0.1", true).await.kind,
-        "local"
-    );
-    assert_eq!(
-        diagnose_network("https://8.8.8.8", false).await.kind,
-        "public"
-    );
-    assert_eq!(diagnose_network("not a url", false).await.kind, "invalid");
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            for raw in [
+                "http://127.0.0.1/secret",
+                "https://198.18.0.97/?key=secret",
+                "https://metadata.google.internal/secret",
+            ] {
+                let cfg = LlmProviderConfig::openai_compatible(raw, "", "fixture")
+                    .with_network_policy("custom", &NetworkPolicy::default());
+                let err = probe_provider_models(&cfg).await.unwrap_err();
+                let CoreError::ModelNetwork(report) = err else {
+                    panic!("unexpected error type")
+                };
+                assert_eq!(report.code, "denied");
+                assert_eq!(report.provider, "custom");
+                assert!(report.diagnostic_id.starts_with("NET-"));
+                assert_eq!(report.diagnostic_id.len(), 20);
+                assert!(!report.to_string().contains("secret"));
+                assert_eq!(diagnose_network(raw, false).await.kind, "denied");
+            }
+            assert_eq!(
+                diagnose_network("http://127.0.0.1", true).await.kind,
+                "local"
+            );
+            assert_eq!(
+                diagnose_network("https://8.8.8.8", false).await.kind,
+                "public"
+            );
+            assert_eq!(diagnose_network("not a url", false).await.kind, "invalid");
+        },
+    )
+    .await;
 }
 
 #[test]

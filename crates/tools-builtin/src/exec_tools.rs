@@ -356,7 +356,7 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
     let args: WebFetchArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid web_fetch args: {e}")))?;
     let cap = args.max_bytes.clamp(1024, 256 * 1024);
-    let policy = NetGuardPolicy::strict()
+    let policy = NetGuardPolicy::global()
         .with_timeout(Duration::from_secs(20))
         .with_connect_timeout(Duration::from_secs(10))
         .with_max_response_bytes(cap);
@@ -526,37 +526,43 @@ mod tests {
 
     #[tokio::test]
     async fn red_team_web_fetch_blocks_loopback_and_cloud_metadata_ssrf() {
-        for bad in [
-            "http://127.0.0.1:8000/health",
-            "http://localhost:8000/secret",
-            "http://localhost./secret",
-            "http://[::1]:8000/secret",
-            "http://[::ffff:127.0.0.1]:8000/secret",
-            "http://[::ffff:169.254.169.254]/latest/meta-data/",
-            "http://0.0.0.0/secret",
-            "http://0.1.2.3/secret",
-            "http://10.0.0.1/internal",
-            "http://172.16.0.1/internal",
-            "http://192.168.1.1/internal",
-            "http://100.64.0.1/internal",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://224.0.0.1/multicast",
-            "http://[fc00::1]/ula",
-            "http://[fe80::1]/link-local",
-            "http://[fd00:ec2::254]/latest/meta-data/",
-            "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
-            "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
-            "http://metadata.google.internal/computeMetadata/v1/",
-            "http://metadata.google.internal./computeMetadata/v1/",
-            "file:///etc/passwd",
-        ] {
-            let err = tool_web_fetch(&json!({ "url": bad }).to_string())
-                .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("SSRF_DENIED"),
-                "expected SSRF_DENIED for {bad}, got {err}"
-            );
-        }
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                for bad in [
+                    "http://127.0.0.1:8000/health",
+                    "http://localhost:8000/secret",
+                    "http://localhost./secret",
+                    "http://[::1]:8000/secret",
+                    "http://[::ffff:127.0.0.1]:8000/secret",
+                    "http://[::ffff:169.254.169.254]/latest/meta-data/",
+                    "http://0.0.0.0/secret",
+                    "http://0.1.2.3/secret",
+                    "http://10.0.0.1/internal",
+                    "http://172.16.0.1/internal",
+                    "http://192.168.1.1/internal",
+                    "http://100.64.0.1/internal",
+                    "http://169.254.169.254/latest/meta-data/",
+                    "http://224.0.0.1/multicast",
+                    "http://[fc00::1]/ula",
+                    "http://[fe80::1]/link-local",
+                    "http://[fd00:ec2::254]/latest/meta-data/",
+                    "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
+                    "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
+                    "http://metadata.google.internal/computeMetadata/v1/",
+                    "http://metadata.google.internal./computeMetadata/v1/",
+                    "file:///etc/passwd",
+                ] {
+                    let err = tool_web_fetch(&json!({ "url": bad }).to_string())
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        err.to_string().contains("SSRF_DENIED"),
+                        "expected SSRF_DENIED for {bad}, got {err}"
+                    );
+                }
+            },
+        )
+        .await;
     }
 }

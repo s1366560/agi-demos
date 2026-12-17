@@ -8,6 +8,7 @@ pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod contracts_profile;
 pub mod dynamic_router;
+pub mod network_policy;
 mod plugin_events;
 mod recovery;
 pub mod routes;
@@ -19,6 +20,7 @@ pub mod state;
 pub mod ws;
 pub mod ws_ticket;
 
+pub use network_policy::HostNetworkPolicyManager;
 pub use routes::build_router;
 pub use state::{ApiState, HostWsRegistry, PluginWsHandler, WsAuthOutcome};
 pub use ws_ticket::WsTicketStore;

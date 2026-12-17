@@ -7,6 +7,7 @@
 
 pub mod http;
 pub mod ip;
+pub mod policy;
 pub mod ws;
 
 use std::net::{IpAddr, SocketAddr};
@@ -20,6 +21,10 @@ pub use http::{
     read_response_text_strict, BoundedBody, ValidatedHttpClient,
 };
 pub use ip::{validate_hostname, validate_ip, validate_ipv4, validate_ipv6};
+pub use policy::{
+    global_policy_config, reset_global_policy, set_global_policy, with_global_policy_async,
+    GlobalNetworkPolicyConfig, NetworkPolicyMode, PolicyTestOutcome, ScopedGlobalPolicyGuard,
+};
 pub use reqwest;
 #[cfg(feature = "ws")]
 pub use tokio_tungstenite;
@@ -28,44 +33,82 @@ pub use ws::connect_tcp_pinned;
 #[cfg(feature = "ws")]
 pub use ws::connect_ws_pinned;
 
-const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const DEFAULT_TIMEOUT_SECS: u64 = 20;
-const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 20;
+pub(crate) const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 
 /// Security and transport bounds applied to every outbound HTTP or WebSocket request.
 #[derive(Debug, Clone)]
 pub struct NetGuardPolicy {
     pub allow_loopback: bool,
     pub allow_private_ips: bool,
+    pub allow_synthetic_dns: bool,
+    pub allow_special_ips: bool,
     pub max_response_bytes: usize,
     pub timeout: Duration,
     pub connect_timeout: Duration,
     pub follow_redirects: bool,
+    pub allow_system_proxy: bool,
     pub user_agent: Option<String>,
     /// Optional exact HTTPS host for trusted 198.18.0.0/15 DNS proxies.
     pub synthetic_dns_host: Option<String>,
+    /// Optional host allowlist (empty = unrestricted; non-empty = only matching hosts allowed).
+    pub allowed_hosts: Vec<String>,
+    /// Optional host blocklist (checked before allowlist; matching hosts are always denied).
+    pub blocked_hosts: Vec<String>,
 }
 
 impl Default for NetGuardPolicy {
     fn default() -> Self {
-        Self::strict()
+        Self::global()
     }
 }
 
 impl NetGuardPolicy {
-    /// Fail-closed default policy: blocks loopback, RFC1918/ULA private networks,
-    /// link-local/cloud metadata, CGNAT, tunneling ranges, and HTTP redirects.
+    /// Build a policy from the live process-wide global network security policy.
+    ///
+    /// By default (unless customized by the user/Host), this is [`Self::unrestricted`].
+    pub fn global() -> Self {
+        global_policy_config().to_net_guard_policy()
+    }
+
+    /// Unrestricted policy: allows loopback, private IPs, synthetic DNS, special IPs,
+    /// HTTP redirects, and system proxies, with no host allowlist/blocklist.
+    pub fn unrestricted() -> Self {
+        GlobalNetworkPolicyConfig::unrestricted().to_net_guard_policy()
+    }
+
+    /// Fail-closed strict policy: blocks loopback, RFC1918/ULA private networks,
+    /// link-local/cloud metadata, CGNAT, tunneling ranges, synthetic DNS, HTTP redirects,
+    /// and system proxies.
     pub fn strict() -> Self {
         Self {
             allow_loopback: false,
             allow_private_ips: false,
+            allow_synthetic_dns: false,
+            allow_special_ips: false,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             connect_timeout: Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS),
             follow_redirects: false,
+            allow_system_proxy: false,
             user_agent: None,
             synthetic_dns_host: None,
+            allowed_hosts: Vec::new(),
+            blocked_hosts: Vec::new(),
         }
+    }
+
+    /// Returns true when no SSRF, host-list, redirect, or proxy restrictions are active.
+    pub fn is_unrestricted(&self) -> bool {
+        self.allow_loopback
+            && self.allow_private_ips
+            && self.allow_synthetic_dns
+            && self.allow_special_ips
+            && self.follow_redirects
+            && self.allow_system_proxy
+            && self.allowed_hosts.is_empty()
+            && self.blocked_hosts.is_empty()
     }
 
     pub fn with_allow_loopback(mut self, allow: bool) -> Self {
@@ -75,6 +118,16 @@ impl NetGuardPolicy {
 
     pub fn with_allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
+        self
+    }
+
+    pub fn with_allow_synthetic_dns(mut self, allow: bool) -> Self {
+        self.allow_synthetic_dns = allow;
+        self
+    }
+
+    pub fn with_allow_special_ips(mut self, allow: bool) -> Self {
+        self.allow_special_ips = allow;
         self
     }
 
@@ -98,10 +151,25 @@ impl NetGuardPolicy {
         self
     }
 
+    pub fn with_allow_system_proxy(mut self, allow: bool) -> Self {
+        self.allow_system_proxy = allow;
+        self
+    }
+
     /// Accept only a complete synthetic IPv4 answer for this exact HTTPS
     /// domain. IP literals, mixed answers and other hosts retain strict checks.
     pub fn with_synthetic_dns_host(mut self, host: impl Into<String>) -> Self {
         self.synthetic_dns_host = Some(host.into());
+        self
+    }
+
+    pub fn with_allowed_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allowed_hosts = hosts;
+        self
+    }
+
+    pub fn with_blocked_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.blocked_hosts = hosts;
         self
     }
 
@@ -216,9 +284,6 @@ fn validate_url_static_schemes(
     allowed_schemes: &[&str],
     policy: &NetGuardPolicy,
 ) -> Result<Url, NetGuardError> {
-    if policy.follow_redirects {
-        return Err(NetGuardError::RedirectsDisallowed);
-    }
     let parsed =
         Url::parse(raw_url.trim()).map_err(|e| NetGuardError::InvalidUrl(e.to_string()))?;
     if !allowed_schemes.contains(&parsed.scheme()) {
@@ -226,11 +291,63 @@ fn validate_url_static_schemes(
     }
     let host = parsed.host().ok_or(NetGuardError::MissingHost)?;
     match host {
-        Host::Ipv4(v4) => validate_ipv4(v4, policy)?,
-        Host::Ipv6(v6) => validate_ipv6(v6, policy)?,
+        Host::Ipv4(v4) => {
+            ip::validate_host_lists(&v4.to_string(), policy)?;
+            validate_ipv4(v4, policy)?;
+        }
+        Host::Ipv6(v6) => {
+            ip::validate_host_lists(&v6.to_string(), policy)?;
+            validate_ipv6(v6, policy)?;
+        }
         Host::Domain(domain) => validate_hostname(domain, policy)?,
     }
     Ok(parsed)
+}
+
+/// Evaluate whether `raw_url` (`http`/`https`/`ws`/`wss`) is permitted under `policy`.
+///
+/// Used by the Settings UI policy tester to give immediate feedback without issuing
+/// any outbound HTTP requests.
+pub async fn evaluate_url_policy(raw_url: &str, policy: &NetGuardPolicy) -> PolicyTestOutcome {
+    let url = match validate_url_static_schemes(raw_url, &["http", "https", "ws", "wss"], policy) {
+        Ok(url) => url,
+        Err(err) => {
+            return PolicyTestOutcome {
+                allowed: false,
+                reason: Some(err.to_string()),
+                resolved_addresses: Vec::new(),
+            };
+        }
+    };
+    if policy.is_unrestricted() || policy.allow_system_proxy {
+        let resolved_addresses = match url.host() {
+            Some(Host::Ipv4(v4)) => vec![v4.to_string()],
+            Some(Host::Ipv6(v6)) => vec![v6.to_string()],
+            _ => Vec::new(),
+        };
+        return PolicyTestOutcome {
+            allowed: true,
+            reason: None,
+            resolved_addresses,
+        };
+    }
+    match resolve_validated_url(url, policy).await {
+        Ok(target) => PolicyTestOutcome {
+            allowed: true,
+            reason: None,
+            resolved_addresses: target
+                .addrs()
+                .iter()
+                .take(8)
+                .map(|a| a.ip().to_string())
+                .collect(),
+        },
+        Err(err) => PolicyTestOutcome {
+            allowed: false,
+            reason: Some(err.to_string()),
+            resolved_addresses: Vec::new(),
+        },
+    }
 }
 
 async fn resolve_validated_url(
@@ -243,6 +360,7 @@ async fn resolve_validated_url(
 
     match url.host().ok_or(NetGuardError::MissingHost)? {
         Host::Ipv4(v4) => {
+            ip::validate_host_lists(&v4.to_string(), policy)?;
             validate_ipv4(v4, policy)?;
             Ok(ValidatedTarget {
                 url,
@@ -251,6 +369,7 @@ async fn resolve_validated_url(
             })
         }
         Host::Ipv6(v6) => {
+            ip::validate_host_lists(&v6.to_string(), policy)?;
             validate_ipv6(v6, policy)?;
             Ok(ValidatedTarget {
                 url,
@@ -317,8 +436,7 @@ pub fn synthetic_dns_domain(url: &Url) -> Option<&str> {
     Some(domain)
 }
 
-/// The IPv4 benchmarking block used by some local DNS proxies. It is
-/// always denied as a literal URL host, even when a DNS grant is present.
+/// The IPv4 benchmarking block used by some local DNS proxies.
 pub fn is_synthetic_ip(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, _, _]))
 }
@@ -334,7 +452,10 @@ fn validate_dns_answer(
             host: domain.to_owned(),
         });
     }
-    if addrs.iter().all(|a| is_synthetic_ip(a.ip())) && synthetic_dns_domain(url) == Some(domain) {
+    if !policy.allow_synthetic_dns
+        && addrs.iter().all(|a| is_synthetic_ip(a.ip()))
+        && synthetic_dns_domain(url) == Some(domain)
+    {
         return if policy
             .synthetic_dns_host
             .as_deref()
@@ -350,7 +471,8 @@ fn validate_dns_answer(
         .try_for_each(|addr| validate_ip(addr.ip(), policy))
     {
         if addrs.iter().any(|a| validate_ip(a.ip(), policy).is_ok())
-            || (addrs.iter().any(|a| is_synthetic_ip(a.ip()))
+            || (!policy.allow_synthetic_dns
+                && addrs.iter().any(|a| is_synthetic_ip(a.ip()))
                 && addrs.iter().any(|a| !is_synthetic_ip(a.ip())))
         {
             return Err(NetGuardError::MixedDns);

@@ -126,9 +126,11 @@ impl ModelsDevRegistry {
     }
 
     fn net_guard_policy(&self) -> NetGuardPolicy {
-        NetGuardPolicy::strict()
-            .with_allow_loopback(self.allow_loopback)
-            .with_connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        let mut base = NetGuardPolicy::global();
+        if self.allow_loopback {
+            base.allow_loopback = true;
+        }
+        base.with_connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
             .with_timeout(Duration::from_secs(MODELS_DEV_FETCH_TIMEOUT_SECS))
             .with_max_response_bytes(MODELS_DEV_MAX_RESPONSE_BYTES)
             .with_user_agent(concat!("agistack-llm/", env!("CARGO_PKG_VERSION")))
@@ -691,50 +693,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registry_blocks_loopback_and_metadata_ssrf_by_default() {
-        for bad in [
-            "http://127.0.0.1:8080",
-            "http://localhost:8080",
-            "http://169.254.169.254/latest/meta-data",
-            "http://10.0.0.1/catalog.json",
-            "http://[::ffff:127.0.0.1]:8080",
-        ] {
-            let reg = ModelsDevRegistry::new(None, Some(bad.to_string()));
-            let err = reg.refresh().await.unwrap_err();
-            assert!(
-                err.contains("SSRF_DENIED"),
-                "expected SSRF_DENIED for {bad}, got {err}"
-            );
-        }
+    async fn registry_blocks_loopback_and_metadata_ssrf_under_strict_policy() {
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                for bad in [
+                    "http://127.0.0.1:8080",
+                    "http://localhost:8080",
+                    "http://169.254.169.254/latest/meta-data",
+                    "http://10.0.0.1/catalog.json",
+                    "http://[::ffff:127.0.0.1]:8080",
+                ] {
+                    let reg = ModelsDevRegistry::new(None, Some(bad.to_string()));
+                    let err = reg.refresh().await.unwrap_err();
+                    assert!(
+                        err.contains("SSRF_DENIED"),
+                        "expected SSRF_DENIED for {bad}, got {err}"
+                    );
+                }
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn refresh_with_base_url_and_try_set_base_url_never_poison_stored_url_on_failure() {
-        let reg = ModelsDevRegistry::new(None, Some(DEFAULT_MODELS_DEV_BASE_URL.to_string()));
-        for bad in [
-            "http://127.0.0.1:8080",
-            "http://localhost:8080",
-            "http://169.254.169.254",
-            "file:///etc/passwd",
-        ] {
-            let set_err = reg.try_set_base_url(bad).unwrap_err();
-            assert!(
-                set_err.contains("SSRF_DENIED"),
-                "try_set_base_url must reject {bad} with SSRF_DENIED, got {set_err}"
-            );
-            reg.set_base_url(bad);
-            assert_eq!(reg.base_url(), DEFAULT_MODELS_DEV_BASE_URL);
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                let reg =
+                    ModelsDevRegistry::new(None, Some(DEFAULT_MODELS_DEV_BASE_URL.to_string()));
+                for bad in [
+                    "http://127.0.0.1:8080",
+                    "http://localhost:8080",
+                    "http://169.254.169.254",
+                    "file:///etc/passwd",
+                ] {
+                    let set_err = reg.try_set_base_url(bad).unwrap_err();
+                    assert!(
+                        set_err.contains("SSRF_DENIED"),
+                        "try_set_base_url must reject {bad} with SSRF_DENIED, got {set_err}"
+                    );
+                    reg.set_base_url(bad);
+                    assert_eq!(reg.base_url(), DEFAULT_MODELS_DEV_BASE_URL);
 
-            let ref_err = reg.refresh_with_base_url(Some(bad)).await.unwrap_err();
-            assert!(
-                ref_err.contains("SSRF_DENIED"),
-                "refresh_with_base_url must reject {bad} with SSRF_DENIED, got {ref_err}"
-            );
-            assert_eq!(
-                reg.status().base_url,
-                DEFAULT_MODELS_DEV_BASE_URL,
-                "failed refresh_with_base_url({bad}) must not poison base_url"
-            );
-        }
+                    let ref_err = reg.refresh_with_base_url(Some(bad)).await.unwrap_err();
+                    assert!(
+                        ref_err.contains("SSRF_DENIED"),
+                        "refresh_with_base_url must reject {bad} with SSRF_DENIED, got {ref_err}"
+                    );
+                    assert_eq!(
+                        reg.status().base_url,
+                        DEFAULT_MODELS_DEV_BASE_URL,
+                        "failed refresh_with_base_url({bad}) must not poison base_url"
+                    );
+                }
+            },
+        )
+        .await;
     }
 }

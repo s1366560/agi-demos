@@ -84,7 +84,6 @@ pub fn register_llm_config_routes(
                             base_override,
                             fresh_key,
                             HostModelBuildContext {
-                                network: &d_c.network.policy,
                                 host: &h,
                                 image_resolver: d_c.image_resolver.clone(),
                                 catalog: &catalog,

@@ -530,7 +530,7 @@ impl PluginManager {
                     message: "embedded curated catalog ready".into(),
                 }),
                 MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
-                    let policy = agistack_net_guard::NetGuardPolicy::strict()
+                    let policy = agistack_net_guard::NetGuardPolicy::global()
                         .with_timeout(std::time::Duration::from_secs(4))
                         .with_connect_timeout(std::time::Duration::from_secs(4))
                         .with_max_response_bytes(64 * 1024)

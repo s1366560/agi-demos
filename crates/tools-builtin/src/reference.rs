@@ -108,8 +108,8 @@ fn dns_policy(url: &Url, configured: &str) -> DnsPolicy {
 async fn fetch(source: &str) -> CoreResult<String> {
     let url = parse_source(source)?;
     let policy = dns_policy(&url, &std::env::var(FAKE_DNS_HOSTS).unwrap_or_default());
-    let mut guard = NetGuardPolicy::strict().with_max_response_bytes(CAP);
-    if policy == DnsPolicy::AllowFakeDns {
+    let mut guard = NetGuardPolicy::global().with_max_response_bytes(CAP);
+    if policy == DnsPolicy::AllowFakeDns && !guard.allow_synthetic_dns {
         guard = guard.with_synthetic_dns_host(url.domain().ok_or_else(denied)?);
     }
     let (client, pinned) = ValidatedHttpClient::new(guard)

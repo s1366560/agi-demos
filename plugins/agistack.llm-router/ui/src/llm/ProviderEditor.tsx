@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, ShieldCheck, Trash2, Zap } from 'lucide-react';
+import { Check, Eye, EyeOff, Trash2, Zap } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { denied } from './access';
 
@@ -43,12 +43,11 @@ interface Props {
   choose: (id: string) => void;
   remove: () => void;
   save: (request: ConfigureLlmProviderRequest) => void;
-  network: () => void;
   revoke: () => void;
   revokeRead: () => void;
 }
 
-export function ProviderEditor({catalog, sdk, draft, configured, hasVaultKey, busy, update, choose, remove, save, network, revoke, revokeRead}: Props) {
+export function ProviderEditor({catalog, sdk, draft, configured, hasVaultKey, busy, update, choose, remove, save, revoke, revokeRead}: Props) {
   const { t } = useI18n();
   const list = useId();
   const key = useId();
@@ -177,12 +176,10 @@ export function ProviderEditor({catalog, sdk, draft, configured, hasVaultKey, bu
           data-testid="llm-base-url" disabled={busy} placeholder={provider?.api || 'https://gateway.example.com/v1'}
           onChange={e => edit({url:e.target.value})}/>
       </label>
-      <div className="llm-key-actions">
-        <button type="button" className="btn ghost sm" data-testid="llm-network-open" onClick={network}>
-          <ShieldCheck size={13}/>{t('models.tab.network')}</button>
-        {canRemove && <button type="button" disabled={busy || testing} className="btn ghost sm"
-          data-testid="llm-remove-key-btn" onClick={remove}><Trash2 size={13}/>{t('models.removeKey')}</button>}
-      </div>
+      {canRemove && <div className="llm-key-actions">
+        <button type="button" disabled={busy || testing} className="btn ghost sm"
+          data-testid="llm-remove-key-btn" onClick={remove}><Trash2 size={13}/>{t('models.removeKey')}</button>
+      </div>}
     </details>
     {result && <div role="status" className="llm-sub-field">
       <span data-testid="llm-test-result" className={`pill ${verified ? 'ok' : ok ? '' : 'err'}`}>

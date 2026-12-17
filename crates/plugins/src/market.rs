@@ -708,7 +708,7 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
 }
 
 fn market_net_guard_policy() -> NetGuardPolicy {
-    NetGuardPolicy::strict()
+    NetGuardPolicy::global()
         .with_timeout(Duration::from_secs(10))
         .with_connect_timeout(Duration::from_secs(5))
         .with_max_response_bytes(MARKET_MAX_INDEX_BYTES)

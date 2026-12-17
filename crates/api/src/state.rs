@@ -135,6 +135,7 @@ pub struct ApiState {
     pub identity: Arc<TenantUserStore>,
     pub ws_registry: HostWsRegistry,
     pub ws_tickets: WsTicketStore,
+    pub network_policy: Arc<crate::network_policy::HostNetworkPolicyManager>,
     pub(crate) asset_tickets: crate::client_tickets::AssetTickets,
     /// Required bearer/IPC token for desktop mode (`--profile desktop`).
     pub ipc_secret: Option<String>,
@@ -180,6 +181,7 @@ impl ApiState {
             identity,
             ws_registry: HostWsRegistry::new(),
             ws_tickets: WsTicketStore::new(),
+            network_policy: Arc::new(crate::network_policy::HostNetworkPolicyManager::new()),
             asset_tickets: Default::default(),
             ipc_secret: None,
             require_auth: false,

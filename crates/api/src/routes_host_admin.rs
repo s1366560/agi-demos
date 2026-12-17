@@ -21,9 +21,11 @@ use uuid::Uuid;
 
 use crate::contracts_host::{
     ApiKeySummaryDto, AssignMembershipRequest, AuthLoginRequest, AuthLoginResponse,
-    CreateTenantRequest, CreateUserRequest, EventAuditDto, EventCatalogDto, MembershipDto,
-    MintApiKeyRequest, MintApiKeyResponse, PermissionCatalogDto, PrincipalDto, PublishEventRequest,
-    RegisteredRouteDto, SecurityAuditDto, TenantDto, UiAssemblyDto, UiHostAccessDto, UserDto,
+    CreateTenantRequest, CreateUserRequest, EventAuditDto, EventCatalogDto, GlobalNetworkPolicyDto,
+    MembershipDto, MintApiKeyRequest, MintApiKeyResponse, PermissionCatalogDto, PrincipalDto,
+    PublishEventRequest, RegisteredRouteDto, SecurityAuditDto, TenantDto,
+    TestGlobalNetworkPolicyRequest, TestGlobalNetworkPolicyResponse, UiAssemblyDto,
+    UiHostAccessDto, UpdateGlobalNetworkPolicyRequest, UserDto,
 };
 use crate::state::ApiState;
 
@@ -40,6 +42,14 @@ pub fn host_admin_routes() -> Router<ApiState> {
         .route("/users", get(list_users).post(create_user))
         .route("/permissions/catalog", get(list_permissions_catalog))
         .route("/permissions/audit", get(list_security_audit))
+        .route(
+            "/security/network-policy",
+            get(get_global_network_policy).put(update_global_network_policy),
+        )
+        .route(
+            "/security/network-policy/test",
+            post(test_global_network_policy),
+        )
         .route("/events/catalog", get(list_event_catalog))
         .route("/events/log", get(list_event_log))
         .route("/events/publish", post(publish_admin_event))
@@ -495,6 +505,7 @@ async fn get_ui_assembly(
         can_inspect_events: allowed(HOST_PERM_EVENTS_INSPECT),
         can_publish_events: principal.is_platform_superadmin() && allowed(HOST_PERM_EVENTS_PUBLISH),
         can_inspect_routes: allowed(HOST_PERM_ROUTES_INSPECT),
+        can_manage_network_policy: can_manage_network_policy(&state, &principal),
     };
     let mut dto = UiAssemblyDto::from(state.plugin_manager.ui_assembly().await);
     if !actions.can_inspect_plugins {
@@ -522,6 +533,53 @@ async fn get_ui_assembly(
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
         Json(dto),
     )
+}
+
+fn can_manage_network_policy(state: &ApiState, principal: &PrincipalContext) -> bool {
+    principal.is_platform_superadmin()
+        && require_perm(state, principal, HOST_PERM_PERMISSIONS_MANAGE).is_ok()
+}
+
+async fn get_global_network_policy(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Json<GlobalNetworkPolicyDto> {
+    let can_manage = can_manage_network_policy(&state, &principal);
+    Json(state.network_policy.get(&state.profile, can_manage).await)
+}
+
+async fn update_global_network_policy(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<UpdateGlobalNetworkPolicyRequest>,
+) -> Result<Json<GlobalNetworkPolicyDto>, (StatusCode, Json<Value>)> {
+    if !can_manage_network_policy(&state, &principal) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "updating global network security policy requires host administrator privilege"
+            })),
+        ));
+    }
+    let updated = state
+        .network_policy
+        .update(&state.kernel, &principal, &state.profile, req)
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn test_global_network_policy(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(mut req): Json<TestGlobalNetworkPolicyRequest>,
+) -> Result<Json<TestGlobalNetworkPolicyResponse>, (StatusCode, Json<Value>)> {
+    if req.policy.is_some() && !can_manage_network_policy(&state, &principal) {
+        // Non-administrators may only test against the active policy, not arbitrary drafts.
+        req.policy = None;
+    }
+    let outcome = state.network_policy.test_url(req).await?;
+    Ok(Json(outcome))
 }
 
 async fn reply_client_slots(

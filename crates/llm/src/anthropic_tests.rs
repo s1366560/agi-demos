@@ -206,36 +206,42 @@ fn resolves_messages_and_models_urls_without_duplicate_v1() {
     );
 }
 
-#[test]
-fn anthropic_client_enforces_ssrf_policy_and_loopback_toggle() {
-    for blocked in [
-        "http://127.0.0.1:8080",
-        "http://localhost:8080",
-        "http://169.254.169.254",
-        "http://10.0.0.1",
-        "http://[::ffff:169.254.169.254]",
-    ] {
-        let cfg = LlmProviderConfig::anthropic("k", "claude").with_base_url(Some(blocked));
-        let err = AnthropicClient::new(cfg).err().unwrap().to_string();
-        assert!(
-            err.contains("SSRF_DENIED"),
-            "expected SSRF_DENIED for {blocked}, got {err}"
-        );
-    }
+#[tokio::test]
+async fn anthropic_client_enforces_ssrf_policy_and_loopback_toggle() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            for blocked in [
+                "http://127.0.0.1:8080",
+                "http://localhost:8080",
+                "http://169.254.169.254",
+                "http://10.0.0.1",
+                "http://[::ffff:169.254.169.254]",
+            ] {
+                let cfg = LlmProviderConfig::anthropic("k", "claude").with_base_url(Some(blocked));
+                let err = AnthropicClient::new(cfg).err().unwrap().to_string();
+                assert!(
+                    err.contains("SSRF_DENIED"),
+                    "expected SSRF_DENIED for {blocked}, got {err}"
+                );
+            }
 
-    let loopback_ok = LlmProviderConfig::anthropic("k", "claude")
-        .with_base_url(Some("http://127.0.0.1:8080"))
-        .with_allow_loopback(true);
-    assert!(AnthropicClient::new(loopback_ok).is_ok());
+            let loopback_ok = LlmProviderConfig::anthropic("k", "claude")
+                .with_base_url(Some("http://127.0.0.1:8080"))
+                .with_allow_loopback(true);
+            assert!(AnthropicClient::new(loopback_ok).is_ok());
 
-    let metadata_still_blocked = LlmProviderConfig::anthropic("k", "claude")
-        .with_base_url(Some("http://169.254.169.254"))
-        .with_allow_loopback(true);
-    let err = AnthropicClient::new(metadata_still_blocked)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(err.contains("SSRF_DENIED"));
+            let metadata_still_blocked = LlmProviderConfig::anthropic("k", "claude")
+                .with_base_url(Some("http://169.254.169.254"))
+                .with_allow_loopback(true);
+            let err = AnthropicClient::new(metadata_still_blocked)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.contains("SSRF_DENIED"));
+        },
+    )
+    .await;
 }
 
 #[test]

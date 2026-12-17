@@ -245,6 +245,16 @@ async fn headless_bootstrap_preserves_custom_loopback_base_url_for_anthropic_and
 
 #[tokio::test]
 async fn catalog_refresh_and_settings_update_never_poison_base_url_or_logo_urls_on_ssrf() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            catalog_refresh_and_settings_update_ssrf_inner().await;
+        },
+    )
+    .await;
+}
+
+async fn catalog_refresh_and_settings_update_ssrf_inner() {
     let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let trap_addr = trap_listener.local_addr().unwrap();
     let trap_hits = Arc::new(AtomicUsize::new(0));

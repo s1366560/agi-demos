@@ -188,8 +188,11 @@ impl HttpEmbeddingClient {
             }),
         };
 
-        let policy = NetGuardPolicy::strict()
-            .with_allow_loopback(self.allow_loopback)
+        let mut policy = NetGuardPolicy::global();
+        if self.allow_loopback {
+            policy.allow_loopback = true;
+        }
+        let policy = policy
             .with_connect_timeout(Duration::from_secs(5))
             .with_timeout(Duration::from_secs(20))
             .with_max_response_bytes(LLM_EMBEDDINGS_MAX_BYTES);
@@ -290,15 +293,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_embedding_client_blocks_loopback_and_metadata_by_default() {
-        for bad in ["http://127.0.0.1:11434/v1", "http://169.254.169.254/v1"] {
-            let client =
-                HttpEmbeddingClient::openai_compatible(bad, "", "text-embedding-3-small").unwrap();
-            let err = client.embed("hello").await.unwrap_err().to_string();
-            assert!(
-                err.contains("SSRF_DENIED"),
-                "expected SSRF_DENIED for {bad}, got {err}"
-            );
-        }
+    async fn http_embedding_client_blocks_loopback_and_metadata_under_strict_policy() {
+        agistack_net_guard::with_global_policy_async(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+            || async {
+                for bad in ["http://127.0.0.1:11434/v1", "http://169.254.169.254/v1"] {
+                    let client =
+                        HttpEmbeddingClient::openai_compatible(bad, "", "text-embedding-3-small")
+                            .unwrap();
+                    let err = client.embed("hello").await.unwrap_err().to_string();
+                    assert!(
+                        err.contains("SSRF_DENIED"),
+                        "expected SSRF_DENIED for {bad}, got {err}"
+                    );
+                }
+            },
+        )
+        .await;
     }
 }

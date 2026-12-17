@@ -79,7 +79,6 @@ pub(super) async fn select_binding(
         None,
         HostModelBuildContext {
             host,
-            network: &deps.network.policy,
             image_resolver: deps.image_resolver.clone(),
             catalog: &catalog,
             allow_loopback: deps.allow_loopback,

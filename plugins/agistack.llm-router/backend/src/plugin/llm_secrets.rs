@@ -265,7 +265,6 @@ pub async fn list_configured_providers_via_host(
 
 pub struct HostModelBuildContext<'a> {
     pub host: &'a dyn ProviderKeys,
-    pub network: &'a agistack_llm::NetworkPolicy,
     pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     pub catalog: &'a ModelsDevCatalog,
     pub allow_loopback: bool,
@@ -299,32 +298,6 @@ pub async fn resolve_provider_config_for_probe_via_host(
         },
     )
     .await
-}
-
-/// For an endpoint resolved by the server from an existing binding only.
-/// Untrusted /test overrides must continue to use the separate probe resolver.
-pub(super) async fn saved_provider_config(
-    host: &dyn ProviderKeys,
-    catalog: &ModelsDevCatalog,
-    provider: &str,
-    model: &str,
-    base: Option<&str>,
-    allow_loopback: bool,
-) -> Result<LlmProviderConfig, String> {
-    resolve_provider_config_via_host_inner(
-        host,
-        provider,
-        model,
-        base,
-        None,
-        catalog,
-        ResolveFlags {
-            allow_stored_key_on_custom_base: true,
-            allow_loopback,
-        },
-    )
-    .await
-    .map(|tuple| tuple.0)
 }
 
 /// The effective URL belongs to the constructed client. A refreshed catalog
@@ -361,7 +334,6 @@ pub async fn build_model_from_settings_via_host(
             ctx.image_resolver,
             ctx.catalog,
             ctx.allow_loopback,
-            ctx.network,
         )
         .await
         .map(|selection| RouterModel {
@@ -383,7 +355,6 @@ pub async fn build_model_from_settings_via_host(
             )
             .await?;
             let endpoint = cfg.base_url.clone();
-            let cfg = cfg.with_network_policy(&prov_id, ctx.network);
             let port = build_surface_model_with_media(cfg, ctx.image_resolver)
                 .map_err(|e| e.to_string())?;
             Ok(RouterModel {
@@ -485,7 +456,6 @@ async fn build_auto_broker_via_host(
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     catalog: &ModelsDevCatalog,
     allow_loopback: bool,
-    network: &agistack_llm::NetworkPolicy,
 ) -> Result<ModelSelection, String> {
     let mut targets = Vec::new();
     for pid in ordered_catalog_provider_ids(catalog) {
@@ -522,10 +492,7 @@ async fn build_auto_broker_via_host(
             .as_ref()
             .and_then(|m| m.description.clone())
             .unwrap_or_else(|| format!("{} {}", resolved.provider_name, resolved.model_name));
-        let cfg = resolved
-            .config
-            .with_allow_loopback(allow_loopback)
-            .with_network_policy(&resolved.provider_id, network);
+        let cfg = resolved.config.with_allow_loopback(allow_loopback);
         if let Ok(port) = build_surface_model_with_media(cfg, image_resolver.clone()) {
             targets.push(ModelTarget {
                 meta: ModelTargetMeta {

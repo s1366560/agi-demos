@@ -77,7 +77,7 @@ impl Reference {
             .collect::<BTreeMap<_, _>>();
         let mut url = web_url(
             params.get("realm").ok_or("missing OCI realm")?,
-            &NetGuardPolicy::strict(),
+            &NetGuardPolicy::global(),
         )?;
         if url.origin().ascii_serialization() != self.origin
             || url.query().is_some()

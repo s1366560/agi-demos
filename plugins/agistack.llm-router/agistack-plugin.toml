@@ -39,8 +39,6 @@ required = [
     "route:register:/providers/{provider_id}/key",
     "secret:self",
     "storage:kv:self",
-    "route:register:/network-policy",
-    "route:register:/network-policy/check",
     "event:handle:llm.bot.generate",
     "event:handle:llm.bot.models",
     "ui:view",
@@ -160,30 +158,6 @@ path = "/providers/{provider_id}/key"
 auth = "required"
 permission = "agistack.llm-router:configure"
 description = "Remove a provider API key from the encrypted credential vault"
-
-[[routes]]
-response_mode = "unary"
-method = "GET"
-path = "/network-policy"
-auth = "required"
-permission = "agistack.llm-router:read"
-description = "Inspect model network policy"
-
-[[routes]]
-response_mode = "unary"
-method = "PUT"
-path = "/network-policy"
-auth = "required"
-permission = "agistack.llm-router:configure"
-description = "Grant or revoke a saved model endpoint's synthetic DNS permission"
-
-[[routes]]
-response_mode = "unary"
-method = "POST"
-path = "/network-policy/check"
-auth = "required"
-permission = "agistack.llm-router:configure"
-description = "Diagnose a saved model endpoint"
 
 [settings]
 placement = "settings"
