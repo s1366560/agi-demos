@@ -38,7 +38,16 @@ Bearer 质询只允许同源的 `/token`、`/service/token` 或 `/v2/token`，�
 
 ### 兼容旧索引和 npm
 
-迁移期可单独生成旧包索引。下面第一项指向 npm 的包元数据，第二项指向已有 DSH v1 索引。
+迁移期可单独生成旧包索引。下面第一项指向 npm 的包元数据，第二项指向本仓 `dsh_v1` 解析器支持的 `version: 1`、`packages[]` 索引。同一个索引适配器可只读展示 DeepSeek Harness 的 `format: 1`、`plugins[]` 元数据。npm 或固定提交的 Git 源只能预览。解析器不会从名称生成下载地址，市场隐藏安装操作。
+
+```sh
+agistack-host plugin preview index.json --base-url https://example.org/catalog/index.json
+agistack-host plugin preview package.json
+```
+
+`preview` 从本地 JSON 读取元数据，不执行脚本、拉取 Git 或运行补丁。`dsh.bundle.patch` 可为单个相对路径或数组。预览保留顺序，实际旧格式导入只支持可转换的单补丁。参考项目 `packages/bundle/` 的 7 份清单均可预览，其中 `web-app` 和 `sdk-preset` 分别列出 7、6 条补丁。
+
+缓存键包含索引 ID、格式、URL 和公钥。同一代次的同源并发请求共享结果。换源、换钥或移除源后，旧请求不能覆盖当前结果。手动刷新跳过缓存。
 
 ```yaml
 sources:
@@ -57,6 +66,12 @@ sources:
 - `locales` 按语言保存最高稳定版 `locale/*.json` 的 `meta` 对象。使用静态 SVG 图标，禁止脚本、事件属性和外部引用。最多 16 KiB 的 `icon.svg` 以 Base64 数据 URL 内联，较大的图标写入 `icons/<id>-<hash8>.svg`，最大 256 KiB。生成器先写图标再替换索引，清理上一版中已过期且内容匹配的图标。最终索引上限为 8 MiB。
 - 下载时使用索引的归档摘要校验字节，安装预览中的 `package_sha256` 绑定解包后的实际文件和发布者信任状态。提交安装时将该值原样传入 `expected_sha256`。宿主独立检查签名和发布者信任，市场提供的密钥 ID 不授予安装权限。
 
+## 预览和安装组合包
+
+1. 管理员通过 `GET /api/v1/plugins/market/packs` 查看组合包和安装数。使用 `POST /api/v1/plugins/market/plan` 提交 `{"specs":["pack:core-agent"]}`。支持多个组合包及独立插件 ID。
+2. 宿主优先读取[本地签名包](plugin-cli.md#首次安装)，缺失时只读取启用且身份匹配的官方签名索引。预览展示实际版本、必需权限、提供者和依赖关系。存在 `unresolved` 时整批不入队。停用的依赖需要管理员单独处理。
+3. 确认时向 `POST /api/v1/plugins/install/batch` 提交原始 `specs` 和预览返回的 `plan_sha256`。宿主重新检查计划和每个包的内容、信任状态，计划已变化时须重新预览。组合包不接受风险或兼容性豁免。已安装项不覆盖。按依赖顺序执行的任务逐包提交，运行期失败仅回滚该包。
+
 ## 使用 GitHub 基础设施托管插件市场
 
 本仓库已内置完整的 GitHub 基础设施模板，可零自建服务器运行官方或社区插件市场：
@@ -65,9 +80,13 @@ sources:
 2. **注册表配置**：在 `market/sources.yaml` 中登记插件的 GitHub Releases 或 GHCR 源，并在 `market/trusted-publishers.json` 中登记受信任发布者的 Ed25519 公钥。
 3. **自动索引构建与签名**：`.github/workflows/plugin-market-index.yml` 在 PR 提交时执行校验，在合并到 `main`、每小时定时任务或收到 `repository_dispatch (plugin-released)` 时：
    - 自动向 `https://api.github.com` 请求注入 `GITHUB_TOKEN`（严格限制主机为 `api.github.com`，不会向任何第三方域名转发凭证）以规避匿名 API 限流，并自动抓取仓库 `stars` / `forks` / `repository` / `homepage`；
-   - 使用可选 Secret `MARKET_SIGNING_KEY_B64`（`publisher.key` 的 Base64 编码）执行 `index-gen --sign-key` 生成 `site/index.json` 与旁路签名 `site/index.json.sig`，并运行 `index-verify` 校验；
+   - 正式发布前同时检查 `PLUGIN_SIGNING_KEY_B64` 和 `MARKET_SIGNING_KEY_B64`。PR 和手动 `read_only` 模式不发布。正式发布使用 `index-gen --sign-key` 生成 `site/index.json` 与旁路签名 `site/index.json.sig`。部署前执行 `index-verify`，再核对各第一方插件清单的版本和索引中的制品信息。
    - 将 `site/` 自动部署至 **GitHub Pages**。
 4. **宿主端接入与镜像加速**：
    - 在宿主 Web UI（插件 -> `Indexes, Logs & Diagnostics`）或 `PUT /api/v1/plugins/market/indexes` 中添加 `dsh_v1` 索引 URL（例如 `https://<org>.github.io/<repo>/index.json`）并填入对应 Ed25519 公钥 `public_key`。
-   - 如需在境内或企业内网加速，可在 GitHub Pages 前端挂载 Cloudflare / 对象存储静态镜像；宿主通过 `public_key` 校验 `index.json.sig` 与 `.agipkg` 签名，即使镜像节点不可信也无法篡改或回滚版本。
+   - 如需在境内或企业内网加速，可在 GitHub Pages 前端挂载 Cloudflare 或对象存储静态镜像。宿主使用索引的 `public_key` 校验 `index.json.sig`，再按独立的发布者信任配置验证 `.agipkg`。有效签名不能证明索引是最新版本。更新已安装包时，宿主另行检查版本降级策略。
 
+
+## 发布后在线验收
+
+确认 Pages 发布完成后，在 `main` 手动运行工作流 [Verify live plugin provisioning](../.github/workflows/plugin-online.yml)。也可在已安装工作区依赖、已编译当前宿主的环境运行 `node --test tests/e2e/plugin_online.mjs`。测试先验签公开索引并核对仓库版本，然后分别使用空白 Desktop 和 Cloud 数据目录。它不传入种子包或自定义信任文件，会检查安装来源、发布者、版本和激活状态，最后通过安装的 Agent 完成本地 echo 回合。需要可用的公网 DNS 和 HTTPS 连接。

@@ -109,10 +109,17 @@ impl ScopedHostApi {
                 priority,
             },
             Arc::new(move |env| {
-                if api.require_capability(&env.tenant_id, &cap).is_err() {
-                    return Box::pin(async {});
-                }
-                handler(env)
+                let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
+                Box::pin(async move {
+                    if api
+                        .check_operation(&env.to_principal(), &cap)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    handler(env).await
+                })
             }),
             &self.effects,
         );
@@ -133,10 +140,11 @@ impl ScopedHostApi {
             self.plugin_id.clone(),
             topic,
             Arc::new(move |env| {
-                if let Err(error) = api.require_capability(&env.tenant_id, &cap) {
-                    return Box::pin(async move { Err(error) });
-                }
-                handler(env)
+                let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
+                Box::pin(async move {
+                    api.check_operation(&env.to_principal(), &cap).await?;
+                    handler(env).await
+                })
             }),
             &self.effects,
         )
@@ -158,10 +166,11 @@ impl ScopedHostApi {
             topic,
             priority,
             Arc::new(move |env| {
-                if let Err(error) = api.require_capability(&env.tenant_id, &cap) {
-                    return Box::pin(async move { Err(error) });
-                }
-                handler(env)
+                let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
+                Box::pin(async move {
+                    api.check_operation(&env.to_principal(), &cap).await?;
+                    handler(env).await
+                })
             }),
             &self.effects,
         )
@@ -286,10 +295,11 @@ impl ScopedHostApi {
             priority,
             short_circuit,
             Arc::new(move |env, next| {
-                if let Err(error) = api.require_capability(&env.tenant_id, &cap) {
-                    return Box::pin(async move { Err(error) });
-                }
-                middleware(env, next)
+                let (api, cap, handler) = (api.clone(), cap.clone(), middleware.clone());
+                Box::pin(async move {
+                    api.check_operation(&env.to_principal(), &cap).await?;
+                    handler(env, next).await
+                })
             }),
             &self.effects,
         );

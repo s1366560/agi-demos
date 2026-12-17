@@ -1,0 +1,320 @@
+use super::*;
+use crate::{agipkg, PluginBootstrapOptions, PluginTaskStatus, TrustedPublisherStore};
+use agistack_runtime::{HostKernel, PluginManifestV2, PluginRuntimeKind};
+use serde_json::json;
+use std::{fs, path::PathBuf};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    manager: Arc<PluginManager>,
+    seed: PathBuf,
+    key: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("seed");
+        fs::create_dir(&seed).unwrap();
+        let key = dir.path().join("publisher.key");
+        agipkg::keygen(&key).unwrap();
+        let manager = PluginManager::new(
+            "desktop",
+            dir.path(),
+            HostKernel::new("desktop"),
+            Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new()),
+        );
+        // Never issue an external request, including for unknown or missing IDs.
+        manager.replace_indexes(vec![]).unwrap();
+        *manager.seed_plugins_dir.write().unwrap() = Some(seed.clone());
+        TrustedPublisherStore::for_profile(&manager.profile_dir)
+            .add(
+                &fs::read_to_string(key.with_extension("pub")).unwrap(),
+                None,
+            )
+            .unwrap();
+        Self {
+            _dir: dir,
+            manager,
+            key,
+            seed,
+        }
+    }
+
+    fn package(&self, id: &str, provides: &[&str], deps: serde_json::Value) -> PathBuf {
+        let mut m = PluginManifestV2::new(
+            id,
+            format!("Name of {id}"),
+            "3.1.4",
+            PluginRuntimeKind::Declarative,
+        );
+        m.provides = provides.iter().map(|s| s.to_string()).collect();
+        m.dependencies = serde_json::from_value(deps).unwrap();
+        m.permissions.required.push("storage:kv:self".into());
+        self.write(&m)
+    }
+
+    fn write(&self, manifest: &PluginManifestV2) -> PathBuf {
+        let src = tempfile::tempdir().unwrap();
+        fs::write(
+            src.path().join("agistack-plugin.json"),
+            serde_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+        let path = self.seed.join(format!("{}.agipkg", manifest.id));
+        agipkg::pack(src.path(), &path).unwrap();
+        agipkg::sign(&path, &self.key).unwrap();
+        path
+    }
+
+    async fn install(&self, ids: &[String]) -> BatchInstallResult {
+        let plan = self.manager.resolve_install_plan(ids).await;
+        assert!(plan.unresolved.is_empty(), "{plan:?}");
+        let result = self
+            .manager
+            .enqueue_batch_install_at_digest(ids, false, false, &plan.plan_sha256)
+            .await
+            .unwrap();
+        for task in &result.enqueued_tasks {
+            let done = self.manager.tasks.wait_for(&task.id, 15_000).await.unwrap();
+            assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+        }
+        result
+    }
+}
+
+#[tokio::test]
+async fn pack_uses_signed_metadata_and_orders_direct_and_capability_dependencies() {
+    let f = Fixture::new();
+    f.package(
+        "agistack.llm-router",
+        &[],
+        json!([{"target":"capability:custom","version_range":"^3.0.0"}]),
+    );
+    f.package(
+        "agistack.agent-runtime",
+        &[],
+        json!([{"target":"agistack.tools-workspace"},{"target":"absent","optional":true}]),
+    );
+    f.package(
+        "agistack.tools-workspace",
+        &[],
+        json!([{"target":"capability:custom"}]),
+    );
+    f.package("third.provider", &["capability:custom"], json!([]));
+    let ids = ["pack:core-agent".into(), "agistack.agent-runtime".into()];
+    let plan = f.manager.resolve_install_plan(&ids).await;
+    assert_eq!(plan.to_install_count, 4, "{plan:?}");
+    assert_eq!(
+        plan.steps
+            .iter()
+            .map(|s| s.plugin_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "third.provider",
+            "agistack.llm-router",
+            "agistack.tools-workspace",
+            "agistack.agent-runtime"
+        ]
+    );
+    assert_eq!(
+        plan.steps[0].required_by,
+        ["agistack.llm-router", "agistack.tools-workspace"]
+    );
+    for step in &plan.steps {
+        assert_eq!(step.runtime_kind, "declarative");
+        assert_eq!(step.version, "3.1.4");
+        assert_eq!(step.permissions, ["storage:kv:self"]);
+        assert!(!step.official);
+    }
+    assert_eq!(f.install(&ids).await.enqueued_tasks.len(), 4);
+    assert_eq!(f.manager.list_market_packs().await[0].installed_count, 3);
+    let again = f.install(&ids).await;
+    assert!(again.enqueued_tasks.is_empty());
+    assert_eq!(again.skipped_already_installed.len(), 3);
+}
+
+#[tokio::test]
+async fn first_boot_provisioner_skips_when_marker_already_completed() {
+    let f = Fixture::new();
+    let first = f.manager.provision_default_plugins(&[], None, false).await;
+    assert!(first.completed);
+    assert_eq!(first.status, crate::BootstrapStatus::Completed);
+    f.package("agistack.llm-router", &[], json!([]));
+    let next = f
+        .manager
+        .provision_default_plugins(&["agistack.llm-router".into()], Some(&f.seed), false)
+        .await;
+    assert!(next.completed);
+    assert!(next.installed_plugins.is_empty());
+    assert!(f.manager.tasks.list().is_empty());
+}
+
+#[tokio::test]
+async fn existing_owner_satisfies_dependencies_without_being_replaced() {
+    let f = Fixture::new();
+    f.package("current", &["capability:provider"], json!([]));
+    f.install(&["current".into()]).await;
+    f.package("alternative", &["capability:provider"], json!([]));
+    f.package("consumer", &[], json!([{"target":"capability:provider"}]));
+    let plan = f.manager.resolve_install_plan(&["consumer".into()]).await;
+    assert_eq!(plan.to_install_count, 1);
+    assert_eq!(plan.steps[0].plugin_id, "current");
+    assert!(plan.steps[0].already_installed);
+    assert_eq!(plan.steps[0].required_by, ["consumer"]);
+    assert_eq!(plan.steps[1].plugin_id, "consumer");
+    let blocked = f
+        .manager
+        .resolve_install_plan(&["alternative".into()])
+        .await;
+    assert_eq!(blocked.unresolved, ["capability:provider"]);
+    assert_eq!(blocked.to_install_count, 0);
+}
+
+#[tokio::test]
+async fn cannot_swap_signed_seed_between_preview_and_confirmation() {
+    let f = Fixture::new();
+    let ids = ["first".into(), "second".into()];
+    f.package("first", &[], json!([]));
+    f.package("second", &[], json!([]));
+    let plan = f.manager.resolve_install_plan(&ids).await;
+    assert_eq!(plan.to_install_count, 2);
+    f.package("second", &["capability:extra"], json!([]));
+    let err = f
+        .manager
+        .enqueue_batch_install_at_digest(&ids, false, false, &plan.plan_sha256)
+        .await
+        .unwrap_err();
+    assert!(err.contains("plan changed"));
+    assert!(f.manager.tasks.list().is_empty());
+}
+
+#[tokio::test]
+async fn disabled_missing_invalid_and_cyclic_dependencies_block_the_entire_batch() {
+    let f = Fixture::new();
+    f.package("provider", &["capability:custom"], json!([]));
+    f.install(&["provider".into()]).await;
+    f.manager
+        .toggle_plugin("provider", false, false)
+        .await
+        .unwrap();
+    f.package("consumer", &[], json!([{"target":"capability:custom"}]));
+    f.package("good", &[], json!([]));
+    f.package("cycle.a", &[], json!([{"target":"cycle.b"}]));
+    f.package("cycle.b", &[], json!([{"target":"cycle.a"}]));
+    let disguised = f.package("original", &[], json!([]));
+    fs::rename(disguised, f.seed.join("other.agipkg")).unwrap();
+    let mut bad = PluginManifestV2::new(
+        "service",
+        "Missing service",
+        "1.0.0",
+        PluginRuntimeKind::Declarative,
+    );
+    bad.permissions
+        .required
+        .push("event:request:host.service.unavailable".into());
+    f.write(&bad);
+    for id in [
+        "consumer",
+        "other",
+        "unknown",
+        "service",
+        "pack:bad",
+        "cycle.a",
+        "https://example.com/a.agipkg",
+        "input.agipkg",
+    ] {
+        let result = f
+            .manager
+            .enqueue_batch_install(&["good".into(), id.into()], false, false)
+            .await
+            .unwrap();
+        assert!(result.enqueued_tasks.is_empty(), "{id}");
+        assert!(!result.unresolved.is_empty(), "{id}");
+    }
+    assert!(!f
+        .manager
+        .kernel
+        .is_dependency_satisfied("capability:custom"));
+    assert_eq!(f.manager.tasks.list().len(), 1);
+}
+
+#[tokio::test]
+async fn cannot_guess_an_ambiguous_owner_or_ignore_a_version_range() {
+    let f = Fixture::new();
+    f.package("provider.a", &["capability:custom"], json!([]));
+    f.package("provider.b", &["capability:custom"], json!([]));
+    f.package("consumer", &[], json!([{"target":"capability:custom"}]));
+    f.package(
+        "outdated",
+        &[],
+        json!([{"target":"provider.a","version_range":"^4.0.0"}]),
+    );
+    for id in ["consumer", "outdated"] {
+        let plan = f.manager.resolve_install_plan(&[id.into()]).await;
+        assert_eq!(plan.to_install_count, 0);
+        assert!(!plan.unresolved.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn safe_mode_and_untrusted_seeds_cannot_install() {
+    let f = Fixture::new();
+    let ids = [String::from("example.plugin")];
+    let path = f.package(&ids[0], &[], json!([]));
+    f.manager
+        .bootstrap_with_options(
+            &[],
+            PluginBootstrapOptions {
+                disable_external_plugins: true,
+            },
+        )
+        .await;
+    assert!(f
+        .manager
+        .enqueue_batch_install(&ids, false, false)
+        .await
+        .is_err());
+    f.manager.bootstrap_all(&[]).await;
+    let other_key = f.seed.join("other.key");
+    agipkg::keygen(&other_key).unwrap();
+    agipkg::sign(&path, &other_key).unwrap();
+    assert_eq!(f.manager.resolve_install_plan(&ids).await.unresolved, ids);
+    assert!(f
+        .manager
+        .enqueue_batch_install(&ids, true, true)
+        .await
+        .is_err());
+    assert!(f.manager.tasks.list().is_empty());
+}
+
+#[test]
+fn default_remote_rejects_read_only_dsh_unsigned_insecure_and_unstable_entries() {
+    let raw = json!({"version":1,"packages":[{
+        "id":"acme.test","name":"Test","install_spec":"acme.test","versions":[{
+            "version":"3.1.4","download_url":"https://example.org/installed.agipkg",
+            "sha256":"a".repeat(64),"signer_key_id":official_key_id().unwrap()
+        }]
+    }]});
+    let item = crate::parse_dsh_v1_index(&raw, "agistack-github", "https://example.org")
+        .unwrap()
+        .remove(0);
+    assert!(official_remote(&item).is_ok());
+    let mut read_only = item.clone();
+    read_only.install_spec.clear();
+    assert!(official_remote(&read_only).is_err());
+    for (field, value) in [
+        ("version", json!("1.0.0-rc.1")),
+        ("download_url", json!("http://example.org/a.agipkg")),
+        ("signer_key_id", json!("0".repeat(32))),
+        ("sha256", json!("abc")),
+        ("prerelease", json!(true)),
+    ] {
+        let mut malformed = raw.clone();
+        malformed["packages"][0]["versions"][0][field] = value;
+        let item = crate::parse_dsh_v1_index(&malformed, "agistack-github", "https://example.org")
+            .unwrap()
+            .remove(0);
+        assert!(official_remote(&item).is_err(), "{field}");
+    }
+}

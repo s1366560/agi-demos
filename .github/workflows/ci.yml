@@ -54,6 +54,35 @@ jobs:
       - name: Run compiled latency and RSS benchmarks
         run: make bench
 
+  signed-packages:
+    name: Signed packages and isolated runtime profiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install JS and language server dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          pnpm install --frozen-lockfile
+          test -x /usr/bin/clangd || (sudo apt-get update && sudo apt-get install -y clangd)
+      - name: Build, sign and exercise local packages
+        env:
+          # The unoptimized host compiles each guest during inspection and mount.
+          AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
+          AGISTACK_E2E_TIMEOUT_MS: "120000"
+        run: make test-plugin-packages
+
   frontend:
     name: Web SPA & Electron Shell
     runs-on: ubuntu-latest

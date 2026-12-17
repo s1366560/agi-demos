@@ -7,8 +7,7 @@ import {
   type InstallPlugin,
   type UpdatePlugin,
 } from './PluginInstallReview';
-import { PluginMarketPacks } from './PluginMarketPacks';
-import type { InstallPlanDto } from '@/generated/InstallPlanDto';
+import { PluginMarketPacks, type PluginMarketPacksProps } from './PluginMarketPacks';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
@@ -37,8 +36,8 @@ export interface PluginMarketTabProps {
   onSearch: () => void;
   onRefreshIndexes?: () => Promise<void>;
   onListVersions?: (pluginId: string) => Promise<MarketVersionDto[]>;
-  onPlanInstall?: (specs: string[]) => Promise<InstallPlanDto | null>;
-  onBatchInstall?: (specs: string[]) => Promise<void>;
+  onPlanInstall?: PluginMarketPacksProps['onPlanInstall'];
+  onBatchInstall?: PluginMarketPacksProps['onBatchInstall'];
   onInstall: InstallPlugin;
   profile?: string;
   onUpdate: UpdatePlugin;
@@ -330,6 +329,9 @@ export function PluginMarketTab({
                   <span className="pill ok">installed v{item.installed_version}</span>
                 )}
               </div>
+              {!item.install_spec ? (
+                <span className="pill">Metadata only · {item.keywords.join(' / ')}</span>
+              ) : (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 {item.installed && item.update_available ? (
                   <button
@@ -361,6 +363,7 @@ export function PluginMarketTab({
                   Details
                 </button>
               </div>
+              )}
             </div>
           );
         })}

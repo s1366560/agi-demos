@@ -34,6 +34,8 @@ export interface PluginSlotProps<P = Record<string, unknown>> {
   outlet: <T>(name: string, props: T, matchKey?: string) => React.ReactNode;
   sdk: PluginUiSdk;
   props: P;
+  /** Bound by the host to the owning action_view, never to a foreign target. */
+  open?: () => void;
   scope: 'root' | 'session' | 'session_maybe';
   sessionId: string | null;
   config: unknown;
@@ -199,3 +201,10 @@ export interface PluginSettingsViewProps {
 export type HeaderActionComponent = React.ComponentType<{ sdk: PluginUiSdk; open: () => void }>;
 
 export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsViewProps>;
+
+/** Named surfaces in a single ESM entry. Keys are local manifest view IDs. */
+export interface ClientUiContributions {
+  readonly sdkVersion: 1;
+  readonly views?: Readonly<Record<string, ClientPluginViewComponent>>;
+  readonly settings?: Readonly<Record<string, PluginSettingsViewComponent>>;
+}

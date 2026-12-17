@@ -325,6 +325,10 @@ impl WebSocketMcpClient {
         Ok(client)
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.tools_changed_rx.has_changed().is_ok()
+    }
+
     pub fn tools_changed_generation(&self) -> u64 {
         *self.tools_changed_rx.borrow()
     }

@@ -42,6 +42,7 @@ pub struct HostCli {
     pub prompt: Option<String>,
     pub session_id: String,
     pub preset: Option<String>,
+    pub plugin_packages: Vec<PathBuf>,
     pub disable_external_plugins: bool,
     pub seed_plugins_dir: Option<PathBuf>,
     pub skip_default_plugins: bool,
@@ -66,6 +67,7 @@ impl HostCli {
         let mut prompt = None;
         let mut session_id = "default-session".to_string();
         let mut preset = None;
+        let mut plugin_packages = Vec::new();
         let mut disable_external_plugins = false;
         let mut seed_plugins_dir = std::env::var("AGISTACK_SEED_PLUGINS_DIR")
             .ok()
@@ -105,6 +107,9 @@ impl HostCli {
                     }
                 }
                 "--preset" => preset = args.next(),
+                "--plugin-package" => {
+                    plugin_packages.push(PathBuf::from(args.next().unwrap_or_default()))
+                }
                 "--disable-external-plugins" => disable_external_plugins = true,
                 "--seed-plugins-dir" => {
                     if let Some(v) = args.next() {
@@ -126,6 +131,7 @@ impl HostCli {
             prompt,
             session_id,
             preset,
+            plugin_packages,
             disable_external_plugins,
             seed_plugins_dir,
             skip_default_plugins,

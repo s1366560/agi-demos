@@ -13,17 +13,39 @@ declare global {
 interface Loaded {
   key: string;
   component?: unknown;
+  exports?: object;
   config?: unknown;
   styles?: string[];
   error?: Error;
 }
 
-export function useClientModule(id: string, url: string, name?: string, load?: ModuleLoader) {
-  const key = JSON.stringify([id, url, name]);
+type Surface = 'views' | 'settings' | 'adapter';
+
+function selectComponent(module: Record<string, unknown>, name?: string, surface?: Surface) {
+  const ui = module.agistackUi as import('@agistack/plugin-ui-sdk').ClientUiContributions | undefined;
+  if (ui !== undefined && ui?.sdkVersion !== 1) throw Error('Incompatible plugin UI SDK');
+  if (surface === 'adapter') {
+    if (!ui) throw Error('Missing plugin UI SDK version');
+    return;
+  }
+  if (surface && ui) {
+    const entries = ui[surface];
+    return entries && name && Object.hasOwn(entries, name) ? entries[name] : undefined;
+  }
+  if (surface === 'settings') return module.Settings ?? module.default ?? module.View;
+  return !surface && name ? module[name] : module.default ?? module.View;
+}
+
+export function useClientModule(
+  id: string, url: string | undefined, name?: string, load?: ModuleLoader, surface?: Surface, activation?: string,
+) {
+  const [attempt, retry] = useState(0);
+  const key = JSON.stringify([id, url, name, surface, activation, attempt]);
   const [state, set] = useState<Loaded>();
   const current = state?.key === key ? state : undefined;
   usePluginStyles(id, current?.styles);
   useEffect(() => {
+    if (!url) return;
     const controller = new AbortController();
     if (!window.__AGISTACK_HOST__) {
       Object.defineProperty(window, '__AGISTACK_HOST__', { value: Object.freeze({ React }) });
@@ -44,14 +66,14 @@ export function useClientModule(id: string, url: string, name?: string, load?: M
       try {
         const { exports, config, moduleUrl } = await loadClientEntry(id, url, load, controller.signal);
         const module = exports as Record<string, unknown>;
-        const component = name ? module[name] : module.default ?? module.View;
-        if (typeof component !== 'function' &&
+        const component = selectComponent(module, name, surface);
+        if (surface !== 'adapter' && typeof component !== 'function' &&
             !(component && typeof component === 'object' && '$$typeof' in component)) {
           throw Error(`Missing React component export '${name ?? 'default or View'}'`);
         }
         const styles = pluginStyles(moduleUrl, exports);
         if (!controller.signal.aborted) set(previous => ({
-          key, component, config,
+          key, component, config, exports,
           styles: previous?.key === key && previous.styles?.join() === styles.join() ? previous.styles : styles,
         }));
       } catch (error) {
@@ -76,6 +98,6 @@ export function useClientModule(id: string, url: string, name?: string, load?: M
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', renew);
     };
-  }, [key, id, url, name, load]);
-  return current;
+  }, [key, id, url, name, load, surface]);
+  return current && { ...current, retry: () => retry(count => count + 1) };
 }

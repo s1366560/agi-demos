@@ -376,7 +376,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
-    let skip_first_boot = cli.disable_external_plugins || cli.skip_default_plugins;
+    if !cli.disable_external_plugins {
+        plugin_manager
+            .provision_missing(&cli.plugin_packages)
+            .await?;
+    }
+    let skip_first_boot =
+        cli.disable_external_plugins || cli.skip_default_plugins || !cli.plugin_packages.is_empty();
     match cli.profile {
         HostProfile::Headless | HostProfile::Acp => {
             plugin_manager
@@ -388,18 +394,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await;
         }
         HostProfile::Desktop | HostProfile::Cloud => {
-            let pm_boot = Arc::clone(&plugin_manager);
-            let default_plugins = profile_cfg.default_plugins.clone();
-            let seed_dir = cli.seed_plugins_dir.clone();
-            tokio::spawn(async move {
-                pm_boot
-                    .provision_default_plugins(
-                        &default_plugins,
-                        seed_dir.as_deref(),
-                        skip_first_boot,
-                    )
-                    .await;
-            });
+            plugin_manager.start_default_plugins(
+                &profile_cfg.default_plugins,
+                cli.seed_plugins_dir.as_deref(),
+                skip_first_boot,
+            );
         }
     }
 

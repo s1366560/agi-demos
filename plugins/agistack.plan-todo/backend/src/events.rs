@@ -94,7 +94,11 @@ pub(super) fn register_plan_event_handlers(
                         )));
                     };
                     if env.caller_superadmin {
-                        plans_c.set_mode(&sid, parsed);
+                        if !plans_c.set_mode(&sid, parsed) {
+                            return Err(RuntimeError::Other(
+                                "resolve the pending plan first".into(),
+                            ));
+                        }
                         let mut sys = PrincipalContext::system();
                         sys.tenant_id = normalize_tenant_id(&env.tenant_id);
                         h.events_publish(

@@ -97,6 +97,7 @@ async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inb
         prompt: None,
         session_id: "s".into(),
         preset: None,
+        plugin_packages: Vec::new(),
         disable_external_plugins: false,
         seed_plugins_dir: None,
         skip_default_plugins: true,

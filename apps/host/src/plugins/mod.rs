@@ -1,43 +1,25 @@
-//! Packaged zero-privilege `native_module` plugin registry.
-//!
-//! Architectural invariant: Every plugin registered here is a 100% zero-privilege
-//! `ZeroPrivilegePlugin` compiled into the single binary strictly for zero-latency
-//! shipping -- NONE have `protected: true`, NONE bypass `ScopedHostApi`, and ANY
-//! can be disabled, unloaded, or replaced by a third-party plugin.
-
-#[cfg(test)]
+//! Platform service ports. A service has no independent routes, grants, or
+//! lifecycle. Only a matching installed guest can request its continuation.
 pub mod agent_runtime;
-mod agent_seam;
 pub mod bot_bridges;
 #[cfg(test)]
 mod bot_ports;
 #[cfg(test)]
 pub mod deliverables;
-#[cfg(test)]
 pub mod dev_workspace;
-#[cfg(test)]
 mod dev_workspace_registry;
-mod dev_workspace_seam;
-mod fs_catalog_seam;
 #[cfg(test)]
 mod llm_catalog_routes_tests;
-mod llm_seam;
-mod mcp_seam;
-mod memory_seam;
 #[cfg(test)]
 pub mod optional_adapters;
-#[cfg(test)]
 pub mod orchestration;
-#[cfg(test)]
 pub mod plan_todo;
 mod provider_migration;
-mod ptc_seam;
-mod sandbox_seam;
 #[cfg(test)]
 pub mod skills_workflows;
-#[cfg(test)]
+mod task_services;
 pub mod workflows;
-#[cfg(test)]
+mod workspace_services;
 mod workspace_sync;
 #[cfg(test)]
 mod workspace_tools_tests;
@@ -90,55 +72,34 @@ pub struct PackagedPluginsInput {
     pub docker_hardening: DockerHardeningPolicy,
 }
 
-/// Register thin Host capability seams on `PluginManager`'s `HostEventBus`.
-///
-/// All 21 first-party `agistack.*` plugins are independently packaged, signed,
-/// and distributed via the Plugin Market (`.agipkg` — `wasm_module` or `mcp`
-/// bundles), leaving zero statically packaged plugins in `agistack-host`.
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
-    let is_cloud = input.runtime_profile == "cloud";
-    let _ = (
-        &input.state_persistence,
-        &input.schedule_persistence,
-        &input.default_permission_preset,
-        &input.default_timeout_ms,
-        &input.enforce_docker_sandbox,
-        &input.docker_hardening,
+    workspace_services::register(manager, &input);
+    task_services::register(manager, &input);
+    let kernel = manager.kernel();
+    kernel.register_guest_service(
+        "agent-runtime",
+        Arc::new(agent_runtime::AgentRuntimeFactory::new(
+            input.harness,
+            input.default_permission_preset,
+        )),
     );
-    ptc_seam::register_host_ptc_seam(manager, input.ptc_runtime);
-    memory_seam::register_host_memory_seam(
-        manager,
-        input.memories,
-        input.memory_resolver,
-        input.graph,
-        input.vectors,
-        input.embedder,
+    kernel.register_guest_service(
+        "llm-router",
+        Arc::new(agistack_llm_router::LlmRouterFactory::new(
+            input.models_registry,
+            input.image_resolver,
+            input.default_provider,
+            input.default_model,
+            input.default_base_url,
+        )),
     );
-    fs_catalog_seam::register_host_fs_catalog_seam(manager, input.workspace_root.clone());
-    sandbox_seam::register_host_sandbox_seam(
-        manager,
-        input.workspace_root.clone(),
-        input.default_sandbox_backend,
-        input.default_sandbox_mode,
-        input.default_allow_network,
-        input.default_docker_image,
-    );
-    mcp_seam::register_host_mcp_seam(manager, input.data_dir.join("mcp_servers.json"), is_cloud);
-    dev_workspace_seam::register_host_dev_workspace_seam(manager, input.workspace_root);
-    llm_seam::register_host_llm_seam(
-        manager,
-        input.models_registry,
-        input.image_resolver,
-        Arc::clone(&input.harness),
-        input.default_provider,
-        input.default_model,
-        input.default_base_url,
-        is_cloud,
-    );
-    agent_seam::register_host_agent_seam(manager, input.harness);
-
-    for factory in bot_bridges::factories() {
-        manager.register_native_plugin(factory);
+    if input.runtime_profile == "desktop" {
+        kernel.register_guest_service(
+            "dev-workspace",
+            Arc::new(dev_workspace::DevWorkspaceFactory::new(
+                input.workspace_root,
+            )),
+        );
     }
 }
 

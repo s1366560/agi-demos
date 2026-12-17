@@ -16,6 +16,7 @@ interface Props extends Omit<UnifiedSettingsAssemblerProps, 'section' | 'inactiv
   open: boolean;
   initialCategory?: string;
   sections: Section[];
+  generations?: Record<string, string>;
   inactiveSection?: Section;
   access?: Access;
   profile?: string;
@@ -28,7 +29,7 @@ export function SettingsModal(props: Props) {
   return <SettingsDialog key={JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id])} {...props} />;
 }
 
-function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, principal,
+function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, generations, principal,
   access = {}, profile = 'local', onClose, onNavigateView, onNotify, onRefreshAssembly, makeSdk }: Props) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
@@ -164,7 +165,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
                   onClick={() => choose(category, s)}>{label(s)}</button>)}
               </div>}
               {selected === inactiveSection && <p>{t('settings.inactive')}</p>}
-              <UnifiedSettingsAssembler section={selected} principal={principal} makeSdk={makeSdk}
+              <UnifiedSettingsAssembler key={generations?.[selected.plugin_id]} section={selected} principal={principal} makeSdk={makeSdk}
                 inactive={selected === inactiveSection} canManageConfig={!!access.can_manage_plugins}
                 initialTarget={selection.target} onClose={close} registerCloseGuard={registerCloseGuard}
                 onNavigateView={navigate} onNotify={onNotify} onRefreshAssembly={onRefreshAssembly} />

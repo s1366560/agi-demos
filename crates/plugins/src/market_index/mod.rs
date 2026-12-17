@@ -104,13 +104,7 @@ impl sources::Candidate {
                 }
                 npm::inspect(&bytes, self.npm_name.as_deref())?
             } else {
-                let verified = crate::agipkg::verify(&bytes, keys)?;
-                if verified.signer_key_id.is_none() {
-                    return Err("unsigned agipkg".into());
-                }
-                if keys.is_some() && !verified.trusted {
-                    return Err("untrusted package publisher".into());
-                }
+                let verified = crate::agipkg::verify_index_release(&bytes, keys)?;
                 Package {
                     manifest: verified.manifest,
                     files: verified.files,
@@ -327,6 +321,16 @@ async fn generate(
     options: &IndexGenOptions,
     fetch: &impl Fetch,
 ) -> Result<usize, String> {
+    generate_at(input, output, options, fetch, chrono::Utc::now()).await
+}
+
+async fn generate_at(
+    input: &Path,
+    output: &Path,
+    options: &IndexGenOptions,
+    fetch: &impl Fetch,
+    timestamp: chrono::DateTime<chrono::Utc>,
+) -> Result<usize, String> {
     let config: sources::Config = serde_yaml::from_slice(&read_file(input, 1024 * 1024)?)
         .map_err(|e| format!("invalid market sources: {e}"))?;
     let root = input.parent().unwrap_or(Path::new("."));
@@ -402,7 +406,7 @@ async fn generate(
     if entries.is_empty() {
         return Err("empty plugin market".into());
     }
-    let generated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let generated_at = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     output::publish(
         output,
         &json!({

@@ -468,6 +468,7 @@ impl From<agistack_plugins::InstallPlanStep> for InstallPlanStepDto {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct InstallPlanDto {
+    pub plan_sha256: String,
     pub requested: Vec<String>,
     pub steps: Vec<InstallPlanStepDto>,
     pub unresolved: Vec<String>,
@@ -477,6 +478,7 @@ pub struct InstallPlanDto {
 impl From<agistack_plugins::InstallPlan> for InstallPlanDto {
     fn from(p: agistack_plugins::InstallPlan) -> Self {
         Self {
+            plan_sha256: p.plan_sha256,
             requested: p.requested,
             steps: p.steps.into_iter().map(Into::into).collect(),
             unresolved: p.unresolved,
@@ -500,6 +502,7 @@ pub struct PluginInstallPlanRequest {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginBatchInstallRequest {
+    pub plan_sha256: String,
     pub specs: Vec<String>,
     #[serde(default)]
     pub accept_risk: bool,

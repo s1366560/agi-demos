@@ -35,6 +35,9 @@ function buildHostSpawnSpec(opts = {}) {
   const profile = opts.profile || 'desktop';
   const bind = opts.bind !== undefined ? opts.bind : '127.0.0.1:0';
   const args = ['--profile', profile];
+  if (opts.skipDefaultPlugins ?? !opts.extraArgs?.includes('--seed-plugins-dir')) {
+    args.push('--skip-default-plugins');
+  }
 
   if (bind) {
     args.push('--bind', bind);
@@ -53,6 +56,7 @@ function buildHostSpawnSpec(opts = {}) {
   }
 
   const env = { ...process.env };
+  delete env.AGISTACK_SEED_PLUGINS_DIR;
   for (const key of AMBIENT_ENV_TO_SCRUB) {
     delete env[key];
   }

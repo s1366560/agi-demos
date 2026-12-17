@@ -44,6 +44,31 @@ fn has_markers(dir: &Path) -> Result<bool, String> {
     Ok(has_metadata(&serde_json::from_slice(&data).map_err(err)?))
 }
 
+/// These host request handlers were removed. A valid signature or a local risk
+/// override cannot make a required handler available. Optional grants may have
+/// a fallback, and independent implementations may use any package ID.
+fn check_host_requirements(manifest: &PluginManifestV2) -> Result<(), String> {
+    for grant in &manifest.permissions.required {
+        if matches!(
+            grant.as_str(),
+            "event:request:host.agent.op"
+                | "event:request:host.llm.op"
+                | "event:request:host.dev_workspace.op"
+                | "event:request:host.mcp.op"
+                | "event:request:host.memory.op"
+                | "event:request:host.ptc.eval"
+                | "event:request:host.fs.catalog"
+                | "event:request:host.sandbox.tool_exec"
+        ) {
+            return Err(format!(
+                "{}@{} requires retired host capability '{grant}'. Install a compatible signed package (0.2.1 or newer for first-party plugins).",
+                manifest.id, manifest.version
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn copy_source(source: &Path, stage: &Path) -> Result<(), String> {
     if has_markers(source)? {
         codec::materialize(&codec::read_dir(source)?, stage)
@@ -98,6 +123,19 @@ impl PluginManager {
         } else {
             (load_package_manifest(dir)?, None, false)
         };
+        check_host_requirements(&manifest)?;
+        crate::manifest::check_package_transport(&manifest)?;
+        if agistack_runtime::scoped_api::service::service_name(&manifest)
+            .map_err(err)?
+            .is_some()
+        {
+            if !trusted {
+                return Err("guest service requires a trusted publisher".into());
+            }
+            self.kernel
+                .preflight_guest_service(&manifest)
+                .map_err(err)?;
+        }
         Ok((
             manifest,
             PackageTrust {
@@ -227,7 +265,9 @@ impl PluginManager {
         allow_legacy_runtime: bool,
     ) -> Result<(), String> {
         crate::verify_package_entries(dir, manifest)?;
-        if allow_legacy_runtime && !self.strict_packages.load(Ordering::Acquire) {
+        if manifest.runtime.kind == agistack_runtime::PluginRuntimeKind::WasmModule
+            || (allow_legacy_runtime && !self.strict_packages.load(Ordering::Acquire))
+        {
             self.validate_package_runtime(dir, manifest).await?;
         }
         Ok(())
@@ -268,3 +308,7 @@ impl ResolvedRemotePackage {
             || self.url.starts_with("oci://")
     }
 }
+
+#[cfg(test)]
+#[path = "policy_tests.rs"]
+mod tests;

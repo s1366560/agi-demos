@@ -9,6 +9,16 @@ pub(super) fn validate_team_task(tool: &str, env: &EventEnvelope) -> Result<Valu
     let schema = task_definition(tool)
         .and_then(|def| def.input_schema)
         .ok_or_else(|| PluginError::new("missing_schema", format!("missing schema for {tool}")))?;
+    bound_session(tool, env)?;
+    validate_json_schema(&schema, &env.payload["arguments"], "$")
+        .map_err(|e| PluginError::new("invalid_arguments", e))?;
+    Ok(json!({"validated": true}))
+}
+
+pub(super) fn bound_session<'a>(
+    tool: &str,
+    env: &'a EventEnvelope,
+) -> Result<&'a str, PluginError> {
     let sid = env.payload["session_id"].as_str().unwrap_or_default();
     if env.source_plugin != AGENT_RUNTIME_PLUGIN_ID
         || env.caller_auth_method != "session_tool"
@@ -17,11 +27,9 @@ pub(super) fn validate_team_task(tool: &str, env: &EventEnvelope) -> Result<Valu
         || env.payload["tool"] != tool
     {
         return Err(PluginError::new(
-            "unauthorized",
+            "permission_denied",
             "team command requires a bound session tool",
         ));
     }
-    validate_json_schema(&schema, &env.payload["arguments"], "$")
-        .map_err(|e| PluginError::new("invalid_arguments", e))?;
-    Ok(json!({"validated": true}))
+    Ok(sid)
 }

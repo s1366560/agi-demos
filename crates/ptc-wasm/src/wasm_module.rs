@@ -89,6 +89,22 @@ impl WasmModuleHost {
             return Err(Error::msg("invalid wasm module budget or size"));
         }
         let module = Module::from_binary(shared_engine().map_err(Error::msg)?, bytes)?;
+        let service =
+            agistack_runtime::scoped_api::service::service_name(&expected).map_err(Error::msg)?;
+        if let Some(name) = service {
+            if !matches!(
+                module.get_export(&format!("__agistack_service_v1_{name}")),
+                Some(ExternType::Func(_))
+            ) {
+                return Err(Error::msg("guest service export missing"));
+            }
+        } else if expected
+            .routes
+            .iter()
+            .any(|r| r.method.eq_ignore_ascii_case("WS"))
+        {
+            return Err(Error::msg("WebSocket requires a scoped duplex service"));
+        }
         for (i, import) in module.imports().enumerate() {
             if i != 0
                 || import.module() != "env"
@@ -107,6 +123,17 @@ impl WasmModuleHost {
             manifest: expected,
             limits,
         })
+    }
+
+    fn guest_config(&self, host: &ScopedHostApi) -> Value {
+        if matches!(
+            agistack_runtime::scoped_api::service::service_name(&self.manifest),
+            Ok(None)
+        ) {
+            host.settings_get()
+        } else {
+            json!({})
+        }
     }
 
     async fn start(&self, config: Value) -> Result<Guest> {
@@ -134,7 +161,7 @@ impl Mount {
             if self.host.effects().state() != EffectState::Active {
                 return Err(Error::msg("guest is no longer active"));
             }
-            let settings = self.host.settings_get();
+            let settings = self.code.guest_config(&self.host);
             // Never reuse another principal's linear memory. Take ownership
             // before awaiting so a trap or cancellation evicts the store.
             let mut guest = match slot.take() {
@@ -168,7 +195,7 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
             return Err(RuntimeError::Other("unexpected host binding".into()));
         }
         let guest = self
-            .start(host.settings_get())
+            .start(self.guest_config(host))
             .await
             .map_err(|e| RuntimeError::Other(format!("wasm guest activation failed: {e}")))?;
         let mount = Arc::new(Mount {
@@ -182,6 +209,9 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
                 guest.dispose().await;
             }
         });
+        if agistack_runtime::scoped_api::service::service_name(&self.manifest)?.is_some() {
+            return host.activate_guest_service(mount).await;
+        }
         for projection in &self.manifest.projections {
             let code = self.clone();
             let projection_id = projection.id.clone();
@@ -228,6 +258,15 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
 }
 
 #[async_trait]
+impl agistack_runtime::scoped_api::service::GuestServiceGate for Mount {
+    async fn select(&self, principal: PrincipalContext, op: &str) -> RuntimeResult<String> {
+        self.invoke(principal, 5, &op)
+            .await
+            .map_err(|_| RuntimeError::Other("guest operation unavailable".into()))
+    }
+}
+
+#[async_trait]
 impl GuestCallbacks for Mount {
     async fn tool(
         &self,
@@ -246,15 +285,7 @@ impl GuestCallbacks for Mount {
         _: GuestEventKind,
         env: agistack_runtime::EventEnvelope,
     ) -> RuntimeResult<Value> {
-        let mut principal = env.to_principal();
-        if self.host.plugin_id() == "agistack.plugin-tools"
-            && !env.caller_superadmin
-            && env.source_plugin == "agistack.agent-runtime"
-            && env.caller_auth_method == "session_tool"
-            && env.user_id.starts_with("session:")
-        {
-            principal.auth_method = "session_tool".to_string();
-        }
+        let principal = agistack_runtime::scoped_api::guest::guest_principal(&self.host, &env);
         self.invoke(principal, 3, &abi::EventEnvelope::from(env))
             .await
             .map_err(|_| RuntimeError::Other("wasm guest event failed".into()))

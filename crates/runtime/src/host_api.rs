@@ -40,6 +40,7 @@ pub use crate::scoped_api::ScopedHostApi;
 /// 5. UI & settings assembly metadata (`active_manifests` + `SettingsRegistry`)
 #[derive(Clone)]
 pub struct HostKernel {
+    pub(crate) services: crate::scoped_api::service::Services,
     scope: ScopePath,
     lifecycle: Arc<Mutex<Option<lifecycle::Pending>>>,
     context: Context,
@@ -74,6 +75,7 @@ impl HostKernel {
 
     pub fn from_context(context: Context) -> Self {
         Self {
+            services: Default::default(),
             scope: ScopePath::Global,
             lifecycle: Default::default(),
             context,
@@ -426,6 +428,10 @@ impl HostKernel {
 pub trait PluginFactory: Send + Sync {
     fn manifest(&self) -> PluginManifestV2;
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin>;
+    /// The portable contract before applying platform-specific restrictions.
+    fn guest_contract(&self) -> PluginManifestV2 {
+        self.manifest()
+    }
     fn readme_markdown(&self) -> Option<String> {
         None
     }
@@ -483,9 +489,8 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             .permissions
             .set_plugin_grants(&plugin_id, self.grants.clone());
         let ns = format!("plugin:{plugin_id}");
-        let schema = self
-            .manifest
-            .settings
+        let settings = self.kernel.effective_settings(&self.manifest);
+        let schema = settings
             .schema
             .clone()
             .unwrap_or_else(|| json!({ "type": "object" }));
@@ -494,11 +499,11 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             title: self.manifest.name.clone(),
             description: self.manifest.description.clone(),
             json_schema: schema,
-            default_value: self.manifest.settings.defaults.clone(),
+            default_value: settings.defaults.clone(),
             secret_fields: self.manifest.settings.effective_secret_fields(),
         });
         if let Some(init_cfg) = &self.initial_config {
-            if init_cfg != &self.manifest.settings.defaults {
+            if init_cfg != &settings.defaults {
                 config_cell.set(init_cfg.clone());
             }
         }
@@ -583,6 +588,7 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
         });
 
         let scoped_api = ScopedHostApi {
+            service: None,
             package_id: self.package_id.clone(),
             resource_id: self.resource_id.clone(),
             plugin_id: plugin_id.clone(),

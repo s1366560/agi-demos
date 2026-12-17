@@ -1,6 +1,7 @@
 //! Public agistack.mcp contracts.
 use serde::{Deserialize, Serialize};
 
+pub const TOPIC_MCP_STATUS: &str = "mcp.server.status";
 pub const TOPIC_MCP_CONNECT: &str = "mcp.server.connect";
 pub const TOPIC_MCP_DISCONNECT: &str = "mcp.server.disconnect";
 

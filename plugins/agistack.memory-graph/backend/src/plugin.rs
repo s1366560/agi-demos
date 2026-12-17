@@ -2,13 +2,13 @@
 //! [`TenantMemoryResolver`] for per-request multi-tenant PostgreSQL/SQLite memory & vector isolation.
 
 use agistack_plugin_sdk::native::{
-    route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, PrincipalContext,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, RuntimeError,
+    RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use std::sync::Arc;
 
 use agistack_agent_runtime_contracts::{
-    tool_invoke_topic, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_TOOLS_CATALOG,
+    tool_invoke_topic, AGENT_RUNTIME_PLUGIN_ID, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_TOOLS_CATALOG,
 };
 use agistack_core::model::Memory;
 use agistack_core::ports::{
@@ -131,19 +131,23 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.trim().is_empty() && *s != "__schema__")
                             {
-                                if let Ok(auth) = h
-                                    .events_request(
-                                        &PrincipalContext::system(),
+                                let auth = h
+                                    .events_request_to(
+                                        &env.to_principal(),
+                                        AGENT_RUNTIME_PLUGIN_ID,
                                         TOPIC_AGENT_CMD_AUTHORIZE,
                                         json!({ "session_id": sid, "create_if_missing": false }),
                                     )
-                                    .await
-                                {
-                                    if let Some(tid) = auth.get("tenant_id").and_then(Value::as_str)
-                                    {
-                                        project_id = normalize_tenant_id(tid);
-                                    }
-                                }
+                                    .await?;
+                                let tenant = auth["tenant_id"]
+                                    .as_str()
+                                    .filter(|v| !v.trim().is_empty() && auth["session_id"] == sid)
+                                    .ok_or_else(|| {
+                                        RuntimeError::Other(
+                                            "invalid memory session authorization".into(),
+                                        )
+                                    })?;
+                                project_id = normalize_tenant_id(tenant);
                             }
                         }
                         let tenant_id = normalize_tenant_id(
@@ -339,10 +343,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             Ok(p) => p,
                             Err(resp) => return resp,
                         };
-                        let (nodes, edges) = g
-                            .project_slice(&project_id)
-                            .await
-                            .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+                        let Ok((nodes, edges)) = g.project_slice(&project_id).await else {
+                            return PluginHttpResponse::error(503, "Knowledge graph unavailable");
+                        };
                         PluginHttpResponse::ok_json(&json!({
                             "project_id": project_id,
                             "nodes": nodes,
@@ -365,8 +368,9 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             Err(e) => return e.into_http_response(),
                         };
                         match h
-                            .events_request(
+                            .events_request_to(
                                 &req.principal,
+                                AGENT_RUNTIME_PLUGIN_ID,
                                 TOPIC_AGENT_SESSION_DISTILL,
                                 json!({ "session_id": sid }),
                             )
@@ -375,6 +379,17 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             Ok(outcome) => PluginHttpResponse::ok_json(&outcome),
                             Err(RuntimeError::PermissionDenied { reason, .. }) => {
                                 PluginHttpResponse::error(403, reason)
+                            }
+                            Err(RuntimeError::Other(msg))
+                                if msg == format!(
+                                    "no active plugin handles event topic '{TOPIC_AGENT_SESSION_DISTILL}'"
+                                ) =>
+                            {
+                                PluginHttpResponse::json(503, &json!({
+                                    "code": "agent_unavailable",
+                                    "capability": TOPIC_AGENT_SESSION_DISTILL,
+                                    "error": "Session distillation requires an active Agent Runtime",
+                                }))
                             }
                             Err(RuntimeError::Other(msg))
                                 if msg.contains("not found")

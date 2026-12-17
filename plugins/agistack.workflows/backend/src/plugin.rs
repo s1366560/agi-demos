@@ -5,20 +5,42 @@
 
 use agistack_dev_workspace_contracts::WorkspaceAccess;
 use agistack_plugin_sdk::native::{
-    route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, PrincipalContext,
-    RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    package_dir, package_owner, route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2,
+    PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{WorkflowDefinition, WorkflowExecutorPort, WorkflowService, WorkflowStore};
 use agistack_agent_runtime_contracts::{tool_invoke_topic, TOPIC_AGENT_CMD_SEND};
-use agistack_workflows_contracts::RunWorkflowRequest;
+use agistack_workflows_contracts::{RunWorkflowRequest, WorkflowSummaryDto};
 use agistack_workflows_contracts::{TOPIC_WORKFLOWS_MOUNT_DIR, TOPIC_WORKFLOWS_UNMOUNT_DIR};
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::json;
 
 pub const WORKFLOWS_PLUGIN_ID: &str = "agistack.workflows";
+
+fn summary(def: WorkflowDefinition) -> WorkflowSummaryDto {
+    WorkflowSummaryDto {
+        id: def.id,
+        name: def.name,
+        description: def.description,
+        step_count: def.steps.len(),
+        steps: def.steps.iter().map(|step| json!(step)).collect(),
+    }
+}
+
+fn ptc_step_output(res: &serde_json::Value) -> agistack_core::ports::CoreResult<String> {
+    res.get("output")
+        .filter(|_| res["is_error"] != true)
+        .map(|value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .ok_or_else(|| {
+            agistack_core::ports::CoreError::Tool("missing or failed program result".into())
+        })
+}
 
 struct EventBusWorkflowExecutor {
     host: ScopedHostApi,
@@ -46,11 +68,15 @@ impl WorkflowExecutorPort for EventBusWorkflowExecutor {
             )
             .await
             .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))?;
-        Ok(res
-            .get("final_text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string())
+        use agistack_core::ports::CoreError;
+        match res["reason"].as_str() {
+            Some("completed") if res["session_id"] == session_id => res["final_text"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| CoreError::Tool("missing agent result".into())),
+            Some("aborted") => Err(CoreError::Cancelled("agent turn aborted".into())),
+            _ => Err(CoreError::Tool("agent turn did not complete".into())),
+        }
     }
 
     async fn run_ptc_script(
@@ -76,24 +102,18 @@ impl WorkflowExecutorPort for EventBusWorkflowExecutor {
             )
             .await
             .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))?;
-        Ok(res
-            .get("output")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string())
+        ptc_step_output(&res)
     }
 
     fn request_gate_approval(&self, _session_id: &str, gate_id: &str, _prompt: &str) -> String {
-        format!(
-            "wf-gate-{gate_id}-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        )
+        format!("wf-gate-{gate_id}-{}", uuid::Uuid::new_v4().simple())
     }
 }
 
 pub struct WorkflowsPlugin {
     access: Arc<dyn WorkspaceAccess>,
     service: WorkflowService,
+    persistence: Option<Arc<dyn WorkflowStore>>,
 }
 
 impl WorkflowsPlugin {
@@ -103,10 +123,11 @@ impl WorkflowsPlugin {
         persistence: Option<Arc<dyn WorkflowStore>>,
     ) -> Self {
         let service = WorkflowService::discover(&workspace_root);
-        if let Some(store) = persistence {
-            let _ = service.attach_persistence(store);
+        Self {
+            service,
+            access,
+            persistence,
         }
-        Self { service, access }
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
@@ -121,6 +142,11 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        if let Some(store) = &self.persistence {
+            self.service
+                .attach_persistence(Arc::clone(store))
+                .map_err(|_| RuntimeError::Other("workflow restore failed".into()))?;
+        }
         {
             let svc = self.service.clone();
             host.events_handle(
@@ -128,17 +154,8 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 Arc::new(move |env| {
                     let s = svc.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        let dir = env
-                            .payload
-                            .get("dir")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| RuntimeError::Other("missing dir".into()))?;
-                        s.register_plugin_dir(pid, PathBuf::from(dir));
+                        let pid = package_owner(&env)?;
+                        s.register_plugin_dir(pid, package_dir(&env)?);
                         Ok(json!({ "mounted": true, "workflows_count": s.list().len() }))
                     })
                 }),
@@ -151,12 +168,7 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 Arc::new(move |env| {
                     let s = svc.clone();
                     Box::pin(async move {
-                        let pid = env
-                            .payload
-                            .get("plugin_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.source_plugin);
-                        s.unregister_plugin_dir(pid);
+                        s.unregister_plugin_dir(package_owner(&env)?);
                         Ok(json!({ "unmounted": true }))
                     })
                 }),
@@ -184,18 +196,58 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                     let access = access.clone();
                     let h = api.clone();
                     async move {
+                        if req.query_param("legacy") == Some("1") {
+                            if !req.principal.is_platform_superadmin() {
+                                return PluginHttpResponse::error(
+                                    403,
+                                    "legacy export requires platform administrator",
+                                );
+                            }
+                            let raw = match h
+                                .storage_get(&req.principal.tenant_id, "registered_workflows:v1")
+                                .await
+                            {
+                                Ok(Some(raw)) => raw,
+                                Ok(None) => return PluginHttpResponse::ok_json(&json!([])),
+                                Err(_) => {
+                                    return PluginHttpResponse::error(
+                                        503,
+                                        "legacy storage unavailable",
+                                    )
+                                }
+                            };
+                            let Ok(definitions) = serde_json::from_value::<
+                                std::collections::BTreeMap<String, WorkflowDefinition>,
+                            >(raw) else {
+                                return PluginHttpResponse::error(503, "invalid legacy workflows");
+                            };
+                            return PluginHttpResponse::ok_json(
+                                &definitions.into_values().map(summary).collect::<Vec<_>>(),
+                            )
+                            .with_header("Cache-Control", "no-store");
+                        }
                         if let Some(sid) = req.query_param("session_id") {
                             match access
                                 .session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
                                 .await
                             {
-                                Ok(roots) => {
-                                    PluginHttpResponse::ok_json(&s.scoped_definitions(&roots))
-                                }
+                                Ok(roots) => PluginHttpResponse::ok_json(
+                                    &s.scoped_definitions(&roots)
+                                        .into_iter()
+                                        .map(summary)
+                                        .collect::<Vec<_>>(),
+                                ),
                                 Err(resp) => resp,
                             }
                         } else {
-                            PluginHttpResponse::ok_json(&s.list())
+                            let definitions = if req.principal.is_platform_superadmin() {
+                                s.list()
+                            } else {
+                                s.scoped_definitions(&[])
+                            };
+                            PluginHttpResponse::ok_json(
+                                &definitions.into_iter().map(summary).collect::<Vec<_>>(),
+                            )
                         }
                     }
                 }),
@@ -219,8 +271,10 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Ok(d) => d,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        s.register(def.clone());
-                        PluginHttpResponse::ok_json(&def)
+                        if s.save_definition(def.clone()).is_err() {
+                            return PluginHttpResponse::error(503,"workflow persistence unavailable");
+                        }
+                        PluginHttpResponse::ok_json(&summary(def))
                     }
                 }),
             )?;
@@ -243,6 +297,12 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let create = body.session_id.is_none();
+                        if create && body.decision.is_some() {
+                            return PluginHttpResponse::error(
+                                400,
+                                "session_id is required for an approval",
+                            );
+                        }
                         let sid = body.session_id.unwrap_or_else(|| {
                             format!("wf-{}-{}", id, uuid::Uuid::new_v4().simple())
                         });
@@ -257,8 +317,21 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             host: h,
                             principal: req.principal,
                         };
-                        match s.run_scoped(&id, &sid, &roots, &exec).await {
+                        match s
+                            .run_as(
+                                &id,
+                                &sid,
+                                &roots,
+                                (&exec.principal.tenant_id, &exec.principal.user_id),
+                                body.decision.as_ref(),
+                                &exec,
+                            )
+                            .await
+                        {
                             Ok(run) => PluginHttpResponse::ok_json(&run),
+                            Err(_) if body.decision.is_some() => {
+                                PluginHttpResponse::error(409, "approval unavailable or stale")
+                            }
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
                     }
@@ -299,5 +372,30 @@ impl PluginFactory for WorkflowsFactory {
             self.access.clone(),
             self.persistence.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptc_results_distinguish_json_null_from_absent_or_failed_output() {
+        for value in [
+            json!({"ok":true}),
+            json!([1, 2]),
+            json!(42),
+            json!(false),
+            json!(null),
+        ] {
+            let text = ptc_step_output(&json!({"output":value})).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+                value
+            );
+        }
+        assert_eq!(ptc_step_output(&json!({"output":"raw"})).unwrap(), "raw");
+        assert!(ptc_step_output(&json!({})).is_err());
+        assert!(ptc_step_output(&json!({"output":{},"is_error":true})).is_err());
     }
 }

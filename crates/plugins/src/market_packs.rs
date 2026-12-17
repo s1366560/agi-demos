@@ -8,8 +8,58 @@ use serde::{Deserialize, Serialize};
 
 use crate::fiber_bridge::PluginInstallRequest;
 use crate::manager::PluginManager;
-use crate::market::{MarketPluginSummary, MarketSearchQuery};
+use crate::market::MarketPluginSummary;
+mod candidates;
+mod plan;
 use crate::task_queue::PluginTaskSnapshot;
+
+fn official_key_id() -> Result<String, String> {
+    let key = option_env!("AGISTACK_OFFICIAL_PUBLISHER_KEY")
+        .unwrap_or(crate::agipkg::DEFAULT_OFFICIAL_PUBLISHER_KEY);
+    crate::agipkg::parse_public_key_b64(key).map(|bytes| crate::agipkg::key_id_from_public(&bytes))
+}
+
+/// Accept only a complete, signed release from the verified default catalog.
+pub(crate) fn official_remote(
+    item: &MarketPluginSummary,
+) -> Result<crate::ResolvedRemotePackage, String> {
+    if item.install_spec != item.id || !agistack_runtime::is_valid_plugin_id(&item.id) {
+        return Err("invalid or preview-only market entry".into());
+    }
+    let version = item
+        .versions
+        .iter()
+        .find(|v| v.version == item.version)
+        .ok_or("missing market release")?;
+    let url = version
+        .download_url
+        .as_deref()
+        .ok_or("missing release URL")?;
+    let parsed = crate::market_index::transport::web_url(
+        url,
+        &agistack_net_guard::NetGuardPolicy::strict(),
+    )?;
+    let hash = version.sha256.as_deref().ok_or("missing release digest")?;
+    let hash = hash.strip_prefix("sha256:").unwrap_or(hash);
+    if version.prerelease
+        || !semver::Version::parse(&version.version).is_ok_and(|v| v.pre.is_empty())
+        || parsed.scheme() != "https"
+        || parsed.query().is_some()
+        || hash.len() != 64
+        || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        || version.signer_key_id.as_deref() != Some(official_key_id()?.as_str())
+    {
+        return Err("invalid official package URL, digest or signer".into());
+    }
+    Ok(crate::ResolvedRemotePackage {
+        expected_plugin_id: Some(item.id.clone()),
+        expected_version: Some(version.version.clone()),
+        expected_signer_key_id: version.signer_key_id.clone(),
+        url: url.into(),
+        expected_sha256: Some(hash.to_ascii_lowercase()),
+        source_label: format!("market:{}", item.index_id),
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketPackSummary {
@@ -36,6 +86,7 @@ pub struct InstallPlanStep {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallPlan {
+    pub plan_sha256: String,
     pub requested: Vec<String>,
     pub steps: Vec<InstallPlanStep>,
     pub unresolved: Vec<String>,
@@ -112,34 +163,6 @@ const OFFICIAL_PACKS: &[PackDefinition] = &[
     },
 ];
 
-/// Canonical mapping from `capability:*` targets to official market provider IDs.
-fn capability_provider_id(target: &str) -> Option<&'static str> {
-    match target {
-        "capability:llm" => Some("agistack.llm-router"),
-        "capability:agent-runtime" => Some("agistack.agent-runtime"),
-        "capability:workspace-tools" => Some("agistack.tools-workspace"),
-        "capability:dev-workspace" | "capability:terminals" => Some("agistack.dev-workspace"),
-        "capability:memory" => Some("agistack.memory-graph"),
-        "capability:mcp" => Some("agistack.mcp"),
-        "capability:bot" => Some("agistack.bot"),
-        _ => None,
-    }
-}
-
-/// Known required dependencies for official plugins when market index metadata
-/// does not inline full manifest dependency arrays.
-fn known_required_deps(plugin_id: &str) -> &'static [&'static str] {
-    match plugin_id {
-        "agistack.deliverables" | "agistack.plan-todo" | "agistack.subagent-team" => {
-            &["agistack.agent-runtime"]
-        }
-        "agistack.bot-agent-bridge" => &["agistack.agent-runtime"],
-        "agistack.bot" => &["agistack.bot-agent-bridge"],
-        "agistack.bot-acp" => &["agistack.agent-runtime"],
-        _ => &[],
-    }
-}
-
 impl PluginManager {
     /// Return official Starter Packs annotated with current installation progress.
     pub async fn list_market_packs(&self) -> Vec<MarketPackSummary> {
@@ -172,234 +195,80 @@ impl PluginManager {
             .collect()
     }
 
-    /// Expand pack IDs (e.g. `pack:core-agent`) or plugin IDs into a
-    /// dependency-ordered install plan.
     pub async fn resolve_install_plan(&self, specs: &[String]) -> InstallPlan {
-        let installed: BTreeSet<String> = self
-            .list_plugins()
-            .await
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-
-        let catalog_page = self
-            .search_market(&MarketSearchQuery {
-                page: 1,
-                page_size: 200,
-                ..Default::default()
-            })
-            .await;
-        let catalog: BTreeMap<String, MarketPluginSummary> = catalog_page
-            .items
-            .into_iter()
-            .map(|item| (item.id.clone(), item))
-            .collect();
-
-        let mut expanded = Vec::new();
-        for raw in specs {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(pack_id) = trimmed.strip_prefix("pack:") {
-                if let Some(pack) = OFFICIAL_PACKS.iter().find(|p| p.id == pack_id) {
-                    for pid in pack.plugins {
-                        expanded.push((*pid).to_string());
-                    }
-                    continue;
-                }
-            }
-            if let Some(pack) = OFFICIAL_PACKS.iter().find(|p| p.id == trimmed) {
-                for pid in pack.plugins {
-                    expanded.push((*pid).to_string());
-                }
-                continue;
-            }
-            expanded.push(trimmed.to_string());
-        }
-
-        let mut order: Vec<String> = Vec::new();
-        let mut visited: BTreeSet<String> = BTreeSet::new();
-        let mut required_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut unresolved: Vec<String> = Vec::new();
-
-        fn visit(
-            id: &str,
-            catalog: &BTreeMap<String, MarketPluginSummary>,
-            visited: &mut BTreeSet<String>,
-            order: &mut Vec<String>,
-            required_by: &mut BTreeMap<String, BTreeSet<String>>,
-            unresolved: &mut Vec<String>,
-        ) {
-            let target = capability_provider_id(id).unwrap_or(id);
-            if !visited.insert(target.to_string()) {
-                return;
-            }
-            for dep in known_required_deps(target) {
-                required_by
-                    .entry((*dep).to_string())
-                    .or_default()
-                    .insert(target.to_string());
-                visit(dep, catalog, visited, order, required_by, unresolved);
-            }
-            if !catalog.contains_key(target)
-                && !target.contains("://")
-                && !target.ends_with(".agipkg")
-            {
-                unresolved.push(target.to_string());
-            }
-            order.push(target.to_string());
-        }
-
-        for item in &expanded {
-            visit(
-                item,
-                &catalog,
-                &mut visited,
-                &mut order,
-                &mut required_by,
-                &mut unresolved,
-            );
-        }
-
-        let mut steps = Vec::with_capacity(order.len());
-        let mut to_install_count = 0usize;
-        for pid in order {
-            let already = installed.contains(&pid);
-            if !already {
-                to_install_count += 1;
-            }
-            let summary = catalog.get(&pid);
-            steps.push(InstallPlanStep {
-                plugin_id: pid.clone(),
-                name: summary
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| pid.clone()),
-                version: summary
-                    .map(|s| s.version.clone())
-                    .unwrap_or_else(|| "latest".into()),
-                runtime_kind: summary
-                    .map(|s| format!("{:?}", s.kind).to_lowercase())
-                    .unwrap_or_else(|| "wasm_module".into()),
-                already_installed: already,
-                required_by: required_by
-                    .get(&pid)
-                    .map(|s| s.iter().cloned().collect())
-                    .unwrap_or_default(),
-                permissions: Vec::new(),
-                official: summary.is_some_and(|s| {
-                    s.index_id == "agistack-github" || s.index_id == "agistack-official"
-                }),
-            });
-        }
-
-        InstallPlan {
-            requested: specs.to_vec(),
-            steps,
-            unresolved,
-            to_install_count,
-        }
+        self.prepare_market_batch(specs).await.plan
     }
 
-    /// Resolve dependencies and enqueue FIFO install tasks in topological order.
+    pub async fn enqueue_batch_install_at_digest(
+        self: &Arc<Self>,
+        specs: &[String],
+        accept_risk: bool,
+        allow_incompatible: bool,
+        plan_sha256: &str,
+    ) -> Result<BatchInstallResult, String> {
+        self.install_batch(specs, accept_risk, allow_incompatible, Some(plan_sha256))
+            .await
+    }
+
     pub async fn enqueue_batch_install(
         self: &Arc<Self>,
         specs: &[String],
         accept_risk: bool,
         allow_incompatible: bool,
     ) -> Result<BatchInstallResult, String> {
-        let plan = self.resolve_install_plan(specs).await;
-        let mut enqueued_tasks = Vec::new();
-        let mut skipped_already_installed = Vec::new();
+        self.install_batch(specs, accept_risk, allow_incompatible, None)
+            .await
+    }
 
-        for step in &plan.steps {
-            if step.already_installed {
-                skipped_already_installed.push(step.plugin_id.clone());
-                continue;
-            }
-            if plan.unresolved.contains(&step.plugin_id) {
-                continue;
-            }
-            let task = self.enqueue_install(PluginInstallRequest {
-                spec: step.plugin_id.clone(),
-                allow_incompatible,
-                accept_risk,
-                risk_reason: None,
-            })?;
-            enqueued_tasks.push(task);
+    async fn install_batch(
+        self: &Arc<Self>,
+        specs: &[String],
+        accept_risk: bool,
+        allow_incompatible: bool,
+        expected: Option<&str>,
+    ) -> Result<BatchInstallResult, String> {
+        if self.external_plugins_disabled() {
+            return Err("external plugins disabled".into());
         }
-
-        Ok(BatchInstallResult {
+        if accept_risk || allow_incompatible {
+            return Err("exception approvals require individual package installation".into());
+        }
+        let plan::Resolved { plan, mut sources } = self.prepare_market_batch(specs).await;
+        if expected.is_some_and(|digest| digest != plan.plan_sha256) {
+            return Err("install plan changed; preview again".into());
+        }
+        let mut result = BatchInstallResult {
             requested: plan.requested,
-            enqueued_tasks,
-            skipped_already_installed,
+            enqueued_tasks: Vec::new(),
+            skipped_already_installed: plan
+                .steps
+                .iter()
+                .filter(|s| s.already_installed)
+                .map(|s| s.plugin_id.clone())
+                .collect(),
             unresolved: plan.unresolved,
-        })
+        };
+        if !result.unresolved.is_empty() {
+            return Ok(result);
+        }
+        for step in plan.steps {
+            if let Some(source) = sources.remove(&step.plugin_id) {
+                let req = PluginInstallRequest {
+                    spec: source.spec,
+                    allow_incompatible: false,
+                    accept_risk: false,
+                    risk_reason: None,
+                };
+                let binding = Some(source.binding);
+                result.enqueued_tasks.push(match source.remote {
+                    Some(remote) => self.enqueue_default_remote(req, remote, binding)?,
+                    None => self.enqueue_missing_at_digest(req, binding)?,
+                });
+            }
+        }
+        Ok(result)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agistack_runtime::HostKernel;
-
-    #[tokio::test]
-    async fn resolve_install_plan_expands_packs_and_dependencies_topologically() {
-        let dir = tempfile::tempdir().unwrap();
-        let kernel = HostKernel::new("desktop");
-        let ptc = Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new());
-        let pm = PluginManager::new("desktop", dir.path(), kernel, ptc);
-
-        let packs = pm.list_market_packs().await;
-        assert_eq!(packs.len(), 4);
-        assert_eq!(packs[0].id, "core-agent");
-        assert_eq!(packs[0].installed_count, 0);
-        assert_eq!(packs[0].total_count, 3);
-
-        let plan = pm
-            .resolve_install_plan(&["agistack.deliverables".to_string()])
-            .await;
-        let ids: Vec<&str> = plan.steps.iter().map(|s| s.plugin_id.as_str()).collect();
-        assert_eq!(ids, vec!["agistack.agent-runtime", "agistack.deliverables"]);
-        assert_eq!(
-            plan.steps[0].required_by,
-            vec!["agistack.deliverables".to_string()]
-        );
-
-        let pack_plan = pm
-            .resolve_install_plan(&["pack:core-agent".to_string()])
-            .await;
-        let pack_ids: Vec<&str> = pack_plan
-            .steps
-            .iter()
-            .map(|s| s.plugin_id.as_str())
-            .collect();
-        assert_eq!(
-            pack_ids,
-            vec![
-                "agistack.llm-router",
-                "agistack.agent-runtime",
-                "agistack.tools-workspace",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn first_boot_provisioner_skips_when_marker_already_completed() {
-        let dir = tempfile::tempdir().unwrap();
-        let kernel = HostKernel::new("desktop");
-        let ptc = Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new());
-        let pm = PluginManager::new("desktop", dir.path(), kernel, ptc);
-
-        let first = pm.provision_default_plugins(&[], None, false).await;
-        assert!(first.completed);
-        assert_eq!(first.status, crate::BootstrapStatus::Completed);
-
-        // Even if default_plugins is passed on a subsequent boot, completed marker prevents re-install.
-        let second = pm
-            .provision_default_plugins(&["agistack.llm-router".to_string()], None, false)
-            .await;
-        assert!(second.completed);
-        assert!(second.installed_plugins.is_empty());
-    }
-}
+mod tests;

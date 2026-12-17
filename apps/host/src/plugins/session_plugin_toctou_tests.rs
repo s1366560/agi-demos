@@ -743,7 +743,7 @@ async fn defect15_plan_approve_vs_delete_never_resurrects_deleted_session() {
                 PLAN,
                 &format!("/sessions/{s1}/plan/approve"),
                 &a1,
-                json!({ "approve": true }),
+                json!({ "approve": true, "version": 1 }),
             )
             .await
         });

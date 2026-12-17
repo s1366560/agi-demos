@@ -110,6 +110,9 @@ impl PluginMarketService {
             return Ok(None);
         };
 
+        if found.install_spec.is_empty() {
+            return Err("DSH metadata is preview-only".into());
+        }
         let selected = if let Some(ver) = wanted_version {
             found
                 .versions

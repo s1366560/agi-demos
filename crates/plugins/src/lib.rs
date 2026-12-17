@@ -8,6 +8,7 @@ pub mod client_slots;
 pub mod compat;
 mod config;
 pub mod diagnostics;
+pub mod dsh_preview;
 mod execution;
 pub mod fiber_bridge;
 pub mod host_plugin_events;

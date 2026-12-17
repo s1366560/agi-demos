@@ -1,9 +1,70 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '@/i18n/localeRuntime';
+import { hostApiClient } from '@/services/hostApiClient';
 import { CheckCircle2, Download, Loader2, RefreshCw, XCircle } from 'lucide-react';
 
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 
+/** Provisioning may still be incomplete when the first plugin has already mounted. */
+export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas }: {
+  emptyCanvas?: boolean;
+  manage: boolean;
+  onRefresh: () => Promise<void>;
+  onOpen: (tab: 'market' | 'custom') => void;
+}) {
+  const [state, setState] = useState<BootstrapStateDto>();
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState<string>();
+  const [attempt, recheck] = useState(0);
+  const initiallyEmpty = useRef(emptyCanvas);
+  const refresh = useRef(onRefresh);
+  refresh.current = onRefresh;
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let polling = attempt > 0;
+    async function check() {
+      try {
+        const next = await hostApiClient.getBootstrapStatus(controller.signal);
+        if (controller.signal.aborted) return;
+        setState(next);
+        if (next.status === 'running') {
+          polling = true;
+          timer = window.setTimeout(check, 600);
+        } else if (polling || initiallyEmpty.current) {
+          // The initial assembly may predate the last successful install.
+          await refresh.current();
+        }
+      } catch {
+        if (polling && !controller.signal.aborted) timer = window.setTimeout(check, 2000);
+      }
+    }
+    void check();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [attempt]);
+
+  async function retry() {
+    if (!manage || retrying || state?.status !== 'failed') return;
+    setRetrying(true);
+    setError(undefined);
+    try {
+      const next = await hostApiClient.retryBootstrap();
+      setState(next);
+      recheck(previous => previous + 1);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  return state ? <FirstBootSetupOverlay bootstrap={state} retrying={retrying} manage={manage}
+    error={error} onRetry={retry} onOpenMarket={() => onOpen('market')} onOpenCustom={() => onOpen('custom')} /> : null;
+}
+
 export interface FirstBootSetupOverlayProps {
+  manage: boolean;
+  error?: string;
   bootstrap: BootstrapStateDto;
   retrying?: boolean;
   onRetry: () => Promise<void>;
@@ -12,18 +73,19 @@ export interface FirstBootSetupOverlayProps {
 }
 
 export function FirstBootSetupOverlay({
-  bootstrap,
+  bootstrap, manage, error,
   retrying = false,
   onRetry,
   onOpenMarket,
   onOpenCustom,
 }: FirstBootSetupOverlayProps): React.JSX.Element | null {
+  const { t } = useI18n();
   if (bootstrap.status !== 'running' && bootstrap.status !== 'failed') {
     return null;
   }
 
   const total = bootstrap.requested_plugins.length;
-  const done = bootstrap.installed_plugins.length;
+  const done = bootstrap.requested_plugins.filter(id => bootstrap.installed_plugins.includes(id)).length;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const failedEntries = Object.entries(bootstrap.failed_plugins);
 
@@ -32,7 +94,11 @@ export function FirstBootSetupOverlay({
       className="card"
       data-testid="first-boot-setup-overlay"
       style={{
-        marginBottom: 14,
+        margin: '8px 16px',
+        maxHeight: '40vh',
+        overflow: 'auto',
+        overflowWrap: 'anywhere',
+        flexShrink: 0,
         borderColor: bootstrap.status === 'failed' ? 'var(--danger, #e5484d)' : 'var(--accent)',
       }}
     >
@@ -51,10 +117,8 @@ export function FirstBootSetupOverlay({
           ) : (
             <XCircle size={16} />
           )}
-          <strong>
-            {bootstrap.status === 'running'
-              ? `Initializing Core Agent Plugins (${done}/${total})`
-              : `Core Agent Initialization Incomplete (${done}/${total})`}
+          <strong role="status">
+            {t(bootstrap.status === 'running' ? 'plugin.bootRunning' : 'plugin.bootIncomplete', { done, total })}
           </strong>
         </div>
         <span style={{ fontSize: 12, opacity: 0.75 }}>{pct}%</span>
@@ -116,7 +180,8 @@ export function FirstBootSetupOverlay({
         </div>
       )}
 
-      {bootstrap.status === 'failed' && (
+      {error && manage && <div role="alert">{error}</div>}
+      {manage && bootstrap.status === 'failed' && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -125,13 +190,13 @@ export function FirstBootSetupOverlay({
             onClick={() => void onRetry()}
           >
             <RefreshCw size={13} />
-            <span>{retrying ? 'Retrying...' : 'Retry Core Setup'}</span>
+            <span>{t(retrying ? 'plugin.bootRetrying' : 'plugin.bootRetry')}</span>
           </button>
           <button type="button" className="btn sm ghost" onClick={onOpenMarket}>
-            Browse Market
+            {t('plugin.bootMarket')}
           </button>
           <button type="button" className="btn sm ghost" onClick={onOpenCustom}>
-            Import Local .agipkg
+            {t('plugin.bootLocal')}
           </button>
         </div>
       )}

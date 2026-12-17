@@ -31,6 +31,8 @@ export function createPluginUiSdk(
   opts: {
     getPrincipal: () => PrincipalDto | null;
     getActivePlugins?: () => readonly string[];
+    generation?: string;
+    sources?: import('@/plugins/packages/uiServices').ScopeSources;
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
     onSettingsUpdated?: () => void;
@@ -101,16 +103,28 @@ export function createPluginUiSdk(
     };
   }
   const { scope, commands, ui } = createUiServices(pluginId, opts, lifetime.signal);
+  const scopedUrl = (url: string) => {
+    lifetime.signal.throwIfAborted();
+    if (!opts.generation) return url;
+    return url + (url.includes('?') ? '&' : '?') + '__agistack_generation=' + encodeURIComponent(opts.generation);
+  };
+  const request = (init?: RequestInit) => {
+    const signal = bind(init?.signal);
+    if (!opts.generation) return { ...init, signal };
+    const headers = new Headers(init?.headers);
+    headers.set('x-agistack-plugin-generation', opts.generation);
+    return { ...init, signal, headers };
+  };
   const sdk: PluginUiSdk = {
     pluginId, scope, commands,
     routes: {
-      stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal)),
-      url: (relativePath) => pluginRouteUrl(pluginId, relativePath),
-      wsUrl: (relativePath) => pluginWsUrl(pluginId, relativePath),
+      stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal), opts.generation),
+      url: (relativePath) => scopedUrl(pluginRouteUrl(pluginId, relativePath)),
+      wsUrl: (relativePath) => scopedUrl(pluginWsUrl(pluginId, relativePath)),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
-        pluginFetch<T>(pluginId, relativePath, { ...init, signal: bind(init?.signal) }),
+        pluginFetch<T>(pluginId, relativePath, request(init)),
       fetchWithHeaders: <T = unknown>(relativePath: string, init?: RequestInit) =>
-        pluginFetchWithHeaders<T>(pluginId, relativePath, { ...init, signal: bind(init?.signal) }),
+        pluginFetchWithHeaders<T>(pluginId, relativePath, request(init)),
     },
     assets: {
       url: (assetPath) => pluginAssetUrl(pluginId, assetPath),
@@ -122,7 +136,10 @@ export function createPluginUiSdk(
         if (validTopic.includes('*')) {
           throw new Error(`Wildcard topic is not allowed for events.publish: '${topic}'`);
         }
-        const res = await hostApiClient.publishEvent({ topic: validTopic, payload });
+        if (!opts.generation) throw new Error('Plugin activation is unavailable');
+        const res = await hostApiClient.publishPluginEvent(pluginId, opts.generation,
+          { topic: validTopic, payload }, lifetime.signal);
+        lifetime.signal.throwIfAborted();
         return { delivered: res.delivered };
       },
       subscribe: (topic, listener) => {
@@ -145,8 +162,8 @@ export function createPluginUiSdk(
     settings: newReader(),
     ui: {
       ...ui,
-      navigate: opts.navigate,
-      notify: opts.notify,
+      navigate: view => { if (!lifetime.signal.aborted) opts.navigate(view); },
+      notify: message => { if (!lifetime.signal.aborted) opts.notify(message); },
     },
     auth: {
       getPrincipal: () => lifetime.signal.aborted ? null : opts.getPrincipal(),

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.plugin-tools"
 name = "Agent Plugin & Runtime Tools"
-version = "0.2.0"
+version = "0.2.1"
 description = "Exposes plugin_market, plugin_manager, runtime_inspect, session_plugin, and plugin_recommend tools to agents via Host Event Bus."
 category = "platform"
 keywords = ["plugins", "market", "runtime", "inspect", "agent-tools"]
@@ -32,6 +32,7 @@ mcp_servers = []
 
 [permissions]
 required = [
+    "session:delegate:management",
     "event:intercept:tools.catalog",
     "event:handle:tools.invoke.plugin_market",
     "event:handle:tools.invoke.plugin_manager",

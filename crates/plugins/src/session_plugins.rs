@@ -36,6 +36,14 @@ const TOPIC_PROMPT_ASSEMBLE: &str = "prompt.assemble";
 const TOPIC_TOOLS_CATALOG: &str = "tools.catalog";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(
+    test,
+    ts(
+        export,
+        export_to = "../../../packages/plugin-contracts/src/generated/"
+    )
+)]
 pub struct SessionUiSlotSpec {
     pub slot: String,
     pub entry_id: String,
@@ -68,6 +76,14 @@ pub struct ProposeSessionPluginInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(
+    test,
+    ts(
+        export,
+        export_to = "../../../packages/plugin-contracts/src/generated/"
+    )
+)]
 pub enum SessionPluginStatus {
     PendingApproval,
     Mounted,
@@ -77,6 +93,14 @@ pub enum SessionPluginStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(
+    test,
+    ts(
+        export,
+        export_to = "../../../packages/plugin-contracts/src/generated/"
+    )
+)]
 pub struct SessionPluginView {
     pub plugin_id: String,
     pub rev: String,
@@ -88,6 +112,10 @@ pub struct SessionPluginView {
     pub tools: Vec<String>,
     pub ui_slot: Option<SessionUiSlotSpec>,
     pub denial_reason: Option<String>,
+    #[cfg_attr(
+        test,
+        ts(type = "import('./ClientSlotErrorSummaryDto').ClientSlotErrorSummaryDto | null")
+    )]
     pub last_render_error: Option<ClientSlotErrorSummary>,
 }
 

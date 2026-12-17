@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.browser"
 name = "Browser Bridge Automation (MCP Sidecar)"
-version = "0.2.0"
+version = "0.2.1"
 description = "Optional out-of-process MCP stdio sidecar (`agistack-browser-mcp`) for Chrome Browser Bridge automation."
 category = "automation"
 keywords = ["browser", "automation", "mcp", "chrome"]
@@ -23,7 +23,6 @@ name = "agistack_browser"
 transport = "stdio"
 sidecar_bin = "agistack-browser-mcp"
 sidecar_setting = "sidecar_bin"
-env_passthrough = ["AGISTACK_BROWSER_BRIDGE_TOKEN"]
 enabled = true
 
 [[runtime.mcp_servers.args_from_settings]]
@@ -44,6 +43,7 @@ optional = false
 [permissions]
 required = [
     "event:request:mcp.server.connect",
+    "event:request:mcp.server.status",
     "event:request:mcp.server.disconnect",
     "route:register:/status",
 ]

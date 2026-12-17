@@ -5,6 +5,7 @@ import {
   type HostViewContext,
   type PluginUiSdk,
 } from '@/host/PluginUiSdk';
+import { ClientView } from '@/plugins/packages/ClientView';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { useClientModule } from './useClientModule';
 export { isAllowedPluginModuleUrl } from './clientBootGraph';
@@ -34,7 +35,8 @@ export function ExternalClientModuleHost({
   host,
   moduleLoader,
 }: ExternalClientModuleHostProps): React.JSX.Element {
-  const loaded = useClientModule(sdk.pluginId, moduleUrl, undefined, moduleLoader);
+  const localId = fullViewId.slice(sdk.pluginId.length + 1);
+  const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views');
   const Component = loaded?.component as ClientPluginViewComponent | undefined;
   const error = loaded?.error?.message;
 
@@ -45,6 +47,7 @@ export function ExternalClientModuleHost({
           <div className="card-title">{title}</div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
             Failed to load external client module <code>{fullViewId}</code>: {error}
+            <button className="btn sm" onClick={loaded?.retry}>Retry</button>
           </div>
         </div>
       </div>
@@ -77,7 +80,8 @@ export function ExternalClientModuleHost({
     >
       <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
         <PluginSdkProvider sdk={sdk}>
-          <Component sdk={sdk} host={host} {...{ config: loaded?.config }} />
+          <ClientView Component={Component} id={fullViewId} sdk={sdk} host={host}
+            module={loaded?.exports} config={loaded?.config} />
         </PluginSdkProvider>
       </div>
     </Suspense>

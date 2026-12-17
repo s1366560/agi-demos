@@ -96,9 +96,10 @@ describe('useSessionDynamicPlugins (Section 3.6.2 & 3.6.3)', () => {
   });
 
   it('restores only active approvals and mounted panels for the current tenant and session on reload', async () => {
-    const panel = {
+    const panel: import('@/generated/SessionPluginView').SessionPluginView = {
+      title: 'Chart', description: '', tools: [], denial_reason: null, last_render_error: null,
       tenant_id: 'default', session_id: 's1', status: 'mounted', plugin_id: 'chart', rev: 'v1',
-      ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'restored panel' },
+      ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'restored panel', match_key: null, order: 10 },
     };
     vi.mocked(hostApiClient.listSessionPlugins).mockResolvedValueOnce({
       session_id: 's1',
@@ -123,8 +124,9 @@ describe('useSessionDynamicPlugins (Section 3.6.2 & 3.6.3)', () => {
     vi.mocked(hostApiClient.listSessionPlugins).mockResolvedValueOnce({
       session_id: 's1',
       plugins: [{
+        title: 'Chart', description: '', tools: [], denial_reason: null, last_render_error: null,
         tenant_id: 'default', session_id: 's1', status: 'mounted', plugin_id: 'chart', rev: 'old',
-        ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'stale panel' },
+        ui_slot: { slot: 'conversation.composer', entry_id: 'entry', html: 'stale panel', match_key: null, order: 10 },
       }],
     });
     const { dispose } = renderSessions();

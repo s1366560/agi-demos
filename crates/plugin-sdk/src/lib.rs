@@ -29,6 +29,10 @@ pub trait AgiStackPlugin: Default + 'static {
 
     async fn activate(&mut self, host: &GuestHostApi) -> Result<(), PluginError>;
 
+    fn service(&self, _operation: &str) -> Option<&'static str> {
+        None
+    }
+
     async fn handle_route(
         &self,
         _req: PluginHttpRequest,
@@ -77,4 +81,52 @@ macro_rules! export_native {
 #[macro_export]
 macro_rules! export_guest {
     ($plugin:ty) => {};
+}
+
+/// Opt a module into a versioned continuation. Only operation metadata crosses
+/// the guest boundary. The caller, arguments and result stay with the caller's
+/// scoped adapter. A plain guest without this opt-in remains self-contained.
+#[macro_export]
+macro_rules! delegate_service {
+    ($plugin:ident, $factory:ident, $name:literal) => {
+        #[$crate::agistack_plugin($factory)]
+        #[derive(Default)]
+        pub struct $plugin;
+
+        #[$crate::async_trait(?Send)]
+        impl $crate::AgiStackPlugin for $plugin {
+            fn manifest() -> $crate::PluginManifestV2 {
+                Self::build_manifest()
+            }
+            async fn activate(
+                &mut self,
+                _: &$crate::GuestHostApi,
+            ) -> Result<(), $crate::PluginError> {
+                Ok(())
+            }
+            fn service(&self, operation: &str) -> Option<&'static str> {
+                static OPS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+                    std::sync::OnceLock::new();
+                let ops = OPS.get_or_init(|| {
+                    let manifest = Self::build_manifest();
+                    manifest
+                        .permissions
+                        .required
+                        .into_iter()
+                        .chain(manifest.permissions.optional)
+                        .collect()
+                });
+                ops.iter()
+                    .any(|cap| {
+                        cap == operation
+                            || cap
+                                .strip_suffix('*')
+                                .is_some_and(|prefix| operation.starts_with(prefix))
+                    })
+                    .then_some($name)
+            }
+        }
+        #[unsafe(export_name = concat!("__agistack_service_v1_", $name))]
+        pub extern "C" fn service_marker() {}
+    };
 }

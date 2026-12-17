@@ -13,6 +13,28 @@ export function WorkflowPanel() {
   return sdk ? <WorkflowEditor sdk={sdk} /> : null;
 }
 
+function GateOutput({ step, busy, decide }: {
+  step: WorkflowRunDto['steps'][number];
+  busy: boolean;
+  decide?: (call: string, approve: boolean) => void;
+}) {
+  if (step.kind !== 'approval_gate') return <>{step.output}</>;
+  try {
+    const data = JSON.parse(step.output);
+    const id = data?.approval_call_id;
+    if (typeof id !== 'string' || !id || typeof data.prompt !== 'string') return <>Invalid gate</>;
+    return <>
+      {data.prompt}
+      {decide && step.status === 'awaiting_approval' && <>
+        <button className="btn sm primary" type="button" disabled={busy} onClick={() => decide(id, true)}>Approve</button>
+        <button className="btn sm" type="button" disabled={busy} onClick={() => decide(id, false)}>Reject</button>
+      </>}
+    </>;
+  } catch {
+    return <>Invalid gate</>;
+  }
+}
+
 function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
   const { sessionId: activeSessionId, workspaceRevision: revision } = usePluginScope(sdk);
   const workflowRoutes = sdk.routes;
@@ -42,6 +64,9 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
 
   useEffect(() => {
     setWorkflows([]);
+    setLastRun(null);
+    setRecentRuns([]);
+    setRunningWfId(null);
     void load();
     return () => { generation.current++; };
   }, [load, revision]);
@@ -84,8 +109,9 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
     }
   };
 
-  const handleRunWorkflow = async (id: string): Promise<void> => {
-    if (!workflowRoutes) return;
+  const handleRunWorkflow = async (id: string, request?: RunWorkflowRequest): Promise<void> => {
+    if (!workflowRoutes || runningWfId) return;
+    const ticket = generation.current;
     const sid = activeSessionId ?? undefined;
     setRunningWfId(id);
     try {
@@ -94,15 +120,16 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
         `/workflows/${encodeURIComponent(id)}/run`,
         {
           method: 'POST',
-          body: JSON.stringify({ session_id: sid } satisfies RunWorkflowRequest),
+          body: JSON.stringify(request ?? { session_id: sid } satisfies RunWorkflowRequest),
         },
       );
+      if (ticket !== generation.current) return;
       setLastRun(res);
       setRecentRuns((prev) => [res, ...prev.filter((r) => r.run_id !== res.run_id)].slice(0, 20));
     } catch (err) {
-      setError(String(err));
+      if (ticket === generation.current) setError(String(err));
     } finally {
-      setRunningWfId(null);
+      if (ticket === generation.current) setRunningWfId(null);
     }
   };
 
@@ -206,7 +233,7 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                   <button
                     type="button"
                     className="btn sm primary"
-                    disabled={runningWfId === wf.id}
+                    disabled={runningWfId !== null}
                     onClick={() => void handleRunWorkflow(wf.id)}
                   >
                     <Play size={11} />
@@ -251,7 +278,16 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 </span>{' '}
                 <span style={{ color: 'var(--text-primary)' }}>{st.step_id}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>({st.kind}):</span>{' '}
-                <span style={{ color: 'var(--text-secondary)' }}>{st.output}</span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  <GateOutput step={st} busy={runningWfId !== null}
+                    decide={lastRun.status === 'awaiting_approval' ? (call, approve) => {
+                      void handleRunWorkflow(lastRun.workflow_id, {
+                        session_id: lastRun.session_id,
+                        decision: { run_id: lastRun.run_id, approval_call_id: call, approve },
+                      });
+                    } : undefined}
+                  />
+                </span>
               </div>
             ))}
           </div>
@@ -259,12 +295,15 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
 
         {recentRuns.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className="form-label">Persisted Run History ({recentRuns.length})</div>
+            <div className="form-label">Recent runs ({recentRuns.length})</div>
             {recentRuns.slice(0, 8).map((run) => (
               <div key={run.run_id} className="worktree-row">
                 <span className="mono">
                   {run.workflow_id} · {run.session_id} · {run.steps.length} steps
                 </span>
+                {run.status === 'awaiting_approval' && run.run_id !== lastRun?.run_id && (
+                  <button type="button" className="btn sm" disabled={runningWfId !== null} onClick={() => setLastRun(run)}>Review</button>
+                )}
                 <span className={run.status === 'completed' ? 'pill ok' : 'pill warn'}>
                   {run.status}
                 </span>

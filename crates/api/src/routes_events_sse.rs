@@ -1,5 +1,6 @@
 //! Multiplexed Host Event Bus live Server-Sent Events (SSE) stream mounted at
-//! `GET /api/v1/events/stream?topics=...`.
+//! `GET /api/v1/events/stream?topics=...`. A separate authenticated
+//! `/ui/stream` exposes only a coalesced indication to reload UI assembly.
 //!
 //! Enforces fail-closed auth (Bearer / IPC / API key / single-use `?ticket=`),
 //! `HOST_PERM_EVENTS_INSPECT` RBAC, `agistack.agent-runtime:read` on `wire.*`,
@@ -9,6 +10,7 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -16,7 +18,7 @@ use std::time::Duration;
 use agistack_runtime::{
     redact_event_payload, topic_matches, EffectStack, EventEnvelope, HOST_PERM_EVENTS_INSPECT,
 };
-use axum::extract::{Query, State};
+use axum::extract::{OriginalUri, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -104,6 +106,7 @@ pub(crate) fn parse_query_topic_patterns(
 
 struct SseEventStream {
     sent_connected: bool,
+    overflow: Arc<AtomicBool>,
     rx: mpsc::Receiver<EventStreamFrameDto>,
     effects: EffectStack,
 }
@@ -112,6 +115,11 @@ impl Stream for SseEventStream {
     type Item = Result<Event, Infallible>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // Closing forces a reconnect and a new baseline instead of silently
+        // losing lifecycle notifications behind slower inspector traffic.
+        if self.overflow.load(Ordering::Acquire) {
+            return Poll::Ready(None);
+        }
         if !self.sent_connected {
             self.sent_connected = true;
             return Poll::Ready(Some(Ok(Event::default().comment("connected"))));
@@ -146,6 +154,7 @@ impl Drop for SseEventStream {
 
 pub async fn stream_events(
     State(state): State<ApiState>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Query(query): Query<EventsStreamQuery>,
 ) -> Response {
@@ -160,7 +169,7 @@ pub async fn stream_events(
         ipc_hdr,
         api_key_hdr,
         query.ticket.as_deref(),
-        "/api/v1/events/stream",
+        uri.path(),
     ) {
         WsAuthOutcome::Authenticated(p) if p.auth_method != "none" => p,
         _ => {
@@ -172,7 +181,12 @@ pub async fn stream_events(
         }
     };
 
-    if let Err(detail) = state
+    let ui_only = uri.path() == "/api/v1/ui/stream";
+    if ui_only {
+        if query.topics.as_deref() != Some("host.ui.changed") || query.topic.is_some() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    } else if let Err(detail) = state
         .kernel
         .permissions()
         .check_principal_permission(&principal, HOST_PERM_EVENTS_INSPECT)
@@ -196,7 +210,10 @@ pub async fn stream_events(
         }
     };
 
-    let (tx, rx) = mpsc::channel::<EventStreamFrameDto>(SSE_CHANNEL_CAPACITY);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let overflow_flag = overflow.clone();
+    let capacity = if ui_only { 1 } else { SSE_CHANNEL_CAPACITY };
+    let (tx, rx) = mpsc::channel::<EventStreamFrameDto>(capacity);
     let effects = EffectStack::new();
     let is_superadmin = principal.is_platform_superadmin();
     let caller_tenant = principal.tenant_id.clone();
@@ -205,7 +222,9 @@ pub async fn stream_events(
     } else {
         caller_tenant.clone()
     };
-    let bus_pattern = if patterns.len() == 1 {
+    let bus_pattern = if ui_only {
+        "host.plugin.*".to_owned()
+    } else if patterns.len() == 1 {
         patterns[0].clone()
     } else {
         "*".to_string()
@@ -219,12 +238,35 @@ pub async fn stream_events(
         tenant_scope,
         Arc::new(move |env: EventEnvelope| {
             let tx_inner = tx.clone();
+            let overflow = overflow_flag.clone();
             let pats = Arc::clone(&patterns);
             let perms = permissions.clone();
             let caller = principal_for_cb.clone();
             let tenant = caller_tenant.clone();
             Box::pin(async move {
                 if !is_superadmin && env.tenant_id != tenant && env.tenant_id != "*" {
+                    return;
+                }
+                if ui_only {
+                    // Never forward inspector data, global sequence, or identifiers.
+                    // A full one-element channel already signals a dirty snapshot.
+                    if env.source_plugin == "host"
+                        && matches!(
+                            env.topic.as_str(),
+                            "host.plugin.activated" | "host.plugin.deactivated"
+                        )
+                    {
+                        let _ = tx_inner.try_send(EventStreamFrameDto {
+                            seq: 0,
+                            event_id: String::new(),
+                            topic: "host.ui.changed".into(),
+                            source_plugin: "host".into(),
+                            tenant_id: tenant,
+                            trace_id: String::new(),
+                            timestamp_ms: 0,
+                            payload: json!({}),
+                        });
+                    }
                     return;
                 }
                 if !pats.iter().any(|p| topic_matches(p, &env.topic)) {
@@ -249,9 +291,10 @@ pub async fn stream_events(
                     payload: redact_event_payload(&env.payload),
                 };
                 if let Err(mpsc::error::TrySendError::Full(_)) = tx_inner.try_send(frame) {
+                    overflow.store(true, Ordering::Release);
                     tracing::warn!(
                         tenant = %tenant,
-                        "dropping SSE event for slow consumer (channel full)"
+                        "closing slow SSE connection to refresh snapshot"
                     );
                 }
             })
@@ -261,6 +304,7 @@ pub async fn stream_events(
 
     let stream = SseEventStream {
         sent_connected: false,
+        overflow,
         rx,
         effects,
     };

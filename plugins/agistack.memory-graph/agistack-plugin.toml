@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.memory-graph"
 name = "Memory & Knowledge Graph"
-version = "0.2.0"
+version = "0.2.1"
 description = "Semantic memory repository, vector search, knowledge graph explorer, and session distillation."
 category = "memory"
 keywords = ["memory", "graph", "knowledge", "vector"]
@@ -39,7 +39,7 @@ required = [
     "event:handle:tools.invoke.memory_search",
     "event:handle:tools.invoke.graph_query",
     "event:handle:tools.invoke.graph_upsert",
-    "event:request:host.memory.op",
+    "event:request:host.service.memory-graph",
     "event:request:agent.command.authorize",
     "event:request:agent.session.distill",
     "route:register:/memories",

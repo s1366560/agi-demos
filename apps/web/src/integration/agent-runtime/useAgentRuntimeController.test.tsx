@@ -208,7 +208,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       }
       if (url === '/api/v1/p/agistack.plan-todo/sessions/sess-1/plan') return jsonRes(null);
       if (url === '/api/v1/p/agistack.plan-todo/sessions/sess-1/todos') return jsonRes([]);
-      if (url === '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables') {
+      if (url === '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables?limit=32') {
         return jsonRes([]);
       }
       return jsonRes({}, 404);
@@ -319,7 +319,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(requestedUrls).toEqual([
-      '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables',
+      '/api/v1/p/agistack.deliverables/sessions/sess-1/deliverables?limit=32',
     ]);
     requestedUrls.length = 0;
 
@@ -421,7 +421,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
         url.endsWith('/approvals') ||
         url.endsWith('/attachments') ||
         url.endsWith('/todos') ||
-        url.endsWith('/deliverables')
+        url.endsWith('/deliverables?limit=32')
       ) {
         return jsonRes([]);
       }
@@ -582,7 +582,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
         url.endsWith('/approvals') ||
         url.endsWith('/attachments') ||
         url.endsWith('/todos') ||
-        url.endsWith('/deliverables')
+        url.endsWith('/deliverables?limit=32')
       ) {
         return jsonRes([]);
       }
@@ -637,7 +637,7 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     expect(requestedUrls.sort()).toEqual([
       '/api/v1/p/agistack.agent-runtime/sessions/sess-A/approvals',
       '/api/v1/p/agistack.agent-runtime/sessions/sess-A/attachments',
-      '/api/v1/p/agistack.deliverables/sessions/sess-A/deliverables',
+      '/api/v1/p/agistack.deliverables/sessions/sess-A/deliverables?limit=32',
       '/api/v1/p/agistack.plan-todo/sessions/sess-A/mode',
       '/api/v1/p/agistack.plan-todo/sessions/sess-A/plan',
       '/api/v1/p/agistack.plan-todo/sessions/sess-A/todos',

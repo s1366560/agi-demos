@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.orchestration"
 name = "Goals, Jobs & Schedules"
-version = "0.2.0"
+version = "0.2.1"
 description = "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
 category = "automation"
 keywords = ["goals", "jobs", "schedules", "cron", "orchestration"]
@@ -36,6 +36,7 @@ optional = false
 
 [permissions]
 required = [
+    "event:request:host.service.orchestration",
     "event:intercept:prompt.assemble",
     "event:intercept:tools.catalog",
     "event:handle:tools.invoke.goal_set",
@@ -49,6 +50,7 @@ required = [
     "event:request:agent.command.authorize",
     "event:request:agent.command.send_message",
     "storage:kv:self",
+    "route:register:/legacy",
     "route:register:/schedules",
     "route:register:/schedules/{id}",
     "route:register:/goals/{session_id}",
@@ -119,6 +121,22 @@ description = "Inject active session Goal into runtime reminders"
 topic = "tools.catalog"
 priority = 30
 description = "Advertise goal/job/schedule tools"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/legacy"
+auth = "required"
+permission = "agistack.orchestration:write"
+description = "Review preserved legacy records"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/legacy"
+auth = "required"
+permission = "agistack.orchestration:write"
+description = "Claim a reviewed legacy record"
 
 [[routes]]
 response_mode = "unary"

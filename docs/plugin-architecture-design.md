@@ -6,6 +6,8 @@
 
 ## 当前实现
 
+> **2026-12-17 更新**　以下阶段记录保留了原生工厂迁移时期的实现。生产 Host 现已改为加载独立安装的插件包。其中 14 个 Wasm 模块调用与 Host 一起编译的受限 Rust 服务，4 个直接执行业务代码，另有 3 个 MCP 包。参考[实施前审计](plugin-architecture-audit.md)和[六批实施说明](plugin-architecture-implementation.md)。
+
 - **Phase 0**　Cargo 与 pnpm 已接入插件目录。`make check-plugins` 验证 Rust 和前端依赖边界。`make check-export-ts` 在隔离目录连续生成两轮契约，再比对仓库文件。四个运行配置的回归见[宿主快照](../apps/host/src/plugins/profile_snapshot_tests.rs)和[插件 HTTP 测试](../tests/snapshots/tests/plugins_api_wasm.rs)。
 - **Phase 1**　[ABI](../crates/plugin-abi/src/lib.rs)、[工厂与作用域](../crates/runtime/src/host_api.rs)、[事件总线](../crates/runtime/src/event_bus.rs)、[配置事务](../crates/plugins/src/config/transaction.rs)、[多行提交](../crates/plugins/src/lifecycle/batch.rs)和[原生与磁盘实例](../crates/plugins/src/lifecycle/instances.rs)已接入。`HostKernel::open_scope` 逐级创建子作用域，插件从挂载点取得上下文。自动随 Agent 会话开关子作用域留在 Phase 5。Schema 2.1 当前支持 `multi_instance`、`runtime.limits.max_memory_bytes`、发布模式与拦截器 `short_circuit`。
 - **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。

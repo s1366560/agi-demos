@@ -3,6 +3,8 @@
 //! and loads full instructions/resources on demand via `load_skill` &
 //! `read_skill_resource` with strict directory containment.
 
+use crate::catalog::{read_text, ScanReport, MAX_SKILL_BYTES};
+use agistack_plugin_sdk::native::{PluginHttpRequest, PluginHttpResponse};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -14,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub use agistack_skills_rules_contracts::{LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL};
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SkillSummary {
     pub name: String,
     pub description: String,
@@ -47,6 +49,7 @@ struct SkillFrontmatter {
 pub struct SkillCatalog {
     roots: Arc<RwLock<Vec<(PathBuf, String)>>>,
     skills: Arc<RwLock<BTreeMap<String, LoadedSkill>>>,
+    scan: Arc<RwLock<ScanReport>>,
 }
 
 impl SkillCatalog {
@@ -160,9 +163,10 @@ impl SkillCatalog {
             })
             .unwrap_or_default();
 
+        let mut report = ScanReport::default();
         let mut fresh = BTreeMap::<String, LoadedSkill>::new();
         for (root, scope) in roots {
-            scan_dir_into(&root, &scope, &mut fresh);
+            scan_dir_into(&root, &scope, &mut fresh, &mut report);
         }
         for (name, skill) in &mut fresh {
             if let Some(prev) = prev_enabled.get(name) {
@@ -172,14 +176,26 @@ impl SkillCatalog {
         let count = fresh.len();
         if let Ok(mut guard) = self.skills.write() {
             *guard = fresh;
+            if let Ok(mut scan) = self.scan.write() {
+                *scan = report;
+            }
         }
         count
     }
 
     pub fn scan_dir(&self, root: &Path, scope: &str) {
         if let Ok(mut guard) = self.skills.write() {
-            scan_dir_into(root, scope, &mut guard);
+            if let Ok(mut scan) = self.scan.write() {
+                scan_dir_into(root, scope, &mut guard, &mut scan);
+            }
         }
+    }
+
+    pub(super) fn page(&self, req: &PluginHttpRequest, revision: u32) -> PluginHttpResponse {
+        let (Ok(skills), Ok(report)) = (self.skills.read(), self.scan.read()) else {
+            return PluginHttpResponse::error(503, "skill index unavailable");
+        };
+        report.response(req, revision, skills.values().map(|s| &s.summary))
     }
 
     pub fn list(&self) -> Vec<SkillSummary> {
@@ -260,12 +276,18 @@ impl SkillCatalog {
                 "path traversal denied: '{rel_path}' escapes skill '{name}'"
             )));
         }
-        std::fs::read_to_string(&target_canon)
+        read_text(&target_canon, MAX_SKILL_BYTES, false)
+            .map(|(s, _)| s)
             .map_err(|e| CoreError::Tool(format!("read skill resource '{rel_path}': {e}")))
     }
 }
 
-fn scan_dir_into(root: &Path, scope: &str, target: &mut BTreeMap<String, LoadedSkill>) {
+fn scan_dir_into(
+    root: &Path,
+    scope: &str,
+    target: &mut BTreeMap<String, LoadedSkill>,
+    scan: &mut ScanReport,
+) {
     let Ok(canonical) = root.canonicalize() else {
         return;
     };
@@ -290,7 +312,7 @@ fn scan_dir_into(root: &Path, scope: &str, target: &mut BTreeMap<String, LoadedS
         if !skill_file.is_file() || skill_file.is_symlink() {
             continue;
         }
-        if let Ok(raw) = std::fs::read_to_string(&skill_file) {
+        if let Some(raw) = scan.read(&skill_file, MAX_SKILL_BYTES, false) {
             if let Some(skill) = parse_skill_markdown(&dir, scope, &raw) {
                 target.insert(skill.summary.name.clone(), skill);
             }

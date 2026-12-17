@@ -224,6 +224,31 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
         .with_secret_store(Arc::clone(&store) as Arc<dyn McpSecretStore>)
         .with_test_net_guard_policy(test_policy.clone());
 
+    // Sidecars are owned by one plugin activation. A failed duplicate
+    // mount cannot steal an active server or release its connection.
+    let sidecar = McpServerConfig {
+        name: "transient".into(),
+        transport: McpTransportConfig::StreamableHttp {
+            url: format!("http://{http_addr}/mcp"),
+            bearer_token: None,
+            headers: BTreeMap::new(),
+        },
+        call_timeout_ms: 5_000,
+        enabled: true,
+    };
+    mgr.connect_sidecar("test:one", sidecar.clone())
+        .await
+        .unwrap();
+    assert_eq!(mgr.sidecar_status("test:one", "transient").await, Some(1));
+    assert_eq!(mgr.sidecar_status("test:two", "transient").await, None);
+    assert!(mgr
+        .connect_sidecar("test:two", sidecar.clone())
+        .await
+        .is_err());
+    assert!(mgr.connect_server(sidecar).await.is_err());
+    assert!(!mgr.disconnect_sidecar("test:two", "transient").await);
+    assert!(!cfg_file.exists());
+
     // 1. Connect StreamableHttp with bearer_token + X-Api-Key, and WebSocket with bearer_token.
     mgr.connect_server(McpServerConfig {
         name: "srv-http".into(),
@@ -252,6 +277,9 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
 
     // Disk must have zero plaintext secrets and 0o600 permissions.
     let disk_raw = std::fs::read_to_string(&cfg_file).unwrap();
+    assert!(!disk_raw.contains("transient"));
+    assert!(mgr.disconnect_sidecar("test:one", "transient").await);
+    assert_eq!(mgr.sidecar_status("test:one", "transient").await, None);
     for secret in ["http-tok-v1", "hdr-key-v1", "ws-tok-v1"] {
         assert!(!disk_raw.contains(secret));
     }
@@ -262,8 +290,21 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
         assert_eq!(mode, 0o600);
     }
 
-    // Reload re-hydrates fresh secrets from vault and succeeds.
+    // The wildcard event handler stays mounted across a reload. Its old
+    // discovery receipt must stop working, even for the same endpoint.
+    let (tool, _, snapshot) = mgr
+        .catalog_entries(false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(tool, _, _)| tool.name == "mcp__srv-http__http_echo")
+        .unwrap();
     assert_eq!(mgr.reload_server("srv-http").await.unwrap().len(), 1);
+    assert!(matches!(
+        mgr.call_discovered(&tool.name, Some(&snapshot), None, json!({}))
+            .await,
+        Err(CoreError::ToolObservation(_))
+    ));
     assert_eq!(mgr.reload_server("srv-ws").await.unwrap().len(), 1);
 
     // Update srv-http removing X-Api-Key and rotating bearer_token -> orphan cleanup deletes X-Api-Key.

@@ -64,7 +64,9 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
             // Register declared isolated HTTP routes `/api/v1/p/{plugin_id}{path}`.
             for route in &self.manifest.routes {
                 if route.method.eq_ignore_ascii_case("WS") {
-                    continue;
+                    return Err(RuntimeError::Other(
+                        "unsupported QuickJS WebSocket route".into(),
+                    ));
                 }
                 let w = Arc::clone(&wasm);
                 host.routes_register(

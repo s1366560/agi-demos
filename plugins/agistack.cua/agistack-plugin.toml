@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer-Use Automation (MCP Sidecar)"
-version = "0.2.0"
+version = "0.2.1"
 description = "Optional out-of-process MCP stdio sidecar (`agistack-cua-mcp`) for native Desktop Computer-Use."
 category = "automation"
 keywords = ["cua", "desktop", "automation", "mcp"]
@@ -38,6 +38,7 @@ optional = false
 [permissions]
 required = [
     "event:request:mcp.server.connect",
+    "event:request:mcp.server.status",
     "event:request:mcp.server.disconnect",
     "route:register:/status",
 ]

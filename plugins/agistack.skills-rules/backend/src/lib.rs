@@ -10,6 +10,8 @@ mod plugin;
 pub use plugin::*;
 
 #[cfg(feature = "in-host")]
+mod catalog;
+#[cfg(feature = "in-host")]
 mod project_rules;
 #[cfg(feature = "in-host")]
 mod skills;

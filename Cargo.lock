@@ -852,6 +852,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "ts-rs",
  "uuid",
  "xmlparser",
 ]
@@ -1206,6 +1207,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "tokio",
  "uuid",
 ]

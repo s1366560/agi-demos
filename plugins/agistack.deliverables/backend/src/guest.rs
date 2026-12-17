@@ -7,7 +7,8 @@ use agistack_deliverables_contracts::{
     DeliverableDto, DELIVERABLES_PLUGIN_ID, PRESENT_DELIVERABLE_TOOL,
 };
 use agistack_dev_workspace_contracts::{
-    DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_CHANGES, TOPIC_WORKSPACE_REVERT,
+    RevertFileRequest, ReviewRequest, ReviewResponse, WorkspaceSnapshot, DEV_WORKSPACE_PLUGIN_ID,
+    TOPIC_WORKSPACE_CHANGES, TOPIC_WORKSPACE_REVERT, TOPIC_WORKSPACE_SNAPSHOT,
 };
 use agistack_plugin_sdk::{
     agistack_plugin, async_trait, AgiStackPlugin, EventEnvelope, GuestHostApi, PluginError,
@@ -64,15 +65,68 @@ async fn authorize_session(host: &GuestHostApi, session_id: &str) -> Result<(), 
     if session_id.trim().is_empty() {
         return Err(PluginError::new("invalid_session", "missing session_id"));
     }
-    host.events_request(
-        TOPIC_AGENT_CMD_AUTHORIZE,
-        json!({ "session_id": session_id }),
-    )
-    .await?;
+    let authorized = host
+        .events_request(
+            TOPIC_AGENT_CMD_AUTHORIZE,
+            json!({ "session_id": session_id }),
+        )
+        .await?;
+    if authorized["session_id"].as_str() != Some(session_id) {
+        return Err(PluginError::new(
+            "invalid_session",
+            "session authorization mismatch",
+        ));
+    }
     Ok(())
 }
 
-async fn load_items(
+async fn review(
+    host: &GuestHostApi,
+    file: Option<RevertFileRequest>,
+) -> Result<PluginHttpResponse, PluginError> {
+    let snapshot = host
+        .events_request_to(DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_SNAPSHOT, json!({}))
+        .await;
+    let Some(snapshot) = snapshot
+        .ok()
+        .and_then(|s| serde_json::from_value::<WorkspaceSnapshot>(s).ok())
+        .filter(|s| !s.workspace_id.is_empty() && s.revision != 0 && s.roots.contains(&s.root))
+    else {
+        return Ok(error_json(503, "workspace unavailable"));
+    };
+    if file
+        .as_ref()
+        .is_some_and(|f| f.revision != Some(snapshot.revision) || f.file_version.is_none())
+    {
+        return Ok(error_json(409, "refresh the review"));
+    }
+    let write = file.is_some();
+    let topic = if write {
+        TOPIC_WORKSPACE_REVERT
+    } else {
+        TOPIC_WORKSPACE_CHANGES
+    };
+    let result = host
+        .events_request_to(
+            DEV_WORKSPACE_PLUGIN_ID,
+            topic,
+            json!(ReviewRequest { snapshot, file }),
+        )
+        .await;
+    match result.ok().and_then(|v| serde_json::from_value(v).ok()) {
+        Some(ReviewResponse::Changes(items)) if !write => ok_json(&items),
+        Some(ReviewResponse::Reverted { path, reverted }) if write => {
+            ok_json(&json!({"path":path,"reverted":reverted}))
+        }
+        Some(ReviewResponse::Conflict) => Ok(error_json(409, "workspace or file changed")),
+        Some(ReviewResponse::InvalidPath) => Ok(error_json(400, "invalid file or folder")),
+        Some(ReviewResponse::Forbidden) => Ok(error_json(403, "workspace access denied")),
+        _ => Ok(error_json(503, "workspace unavailable")),
+    }
+}
+
+mod records;
+async fn legacy_items(
     host: &GuestHostApi,
     session_id: &str,
 ) -> Result<Vec<DeliverableDto>, PluginError> {
@@ -118,7 +172,7 @@ impl AgiStackPlugin for DeliverablesGuest {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let _ = host.storage_delete(&kv_key(sid)).await;
+                    records::clear(host, sid).await?;
                 }
             }
             return Ok(Value::Null);
@@ -129,10 +183,8 @@ impl AgiStackPlugin for DeliverablesGuest {
                 .payload
                 .get("session_id")
                 .and_then(Value::as_str)
-                .unwrap_or("default");
-            if !env.caller_superadmin {
-                authorize_session(host, sid).await?;
-            }
+                .unwrap_or_default();
+            authorize_session(host, sid).await?;
             let args = env
                 .payload
                 .get("arguments")
@@ -157,9 +209,12 @@ impl AgiStackPlugin for DeliverablesGuest {
             let path = args.get("path").and_then(Value::as_str).map(str::to_string);
             let now_ms = host.clock_now_ms().await?;
 
-            let mut items = load_items(host, sid).await?;
+            let id = env.payload["call_id"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| PluginError::new("invalid_args", "missing tool call_id"))?;
             let item = DeliverableDto {
-                id: format!("deliv-{now_ms}-{}", items.len() + 1),
+                id: format!("call-{id}"),
                 session_id: sid.to_string(),
                 title,
                 kind,
@@ -167,10 +222,7 @@ impl AgiStackPlugin for DeliverablesGuest {
                 path,
                 created_at_ms: now_ms,
             };
-            items.push(item.clone());
-            let encoded = serde_json::to_value(&items)
-                .map_err(|e| PluginError::new("storage_encode", e.to_string()))?;
-            host.storage_set(&kv_key(sid), encoded).await?;
+            let item = records::append(host, item).await?;
             let out = serde_json::to_string(&item).unwrap_or_default();
             return Ok(json!({ "output": out }));
         }
@@ -196,31 +248,13 @@ impl AgiStackPlugin for DeliverablesGuest {
                 if let Err(err) = authorize_session(host, sid).await {
                     return Ok(error_json(403, &err.message));
                 }
-                let items = load_items(host, sid).await?;
-                ok_json(&items)
+                records::read(host, sid, &req.query).await
             }
-            ("GET", "/changes") => {
-                let payload = json!({
-                    "workspace_id": req.query.get("workspace_id"),
-                });
-                match host
-                    .events_request_to(DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_CHANGES, payload)
-                    .await
-                {
-                    Ok(res) => ok_json(&res),
-                    Err(err) => Ok(error_json(503, &err.message)),
-                }
-            }
-            ("POST", "/revert") => {
-                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
-                match host
-                    .events_request_to(DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_REVERT, body)
-                    .await
-                {
-                    Ok(res) => ok_json(&res),
-                    Err(err) => Ok(error_json(503, &err.message)),
-                }
-            }
+            ("GET", "/changes") => review(host, None).await,
+            ("POST", "/revert") => match serde_json::from_slice(&req.body) {
+                Ok(file) => review(host, Some(file)).await,
+                Err(_) => Ok(error_json(400, "invalid revert request")),
+            },
             _ => Ok(PluginHttpResponse::not_found()),
         }
     }

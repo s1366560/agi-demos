@@ -22,6 +22,30 @@ use crate::state::{ApiState, WsAuthOutcome};
 
 const MAX_PLUGIN_BODY_BYTES: usize = 32 * 1024 * 1024;
 
+/// SDK requests include the activation seen in their UI snapshot. This is an
+/// optional version precondition for general clients, never an access grant.
+/// Browser WS and media elements cannot set custom headers.
+fn stale_activation(
+    state: &ApiState,
+    id: &str,
+    headers: &HeaderMap,
+    query: &BTreeMap<String, String>,
+) -> bool {
+    let expected = query.get("__agistack_generation");
+    let header = "x-agistack-plugin-generation";
+    if !headers.contains_key(header) && expected.is_none() {
+        return false;
+    }
+    let Some(current) = crate::plugin_events::generation(state, id) else {
+        return true;
+    };
+    expected.is_some_and(|v| v != &current)
+        || headers
+            .get_all(header)
+            .iter()
+            .any(|v| v.as_bytes() != current.as_bytes())
+}
+
 pub async fn dispatch_plugin_root(
     State(state): State<ApiState>,
     Path(plugin_id): Path<String>,
@@ -84,6 +108,9 @@ pub async fn dispatch_plugin_ws(
                 )
                     .into_response();
             }
+        }
+        if stale_activation(&state, &plugin_id, &headers, &query) {
+            return StatusCode::CONFLICT.into_response();
         }
         let sanitized_query = sanitize_query_params(query);
         let handler = matched.handler;
@@ -155,6 +182,9 @@ pub async fn dispatch_plugin_ws(
         }
     }
 
+    if stale_activation(&state, &plugin_id, &headers, &query) {
+        return StatusCode::CONFLICT.into_response();
+    }
     let handler = matched.handler;
     let params = matched.path_params;
     ws.on_upgrade(move |socket| async move {
@@ -239,7 +269,7 @@ fn sanitize_query_params(query: BTreeMap<String, String>) -> BTreeMap<String, St
         .filter(|(k, _)| {
             !matches!(
                 k.to_ascii_lowercase().as_str(),
-                "ticket" | "token" | "api_key" | "access_token"
+                "ticket" | "token" | "api_key" | "access_token" | "__agistack_generation"
             )
         })
         .collect()
@@ -332,6 +362,9 @@ async fn dispatch_plugin_route_inner(
         }
     };
 
+    if stale_activation(&state, &plugin_id, &headers, &query) {
+        return StatusCode::CONFLICT.into_response();
+    }
     let mut header_map = BTreeMap::new();
     for (k, v) in &headers {
         if let Ok(val) = v.to_str() {
@@ -339,22 +372,18 @@ async fn dispatch_plugin_route_inner(
             // Redact raw auth/IPC credentials before passing headers into plugins!
             if matches!(
                 key.as_str(),
-                "authorization" | "x-agistack-ipc-secret" | "x-api-key" | "cookie"
+                "authorization"
+                    | "x-agistack-ipc-secret"
+                    | "x-api-key"
+                    | "cookie"
+                    | "x-agistack-plugin-generation"
             ) {
                 continue;
             }
             header_map.insert(key, val.to_string());
         }
     }
-    let sanitized_query: BTreeMap<String, String> = query
-        .into_iter()
-        .filter(|(k, _)| {
-            !matches!(
-                k.to_ascii_lowercase().as_str(),
-                "ticket" | "token" | "api_key" | "access_token"
-            )
-        })
-        .collect();
+    let sanitized_query = sanitize_query_params(query);
     let trace_id = headers
         .get("x-trace-id")
         .and_then(|v| v.to_str().ok())

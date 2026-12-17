@@ -41,10 +41,18 @@ function SlotModule({ item, context, props, next, children, load }: {
     };
   }, [context, sdk.pluginId, mount]);
   const state = useClientModule(item.plugin_id, item.module_url!, item.export_name ?? 'default', load);
-  if (state?.error) throw state.error;
+  if (state?.error) return <>
+    {children ?? next?.()}
+    <button className="btn ghost sm" type="button" onClick={state.retry} title={item.title}>
+      {sdk.ui.translate('auth.retry')}
+    </button>
+  </>;
   if (!state?.component) return children ?? next?.() ?? null;
   const Component = state.component as ComponentType<PluginSlotProps<unknown>>;
-  return <Component {...context} {...local} sdk={sdk} props={props} config={state.config} next={next}>{children}</Component>;
+  const target = item.action_view;
+  const open = target?.startsWith(sdk.pluginId + ':') ? () => sdk.ui.navigate(target) : undefined;
+  return <Component {...context} {...local} sdk={sdk} props={props} open={open}
+    config={state.config} next={next}>{children}</Component>;
 }
 
 /** Keep assembly fields intact. Legacy overview items can only contribute buttons and cards. */
@@ -54,6 +62,7 @@ export function syncPluginUiSlots(
   onOpenPlugins?: (targetView?: string) => void,
   makeSdk?: (pluginId: string) => PluginUiSdk,
   load?: ModuleLoader,
+  generations?: Record<string, string>,
 ): void {
   const active = registries.get(registry) ?? new Map<string, Dispose>();
   registries.set(registry, active);
@@ -81,7 +90,7 @@ export function syncPluginUiSlots(
       id: 'plugin-slot:' + scopedId,
       pluginId: owner,
       order: item.order,
-      rev: (full?.module_url ?? full?.asset_url)?.split('?rev=')[1],
+      rev: (owner && generations?.[owner]) || (full?.module_url ?? full?.asset_url)?.split('?rev=')[1],
       matchKey: full?.match_key ?? undefined,
       scope: full?.scope,
       render: (props, next, children, context) => {

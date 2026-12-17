@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.ptc-wasm"
 name = "QuickJS-NG WASM PTC Runtime"
-version = "0.2.0"
+version = "0.2.1"
 description = "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
 category = "runtime"
 keywords = ["ptc", "wasm", "quickjs", "run_code", "sandbox"]
@@ -31,7 +31,8 @@ required = [
     "route:register:/status",
     "event:intercept:tools.catalog",
     "event:handle:tools.invoke.run_code",
-    "event:request:host.ptc.eval",
+    "event:request:host.service.ptc-wasm",
+    "event:request:ptc.callback.*",
 ]
 optional = []
 declares = []

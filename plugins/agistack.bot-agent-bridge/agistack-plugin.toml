@@ -1,12 +1,11 @@
 schema_version = "2.1"
 id = "agistack.bot-agent-bridge"
 name = "Bot · Agent Bridge"
-version = "0.2.0"
+version = "0.2.1"
 description = "Isolated Bot delegation and progress via bot.agent.v1"
 category = "integrations"
 keywords = ["bot", "agent", "bridge", "delegation"]
 listed_by_default = true
-dependencies = []
 provides = ["capability:bot.agent.v1"]
 routes = []
 projections = []
@@ -24,8 +23,13 @@ mcp_servers = []
 
 [runtime.limits]
 
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = true
+
 [permissions]
 required = [
+    "event:request:host.service.bot-agent-bridge",
     "event:handle:bot.agent.v1",
     "event:subscribe:host.plugin.deactivated",
     "event:request:agent.command.targets",

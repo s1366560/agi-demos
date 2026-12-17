@@ -1,3 +1,4 @@
+import { usePackageBindings } from './composition';
 import { useMemo, type ReactNode } from 'react';
 import { useMcpCommands } from '@agistack/mcp-ui/provider';
 import {
@@ -13,10 +14,14 @@ export function WorkspaceBindings({ sdk, children, files }: {
   children: ReactNode;
   files?: ReturnType<typeof createFileClient>;
 }) {
-  const mcp = useMcpCommands();
+  const bindings = usePackageBindings();
+  const useCommands = bindings.mcp?.useMcpCommands ?? useMcpCommands;
+  const mcp = useCommands();
+  const Ports = bindings.workspace?.WorkspacePortsProvider ?? WorkspacePortsProvider;
+  const createFiles = bindings.workspace?.createFileClient ?? createFileClient;
   const desktop = window.agistackDesktop;
   const ports = useMemo<WorkspacePorts>(() => ({
-    mcp, files: files ?? createFileClient(sdk),
+    mcp, files: files ?? createFiles(sdk),
     terminal: (id, receive, status) => new AgiStackTerminalWsClient(id, receive, status, sdk.routes.wsUrl),
     pickWorkspace: desktop?.pickWorkspace,
     pickWorkspaceFolders: desktop?.pickWorkspaceFolders,
@@ -24,17 +29,18 @@ export function WorkspaceBindings({ sdk, children, files }: {
     openFolder: (session, folderRoot, title) => useRightbarStore.getState().openTab(session, {
       id: 'tab:files', kind: 'files', title, closable: false, params: { folderRoot },
     }),
-  }), [sdk, mcp, files, desktop]);
-  return <WorkspacePortsProvider value={ports}>{children}</WorkspacePortsProvider>;
+  }), [sdk, mcp, files, desktop, createFiles]);
+  return <Ports value={ports}>{children}</Ports>;
 }
 
 export function WorkspaceProvider(props: ClientPluginProviderProps) {
+  const Provider = usePackageBindings().workspace?.MountedWorkspaceProvider ?? MountedWorkspaceProvider;
   const bridge = window.agistackDesktop;
   const desktop = useMemo(() => bridge && ({
     onWorkspacePicked: bridge.onWorkspacePicked,
     onFoldersAdded: bridge.onFoldersAdded,
   }), [bridge]);
-  return <MountedWorkspaceProvider {...props} desktop={desktop}>
+  return <Provider {...props} desktop={desktop}>
     <WorkspaceBindings sdk={props.sdk}>{props.children}</WorkspaceBindings>
-  </MountedWorkspaceProvider>;
+  </Provider>;
 }

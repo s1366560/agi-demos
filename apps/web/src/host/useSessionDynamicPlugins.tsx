@@ -1,3 +1,6 @@
+import type { SessionUiSlotSpec as SessionUiSlotPayload } from '@/generated/SessionUiSlotSpec';
+import type { SessionPluginView as ProposedSessionPlugin } from '@/generated/SessionPluginView';
+import type { PluginRecommendation } from '@/generated/PluginRecommendation';
 import { useCallback, useEffect, useRef } from 'react';
 
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
@@ -11,35 +14,6 @@ export const SESSION_DYNAMIC_PLUGIN_TOPICS = [
   'host.session_plugin.disposed',
   'host.plugin.recommended',
 ] as const;
-
-interface SessionUiSlotPayload {
-  slot: string;
-  entry_id: string;
-  html: string;
-  match_key?: string | null;
-  order?: number;
-}
-
-interface ProposedSessionPlugin {
-  plugin_id: string;
-  rev: string;
-  session_id: string;
-  title: string;
-  description: string;
-  tools: string[];
-  ui_slot?: SessionUiSlotPayload | null;
-}
-
-interface PluginRecommendation {
-  recommendation_id: string;
-  session_id: string | null;
-  plugin_id: string;
-  title: string;
-  reason: string;
-  action: 'enable' | 'install';
-  source?: string | null;
-  permissions: string[];
-}
 
 type Registration = { sessionId: string | null; dispose: () => void };
 type MountedRegistration = Registration & { rev: string; slot: string; entryId: string };
@@ -103,7 +77,7 @@ export function useSessionDynamicPlugins(
     const apply = (topic: string, payload: EventStreamFrameDto['payload']) => {
         if (topic === 'host.session_plugin.proposed') {
           const item = payload as unknown as ProposedSessionPlugin;
-          if (!item.plugin_id || !item.rev || !item.session_id) return;
+          if (![item.plugin_id, item.rev, item.session_id].every(value => typeof value === 'string' && value)) return;
           const key = `${item.session_id}:${item.plugin_id}@${item.rev}`;
           if (approvalDisposers.has(key)) return;
           const dispose = slotRegistry.register('conversation.composer', {
@@ -169,7 +143,7 @@ export function useSessionDynamicPlugins(
           approvalDisposers.set(key, { sessionId: item.session_id, dispose });
         } else if (topic === 'host.session_plugin.mounted') {
           const item = payload as unknown as ProposedSessionPlugin;
-          if (!item.plugin_id || !item.rev || !item.session_id) return;
+          if (![item.plugin_id, item.rev, item.session_id].every(value => typeof value === 'string' && value)) return;
           const approvalKey = `${item.session_id}:${item.plugin_id}@${item.rev}`;
           approvalDisposers.get(approvalKey)?.dispose();
           approvalDisposers.delete(approvalKey);
@@ -178,7 +152,7 @@ export function useSessionDynamicPlugins(
           if (mountedDisposers.get(mountKey)?.rev === item.rev) return;
           mountedDisposers.get(mountKey)?.dispose();
           mountedDisposers.delete(mountKey);
-          if (item.ui_slot?.slot && item.ui_slot?.entry_id) {
+          if (item.ui_slot?.slot && item.ui_slot.entry_id && typeof item.ui_slot.html === 'string') {
             const uiSlot = item.ui_slot;
             const dispose = slotRegistry.register(uiSlot.slot, {
               id: uiSlot.entry_id,
@@ -221,7 +195,8 @@ export function useSessionDynamicPlugins(
           if (sid) disposeSessionEntries(sid);
         } else if (topic === 'host.plugin.recommended') {
           const rec = payload as unknown as PluginRecommendation;
-          if (!rec.recommendation_id || !rec.plugin_id) return;
+          if (!rec.recommendation_id || !rec.plugin_id || !['install', 'enable'].includes(rec.action)
+            || (rec.action === 'install' && !rec.source)) return;
           recDisposers.get(rec.recommendation_id)?.dispose();
           const dispose = slotRegistry.register('conversation.composer', {
             id: `plugin-recommendation:${rec.recommendation_id}`,

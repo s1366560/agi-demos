@@ -116,7 +116,7 @@ impl PluginManager {
         Err("plugin or package path not found".into())
     }
 
-    async fn inspect_directory(
+    pub(crate) async fn inspect_directory(
         &self,
         dir: &std::path::Path,
         installed: Option<&crate::fiber_bridge::InstalledPackageState>,

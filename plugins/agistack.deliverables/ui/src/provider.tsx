@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { DeliverableDto } from '@agistack/deliverables-contracts/generated/DeliverableDto';
+import type { DeliverablePage } from '@agistack/deliverables-contracts/generated/DeliverablePage';
 
 const Context = createContext({
   active: false,
@@ -16,8 +17,29 @@ export function DeliverablesProvider({ sdk, children }: { sdk: PluginUiSdk; chil
   const refreshDeliverables = useCallback(async (id: string) => {
     const seq = ++generation.current;
     const path = '/sessions/' + encodeURIComponent(id) + '/deliverables';
-    const items = await sdk.routes.fetch<DeliverableDto[]>(path).catch(() => []);
-    if (seq === generation.current && sdk.scope.getSnapshot().sessionId === id) setState({ id, items });
+    const items: DeliverableDto[] = [];
+    const current = () => seq === generation.current && sdk.scope.getSnapshot().sessionId === id;
+    try {
+      let cursor = 0;
+      do {
+        const page = await sdk.routes.fetch<DeliverablePage | DeliverableDto[]>(
+          path + '?limit=32' + (cursor ? '&cursor=' + cursor : ''),
+        );
+        if (!current()) return;
+        if (Array.isArray(page)) {
+          items.push(...page);
+          break;
+        }
+        items.push(...page.items);
+        if (page.next_cursor === null) break;
+        if (page.next_cursor <= cursor) throw new Error('Invalid deliverables cursor');
+        cursor = page.next_cursor;
+      } while (current());
+      if (current()) setState({ id, items });
+    } catch {
+      // Never leave another session's history visible after access changes.
+      if (current()) setState({ id, items: [] });
+    }
   }, [sdk]);
   return <Context.Provider value={{ ...state, active: true, refreshDeliverables }}>{children}</Context.Provider>;
 }

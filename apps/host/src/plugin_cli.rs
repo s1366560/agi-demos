@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 const HELP: &str = "Usage: agistack-host plugin <command>
   init <dir> --template rust-wasm|ts-fullstack|ui-only|mcp-bundle|declarative
   check <dir> [--strict]
+  preview <index.json|package.json> [--base-url <https://...>]
   dev <dir> [--host http://127.0.0.1:8000] [--once] [--accept-risk]
   pack <dir> [--prebuilt] [--out-dir ./dist]
   keygen --out <publisher.key>
   sign <package.agipkg> --key <publisher.key>
-  verify <package.agipkg> [--trusted-keys <keys.json>]
+  verify <package.agipkg> [--trusted-keys <keys.json>] [--same-payload-as <file>]
   publish <dir-or-agipkg> --key <publisher.key> --target <oci://...|dir://...> [--base-url <https://...>] [--index-out <index.json>] [--title <title>] [--sign-index] [--include-prerelease] [--prebuilt] [--dry-run]
   index-gen --input <sources.yaml> --output <index.json> [--title <title>] [--sign-key <publisher.key>] [--include-prerelease]
   index-verify <index.json> [--trusted-keys <keys.json>]";
@@ -31,11 +32,12 @@ impl Args {
         let (path, options, flags): (bool, &[&str], &[&str]) = match command {
             "init" => (true, &["--template"], &[]),
             "dev" => (true, &["--host"], &["--once", "--accept-risk"]),
+            "preview" => (true, &["--base-url"], &[]),
             "check" => (true, &[], &["--strict"]),
             "pack" => (true, &["--out-dir"], &["--prebuilt"]),
             "keygen" => (false, &["--out"], &[]),
             "sign" => (true, &["--key"], &[]),
-            "verify" => (true, &["--trusted-keys"], &[]),
+            "verify" => (true, &["--trusted-keys", "--same-payload-as"], &[]),
             "publish" => (
                 true,
                 &["--key", "--target", "--base-url", "--index-out", "--title"],
@@ -116,6 +118,21 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
             project::init(args.path(), args.require("--template")?)?;
             println!("Created {}", args.path().display());
         }
+        "preview" => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            fs::File::open(args.path())
+                .map_err(|e| e.to_string())?
+                .take(8 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Err("metadata exceeds 8 MiB".into());
+            }
+            let value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let base = args.opts.get("--base-url").map_or("", String::as_str);
+            println!("{}", agistack_plugins::dsh_preview::preview(&value, base)?);
+        }
         "check" | "pack" => {
             let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
             let packing = command == "pack";
@@ -168,6 +185,17 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
             let id = verified.signer_key_id.ok_or("package has no signature")?;
             if trusted.is_some() && !verified.trusted {
                 return Err("publisher is not trusted".into());
+            }
+            if let Some(previous) = args.opts.get("--same-payload-as") {
+                let prior = agipkg::verify(&agipkg::read_archive(Path::new(previous))?, trusted)?;
+                if prior.signer_key_id.as_ref() != Some(&id)
+                    || (trusted.is_some() && !prior.trusted)
+                    || prior.files["CHECKSUMS.sha256"] != verified.files["CHECKSUMS.sha256"]
+                {
+                    return Err(
+                        "published payload or signer differs; increment the package version".into(),
+                    );
+                }
             }
             let trust = if verified.trusted {
                 "trusted"

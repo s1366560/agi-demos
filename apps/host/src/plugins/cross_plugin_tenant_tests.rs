@@ -546,18 +546,22 @@ async fn cross_plugin_multi_tenant_isolation_holds_across_all_cloud_plugins() {
             .0,
         403
     );
-    let sub_err = s
-        .kernel
-        .events()
-        .request(EventEnvelope::new(
+    // Reject forged senders and valid tool envelopes for another tenant.
+    let other = agistack_harness::event_bridge::session_tool_principal(&tb.tenant_id, &sess_a);
+    let bus = s.kernel.events();
+    for (source, principal) in [("test", &tb), (AGENT, &other)] {
+        let request = EventEnvelope::new(
             tool_invoke_topic("spawn_subagent"),
-            "test",
-            &tb,
-            json!({ "session_id": sess_a, "arguments": { "prompt": "hijack" } }),
-        ))
-        .await
-        .unwrap_err();
-    assert!(matches!(sub_err, RuntimeError::PermissionDenied { .. }));
+            source,
+            principal,
+            json!({"session_id":sess_a,"tool":"spawn_subagent","arguments":{"prompt":"wrong tenant"}}),
+        );
+        let err = bus.request(request).await.unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::PermissionDenied { .. }),
+            "{err}"
+        );
+    }
 
     // 6. agistack.workflows & agistack.skills-rules.
     let wf_body = json!({ "id": "wf-test-1", "name": "Test WF", "description": "Echo", "steps": [{ "id": "s1", "kind": "agent_prompt", "prompt": "hello wf" }] });

@@ -101,20 +101,63 @@ impl SqliteScheduleStore {
         })
     }
 
-    pub fn update_next_fire(
+    /// Reserve one due occurrence, atomically advancing or closing the schedule.
+    /// A second scheduler with the same stale snapshot must not send a second turn.
+    pub fn claim_fire(
         &self,
         id: &str,
+        expected_due_ms: i64,
         next_fire_at_ms: Option<i64>,
-        active: bool,
         now_ms: i64,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<bool> {
+        if expected_due_ms > now_ms || next_fire_at_ms.is_some_and(|next| next <= now_ms) {
+            return Ok(false);
+        }
         self.db.write_sync(|conn| {
             conn.execute(
-                "UPDATE schedules SET next_fire_at_ms = ?1, active = ?2, updated_at_ms = ?3 WHERE id = ?4",
-                params![next_fire_at_ms, i64::from(active), now_ms, id],
+                "UPDATE schedules SET next_fire_at_ms = ?1, active = ?2, updated_at_ms = ?3
+                 WHERE id = ?4 AND active = 1 AND next_fire_at_ms = ?5",
+                params![
+                    next_fire_at_ms,
+                    i64::from(next_fire_at_ms.is_some()),
+                    now_ms,
+                    id,
+                    expected_due_ms
+                ],
             )
-            .map_err(|e| CoreError::Storage(format!("update schedule next fire: {e}")))?;
-            Ok(())
+            .map(|count| count == 1)
+            .map_err(|e| CoreError::Storage(format!("claim schedule occurrence: {e}")))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{SqliteStore, StoredScheduleRow};
+
+    #[test]
+    fn stale_workers_and_cancelled_occurrences_cannot_claim_a_fire() {
+        let db = SqliteStore::open_in_memory().unwrap();
+        let first = db.schedules();
+        let second = db.schedules();
+        first
+            .upsert(&StoredScheduleRow {
+                id: "daily".into(),
+                scope_id: "session".into(),
+                title: "once per occurrence".into(),
+                kind: "daily".into(),
+                payload_json: "{}".into(),
+                next_fire_at_ms: Some(100),
+                active: true,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+            })
+            .unwrap();
+        assert!(!first.claim_fire("daily", 100, Some(200), 99).unwrap());
+        assert!(first.claim_fire("daily", 100, Some(200), 100).unwrap());
+        assert!(!second.claim_fire("daily", 100, Some(201), 101).unwrap());
+        assert_eq!(second.list_all().unwrap()[0].next_fire_at_ms, Some(200));
+        assert!(second.cancel("daily", 150).unwrap());
+        assert!(!first.claim_fire("daily", 200, None, 200).unwrap());
     }
 }

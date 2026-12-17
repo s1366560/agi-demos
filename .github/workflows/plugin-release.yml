@@ -29,12 +29,28 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      PLUGIN_DIR: ${{ inputs.plugin_dir }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      OCI_TARGET: ${{ inputs.oci_target }}
+      MARKET_REPO: ${{ inputs.market_repo }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -55,11 +71,13 @@ jobs:
           printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/publisher.key"
           chmod 600 "$RUNNER_TEMP/publisher.key"
 
-          "$HOST" plugin check "${{ inputs.plugin_dir }}" --strict
-          "$HOST" plugin pack "${{ inputs.plugin_dir }}" --out-dir dist
-          PKG=$(ls -1 dist/*.agipkg | head -n 1)
+          "$HOST" plugin check "$PLUGIN_DIR" --strict
+          "$HOST" plugin pack "$PLUGIN_DIR" --out-dir dist
+          files=(dist/*.agipkg)
+          test "${#files[@]}" = 1 && test -f "${files[0]}" || exit 1
+          PKG="${files[0]}"
           "$HOST" plugin sign "$PKG" --key "$RUNNER_TEMP/publisher.key"
-          "$HOST" plugin verify "$PKG"
+          "$HOST" plugin verify "$PKG" --trusted-keys market/trusted-publishers.json
           echo "PKG_PATH=$PKG" >> "$GITHUB_ENV"
 
       - name: Upload signed .agipkg to GitHub Release
@@ -67,10 +85,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
-            gh release upload "${{ inputs.release_tag }}" "$PKG_PATH" --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            PKG_FILE="$(basename "$PKG_PATH")"
+            if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$PKG_FILE"; then
+              gh release download "$RELEASE_TAG" --pattern "$PKG_FILE" --dir "$RUNNER_TEMP"
+              ./target/debug/agistack-host plugin verify "$PKG_PATH" --trusted-keys market/trusted-publishers.json \
+                --same-payload-as "$RUNNER_TEMP/$PKG_FILE"
+            else
+              gh release upload "$RELEASE_TAG" "$PKG_PATH"
+            fi
           else
-            gh release create "${{ inputs.release_tag }}" "$PKG_PATH" --generate-notes
+            gh release create "$RELEASE_TAG" "$PKG_PATH" --generate-notes
           fi
 
       - name: Push signed .agipkg to GHCR (optional)
@@ -84,7 +109,7 @@ jobs:
           AGISTACK_OCI_AUTH_FILE="$RUNNER_TEMP/oci-auth.json" \
             ./target/debug/agistack-host plugin publish "$PKG_PATH" \
             --key "$RUNNER_TEMP/publisher.key" \
-            --target "${{ inputs.oci_target }}"
+            --target "$OCI_TARGET"
           rm -f "$RUNNER_TEMP/oci-auth.json"
 
       - name: Notify market index repository (optional)
@@ -93,10 +118,10 @@ jobs:
           GH_TOKEN: ${{ secrets.MARKET_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
-          gh api "repos/${{ inputs.market_repo }}/dispatches" \
+          gh api "repos/$MARKET_REPO/dispatches" \
             -f event_type=plugin-released \
-            -f "client_payload[tag]=${{ inputs.release_tag }}"
+            -f "client_payload[tag]=$RELEASE_TAG"
 
       - name: Cleanup signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/publisher.key"
+        run: rm -f "$RUNNER_TEMP/publisher.key" "$RUNNER_TEMP/oci-auth.json"

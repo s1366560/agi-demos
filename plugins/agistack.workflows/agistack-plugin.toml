@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.2.0"
+version = "0.2.1"
 description = "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]
@@ -36,6 +36,7 @@ optional = true
 
 [permissions]
 required = [
+    "event:request:host.service.workflows",
     "event:handle:workflows.mount_dir",
     "event:handle:workflows.unmount_dir",
     "event:subscribe:workspace.switched",
@@ -43,7 +44,6 @@ required = [
     "event:request:agent.command.authorize",
     "event:request:agent.command.send_message",
     "event:request:tools.invoke.run_code",
-    "event:request:host.fs.catalog",
     "storage:kv:self",
     "route:register:/workflows",
     "route:register:/workflows/{id}/run",

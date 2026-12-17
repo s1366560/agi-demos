@@ -13,5 +13,7 @@ export function LlmProvider({ children, sdk }: ClientPluginProviderProps) {
 
 export function ActiveModelSelector({ onOpenModelsSettings }: { onOpenModelsSettings?: () => void }) {
   const sdk = useContext(Context);
-  return sdk ? <Selector llmSdk={sdk} onOpenModelsSettings={onOpenModelsSettings} /> : null;
+  return sdk ? <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
+    <Selector llmSdk={sdk} onOpenModelsSettings={onOpenModelsSettings} />
+  </div> : null;
 }

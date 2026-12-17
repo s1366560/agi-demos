@@ -34,6 +34,8 @@ pub(super) struct ScheduleOwnerMeta {
     pub(super) purged: bool,
     #[serde(default)]
     pub(super) tenant_wide: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_id: Option<String>,
 }
 
 impl ScheduleOwnerMeta {
@@ -145,28 +147,28 @@ fn principal_from_envelope(env: &EventEnvelope) -> PrincipalContext {
 pub(super) async fn save_schedule_owners(
     host: &ScopedHostApi,
     map: &BTreeMap<String, ScheduleOwnerMeta>,
-) {
-    if let Ok(val) = serde_json::to_value(map) {
-        let _ = host.storage_set("default", SCHEDULE_OWNERS_KEY, val).await;
-    }
+) -> RuntimeResult<()> {
+    let val = serde_json::to_value(map).map_err(|error| RuntimeError::Other(error.to_string()))?;
+    host.storage_set("default", SCHEDULE_OWNERS_KEY, val).await
 }
 
 pub(super) async fn hydrate_schedule_owners(
     schedules: &ScheduleService,
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
-) {
-    if let Ok(Some(val)) = host.storage_get("default", SCHEDULE_OWNERS_KEY).await {
-        if let Ok(loaded) = serde_json::from_value::<BTreeMap<String, ScheduleOwnerMeta>>(val) {
-            let purged_ids: Vec<String> = loaded
-                .iter()
-                .filter(|(_, m)| m.purged)
-                .map(|(id, _)| id.clone())
-                .collect();
-            schedules.evict_ids(&purged_ids);
-            *owners.lock().await = loaded;
-        }
+) -> RuntimeResult<()> {
+    if let Some(val) = host.storage_get("default", SCHEDULE_OWNERS_KEY).await? {
+        let loaded: BTreeMap<String, ScheduleOwnerMeta> = serde_json::from_value(val)
+            .map_err(|_| RuntimeError::Other("invalid schedule owners".into()))?;
+        let purged_ids: Vec<String> = loaded
+            .iter()
+            .filter(|(_, m)| m.purged)
+            .map(|(id, _)| id.clone())
+            .collect();
+        schedules.evict_ids(&purged_ids);
+        *owners.lock().await = loaded;
     }
+    Ok(())
 }
 
 fn should_purge_session_schedule(
@@ -202,7 +204,7 @@ pub(super) async fn purge_session_schedules(
         let _ = schedules.purge_schedule(sid, id);
     }
     if !to_purge.is_empty() {
-        save_schedule_owners(host, &guard).await;
+        let _ = save_schedule_owners(host, &guard).await;
     }
 }
 
@@ -228,11 +230,12 @@ pub(super) async fn rollback_schedule(
                 scope_id: scope_id.to_string(),
                 purged: true,
                 tenant_wide: Some(false),
+                legacy_id: None,
             },
         );
     }
     let _ = schedules.purge_schedule(scope_id, schedule_id);
-    save_schedule_owners(host, &guard).await;
+    let _ = save_schedule_owners(host, &guard).await;
 }
 
 async fn create_and_record_schedule(
@@ -244,21 +247,58 @@ async fn create_and_record_schedule(
     tenant_wide: bool,
     payload: Value,
 ) -> Result<agistack_core::ports::ScheduledTriggerInfo, String> {
-    let mut guard = owners.lock().await;
-    let info = schedules
-        .create_schedule(scope, payload)
-        .await
-        .map_err(|e| e.to_string())?;
-    guard.insert(
-        info.id.clone(),
+    insert_owned(
+        schedules,
+        owners,
+        host,
         ScheduleOwnerMeta {
-            owner_tenant_id: owner_tenant.to_string(),
-            scope_id: scope.to_string(),
+            owner_tenant_id: owner_tenant.into(),
+            scope_id: scope.into(),
             purged: false,
             tenant_wide: Some(tenant_wide),
+            legacy_id: None,
         },
-    );
-    save_schedule_owners(host, &guard).await;
+        payload,
+    )
+    .await
+}
+
+async fn insert_owned(
+    schedules: &ScheduleService,
+    owners: &ScheduleOwnersMap,
+    host: &ScopedHostApi,
+    meta: ScheduleOwnerMeta,
+    payload: Value,
+) -> Result<agistack_core::ports::ScheduledTriggerInfo, String> {
+    let mut guard = owners.lock().await;
+    if let Some(source) = &meta.legacy_id {
+        if let Some((id, old)) = guard.iter().find(|(_, entry)| {
+            entry.owner_tenant_id == meta.owner_tenant_id
+                && entry.legacy_id.as_ref() == Some(source)
+        }) {
+            if !old.purged && old.scope_id == meta.scope_id {
+                return schedules
+                    .list_schedules(&meta.scope_id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|rec| &rec.id == id)
+                    .ok_or_else(|| "legacy target unavailable".into());
+            }
+            return Err("legacy schedule already assigned".into());
+        }
+    }
+    let scope = meta.scope_id.clone();
+    let info = schedules
+        .create_schedule(&scope, payload)
+        .await
+        .map_err(|e| e.to_string())?;
+    guard.insert(info.id.clone(), meta);
+    if let Err(error) = save_schedule_owners(host, &guard).await {
+        guard.remove(&info.id);
+        let _ = schedules.purge_schedule(&scope, &info.id);
+        return Err(error.to_string());
+    }
     Ok(info)
 }
 
@@ -474,6 +514,8 @@ fn superadmin_schedule_visible(
     }
 }
 
+mod delivery;
+pub(super) mod legacy;
 mod list;
 pub(super) use list::handle_list_schedules;
 
@@ -627,12 +669,15 @@ pub(super) fn spawn_scheduler_loop(
                 let (owner_tenant, tenant_wide) = {
                     let guard = owners.lock().await;
                     match guard.get(&item.id) {
-                        Some(m) if m.purged => continue,
-                        Some(m) => (normalize_tenant_id(&m.owner_tenant_id), m.is_tenant_wide()),
-                        None => (
-                            "default".into(),
-                            item.scope_id.is_empty() || is_tenant_schedule_scope(&item.scope_id),
-                        ),
+                        Some(m)
+                            if !m.purged
+                                && !m.owner_tenant_id.trim().is_empty()
+                                && m.scope_id == item.scope_id =>
+                        {
+                            (normalize_tenant_id(&m.owner_tenant_id), m.is_tenant_wide())
+                        }
+                        // Legacy or partially committed schedules remain quarantined.
+                        _ => continue,
                     }
                 };
                 let principal = PrincipalContext {
@@ -653,39 +698,7 @@ pub(super) fn spawn_scheduler_loop(
                 {
                     continue;
                 }
-                if schedules.mark_fired(&item.id, now_ms).is_none() {
-                    continue;
-                }
-                let _ = host_bg
-                    .events_publish(
-                        &principal,
-                        TOPIC_SCHEDULE_FIRED,
-                        json!({
-                            "schedule_id": item.id,
-                            "session_id": item.scope_id,
-                            "title": item.title,
-                        }),
-                    )
-                    .await;
-                if !item.prompt.trim().is_empty() {
-                    let (sid, require_existing) = if tenant_wide {
-                        (format!("sched-{}", item.id), false)
-                    } else {
-                        (item.scope_id.clone(), true)
-                    };
-                    let prompt = format!("[Scheduled Trigger: {}]\n{}", item.title, item.prompt);
-                    let _ = host_bg
-                        .events_request(
-                            &principal,
-                            TOPIC_AGENT_CMD_SEND,
-                            json!({
-                                "session_id": sid,
-                                "message": prompt,
-                                "require_existing": require_existing,
-                            }),
-                        )
-                        .await;
-                }
+                delivery::send(&host_bg, &schedules, &principal, tenant_wide, item, now_ms).await;
             }
         }
     });
@@ -713,6 +726,7 @@ mod tests {
             scope_id: sc.into(),
             purged: false,
             tenant_wide: wide,
+            legacy_id: None,
         };
         let spoof = mk("tenant-b", "tenant:default", Some(false));
         let legit = mk("tenant-a", "tenant:tenant-a", Some(true));

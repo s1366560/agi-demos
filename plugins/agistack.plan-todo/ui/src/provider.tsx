@@ -18,7 +18,7 @@ type Actions = {
   refreshPlanAndMode: (id: string) => Promise<void>;
   refreshTodos: (id: string) => Promise<void>;
   changeMode: (mode: 'execute' | 'plan') => Promise<void>;
-  approve: (approved: boolean, feedback?: string) => Promise<void>;
+  approve: (approved: boolean, version: number, feedback?: string) => Promise<void>;
   onResume: (fn: (id: string) => void) => () => void;
 };
 const Context = createContext<Snapshot & Actions & { sdk?: PluginUiSdk }>({ ...initial, ...inactive });
@@ -84,12 +84,12 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
           if (writing === writes.get(id)) writes.delete(id);
         }
       },
-      async approve(approve, feedback) {
+      async approve(approve, version, feedback) {
         const id = active();
         if (!id) return;
         try {
           const result = await sdk.routes.fetch<{ plan: PlanDocumentDto }>(path(id) + '/plan/approve', {
-            method: 'POST', body: JSON.stringify({ approve, feedback: feedback ?? null } satisfies ApprovePlanRequest),
+            method: 'POST', body: JSON.stringify({ approve, version, feedback: feedback ?? null } satisfies ApprovePlanRequest),
           });
           if (active() !== id) return;
           ++planGeneration;

@@ -8,26 +8,31 @@ on:
       - market/trusted-publishers.json
       - crates/plugins/src/builtin_catalog.rs
       - crates/plugins/examples/export_curated.rs
-      - plugins/agistack.browser/**
-      - plugins/agistack.cua/**
-      - plugins/agistack.deliverables/**
-      - plugins/agistack.lsp/**
-      - plugins/agistack.observability/**
-      - plugins/agistack.plan-todo/**
-      - plugins/agistack.plugin-tools/**
-      - plugins/agistack.ptc-wasm/**
-      - plugins/agistack.subagent-team/**
+      - plugins/agistack.*/**
+      - crates/plugin-abi/**
+      - crates/plugin-sdk/**
+      - crates/plugin-sdk-macros/**
+      - packages/**
+      - scripts/check-market-publication.mjs
+      - scripts/lib/check-market-publication.test.mjs
       - .github/workflows/plugin-market-index.yml
   pull_request:
     paths:
       - market/sources.yaml
       - market/trusted-publishers.json
+      - scripts/check-market-publication.mjs
+      - scripts/lib/check-market-publication.test.mjs
+      - .github/workflows/plugin-market-index.yml
   schedule:
     - cron: "15 * * * *"
   repository_dispatch:
     types: [plugin-released]
   workflow_dispatch:
     inputs:
+      read_only:
+        description: Check the index without signing, publishing releases or deploying Pages
+        type: boolean
+        default: false
       include_prerelease:
         description: Include prerelease-only plugins
         type: boolean
@@ -45,6 +50,8 @@ concurrency:
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,13 +64,19 @@ jobs:
       - name: Setup pnpm and Node
         uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 12
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Require both signing keys before creating any official releases
+        env:
+          HAS_PACKAGE_KEY: ${{ secrets.PLUGIN_SIGNING_KEY_B64 != '' }}
+          HAS_INDEX_KEY: ${{ secrets.MARKET_SIGNING_KEY_B64 != '' }}
+        run: node scripts/check-market-publication.mjs keys
 
       - name: Install JS workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -76,17 +89,17 @@ jobs:
           cargo build --bin agistack-host
           cargo build -p agistack-plugins --example export_curated
 
+      - name: Test publication checks with a local signed index
+        run: node --test scripts/lib/check-market-publication.test.mjs
+
       - name: Publish official public plugins to GitHub Releases
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PLUGIN_SIGNING_KEY_B64: ${{ secrets.PLUGIN_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
-          if [ -z "${PLUGIN_SIGNING_KEY_B64:-}" ]; then
-            echo "PLUGIN_SIGNING_KEY_B64 not configured; skipping official plugin publish"
-            exit 0
-          fi
+          : "${PLUGIN_SIGNING_KEY_B64:?Official releases require PLUGIN_SIGNING_KEY_B64}"
 
           HOST=./target/debug/agistack-host
           KEY="$RUNNER_TEMP/publisher.key"
@@ -95,7 +108,10 @@ jobs:
           rm -rf "$SRC" "$DIST"
           mkdir -p "$DIST"
 
+          trap 'rm -f "$KEY"' EXIT
+          umask 077
           printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$KEY"
+          unset PLUGIN_SIGNING_KEY_B64
           chmod 600 "$KEY"
 
           publish_release() {
@@ -109,7 +125,15 @@ jobs:
             fi
 
             if gh release view "$tag" >/dev/null 2>&1; then
-              gh release upload "$tag" "$DIST/$pkg_file" --clobber
+              local previous="$RUNNER_TEMP/published"
+              mkdir -p "$previous"
+              if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "$pkg_file"; then
+                gh release download "$tag" --pattern "$pkg_file" --dir "$previous"
+                "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json \
+                  --same-payload-as "$previous/$pkg_file"
+                return
+              fi
+              gh release upload "$tag" "$DIST/$pkg_file"
             else
               gh release create "$tag" "$DIST/$pkg_file" \
                 --title "$tag" \
@@ -126,29 +150,18 @@ jobs:
             pkg_ver="${tag#*@}"
             pkg_file="${pkg_id}-${pkg_ver}.agipkg"
 
-            existing="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if printf '%s\n' "$existing" | grep -Fxq "$pkg_file"; then
-              echo "Release $tag already has $pkg_file, skipping"
-              continue
-            fi
-
             "$HOST" plugin pack "$dir" --prebuilt --out-dir "$DIST"
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
             publish_release "$tag" "$pkg_file" "$pkg_ver"
           done
 
-          for pkg_id in agistack.agent-runtime agistack.bot agistack.bot-acp agistack.bot-agent-bridge agistack.browser agistack.cua agistack.deliverables agistack.dev-workspace agistack.llm-router agistack.lsp agistack.mcp agistack.memory-graph agistack.observability agistack.orchestration agistack.plan-todo agistack.plugin-tools agistack.ptc-wasm agistack.skills-rules agistack.subagent-team agistack.tools-workspace agistack.workflows; do
-            dir="plugins/$pkg_id"
+          for manifest in plugins/agistack.*/agistack-plugin.toml; do
+            dir="$(dirname "$manifest")"
+            pkg_id="$(basename "$dir")"
             pkg_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
             tag="${pkg_id}@${pkg_ver}"
             pkg_file="${pkg_id}-${pkg_ver}.agipkg"
-
-            existing="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if printf '%s\n' "$existing" | grep -Fxq "$pkg_file"; then
-              echo "Release $tag already has $pkg_file, skipping"
-              continue
-            fi
 
             "$HOST" plugin check "$dir" --strict
             "$HOST" plugin pack "$dir" --out-dir "$DIST"
@@ -162,16 +175,18 @@ jobs:
       - name: Generate and verify static market index
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MARKET_SIGNING_KEY_B64: ${{ secrets.MARKET_SIGNING_KEY_B64 }}
+          MARKET_SIGNING_KEY_B64: ${{ env.PUBLISH == 'true' && secrets.MARKET_SIGNING_KEY_B64 || '' }}
         run: |
           set -euo pipefail
           HOST=./target/debug/agistack-host
           mkdir -p site
 
+          trap 'rm -f "$RUNNER_TEMP/market.key"' EXIT
           SIGN_ARGS=()
-          if [ -n "${MARKET_SIGNING_KEY_B64:-}" ]; then
-            printf '%s' "$MARKET_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/market.key"
-            chmod 600 "$RUNNER_TEMP/market.key"
+          if [ "$PUBLISH" = true ]; then
+            : "${MARKET_SIGNING_KEY_B64:?Official index publication requires MARKET_SIGNING_KEY_B64}"
+            (umask 077; printf '%s' "$MARKET_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/market.key")
+            unset MARKET_SIGNING_KEY_B64
             SIGN_ARGS=(--sign-key "$RUNNER_TEMP/market.key")
           fi
 
@@ -187,21 +202,21 @@ jobs:
             "${SIGN_ARGS[@]}" \
             "${PRE_ARGS[@]}"
 
-          if [ -n "${MARKET_SIGNING_KEY_B64:-}" ]; then
-            "$HOST" plugin index-verify site/index.json --trusted-keys market/trusted-publishers.json
+          if [ "$PUBLISH" = true ]; then
             rm -f "$RUNNER_TEMP/market.key"
+            node scripts/check-market-publication.mjs verify
           else
             "$HOST" plugin index-verify site/index.json
           fi
 
       - name: Upload GitHub Pages artifact
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only
     needs: build-and-verify
     runs-on: ubuntu-latest
     environment:

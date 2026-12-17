@@ -81,3 +81,15 @@ test('external templates reproduce, sign and serve working guest routes', async 
     });
   }
 });
+
+test('check and pack reject an unsupported WebSocket before installation', async t => {
+  const { cwd, cli } = await project(t);
+  const id = 'demo.unsupported';
+  await cli('init', id, '--template', 'ts-fullstack');
+  const file = path.join(cwd, id, 'agistack-plugin.toml');
+  const manifest = await readFile(file, 'utf8');
+  assert.match(manifest, /method = "GET"/);
+  await writeFile(file, manifest.replace('method = "GET"', 'method = "WS"'));
+  await assert.rejects(cli('check', id, '--strict'), /WebSocket requires a scoped duplex service/);
+  await assert.rejects(cli('pack', id, '--out-dir', 'dist'), /WebSocket requires a scoped duplex service/);
+});

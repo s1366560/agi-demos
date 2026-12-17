@@ -8,6 +8,23 @@ import type { GraphSliceDto } from '@agistack/memory-graph-contracts/generated/G
 import type { MemoryItemDto } from '@agistack/memory-graph-contracts/generated/MemoryItemDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
+function distillationError(error: unknown): string {
+  if (
+    error && typeof error === 'object'
+    && 'status' in error && error.status === 503
+    && 'bodyText' in error && typeof error.bodyText === 'string'
+  ) {
+    try {
+      if (JSON.parse(error.bodyText)?.code === 'agent_unavailable') {
+        return 'Enable Agent Runtime to distill this session. Saved memories and graph data remain available.';
+      }
+    } catch {
+      // Do not display the raw response body.
+    }
+  }
+  return `Distillation failed: ${String(error)}`;
+}
+
 export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
   const { routes } = sdk;
   const { sessionId: activeSessionId } = usePluginScope(sdk);
@@ -83,6 +100,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
   const handleDistill = async (): Promise<void> => {
     if (!activeSessionId) return;
     setDistilling(true);
+    setNotice(null);
     try {
       setError(null);
       const res = await routes.fetch<DistillSessionResponse>(
@@ -96,7 +114,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
       );
       await load(query);
     } catch (err) {
-      setError(`Distillation failed: ${String(err)}`);
+      setError(distillationError(err));
     } finally {
       setDistilling(false);
     }
@@ -111,7 +129,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
       )}
       {error && (
         <div>
-          <span className="pill err">{error}</span>
+          <span role="alert" className="pill err">{error}</span>
         </div>
       )}
 

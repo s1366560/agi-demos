@@ -35,7 +35,11 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
             .get_setting_async(target)
             .await
             .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        Ok(row.and_then(|r| serde_json::from_str(&r.value_json).ok()))
+        row.map(|r| {
+            serde_json::from_str(&r.value_json)
+                .map_err(|_| RuntimeError::Other("invalid stored plugin data".into()))
+        })
+        .transpose()
     }
 
     async fn set_value(
@@ -113,6 +117,15 @@ mod scoped_storage_adapter_tests {
     use super::*;
     use agistack_storage_sqlite::SqliteStore;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn invalid_scoped_storage_is_not_an_absent_record() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.state().save_setting("kv:t:p:broken", "{", 1).unwrap();
+        let adapter = SqliteScopedStorageAdapter::new(store.state());
+        assert!(adapter.get_value("t", "p", "broken").await.is_err());
+        assert_eq!(adapter.get_value("t", "p", "missing").await.unwrap(), None);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlite_scoped_storage_adapter_uses_indexed_kv_and_physical_deletes() {

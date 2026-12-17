@@ -7,6 +7,7 @@ mod coordination;
 mod failure;
 mod history;
 mod inbox;
+mod legacy;
 mod library;
 mod memory;
 mod metering;
