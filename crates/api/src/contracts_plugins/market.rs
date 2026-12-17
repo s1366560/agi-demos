@@ -44,6 +44,7 @@ impl TryFrom<MarketIndexConfigDto> for MarketIndexConfig {
     fn try_from(d: MarketIndexConfigDto) -> Result<Self, Self::Error> {
         let kind = match d.kind.as_str() {
             "builtin" => MarketIndexKind::Builtin,
+            "local_dir" => MarketIndexKind::LocalDir,
             "dsh_v1" => MarketIndexKind::DshV1,
             "dsh_hub_api" => MarketIndexKind::DshHubApi,
             other => return Err(format!("invalid market index kind '{other}'")),
@@ -146,6 +147,9 @@ pub struct AddTrustedPublisherRequest {
 pub struct PluginUpdateRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub local_spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub target_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -166,6 +170,7 @@ pub struct PluginUpdateRequestDto {
 impl From<PluginUpdateRequestDto> for PluginUpdateRequest {
     fn from(d: PluginUpdateRequestDto) -> Self {
         Self {
+            local_spec: d.local_spec,
             target_version: d.target_version,
             expected_sha256: d.expected_sha256,
             allow_incompatible: d.allow_incompatible,
@@ -235,6 +240,9 @@ impl From<PluginUpdateCandidate> for PluginUpdateCandidateDto {
 pub struct MarketVersionDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub install_spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub signer_key_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -250,6 +258,7 @@ pub struct MarketVersionDto {
 impl From<MarketVersionEntry> for MarketVersionDto {
     fn from(v: MarketVersionEntry) -> Self {
         Self {
+            install_spec: v.install_spec,
             signer_key_id: v.signer_key_id,
             sha256: v.sha256,
             version: v.version,
@@ -358,6 +367,7 @@ impl From<MarketSearchResponse> for MarketSearchResponseDto {
 fn format_index_kind(k: MarketIndexKind) -> &'static str {
     match k {
         MarketIndexKind::Builtin => "builtin",
+        MarketIndexKind::LocalDir => "local_dir",
         MarketIndexKind::DshV1 => "dsh_v1",
         MarketIndexKind::DshHubApi => "dsh_hub_api",
     }

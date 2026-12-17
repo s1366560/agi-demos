@@ -112,6 +112,8 @@ pub struct PluginInstallRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sha256: Option<String>,

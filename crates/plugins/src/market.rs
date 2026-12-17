@@ -4,13 +4,16 @@
 //! - `dsh-plugin-hub` (`api.dsh-plugin.org`) compact short-key catalog normalizer
 //!   (`s/o/n/vr/c/t/f/d/r/v/u/a/sg/fk`).
 //! - Built-in offline Official Curated Catalog.
+//! - Explicit local development index of verified plugin packages.
 //! - 1-hour on-disk index cache with stale fallback + CJK-bigram-aware fuzzy search.
 //! - Safe package README/detail reader (1 MiB cap, traversal guard, frontmatter strip).
 
 mod cache;
+mod local;
+pub use local::{LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agistack_net_guard::{
@@ -32,6 +35,7 @@ pub enum MarketIndexKind {
     Builtin,
     DshV1,
     DshHubApi,
+    LocalDir,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +56,18 @@ fn default_true() -> bool {
     true
 }
 
+impl MarketIndexConfig {
+    // An unfiltered market request is the online view. Local disk access
+    // requires an explicit selection, including during a manual refresh.
+    fn selected(&self, index_id: Option<&str>) -> bool {
+        self.enabled
+            && match index_id.filter(|id| !id.trim().is_empty()) {
+                Some(id) => self.id == id,
+                None => self.kind != MarketIndexKind::LocalDir,
+            }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketIndexRefreshResult {
     pub id: String,
@@ -66,6 +82,8 @@ pub struct MarketIndexRefreshResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketVersionEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_spec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_key_id: Option<String>,
     pub version: String,
@@ -160,6 +178,7 @@ pub struct PluginMarketService {
     cache_dir: PathBuf,
     indexes: RwLock<Vec<MarketIndexConfig>>,
     requests: cache::Requests,
+    local: OnceLock<local::LocalSource>,
 }
 
 impl PluginMarketService {
@@ -172,22 +191,36 @@ impl PluginMarketService {
             cache_dir,
             indexes: RwLock::new(indexes),
             requests: Default::default(),
+            local: OnceLock::new(),
         }
     }
 
     pub fn list_indexes(&self) -> Vec<MarketIndexConfig> {
-        self.indexes.read().map(|g| g.clone()).unwrap_or_default()
+        let mut list = self.indexes.read().map(|g| g.clone()).unwrap_or_default();
+        if self.local.get().is_some() {
+            list.push(local::config());
+        }
+        list
     }
 
     pub fn replace_indexes(
         &self,
         mut next: Vec<MarketIndexConfig>,
     ) -> Result<Vec<MarketIndexConfig>, String> {
+        if let Some(pos) = next.iter().position(local::reserved) {
+            if self.local.get().is_none() || next[pos] != local::config() {
+                return Err("local market configuration is host-managed".into());
+            }
+            next.remove(pos);
+        }
         if !next.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
             next.insert(0, default_builtin_index());
         }
         let mut ids = std::collections::BTreeSet::new();
         for idx in &mut next {
+            if local::reserved(idx) {
+                return Err("duplicate local market index".into());
+            }
             if !ids.insert(idx.id.trim().to_string()) {
                 return Err("duplicate market index id".into());
             }
@@ -221,27 +254,25 @@ impl PluginMarketService {
         crate::agipkg::write_atomic(&self.config_path, body.as_bytes())?;
         self.requests.invalidate();
         *guard = next.clone();
+        if self.local.get().is_some() {
+            next.push(local::config());
+        }
         Ok(next)
     }
 
-    /// Force-refresh all enabled market indexes (or one specific index by ID),
+    /// Force-refresh all enabled online indexes (or one specific index by ID),
     /// bypassing the 1-hour on-disk cache TTL.
     pub async fn refresh_indexes(&self, index_id: Option<&str>) -> Vec<MarketIndexRefreshResult> {
         let indexes = self.list_indexes();
         let mut results = Vec::new();
         for idx in indexes {
-            if !idx.enabled {
+            if !idx.selected(index_id) {
                 continue;
-            }
-            if let Some(target) = index_id.filter(|s| !s.trim().is_empty()) {
-                if idx.id != target {
-                    continue;
-                }
             }
             let now_ms = chrono::Utc::now().timestamp_millis();
             let sig_required = idx.public_key.is_some();
             match self.load_index_items_with_refresh(&idx, true).await {
-                Ok(items) => results.push(MarketIndexRefreshResult {
+                Ok((items, _)) => results.push(MarketIndexRefreshResult {
                     id: idx.id,
                     name: idx.name,
                     ok: true,
@@ -276,19 +307,15 @@ impl PluginMarketService {
         let mut warnings = Vec::new();
 
         for idx in indexes {
-            if !idx.enabled {
+            if !idx.selected(query.index_id.as_deref()) {
                 continue;
-            }
-            if let Some(filter_idx) = &query.index_id {
-                if !filter_idx.is_empty() && filter_idx != &idx.id {
-                    continue;
-                }
             }
             match self
                 .load_index_items_with_refresh(&idx, query.force_refresh)
                 .await
             {
-                Ok(items) => {
+                Ok((items, notices)) => {
+                    warnings.extend(notices);
                     for item in items {
                         merge_market_summary(&mut merged, item);
                     }
@@ -314,7 +341,16 @@ impl PluginMarketService {
                 item.installed_version = Some(inst_ver.clone());
                 item.update_available =
                     match (SemVer::parse(&item.version), SemVer::parse(inst_ver)) {
-                        (Ok(latest), Ok(cur)) => latest > cur,
+                        (Ok(latest), Ok(cur)) => {
+                            if item.index_id == LOCAL_INDEX_ID {
+                                for entry in &mut item.versions {
+                                    if SemVer::parse(&entry.version).is_ok_and(|v| v < cur) {
+                                        entry.install_spec = None;
+                                    }
+                                }
+                            }
+                            latest > cur
+                        }
                         _ => item.version != *inst_ver,
                     };
             }
@@ -440,6 +476,7 @@ impl PluginMarketService {
                 return Ok(found.versions);
             }
             return Ok(vec![MarketVersionEntry {
+                install_spec: None,
                 signer_key_id: None,
                 prerelease: found.version.contains('-'),
                 version: found.version,
@@ -451,6 +488,7 @@ impl PluginMarketService {
         }
         if let Some(curated) = find_curated_plugin(plugin_id) {
             return Ok(vec![MarketVersionEntry {
+                install_spec: None,
                 signer_key_id: None,
                 prerelease: curated.version.contains('-'),
                 version: curated.version,
@@ -479,16 +517,20 @@ impl PluginMarketService {
                     && i.public_key == expected.public_key
             })
             .ok_or("official signed index disabled or changed")?;
-        self.load_index_items_with_refresh(&idx, true).await
+        self.cached_index(&idx, true).await
     }
 
     async fn load_index_items_with_refresh(
         &self,
         idx: &MarketIndexConfig,
         force_refresh: bool,
-    ) -> Result<Vec<MarketPluginSummary>, String> {
+    ) -> Result<(Vec<MarketPluginSummary>, Vec<String>), String> {
+        if idx.kind == MarketIndexKind::LocalDir {
+            let catalog = self.local_catalog(force_refresh).await?;
+            return Ok((catalog.items.clone(), catalog.warnings.clone()));
+        }
         if idx.kind == MarketIndexKind::Builtin {
-            return Ok(official_curated_plugins()
+            let items = official_curated_plugins()
                 .into_iter()
                 .map(|c| MarketPluginSummary {
                     locales: BTreeMap::new(),
@@ -510,6 +552,7 @@ impl PluginMarketService {
                     icon_url: None,
                     updated_at: Some(c.updated_at.clone()),
                     versions: vec![MarketVersionEntry {
+                        install_spec: None,
                         signer_key_id: None,
                         prerelease: c.version.contains('-'),
                         version: c.version,
@@ -524,10 +567,12 @@ impl PluginMarketService {
                     update_available: false,
                     compatibility: None,
                 })
-                .collect());
+                .collect();
+            return Ok((items, Vec::new()));
         }
 
-        self.cached_index(idx, force_refresh).await
+        let items = self.cached_index(idx, force_refresh).await?;
+        Ok((items, Vec::new()))
     }
 
     async fn fetch_remote_index(
@@ -598,7 +643,7 @@ impl PluginMarketService {
         match idx.kind {
             MarketIndexKind::DshV1 => parse_dsh_v1_index(&payload, &idx.id, &idx.url),
             MarketIndexKind::DshHubApi => parse_dsh_hub_catalog(&payload, &idx.id),
-            MarketIndexKind::Builtin => Ok(Vec::new()),
+            MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok(Vec::new()),
         }
     }
 }
@@ -697,6 +742,7 @@ fn default_builtin_index() -> MarketIndexConfig {
 fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<Vec<MarketIndexConfig>>(&raw) {
+            parsed.retain(|idx| !local::reserved(idx));
             if !parsed.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
                 parsed.push(default_builtin_index());
             }
@@ -732,3 +778,6 @@ fn now_epoch_secs() -> u64 {
 #[cfg(test)]
 #[path = "market_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod local_tests;

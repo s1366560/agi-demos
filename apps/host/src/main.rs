@@ -106,6 +106,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         HostProfile::Headless | HostProfile::Acp => None,
     };
+    if let Some(dir) = &cli.local_market_dir {
+        if !bind_addr.is_some_and(|addr| addr.ip().is_loopback()) {
+            return Err(
+                "local market requires a loopback Desktop or development Cloud host".into(),
+            );
+        }
+        if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Err("--local-market-dir requires an existing, non-symlink directory".into());
+        }
+    }
     let cloud_auth_policy = if cli.profile == HostProfile::Cloud {
         let allow_insecure_env = std::env::var("AGISTACK_ALLOW_INSECURE_NO_AUTH").ok();
         let secret_key_env = std::env::var("SECRET_KEY").ok();
@@ -332,6 +342,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
     );
     plugin_manager.enforce_package_trust();
+    if let Some(dir) = &cli.local_market_dir {
+        plugin_manager.market().enable_local_dir(dir)?;
+    }
     register_all_packaged_plugins(
         &plugin_manager,
         PackagedPluginsInput {

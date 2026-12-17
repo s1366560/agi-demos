@@ -654,6 +654,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           </div>
         ))}
         {pending ? !pending.loaded && !pending.denied && <div role="status">{t('common.loading')}</div> : <HostCanvasRenderer
+          profile={health?.profile}
           navigation={{ tab: pluginTab, select: selectPluginTab }}
           onConfigure={configure}
           activeViewId={activeViewId}

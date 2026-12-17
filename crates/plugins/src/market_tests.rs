@@ -71,6 +71,7 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
         icon_url: None,
         updated_at: Some("2026-01-01T00:00:00Z".into()),
         versions: vec![MarketVersionEntry {
+            install_spec: None,
             signer_key_id: None,
             version: "1.0.0".into(),
             prerelease: false,
@@ -93,6 +94,7 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
         updated_at: Some("2026-02-01T00:00:00Z".into()),
         versions: vec![
             MarketVersionEntry {
+                install_spec: None,
                 signer_key_id: None,
                 version: "1.2.0".into(),
                 prerelease: false,
@@ -102,6 +104,7 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
                 sha256: None,
             },
             MarketVersionEntry {
+                install_spec: None,
                 signer_key_id: None,
                 version: "1.0.0".into(),
                 prerelease: false,

@@ -59,6 +59,50 @@ tab = { locations = ["right", "bottom", "float"], keep_mounted = true }
 
 ## 本地调试
 
+### 通过本地插件市场安装
+
+在仓库根目录运行 `make init` 并安装 Rust 的 `wasm32-unknown-unknown` 目标。以下示例将计划插件打包到当前工作树的开发目录，再启动独立的 Desktop 环境。
+
+```sh
+make plugin-local PLUGIN=agistack.plan-todo
+make dev-desktop LOCAL_MARKET=1
+```
+
+打开插件市场，默认进入 **本地开发**。点击 **刷新本地索引**，查看插件、预检权限并确认安装。修改源码后在另一终端重复第一条命令，刷新本地索引并选择 **重新安装**。调试时可以沿用同一版本号。如果预检后制品内容发生变化，请刷新并重新预检。打包本身不会触发安装。
+
+`PLUGIN` 也接受仓库外的源码目录，例如 `make plugin-local PLUGIN="$HOME/agistack-examples/acme.hello"`。要打包 `plugins/` 下所有带清单的项目，运行 `make plugin-local PLUGIN=all`。这些命令调用 `plugin publish` 进行严格构建、签名并原子替换同名制品。只对可信源码使用此命令，Rust 构建脚本会在开发机执行。
+
+Web 开发使用 `make dev LOCAL_MARKET=1`，另开终端运行 `make dev-web`。此模式使用回环地址和 SQLite，需移除 PostgreSQL、S3 的连接配置。Cloud 的身份验证要求保持不变，首次使用请按[本地管理员配置](model-network.md)设置强随机 `SECRET_KEY` 和管理员账户。
+
+两种启动命令都会按对应 Profile 的 `default_plugins` 补齐缺少的签名包，供宿主首次安装。首次运行任一开发命令会在 `$HOME/.agistack/dev/<工作树路径摘要>/` 创建私有目录，终端会打印制品目录。
+
+| 子目录 | 用途 |
+| --- | --- |
+| `archives/` | Cloud 和 Desktop 共用的本地索引及首装目录，仅存放签名制品 |
+| `keys/` | 可重复签名的开发私钥 `publisher.key` 和公钥 `publisher.pub`，请勿提交或分发私钥 |
+| `data/cloud/`、`data/desktop/` | 分别存储两个开发环境的数据库与 Profile。仅创建环境时写入开发公钥，后续打包和启动都不会覆盖或恢复信任名单 |
+
+### 在已有环境启用本地索引
+
+若已有可信发布者和签名包，可直接设置 `AGISTACK_LOCAL_MARKET_DIR` 指向宿主上的制品目录，例如 `AGISTACK_LOCAL_MARKET_DIR="$PWD/dist" make dev-desktop`。直接启动宿主时可指定 `--local-market-dir <目录>`，优先于环境变量。此方式不传 `LOCAL_MARKET=1`，沿用当前数据目录、信任配置和首装设置。仅支持回环 Desktop 和显式使用本机 SQLite 的回环 Cloud。安全模式会关闭本地索引。
+
+手动接入时，用当前环境已信任的发布者密钥向所选目录打包。`make plugin-local` 始终写入独立开发目录。下面的命令在仓库根目录运行，先将 `PUBLISHER_KEY` 设为已有私钥的文件路径。
+
+```sh
+export AGISTACK_LOCAL_MARKET_DIR="$PWD/dist"
+mkdir -p "$AGISTACK_LOCAL_MARKET_DIR"
+target/debug/agistack-host plugin publish plugins/agistack.plan-todo \
+  --key "$PUBLISHER_KEY" --target "dir://$AGISTACK_LOCAL_MARKET_DIR"
+```
+
+### 本地索引与安装规则
+
+本地视图只扫描目录第一层的 `.agipkg` 普通文件，跳过符号链接和验签失败的包。相同 ID 和版本出现不同内容时，该版本会被排除。移除冲突文件后重新刷新。默认展示最高稳定版，只有预发布版本时展示最高预发布版。重装保留原配置，界面禁用低于已安装版本的操作。切换到 **在线市场** 可继续浏览线上发布。线上更新检查会跳过从本地索引安装的插件，线上套装也不会自动选用开发目录中的同名包。
+
+使用 API 时，从 `GET /api/v1/plugins/market/indexes` 找到宿主管理的 `local_dir` 索引。搜索与刷新都显式传入 `index_id=agistack-local`。将选中版本的 `install_spec` 原样交给预检，确认后在安装请求的 `spec` 或更新请求的 `local_spec` 中提交同一个值。两种请求的 `expected_sha256` 均使用预检返回的 `package_sha256`，索引中的归档摘要仅用于识别具体制品。
+
+### 直接监听项目并部署
+
 在同一台机器启动测试宿主。将测试宿主颁发的凭据经进程环境 `AGISTACK_API_TOKEN` 提供给 CLI，避免在命令参数、项目文件或日志中放入凭据。以下命令仅适用于可丢弃的本地开发环境。
 
 ```sh

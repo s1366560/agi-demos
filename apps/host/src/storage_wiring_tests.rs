@@ -24,6 +24,7 @@ fn cloud_cli(bind: Option<&str>, data_dir_explicit: bool) -> HostCli {
         plugin_packages: Vec::new(),
         disable_external_plugins: false,
         seed_plugins_dir: None,
+        local_market_dir: None,
         skip_default_plugins: true,
     }
 }
@@ -39,6 +40,20 @@ fn full_pg_s3_env() -> CloudStorageEnvSnapshot {
         s3_session_token: Some("S3SESSIONSECRET".into()),
         ..CloudStorageEnvSnapshot::default()
     }
+}
+
+#[test]
+fn local_market_only_accepts_the_loopback_sqlite_plan() {
+    let cfg = load_runtime_profile(HostProfile::Cloud).unwrap();
+    let mut cli = cloud_cli(Some("127.0.0.1:0"), true);
+    cli.local_market_dir = Some(PathBuf::from("archives"));
+    let addr = "127.0.0.1:0".parse().unwrap();
+    assert!(resolve_cloud_storage_plan(&cli, &cfg, addr, &Default::default()).is_ok());
+    assert!(
+        resolve_cloud_storage_plan(&cli, &cfg, addr, &full_pg_s3_env())
+            .unwrap_err()
+            .contains("local market")
+    );
 }
 
 #[test]

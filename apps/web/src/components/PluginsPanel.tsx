@@ -35,11 +35,13 @@ export type PluginNavigation = { tab: PluginSubTab; select: (tab: PluginSubTab) 
 
 export function PluginsPanel({
   navigation,
+  profile,
   onOpenPlugins,
   onAssemblyChanged,
   access, onConfigure, sections,
 }: PluginEditorOptions & {
   navigation?: PluginNavigation;
+  profile?: string;
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
@@ -53,6 +55,7 @@ export function PluginsPanel({
   const [packs, setPacks] = useState<MarketPackSummaryDto[]>([]);
   const [market, setMarket] = useState<MarketSearchResponseDto | null>(null);
   const [indexes, setIndexes] = useState<MarketIndexConfigDto[]>([]);
+  const [marketReady, setMarketReady] = useState(false);
   const [publishers, setPublishers] = useState<TrustedPublisherDto[]>([]);
   const [updates, setUpdates] = useState<PluginUpdateCandidateDto[]>([]);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -64,7 +67,10 @@ export function PluginsPanel({
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [kind, setKind] = useState('all');
-  const [indexId, setIndexId] = useState('');
+  const [selectedIndex, setSelectedIndex] = useState<string>();
+  const localIndex = indexes.find(index => index.kind === 'local_dir' && index.enabled);
+  const indexId = selectedIndex ?? localIndex?.id ?? '';
+  const localMarket = indexId === localIndex?.id;
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState('relevance');
@@ -79,6 +85,7 @@ export function PluginsPanel({
 
   const loadMarket = useCallback(async () => {
     const request = ++marketRequest.current;
+    setError(null);
     try {
       const result = await hostApiClient.searchPluginMarket({
         q: query.trim() || undefined,
@@ -91,7 +98,10 @@ export function PluginsPanel({
       });
       if (request === marketRequest.current) setMarket(result);
     } catch (err) {
-      if (request === marketRequest.current) setError(String(err));
+      if (request === marketRequest.current) {
+        setMarket(null);
+        setError(String(err));
+      }
     }
   }, [category, indexId, kind, page, query, sort, updatesOnly]);
 
@@ -106,19 +116,18 @@ export function PluginsPanel({
       setOverview(ov);
       // The full Host assembly owns slots when this panel is embedded in the shell.
       if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
-      if (tab === 'custom' || tab === 'market' || tab === 'diagnostics') {
+      // Diagnostics probes every remote index. Market discovery must stay offline.
+      if (tab === 'diagnostics' || (tab === 'custom' && !profile)) {
         const next = await hostApiClient.getPluginDiagnostics().catch(() => null);
         if (request !== overviewRequest.current) return;
         setDiagnostics(next);
       }
       if (tab === 'market') {
-        const [idxs, pk] = await Promise.all([
-          hostApiClient.listMarketIndexes().catch(() => []),
-          hostApiClient.listMarketPacks().catch(() => []),
-        ]);
+        const idxs = await hostApiClient.listMarketIndexes();
         if (request !== overviewRequest.current) return;
         setIndexes(idxs);
-        setPacks(pk);
+        setSelectedIndex(id => id && !idxs.some(i => i.enabled && i.id === id) ? undefined : id);
+        setMarketReady(true);
       }
       if (tab === 'diagnostics') {
         const [idxs, pubs, ex, lg] = await Promise.all([
@@ -138,7 +147,7 @@ export function PluginsPanel({
     } finally {
       if (request === overviewRequest.current) setLoading(false);
     }
-  }, [onAssemblyChanged, onOpenPlugins, registry]);
+  }, [onAssemblyChanged, onOpenPlugins, profile, registry]);
 
   // The settings dialog can save a different instance (including an inactive
   // one) while this panel remains mounted. Refresh the overview with each new
@@ -149,9 +158,36 @@ export function PluginsPanel({
   }, [loadAll, selectedTab, sections]);
 
   useEffect(() => {
-    if (selectedTab === 'market') void loadMarket();
+    if (selectedTab !== 'market') {
+      setMarketReady(false);
+      setMarket(null);
+    } else if (marketReady) {
+      void loadMarket();
+    }
     return () => { marketRequest.current++; };
-  }, [loadMarket, selectedTab]);
+  }, [loadMarket, marketReady, selectedTab]);
+
+  useEffect(() => {
+    if (!marketReady || localMarket || selectedTab !== 'market') {
+      setPacks([]);
+      return;
+    }
+    let current = true;
+    void hostApiClient.listMarketPacks().catch(() => []).then(next => {
+      if (current) setPacks(next);
+    });
+    return () => { current = false; };
+  }, [localMarket, marketReady, selectedTab, indexes]);
+
+  const changeIndex = (id: string) => {
+    if (id === indexId) return;
+    setSelectedIndex(id);
+    setMarket(null);
+    setNotice(null);
+    setCategory('all');
+    if (id === localIndex?.id && (sort === 'stars' || sort === 'forks')) setSort('relevance');
+    setPage(1);
+  };
 
   const hasRunningTask = (overview?.tasks ?? []).some(
     (t) => t.status === 'pending' || t.status === 'running',
@@ -300,14 +336,28 @@ export function PluginsPanel({
   };
 
   const handleRefreshIndexes = async (targetIndexId?: string): Promise<void> => {
+    const request = ++marketRequest.current;
+    const refreshingLocal = targetIndexId !== undefined && targetIndexId === localIndex?.id;
     try {
       setError(null);
+      setNotice(null);
+      if (refreshingLocal) setMarket(null);
       const results = await hostApiClient.refreshMarketIndexes(targetIndexId);
-      const ok = results.filter((r) => r.ok).length;
-      setNotice(`Synced ${ok}/${results.length} market index(es).`);
-      await loadMarket();
+      if (request !== marketRequest.current) return;
+      if (refreshingLocal) {
+        const local = results.find(result => result.id === targetIndexId);
+        if (!local?.ok) {
+          setError(local?.error || t('plugin.localSyncFailed'));
+          return;
+        }
+        setNotice(t('plugin.localSynced', { count: local.item_count }));
+      } else {
+        const ok = results.filter((r) => r.ok).length;
+        setNotice(`Synced ${ok}/${results.length} market index(es).`);
+      }
+      if (activeTab.current === 'market') await loadMarket();
     } catch (err) {
-      setError(String(err));
+      if (request === marketRequest.current) setError(String(err));
     }
   };
 
@@ -402,8 +452,9 @@ export function PluginsPanel({
         <FirstBootSetup manage={manage} onOpen={setSubTab} onRefresh={onAssemblyChanged ?? loadAll} />
       )}
 
-      {selectedTab === 'market' && (
+      {selectedTab === 'market' && marketReady && (
         <PluginMarketTab
+          key={indexId}
           market={market}
           indexes={indexes}
           packs={packs}
@@ -418,16 +469,16 @@ export function PluginsPanel({
           onQueryChange={(q) => { setQuery(q); setPage(1); }}
           onCategoryChange={(c) => { setCategory(c); setPage(1); }}
           onKindChange={(k) => { setKind(k); setPage(1); }}
-          onIndexIdChange={(id) => { setIndexId(id); setPage(1); }}
+          onIndexIdChange={changeIndex}
           onUpdatesOnlyChange={(v) => { setUpdatesOnly(v); setPage(1); }}
           onPageChange={setPage}
           onSortChange={setSort}
           onSearch={() => void loadMarket()}
-          onRefreshIndexes={() => handleRefreshIndexes()}
+          onRefreshIndexes={() => handleRefreshIndexes(indexId || undefined)}
           onListVersions={(pluginId) => hostApiClient.listMarketVersions(pluginId)}
           onPlanInstall={handlePlanInstall}
           onBatchInstall={handleBatchInstall}
-          profile={diagnostics?.profile}
+          profile={profile ?? diagnostics?.profile}
           onInstall={handleInstall}
           onUpdate={handleUpdate}
           onInspect={handleInspect}
@@ -444,7 +495,7 @@ export function PluginsPanel({
               <PluginInstallReview
                 spec={pendingUpdate.spec}
                 report={pendingUpdate.report}
-                profile={diagnostics?.profile}
+                profile={profile ?? diagnostics?.profile}
                 mode="update"
                 onInstall={handleInstall}
                 onUpdate={handleUpdate}
@@ -475,7 +526,7 @@ export function PluginsPanel({
       {selectedTab === 'custom' && (
         <PluginCustomInstallTab
           onInspect={handleInspect}
-          profile={diagnostics?.profile}
+          profile={profile ?? diagnostics?.profile}
           onInstall={handleInstall}
         />
       )}
@@ -499,9 +550,8 @@ export function PluginsPanel({
           logs={logs}
           diagnostics={diagnostics}
           onSaveIndexes={async (next) => {
-            const saved = await hostApiClient.replaceMarketIndexes(next);
+            const saved = await hostApiClient.replaceMarketIndexes(next.filter(i => i.kind !== 'local_dir'));
             setIndexes(saved);
-            await loadMarket();
           }}
           onRefreshIndexes={handleRefreshIndexes}
           onAddPublisher={async (publicKeyEd25519, label) => {

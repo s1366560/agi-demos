@@ -8,9 +8,18 @@ use agistack_runtime::PluginRuntimeKind;
 use serde_json::Value;
 
 use crate::manifest::{sanitize_plugin_id, SemVer};
-use crate::market::{MarketPluginSummary, MarketVersionEntry};
+use crate::market::{MarketPluginSummary, MarketVersionEntry, LOCAL_SPEC_PREFIX};
 
 const MAX_README_BYTES: usize = 1024 * 1024;
+
+// DSH can use a display name as the install spec. Reject reserved identities
+// for both freshly parsed records and caches created by older hosts.
+pub(crate) fn valid_remote_item(item: &MarketPluginSummary) -> bool {
+    [&item.name, &item.id, &item.install_spec]
+        .iter()
+        .all(|s| !s.trim_start().starts_with(LOCAL_SPEC_PREFIX))
+        && item.versions.iter().all(|v| v.install_spec.is_none())
+}
 
 pub fn parse_dsh_v1_index(
     payload: &Value,
@@ -82,6 +91,7 @@ pub fn parse_dsh_v1_index(
                             .and_then(Value::as_bool)
                             .unwrap_or_else(|| ver.contains('-'));
                         Some(MarketVersionEntry {
+                            install_spec: None,
                             signer_key_id: vo
                                 .get("signer_key_id")
                                 .and_then(Value::as_str)
@@ -203,6 +213,9 @@ pub fn parse_dsh_v1_index(
             compatibility: None,
         });
     }
+    if !out.iter().all(valid_remote_item) {
+        return Err("reserved local market identity in DSH index".into());
+    }
     Ok(out)
 }
 
@@ -309,6 +322,7 @@ pub fn parse_dsh_hub_catalog(
             icon_url: None,
             updated_at: updated_at.clone(),
             versions: vec![MarketVersionEntry {
+                install_spec: None,
                 signer_key_id: None,
                 prerelease: version.contains('-'),
                 version,
@@ -334,6 +348,9 @@ pub fn parse_dsh_hub_catalog(
             update_available: false,
             compatibility: None,
         });
+    }
+    if !out.iter().all(valid_remote_item) {
+        return Err("reserved local market identity in hub catalog".into());
     }
     Ok(out)
 }
