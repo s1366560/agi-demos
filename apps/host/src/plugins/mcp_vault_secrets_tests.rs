@@ -577,58 +577,64 @@ async fn revoked_secret_self_fails_closed_and_mcp_loopback_blocked_in_desktop_an
         }
     });
 
-    for profile in ["desktop", "cloud"] {
-        let pdir = TestTempDir::new("agistack-mcp-ssrf-sec");
-        let (pkernel, _ppm, pvault) = boot_mcp_host(profile, pdir.path()).await;
-        let principal = if profile == "cloud" {
-            PrincipalContext {
-                user_id: "sa-1".into(),
-                tenant_id: "default".into(),
-                email: "root@cloud.test".into(),
-                role: "superadmin".into(),
-                permissions: pkernel
-                    .permissions()
-                    .effective_permissions_for_role("superadmin"),
-                auth_method: "jwt".into(),
-            }
-        } else {
-            PrincipalContext::local_desktop()
-        };
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            for profile in ["desktop", "cloud"] {
+                let pdir = TestTempDir::new("agistack-mcp-ssrf-sec");
+                let (pkernel, _ppm, pvault) = boot_mcp_host(profile, pdir.path()).await;
+                let principal = if profile == "cloud" {
+                    PrincipalContext {
+                        user_id: "sa-1".into(),
+                        tenant_id: "default".into(),
+                        email: "root@cloud.test".into(),
+                        role: "superadmin".into(),
+                        permissions: pkernel
+                            .permissions()
+                            .effective_permissions_for_role("superadmin"),
+                        auth_method: "jwt".into(),
+                    }
+                } else {
+                    PrincipalContext::local_desktop()
+                };
 
-        for (transport, url) in [
-            ("http", format!("http://{addr}/mcp")),
-            ("ws", format!("ws://{addr}/mcp")),
-        ] {
-            let name = format!("blocked-{transport}");
-            let (err_st, err_body) = call_mcp(
-                &pkernel,
-                "POST",
-                "/servers",
-                &principal,
-                Some(json!({
-                    "name": name,
-                    "transport": transport,
-                    "url": url,
-                    "bearer_token": "tok-must-never-store",
-                    "headers": { "X-Api-Key": "hdr-must-never-store" }
-                })),
-            )
-            .await;
-            assert_eq!(err_st, 400);
-            assert!(err_body["error"]
-                .as_str()
-                .unwrap_or("")
-                .contains("SSRF_DENIED"));
-            assert_eq!(
-                pvault
-                    .get_scoped("default", MCP_PLUGIN_ID, &bearer_token_key(&name))
-                    .unwrap(),
-                None
-            );
-            assert!(!pdir.path().join("mcp_servers.json").exists());
-        }
-        pkernel.dispose().await;
-    }
+                for (transport, url) in [
+                    ("http", format!("http://{addr}/mcp")),
+                    ("ws", format!("ws://{addr}/mcp")),
+                ] {
+                    let name = format!("blocked-{transport}");
+                    let (err_st, err_body) = call_mcp(
+                        &pkernel,
+                        "POST",
+                        "/servers",
+                        &principal,
+                        Some(json!({
+                            "name": name,
+                            "transport": transport,
+                            "url": url,
+                            "bearer_token": "tok-must-never-store",
+                            "headers": { "X-Api-Key": "hdr-must-never-store" }
+                        })),
+                    )
+                    .await;
+                    assert_eq!(err_st, 400);
+                    assert!(err_body["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("SSRF_DENIED"));
+                    assert_eq!(
+                        pvault
+                            .get_scoped("default", MCP_PLUGIN_ID, &bearer_token_key(&name))
+                            .unwrap(),
+                        None
+                    );
+                    assert!(!pdir.path().join("mcp_servers.json").exists());
+                }
+                pkernel.dispose().await;
+            }
+        },
+    )
+    .await;
 
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     assert_eq!(hits.load(Ordering::SeqCst), 0);
