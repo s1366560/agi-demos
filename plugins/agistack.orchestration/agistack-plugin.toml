@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.orchestration"
 name = "Goals, Jobs & Schedules"
-version = "0.2.1"
+version = "0.2.2"
 description = "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
 category = "automation"
 keywords = ["goals", "jobs", "schedules", "cron", "orchestration"]

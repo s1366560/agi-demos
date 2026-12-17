@@ -117,7 +117,7 @@ agistack-host plugin verify "$pkg" --trusted-keys trusted-keys.json
 ```sh
 LLM_PROVIDER=local LLM_MODEL=echo AGISTACK_MODELS_DEV_OFFLINE=1 agistack-host \
   --profile headless --data-dir ./local-data --workspace "$PWD" \
-  --plugin-package ./dist/agistack.llm-router-0.2.2.agipkg \
+  --plugin-package ./dist/agistack.llm-router-0.2.3.agipkg \
   --plugin-package ./dist/agistack.agent-runtime-0.2.3.agipkg \
   --prompt "Hello"
 ```

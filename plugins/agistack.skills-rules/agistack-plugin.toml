@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.2.1"
+version = "0.2.2"
 description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
