@@ -3,6 +3,7 @@ import {
   clientPluginRegistry, createPluginUiSdk, disposePluginUiSdk, forSettingsEditor,
   type PluginSettingsViewProps, type PluginUiSdk,
 } from '@/host/PluginUiSdk';
+import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -145,6 +146,29 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
         props.onNotify(t(result.applied === false ? 'settings.pending' : 'common.saved'));
       }}
     />;
+    if (sdk && view?.renderer === 'client_module' && section.settings_asset_url) {
+      return <ExternalClientModuleHost
+        fullViewId={viewId}
+        title={view.title || section.plugin_name}
+        moduleUrl={section.settings_asset_url}
+        sdk={sdk}
+        host={{
+          principal: props.principal,
+          sidebarOpen: false,
+          rightbarOpen: false,
+          onToggleSidebar: () => {},
+          onToggleRightbar: () => {},
+          onOpenFile: () => {},
+          onOpenChanges: () => {},
+          onOpenSettings: () => {},
+          onOpenCommandPalette: () => {},
+          onNavigateView: props.onNavigateView,
+          onNotify: props.onNotify,
+          onAssemblyChanged: props.onRefreshAssembly,
+          onCloseView: onClose,
+        }}
+      />;
+    }
     if (sdk && section.settings_asset_url) return <SandboxIframeHost
       pluginId={id} title={section.plugin_name} assetUrl={section.settings_asset_url} sdk={sdk} height={360} />;
     if (!section.schema && !inactive) return status(t('settings.unavailable'));

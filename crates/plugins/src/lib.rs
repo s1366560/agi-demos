@@ -24,6 +24,7 @@ pub use market_index::{
     generate_market_index, generate_market_index_with_options, push_oci_package,
     verify_market_index, IndexGenOptions, VerifiedMarketIndex,
 };
+pub mod market_packs;
 pub mod market_parsers;
 pub mod session_plugins;
 pub mod task_queue;
@@ -44,6 +45,7 @@ pub use host_plugin_events::{
     TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
 };
 pub use lifecycle::bootstrap::PluginBootstrapOptions;
+pub use lifecycle::first_boot::{BootstrapState, BootstrapStatus, TOPIC_HOST_BOOTSTRAP_PROGRESS};
 pub use log_store::{
     InstalledVersionRecord, InstalledVersionsLedger, PendingRestartItem, PluginLogEntry,
     PluginLogQuery, PluginLogStore,
@@ -60,6 +62,7 @@ pub use market::{
     MarketSearchResponse, MarketVersionEntry, PluginMarketService,
 };
 pub use market_download::{download_remote_archive, ResolvedRemotePackage};
+pub use market_packs::{BatchInstallResult, InstallPlan, InstallPlanStep, MarketPackSummary};
 pub use task_queue::{
     PluginTaskKind, PluginTaskQueue, PluginTaskSnapshot, PluginTaskStatus, TaskCompletion,
     TaskContext,

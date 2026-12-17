@@ -3,9 +3,11 @@
 
 mod market;
 pub use market::{
-    AddTrustedPublisherRequest, MarketIndexConfigDto, MarketIndexRefreshRequest,
-    MarketIndexRefreshResultDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
-    PluginBatchUpdateRequest, PluginUpdateCandidateDto, PluginUpdateRequestDto,
+    AddTrustedPublisherRequest, BootstrapStateDto, InstallPlanDto, InstallPlanStepDto,
+    MarketIndexConfigDto, MarketIndexRefreshRequest, MarketIndexRefreshResultDto,
+    MarketPackSummaryDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
+    PluginBatchInstallRequest, PluginBatchInstallResponseDto, PluginBatchUpdateRequest,
+    PluginInstallPlanRequest, PluginUpdateCandidateDto, PluginUpdateRequestDto,
     TrustedPublisherDto,
 };
 

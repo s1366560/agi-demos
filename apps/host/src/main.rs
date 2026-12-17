@@ -376,6 +376,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
+    let skip_first_boot = cli.disable_external_plugins || cli.skip_default_plugins;
+    match cli.profile {
+        HostProfile::Headless | HostProfile::Acp => {
+            plugin_manager
+                .provision_default_plugins(
+                    &profile_cfg.default_plugins,
+                    cli.seed_plugins_dir.as_deref(),
+                    skip_first_boot,
+                )
+                .await;
+        }
+        HostProfile::Desktop | HostProfile::Cloud => {
+            let pm_boot = Arc::clone(&plugin_manager);
+            let default_plugins = profile_cfg.default_plugins.clone();
+            let seed_dir = cli.seed_plugins_dir.clone();
+            tokio::spawn(async move {
+                pm_boot
+                    .provision_default_plugins(
+                        &default_plugins,
+                        seed_dir.as_deref(),
+                        skip_first_boot,
+                    )
+                    .await;
+            });
+        }
+    }
+
     // 7. Serve selected runtime profile purely over HostKernel / HostEventBus.
     match cli.profile {
         HostProfile::Headless => run_headless(&cli, &kernel).await?,

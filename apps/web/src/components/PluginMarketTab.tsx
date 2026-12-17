@@ -7,7 +7,10 @@ import {
   type InstallPlugin,
   type UpdatePlugin,
 } from './PluginInstallReview';
+import { PluginMarketPacks } from './PluginMarketPacks';
+import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
+import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
@@ -15,6 +18,7 @@ import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 export interface PluginMarketTabProps {
   market: MarketSearchResponseDto | null;
   indexes?: MarketIndexConfigDto[];
+  packs?: MarketPackSummaryDto[];
   loading: boolean;
   query: string;
   category: string;
@@ -33,6 +37,8 @@ export interface PluginMarketTabProps {
   onSearch: () => void;
   onRefreshIndexes?: () => Promise<void>;
   onListVersions?: (pluginId: string) => Promise<MarketVersionDto[]>;
+  onPlanInstall?: (specs: string[]) => Promise<InstallPlanDto | null>;
+  onBatchInstall?: (specs: string[]) => Promise<void>;
   onInstall: InstallPlugin;
   profile?: string;
   onUpdate: UpdatePlugin;
@@ -47,6 +53,7 @@ function isSafeIconUrl(url: string | null | undefined): boolean {
 export function PluginMarketTab({
   market,
   indexes = [],
+  packs = [],
   profile,
   loading,
   query,
@@ -66,6 +73,8 @@ export function PluginMarketTab({
   onSearch,
   onRefreshIndexes,
   onListVersions,
+  onPlanInstall,
+  onBatchInstall,
   onInstall,
   onUpdate,
   onInspect,
@@ -109,6 +118,13 @@ export function PluginMarketTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {packs.length > 0 && onPlanInstall && onBatchInstall && !query.trim() && (
+        <PluginMarketPacks
+          packs={packs}
+          onPlanInstall={onPlanInstall}
+          onBatchInstall={onBatchInstall}
+        />
+      )}
       <div
         className="card"
         style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}

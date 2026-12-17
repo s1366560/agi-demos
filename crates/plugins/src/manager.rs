@@ -75,6 +75,9 @@ pub struct PluginManager {
     pub(crate) logs: Arc<PluginLogStore>,
     pub(crate) client_slots: Arc<crate::client_slots::ClientSlotsBroker>,
     pub(crate) session_plugins: Arc<crate::session_plugins::SessionDynamicPluginManager>,
+    pub(crate) bootstrap_state: RwLock<crate::lifecycle::first_boot::BootstrapState>,
+    pub(crate) default_plugins_spec: RwLock<Vec<String>>,
+    pub(crate) seed_plugins_dir: RwLock<Option<PathBuf>>,
 }
 
 impl PluginManager {
@@ -103,6 +106,10 @@ impl PluginManager {
         let session_plugins = Arc::new(crate::session_plugins::SessionDynamicPluginManager::new(
             &profile_dir,
         ));
+        let initial_bootstrap = crate::lifecycle::first_boot::BootstrapState::load(
+            &profile_dir.join(".bootstrap-state.json"),
+        )
+        .unwrap_or_default();
 
         let mgr = Arc::new(Self {
             strict_packages: std::sync::atomic::AtomicBool::new(false),
@@ -128,6 +135,9 @@ impl PluginManager {
             logs,
             client_slots,
             session_plugins,
+            bootstrap_state: RwLock::new(initial_bootstrap),
+            default_plugins_spec: RwLock::new(Vec::new()),
+            seed_plugins_dir: RwLock::new(None),
         });
         mgr.register_host_event_handlers();
         mgr

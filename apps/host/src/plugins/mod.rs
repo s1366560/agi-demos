@@ -98,7 +98,6 @@ pub struct PackagedPluginsInput {
 pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: PackagedPluginsInput) {
     let is_cloud = input.runtime_profile == "cloud";
     let _ = (
-        &input.image_resolver,
         &input.state_persistence,
         &input.schedule_persistence,
         &input.default_permission_preset,
@@ -129,9 +128,12 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
     llm_seam::register_host_llm_seam(
         manager,
         input.models_registry,
+        input.image_resolver,
+        Arc::clone(&input.harness),
         input.default_provider,
         input.default_model,
         input.default_base_url,
+        is_cloud,
     );
     agent_seam::register_host_agent_seam(manager, input.harness);
 

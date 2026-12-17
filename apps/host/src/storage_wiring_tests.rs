@@ -22,6 +22,8 @@ fn cloud_cli(bind: Option<&str>, data_dir_explicit: bool) -> HostCli {
         session_id: "s".into(),
         preset: None,
         disable_external_plugins: false,
+        seed_plugins_dir: None,
+        skip_default_plugins: true,
     }
 }
 

@@ -204,3 +204,57 @@ pub(super) async fn list_market_versions(
         .map_err(bad_request)?;
     Ok(Json(versions.into_iter().map(Into::into).collect()))
 }
+
+pub(super) async fn get_bootstrap_status(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<crate::contracts_plugins::BootstrapStateDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    Ok(Json(state.plugin_manager.bootstrap_state().into()))
+}
+
+pub(super) async fn retry_bootstrap(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<crate::contracts_plugins::BootstrapStateDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let pm = std::sync::Arc::clone(&state.plugin_manager);
+    tokio::spawn(async move {
+        let _ = pm.retry_first_boot().await;
+    });
+    Ok(Json(state.plugin_manager.bootstrap_state().into()))
+}
+
+pub(super) async fn list_market_packs(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+) -> Result<Json<Vec<crate::contracts_plugins::MarketPackSummaryDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let packs = state.plugin_manager.list_market_packs().await;
+    Ok(Json(packs.into_iter().map(Into::into).collect()))
+}
+
+pub(super) async fn plan_market_install(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<crate::contracts_plugins::PluginInstallPlanRequest>,
+) -> Result<Json<crate::contracts_plugins::InstallPlanDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let plan = state.plugin_manager.resolve_install_plan(&req.specs).await;
+    Ok(Json(plan.into()))
+}
+
+pub(super) async fn install_plugin_batch(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<crate::contracts_plugins::PluginBatchInstallRequest>,
+) -> Result<Json<crate::contracts_plugins::PluginBatchInstallResponseDto>, (StatusCode, Json<Value>)>
+{
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let result = state
+        .plugin_manager
+        .enqueue_batch_install(&req.specs, req.accept_risk, req.accept_compat_exception)
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(result.into()))
+}

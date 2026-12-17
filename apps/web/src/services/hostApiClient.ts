@@ -27,20 +27,25 @@ import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
 import type { AssignMembershipRequest } from '@/generated/AssignMembershipRequest';
 import type { AuthLoginRequest } from '@/generated/AuthLoginRequest';
 import type { AuthLoginResponse } from '@/generated/AuthLoginResponse';
+import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { CreateTenantRequest } from '@/generated/CreateTenantRequest';
 import type { CreateUserRequest } from '@/generated/CreateUserRequest';
 import type { EventAuditDto } from '@/generated/EventAuditDto';
 import type { EventCatalogDto } from '@/generated/EventCatalogDto';
 import type { HealthResponse } from '@/generated/HealthResponse';
+import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketIndexRefreshResultDto } from '@/generated/MarketIndexRefreshResultDto';
+import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { MembershipDto } from '@/generated/MembershipDto';
 import type { MintApiKeyRequest } from '@/generated/MintApiKeyRequest';
 import type { MintApiKeyResponse } from '@/generated/MintApiKeyResponse';
 import type { PermissionCatalogDto } from '@/generated/PermissionCatalogDto';
+import type { PluginBatchInstallRequest } from '@/generated/PluginBatchInstallRequest';
+import type { PluginBatchInstallResponseDto } from '@/generated/PluginBatchInstallResponseDto';
 import type { PluginConfigPatchRequest } from '@/generated/PluginConfigPatchRequest';
 import type { PluginConfigUpdateRequest } from '@/generated/PluginConfigUpdateRequest';
 import type { PluginConfigUpdateResponse } from '@/generated/PluginConfigUpdateResponse';
@@ -195,6 +200,31 @@ export const hostApiClient = {
 
   inspectPlugin: (req: PluginInspectRequest): Promise<PluginInspectDto> =>
     requestJson<PluginInspectDto>(`${API_BASE}/plugins/inspect`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getBootstrapStatus: (): Promise<BootstrapStateDto> =>
+    requestJson<BootstrapStateDto>(`${API_BASE}/plugins/bootstrap`, { cache: 'no-store' }),
+
+  retryBootstrap: (): Promise<BootstrapStateDto> =>
+    requestJson<BootstrapStateDto>(`${API_BASE}/plugins/bootstrap/retry`, {
+      method: 'POST',
+    }),
+
+  listMarketPacks: (): Promise<MarketPackSummaryDto[]> =>
+    requestJson<MarketPackSummaryDto[]>(`${API_BASE}/plugins/market/packs`, {
+      cache: 'no-store',
+    }),
+
+  planMarketInstall: (specs: string[]): Promise<InstallPlanDto> =>
+    requestJson<InstallPlanDto>(`${API_BASE}/plugins/market/plan`, {
+      method: 'POST',
+      body: JSON.stringify({ specs }),
+    }),
+
+  installPluginBatch: (req: PluginBatchInstallRequest): Promise<PluginBatchInstallResponseDto> =>
+    requestJson<PluginBatchInstallResponseDto>(`${API_BASE}/plugins/install/batch`, {
       method: 'POST',
       body: JSON.stringify(req),
     }),

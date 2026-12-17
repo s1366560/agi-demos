@@ -1,6 +1,10 @@
 # AGI Stack Headless Profile — CLI / CI / Eval / ACP execution
 profile: headless
 plugins: []
+default_plugins:
+  - agistack.llm-router
+  - agistack.agent-runtime
+  - agistack.tools-workspace
 host:
   bind: "none"
   telemetry:

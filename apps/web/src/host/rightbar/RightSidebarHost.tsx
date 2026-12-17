@@ -144,7 +144,7 @@ export function RightSidebarHost({
     }
 
     const reg = clientPluginRegistry.getRightbarTab(tab.kind);
-    if (!reg) {
+    if (!reg || !activePlugins.includes(reg.pluginId)) {
       return (
         <div className="rightbar-empty">
           <p>{t('rightbar.files.empty')}</p>

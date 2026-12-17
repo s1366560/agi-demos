@@ -362,3 +362,170 @@ fn format_index_kind(k: MarketIndexKind) -> &'static str {
         MarketIndexKind::DshHubApi => "dsh_hub_api",
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct BootstrapStateDto {
+    pub completed: bool,
+    pub status: String,
+    pub requested_plugins: Vec<String>,
+    pub installed_plugins: Vec<String>,
+    pub failed_plugins: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_plugin: Option<String>,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+}
+
+impl From<agistack_plugins::BootstrapState> for BootstrapStateDto {
+    fn from(s: agistack_plugins::BootstrapState) -> Self {
+        let status = match s.status {
+            agistack_plugins::BootstrapStatus::Idle => "idle",
+            agistack_plugins::BootstrapStatus::Running => "running",
+            agistack_plugins::BootstrapStatus::Completed => "completed",
+            agistack_plugins::BootstrapStatus::Failed => "failed",
+        }
+        .to_string();
+        Self {
+            completed: s.completed,
+            status,
+            requested_plugins: s.requested_plugins,
+            installed_plugins: s.installed_plugins,
+            failed_plugins: s.failed_plugins,
+            current_plugin: s.current_plugin,
+            updated_at_ms: s.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct MarketPackSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub plugin_ids: Vec<String>,
+    pub installed_count: usize,
+    pub total_count: usize,
+}
+
+impl From<agistack_plugins::MarketPackSummary> for MarketPackSummaryDto {
+    fn from(p: agistack_plugins::MarketPackSummary) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            category: p.category,
+            plugin_ids: p.plugin_ids,
+            installed_count: p.installed_count,
+            total_count: p.total_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct InstallPlanStepDto {
+    pub plugin_id: String,
+    pub name: String,
+    pub version: String,
+    pub runtime_kind: String,
+    pub already_installed: bool,
+    pub required_by: Vec<String>,
+    pub permissions: Vec<String>,
+    pub official: bool,
+}
+
+impl From<agistack_plugins::InstallPlanStep> for InstallPlanStepDto {
+    fn from(s: agistack_plugins::InstallPlanStep) -> Self {
+        Self {
+            plugin_id: s.plugin_id,
+            name: s.name,
+            version: s.version,
+            runtime_kind: s.runtime_kind,
+            already_installed: s.already_installed,
+            required_by: s.required_by,
+            permissions: s.permissions,
+            official: s.official,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct InstallPlanDto {
+    pub requested: Vec<String>,
+    pub steps: Vec<InstallPlanStepDto>,
+    pub unresolved: Vec<String>,
+    pub to_install_count: usize,
+}
+
+impl From<agistack_plugins::InstallPlan> for InstallPlanDto {
+    fn from(p: agistack_plugins::InstallPlan) -> Self {
+        Self {
+            requested: p.requested,
+            steps: p.steps.into_iter().map(Into::into).collect(),
+            unresolved: p.unresolved,
+            to_install_count: p.to_install_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginInstallPlanRequest {
+    pub specs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginBatchInstallRequest {
+    pub specs: Vec<String>,
+    #[serde(default)]
+    pub accept_risk: bool,
+    #[serde(default)]
+    pub accept_compat_exception: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginBatchInstallResponseDto {
+    pub requested: Vec<String>,
+    pub enqueued_tasks: Vec<super::PluginTaskDto>,
+    pub skipped_already_installed: Vec<String>,
+    pub unresolved: Vec<String>,
+}
+
+impl From<agistack_plugins::BatchInstallResult> for PluginBatchInstallResponseDto {
+    fn from(r: agistack_plugins::BatchInstallResult) -> Self {
+        Self {
+            requested: r.requested,
+            enqueued_tasks: r.enqueued_tasks.into_iter().map(Into::into).collect(),
+            skipped_already_installed: r.skipped_already_installed,
+            unresolved: r.unresolved,
+        }
+    }
+}

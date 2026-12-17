@@ -46,8 +46,11 @@ fn patch_snapshot(revision: u64, body: impl serde::Serialize) -> Response {
 pub fn plugin_api_routes() -> Router<ApiState> {
     Router::new()
         .route("/plugins", get(list_plugins_overview))
+        .route("/plugins/bootstrap", get(market::get_bootstrap_status))
+        .route("/plugins/bootstrap/retry", post(market::retry_bootstrap))
         .route("/plugins/inspect", post(inspect_plugin))
         .route("/plugins/install", post(install_plugin))
+        .route("/plugins/install/batch", post(market::install_plugin_batch))
         .route("/plugins/updates", get(market::check_plugin_updates))
         .route("/plugins/updates/apply", post(market::apply_plugin_updates))
         .route(
@@ -69,6 +72,8 @@ pub fn plugin_api_routes() -> Router<ApiState> {
             "/plugins/market/indexes/refresh",
             post(market::refresh_market_indexes),
         )
+        .route("/plugins/market/packs", get(market::list_market_packs))
+        .route("/plugins/market/plan", post(market::plan_market_install))
         .route("/plugins/market/search", get(market::search_market))
         .route(
             "/plugins/market/{id}/versions",

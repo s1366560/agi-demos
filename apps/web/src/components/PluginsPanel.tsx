@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, RefreshCw } from 'lucide-react';
 
+import { FirstBootSetupOverlay } from '@/components/FirstBootSetupOverlay';
 import { PluginInstallReview } from '@/components/PluginInstallReview';
 import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
@@ -15,8 +16,11 @@ import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
 
+import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
+import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
+import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
@@ -42,6 +46,9 @@ export function PluginsPanel({
   const manage = !!access.can_manage_plugins;
   const selectedTab = manage ? subTab : 'installed';
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>> | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapStateDto | null>(null);
+  const [retryingBootstrap, setRetryingBootstrap] = useState(false);
+  const [packs, setPacks] = useState<MarketPackSummaryDto[]>([]);
   const [market, setMarket] = useState<MarketSearchResponseDto | null>(null);
   const [indexes, setIndexes] = useState<MarketIndexConfigDto[]>([]);
   const [publishers, setPublishers] = useState<TrustedPublisherDto[]>([]);
@@ -92,9 +99,13 @@ export function PluginsPanel({
     setLoading(true);
     try {
       setError(null);
-      const ov = await hostApiClient.getPluginsOverview();
+      const [ov, boot] = await Promise.all([
+        hostApiClient.getPluginsOverview(),
+        hostApiClient.getBootstrapStatus().catch(() => null),
+      ]);
       if (request !== overviewRequest.current) return;
       setOverview(ov);
+      if (boot) setBootstrap(boot);
       // The full Host assembly owns slots when this panel is embedded in the shell.
       if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
       if (tab === 'custom' || tab === 'market' || tab === 'diagnostics') {
@@ -103,9 +114,13 @@ export function PluginsPanel({
         setDiagnostics(next);
       }
       if (tab === 'market') {
-        const idxs = await hostApiClient.listMarketIndexes().catch(() => []);
+        const [idxs, pk] = await Promise.all([
+          hostApiClient.listMarketIndexes().catch(() => []),
+          hostApiClient.listMarketPacks().catch(() => []),
+        ]);
         if (request !== overviewRequest.current) return;
         setIndexes(idxs);
+        setPacks(pk);
       }
       if (tab === 'diagnostics') {
         const [idxs, pubs, ex, lg] = await Promise.all([
@@ -142,7 +157,7 @@ export function PluginsPanel({
 
   const hasRunningTask = (overview?.tasks ?? []).some(
     (t) => t.status === 'pending' || t.status === 'running',
-  );
+  ) || bootstrap?.status === 'running';
   useEffect(() => {
     if (!hasRunningTask || loading) return;
     const timer = setTimeout(() => {
@@ -151,6 +166,47 @@ export function PluginsPanel({
     }, 600);
     return () => clearTimeout(timer);
   }, [hasRunningTask, loading, loadAll, onAssemblyChanged]);
+
+  const handlePlanInstall = async (specs: string[]): Promise<InstallPlanDto | null> => {
+    try {
+      setError(null);
+      return await hostApiClient.planMarketInstall(specs);
+    } catch (err) {
+      setError(String(err));
+      return null;
+    }
+  };
+
+  const handleBatchInstall = async (specs: string[]): Promise<void> => {
+    try {
+      setError(null);
+      const res = await hostApiClient.installPluginBatch({
+        specs,
+        accept_risk: false,
+        accept_compat_exception: false,
+      });
+      setNotice(`Queued ${res.enqueued_tasks.length} install task(s)`);
+      setSubTab('tasks');
+      await loadAll();
+      await onAssemblyChanged?.();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRetryBootstrap = async (): Promise<void> => {
+    setRetryingBootstrap(true);
+    try {
+      setError(null);
+      const next = await hostApiClient.retryBootstrap();
+      setBootstrap(next);
+      await loadAll();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRetryingBootstrap(false);
+    }
+  };
 
   const handleInstall = async (request: PluginInstallRequestDto): Promise<void> => {
     try {
@@ -353,10 +409,21 @@ export function PluginsPanel({
         ))}
       </div>
 
+      {bootstrap && (
+        <FirstBootSetupOverlay
+          bootstrap={bootstrap}
+          retrying={retryingBootstrap}
+          onRetry={handleRetryBootstrap}
+          onOpenMarket={() => setSubTab('market')}
+          onOpenCustom={() => setSubTab('custom')}
+        />
+      )}
+
       {selectedTab === 'market' && (
         <PluginMarketTab
           market={market}
           indexes={indexes}
+          packs={packs}
           loading={loading}
           query={query}
           category={category}
@@ -375,6 +442,8 @@ export function PluginsPanel({
           onSearch={() => void loadMarket()}
           onRefreshIndexes={() => handleRefreshIndexes()}
           onListVersions={(pluginId) => hostApiClient.listMarketVersions(pluginId)}
+          onPlanInstall={handlePlanInstall}
+          onBatchInstall={handleBatchInstall}
           profile={diagnostics?.profile}
           onInstall={handleInstall}
           onUpdate={handleUpdate}

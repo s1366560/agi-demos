@@ -12,6 +12,8 @@ pub struct RuntimeProfileConfig {
     #[serde(default)]
     pub plugins: Vec<String>,
     #[serde(default)]
+    pub default_plugins: Vec<String>,
+    #[serde(default)]
     pub host: HostProfileSection,
     #[serde(default)]
     pub storage: StorageProfileSection,
@@ -418,6 +420,24 @@ mod tests {
         assert!(cloud.plugins.is_empty());
         assert!(desktop.plugins.is_empty());
         assert!(headless.plugins.is_empty());
+        assert_eq!(
+            desktop.default_plugins,
+            vec![
+                "agistack.llm-router",
+                "agistack.agent-runtime",
+                "agistack.tools-workspace",
+                "agistack.dev-workspace",
+            ]
+        );
+        assert_eq!(
+            cloud.default_plugins,
+            vec![
+                "agistack.llm-router",
+                "agistack.agent-runtime",
+                "agistack.tools-workspace",
+            ]
+        );
+        assert_eq!(headless.default_plugins, cloud.default_plugins);
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 
