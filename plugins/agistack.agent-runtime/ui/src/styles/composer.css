@@ -155,11 +155,6 @@
   color: var(--warning-text);
 }
 
-.composer-actions .model-selector-trigger {
-  min-width: 0;
-  max-width: min(25cqw, 160px);
-}
-
 .preset-name {
   max-width: 100px;
   text-overflow: ellipsis;
@@ -202,14 +197,20 @@
 }
 
 @container composer (max-width: 460px) {
-  .composer-actions .preset-name {
-    max-width: 72px;
-  }
   .composer-actions .mode-toggle button {
     padding-inline: 6px;
   }
-  .composer-actions .model-selector-trigger {
-    max-width: 100px;
+  .composer-actions .preset-name,
+  :is(.composer-stop-btn, .composer-send-btn) > span {
+    display: none;
+  }
+  .composer-actions-right > :is(.composer-stop-btn, .composer-send-btn) {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+  .composer-actions {
+    gap: 4px;
   }
 }
 

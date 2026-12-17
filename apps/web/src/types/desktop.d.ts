@@ -10,6 +10,7 @@ export interface AgiStackDesktopBridge {
   reportRestore?: (stage: string, result: string, elapsedMs: number) => Promise<void>;
   startupRecovery?: () => Promise<void>;
   recovery?: (key: string, update?: unknown) => Promise<LocalRecovery>;
+  panelState?: (key: string, value?: string) => Promise<string | null>;
   getInfo: () => Promise<AgiStackDesktopInfo>;
   openExternal: (url: string) => Promise<boolean>;
   pickWorkspace?: () => Promise<string | null>;

@@ -21,7 +21,7 @@ import {
   SAFE_MODE_HOST_FLAG,
 } from './hostRecovery';
 import { bindRestoreReports, PageRecovery } from './pageRecovery';
-import { identityForRecovery, localRecovery } from './recoveryStore';
+import { bindRecoveryStores } from './recoveryStore';
 import { readLoginShellEnvironment, resolveLoginShellConfig } from './loginShellEnv';
 import {
   activeWorkspaceRoots,
@@ -642,20 +642,10 @@ function getRecoveryController(): HostRecoveryController {
   return recoveryController;
 }
 
-let recoveryOwner: { handshake: HostHandshake; identity: Promise<string> } | undefined;
-ipcMain.handle('desktop:recovery', async (event, key: unknown, change) => {
-  assertTrustedSender(event);
-  const handshake = activeHandshake;
-  if (!handshake || !activeIpcSecret || hostStopping) throw new Error('No active Host');
-  if (recoveryOwner?.handshake !== handshake) {
-    const identity = identityForRecovery(handshake.port, activeIpcSecret);
-    recoveryOwner = { handshake, identity };
-    void identity.catch(() => { if (recoveryOwner?.identity === identity) recoveryOwner = undefined; });
-  }
-  const owner = await recoveryOwner.identity;
-  if (handshake !== activeHandshake || hostStopping) throw new Error('Host changed');
-  return localRecovery(resolveDataDir(), owner, key, change);
-});
+bindRecoveryStores(ipcMain, assertTrustedSender, () =>
+  activeHandshake && activeIpcSecret && !hostStopping
+    ? { handshake: activeHandshake, secret: activeIpcSecret }
+    : undefined, resolveDataDir);
 
 ipcMain.handle('desktop:startup-recovery', async event => {
   assertTrustedSender(event);

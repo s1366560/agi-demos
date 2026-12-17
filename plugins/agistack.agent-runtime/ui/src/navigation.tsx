@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Search } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/SessionSearchHitDto';
@@ -41,13 +42,18 @@ export function SessionNavigator({ sdk, actions, openChat }: {
     }, 180);
     return () => { current = false; clearTimeout(delay); };
   }, [search, query]);
-  return <>
+  const searchLabel = sdk.ui.translate('shell.searchPlaceholder');
+  return <div className="session-navigator">
     <button type="button" className="btn" onClick={() => void actions.handleNewSession()}>
       {sdk.ui.translate('shell.newSession')}
     </button>
-    <input type="search" value={query} onChange={event => setQuery(event.target.value)}
-      placeholder={sdk.ui.translate('shell.searchPlaceholder')} />
+    <div className="sidebar-search">
+      <Search size={13} aria-hidden="true" className="sidebar-search-icon" />
+      <input className="text-input sidebar-search-input" type="search"
+        value={query} onChange={event => setQuery(event.target.value)}
+        aria-label={searchLabel} placeholder={searchLabel} />
+    </div>
     <SessionSidebarList {...actions} searchQuery={query} searchHits={hits}
       onSelect={id => { void actions.selectAndHydrate(id); openChat(); }} />
-  </>;
+  </div>;
 }

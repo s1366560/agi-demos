@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { RightbarEntry } from '@agistack/plugin-ui-sdk';
-import { dropEdge } from './layout';
+import { dropEdge, splitLimits } from './layout';
 import { DockModel } from './model';
 import { loadPreferences, savePreferences, storeLayout } from './storage';
 
@@ -16,6 +16,23 @@ const model = (scope = 'alice', session = 's') => new DockModel(scope, session, 
 beforeEach(() => localStorage.clear());
 
 describe('workspace panels', () => {
+  it('reserves room for both panes as the host shrinks', () => {
+    expect(splitLimits(560, false).min).toBeGreaterThan(0.45);
+    expect(splitLimits(560, false).max).toBeLessThan(0.55);
+    expect(splitLimits(111, true)).toEqual({ min: 0.5, max: 0.5 });
+    expect(splitLimits(1200, false)).toEqual({ min: 0.25, max: 0.75 });
+  });
+
+  it('reopens a resource at a supported location after a provider upgrade', () => {
+    const dock = model();
+    const id = dock.openTab({ ...editor, location: 'bottom' })!;
+    dock.entries = [{ ...panels[0], locations: ['right'] }];
+    expect(dock.openTab(editor)).toBe(id);
+    expect(dock.snapshot().tabs[0].location).toBe('right');
+    expect(dock.snapshot().bottom.active).toBe('guide:bottom');
+    expect(dock.snapshot().right.active).toBe(id);
+  });
+
   it('opens the guide first, deduplicates resources across panels and respects instance policies', () => {
     const dock = model();
     dock.toggleRightbar();

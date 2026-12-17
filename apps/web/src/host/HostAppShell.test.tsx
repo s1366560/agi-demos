@@ -333,7 +333,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
     });
   });
 
-  it('removes disabled plugin views and sidebar widgets live when assembly refreshes', async () => {
+  it('removes disabled surfaces immediately and restores the selected view after a hot upgrade', async () => {
     disposers.push(
       clientPluginRegistry.registerView('demo.alpha:main', ({ host }) => (
         <button
@@ -363,7 +363,8 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
     const asmSpy = vi
       .spyOn(hostApiClient, 'getUiAssembly')
       .mockResolvedValueOnce(baseAssembly)
-      .mockResolvedValueOnce(reducedAssembly);
+      .mockResolvedValueOnce(reducedAssembly)
+      .mockResolvedValue(baseAssembly);
 
     render(
       <SlotRegistryProvider registry={new SlotRegistry()}>
@@ -384,6 +385,9 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       expect(screen.queryByTestId('alpha-sidebar-widget')).not.toBeInTheDocument();
       expect(screen.getByTestId('declarative-view-demo.declarative')).toBeInTheDocument();
     });
+    fireEvent(window, new Event('online'));
+    await screen.findByTestId('trigger-assembly-refresh');
+    expect(screen.queryByTestId('declarative-view-demo.declarative')).not.toBeInTheDocument();
   });
 
   it('saves plugin settings through UnifiedSettingsAssembler and refreshes assembly', async () => {

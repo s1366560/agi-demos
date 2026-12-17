@@ -83,6 +83,16 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     });
     render(<DeliverablesProvider sdk={sdk}><ChangesDeliverablesPanel sdk={sdk} /></DeliverablesProvider>);
 
+    expect(await screen.findByText('Latency Benchmark')).toBeInTheDocument();
+    expect(screen.queryByText(/Working tree is clean/)).not.toBeInTheDocument();
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/v1/p/agistack.deliverables/changes', expect.anything());
+    act(() => useWorkspaceStore.getState().setWorkspaceInfo({
+      current_root: '/project/a', revision: 7, recent_workspaces: [], workspaces: [],
+      folders: [
+        { name: 'a', path: '/project/a', is_primary: true },
+        { name: 'b', path: '/project/b', is_primary: false },
+      ],
+    }));
     const second = await screen.findByRole('button', { name: /b\/src\/lib.rs/ });
     expect(screen.getByText('+from project A')).toBeInTheDocument();
     fireEvent.click(second);

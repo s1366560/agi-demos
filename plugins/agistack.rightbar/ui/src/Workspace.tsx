@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useI18n, type PluginSlotProps, type RightbarLayoutProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { en, zhCN } from './locale';
 import { DockModel } from './model';
-import type { Layout, Region, Tab } from './layout';
+import { minBottomHeight, type Layout, type Region, type Tab } from './layout';
 import { Floating, Menu } from './Overlay';
 import { Panel } from './Panels';
 import { loadPreferences, savePreferences, storeLayout } from './storage';
@@ -35,7 +35,7 @@ const Content = memo(function Content({
   return createPortal(renderTab(entryId, { id, visible, revision, params, update }), node);
 });
 
-function useShortcuts(model: DockModel) {
+function useShortcuts(model: DockModel, mobile: boolean) {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
@@ -51,7 +51,7 @@ function useShortcuts(model: DockModel) {
       if (event.shiftKey && key === 't') model.reopen();
       else if (event.altKey && key === 't') model.guide(region);
       else if (event.altKey && key === 'w') model.closeTab(current[region].active);
-      else if (event.altKey && key === 's') model.split(region);
+      else if (!mobile && event.altKey && key === 's') model.split(region);
       else if (event.altKey && (key === 'arrowright' || key === 'arrowleft')) {
         const local = current.tabs.filter(tab => tab.location === region);
         const idx = local.findIndex(tab => tab.id === current[region].active);
@@ -61,7 +61,7 @@ function useShortcuts(model: DockModel) {
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
-  }, [model]);
+  }, [model, mobile]);
 }
 
 function visibility(layout: Layout, mobile: boolean) {
@@ -83,12 +83,12 @@ function surface(children: ReactNode, target: HTMLElement, key: string) {
 }
 
 export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) {
-  const { storageKey, sessionId, entries, renderTab, bind, present } = port;
-  const [model] = useState(() => new DockModel(storageKey, sessionId, entries));
+  const { storageKey, sessionId, persisted, entries, renderTab, bind, present } = port;
+  const [model] = useState(() => new DockModel(storageKey, sessionId, entries, persisted?.layout));
   useLayoutEffect(() => { model.entries = entries; }, [model, entries]);
   useLayoutEffect(() => bind(model), [bind, model]);
   const layout = useSyncExternalStore(model.subscribe, model.snapshot);
-  const [prefs, setPrefs] = useState(() => loadPreferences(storageKey));
+  const [prefs, setPrefs] = useState(() => loadPreferences(storageKey, persisted?.preferences));
   const [popup, menu] = useState<Parameters<Workspace['menu']>[0]>(null);
   const dragging = useRef<string | null>(null);
   const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
@@ -97,7 +97,9 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
   const show = visibility(layout, mobile);
   const right = mobile ? port.overlay : port.right;
   const bottom = mobile ? port.overlay : port.bottom;
-  const bottomHeight = show.bottom && !mobile ? Math.min(layout.height, Math.floor(viewport[1] * 0.72)) : 0;
+  const bottomHeight = show.bottom && !mobile ? Math.min(
+    Math.max(layout.height, minBottomHeight(!!layout.bottom.side)), Math.floor(viewport[1] * 0.72),
+  ) : 0;
   useLayoutEffect(() => {
     present({ expanded: show.right, fullscreen: show.right && layout.fullscreen, width: layout.width, bottomHeight });
   }, [present, show.right, layout.fullscreen, layout.width, bottomHeight]);
@@ -109,9 +111,13 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  useShortcuts(model);
-  useEffect(() => { storeLayout(storageKey, sessionId, layout); }, [storageKey, sessionId, layout]);
-  useEffect(() => { savePreferences(storageKey, prefs); }, [storageKey, prefs]);
+  useShortcuts(model, mobile);
+  const previous = useRef({ layout, prefs });
+  useEffect(() => {
+    if (previous.current.layout !== layout) storeLayout(storageKey, sessionId, layout, persisted?.saveLayout);
+    if (previous.current.prefs !== prefs) savePreferences(storageKey, prefs, persisted?.savePreferences);
+    previous.current = { layout, prefs };
+  }, [storageKey, sessionId, layout, prefs, persisted]);
 
   const [nodes] = useState(() => new Map<string, HTMLElement>());
   const byId = new Map(entries.map(entry => [entry.id, entry]));

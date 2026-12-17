@@ -64,9 +64,13 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [runtimeConnected, setRuntimeConnected] = useState<boolean | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [activeScopeKey, setActiveScopeKey] = useState<string | null>(null);
-  // An empty profile opens the hub implicitly. Keep an explicit choice in place as plugins arrive.
+  // Upgrades remove a view before mounting its replacement. Only render live
+  // contributions, but keep the selection until the user navigates elsewhere.
   const [canvas, setCanvas] = useState(() => initialAssembly.views.find(v => !isStandalone(v))?.full_view_id);
-  const activeViewId = canvas ?? 'host:plugins';
+  const canvasViews = assembly.views.filter(v => !isStandalone(v));
+  const activeViewId = canvas && (canvas === 'host:plugins' && canOpen(canvas, assembly.host_access)
+    || canvasViews.some(v => v.full_view_id === canvas))
+    ? canvas : canvasViews[0]?.full_view_id ?? 'host:plugins';
   const [pluginTab, setPluginTab] = useState<PluginNavigation['tab']>('installed');
   const [overlayId, setOverlayId] = useState<string>();
   const assemblyRef = useRef(assembly);
@@ -148,16 +152,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       }
       setAssembly(next);
       assemblyRef.current = next;
-      const canvas = next.views.filter((v) => !isStandalone(v));
       setOverlayId((id) =>
         next.views.some((v) => v.full_view_id === id && isStandalone(v)) ? id : undefined,
       );
-      setCanvas((current) => {
-        if ((current === 'host:plugins' && canOpen(current, next.host_access)) || canvas.some((v) => v.full_view_id === current)) {
-          return current;
-        }
-        return canvas[0]?.full_view_id;
-      });
     },
     [],
   );
@@ -407,7 +404,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     ],
   );
 
-  const canvasViews = assembly.views.filter((v) => !isStandalone(v));
   const hasManyViews = canvasViews.length > 4;
   const primaryViews = hasManyViews ? canvasViews.slice(0, 1) : canvasViews;
   const secondaryViews = hasManyViews ? canvasViews.slice(1) : [];
@@ -599,8 +595,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
               <SlotHost name="header.actions" props={{}} />
               <button
                 type="button"
-                className="btn ghost sm"
+                className="btn ghost sm workspace-command"
                 onClick={() => setPaletteOpen(true)}
+                aria-label={t('shell.commandPalette')}
                 title="Cmd/Ctrl+K"
               >
                 <Command size={13} />
@@ -622,7 +619,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         )}
 
         <RecoveryBanner stale={stale} refresh={refreshAssembly} />
-        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvas == null}
+        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvasViews.length === 0}
           manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
         {notice && (
           <div className="host-banner-strip">

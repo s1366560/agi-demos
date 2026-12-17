@@ -1,13 +1,16 @@
-@media (max-width: 1180px) {
+@container workspace (max-width: 1010px) {
   .panel-grid-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 960px) {
+@container workspace (max-width: 680px) {
   .panel-grid-2,
   .panel-grid-3 {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .card-title {
+    flex-wrap: wrap;
   }
 }
 

@@ -4,8 +4,16 @@ import {
   PanelBottomClose, PanelRightClose, PlugZap, Plus, Rows2, X,
 } from 'lucide-react';
 import { Guide } from './Guide';
-import { clamp, dropEdge, guideId, type Edge, type Region, type Tab } from './layout';
-import { EntryIcon, labelFor, suffix, tabName, Tool, useDrag, useWidth, useWorkspace } from './ui';
+import { clamp, dropEdge, guideId, minBottomHeight, splitLimits, type Edge, type Region, type Tab } from './layout';
+import { EntryIcon, labelFor, suffix, tabName, Tool, useDrag, useSize, useWorkspace } from './ui';
+
+function useDragSource(region: Region) {
+  const { dragging, layout, entries } = useWorkspace();
+  return () => {
+    const tab = layout.tabs.find(item => item.id === dragging.current);
+    return tab && entries.get(tab.entryId)?.locations.includes(region) ? tab.id : null;
+  };
+}
 
 export function Seat({ tab }: { tab: Tab }) {
   const { nodes, entries, t } = useWorkspace();
@@ -37,22 +45,20 @@ export function Seat({ tab }: { tab: Tab }) {
 }
 
 function TabItem({ tab, region }: { tab: Tab; region: Region }) {
-  const { model, layout, t, port, entries, menu, dragging } = useWorkspace();
+  const { model, layout, t, port, entries, menu, dragging, mobile } = useWorkspace();
+  const source = useDragSource(region);
   const panel = layout[region];
   const active = panel.active === tab.id;
   const entry = entries.get(tab.entryId);
-  const selected = active || panel.side === tab.id;
+  const secondary = !mobile && panel.side === tab.id;
+  const selected = active || secondary;
   const name = tabName(tab, entry);
-  const ref = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (active) ref.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
-  }, [active]);
   const custom = entry?.hasTitle && port.renderTab(entry.id, {
     id: tab.id, params: tab.params, revision: tab.revision, visible: selected,
     update: patch => model.patch(tab.id, patch),
   }, 'title');
 
-  return <div className="rb-tab" data-active={active} data-secondary={panel.side === tab.id}
+  return <div className="rb-tab" data-active={active} data-secondary={secondary}
     data-testid={'rightbar-tab-' + suffix(tab.entryId)} draggable
     onDragStart={event => {
       dragging.current = tab.id;
@@ -60,9 +66,9 @@ function TabItem({ tab, region }: { tab: Tab; region: Region }) {
       event.dataTransfer.setData('application/x-agistack-tab', tab.id);
     }}
     onDragEnd={() => { dragging.current = null; }}
-    onDragOver={event => { if (dragging.current) event.preventDefault(); }}
+    onDragOver={event => { if (source()) event.preventDefault(); }}
     onDrop={event => {
-      const id = dragging.current;
+      const id = source();
       if (!id) return;
       event.preventDefault();
       event.stopPropagation();
@@ -75,11 +81,11 @@ function TabItem({ tab, region }: { tab: Tab; region: Region }) {
     }}
     onContextMenu={event => {
       event.preventDefault();
-      menu({ id: tab.id, x: event.clientX, y: event.clientY });
+      menu({ region, id: tab.id, x: event.clientX, y: event.clientY });
     }}
     onAuxClick={event => { if (event.button === 1) model.closeTab(tab.id); }}>
-    <button type="button" ref={ref} role="tab" aria-selected={selected} title={name}
-      onClick={event => event.altKey ? model.split(region, tab.id) : model.focusTab(tab.id)}>
+    <button type="button" role="tab" aria-selected={selected} title={name}
+      onClick={event => !mobile && event.altKey ? model.split(region, tab.id) : model.focusTab(tab.id)}>
       <EntryIcon entry={entry} size={14} />
       <span className="rb-label">{custom || name}</span>
     </button>
@@ -94,17 +100,19 @@ function Controls({ region, stacked }: { region: Region; stacked: boolean }) {
   const Split = stacked ? Rows2 : Columns2;
   const Collapse = right ? PanelRightClose : PanelBottomClose;
   const Full = layout.fullscreen ? Minimize2 : Maximize2;
+  const hasTabs = layout.tabs.some(tab => tab.location === region);
+  const available = right ? port.entries.length > 0 : port.entries.some(e => e.locations.includes(region));
   return <div className="rb-controls">
-    <Tool title={t.newTab} data-testid="rightbar-add-btn" onClick={() => model.guide(region)}>
+    {available && <Tool title={t.newTab} data-testid="rightbar-add-btn" onClick={() => model.guide(region)}>
       <Plus size={16} />
-    </Tool>
-    {!mobile && <Tool title={panel.side ? t.unsplit : t.split} aria-pressed={!!panel.side}
-      disabled={!layout.tabs.some(tab => tab.location === region)} data-testid="rightbar-split-btn"
+    </Tool>}
+    {!mobile && hasTabs && <Tool title={panel.side ? t.unsplit : t.split} aria-pressed={!!panel.side}
+      data-testid="rightbar-split-btn"
       onClick={() => model.split(region)}><Split size={15} /></Tool>}
-    <Tool title={t.options} aria-haspopup="menu" data-testid="rightbar-options" onClick={event => {
+    {(hasTabs || layout.closed.length > 0) && <Tool title={t.options} aria-haspopup="menu" data-testid="rightbar-options" onClick={event => {
       const rect = event.currentTarget.getBoundingClientRect();
-      menu({ id: panel.active, x: rect.right - 205, y: rect.bottom + 4 });
-    }}><Ellipsis size={16} /></Tool>
+      menu({ region, id: panel.active, x: rect.right - 205, y: rect.bottom + 4 });
+    }}><Ellipsis size={16} /></Tool>}
     {right && !mobile && !layout.fullscreen && port.entries.some(e => e.locations.includes('bottom')) &&
       <Tool title={t.toggleBottom} data-testid="rightbar-bottom-btn" aria-pressed={layout.bottom.open}
         onClick={model.toggleBottom}><PanelBottom size={15} /></Tool>}
@@ -115,29 +123,38 @@ function Controls({ region, stacked }: { region: Region; stacked: boolean }) {
   </div>;
 }
 
-function Handle({ region, split, stacked = false }: { region: Region; split?: boolean; stacked?: boolean }) {
+interface Split {
+  min: number;
+  max: number;
+  value: number;
+}
+
+function Handle({ region, split, stacked = false }: { region: Region; split?: Split; stacked?: boolean }) {
   const { layout, model, t } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
   const vertical = split ? !stacked : region === 'right';
+  const minHeight = minBottomHeight(!!layout.bottom.side);
+  const maxHeight = Math.floor(window.innerHeight * 0.72);
   const apply = () => {
     if (split) {
       const rect = ref.current?.parentElement?.getBoundingClientRect();
       const size = (vertical ? rect?.width : rect?.height) || 1;
-      return (dx: number, dy: number) => model.ratio(region, layout[region].ratio + (vertical ? dx : dy) / size);
+      return (dx: number, dy: number) => model.ratio(region,
+        clamp(split.value + (vertical ? dx : dy) / size, split.min, split.max));
     }
     const size = ref.current?.parentElement?.getBoundingClientRect();
     return (dx: number, dy: number) => model.resize(vertical
       ? { width: clamp(Math.round((size?.width || layout.width) - dx), 300, Math.floor(window.innerWidth * 0.68)) }
-      : { height: clamp(Math.round((size?.height || layout.height) - dy), 156, Math.floor(window.innerHeight * 0.72)) });
+      : { height: clamp(Math.round((size?.height || layout.height) - dy), minHeight, maxHeight) });
   };
   const drag = useDrag(apply);
   return <div role="separator" tabIndex={0} aria-label={split ? t.ratio : t.resize}
     className={'rb-handle ' + (vertical ? 'rb-vertical' : 'rb-horizontal') + (split ? ' rb-divider' : '')}
     ref={ref} data-testid={split ? 'rightbar-divider' : 'rightbar-resize-' + region}
     aria-orientation={vertical ? 'vertical' : 'horizontal'}
-    aria-valuenow={split ? Math.round(layout[region].ratio * 100) : vertical ? layout.width : layout.height}
-    aria-valuemin={split ? 25 : vertical ? 300 : 156}
-    aria-valuemax={split ? 75 : Math.floor(vertical ? window.innerWidth * 0.68 : window.innerHeight * 0.72)}
+    aria-valuenow={split ? Math.round(split.value * 100) : vertical ? layout.width : clamp(layout.height, minHeight, maxHeight)}
+    aria-valuemin={split ? Math.round(split.min * 100) : vertical ? 300 : minHeight}
+    aria-valuemax={split ? Math.round(split.max * 100) : vertical ? Math.floor(window.innerWidth * 0.68) : maxHeight}
     {...drag}
     onKeyDown={event => {
       const delta = ({ ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] })[event.key];
@@ -150,14 +167,30 @@ function Handle({ region, split, stacked = false }: { region: Region; split?: bo
 }
 
 function Tabs({ region }: { region: Region }) {
-  const { layout, model, dragging, t } = useWorkspace();
+  const { layout, model, dragging, t, mobile } = useWorkspace();
+  const source = useDragSource(region);
   const tabs = layout.tabs.filter(tab => tab.location === region);
   const panel = layout[region];
   const guide = guideId(region);
-  const guideRef = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const sequence = tabs.map(tab => tab.id).join('|');
   useLayoutEffect(() => {
-    if (panel.active === guide) guideRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [guide, panel.active]);
+    const strip = list.current;
+    const current = strip?.querySelector<HTMLElement>('.rb-tab[data-active="true"]');
+    if (!strip || !current) return;
+    const reveal = () => {
+      const box = strip.getBoundingClientRect();
+      const tab = current.getBoundingClientRect();
+      if (tab.left < box.left) strip.scrollLeft += tab.left - box.left;
+      else if (tab.right > box.right) strip.scrollLeft += tab.right - box.right;
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    for (const tab of strip.children) observer.observe(tab);
+    return () => observer.disconnect();
+  }, [panel.active, panel.side, mobile, sequence]);
   const handleKeys = (event: KeyboardEvent) => {
     if (event.altKey || event.metaKey || event.ctrlKey) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'));
@@ -174,17 +207,19 @@ function Tabs({ region }: { region: Region }) {
     }
   };
 
-  return <div role="tablist" className="rb-tabs" aria-label={labelFor(region, t)} onKeyDown={handleKeys}
-    onDragOver={event => { if (dragging.current) event.preventDefault(); }}
+  return <div ref={list} role="tablist" className="rb-tabs" aria-label={labelFor(region, t)} onKeyDown={handleKeys}
+    aria-multiselectable={!mobile && !!panel.side}
+    onDragOver={event => { if (source()) event.preventDefault(); }}
     onDrop={event => {
-      if (!dragging.current) return;
+      const id = source();
+      if (!id) return;
       event.preventDefault();
-      model.moveTab(dragging.current, region);
+      model.moveTab(id, region);
       dragging.current = null;
     }}>
-    {(panel.active === guide || panel.side === guide) &&
+    {(panel.active === guide || (!mobile && panel.side === guide)) &&
       <div className="rb-tab" data-active={panel.active === guide} data-secondary={panel.side === guide}>
-        <button ref={guideRef} type="button" role="tab" aria-selected="true" onClick={() => model.guide(region)}>
+        <button type="button" role="tab" aria-selected="true" onClick={() => model.guide(region)}>
           <House size={14} />{t.start}
         </button>
       </div>}
@@ -194,12 +229,15 @@ function Tabs({ region }: { region: Region }) {
 
 export function Panel({ region }: { region: Region }) {
   const { layout, model, mobile, dragging, t } = useWorkspace();
+  const source = useDragSource(region);
   const panel = layout[region];
   const ref = useRef<HTMLDivElement>(null);
-  const width = useWidth(ref);
+  const { width, height } = useSize(ref);
   const columns = width >= 560;
   const stacked = !columns || panel.axis === 'rows';
   const side = !mobile && panel.side;
+  const limits = splitLimits(stacked ? height : width, stacked);
+  const ratio = clamp(panel.ratio, limits.min, limits.max);
   const right = region === 'right';
   const [zone, setZone] = useState<Edge>();
   const pane = (id: string) => {
@@ -207,7 +245,7 @@ export function Panel({ region }: { region: Region }) {
     return tab ? <Seat tab={tab} /> : <Guide region={region} />;
   };
   const drop = (event: DragEvent) => {
-    const id = dragging.current;
+    const id = source();
     if (!id) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
@@ -220,19 +258,19 @@ export function Panel({ region }: { region: Region }) {
   };
 
   return <aside className="rb-panel" data-region={region}
-    aria-label={labelFor(region, t)} data-mobile={mobile} ref={ref}
+    aria-label={labelFor(region, t)} data-mobile={mobile}
     data-testid={right ? 'right-sidebar-host' : 'rightbar-bottom'}>
     {!mobile && !layout.fullscreen && <Handle region={region} />}
     <div className="rb-strip"><Tabs region={region} /><Controls region={region} stacked={stacked} /></div>
-    <div className="rb-grid" data-stack={stacked} data-zone={zone} onDragOver={drop} onDrop={drop}
+    <div ref={ref} className="rb-grid" data-stack={stacked} data-zone={zone} onDragOver={drop} onDrop={drop}
       onDragLeave={event => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setZone(undefined);
       }}
       style={side ? { [stacked ? 'gridTemplateRows' : 'gridTemplateColumns']:
-        'minmax(0, ' + panel.ratio + 'fr) 1px minmax(0, ' + (1 - panel.ratio) + 'fr)' } : undefined}>
+        'minmax(0, ' + ratio + 'fr) 1px minmax(0, ' + (1 - ratio) + 'fr)' } : undefined}>
       <div role="tabpanel" className="rb-pane" data-testid="rightbar-primary-pane">{pane(panel.active)}</div>
       {side && <>
-        <Handle region={region} split stacked={stacked} />
+        <Handle region={region} split={{ ...limits, value: ratio }} stacked={stacked} />
         <div role="tabpanel" className="rb-pane" data-testid="rightbar-secondary-pane">{pane(side)}</div>
       </>}
     </div>

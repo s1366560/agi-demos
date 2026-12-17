@@ -1,3 +1,21 @@
+.session-navigator {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 6px 10px 8px;
+  overflow-y: auto;
+}
+
+.session-navigator > :not(.session-list) {
+  flex-shrink: 0;
+}
+
+.session-navigator .segmented-control button {
+  flex: 1;
+}
+
 .session-list {
   display: flex;
   flex-direction: column;

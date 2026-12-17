@@ -31,8 +31,8 @@ export class DockModel implements RightbarNavigation {
   private state: Layout;
   private readonly subscribers = new Set<() => void>();
 
-  constructor(identity: string, session: string | null, public entries: readonly RightbarEntry[]) {
-    this.state = loadLayout(identity, session);
+  constructor(identity: string, session: string | null, public entries: readonly RightbarEntry[], saved?: string | null) {
+    this.state = loadLayout(identity, session, saved);
   }
 
   snapshot = () => this.state;
@@ -92,7 +92,8 @@ export class DockModel implements RightbarNavigation {
       id: existing?.id ?? crypto.randomUUID(),
       entryId: spec.entryId,
       contentId: spec.contentId ?? existing?.contentId,
-      location: existing?.location ?? spec.location ?? entry.default_location,
+      location: existing && entry.locations.includes(existing.location)
+        ? existing.location : spec.location ?? entry.default_location,
       params: spec.params ?? existing?.params,
       title: spec.title ?? existing?.title,
       revision: (existing?.revision ?? 0) + 1,
@@ -103,7 +104,11 @@ export class DockModel implements RightbarNavigation {
     const tabs = existing
       ? this.state.tabs.map(item => item === existing ? tab : item)
       : [...this.state.tabs, tab];
-    this.set(reveal({ ...this.state, tabs }, tab));
+    const next = { ...this.state, tabs };
+    if (existing && existing.location !== 'float' && existing.location !== tab.location) {
+      next[existing.location] = reconcile(this.state[existing.location], existing.location, tabs);
+    }
+    this.set(reveal(next, tab));
     return tab.id;
   };
 

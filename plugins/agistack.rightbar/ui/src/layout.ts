@@ -40,6 +40,16 @@ export interface Layout {
 export const guideId = (region: Region) => 'guide:' + region;
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
+// Leave room for each tool's own controls, even at the extreme divider positions.
+const minPaneHeight = 120;
+export const minBottomHeight = (split: boolean) => split ? 2 * minPaneHeight + 46 : 156;
+
+export function splitLimits(length: number, stacked: boolean) {
+  const pane = stacked ? minPaneHeight : 256;
+  const min = clamp(pane / Math.max(1, length - 1), 0.25, 0.5);
+  return { min, max: 1 - min };
+}
+
 export function emptyPanel(region: Region): Panel {
   return { open: false, active: guideId(region), side: null, ratio: 0.5, axis: 'auto' };
 }

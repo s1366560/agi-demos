@@ -101,10 +101,56 @@ function samplePackages(kit) {
 
 async function seed(kit, host, auth) {
   await kit.install(host, [
-    ...(host.profile === 'desktop' ? ['dev-workspace'] : []),
-    'llm-router', 'agent-runtime', 'plan-todo', 'deliverables', 'rightbar',
+    'llm-router', 'agent-runtime',
+    ...(host.profile === 'desktop' ? [] : ['plan-todo', 'deliverables', 'rightbar']),
   ], auth);
   await host.createSession({ session_id: session, title: 'Panels' }, auth);
+}
+
+// Use the running desktop's install queue. Each intermediate UI must work
+// without restarting Electron, even when the workspace provider arrives last.
+async function installPanels(page, api, packages) {
+  const sidebar = page.getByTestId('right-sidebar-host');
+  const guide = sidebar.getByTestId('rightbar-guide');
+  const nav = page.getByTestId('host-sidebar');
+  const panels = page.getByTestId('toggle-rightbar-btn');
+  const bottom = page.getByTestId('toggle-bottom-btn');
+  const menu = nav.locator('[data-testid^="session-item-"] .session-action-btn').first();
+  const checkMenu = async () => {
+    await menu.click();
+    const panel = nav.locator('.session-action-panel');
+    await panel.waitFor();
+    assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+  };
+  await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+  await page.getByTestId('composer-plus-btn').waitFor();
+  assert.equal(await panels.count(), 0);
+  await nav.getByRole('searchbox', { name: /search sessions/i }).waitFor();
+  await checkMenu();
+  await install(api, packages.layout);
+  await panels.click();
+  await guide.waitFor();
+  assert.equal(await guide.locator('button[data-testid^="rightbar-guide-"]').count(), 0);
+  await install(api, packages.plan);
+  await guide.getByTestId('rightbar-guide-plan').waitFor();
+  assert.equal(await bottom.count(), 0);
+  await install(api, packages.changes);
+  await guide.getByTestId('rightbar-guide-changes').click();
+  const changes = sidebar.getByTestId('rightbar-changes-tab');
+  await changes.waitFor();
+  await changes.getByText(/workspace plugin/i).waitFor();
+  assert.equal(await guide.getByTestId('rightbar-guide-files').count(), 0);
+  await install(api, packages.workspace);
+  await bottom.waitFor();
+  await changes.getByText(/working tree is clean/i).waitFor();
+  await page.getByTestId('workspace-tree-sidebar').waitFor();
+  await checkMenu();
+  await sidebar.getByTestId('rightbar-tab-changes').getByRole('button', { name: /close tab/i }).click();
+  await guide.getByTestId('rightbar-guide-files').waitFor();
+  await panels.click();
+  await sidebar.waitFor({ state: 'hidden' });
 }
 
 async function checkShell(page, container, command, expected) {
@@ -314,11 +360,15 @@ test('signed workspace panels accept live contributions and release them on disa
   await t.test('Electron with Desktop IPC and a real PTY', async () => {
     const seedHost = await startHost(kit.options);
     try { await seed(kit, seedHost); } finally { await seedHost.stop({ keepDirs: true }); }
+    const packages = {
+      layout: kit.pack('rightbar'), plan: kit.pack('plan-todo'),
+      changes: kit.pack('deliverables'), workspace: kit.pack('dev-workspace'),
+    };
     const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
     const { workspaceDir, dataDir } = kit.options;
     writeFileSync(join(workspaceDir, 'first.txt'), 'First preview');
     writeFileSync(join(workspaceDir, 'second.txt'), 'Second preview');
-    const app = await _electron.launch({
+    const launch = () => _electron.launch({
       executablePath: createRequire(join(desktop, 'package.json'))('electron'),
       args: [join(desktop, 'dist/main.js'), '--user-data-dir=' + join(kit.stage, 'profile')],
       cwd: workspaceDir,
@@ -329,15 +379,47 @@ test('signed workspace panels accept live contributions and release them on disa
         AGISTACK_WEB_DIST: webDist, AGISTACK_MODELS_DEV_OFFLINE: '1',
       },
     });
+    const app = await launch();
     try {
       const page = await app.firstWindow();
-      await exercise(page, (method, path, body) => page.evaluate(async ({ method, path, body }) => {
+      const api = (method, path, body) => page.evaluate(async ({ method, path, body }) => {
         const response = await fetch(path, {
           method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
         if (!response.ok) throw Error(path + ' ' + response.status);
         return response.json();
-      }, { method, path, body }), archives, true);
+      }, { method, path, body });
+      page.setDefaultTimeout(15000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await installPanels(page, api, packages);
+      assert.deepEqual(errors, []);
+      await exercise(page, api, archives, true);
+      await page.getByTestId('toggle-rightbar-btn').click();
+      const panel = page.getByTestId('right-sidebar-host');
+      if (!await panel.getByTestId('rightbar-guide').isVisible()) {
+        await panel.getByTestId('rightbar-add-btn').click();
+      }
+      await panel.getByTestId('rightbar-settings-btn').click();
+      await panel.getByRole('button', { name: 'Hide Plan' }).click();
+      await panel.getByRole('button', { name: 'Done' }).click();
+      await panel.getByTestId('rightbar-guide-files').click();
+      await panel.getByRole('button', { name: 'first.txt', exact: true }).click();
+      await panel.getByText('First preview', { exact: true }).waitFor();
     } finally { await app.close(); }
+
+    // A new localhost port starts with empty browser storage.
+    const restarted = await launch();
+    try {
+      const page = await restarted.firstWindow();
+      await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+      const panel = page.getByTestId('right-sidebar-host');
+      await panel.getByText('First preview', { exact: true }).waitFor();
+      await panel.getByTestId('rightbar-add-btn').click();
+      await panel.getByTestId('rightbar-guide-files').waitFor();
+      assert.equal(await panel.getByTestId('rightbar-guide-plan').count(), 0);
+      await panel.getByTestId('rightbar-settings-btn').click();
+      await panel.getByRole('button', { name: 'Show Plan' }).waitFor();
+    } finally { await restarted.close(); }
   });
 });
