@@ -104,13 +104,7 @@ impl sources::Candidate {
                 }
                 npm::inspect(&bytes, self.npm_name.as_deref())?
             } else {
-                let verified = crate::agipkg::verify(&bytes, keys)?;
-                if verified.signer_key_id.is_none() {
-                    return Err("unsigned agipkg".into());
-                }
-                if keys.is_some() && !verified.trusted {
-                    return Err("untrusted package publisher".into());
-                }
+                let verified = crate::agipkg::verify_index_release(&bytes, keys)?;
                 Package {
                     manifest: verified.manifest,
                     files: verified.files,

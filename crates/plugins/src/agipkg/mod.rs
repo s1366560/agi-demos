@@ -114,7 +114,6 @@ fn normalize_map(bytes: &[u8], base: &str) -> Result<Vec<u8>, String> {
 
 fn validate_manifest(manifest: &PluginManifestV2, files: &Files) -> Result<(), String> {
     manifest.validate()?;
-    crate::manifest::check_package_transport(manifest)?;
     semver::Version::parse(&manifest.version).map_err(err)?;
     if manifest.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
         || manifest.runtime.kind == PluginRuntimeKind::NativeModule
@@ -162,6 +161,7 @@ pub fn pack(stage: &Path, output: &Path) -> Result<(), String> {
     manifest.validate()?;
     manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
     validate_manifest(&manifest, &files)?;
+    crate::manifest::check_package_transport(&manifest)?;
     crate::verify_package_entries(stage, &manifest)?;
     let source_root = format!("agistack-plugin://{}@{}/", manifest.id, manifest.version);
     for (name, bytes) in &mut files {
@@ -185,6 +185,32 @@ pub fn verify(bytes: &[u8], trusted_keys: Option<&Path>) -> Result<VerifiedPacka
 }
 
 fn verify_files(files: Files, trusted_keys: Option<&Path>) -> Result<VerifiedPackage, String> {
+    let verified = verify_envelope(files, trusted_keys)?;
+    crate::manifest::check_package_transport(&verified.manifest)?;
+    Ok(verified)
+}
+
+/// Static indexes also serve older hosts. Only trusted publishers can supply
+/// releases using a historical transport. Preview, install, signing and
+/// activation still require the current host's transport through verify_files.
+pub(crate) fn verify_index_release(
+    bytes: &[u8],
+    trusted_keys: Option<&Path>,
+) -> Result<VerifiedPackage, String> {
+    let verified = verify_envelope(codec::decode(bytes)?, trusted_keys)?;
+    if verified.signer_key_id.is_none() {
+        return Err("unsigned agipkg".into());
+    }
+    if !verified.trusted {
+        if trusted_keys.is_some() {
+            return Err("untrusted package publisher".into());
+        }
+        crate::manifest::check_package_transport(&verified.manifest)?;
+    }
+    Ok(verified)
+}
+
+fn verify_envelope(files: Files, trusted_keys: Option<&Path>) -> Result<VerifiedPackage, String> {
     if files.get(CHECKSUMS).ok_or("missing package checksums")? != &checksums(&files) {
         return Err("package checksums mismatch".into());
     }
@@ -254,6 +280,9 @@ pub fn stage_prebuilt(source: &Path, stage: &Path) -> Result<PluginManifestV2, S
     crate::verify_package_entries(stage, &manifest)?;
     Ok(manifest)
 }
+
+#[cfg(test)]
+mod market_tests;
 
 #[cfg(test)]
 mod tests {
