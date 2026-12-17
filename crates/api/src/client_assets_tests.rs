@@ -149,6 +149,25 @@ async fn install(state: &ApiState, dir: &std::path::Path, id: &str, imports: &[&
             "entry":"ui/main.mjs","export_name":"Panel","match_key":"test"}]},
         "assets":{"ui_dir":"ui"}
     });
+    if id == "ext.panels" {
+        spec["permissions"]["required"] = json!([
+            "ui:client_module",
+            "ui:slot:rightbar.tab.body",
+            "ui:slot:rightbar.guide",
+            "ui:slot:workspace.rightbar",
+            "ui:slot:workspace.bottom"
+        ]);
+        spec["ui"]["slots"] = json!([
+            {"slot":"rightbar.tab.body","id":"preview","title":"Preview","scope":"session",
+                "renderer":"client_module","entry":"ui/main.mjs","tab":{"locations":["right","float"]}},
+            {"slot":"rightbar.guide","id":"preview","title":"Preview","scope":"session",
+                "renderer":"client_module","entry":"ui/main.mjs"},
+            {"slot":"workspace.rightbar","id":"layout","title":"Layout",
+                "renderer":"client_module","entry":"ui/main.mjs"},
+            {"slot":"workspace.bottom","id":"bottom","title":"Bottom",
+                "renderer":"client_module","entry":"ui/main.mjs"}
+        ]);
+    }
     if id == "ext.actions" {
         spec["permissions"] = json!({
             "required":["ui:view","ui:client_module","ui:slot:header.actions","event:publish:ext.actions.click"],
@@ -179,6 +198,54 @@ async fn install(state: &ApiState, dir: &std::path::Path, id: &str, imports: &[&
         }
     }
     panic!("install timeout");
+}
+
+#[tokio::test]
+async fn sidebar_grants_gate_the_catalogue_and_its_module_graph_together() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    let id = "ext.panels";
+    install(&state, &dir, id, &[]).await;
+    let app = build_router(state.clone(), None);
+    let path = "/api/v1/ui/assembly";
+    let snapshot = parse(fetch(&app, path, &jwt).await).await;
+    let slots = snapshot["slots"].as_array().unwrap();
+    assert_eq!(slots.len(), 4);
+    let s = slots.iter().find(|s| s.get("tab").is_some()).unwrap();
+    assert_eq!(s["plugin_id"], id);
+    assert_eq!(s["tab"]["locations"], json!(["right", "float"]));
+    assert_eq!(s["tab"]["default_location"], "right");
+    assert!(s["module_url"].is_string());
+
+    let permissions = state.kernel.permissions();
+    let grants = permissions.plugin_grants(id);
+    for denied in [
+        vec!["ui:client_module"],
+        vec!["ui:slot:workspace.rightbar", "ui:slot:rightbar.tab.body"],
+    ] {
+        permissions.set_plugin_grants(
+            id,
+            grants
+                .iter()
+                .filter(|s| !denied.contains(&s.as_str()))
+                .cloned(),
+        );
+        assert_eq!(
+            parse(fetch(&app, path, &jwt).await).await["slots"],
+            json!([])
+        );
+        assert_eq!(
+            parse(fetch(&app, "/api/v1/ui/boot-graph", &jwt).await).await["plugins"],
+            json!([])
+        );
+    }
+    permissions.set_plugin_grants(id, grants);
+    assert_eq!(
+        parse(fetch(&app, path, &jwt).await).await["slots"],
+        snapshot["slots"]
+    );
+    state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

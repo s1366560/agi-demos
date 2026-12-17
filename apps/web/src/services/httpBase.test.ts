@@ -237,6 +237,23 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
     expect(MockWebSocket.instances).toHaveLength(1);
   });
 
+  it('preserves the scoped terminal activation and session when adding a ticket', async () => {
+    setHostAuthToken(crypto.randomUUID());
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue(mockJsonResponse(200, { ticket: 'test' }));
+    const receive = vi.fn();
+    const term = new AgiStackTerminalWsClient('term-42', receive, vi.fn(),
+      path => '/api/v1/p/agistack.dev-workspace/ws' + path + '?activation=abc', 'a&b');
+    term.connect();
+    await flushMicrotasks();
+    const ws = MockWebSocket.instances[0];
+    const url = new URL(ws.url);
+    expect(url.pathname).toBe('/api/v1/p/agistack.dev-workspace/ws/terminals/term-42');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ activation: 'abc', session_id: 'a&b', ticket: 'test' });
+    term.close();
+    ws.onmessage?.(new MessageEvent('message', { data: '{"type":"output","data":"stale"}' }));
+    expect(receive).not.toHaveBeenCalled();
+  });
+
   it('blocks commands on an existing terminal while identity is uncertain and after account rotation', async () => {
     setHostAuthToken(crypto.randomUUID());
     globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(mockJsonResponse(200, {ticket: 'terminal'}))

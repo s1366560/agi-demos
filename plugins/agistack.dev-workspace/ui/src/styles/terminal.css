@@ -1,72 +1,3 @@
-.terminal-tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.terminal-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-input);
-  color: var(--text-secondary);
-}
-
-.terminal-tab.active {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.terminal-tab-btn {
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: inherit;
-}
-
-.terminal-tab-close {
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-}
-
-.terminal-tab-close:hover {
-  color: var(--danger-text);
-}
-
-.terminal-viewport {
-  background: var(--bg-pty);
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  padding: 14px 16px;
-  min-height: 220px;
-  max-height: 360px;
-  overflow-y: auto;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-terminal);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  color: var(--text-pty);
-}
-
-.terminal-cmd-bar {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
 .worktree-row {
   padding: 10px 12px;
   border-radius: 10px;
@@ -96,89 +27,130 @@
   }
 }
 
-.terminal-tabs-inline {
+.pty-panel {
+  display: flex;
+  height: clamp(250px, 38vh, 500px);
+}
+
+.terminal-dock-tab {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pty-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow-x: auto;
+  gap: 6px;
+  padding: 6px 10px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
-.terminal-pill {
-  display: inline-flex;
+.pty-actions select {
+  flex: 1;
+  min-width: 90px;
+  max-width: 240px;
+}
+
+.pty-name, .pty-feedback {
+  display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px 4px 2px 7px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-control);
+  gap: 6px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
-.terminal-pill.active {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.pty-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
 }
 
-.terminal-pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  padding: 0;
-  font-size: inherit;
+.pty-name span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.terminal-pill-close {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 2px;
-  display: inline-flex;
+.pty-feedback {
+  justify-content: center;
+  padding: 12px;
+  overflow-wrap: anywhere;
 }
 
-.terminal-dock-output {
+.pty-feedback[role="alert"] {
+  color: var(--danger-text);
+}
+
+.pty-screen {
   flex: 1;
   min-height: 0;
-  margin: 0;
-  padding: 10px 12px;
-  overflow: auto;
+  padding: 6px 8px;
+  overflow: hidden;
   background: var(--bg-pty);
   color: var(--text-pty);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-terminal);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
+  font: var(--font-size-terminal) var(--font-mono);
 }
 
-.terminal-dock-input {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-top: 1px solid var(--border-hairline);
-  background: var(--bg-terminal);
+/* Keep the terminal's DOM renderer, IME and scrollbars inside the themed plugin surface. */
+.pty-screen .xterm {
+  cursor: text;
+  position: relative;
+  user-select: none;
+  height: 100%;
 }
 
-.terminal-prompt {
-  font-family: var(--font-mono);
-  color: var(--success-text);
-  font-weight: 600;
+.pty-screen .xterm:focus { outline: none; }
+.pty-screen .xterm-helpers { position: absolute; top: 0; z-index: 5; }
+.pty-screen .xterm-helper-textarea {
+  position: absolute;
+  inset: 0 auto auto -10000px;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  resize: none;
+  white-space: nowrap;
 }
 
-.terminal-cmd-field {
-  flex: 1;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-terminal);
-  outline: none;
+.pty-screen .composition-view {
+  position: absolute;
+  display: none;
+  background: var(--bg-pty);
+  white-space: nowrap;
+  z-index: 1;
 }
+
+.pty-screen .composition-view.active { display: block; }
+.pty-screen .xterm-viewport { position: absolute; inset: 0; overflow-y: scroll; }
+.pty-screen .xterm-screen { position: relative; }
+.pty-screen .xterm-screen canvas { position: absolute; inset: 0 auto auto 0; }
+.pty-screen .xterm-char-measure-element {
+  position: absolute;
+  visibility: hidden;
+  display: inline-block;
+  left: -10000px;
+  line-height: normal;
+}
+
+.pty-screen .xterm-cursor-pointer { cursor: pointer; }
+.pty-screen .enable-mouse-events { cursor: default; }
+.pty-screen .xterm-accessibility,
+.pty-screen .xterm-message { position: absolute; inset: 0; color: transparent; pointer-events: none; }
+.pty-screen .xterm-accessibility-tree { user-select: text; white-space: pre; }
+.pty-screen .live-region { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.pty-screen .xterm-strikethrough { text-decoration: line-through; }
+.pty-screen .xterm-overline { text-decoration: overline; }
+.pty-screen .xterm-underline-1 { text-decoration: underline; }
+.pty-screen .xterm-underline-2 { text-decoration: double underline; }
+.pty-screen .xterm-underline-3 { text-decoration: wavy underline; }
+.pty-screen .xterm-underline-4 { text-decoration: dotted underline; }
+.pty-screen .xterm-underline-5 { text-decoration: dashed underline; }
+.pty-screen .xterm-scrollable-element > .scrollbar { cursor: default; z-index: 11; }
+.pty-screen .xterm-scrollable-element > .invisible { opacity: 0; pointer-events: none; }

@@ -1,226 +1,153 @@
-import { useWorkspacePorts, type TerminalSocket } from '../ports';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Terminal, Trash2 } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
-
-import {
-  folderBasename,
-  getActiveWorkspaceFolders,
-} from '../workspace/workspaceUtils';
-import { useI18n } from '@agistack/plugin-ui-sdk';
-import { useWorkspaceStore } from '../activeWorkspace';
-
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useI18n, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import type { CreateTerminalRequest } from '@agistack/dev-workspace-contracts/generated/CreateTerminalRequest';
 import type { TerminalSessionDto } from '@agistack/dev-workspace-contracts/generated/TerminalSessionDto';
+import { useWorkspaceStore } from '../activeWorkspace';
+import { useWorkspacePorts } from '../ports';
+import { folderBasename, getActiveWorkspaceFolders } from '../workspaceUtils';
 
-function stripAnsi(raw: string): string {
-  return raw
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
+const TerminalScreen = lazy(() => import('./TerminalScreen'));
+
+function terminalName(item: TerminalSessionDto) {
+  return folderBasename(item.shell) + ' · ' + item.terminal_id.slice(-6);
 }
 
-export function TerminalDockTab(): React.JSX.Element {
-  const { terminal, files: { routes } } = useWorkspacePorts();
+/** Closing, moving or hiding a tab only detaches the stream. Only Terminate deletes a PTY. */
+export function TerminalTabSlot({ props, sessionId }: PluginSlotProps<RightbarTabProps>) {
+  if (!props.visible) return null;
+  return <TerminalDockTab key={JSON.stringify([sessionId, props.id])} sessionId={sessionId} tab={props} />;
+}
+
+export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
+  sessionId?: string | null;
+  tab?: RightbarTabProps;
+  selected?: string;
+  onSelect?: (id?: string) => void;
+} = {}) {
+  const { files: { routes } } = useWorkspacePorts();
   const { t } = useI18n();
+  const info = useWorkspaceStore(s => s.workspaceInfo);
+  const folders = useMemo(() => getActiveWorkspaceFolders(info), [info]);
+  const [directory, setDirectory] = useState('');
+  const [bound, setBound] = useState(selected);
+  const [items, setItems] = useState<TerminalSessionDto[]>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [refresh, setRefresh] = useState(0);
+  const serial = useRef(0);
+  const focusRequested = useRef(false);
+  const scope = sessionId == null ? '' : '?session_id=' + encodeURIComponent(sessionId);
+  const terminalId = tab ? (typeof tab.params?.terminalId === 'string' ? tab.params.terminalId : undefined) : bound;
+  const active = items?.find(item => item.terminal_id === terminalId);
+  const update = tab?.update;
+  const cwd = folders.length > 1 && folders.some(f => f.path === directory) ? directory : null;
+  const canChoose = !tab || !active?.alive;
 
-  const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [selectedFolder, setSelectedFolder] = useState<string>('');
-  const [output, setOutput] = useState('');
-  const [connected, setConnected] = useState(false);
-  const [cmdInput, setCmdInput] = useState('');
-  const wsRef = useRef<TerminalSocket | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
-
-  const { workspaceInfo } = useWorkspaceStore(
-    useShallow((s) => ({
-      workspaceInfo: s.workspaceInfo,
-    })),
-  );
-
-  const folders = useMemo(() => getActiveWorkspaceFolders(workspaceInfo), [workspaceInfo]);
-  const isMultiFolder = folders.length > 1;
+  // The saved layout intentionally omits titles. Derive the chip from the verified PTY.
+  useEffect(() => {
+    if (active) update?.({ title: terminalName(active) });
+  }, [active, update]);
 
   useEffect(() => {
-    if (folders.length === 0) {
-      setSelectedFolder('');
-      return;
-    }
-    setSelectedFolder((prev) =>
-      prev && folders.some((f) => f.path === prev) ? prev : folders[0].path,
-    );
-  }, [folders]);
+    const request = ++serial.current;
+    const controller = new AbortController();
+    setBusy(false);
+    setError(undefined);
+    setItems(undefined);
+    void routes.fetch<TerminalSessionDto[]>('/terminals' + scope, { signal: controller.signal }).then(list => {
+      if (serial.current !== request) return;
+      // Never resume an unbound or foreign shell from a stale server response.
+      setItems(list.filter(item => (item.session_id ?? null) === sessionId));
+    }).catch(reason => {
+      if (serial.current === request) setError(String(reason));
+    });
+    return () => { serial.current++; controller.abort(); };
+  }, [routes, scope, sessionId, info?.revision, refresh]);
 
-  const loadTerminals = useCallback(async () => {
+  const bind = (item?: TerminalSessionDto) => {
+    focusRequested.current = !!item?.alive;
+    setBound(item?.terminal_id);
+    onSelect?.(item?.terminal_id);
+    tab?.update({
+      title: item ? terminalName(item) : t('rightbar.tab.terminal'),
+      contentId: item?.terminal_id ?? tab.id,
+      params: item ? { terminalId: item.terminal_id } : {},
+    });
+  };
+
+  const mutate = async (end?: TerminalSessionDto) => {
+    if (busy) return;
+    const request = ++serial.current;
+    setBusy(true);
+    setError(undefined);
     try {
-      const list = await routes.fetch<TerminalSessionDto[]>('/terminals');
-      setTerminals(list);
-      setActiveId((prev) =>
-        prev && list.some((item) => item.terminal_id === prev)
-          ? prev
-          : (list[0]?.terminal_id ?? null),
-      );
-    } catch {
-      // Optional when dev-workspace plugin disabled
-    }
-  }, [routes, workspaceInfo?.revision]);
-
-  useEffect(() => {
-    void loadTerminals();
-  }, [loadTerminals]);
-
-  useEffect(() => {
-    wsRef.current?.close();
-    wsRef.current = null;
-    setConnected(false);
-    setOutput('');
-    if (!activeId) return;
-
-    const client = terminal(
-      activeId,
-      (frame) => {
-        if (frame.type === 'output') {
-          setOutput((prev) => (prev + stripAnsi(frame.data)).slice(-65_536));
-        } else if (frame.type === 'exit') {
-          setOutput((prev) => `${prev}\n[${frame.message}]\n`);
-        }
-      },
-      setConnected,
-    );
-    wsRef.current = client;
-    client.connect();
-
-    return () => {
-      client.close();
-      wsRef.current = null;
-    };
-  }, [activeId, terminal]);
-
-  useEffect(() => {
-    if (typeof endRef.current?.scrollIntoView === 'function') {
-      endRef.current.scrollIntoView({ behavior: 'auto' });
-    }
-  }, [output]);
-
-  const handleCreate = async (): Promise<void> => {
-    try {
-      const cwd = isMultiFolder && selectedFolder ? selectedFolder : null;
-      const created = await routes.fetch<TerminalSessionDto>('/terminals', {
-        method: 'POST',
-        body: JSON.stringify({ cwd, cols: 100, rows: 24 } satisfies CreateTerminalRequest),
-      });
-      setTerminals((prev) => [...prev, created]);
-      setActiveId(created.terminal_id);
-    } catch {
-      // Ignore spawn error
+      if (end) {
+        await routes.fetch('/terminals/' + encodeURIComponent(end.terminal_id) + scope, { method: 'DELETE' });
+        if (request !== serial.current) return;
+        setItems(list => list?.filter(item => item.terminal_id !== end.terminal_id));
+        bind();
+      } else {
+        const created = await routes.fetch<TerminalSessionDto>('/terminals', {
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: sessionId ?? undefined, cwd, cols: 100, rows: 24,
+          } satisfies CreateTerminalRequest),
+        });
+        if (request !== serial.current) return;
+        if ((created.session_id ?? null) !== sessionId) throw new Error(t('terminal.missing'));
+        setItems(list => [...(list ?? []), created]);
+        bind(created);
+      }
+    } catch (reason) {
+      if (request === serial.current) setError(String(reason));
+    } finally {
+      if (request === serial.current) setBusy(false);
     }
   };
 
-  const handleClose = async (id: string): Promise<void> => {
-    try {
-      await routes.fetch<{ terminal_id: string; closed: boolean }>(
-        `/terminals/${encodeURIComponent(id)}`,
-        { method: 'DELETE' },
-      );
-      await loadTerminals();
-    } catch {
-      // Ignore close error
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent): void => {
-    e.preventDefault();
-    if (!activeId) return;
-    wsRef.current?.send({ type: 'input', data: `${cmdInput}\n` });
-    setCmdInput('');
-  };
-
-  return (
-    <div className="terminal-dock-tab" data-testid="rightbar-terminal-tab">
-      <div className="rightbar-toolbar">
-        <div className="terminal-tabs-inline">
-          {terminals.map((term, idx) => (
-            <div
-              key={term.terminal_id}
-              className={`terminal-pill ${term.terminal_id === activeId ? 'active' : ''}`}
-              title={term.cwd}
-            >
-              <button
-                type="button"
-                className="terminal-pill-btn"
-                onClick={() => setActiveId(term.terminal_id)}
-              >
-                <Terminal size={11} />
-                <span>
-                  {term.shell.split(/[\\/]/).pop() ?? 'sh'}
-                  {isMultiFolder && term.cwd ? ` · ${folderBasename(term.cwd)}` : ''} #{idx + 1}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="terminal-pill-close"
-                aria-label={`${t('common.close')} ${term.terminal_id}`}
-                onClick={() => void handleClose(term.terminal_id)}
-              >
-                <Trash2 size={10} />
-              </button>
-            </div>
-          ))}
-          {isMultiFolder && (
-            <select
-              aria-label={t('workspace.spawnInFolder')}
-              className="select-input compact-select terminal-folder-select"
-              value={selectedFolder}
-              onChange={(e) => setSelectedFolder(e.target.value)}
-              data-testid="terminal-folder-select"
-            >
-              {folders.map((folder) => (
-                <option key={folder.path} value={folder.path}>
-                  {folder.name}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => void handleCreate()}
-          >
-            <Plus size={12} />
-            {t('rightbar.tab.terminal')}
-          </button>
-        </div>
-        <span className={`pill ${connected ? 'ok' : 'neutral'}`}>
-          {connected ? t('shell.online') : t('shell.offline')}
-        </span>
-      </div>
-
-      {!activeId ? (
-        <div className="rightbar-empty">
-          <button type="button" className="btn primary sm" onClick={() => void handleCreate()}>
-            <Plus size={13} />
-            {t('rightbar.tab.terminal')}
-          </button>
-        </div>
-      ) : (
-        <>
-          <pre className="terminal-dock-output">
-            {output || '$ '}
-            <div ref={endRef} />
-          </pre>
-          <form className="terminal-dock-input" onSubmit={handleSubmit}>
-            <span className="terminal-prompt">$</span>
-            <input
-              type="text"
-              className="terminal-cmd-field"
-              aria-label="Terminal command input"
-              placeholder="Run command..."
-              value={cmdInput}
-              onChange={(e) => setCmdInput(e.target.value)}
-            />
-          </form>
-        </>
-      )}
+  return <div className="terminal-dock-tab" data-testid="rightbar-terminal-tab">
+    <div className="pty-actions">
+      {canChoose && !!items?.length && <select
+        data-testid="terminal-select" aria-label={t('terminal.select')} disabled={busy}
+        className="select-input compact-select" value={active?.terminal_id ?? ''}
+        onChange={e => bind(items.find(item => item.terminal_id === e.target.value))}>
+        <option value="">{t('terminal.select')}</option>
+        {items.map(item => <option key={item.terminal_id} value={item.terminal_id}>
+          {terminalName(item)} · {folderBasename(item.cwd)}{item.alive ? '' : ' · ' + t('terminal.exited')}
+        </option>)}
+      </select>}
+      {!canChoose && active && <span className="pty-name" title={active.cwd}>
+        <FolderOpen size={13} /><span>{folderBasename(active.cwd)}</span>
+      </span>}
+      {canChoose && folders.length > 1 && <select
+        className="select-input compact-select terminal-folder-select" disabled={busy}
+        data-testid="terminal-folder-select" aria-label={t('workspace.spawnInFolder')}
+        value={cwd ?? ''} onChange={e => setDirectory(e.target.value)}>
+        <option value="">{t('terminal.defaultFolder')}</option>
+        {folders.map(folder => <option key={folder.path} value={folder.path}>{folder.name}</option>)}
+      </select>}
+      {canChoose && <button className="btn primary sm" type="button" disabled={busy}
+        data-testid="terminal-create" onClick={() => void mutate()}>
+        <Plus size={13} />{t('terminal.new')}
+      </button>}
+      <button className="btn ghost sm" type="button" disabled={busy}
+        aria-label={t('terminal.reload')} title={t('terminal.reload')} onClick={() => setRefresh(n => n + 1)}>
+        <RefreshCw size={13} />
+      </button>
+      {active && <button type="button" className="btn ghost sm" data-testid="terminal-terminate"
+        disabled={busy} title={t('terminal.terminate')} aria-label={t('terminal.terminate')}
+        onClick={() => void mutate(active)}>
+        <Trash2 size={13} />
+      </button>}
     </div>
-  );
+    {error && <div className="pty-feedback" role="alert">{error}</div>}
+    {active?.alive ? <Suspense fallback={<div className="pty-feedback">{t('common.loading')}</div>}>
+      <TerminalScreen key={active.terminal_id} terminalId={active.terminal_id} sessionId={sessionId}
+        focusRequested={focusRequested} />
+    </Suspense> : !error && <div className="pty-feedback" role="status">
+      {!items ? t('common.loading') : active ? t('terminal.exited') :
+        terminalId ? t('terminal.missing') : t('terminal.choose')}
+    </div>}
+  </div>;
 }

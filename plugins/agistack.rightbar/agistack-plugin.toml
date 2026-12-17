@@ -1,0 +1,41 @@
+schema_version = "2.1"
+id = "agistack.rightbar"
+name = "Workspace panels"
+version = "0.2.1"
+description = "Arrange plugin tabs in the right sidebar, bottom panel and floating windows."
+category = "developer-tools"
+keywords = ["sidebar", "tabs", "panels", "workspace"]
+provides = ["capability:rightbar"]
+
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
+[runtime]
+kind = "declarative"
+
+[permissions]
+required = ["ui:client_module", "ui:slot:workspace.rightbar", "ui:slot:workspace.bottom"]
+
+[[ui.slots]]
+slot = "workspace.rightbar"
+id = "workbench"
+title = "Workspace panels"
+order = 100
+renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "Rightbar"
+scope = "root"
+
+[[ui.slots]]
+slot = "workspace.bottom"
+id = "workbench"
+title = "Bottom panel"
+order = 100
+renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "Bottom"
+scope = "root"
+
+[assets]
+ui_dir = "ui"

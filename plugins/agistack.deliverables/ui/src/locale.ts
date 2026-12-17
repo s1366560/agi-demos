@@ -1,4 +1,5 @@
 export const en = {
+  'rightbar.description.changes': 'Review changes and deliverables',
   'rightbar.tab.changes': 'Changes',
   'rightbar.changes.unified': 'Unified',
   'rightbar.changes.split': 'Split',
@@ -9,6 +10,7 @@ export const en = {
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
+  'rightbar.description.changes': '审阅代码变更与交付物',
   'rightbar.tab.changes': '变更',
   'rightbar.changes.unified': '合并视图',
   'rightbar.changes.split': '分栏对比',

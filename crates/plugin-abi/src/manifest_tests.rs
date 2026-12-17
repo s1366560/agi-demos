@@ -260,6 +260,80 @@ fn component_slots_are_canonical_scoped_and_cannot_import_private_paths() {
 }
 
 #[test]
+fn sidebar_slots_bind_to_a_local_tab_and_validate_placement() {
+    let mut m = PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::Declarative);
+    m.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    let body = json!({
+        "slot":"rightbar.tab.body", "id":"console", "title":"Console",
+        "renderer":"client_module", "entry":"ui/client.mjs", "scope":"session_maybe", "tab":{}
+    });
+    let mut title = body.clone();
+    title.as_object_mut().unwrap().remove("tab");
+    title["slot"] = json!("rightbar.tab.title");
+    let mut guide = title.clone();
+    guide["slot"] = json!("rightbar.guide");
+    m.ui.slots = serde_json::from_value(json!([title, guide, body])).unwrap();
+    m.validate().unwrap();
+    let wire = serde_json::to_value(&m.ui.slots).unwrap();
+    assert_eq!(wire[2]["tab"]["locations"], json!(["right"]));
+    assert_eq!(wire[2]["tab"]["default_location"], "right");
+    assert!(wire[0].get("tab").is_none());
+    for (key, value) in [
+        ("id", json!("other:console")),
+        ("match_key", json!("*")),
+        ("match_key", json!("other:console")),
+        ("slot", json!("sidebar.header")),
+        ("entry", Value::Null),
+        ("scope", json!("root")),
+        ("tab", json!({"locations":[]})),
+        ("tab", json!({"locations":["right","right"]})),
+        ("tab", json!({"locations":["bottom"]})),
+        ("tab", json!({"default_location":"float"})),
+    ] {
+        let mut invalid = body.clone();
+        invalid[key] = value;
+        m.ui.slots = serde_json::from_value(json!([invalid])).unwrap();
+        assert!(m.validate().is_err(), "{invalid}");
+    }
+    m.ui.slots = serde_json::from_value(json!([title])).unwrap();
+    assert!(m.validate().is_err());
+    m.ui.slots = serde_json::from_value(json!([guide])).unwrap();
+    assert!(m.validate().is_err());
+    let mut legacy = body;
+    legacy.as_object_mut().unwrap().remove("tab");
+    legacy["match_key"] = json!("files");
+    m.ui.slots = serde_json::from_value(json!([legacy])).unwrap();
+    m.validate().unwrap();
+}
+
+#[test]
+fn layout_slots_require_a_root_client_module_owned_by_one_package() {
+    let mut m = PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::Declarative);
+    m.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    let root = json!({
+        "slot":"workspace.rightbar", "id":"workbench", "title":"Workbench",
+        "renderer":"client_module", "entry":"ui/client.mjs", "scope":"root"
+    });
+    let mut bottom = root.clone();
+    bottom["slot"] = json!("workspace.bottom");
+    m.ui.slots = serde_json::from_value(json!([bottom, root])).unwrap();
+    m.validate().unwrap();
+    m.ui.slots.pop();
+    assert!(m.validate().is_err());
+    for (key, value) in [
+        ("scope", json!("session")),
+        ("entry", Value::Null),
+        ("tab", json!({})),
+        ("match_key", json!("*")),
+    ] {
+        let mut invalid = root.clone();
+        invalid[key] = value;
+        m.ui.slots = serde_json::from_value(json!([invalid])).unwrap();
+        assert!(m.validate().is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn bundled_bytecode_has_a_portable_relative_path_and_requires_quickjs_source() {
     let mut m = PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::WasmJs);
     m.runtime.entry = Some("backend/entry.mjs".into());

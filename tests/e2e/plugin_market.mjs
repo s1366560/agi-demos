@@ -69,6 +69,7 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   const initial = await packs();
   assert.equal(initial.length,4);
   assert.ok(initial.every(p=>p.installed_count===0));
+  assert.ok(initial.find(p=>p.id==='developer-workstation')?.plugin_ids.includes('agistack.rightbar'));
   const grouped = new Set(initial.flatMap(p=>p.plugin_ids));
   const specs = [...initial.map(p=>'pack:'+p.id), ...ids.filter(id=>!grouped.has(id))];
   // Full-catalog inspection and confirmation each validate every guest sequentially.
@@ -91,6 +92,12 @@ test('6. signed offline market, DSH previews and full package restart', async t 
     assert.deepEqual(rows.filter(r=>r.state===state).map(r=>r.id).sort(),ids);
   };
   await assertStates('active');
+  const {slots} = await host.json('GET','/api/v1/ui/assembly');
+  const tabs = slots.filter(s=>s.slot==='rightbar.tab.body' && s.tab && s.module_url);
+  for (const pair of ['agistack.dev-workspace:files','agistack.dev-workspace:terminal',
+    'agistack.deliverables:changes','agistack.plan-todo:plan']) {
+    assert.ok(tabs.some(s=>s.plugin_id+':'+s.id===pair), 'missing signed panel '+pair);
+  }
   t.diagnostic(ids.length+' signed packages active');
   const api='/api/v1/p/agistack.';
   const get = path => host.json('GET',api+path);

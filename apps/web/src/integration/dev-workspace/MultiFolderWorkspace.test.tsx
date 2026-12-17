@@ -9,16 +9,22 @@ import { TerminalDockTab } from '@agistack/dev-workspace-ui/terminal';
 import { MillerDirectoryModal } from '@agistack/dev-workspace-ui/picker';
 import { WorkspaceTreeSidebar } from '@/integration/views';
 import type { HostViewContext } from '../../host/PluginUiSdk';
-import { useRightbarStore } from '../../host/rightbar/dockStore';
 import { localeRuntime } from '../../i18n/localeRuntime';
-import { createFileClient } from '@agistack/dev-workspace-ui/runtime';
+import { createFileClient, workspaceScope } from '@agistack/dev-workspace-ui/runtime';
 import { WorkspaceBindings } from '@/plugins/packages/WorkspaceProvider';
 import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 
 import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
 
-const workspaceSdk = testSdk('dev-workspace');
+const openResource = vi.fn();
+const workspaceSdk = createPluginUiSdk('agistack.dev-workspace', {
+  getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
+  readNavigation: () => ({sessionId: 'sess-1', nav: {
+    openResource, toggleRightbar: vi.fn(), toggleBottom: vi.fn(), moveTab: vi.fn(),
+    openTab: vi.fn(), closeTab: vi.fn(), focusTab: vi.fn(),
+  }}),
+});
 const workspaceClient = createFileClient(workspaceSdk);
 const render = (view: React.ReactNode) => renderHost(view, {
   wrapper: ({ children }) => <WorkspaceBindings sdk={workspaceSdk} files={workspaceClient}>{children}</WorkspaceBindings>,
@@ -92,7 +98,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       localeRuntime.setLocale('en');
       useSessionStore.getState().reset();
       useWorkspaceStore.getState().setWorkspaceInfo(null);
-      useRightbarStore.getState().reset();
+      openResource.mockClear();
     });
   });
 
@@ -136,11 +142,9 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     // Clicking secondary folder opens Right Sidebar Files tab scoped to that folderRoot
     const secRow = screen.getByTestId('ws-folder-row-memory-cloud');
     fireEvent.click(within(secRow).getByText('memory-cloud'));
-    const dock = useRightbarStore.getState().getSessionDock('sess-1');
-    expect(dock.expanded).toBe(true);
-    expect(dock.tabs.find((tab) => tab.kind === 'files')?.params).toEqual({
-      folderRoot: '/repos/memory-cloud',
-    });
+    expect(openResource).toHaveBeenCalledWith(expect.objectContaining({
+      entryId: 'agistack.dev-workspace:files', contentId: 'guide', params: { folderRoot: '/repos/memory-cloud' },
+    }));
 
     // Promote secondary folder to primary
     fireEvent.click(screen.getByRole('button', { name: /Set as primary folder: memory-cloud/i }));
@@ -312,7 +316,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       folder_root: '/repos/memory-cloud',
     });
 
-    render(<FilesExplorerTab host={makeHost()} revision={1} />);
+    render(<FilesExplorerTab host={makeHost()} revision={1} sessionId="sess-open" />);
 
     await waitFor(() => {
       expect(screen.getByTestId('files-root-agi-demos')).toBeInTheDocument();
@@ -327,7 +331,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'graph.rs' }));
     await waitFor(() => {
-      expect(readSpy).toHaveBeenCalledWith('graph.rs', '/repos/memory-cloud');
+      expect(readSpy).toHaveBeenCalledWith('graph.rs', '/repos/memory-cloud', 'sess-open');
       expect(screen.getByText('pub fn graph()')).toBeInTheDocument();
     });
   });
@@ -407,4 +411,16 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       });
     });
   });
+});
+
+it('reuses a preview across links and tree clicks while separating roots and updating line targets', () => {
+  useWorkspaceStore.getState().setWorkspaceInfo(multiWorkspaceInfo);
+  const fromChat = workspaceScope.fileResource('@./src/main.rs', 4);
+  const fromTree = workspaceScope.fileResource('src/main.rs', 8, '/repos/agi-demos');
+  expect(fromChat.contentId).toBe(fromTree.contentId);
+  expect(fromTree.params).toEqual({ path: 'src/main.rs', line: 8, folderRoot: '/repos/agi-demos' });
+  const secondary = workspaceScope.fileResource('/repos/memory-cloud/src/main.rs');
+  expect(secondary.contentId).not.toBe(fromTree.contentId);
+  expect(secondary.params).toMatchObject({ path: 'src/main.rs', folderRoot: '/repos/memory-cloud' });
+  expect(workspaceScope.fileResource('/repos/memory-cloud-alt/x').params?.path).toBe('/repos/memory-cloud-alt/x');
 });

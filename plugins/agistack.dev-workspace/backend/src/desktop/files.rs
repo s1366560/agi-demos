@@ -46,11 +46,13 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
     pub(super) fn register_files(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         {
             let st = Arc::clone(&self.state);
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/fs/list",
                 route_handler(move |req| {
                     let s = Arc::clone(&st);
+                    let api = api.clone();
                     async move {
                         let path = req.query_param("path");
                         let show_hidden =
@@ -60,15 +62,39 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                             Ok(root) => root,
                             Err(resp) => return resp,
                         };
-                        let directory =
-                            if selected.is_some() || !req.principal.is_platform_superadmin() {
-                                match within(&root, path.unwrap_or(".")) {
-                                    Ok(path) => Some(path),
-                                    Err(resp) => return resp,
-                                }
-                            } else {
-                                path.map(String::from)
+                        let sid = req.query_param("session_id");
+                        if let Some(sid) = sid {
+                            let mounts = match checked_roots(&s) {
+                                Ok(roots) => roots,
+                                Err(resp) => return resp,
                             };
+                            match crate::workspace_sync::session_roots::<P>(
+                                &api,
+                                mounts,
+                                &req.principal,
+                                sid,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok(roots) if roots.contains(&root) => {}
+                                Ok(_) => {
+                                    return PluginHttpResponse::error(403, "folder outside session")
+                                }
+                                Err(resp) => return resp,
+                            }
+                        }
+                        let directory = if sid.is_some()
+                            || selected.is_some()
+                            || !req.principal.is_platform_superadmin()
+                        {
+                            match within(&root, path.unwrap_or(".")) {
+                                Ok(path) => Some(path),
+                                Err(resp) => return resp,
+                            }
+                        } else {
+                            path.map(String::from)
+                        };
                         match list_directory(directory.as_deref(), &root, show_hidden) {
                             Ok(mut resp) => {
                                 if selected.is_some() {

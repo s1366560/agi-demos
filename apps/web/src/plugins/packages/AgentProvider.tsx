@@ -18,8 +18,9 @@ import { useSessionExtensions } from './sessionExtensions';
 const createSocket: AgentPorts['createSocket'] = (frame, status) => new AgiStackWsClient(frame, status);
 
 export function AgentBindings({ children }: { children: ReactNode }) {
-  const { plan, mode, todos, sdk, changeMode } = usePlan();
   const bindings = usePackageBindings();
+  const useBoundPlan = bindings.plan?.usePlan ?? usePlan;
+  const { plan, mode, todos, sdk, changeMode } = useBoundPlan();
   const Ports = bindings.agent?.AgentPortsProvider ?? AgentPortsProvider;
   const useWorkspace = bindings.workspace?.useAgentWorkspace ?? useAgentWorkspace;
   const ports: AgentPorts = {
@@ -28,7 +29,10 @@ export function AgentBindings({ children }: { children: ReactNode }) {
     createSocket, restoreStage, listSkills: useListSkills(),
     mode, pendingApproval: plan?.status === 'pending_approval', todoCount: todos.length,
     changeMode: sdk ? changeMode : undefined,
-    PlanReviewCard, ModeToggle, TodoDock, ModelSelector: bindings.llm?.ActiveModelSelector ?? ActiveModelSelector,
+    PlanReviewCard: bindings.plan?.PlanReviewCard ?? PlanReviewCard,
+    ModeToggle: bindings.plan?.ModeToggle ?? ModeToggle,
+    TodoDock: bindings.plan?.TodoDock ?? TodoDock,
+    ModelSelector: bindings.llm?.ActiveModelSelector ?? ActiveModelSelector,
   };
   return <Ports value={ports}>{children}</Ports>;
 }

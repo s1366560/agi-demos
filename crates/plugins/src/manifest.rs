@@ -272,6 +272,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             entry: None,
             export_name: None,
             match_key: None,
+            tab: None,
         });
     }
 

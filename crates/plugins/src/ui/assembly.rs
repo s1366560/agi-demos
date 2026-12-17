@@ -1,7 +1,7 @@
 //! UI assembly aggregation, external `client_module` rev-hash computation,
 //! and safe plugin static asset reading extracted from [`PluginManager`].
 
-use agistack_runtime::{permission_matches, PluginUiRenderer};
+use agistack_runtime::{manifest::is_sidebar_slot, permission_matches, PluginUiRenderer};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -45,6 +45,17 @@ impl PluginManager {
             .plugin_grants(plugin_id)
             .iter()
             .any(|g| permission_matches(g, capability))
+    }
+
+    /// A title, guide or bottom pane cannot outlive its owner's primary slot.
+    pub(super) fn has_slot_grant(&self, plugin_id: &str, slot: &str) -> bool {
+        let granted = |name: &str| self.has_plugin_grant(plugin_id, &format!("ui:slot:{name}"));
+        granted(slot)
+            && match slot {
+                "rightbar.tab.title" | "rightbar.guide" => granted("rightbar.tab.body"),
+                "workspace.bottom" => granted("workspace.rightbar"),
+                _ => true,
+            }
     }
 
     fn compute_client_module_url(
@@ -111,13 +122,17 @@ impl PluginManager {
             }
 
             for slot in &manifest.ui.slots {
-                if slot.entry.is_some()
-                    && !self.has_plugin_grant(&pid, &format!("ui:slot:{}", slot.slot))
-                {
+                if slot.entry.is_some() && !self.has_slot_grant(&pid, &slot.slot) {
                     continue;
                 }
                 let module_url =
                     self.compute_client_module_url(&pid, slot.renderer, slot.entry.as_deref());
+                if is_sidebar_slot(&slot.slot)
+                    && slot.renderer == PluginUiRenderer::ClientModule
+                    && module_url.is_none()
+                {
+                    continue;
+                }
                 let asset_url = slot
                     .entry
                     .as_ref()

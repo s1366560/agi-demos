@@ -1,0 +1,76 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { RightbarLayoutProps, RightbarNavigation, RightbarPresentation } from '@agistack/plugin-ui-sdk';
+import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
+import type { PrincipalDto } from '@/generated/PrincipalDto';
+import { SlotHost } from '@/slots/SlotRegistry';
+import { useI18n } from '@/i18n/localeRuntime';
+import { catalog, qualified, type NavigationBinding } from './assembly';
+
+const closed: RightbarPresentation = { expanded: false, fullscreen: false, width: 460, bottomHeight: 0 };
+
+function target(slot: UiAssemblySlotDto, generations: UiAssemblyDto['plugin_generations']) {
+  return {
+    id: 'plugin-slot:' + qualified(slot), pluginId: slot.plugin_id,
+    rev: generations?.[slot.plugin_id] || slot.module_url?.split('?rev=')[1],
+  };
+}
+
+/** The shell allocates space and lends DOM mounts. The layout module owns the panes and tabs. */
+export function useRightbar(assembly: UiAssemblyDto, visible: string[], profile: string,
+  principal: PrincipalDto | null, sessionId: string | null, compact: boolean) {
+  const { t } = useI18n();
+  const { slots, plugin_generations: generations } = assembly;
+  const { root, bottom, entries, surfaces } = useMemo(
+    () => catalog(slots, visible, sessionId, t), [slots, visible, sessionId, t],
+  );
+  const storageKey = JSON.stringify([profile, principal?.tenant_id, principal?.project_id,
+    principal?.user_id, root?.plugin_id]);
+  const key = JSON.stringify([storageKey, sessionId, root && target(root, generations)]);
+  const [right, setRight] = useState<HTMLDivElement | null>(null);
+  const [bottomNode, setBottom] = useState<HTMLDivElement | null>(null);
+  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
+  const [view, setView] = useState({ key, state: closed });
+  const [ready, setReady] = useState<string>();
+  const binding = useRef<NavigationBinding & { key: string } | undefined>(undefined);
+  const current = useRef(key);
+  useLayoutEffect(() => { current.current = key; }, [key]);
+  const read = useCallback(() => binding.current?.key === current.current ? binding.current : undefined, []);
+  const bind = useCallback((nav: RightbarNavigation) => {
+    const instance = { key, sessionId, nav };
+    binding.current = instance;
+    setReady(key);
+    return () => {
+      if (binding.current !== instance) return;
+      binding.current = undefined;
+      setReady(undefined);
+    };
+  }, [key, sessionId]);
+  const present = useCallback((state: RightbarPresentation) => {
+    const { expanded, fullscreen, width, bottomHeight } = state;
+    if (!Number.isFinite(width) || !Number.isFinite(bottomHeight)) return;
+    setView(prev => prev.key === key && prev.state.width === width && prev.state.expanded === expanded &&
+      prev.state.fullscreen === fullscreen && prev.state.bottomHeight === bottomHeight ? prev : { key, state: { ...state } });
+  }, [key]);
+  const renderTab = useCallback<RightbarLayoutProps['renderTab']>((id, props, surface = 'body') => {
+    if (!entries.some(e => e.id === id)) return null;
+    const name = surface === 'guide' ? 'rightbar.guide' : surface === 'title' ? 'rightbar.tab.title' : 'rightbar.tab.body';
+    const slot = surfaces.get(name + '/' + id);
+    if (!slot) return null;
+    return <SlotHost name={name} only={target(slot, generations)} props={{ ...props, sessionId }}
+      fallback={surface === 'body' ? <div className="rightbar-empty">{t('shell.viewIsolated')}</div> : null} />;
+  }, [entries, surfaces, generations, sessionId, t]);
+  const props = useMemo<RightbarLayoutProps>(() => ({
+    sessionId, storageKey, compact, entries, right, bottom: bottom ? bottomNode : null, overlay, bind, present, renderTab,
+  }), [sessionId, storageKey, compact, entries, right, bottom, bottomNode, overlay, bind, present, renderTab]);
+  const available = !!root && ready === key;
+  const toggle = useCallback(() => read()?.nav.toggleRightbar(), [read]);
+  const toggleBottom = useCallback(() => read()?.nav.toggleBottom(), [read]);
+  return {
+    read, toggle, available, setRight, setOverlay,
+    toggleBottom: available && bottom && entries.some(e => e.locations.includes('bottom')) ? toggleBottom : undefined,
+    state: available && view.key === key ? view.state : closed,
+    controller: root && <SlotHost key={key} name={root.slot} only={target(root, generations)} props={props} />,
+    bottom: bottom && <SlotHost key={key} name={bottom.slot} only={target(bottom, generations)} props={{ mount: setBottom }} />,
+  };
+}

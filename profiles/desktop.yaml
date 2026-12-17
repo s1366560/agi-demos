@@ -5,6 +5,7 @@ default_plugins:
   - agistack.llm-router
   - agistack.agent-runtime
   - agistack.tools-workspace
+  - agistack.rightbar
   - agistack.dev-workspace
 host:
   bind: "127.0.0.1:0"

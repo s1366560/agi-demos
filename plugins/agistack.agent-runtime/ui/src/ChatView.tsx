@@ -29,6 +29,7 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       onToggleSidebar={host.onToggleSidebar}
       rightbarOpen={host.rightbarOpen}
       onToggleRightbar={host.onToggleRightbar}
+      onToggleBottom={host.onToggleBottom}
     />
   );
 }

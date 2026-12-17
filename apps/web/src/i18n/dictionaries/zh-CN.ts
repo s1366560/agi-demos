@@ -36,6 +36,7 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'shell.brand': 'AGI Stack',
   'shell.collapseSidebar': '收起左侧边栏',
   'shell.openSidebar': '展开左侧边栏',
+  'shell.toggleBottom': '切换底部工作台',
   'shell.openRightSidebar': '切换右侧边栏',
   'shell.commandPalette': '命令面板',
   'shell.searchPlaceholder': '搜索会话与工作区...',
@@ -50,6 +51,7 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'shell.online': '在线',
   'shell.offline': '离线',
   'shell.noActiveView': '当前未选中视图，请在插件中心启用或安装插件。',
+  'shell.panelUnavailable': '无法打开标签页，请检查工作区面板和对应的业务插件是否已启用。',
   'shell.viewIsolated': '插件视图已隔离',
 
   // Right Sidebar

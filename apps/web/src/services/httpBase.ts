@@ -641,6 +641,7 @@ export class AgiStackTerminalWsClient {
     onFrame: (frame: TerminalServerFrame) => void,
     onStatus: (connected: boolean) => void,
     private readonly scopedWsUrl?: (path: string) => string,
+    private readonly sessionId?: string | null,
   ) {
     this.terminalId = terminalId;
     this.onFrame = onFrame;
@@ -681,9 +682,10 @@ export class AgiStackTerminalWsClient {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const path = `/terminals/${encodeURIComponent(this.terminalId)}`;
     const wsPath = this.scopedWsUrl?.(path) ?? pluginWsUrl(PLUGIN_IDS.DEV_WORKSPACE, path);
-    const ticketQs = ticket ? (wsPath.includes('?') ? '&' : '?') + 'ticket=' + encodeURIComponent(ticket) : '';
-    const url = `${proto}//${window.location.host}${wsPath}${ticketQs}`;
-    const ws = new WebSocket(url);
+    const url = new URL(`${proto}//${window.location.host}${wsPath}`);
+    if (this.sessionId != null) url.searchParams.set('session_id', this.sessionId);
+    if (ticket) url.searchParams.set('ticket', ticket);
+    const ws = new WebSocket(url.href);
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws || seq !== this.connectSeq) return;

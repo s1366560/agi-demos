@@ -9,6 +9,7 @@ import {
   GitFork,
   PanelLeft,
   PanelRight,
+  PanelBottom,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -63,6 +64,7 @@ export interface ChatWorkbenchProps {
   onToggleSidebar?: () => void;
   rightbarOpen?: boolean;
   onToggleRightbar?: () => void;
+  onToggleBottom?: () => void;
 }
 
 const EMPTY_EVENTS: SessionEventDto[] = [];
@@ -91,6 +93,7 @@ export function ChatWorkbench({
   onToggleSidebar,
   rightbarOpen = false,
   onToggleRightbar,
+  onToggleBottom,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const { restoreIssue, retryRestore, handleLoadOlderEvents } = useAgentRuntime();
@@ -490,6 +493,12 @@ export function ChatWorkbench({
             </button>
           )}
 
+          {onToggleBottom && (
+            <button type="button" className="btn ghost icon-only" onClick={onToggleBottom}
+              aria-label={t('shell.toggleBottom')} title={t('shell.toggleBottom')} data-testid="toggle-bottom-btn">
+              <PanelBottom size={15} />
+            </button>
+          )}
           {onToggleRightbar && (
             <button
               type="button"

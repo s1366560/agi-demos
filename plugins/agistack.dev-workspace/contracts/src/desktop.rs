@@ -122,6 +122,8 @@ pub struct CreateWorktreeRequest {
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct TerminalSessionDto {
     pub terminal_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub cwd: String,
     pub shell: String,
     pub cols: u16,
@@ -135,6 +137,9 @@ pub struct TerminalSessionDto {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct CreateTerminalRequest {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]

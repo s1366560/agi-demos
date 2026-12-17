@@ -13,6 +13,7 @@
       "sdk_api_version": false,
       "artifact_hashes": false,
       "multi_instance": { "const": false },
+      "ui": { "properties": { "slots": { "items": { "properties": { "tab": false } } } } },
       "runtime": {
         "properties": {
           "kind": { "not": { "const": "wasm_module" } },
@@ -414,6 +415,39 @@
             "type": "object",
             "required": ["slot", "id", "title"],
             "additionalProperties": false,
+            "dependentSchemas": {
+              "tab": { "properties": { "slot": { "const": "rightbar.tab.body" } } }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "slot": { "enum": ["workspace.rightbar", "workspace.bottom"] } } },
+                "then": {
+                  "required": ["renderer", "entry"],
+                  "properties": {
+                    "scope": { "const": "root" },
+                    "renderer": { "const": "client_module" },
+                    "entry": { "type": "string", "minLength": 1 },
+                    "match_key": { "type": "null" }
+                  }
+                }
+              },
+              {
+                "if": { "anyOf": [
+                  { "required": ["tab"] },
+                  { "properties": { "slot": { "enum": ["rightbar.tab.title", "rightbar.guide"] } } }
+                ] },
+                "then": {
+                  "required": ["renderer", "entry", "scope"],
+                  "properties": {
+                    "id": { "pattern": "^[a-zA-Z0-9._-]+$" },
+                    "scope": { "enum": ["session", "session_maybe"] },
+                    "renderer": { "const": "client_module" },
+                    "entry": { "type": "string", "minLength": 1 },
+                    "match_key": { "pattern": "^[a-zA-Z0-9._-]+$" }
+                  }
+                }
+              }
+            ],
             "properties": {
               "slot": { "type": "string" },
               "id": { "type": "string" },
@@ -430,6 +464,21 @@
               "entry": { "type": ["string", "null"] },
               "export_name": { "type": ["string", "null"] },
               "match_key": { "type": ["string", "null"] },
+              "tab": {
+                "description": "Register this rightbar.tab.body as a panel. Title and guide contributions use the same local ID and scope.",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "icon": { "type": "string", "minLength": 1, "default": "box" },
+                  "multiple": { "type": "boolean", "default": false },
+                  "keep_mounted": { "type": "boolean", "default": false },
+                  "locations": {
+                    "type": "array", "items": { "enum": ["right", "bottom", "float"] },
+                    "minItems": 1, "uniqueItems": true, "default": ["right"]
+                  },
+                  "default_location": { "enum": ["right", "bottom", "float"], "default": "right" }
+                }
+              },
               "action_view": { "type": ["string", "null"] },
               "action_event": { "type": ["string", "null"] }
             }

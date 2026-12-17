@@ -6,14 +6,14 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { usePluginScope, type HostViewContext, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { usePluginScope, type HostViewContext, type PluginUiSdk, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {
   sdk: PluginUiSdk;
-  host: HostViewContext;
+  host: Pick<HostViewContext, 'onOpenFile' | 'onNotify'>;
   params?: Record<string, unknown>;
   revision: number;
 }
@@ -258,4 +258,13 @@ export function ChangesReviewTab({
       </div>
     </div>
   );
+}
+
+export function ChangesTabSlot({ sdk, props }: PluginSlotProps<RightbarTabProps>) {
+  return <ChangesReviewTab sdk={sdk} params={props.params} revision={props.revision}
+    host={{
+      onNotify: sdk.ui.notify,
+      onOpenFile: (path, line) => void sdk.commands.execute('workspace.openFile', { path, line })
+        .catch(error => sdk.ui.notify(String(error))),
+    }} />;
 }

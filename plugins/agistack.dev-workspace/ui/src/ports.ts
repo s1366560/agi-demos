@@ -25,7 +25,8 @@ export interface TerminalSocket {
 
 export interface WorkspacePorts {
   readonly files: ReturnType<typeof createFileClient>;
-  readonly terminal: (id: string, receive: (frame: TerminalServerFrame) => void, status: (connected: boolean) => void) => TerminalSocket;
+  readonly terminal: (id: string, receive: (frame: TerminalServerFrame) => void,
+    status: (connected: boolean) => void, sessionId: string | null) => TerminalSocket;
   readonly mcp: {
     execdModes(): Promise<string[]>;
     mountExecd(request: ConnectExecdRequest): Promise<Pick<McpServerSummaryDto, 'name' | 'tool_count'>>;

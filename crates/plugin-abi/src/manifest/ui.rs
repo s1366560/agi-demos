@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod sidebar;
+pub use sidebar::*;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -138,6 +141,9 @@ pub struct PluginUiSlotSpec {
     pub export_name: Option<String>,
     #[serde(default)]
     pub match_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub tab: Option<PluginUiTabSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +268,6 @@ impl PluginUiSpec {
                 }
             }
         }
-        Ok(())
+        self.validate_sidebar()
     }
 }

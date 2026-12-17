@@ -281,7 +281,11 @@ defaultSlotRegistry.defineSlot('composer.toolbar', 'list');
 defaultSlotRegistry.defineSlot('composer.input.dock', 'list');
 defaultSlotRegistry.defineSlot('composer.input.left', 'list');
 defaultSlotRegistry.defineSlot('composer.input.right', 'list');
+defaultSlotRegistry.defineSlot('workspace.rightbar', 'single');
+defaultSlotRegistry.defineSlot('workspace.bottom', 'single');
 defaultSlotRegistry.defineSlot('rightbar.tab.body', 'keyed');
+defaultSlotRegistry.defineSlot('rightbar.tab.title', 'keyed');
+defaultSlotRegistry.defineSlot('rightbar.guide', 'keyed');
 defaultSlotRegistry.defineSlot('workspace.directoryFlow', 'single');
 defaultSlotRegistry.defineSlot('settings.section', 'list');
 defaultSlotRegistry.defineSlot('plugins.header', 'list');
@@ -422,6 +426,8 @@ function IsolatedSlotEntry({ entry, name, inline, sessionId, onAbdicate, ...args
 }
 
 export interface SlotHostProps<P> {
+  /** An assembly-owned entry cannot be substituted by a wildcard or session overlay. */
+  only?: {pluginId: string; id: string; rev?: string};
   name: string;
   props: P;
   inline?: boolean;
@@ -434,7 +440,7 @@ const inlineSlots = new Set(['header.actions', 'plugins.header', 'composer.toolb
   'composer.input.left', 'composer.input.right']);
 
 export function SlotHost<P>({
-  name, props, inline = inlineSlots.has(name), matchKey, fallback = null, children,
+  name, props, only, inline = inlineSlots.has(name), matchKey, fallback = null, children,
 }: SlotHostProps<P>): React.ReactNode {
   const registry = useSlotRegistry();
   const active = useContext(SlotSession);
@@ -471,6 +477,11 @@ export function SlotHost<P>({
       sessionId={scope} inline={inline} props={current} next={next} onAbdicate={onAbdicate}>
       {content}
     </IsolatedSlotEntry>;
+  }
+  if (only) {
+    const entry = entries.find(e => e.boundSessionId === undefined &&
+      e.id === only.id && e.pluginId === only.pluginId && e.rev === only.rev);
+    return entry ? mount(entry, props, children) : base;
   }
   switch (bucket.mode) {
     case 'single': return mount(entries[0], props, children);

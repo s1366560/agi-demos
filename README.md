@@ -33,7 +33,10 @@ The [Bot architecture guide](docs/bot-architecture.md) covers reconnects, per-me
 ### Local Development
 
 New profiles install the LLM router, Agent runtime and workspace tools.
-Desktop also installs the developer workspace. The host prefers signed packages
+Cloud and Desktop also install [Workspace panels](plugins/agistack.rightbar/).
+Desktop includes the developer workspace for files and terminals. The
+Deliverables and Plan plugins contribute additional tabs when enabled.
+The host prefers signed packages
 in `AGISTACK_SEED_PLUGINS_DIR` and checks the signed official market for missing
 archives. Use `make plugin-seeds` to build a matching set from this checkout
 and follow the printed commands for isolated development profiles.

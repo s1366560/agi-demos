@@ -21,7 +21,6 @@ export interface ComputedLayoutColumns {
   leftTrack: number;
   leftDrawer: boolean;
   rightTrack: number;
-  rightCanShow: boolean;
   rightAutoFullscreen: boolean;
   centerMin: number;
   gridTemplateColumns: string;
@@ -36,6 +35,12 @@ export function clampRightWidth(width: number, viewportWidth: number): number {
   return Math.round(Math.min(maxAllowed, Math.max(RIGHTBAR_MIN, width)));
 }
 
+// Overlay availability must be independent of which panel is currently shown.
+export function needsPanelOverlay(width: number, leftOpen: boolean, leftWidth: number): boolean {
+  return width < SIDEBAR_DRAWER_BREAKPOINT ||
+    width - (leftOpen ? clampLeftWidth(leftWidth) : 0) < CENTER_MIN + RIGHTBAR_MIN;
+}
+
 /**
  * Pure 3-column layout solver inspired by `deepseek-harness/packages/client/ui-layout`.
  *
@@ -46,15 +51,14 @@ export function clampRightWidth(width: number, viewportWidth: number): number {
 export function computeLayoutColumns(input: LayoutComputeInput): ComputedLayoutColumns {
   const vw = Math.max(320, input.viewportWidth);
   const leftDrawer = vw < SIDEBAR_DRAWER_BREAKPOINT;
-  const rightAutoFullscreen = vw < SIDEBAR_DRAWER_BREAKPOINT;
 
   const leftTrack = !input.leftOpen || leftDrawer ? 0 : clampLeftWidth(input.leftPreferredWidth);
 
   const availableForRight = vw - leftTrack - CENTER_MIN;
-  const rightCanShow = rightAutoFullscreen || availableForRight >= RIGHTBAR_MIN;
+  const rightAutoFullscreen = needsPanelOverlay(vw, input.leftOpen, input.leftPreferredWidth);
 
   let rightTrack = 0;
-  if (input.rightOpen && !rightAutoFullscreen && !input.rightFullscreen && rightCanShow) {
+  if (input.rightOpen && !rightAutoFullscreen && !input.rightFullscreen) {
     const desired =
       input.rightPreferredWidth > 0
         ? input.rightPreferredWidth
@@ -69,7 +73,6 @@ export function computeLayoutColumns(input: LayoutComputeInput): ComputedLayoutC
     leftTrack,
     leftDrawer,
     rightTrack,
-    rightCanShow,
     rightAutoFullscreen,
     centerMin,
     gridTemplateColumns,

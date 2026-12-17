@@ -24,11 +24,6 @@ const LazyChangesDeliverablesPanel = React.lazy(() =>
     default: mod.ChangesDeliverablesPanel,
   })),
 );
-const LazyTerminalWorkspacesPanel = React.lazy(() =>
-  import('@agistack/dev-workspace-ui/terminal').then((mod) => ({
-    default: mod.TerminalWorkspacesPanel,
-  })),
-);
 const LazyTeamBoardPanel = React.lazy(() =>
   import('@agistack/subagent-team-ui').then((mod) => ({ default: mod.TeamBoardView })),
 );
@@ -48,27 +43,9 @@ const LazyObservabilityPanel = React.lazy(() =>
   })),
 );
 
-const LazyFilesExplorerTab = React.lazy(() =>
-  import('@agistack/dev-workspace-ui/files').then((mod) => ({
-    default: mod.FilesExplorerTab,
-  })),
+const LazyWorkspaceFoldersSettingsCard = React.lazy(() =>
+  import('@agistack/dev-workspace-ui/settings').then(mod => ({ default: mod.WorkspaceFoldersSettingsCard })),
 );
-const LazyChangesReviewTab = React.lazy(() =>
-  import('@agistack/deliverables-ui').then((mod) => ({
-    default: mod.ChangesReviewTab,
-  })),
-);
-const LazyTerminalDockTab = React.lazy(() =>
-  import('@agistack/dev-workspace-ui/terminal').then((mod) => ({
-    default: mod.TerminalDockTab,
-  })),
-);
-const LazyPlanPreviewTab = React.lazy(() =>
-  import('@agistack/plan-todo-ui').then((mod) => ({
-    default: mod.PlanPreviewTab,
-  })),
-);
-const LazyWorkspaceFoldersSettingsCard = React.lazy(() => import('@agistack/dev-workspace-ui'));
 const LazyDirectoryPicker = React.lazy(() =>
   import('@agistack/dev-workspace-ui/picker').then((mod) => ({
     default: mod.MillerDirectoryModal,
@@ -90,7 +67,7 @@ let registered = false;
 
 /**
  * Registers all packaged zero-privilege frontend plugin providers, lazy views,
- * sidebar widgets, right sidebar tabs, and settings actions into `clientPluginRegistry`.
+ * sidebar widgets, and settings actions into `clientPluginRegistry`.
  * None of these are mounted unless the corresponding backend plugin is enabled
  * and emitted in `/api/v1/ui/assembly`.
  */
@@ -146,10 +123,6 @@ export function registerPackagedClientPlugins(): void {
 
   clientPluginRegistry.registerView('agistack.agent-runtime:chat', AgentChatPluginView);
   clientPluginRegistry.registerView('agistack.deliverables:changes', LazyChangesDeliverablesPanel);
-  clientPluginRegistry.registerView(
-    'agistack.dev-workspace:terminal',
-    panel(LazyTerminalWorkspacesPanel),
-  );
   clientPluginRegistry.registerView('agistack.subagent-team:team', panel(LazyTeamBoardPanel));
   clientPluginRegistry.registerView('agistack.memory-graph:memory', panel(LazyMemoryGraphPanel));
   clientPluginRegistry.registerView(
@@ -167,43 +140,6 @@ export function registerPackagedClientPlugins(): void {
     id: 'workspace-sessions',
     order: 10,
     component: SessionSidebar,
-  });
-
-  clientPluginRegistry.registerRightbarTab({
-    pluginId: 'agistack.dev-workspace',
-    kind: 'files',
-    titleKey: 'rightbar.tab.files',
-    icon: 'files',
-    order: 10,
-    component: LazyFilesExplorerTab,
-  });
-
-  clientPluginRegistry.registerRightbarTab({
-    pluginId: 'agistack.deliverables',
-    kind: 'changes',
-    titleKey: 'rightbar.tab.changes',
-    icon: 'changes',
-    order: 20,
-    component: LazyChangesReviewTab,
-  });
-
-  clientPluginRegistry.registerRightbarTab({
-    pluginId: 'agistack.dev-workspace',
-    kind: 'terminal',
-    titleKey: 'rightbar.tab.terminal',
-    icon: 'terminal',
-    order: 30,
-    multiple: true,
-    component: LazyTerminalDockTab,
-  });
-
-  clientPluginRegistry.registerRightbarTab({
-    pluginId: 'agistack.plan-todo',
-    kind: 'plan',
-    titleKey: 'rightbar.tab.plan',
-    icon: 'plan',
-    order: 40,
-    component: LazyPlanPreviewTab,
   });
 
   clientPluginRegistry.registerSettingsView(

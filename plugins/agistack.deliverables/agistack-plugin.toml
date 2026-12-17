@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.deliverables"
 name = "Changes & Deliverables"
-version = "0.2.1"
+version = "0.2.2"
 description = "Git workspace diff/revert inspector and structured agent deliverable cards."
 category = "developer-tools"
 keywords = ["git", "diff", "deliverables", "changes", "review"]
@@ -24,6 +24,7 @@ optional = true
 
 [permissions]
 required = [
+  "ui:slot:rightbar.tab.body",
   "event:intercept:tools.catalog",
   "event:handle:tools.invoke.present_deliverable",
   "event:request:agent.command.authorize",
@@ -125,3 +126,15 @@ view_id = "agistack.deliverables:changes"
 
 [assets]
 ui_dir = "ui"
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "changes"
+title = "rightbar.tab.changes"
+description = "rightbar.description.changes"
+order = 20
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "ChangesTabSlot"
+tab = { icon = "changes", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }

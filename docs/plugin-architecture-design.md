@@ -6,7 +6,7 @@
 
 ## 当前实现
 
-> **2026-12-17 更新**　以下阶段记录保留了原生工厂迁移时期的实现。生产 Host 现已改为加载独立安装的插件包。其中 14 个 Wasm 模块调用与 Host 一起编译的受限 Rust 服务，4 个直接执行业务代码，另有 3 个 MCP 包。参考[实施前审计](plugin-architecture-audit.md)和[六批实施说明](plugin-architecture-implementation.md)。
+> **2026-12-17 更新**　以下阶段记录保留了原生工厂迁移时期的实现。生产 Host 现已改为加载独立安装的插件包。其中 14 个 Wasm 模块调用与 Host 一起编译的受限 Rust 服务，4 个直接执行业务代码，另有 3 个 MCP 包和 1 个[纯 UI 侧栏插件](../plugins/agistack.rightbar/README.md)。参考[实施前审计](plugin-architecture-audit.md)和[六批实施说明](plugin-architecture-implementation.md)。
 
 - **Phase 0**　Cargo 与 pnpm 已接入插件目录。`make check-plugins` 验证 Rust 和前端依赖边界。`make check-export-ts` 在隔离目录连续生成两轮契约，再比对仓库文件。四个运行配置的回归见[宿主快照](../apps/host/src/plugins/profile_snapshot_tests.rs)和[插件 HTTP 测试](../tests/snapshots/tests/plugins_api_wasm.rs)。
 - **Phase 1**　[ABI](../crates/plugin-abi/src/lib.rs)、[工厂与作用域](../crates/runtime/src/host_api.rs)、[事件总线](../crates/runtime/src/event_bus.rs)、[配置事务](../crates/plugins/src/config/transaction.rs)、[多行提交](../crates/plugins/src/lifecycle/batch.rs)和[原生与磁盘实例](../crates/plugins/src/lifecycle/instances.rs)已接入。`HostKernel::open_scope` 逐级创建子作用域，插件从挂载点取得上下文。自动随 Agent 会话开关子作用域留在 Phase 5。Schema 2.1 当前支持 `multi_instance`、`runtime.limits.max_memory_bytes`、发布模式与拦截器 `short_circuit`。
@@ -646,12 +646,13 @@ flowchart TB
 
 ### 7.4 内置插件的代码归属
 
-当前 [Rust 工厂装配入口](../apps/host/src/plugins/mod.rs)注册 18 个基础工厂和 2 个 Bot 桥。仅非 Cloud 额外注册 `agistack.plugin-tools`，因此 Cloud 有 20 个候选，其他 Profile 有 21 个。实际激活集受配置与依赖约束。[Web 装配入口](../apps/web/src/plugins/packages/index.tsx)集中注册内置视图、Provider 和侧栏。
+[Rust 服务装配入口](../apps/host/src/plugins/mod.rs)注册 Guest 可调用的服务。实际激活集受 Profile、授权与依赖约束。[Web 装配入口](../apps/web/src/plugins/packages/index.tsx)注入共享服务与 Provider。[侧栏装配](../apps/web/src/host/rightbar/assembly.ts)根据已授权的清单选择布局和标签，布局插件通过 [SDK](../packages/plugin-ui-sdk/src/rightbar.ts) 获取挂载点并请求渲染标签。
 
-每个目录都包含 `agistack-plugin.toml` 和 `backend/`。跨插件只依赖公开契约并通过已授权的服务通信。以下链接按功能分组。
+每个目录都包含 `agistack-plugin.toml`，纯 UI 插件可省略 `backend/`。跨插件只依赖公开契约并通过已授权的服务通信。以下链接按功能分组。
 
 | 插件目录 | 插件职责与宿主边界 |
 | --- | --- |
+| [rightbar](../plugins/agistack.rightbar/) | 提供右栏、底栏和浮窗，管理标签布局。文件、终端、变更和计划内容由各自业务插件通过 `rightbar.tab.body` 提供。 |
 | [observability](../plugins/agistack.observability/)、[plan-todo](../plugins/agistack.plan-todo/)、[deliverables](../plugins/agistack.deliverables/) | 观测、计划与待办、交付物审阅分别维护自己的服务、视图和契约。会话所有权由 Agent 校验，回退文件须经工作区授权。 |
 | [dev-workspace](../plugins/agistack.dev-workspace/)、[tools-workspace](../plugins/agistack.tools-workspace/) | 前者管理多目录、文件、Git 工作树、终端和工作台。后者提供工具与 Bot 文件操作。执行时校验挂载根目录及快照。 |
 | [llm-router](../plugins/agistack.llm-router/) | 负责模型目录、网络策略、凭据访问、模型重绑定和 Bot 推理。启动与热切换共用模型解析器。 |

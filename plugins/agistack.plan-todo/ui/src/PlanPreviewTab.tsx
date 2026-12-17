@@ -1,10 +1,10 @@
 import React from 'react';
 import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
-import type { HostViewContext, PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { HostViewContext, PluginUiSdk, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
 import { usePlan } from './provider';
 
-export function PlanPreviewTab({ host, sdk }: { host: HostViewContext; sdk: PluginUiSdk }): React.JSX.Element {
+export function PlanPreviewTab({ host, sdk }: { host: Pick<HostViewContext, 'onOpenFile'>; sdk: PluginUiSdk }): React.JSX.Element {
   const { translate: t, Markdown } = sdk.ui;
   const { plan, todos, changeMode, approve } = usePlan();
 
@@ -83,4 +83,11 @@ export function PlanPreviewTab({ host, sdk }: { host: HostViewContext; sdk: Plug
       </div>
     </div>
   );
+}
+
+export function PlanTabSlot({ sdk }: PluginSlotProps<RightbarTabProps>) {
+  return <PlanPreviewTab sdk={sdk} host={{
+    onOpenFile: (path, line) => void sdk.commands.execute('workspace.openFile', { path, line })
+      .catch(error => sdk.ui.notify(String(error))),
+  }} />;
 }

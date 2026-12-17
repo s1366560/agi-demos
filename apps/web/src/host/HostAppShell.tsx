@@ -11,9 +11,9 @@ import {
   Command,
   PanelLeft,
   PanelRight,
+  PanelBottom,
   Settings,
 } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
 
 import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
@@ -26,8 +26,8 @@ import { ViewIcon } from '@/host/layout/ViewIcon';
 import { isStandalone, StandaloneView } from '@/host/StandaloneView';
 import {
   clampLeftWidth,
-  clampRightWidth,
   computeLayoutColumns,
+  needsPanelOverlay,
   readStoredNumber,
   SIDEBAR_DEFAULT,
 } from '@/host/layout/columns';
@@ -37,8 +37,8 @@ import {
   type HostViewContext,
   type PluginSettingsTarget,
 } from '@/host/PluginUiSdk';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
-import { RightSidebarHost } from '@/host/rightbar/RightSidebarHost';
+import { useRightbar } from './rightbar/useRightbar';
+import { changesTab, fileResource } from '@/plugins/packages/navigation';
 import { SettingsModal } from '@/host/SettingsModal';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { CLIENT_SLOTS_TOPICS, useClientSlotsBridge } from '@/host/useClientSlotsBridge';
@@ -86,10 +86,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [leftWidth, setLeftWidth] = useState<number>(() =>
     clampLeftWidth(readStoredNumber('agistack.layout.leftWidth', SIDEBAR_DEFAULT)),
   );
-  const [rightWidth, setRightWidth] = useState<number>(() =>
-    clampRightWidth(readStoredNumber('agistack.layout.rightWidth', 460), 1440),
-  );
-
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onResize = (): void => {
@@ -254,33 +250,15 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     return [pluginId, runtime] as const;
   })), [activeProviders, register, isViewActive, setActiveViewId, showNotice]);
 
-  const sessionKey = activeScopeKey ?? 'default';
-  const { rightbarDock, toggleRightbar, openFilePreview, openChangesReview } = useRightbarStore(
-    useShallow((s) => ({
-      rightbarDock: s.getSessionDock(sessionKey),
-      toggleRightbar: s.toggleExpanded,
-      openFilePreview: s.openFilePreview,
-      openChangesReview: s.openChangesReview,
-    })),
-  );
-
-  const handleToggleRightbar = useCallback(() => {
-    toggleRightbar(sessionKey);
-  }, [sessionKey, toggleRightbar]);
-
-  const handleOpenFile = useCallback(
-    (path: string, line?: number) => {
-      openFilePreview(sessionKey, path, line);
-    },
-    [openFilePreview, sessionKey],
-  );
-
-  const handleOpenChanges = useCallback(
-    (path?: string) => {
-      openChangesReview(sessionKey, path);
-    },
-    [openChangesReview, sessionKey],
-  );
+  const compact = needsPanelOverlay(viewportWidth, sidebarOpen, leftWidth);
+  const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact);
+  const { read, toggle: handleToggleRightbar, state: rightbarDock, available, toggleBottom } = dock;
+  const handleOpenFile = useCallback((path: string, line?: number) => {
+    if (!read()?.nav.openResource(fileResource(composition.sources.workspace, path, line))) showNotice(t('shell.panelUnavailable'));
+  }, [read, composition.sources.workspace, showNotice, t]);
+  const handleOpenChanges = useCallback((path?: string) => {
+    if (!read()?.nav.openTab(changesTab(path))) showNotice(t('shell.panelUnavailable'));
+  }, [read, showNotice, t]);
 
   useEffect(() => {
     if (settingsOpen) return;
@@ -292,14 +270,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         openSettings();
-      } else if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'b') {
+      } else if (available && (e.metaKey || e.ctrlKey) && e.altKey && (e.code === 'KeyB' || e.key.toLowerCase() === 'b')) {
         e.preventDefault();
-        toggleRightbar(sessionKey);
+        handleToggleRightbar();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sessionKey, toggleRightbar, overlayId, settingsOpen, openSettings]);
+  }, [available, handleToggleRightbar, overlayId, settingsOpen, openSettings]);
 
   const toggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
 
@@ -315,28 +293,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     });
   }, []);
 
-  const handleDragRight = useCallback(
-    (delta: number) => {
-      setRightWidth((prev) => {
-        const next = clampRightWidth(prev + delta, viewportWidth);
-        try {
-          localStorage.setItem('agistack.layout.rightWidth', String(next));
-        } catch {
-          // Ignore storage error
-        }
-        return next;
-      });
-    },
-    [viewportWidth],
-  );
-
   const hostContext: HostViewContext = useMemo(
     () => ({
       principal,
       sidebarOpen,
       rightbarOpen: rightbarDock.expanded,
+      onToggleBottom: toggleBottom,
       onToggleSidebar: toggleSidebar,
-      onToggleRightbar: handleToggleRightbar,
+      onToggleRightbar: available ? handleToggleRightbar : undefined,
       onOpenFile: handleOpenFile,
       onOpenChanges: handleOpenChanges,
       onOpenSettings: openSettings,
@@ -348,7 +312,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     [
       handleOpenChanges,
       handleOpenFile,
-      handleToggleRightbar,
+      handleToggleRightbar, available, toggleBottom,
       showPalette,
       openSettings,
       setActiveViewId,
@@ -362,7 +326,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
-    refreshAssembly, assembly.plugin_generations, composition.sources);
+    refreshAssembly, assembly.plugin_generations, composition.sources, read);
   const paletteActions = useMemo<CommandAction[]>(() => {
     const items: CommandAction[] = assembly.commands.map((c) => ({
       id: `plugin:${c.plugin_id}:${c.command.id}`,
@@ -382,14 +346,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         }
       },
     }));
+    if (available) items.push({
+      id: 'host:rightbar',
+      group: 'Host Platform',
+      label: t('shell.openRightSidebar'),
+      keywords: 'rightbar files diff terminal split sidebar',
+      run: handleToggleRightbar,
+    });
     items.push(
-      {
-        id: 'host:rightbar',
-        group: 'Host Platform',
-        label: t('shell.openRightSidebar'),
-        keywords: 'rightbar files diff terminal split sidebar',
-        run: () => toggleRightbar(sessionKey),
-      },
       ...([
         ['plugins', t('settings.cat.plugins'), '插件 市场 plugins market wasm mcp native'],
         ['settings', t('settings.title'), '设置 配置 外观 语言 settings config schema secrets theme language'],
@@ -401,7 +365,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       })),
     );
     return items.filter(item => canOpen(item.id, assembly.host_access));
-  }, [assembly.commands, assembly.host_access, makeSdk, setActiveViewId, sessionKey, showNotice, t, toggleRightbar]);
+  }, [assembly.commands, assembly.host_access, makeSdk, setActiveViewId, available, showNotice, t, handleToggleRightbar]);
 
   const activePluginView: UiAssemblyViewDto | undefined = useMemo(
     () => assembly.views.find((v) => v.full_view_id === activeViewId),
@@ -430,7 +394,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         leftOpen: sidebarOpen,
         leftPreferredWidth: leftWidth,
         rightOpen: rightbarDock.expanded,
-        rightPreferredWidth: rightWidth,
+        rightPreferredWidth: rightbarDock.width,
         rightFullscreen: rightbarDock.fullscreen,
       }),
     [
@@ -438,7 +402,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       sidebarOpen,
       leftWidth,
       rightbarDock.expanded,
-      rightWidth,
+      rightbarDock.width,
       rightbarDock.fullscreen,
     ],
   );
@@ -456,19 +420,16 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const showLeftDrawer = columns.leftDrawer && sidebarOpen;
   const showLeftSidebar = showLeftTrack || showLeftDrawer;
   const showRightColumn = columns.rightTrack > 0 || rightIsFullscreen;
-  const showCenterColumn = !rightIsFullscreen;
   const isOnline =
     activeProviders.length > 0 && runtimeConnected !== null ? runtimeConnected : Boolean(health);
 
-  const gridTemplateColumns = rightIsFullscreen
-    ? '1fr'
-    : [
-        showLeftTrack ? `${columns.leftTrack}px` : null,
-        `minmax(${columns.centerMin}px, 1fr)`,
-        showRightColumn ? `${columns.rightTrack}px` : null,
-      ]
-        .filter(Boolean)
-        .join(' ');
+  const gridTemplateColumns = [
+    showLeftTrack ? `${columns.leftTrack}px` : null,
+    `minmax(${columns.centerMin}px, 1fr)`,
+    columns.rightTrack > 0 ? `${columns.rightTrack}px` : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const pending = composition.unavailable.find(item => item.id === activePluginView?.plugin_id);
   const shellContent = (
@@ -487,7 +448,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         />
       )}
       {showLeftSidebar && (
-        <aside className="sidebar sidebar-v2" data-testid="host-sidebar">
+        <aside className="sidebar sidebar-v2" data-testid="host-sidebar" inert={rightIsFullscreen}>
           <div className="brand-header">
             <div className="brand-identity">
               <button
@@ -613,120 +574,109 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         </aside>
       )}
 
-      {showCenterColumn && (
-        <main className="main-workspace">
-          {!isFullscreenPluginView && (
-            <header className="workspace-header" data-testid="host-workspace-header">
-              <div className="workspace-header-left">
-                {!sidebarOpen && (
-                  <button
-                    type="button"
-                    className="btn ghost icon-only"
-                    onClick={() => setSidebarOpen(true)}
-                    aria-label={t('shell.openSidebar')}
-                    title={t('shell.openSidebar')}
-                  >
-                    <PanelLeft size={16} />
-                  </button>
-                )}
-                <span className="workspace-header-title">
-                  {activePluginView
-                    ? activePluginView.view.title
-                    : activeViewId.replace('host:', 'Host · ')}
-                </span>
-              </div>
-              <div className="workspace-header-right">
-                <SlotHost name="header.actions" props={{}} />
+      <main className="main-workspace" inert={rightIsFullscreen}>
+        {!isFullscreenPluginView && (
+          <header className="workspace-header" data-testid="host-workspace-header">
+            <div className="workspace-header-left">
+              {!sidebarOpen && (
                 <button
                   type="button"
-                  className="btn ghost sm"
-                  onClick={() => setPaletteOpen(true)}
-                  title="Cmd/Ctrl+K"
+                  className="btn ghost icon-only"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label={t('shell.openSidebar')}
+                  title={t('shell.openSidebar')}
                 >
-                  <Command size={13} />
-                  <span>{t('shell.commandPalette')}</span>
+                  <PanelLeft size={16} />
                 </button>
-                <button
-                  type="button"
-                  className={`btn ghost icon-only ${rightbarDock.expanded ? 'active-chrome' : ''}`}
-                  onClick={handleToggleRightbar}
-                  aria-label={t('shell.openRightSidebar')}
-                  title={`${t('shell.openRightSidebar')} (Cmd/Ctrl+Alt+B)`}
-                >
-                  <PanelRight size={15} />
-                </button>
-              </div>
-            </header>
-          )}
-
-          <RecoveryBanner stale={stale} refresh={refreshAssembly} />
-          {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvas == null}
-            manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
-          {notice && (
-            <div className="host-banner-strip">
-              <span className="pill">{notice}</span>
+              )}
+              <span className="workspace-header-title">
+                {activePluginView
+                  ? activePluginView.view.title
+                  : activeViewId.replace('host:', 'Host · ')}
+              </span>
+            </div>
+            <div className="workspace-header-right">
+              <SlotHost name="header.actions" props={{}} />
               <button
                 type="button"
                 className="btn ghost sm"
-                onClick={() => setNotice(null)}
+                onClick={() => setPaletteOpen(true)}
+                title="Cmd/Ctrl+K"
               >
-                {t('common.dismiss')}
+                <Command size={13} />
+                <span>{t('shell.commandPalette')}</span>
               </button>
-            </div>
-          )}
-
-          {runtimeError && (
-            <div className="host-banner-strip">
-              <span className="pill err">{runtimeError}</span>
-              <button
+              {toggleBottom && <button type="button" className="btn ghost icon-only" onClick={toggleBottom}
+                title={t('shell.toggleBottom')} aria-label={t('shell.toggleBottom')}><PanelBottom size={15} /></button>}
+              {available && <button
                 type="button"
-                className="btn ghost sm"
-                onClick={() => setRuntimeError(null)}
+                className={`btn ghost icon-only ${rightbarDock.expanded ? 'active-chrome' : ''}`}
+                onClick={handleToggleRightbar}
+                aria-label={t('shell.openRightSidebar')}
+                title={`${t('shell.openRightSidebar')} (Cmd/Ctrl+Alt+B)`}
               >
-                {t('common.dismiss')}
-              </button>
+                <PanelRight size={15} />
+              </button>}
             </div>
-          )}
+          </header>
+        )}
 
-          {composition.unavailable.map(({ id, loaded, denied }) => (loaded || denied) && (
-            <div key={id} role="alert" className="host-banner-strip">
-              <span className="pill err">{id} · {loaded?.error?.message ?? t('settings.unavailable')}</span>
-              <button type="button" className="btn sm" onClick={loaded?.retry ?? refreshAssembly}>{t('auth.retry')}</button>
-            </div>
-          ))}
-          {pending ? !pending.loaded && !pending.denied && <div role="status">{t('common.loading')}</div> : <HostCanvasRenderer
-            navigation={{ tab: pluginTab, select: selectPluginTab }}
-            onConfigure={configure}
-            activeViewId={activeViewId}
-            activePluginView={activePluginView}
-            assembly={assembly}
-            principal={principal}
-            hostContext={hostContext}
-            makeSdk={makeSdk}
-            onNavigateView={setActiveViewId}
-            onNotify={showNotice}
-            onRefreshAssembly={refreshAssembly}
-          />}
-        </main>
-      )}
+        <RecoveryBanner stale={stale} refresh={refreshAssembly} />
+        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvas == null}
+          manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
+        {notice && (
+          <div className="host-banner-strip">
+            <span className="pill">{notice}</span>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => setNotice(null)}
+            >
+              {t('common.dismiss')}
+            </button>
+          </div>
+        )}
 
-      {showRightColumn && (
-        <div className={`rightbar-column-wrap ${rightIsFullscreen ? 'fullscreen' : ''}`}>
-          {!rightIsFullscreen && (
-            <ResizeHandle
-              side="right"
-              label="Resize right sidebar"
-              onDragDelta={handleDragRight}
-            />
-          )}
-          <RightSidebarHost
-            sessionId={sessionKey}
-            activePlugins={composition.visible}
-            host={hostContext}
-            makeSdk={makeSdk}
-          />
+        {runtimeError && (
+          <div className="host-banner-strip">
+            <span className="pill err">{runtimeError}</span>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => setRuntimeError(null)}
+            >
+              {t('common.dismiss')}
+            </button>
+          </div>
+        )}
+
+        {composition.unavailable.map(({ id, loaded, denied }) => (loaded || denied) && (
+          <div key={id} role="alert" className="host-banner-strip">
+            <span className="pill err">{id} · {loaded?.error?.message ?? t('settings.unavailable')}</span>
+            <button type="button" className="btn sm" onClick={loaded?.retry ?? refreshAssembly}>{t('auth.retry')}</button>
+          </div>
+        ))}
+        {pending ? !pending.loaded && !pending.denied && <div role="status">{t('common.loading')}</div> : <HostCanvasRenderer
+          navigation={{ tab: pluginTab, select: selectPluginTab }}
+          onConfigure={configure}
+          activeViewId={activeViewId}
+          activePluginView={activePluginView}
+          assembly={assembly}
+          principal={principal}
+          hostContext={hostContext}
+          makeSdk={makeSdk}
+          onNavigateView={setActiveViewId}
+          onNotify={showNotice}
+          onRefreshAssembly={refreshAssembly}
+        />}
+        <div className="shell-bottom-track" style={{ height: rightIsFullscreen ? 0 : rightbarDock.bottomHeight }}>
+          {dock.bottom}
         </div>
-      )}
+      </main>
+      <div ref={dock.setRight} className={`rightbar-column-wrap${rightIsFullscreen ? ' fullscreen' : ''}`}
+        style={{ display: showRightColumn ? 'flex' : 'none' }} />
+      <div ref={dock.setOverlay} className="shell-overlay-track" />
+      {dock.controller}
 
       <CommandPalette
         open={paletteOpen}

@@ -1,19 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   CENTER_MIN,
   clampLeftWidth,
   clampRightWidth,
   computeLayoutColumns,
+  needsPanelOverlay,
 } from '@/host/layout/columns';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
 
-describe('3-Column Layout Solver & Rightbar Dock Store', () => {
-  afterEach(() => {
-    useRightbarStore.getState().reset();
-    localStorage.clear();
-  });
-
+describe('3-column layout solver', () => {
   it('solves 3-column geometry across 1440px, 1024px, and 768px breakpoints while guaranteeing CENTER_MIN', () => {
     const wide = computeLayoutColumns({
       viewportWidth: 1440,
@@ -59,30 +54,13 @@ describe('3-Column Layout Solver & Rightbar Dock Store', () => {
     expect(clampRightWidth(100, 1440)).toBe(300);
   });
 
-  it('isolates right sidebar tabs, split panes, and deep-link file previews per session', () => {
-    const store = useRightbarStore.getState();
-
-    store.openFilePreview('sess-a', 'crates/core/src/lib.rs', 42);
-    const dockA = useRightbarStore.getState().getSessionDock('sess-a');
-    expect(dockA.expanded).toBe(true);
-    expect(dockA.activeTabId).toBe('tab:files');
-    const filesTab = dockA.tabs.find((t) => t.id === 'tab:files');
-    expect(filesTab?.params).toEqual({ path: 'crates/core/src/lib.rs', line: 42 });
-
-    // Second session remains unaffected
-    const dockB = useRightbarStore.getState().getSessionDock('sess-b');
-    expect(dockB.expanded).toBe(false);
-
-    // Split pane activates secondary tab
-    store.toggleSplit('sess-a');
-    const splitA = useRightbarStore.getState().getSessionDock('sess-a');
-    expect(splitA.split).toBe(true);
-    expect(splitA.secondaryTabId).toBe('tab:changes');
-
-    // Non-closable 'files' tab cannot be closed
-    store.closeTab('sess-a', 'tab:files');
-    expect(
-      useRightbarStore.getState().getSessionDock('sess-a').tabs.some((t) => t.id === 'tab:files'),
-    ).toBe(true);
+  it('overlays the right column when the two sidebars would starve the center', () => {
+    const geometry = computeLayoutColumns({ viewportWidth: 810, leftOpen: true, leftPreferredWidth: 260,
+      rightOpen: true, rightPreferredWidth: 410, rightFullscreen: false });
+    expect(geometry.rightAutoFullscreen).toBe(true);
+    expect(geometry.rightTrack).toBe(0);
+    expect(needsPanelOverlay(900, true, 260)).toBe(true);
+    expect(needsPanelOverlay(900, false, 260)).toBe(false);
+    expect(needsPanelOverlay(960, true, 260)).toBe(false);
   });
 });

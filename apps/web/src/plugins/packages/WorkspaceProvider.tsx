@@ -6,7 +6,6 @@ import {
   type WorkspacePorts,
 } from '@agistack/dev-workspace-ui/runtime';
 import type { ClientPluginProviderProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
 import { AgiStackTerminalWsClient } from '@/services/httpBase';
 
 export function WorkspaceBindings({ sdk, children, files }: {
@@ -22,13 +21,16 @@ export function WorkspaceBindings({ sdk, children, files }: {
   const desktop = window.agistackDesktop;
   const ports = useMemo<WorkspacePorts>(() => ({
     mcp, files: files ?? createFiles(sdk),
-    terminal: (id, receive, status) => new AgiStackTerminalWsClient(id, receive, status, sdk.routes.wsUrl),
+    terminal: (id, receive, status, sessionId) => new AgiStackTerminalWsClient(id, receive, status, sdk.routes.wsUrl, sessionId),
     pickWorkspace: desktop?.pickWorkspace,
     pickWorkspaceFolders: desktop?.pickWorkspaceFolders,
     openPathInApp: desktop?.openPathInApp,
-    openFolder: (session, folderRoot, title) => useRightbarStore.getState().openTab(session, {
-      id: 'tab:files', kind: 'files', title, closable: false, params: { folderRoot },
-    }),
+    openFolder: (session, folderRoot, title) => {
+      if ((sdk.scope.getSnapshot().sessionId ?? 'default') !== session) return;
+      sdk.rightbar?.openResource({
+        entryId: sdk.pluginId + ':files', contentId: 'guide', title, params: { folderRoot },
+      });
+    },
   }), [sdk, mcp, files, desktop, createFiles]);
   return <Ports value={ports}>{children}</Ports>;
 }

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
-version = "0.2.1"
+version = "0.2.2"
 description = "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
 category = "developer-tools"
 keywords = ["workspace", "terminal", "pty", "worktree", "files"]
@@ -17,10 +17,12 @@ entry = "backend/plugin.wasm"
 
 [permissions]
 required = [
+  "ui:slot:rightbar.tab.body",
   "event:handle:workspace.snapshot",
   "event:publish:workspace.switched",
   "event:publish:workspace.reload",
   "event:request:agent.command.authorize",
+  "event:subscribe:agent.session.deleted",
   "event:request:host.service.dev-workspace",
   "route:register:/workspace",
   "route:register:/workspace/switch",
@@ -58,6 +60,10 @@ default_roles = ["owner", "admin", "member"]
 
 [events]
 metadata_only_topics = ["workspace.*"]
+
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Close session-bound terminal processes and disconnect their WebSockets"
 
 [[events.handles]]
 topic = "workspace.snapshot"
@@ -242,3 +248,27 @@ view_id = "agistack.dev-workspace:terminal"
 
 [assets]
 ui_dir = "ui"
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "files"
+title = "rightbar.tab.files"
+description = "rightbar.description.files"
+order = 10
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "FilesTabSlot"
+tab = { icon = "files", multiple = true, keep_mounted = true, locations = ["right", "float"], default_location = "right" }
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "terminal"
+title = "rightbar.tab.terminal"
+description = "rightbar.description.terminal"
+order = 30
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "TerminalTabSlot"
+tab = { icon = "terminal", multiple = true, keep_mounted = true, locations = ["right", "bottom", "float"], default_location = "bottom" }

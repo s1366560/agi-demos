@@ -1,0 +1,124 @@
+import { useRef, useState } from 'react';
+import {
+  ChevronDown, ChevronRight, ChevronUp, Ellipsis, Eye, EyeOff, GripVertical, PanelBottom, PanelRight,
+  RotateCcw, SlidersHorizontal,
+} from 'lucide-react';
+import type { RightbarEntry } from '@agistack/plugin-ui-sdk';
+import { clamp, guideId, type Region } from './layout';
+import { defaults } from './storage';
+import { EntryIcon, suffix, Tool, useWidth, useWorkspace } from './ui';
+
+function Settings({ items, done }: { items: RightbarEntry[]; done: () => void }) {
+  const { t, prefs, setPrefs } = useWorkspace();
+  const drag = useRef<string | null>(null);
+  const move = (index: number, step: number) => {
+    const order = items.map(item => item.id);
+    order.splice(index + step, 0, ...order.splice(index, 1));
+    setPrefs({ ...prefs, order });
+  };
+  return <div className="rb-settings" data-testid="rightbar-settings">
+    <div className="rb-line">
+      <h3>{t.settings}</h3>
+      <button type="button" className="rb-link" onClick={done}>{t.done}</button>
+    </div>
+    <label className="rb-line">
+      <span>{t.rows}</span>
+      <input type="number" min={1} max={12} value={prefs.rows}
+        onChange={event => setPrefs({ ...prefs, rows: clamp(Math.round(Number(event.target.value)), 1, 12) })} />
+    </label>
+    {items.map((entry, index) => {
+      const hidden = prefs.hidden.includes(entry.id);
+      return <div key={entry.id} className="rb-line rb-pref" data-faded={hidden}
+        data-testid={'rightbar-preference-' + suffix(entry.id)} draggable
+        onDragStart={event => {
+          drag.current = entry.id;
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('application/x-agistack-guide', entry.id);
+        }}
+        onDragOver={event => { if (drag.current) event.preventDefault(); }}
+        onDragEnd={() => { drag.current = null; }}
+        onDrop={event => {
+          const from = items.findIndex(item => item.id === drag.current);
+          if (from < 0) return;
+          event.preventDefault();
+          move(from, index - from);
+          drag.current = null;
+        }}>
+        <GripVertical size={14} aria-hidden="true" />
+        <EntryIcon entry={entry} />
+        <span className="rb-label">{entry.title}</span>
+        <Tool title={t.up + ' ' + entry.title} disabled={!index} onClick={() => move(index, -1)}>
+          <ChevronUp size={15} />
+        </Tool>
+        <Tool title={t.down + ' ' + entry.title} disabled={index === items.length - 1} onClick={() => move(index, 1)}>
+          <ChevronDown size={15} />
+        </Tool>
+        <Tool title={(hidden ? t.show : t.hide) + ' ' + entry.title} aria-pressed={!hidden} onClick={() => setPrefs({
+          ...prefs, hidden: hidden ? prefs.hidden.filter(id => id !== entry.id) : [...prefs.hidden, entry.id],
+        })}>
+          {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+        </Tool>
+      </div>;
+    })}
+    <button type="button" className="rb-link rb-reset" onClick={() => setPrefs(defaults)}>
+      <RotateCcw size={13} /> {t.reset}
+    </button>
+  </div>;
+}
+
+function Card({ entry, region }: { entry: RightbarEntry; region: Region }) {
+  const { port, model } = useWorkspace();
+  const open = () => model.openFromGuide(entry, region);
+  return <button type="button" className="rb-card" onClick={open} data-testid={'rightbar-guide-' + suffix(entry.id)}>
+    <span className="rb-icon"><EntryIcon entry={entry} size={19} /></span>
+    <span className="rb-card-text">
+      <strong>{entry.title}</strong>
+      {entry.hasGuide && <small>{port.renderTab(entry.id, {
+        id: guideId(region), revision: 0, visible: true, update: () => {},
+      }, 'guide')}</small>}
+      {entry.description && <small>{entry.description}</small>}
+    </span>
+    <ChevronRight size={15} />
+  </button>;
+}
+
+export function Guide({ region }: { region: Region }) {
+  const { t, prefs, port } = useWorkspace();
+  const ref = useRef<HTMLDivElement>(null);
+  const width = useWidth(ref);
+  const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const rank = new Map(prefs.order.map((id, i) => [id, i]));
+  const sorted = [...port.entries].sort((a, b) =>
+    (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) ||
+    a.order - b.order || a.id.localeCompare(b.id));
+  const available = region === 'right' ? sorted : sorted.filter(item => item.locations.includes('bottom'));
+  const items = available.filter(item => !prefs.hidden.includes(item.id));
+  const columns = width >= 520 ? 2 : 1;
+  const capacity = columns * prefs.rows;
+  const shown = items.slice(0, expanded ? undefined : capacity);
+  const RegionIcon = region === 'right' ? PanelRight : PanelBottom;
+  return <div ref={ref} className="rb-guide" data-testid="rightbar-guide">
+    {editing ? <Settings items={sorted} done={() => setEditing(false)} /> :
+      <div className="rb-start">
+        <div className="rb-kicker">
+          <RegionIcon size={15} />
+          {region === 'right' ? t.workspace : t.bottomWorkspace}
+        </div>
+        <div className="rb-line">
+          <h3>{t.cardTitle}</h3>
+          <Tool title={t.settings} data-testid="rightbar-settings-btn" onClick={() => setEditing(true)}>
+            <SlidersHorizontal size={15} />
+          </Tool>
+        </div>
+        <div className="rb-cards" style={{ gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))' }}>
+          {shown.map(item => <Card key={item.id} entry={item} region={region} />)}
+        </div>
+        {items.length === 0 && <p>{available.length > 0 ? t.hidden : t.empty}</p>}
+        {items.length > capacity && <button type="button" className="rb-link" onClick={() => setExpanded(!expanded)}>
+          {expanded ? <ChevronUp size={15} /> : <Ellipsis size={15} />}
+          {expanded ? t.less : t.more + ' (' + (items.length - capacity) + ')'}
+        </button>}
+      </div>}
+  </div>;
+}

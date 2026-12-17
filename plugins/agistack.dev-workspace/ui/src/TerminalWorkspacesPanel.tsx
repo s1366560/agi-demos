@@ -1,34 +1,24 @@
-import { useWorkspacePorts, type TerminalSocket } from './ports';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FolderGit2, Plug, Plus, Terminal, Trash2, XCircle } from 'lucide-react';
-
+import { useWorkspacePorts } from './ports';
+import { useWorkspaceRuntime } from './WorkspaceProvider';
+import { TerminalDockTab } from './rightbar/TerminalDockTab';
+import { useI18n, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { FolderGit2, Plug, Plus, Terminal } from 'lucide-react';
 
 import type { ConnectExecdRequest } from '@agistack/mcp-contracts/generated/ConnectExecdRequest';
-import type { CreateTerminalRequest } from '@agistack/dev-workspace-contracts/generated/CreateTerminalRequest';
 import type { CreateWorktreeRequest } from '@agistack/dev-workspace-contracts/generated/CreateWorktreeRequest';
 import { useWorkspaceStore } from './activeWorkspace';
-import type { TerminalSessionDto } from '@agistack/dev-workspace-contracts/generated/TerminalSessionDto';
 import type { WorktreeDto } from '@agistack/dev-workspace-contracts/generated/WorktreeDto';
 
-// Strip basic ANSI CSI/OSC escape codes for crisp plain-text terminal rendering
-// without pulling in heavy terminal emulator bundles.
-function stripAnsi(raw: string): string {
-  return raw
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
-}
+const idle = () => () => {};
 
-export function TerminalWorkspacesPanel(): React.JSX.Element {
-  const { terminal, files: { routes }, mcp } = useWorkspacePorts();
+export function TerminalWorkspacesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): React.JSX.Element {
+  const { files: { routes }, mcp } = useWorkspacePorts();
   const scope = useWorkspaceStore((s) => s.workspaceInfo);
-
-  const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
-  const [activeTermId, setActiveTermId] = useState<string | null>(null);
-  const [termOutput, setTermOutput] = useState<string>('');
-  const [termConnected, setTermConnected] = useState(false);
-  const [cmdInput, setCmdInput] = useState('');
-  const wsRef = useRef<TerminalSocket | null>(null);
-  const outputEndRef = useRef<HTMLDivElement | null>(null);
+  const source = useWorkspaceRuntime()?.sdk.scope ?? sdk?.scope;
+  const sessionId = useSyncExternalStore(source?.subscribe ?? idle, () => source?.getSnapshot().sessionId ?? null);
+  const selections = useRef(new Map<string | null, string>());
+  const { t } = useI18n();
 
   const [worktrees, setWorktrees] = useState<WorktreeDto[]>([]);
   const [wtBranch, setWtBranch] = useState('');
@@ -58,94 +48,17 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
     return () => { ++mountEpoch.current; };
   }, [mcp]);
 
-  const loadAll = useCallback(async () => {
+  const loadWorktrees = useCallback(async () => {
     try {
-      const [terms, wts] = await Promise.all([
-        routes.fetch<TerminalSessionDto[]>('/terminals'),
-        routes.fetch<WorktreeDto[]>('/worktrees'),
-      ]);
-      setTerminals(terms);
-      setWorktrees(wts);
-      setActiveTermId((prev) =>
-        prev && terms.some((t) => t.terminal_id === prev)
-          ? prev
-          : (terms[0]?.terminal_id ?? null),
-      );
+      setWorktrees(await routes.fetch<WorktreeDto[]>('/worktrees'));
     } catch (err) {
       setStatusMsg(`Failed to load workspace services: ${String(err)}`);
     }
   }, [routes, scope?.revision]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
-
-  useEffect(() => {
-    wsRef.current?.close();
-    wsRef.current = null;
-    setTermConnected(false);
-    setTermOutput('');
-    if (!activeTermId) return;
-
-    const client = terminal(
-      activeTermId,
-      (frame) => {
-        if (frame.type === 'output') {
-          setTermOutput((prev) => (prev + stripAnsi(frame.data)).slice(-65_536));
-        } else if (frame.type === 'exit') {
-          setTermOutput((prev) => `${prev}\n[${frame.message}]\n`);
-        }
-      },
-      setTermConnected,
-    );
-    wsRef.current = client;
-    client.connect();
-
-    return () => {
-      client.close();
-      wsRef.current = null;
-    };
-  }, [activeTermId, terminal]);
-
-  useEffect(() => {
-    if (typeof outputEndRef.current?.scrollIntoView === 'function') {
-      outputEndRef.current.scrollIntoView({ behavior: 'auto' });
-    }
-  }, [termOutput]);
-
-  const handleSpawnTerminal = async (): Promise<void> => {
-    try {
-      const created = await routes.fetch<TerminalSessionDto>('/terminals', {
-        method: 'POST',
-        body: JSON.stringify({ cwd: null, cols: 100, rows: 28 } satisfies CreateTerminalRequest),
-      });
-      setTerminals((prev) => [...prev, created]);
-      setActiveTermId(created.terminal_id);
-      setStatusMsg(`Spawned PTY terminal ${created.terminal_id} (${created.shell}).`);
-    } catch (err) {
-      setStatusMsg(`Failed to spawn terminal: ${String(err)}`);
-    }
-  };
-
-  const handleCloseTerminal = async (id: string): Promise<void> => {
-    try {
-      await routes.fetch<{ terminal_id: string; closed: boolean }>(
-        `/terminals/${encodeURIComponent(id)}`,
-        { method: 'DELETE' },
-      );
-      setStatusMsg(`Closed terminal ${id}.`);
-      await loadAll();
-    } catch (err) {
-      setStatusMsg(`Failed to close terminal: ${String(err)}`);
-    }
-  };
-
-  const handleSendCmd = (e: React.FormEvent): void => {
-    e.preventDefault();
-    if (!activeTermId) return;
-    wsRef.current?.send({ type: 'input', data: `${cmdInput}\n` });
-    setCmdInput('');
-  };
+    void loadWorktrees();
+  }, [loadWorktrees]);
 
   const handleCreateWorktree = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -163,7 +76,7 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
       setStatusMsg(`Created Git worktree "${created.branch}" at ${created.path}.`);
       setWtBranch('');
       setWtDir('');
-      await loadAll();
+      await loadWorktrees();
     } catch (err) {
       setStatusMsg(`Worktree creation failed: ${String(err)}`);
     }
@@ -210,86 +123,16 @@ export function TerminalWorkspacesPanel(): React.JSX.Element {
         <div className="card-title">
           <span className="card-title-left">
             <Terminal size={15} />
-            Embedded Local PTY Terminal
+            {t('rightbar.tab.terminal')}
           </span>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <span className={termConnected ? 'pill ok' : 'pill'}>
-              <span className={`status-dot ${termConnected ? 'ok' : ''}`} />
-              {termConnected ? 'connected' : 'idle'}
-            </span>
-            <button type="button" className="btn primary" onClick={() => void handleSpawnTerminal()}>
-              <Plus size={13} />
-              New Terminal
-            </button>
-          </div>
         </div>
-
-        {terminals.length > 0 && (
-          <div className="terminal-tabs">
-            {terminals.map((t) => (
-              <div
-                key={t.terminal_id}
-                className={`terminal-tab ${t.terminal_id === activeTermId ? 'active' : ''}`}
-              >
-                <button
-                  type="button"
-                  className="terminal-tab-btn"
-                  onClick={() => setActiveTermId(t.terminal_id)}
-                >
-                  {t.terminal_id}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Close ${t.terminal_id}`}
-                  className="terminal-tab-close"
-                  onClick={() => void handleCloseTerminal(t.terminal_id)}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div data-testid="pty-output" className="terminal-viewport">
-          {activeTermId
-            ? termOutput || '(PTY ready — type a shell command below)'
-            : 'Click "New Terminal" to spawn a real local PTY shell in the active workspace.'}
-          <div ref={outputEndRef} />
+        <div className="pty-panel">
+          <TerminalDockTab key={JSON.stringify(sessionId)} sessionId={sessionId}
+            selected={selections.current.get(sessionId)} onSelect={id => {
+              if (id) selections.current.set(sessionId, id);
+              else selections.current.delete(sessionId);
+            }} />
         </div>
-
-        <form onSubmit={handleSendCmd} className="terminal-cmd-bar">
-          <input
-            aria-label="Terminal command"
-            className="text-input mono"
-            style={{ flex: 1, minWidth: 0 }}
-            placeholder="$ Type command and press Enter (e.g. git status, cargo test)..."
-            value={cmdInput}
-            disabled={!activeTermId}
-            onChange={(e) => setCmdInput(e.target.value)}
-          />
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeTermId}
-            onClick={() => wsRef.current?.send({ type: 'input', data: '\u0003' })}
-            title="Send Ctrl+C"
-          >
-            <XCircle size={13} />
-            Ctrl+C
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeTermId}
-            onClick={() => setTermOutput('')}
-          >
-            Clear
-          </button>
-          <button type="submit" className="btn primary" disabled={!activeTermId}>
-            Run
-          </button>
-        </form>
       </section>
 
       <div className="panel-grid-2">

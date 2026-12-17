@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./settings": "./src/WorkspaceFoldersSettingsCard.tsx",
     "./folders": "./src/folders.tsx",
     "./runtime": "./src/runtime.ts",
     "./picker": "./src/workspace/MillerDirectoryModal.tsx",
@@ -26,6 +27,8 @@
     "@agistack/plugin-contracts": "workspace:*",
     "@agistack/plugin-ui-sdk": "workspace:*",
     "@agistack/ui-primitives": "workspace:*",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "lucide-react": "^0.511.0"
   },
   "peerDependencies": {

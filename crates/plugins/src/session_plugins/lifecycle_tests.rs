@@ -134,6 +134,26 @@ async fn failed_registration_keeps_original_handlers_and_rolls_back_partial_moun
 }
 
 #[tokio::test]
+async fn session_html_cannot_impersonate_a_sidebar_package() {
+    let f = Fixture::new();
+    for slot in [
+        "workspace.rightbar",
+        "workspace.bottom",
+        "rightbar.tab.title",
+        "rightbar.tab.body",
+        "rightbar.guide",
+    ] {
+        let input = serde_json::from_value(json!({
+            "session_id":"s", "plugin_id":PLUGIN, "rev":"v1", "title":"Panel",
+            "ui_slot":{"slot":slot,"entry_id":"panel","html":"Panel","match_key":"other:panel"}
+        }))
+        .unwrap();
+        let error = f.manager.propose(&f.kernel, "a", input).await.unwrap_err();
+        assert!(error.contains("sidebar"));
+    }
+}
+
+#[tokio::test]
 async fn ui_only_approval_needs_no_registry_transaction_and_cannot_retire_another_stack() {
     let f = Fixture::new();
     let input = serde_json::from_value(json!({

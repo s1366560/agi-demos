@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.plan-todo"
 name = "Plan Mode & Todo Checklist"
-version = "0.2.1"
+version = "0.2.2"
 description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
 category = "workflow"
 keywords = ["plan", "todo", "checklist", "approval", "workflow"]
@@ -20,6 +20,8 @@ target = "capability:agent-runtime"
 
 [permissions]
 required = [
+  "ui:client_module",
+  "ui:slot:rightbar.tab.body",
   "event:request:host.service.plan-todo",
   "event:intercept:prompt.assemble",
   "event:intercept:tools.catalog",
@@ -143,3 +145,18 @@ description = "List todos for session"
 
 [settings.defaults]
 auto_enter_plan_mode = false
+
+[assets]
+ui_dir = "ui"
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "plan"
+title = "rightbar.tab.plan"
+description = "rightbar.description.plan"
+order = 40
+renderer = "client_module"
+scope = "session"
+entry = "ui/client.mjs"
+export_name = "PlanTabSlot"
+tab = { icon = "plan", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }

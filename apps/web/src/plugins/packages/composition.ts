@@ -2,10 +2,11 @@ import { createContext, useContext, useMemo } from 'react';
 import { settingsModuleUrl } from '@/host/settings/catalog';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
-import type { ClientPluginProviderEntry, RightbarTabRegistration } from '@agistack/plugin-ui-sdk';
+import type { ClientPluginProviderEntry } from '@agistack/plugin-ui-sdk';
 
 type Bindings = {
   agent?: typeof import('@agistack/agent-runtime-ui');
+  plan?: typeof import('@agistack/plan-todo-ui');
   workspace?: typeof import('@agistack/dev-workspace-ui');
   llm?: typeof import('@agistack/llm-router-ui');
   deliverables?: typeof import('@agistack/deliverables-ui');
@@ -23,8 +24,10 @@ function useEntry(assembly: UiAssemblyDto, name: string, key: string, settings =
   const view = settings ? undefined : assembly.views.find(row => row.full_view_id === id + ':' + key);
   const section = settings ? assembly.settings_sections.find(row =>
     row.plugin_id === id && row.settings_view?.id === key) : undefined;
-  const url = view?.module_url ?? settingsModuleUrl(section);
-  const entry = view?.view.entry ?? section?.settings_view?.entry ?? url;
+  const slot = !view && !settings && assembly.slots.find(row =>
+    row.plugin_id === id && row.slot === 'rightbar.tab.body' && row.tab && row.id === key);
+  const url = view?.module_url ?? settingsModuleUrl(section) ?? (slot ? slot.module_url ?? undefined : undefined);
+  const entry = view?.view.entry ?? section?.settings_view?.entry ?? (slot ? slot.entry : url);
   const loaded = useClientModule(id, entry && assembly.active_plugins.includes(id) ? url : undefined,
     undefined, undefined, 'adapter', assembly.plugin_generations?.[id]);
   return { id, entry, loaded, denied: !!entry && !url };
@@ -53,6 +56,10 @@ export function usePackageComposition(assembly: UiAssemblyDto) {
   const l = useEntry(assembly, 'llm-router', 'models-config', true);
   const d = useEntry(assembly, 'deliverables', 'changes');
   const m = useEntry(assembly, 'mcp', 'mcp');
+  const p = useEntry(assembly, 'plan-todo', 'plan');
+  const plan = compatible<NonNullable<Bindings['plan']>>(p, [
+    'PlanProvider', 'usePlan', 'usePlanHydration', 'PlanReviewCard', 'ModeToggle', 'TodoDock',
+  ]);
   const agent = compatible<NonNullable<Bindings['agent']>>(a, [
     'AgentPortsProvider', 'AgentRuntimeProvider', 'SessionNavigator', 'useSessionNavigation',
     'activeSession', 'TimelineSettings', 'RecoveryProvider',
@@ -60,18 +67,17 @@ export function usePackageComposition(assembly: UiAssemblyDto) {
   const workspace = compatible<NonNullable<Bindings['workspace']>>(w, [
     'WorkspacePortsProvider', 'MountedWorkspaceProvider', 'workspaceScope', 'createFileClient',
     'useWorkspaceRuntime', 'useAgentWorkspace', 'useWorkspaceRescan', 'WorkspaceTreeSidebar',
-    'FilesExplorerTab', 'TerminalDockTab',
   ]);
   const llm = compatible<NonNullable<Bindings['llm']>>(l, ['LlmProvider', 'ActiveModelSelector']);
   const deliverables = compatible<NonNullable<Bindings['deliverables']>>(d,
-    ['DeliverablesProvider', 'useDeliverablesHydration', 'ChangesReviewTab']);
+    ['DeliverablesProvider', 'useDeliverablesHydration']);
   const mcp = compatible<NonNullable<Bindings['mcp']>>(m, ['McpProvider', 'useMcpCommands']);
-  const bindings = useMemo(() => ({ agent, workspace, llm, deliverables, mcp }),
-    [agent, workspace, llm, deliverables, mcp]);
+  const bindings = useMemo(() => ({ agent, workspace, llm, deliverables, mcp, plan }),
+    [agent, workspace, llm, deliverables, mcp, plan]);
   const sources = useMemo(() => ({ session: agent?.activeSession, workspace: workspace?.workspaceScope }),
     [agent, workspace]);
-  const status = [a, w, l, d, m].map((entry, index) => ({
-    ...entry, bound: [agent, workspace, llm, deliverables, mcp][index] !== undefined,
+  const status = [a, w, l, d, m, p].map((entry, index) => ({
+    ...entry, bound: [agent, workspace, llm, deliverables, mcp, plan][index] !== undefined,
   }));
   const unavailable = status.filter(({ entry, bound }) => entry && !bound);
   const blocked = unavailable.map(item => item.id).join(',');
@@ -84,21 +90,11 @@ export function usePackageComposition(assembly: UiAssemblyDto) {
 
 export function resolveProvider(entry: ClientPluginProviderEntry, bindings: Bindings) {
   switch (entry.pluginId) {
+    case 'agistack.plan-todo': return bindings.plan?.PlanProvider ?? entry.provider;
     case 'agistack.mcp': return bindings.mcp?.McpProvider ?? entry.provider;
     case 'agistack.llm-router': return bindings.llm?.LlmProvider ?? entry.provider;
     case 'agistack.deliverables': return bindings.deliverables?.DeliverablesProvider ?? entry.provider;
     // Workspace and Agent need the transport adapters in their registered wrappers.
     default: return entry.provider;
   }
-}
-
-export function resolveTab(entry: RightbarTabRegistration, bindings: Bindings) {
-  if (entry.pluginId === 'agistack.dev-workspace') {
-    if (entry.kind === 'files') return bindings.workspace?.FilesExplorerTab ?? entry.component;
-    if (entry.kind === 'terminal') return bindings.workspace?.TerminalDockTab ?? entry.component;
-  }
-  if (entry.pluginId === 'agistack.deliverables' && entry.kind === 'changes') {
-    return bindings.deliverables?.ChangesReviewTab ?? entry.component;
-  }
-  return entry.component;
 }
