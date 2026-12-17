@@ -606,43 +606,42 @@ async fn responses_client_live_loopback_http_sse_roundtrip_and_done_marker() {
 
 #[tokio::test]
 async fn responses_client_enforces_ssrf_policy_and_loopback_toggle() {
-    agistack_net_guard::with_global_policy_async(
-        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
-        || async {
-            for blocked in [
-                "http://127.0.0.1:8080/v1",
-                "http://localhost:8080/v1",
-                "http://169.254.169.254/v1",
-                "http://10.0.0.1/v1",
-                "http://100.64.0.1/v1",
-                "http://[::ffff:169.254.169.254]/v1",
-            ] {
-                let cfg = LlmProviderConfig::openai_responses("k", "gpt-4.1")
-                    .with_base_url(Some(blocked));
-                let err = OpenAiResponsesClient::new(cfg).err().unwrap().to_string();
-                assert!(
-                    err.contains("SSRF_DENIED"),
-                    "expected SSRF_DENIED for {blocked}, got {err}"
-                );
-            }
-
-            let loopback_ok = LlmProviderConfig::openai_responses("k", "gpt-4.1")
-                .with_base_url(Some("http://127.0.0.1:8080/v1"))
+    use agistack_net_guard::{with_global_policy_async, GlobalNetworkPolicyConfig};
+    with_global_policy_async(GlobalNetworkPolicyConfig::strict(), || async {
+        for blocked in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:8080/v1",
+            "http://169.254.169.254/v1",
+            "http://10.0.0.1/v1",
+            "http://100.64.0.1/v1",
+            "http://[::ffff:169.254.169.254]/v1",
+        ] {
+            let cfg =
+                LlmProviderConfig::openai_responses("k", "gpt-4.1").with_base_url(Some(blocked));
+            let err = OpenAiResponsesClient::new(cfg).err().unwrap().to_string();
+            assert!(
+                err.contains("SSRF_DENIED"),
+                "expected SSRF_DENIED for {blocked}, got {err}"
+            );
+        }
+        let loopback_ok = LlmProviderConfig::openai_responses("k", "gpt-4.1")
+            .with_base_url(Some("http://127.0.0.1:8080/v1"))
+            .with_allow_loopback(true);
+        assert!(OpenAiResponsesClient::new(loopback_ok).is_ok());
+        for still_blocked in [
+            "http://169.254.169.254/v1",
+            "http://[::ffff:169.254.169.254]/v1",
+        ] {
+            let cfg = LlmProviderConfig::openai_responses("k", "gpt-4.1")
+                .with_base_url(Some(still_blocked))
                 .with_allow_loopback(true);
-            assert!(OpenAiResponsesClient::new(loopback_ok).is_ok());
-
-            for still_blocked in [
-                "http://169.254.169.254/v1",
-                "http://[::ffff:169.254.169.254]/v1",
-            ] {
-                let cfg = LlmProviderConfig::openai_responses("k", "gpt-4.1")
-                    .with_base_url(Some(still_blocked))
-                    .with_allow_loopback(true);
-                let err = OpenAiResponsesClient::new(cfg).err().unwrap().to_string();
-                assert!(err.contains("SSRF_DENIED"));
-            }
-        },
-    )
+            assert!(OpenAiResponsesClient::new(cfg)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("SSRF_DENIED"));
+        }
+    })
     .await;
 }
 

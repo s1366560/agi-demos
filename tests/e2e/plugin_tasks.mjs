@@ -122,7 +122,10 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   ]}));
   mock.setDefaultTurn(({body}) => {
     const tool = body.tools?.find(t => t.function?.name === 'bot_decide');
-    if (!tool) return {text:'Agent completed its private report'};
+    if (!tool) {
+      if (JSON.stringify(body).includes('external-report')) return {text:'External ACP completed external-report'};
+      return {text:'Agent completed its private report'};
+    }
     if (tool.function.parameters.properties.action.enum.includes('wait')) return decide({action:'wait', text:''});
     return decide({action:'answer', text:'Both reports received', verified:true, verification:'Both child results'});
   });

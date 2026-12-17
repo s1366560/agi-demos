@@ -345,112 +345,121 @@ async fn catalog_refresh_and_settings_update_ssrf_inner() {
 
 #[tokio::test]
 async fn llm_test_does_not_misclassify_302_redirect_with_not_found_body_as_ok() {
-    let (_dir, kernel, _pm) = boot_llm_router("desktop").await;
-    let local = PrincipalContext::local_desktop();
+    let policy = agistack_net_guard::GlobalNetworkPolicyConfig {
+        mode: agistack_net_guard::NetworkPolicyMode::Custom,
+        allow_loopback: true,
+        allow_redirects: false,
+        ..agistack_net_guard::GlobalNetworkPolicyConfig::strict()
+    };
+    agistack_net_guard::with_global_policy_async(policy, || async {
+        let (_dir, kernel, _pm) = boot_llm_router("desktop").await;
+        let local = PrincipalContext::local_desktop();
 
-    let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let trap_addr = trap_listener.local_addr().unwrap();
-    let trap_hits = Arc::new(AtomicUsize::new(0));
-    let trap_hits_bg = Arc::clone(&trap_hits);
-    let trap_srv = tokio::spawn(async move {
-        while let Ok((mut s, _)) = trap_listener.accept().await {
-            trap_hits_bg.fetch_add(1, Ordering::SeqCst);
-            let _ = s.shutdown().await;
-        }
-    });
+        let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap_listener.local_addr().unwrap();
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits_bg = Arc::clone(&trap_hits);
+        let trap_srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = trap_listener.accept().await {
+                trap_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = s.shutdown().await;
+            }
+        });
 
-    // 302 redirect whose body attempts to spoof 404 / "not found" / "HTTP 404".
-    let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let redir_addr = redir_listener.local_addr().unwrap();
-    let redir_hits = Arc::new(AtomicUsize::new(0));
-    let redir_hits_bg = Arc::clone(&redir_hits);
-    let redir_srv = tokio::spawn(async move {
-        while let Ok((mut sock, _)) = redir_listener.accept().await {
-            redir_hits_bg.fetch_add(1, Ordering::SeqCst);
-            let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let body =
-                "Resource not found; moved temporarily 404 HTTP 404 PROVIDER_FAILURE: HTTP 404";
-            let resp = format!(
-                "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/v1/models\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-        }
-    });
+        // 302 redirect whose body attempts to spoof 404 / "not found" / "HTTP 404".
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_hits = Arc::new(AtomicUsize::new(0));
+        let redir_hits_bg = Arc::clone(&redir_hits);
+        let redir_srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = redir_listener.accept().await {
+                redir_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body =
+                    "Resource not found; moved temporarily 404 HTTP 404 PROVIDER_FAILURE: HTTP 404";
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/v1/models\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
 
-    // Genuine 404 /v1/models server (should still be accepted using catalog metadata).
-    let not_found_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let not_found_addr = not_found_listener.local_addr().unwrap();
-    let nf_srv = tokio::spawn(async move {
-        while let Ok((mut sock, _)) = not_found_listener.accept().await {
-            let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let body = "not found";
-            let resp = format!(
-                "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-        }
-    });
+        // Genuine 404 /v1/models server (should still be accepted using catalog metadata).
+        let not_found_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let not_found_addr = not_found_listener.local_addr().unwrap();
+        let nf_srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = not_found_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "not found";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
 
-    let (st, redir_body) = call_plugin(
-        &kernel,
-        LLM_PLUGIN_ID,
-        "POST",
-        "/test",
-        &local,
-        json!({
-            "provider": "anthropic",
-            "model": "claude-sonnet-4-5",
-            "base_url": format!("http://{redir_addr}"),
-            "api_key": "sk-redir-test"
-        }),
-    )
+        let (st, redir_body) = call_plugin(
+            &kernel,
+            LLM_PLUGIN_ID,
+            "POST",
+            "/test",
+            &local,
+            json!({
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5",
+                "base_url": format!("http://{redir_addr}"),
+                "api_key": "sk-redir-test"
+            }),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            redir_body["ok"],
+            json!(false),
+            "302 redirect with 'not found'/'404' body must return ok=false, got {redir_body}"
+        );
+        assert!(
+            redir_body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("HTTP 302"),
+            "expected HTTP 302 error detail, got {redir_body}"
+        );
+        assert_eq!(redir_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+        let (nf_st, nf_body) = call_plugin(
+            &kernel,
+            LLM_PLUGIN_ID,
+            "POST",
+            "/test",
+            &local,
+            json!({
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5",
+                "base_url": format!("http://{not_found_addr}"),
+                "api_key": "sk-nf-test"
+            }),
+        )
+        .await;
+        assert_eq!(nf_st, 200);
+        assert_eq!(nf_body["connection_verified"], false);
+        assert_eq!(
+            nf_body["ok"],
+            json!(true),
+            "genuine HTTP 404 on /v1/models should still succeed with catalog metadata, got {nf_body}"
+        );
+
+        redir_srv.abort();
+        nf_srv.abort();
+        trap_srv.abort();
+        kernel.dispose().await;
+    })
     .await;
-    assert_eq!(st, 200);
-    assert_eq!(
-        redir_body["ok"],
-        json!(false),
-        "302 redirect with 'not found'/'404' body must return ok=false, got {redir_body}"
-    );
-    assert!(
-        redir_body["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("HTTP 302"),
-        "expected HTTP 302 error detail, got {redir_body}"
-    );
-    assert_eq!(redir_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
-
-    let (nf_st, nf_body) = call_plugin(
-        &kernel,
-        LLM_PLUGIN_ID,
-        "POST",
-        "/test",
-        &local,
-        json!({
-            "provider": "anthropic",
-            "model": "claude-sonnet-4-5",
-            "base_url": format!("http://{not_found_addr}"),
-            "api_key": "sk-nf-test"
-        }),
-    )
-    .await;
-    assert_eq!(nf_st, 200);
-    assert_eq!(nf_body["connection_verified"], false);
-    assert_eq!(
-        nf_body["ok"],
-        json!(true),
-        "genuine HTTP 404 on /v1/models should still succeed with catalog metadata, got {nf_body}"
-    );
-
-    redir_srv.abort();
-    nf_srv.abort();
-    trap_srv.abort();
-    kernel.dispose().await;
 }
