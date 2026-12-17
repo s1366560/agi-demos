@@ -88,6 +88,13 @@ The [developer CLI guide](docs/plugin-cli.md) walks through all five project
 templates, reproducible builds, signing and local installation. Use the
 [market guide](docs/plugin-market.md) to generate a static package index.
 
+For a [local development market](docs/plugin-cli.md#通过本地插件市场安装), run
+`make dev-desktop LOCAL_MARKET=1` or start `make dev LOCAL_MARKET=1` and
+`make dev-web` in separate terminals. Run `make plugin-local PLUGIN=agistack.plan-todo`
+after each edit. Refresh the local index in the market, then review and
+install or reinstall the package. Each checkout has its own development key
+and data directories.
+
 ## Verification Commands
 
 ```bash

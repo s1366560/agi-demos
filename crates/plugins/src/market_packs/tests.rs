@@ -84,6 +84,17 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn development_bootstrap_archives_cannot_shadow_online_pack_candidates() {
+    let f = Fixture::new();
+    let ids = ["acme.demo".to_owned()];
+    f.package(&ids[0], &[], json!([]));
+    let seeded = f.manager.resolve_install_plan(&ids).await;
+    assert_eq!(seeded.to_install_count, 1);
+    f.manager.market().enable_local_dir(&f.seed).unwrap();
+    assert_eq!(f.manager.resolve_install_plan(&ids).await.unresolved, ids);
+}
+
+#[tokio::test]
 async fn pack_uses_signed_metadata_and_orders_direct_and_capability_dependencies() {
     let f = Fixture::new();
     f.package(

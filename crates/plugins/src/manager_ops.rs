@@ -22,14 +22,41 @@ use crate::manifest::{
 };
 use crate::market::{
     read_package_readme, MarketIndexConfig, MarketIndexKind, MarketSearchQuery,
-    MarketSearchResponse, MarketVersionEntry,
+    MarketSearchResponse, MarketVersionEntry, LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX,
 };
 
 impl PluginManager {
+    /// Both preview and execution must use the selected archive, even when a
+    /// package with the same ID and version is already mounted.
+    pub(crate) async fn stage_local_market(
+        &self,
+        spec: &str,
+        dest: &std::path::Path,
+    ) -> Result<(), String> {
+        if self.external_plugins_disabled() {
+            return Err("external plugins disabled".into());
+        }
+        let bytes = self.market.read_local_package(spec).await?;
+        let target = dest.to_owned();
+        tokio::task::spawn_blocking(move || agipkg::extract(&bytes, &target, true))
+            .await
+            .map_err(|_| "local market archive extraction failed")?
+    }
+
     pub async fn inspect_spec(&self, spec: &str) -> Result<PluginInspectResult, String> {
         let trimmed = spec.trim();
         if trimmed.is_empty() {
             return Err("plugin spec must not be empty".into());
+        }
+
+        if trimmed.starts_with(LOCAL_SPEC_PREFIX) {
+            let dir = self
+                .profile_dir
+                .join("staging")
+                .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+            let _guard = TempDirCleanup::new(dir.clone());
+            self.stage_local_market(trimmed, &dir).await?;
+            return self.inspect_directory(&dir, None, None).await;
         }
 
         // 1. Check installed disk package by ID.
@@ -351,6 +378,14 @@ impl PluginManager {
             .unwrap_or_default();
         let mut out = Vec::new();
         for item in resp.items {
+            if ledger
+                .packages
+                .get(&item.id)
+                .is_some_and(|r| r.source.strip_prefix("market:") == Some(LOCAL_INDEX_ID))
+            {
+                // Explicit local builds never follow a same-name remote release.
+                continue;
+            }
             let Some(current_version) = item.installed_version.clone() else {
                 continue;
             };
@@ -521,6 +556,22 @@ impl PluginManager {
                 continue;
             }
             match idx.kind {
+                MarketIndexKind::LocalDir => {
+                    let ok = self.market.local_dir_ready();
+                    index_checks.push(IndexHealthCheck {
+                        id: idx.id,
+                        name: idx.name,
+                        url: idx.url,
+                        enabled: idx.enabled,
+                        ok,
+                        message: if ok {
+                            "local market directory ready"
+                        } else {
+                            "local market directory unavailable"
+                        }
+                        .into(),
+                    });
+                }
                 MarketIndexKind::Builtin => index_checks.push(IndexHealthCheck {
                     id: idx.id,
                     name: idx.name,

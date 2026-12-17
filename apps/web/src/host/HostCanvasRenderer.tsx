@@ -25,6 +25,7 @@ export interface HostCanvasRendererProps {
   activeViewId: string;
   activePluginView: UiAssemblyViewDto | undefined;
   assembly: UiAssemblyDto;
+  profile?: string;
   navigation?: PluginNavigation;
   onConfigure?: (plugin: InstalledPluginDto) => void;
   principal: PrincipalDto | null;
@@ -39,7 +40,7 @@ export function HostCanvasRenderer({
   activeViewId,
   activePluginView,
   assembly,
-  navigation, onConfigure,
+  profile, navigation, onConfigure,
   hostContext,
   makeSdk,
   onNotify,
@@ -65,6 +66,7 @@ export function HostCanvasRenderer({
         <Suspense fallback={loadingFallback}>
           <div className="workspace-body">
             <LazyPluginsPanel
+              profile={profile}
               navigation={navigation}
               access={assembly.host_access}
               sections={assembly.settings_sections}

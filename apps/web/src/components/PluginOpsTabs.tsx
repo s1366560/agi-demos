@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 
 import { PluginInstallReview, type InstallPlugin } from './PluginInstallReview';
+import { useI18n } from '@/i18n/localeRuntime';
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { PendingRestartItemDto } from '@/generated/PendingRestartItemDto';
@@ -259,6 +260,7 @@ export function PluginDiagnosticsTab({
   onRevokeExemption: (pluginId: string) => Promise<void>;
   onClearLogs: () => Promise<void>;
 }): React.JSX.Element {
+  const { t } = useI18n();
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [newKind, setNewKind] = useState<'dsh_v1' | 'dsh_hub_api'>('dsh_v1');
@@ -331,7 +333,7 @@ export function PluginDiagnosticsTab({
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div className="card-title">
-          <span>Market Indexes (DSH Format 1 &amp; dsh-plugin-hub API)</span>
+          <span>{t('plugin.marketIndexes')}</span>
           {onRefreshIndexes && (
             <button
               type="button"
@@ -348,6 +350,7 @@ export function PluginDiagnosticsTab({
         </div>
         {indexes.map((idx) => {
           const check = healthById.get(idx.id);
+          const local = idx.kind === 'local_dir';
           return (
             <div
               key={idx.id}
@@ -362,8 +365,17 @@ export function PluginDiagnosticsTab({
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <CheckCircle2 size={12} />
-                <strong>{idx.name}</strong> ({idx.kind}, p={idx.priority}) —{' '}
-                <span className="mono">{idx.url}</span>
+                {local ? (
+                  <>
+                    <strong>{t('plugin.localMarket')}</strong>
+                    <span className="pill">{t('plugin.hostManaged')}</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{idx.name}</strong> ({idx.kind}, p={idx.priority}) —{' '}
+                    <span className="mono">{idx.url}</span>
+                  </>
+                )}
                 {idx.public_key && <span className="pill ok">signed</span>}
                 {check && (
                   <span className={check.ok ? 'pill ok' : 'pill err'} title={check.message}>
@@ -371,7 +383,7 @@ export function PluginDiagnosticsTab({
                   </span>
                 )}
               </span>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {!local && <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <input
                     type="checkbox"
@@ -394,7 +406,7 @@ export function PluginDiagnosticsTab({
                     <Trash2 size={12} />
                   </button>
                 )}
-              </div>
+              </div>}
             </div>
           );
         })}

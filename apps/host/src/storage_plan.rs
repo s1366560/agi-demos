@@ -477,6 +477,9 @@ pub fn resolve_cloud_storage_plan(
     if rule_c {
         return Ok(CloudStoragePlan::ExplicitLocalLoopbackSqlite { graph_plan });
     }
+    if cli.local_market_dir.is_some() {
+        return Err("local market requires explicit loopback SQLite development mode".into());
+    }
 
     let database_url = env.database_url.clone().ok_or_else(|| {
         format!(

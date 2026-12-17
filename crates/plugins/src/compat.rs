@@ -65,7 +65,12 @@ impl Ord for SemVer {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                // Keep legacy non-SemVer suffixes ordered, but compare valid
+                // prerelease identifiers numerically just like the catalog.
+                (Some(a), Some(b)) => semver::Prerelease::new(a)
+                    .ok()
+                    .cmp(&semver::Prerelease::new(b).ok())
+                    .then_with(|| a.cmp(b)),
             })
     }
 }
@@ -301,6 +306,15 @@ pub fn current_host_platform() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prerelease_order_matches_the_local_catalog() {
+        let older = SemVer::parse("1.0.0-rc.2").unwrap();
+        let newer = SemVer::parse("1.0.0-rc.10").unwrap();
+        assert!(older < newer);
+        assert!(newer < SemVer::parse("1.0.0").unwrap());
+        assert_eq!(newer, SemVer::parse("1.0.0-rc.10+build.1").unwrap());
+    }
 
     #[test]
     fn semver_range_evaluation_handles_caret_tilde_and_compounds() {

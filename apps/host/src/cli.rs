@@ -45,6 +45,7 @@ pub struct HostCli {
     pub plugin_packages: Vec<PathBuf>,
     pub disable_external_plugins: bool,
     pub seed_plugins_dir: Option<PathBuf>,
+    pub local_market_dir: Option<PathBuf>,
     pub skip_default_plugins: bool,
 }
 
@@ -74,6 +75,9 @@ impl HostCli {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
         let mut skip_default_plugins = false;
+        let mut local_market_dir = std::env::var_os("AGISTACK_LOCAL_MARKET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
 
         let mut args = raw_args.into_iter().map(Into::into);
         while let Some(arg) = args.next() {
@@ -111,6 +115,9 @@ impl HostCli {
                     plugin_packages.push(PathBuf::from(args.next().unwrap_or_default()))
                 }
                 "--disable-external-plugins" => disable_external_plugins = true,
+                "--local-market-dir" => {
+                    local_market_dir = Some(PathBuf::from(args.next().unwrap_or_default()));
+                }
                 "--seed-plugins-dir" => {
                     if let Some(v) = args.next() {
                         seed_plugins_dir = Some(PathBuf::from(v));
@@ -134,6 +141,11 @@ impl HostCli {
             plugin_packages,
             disable_external_plugins,
             seed_plugins_dir,
+            local_market_dir: if disable_external_plugins {
+                None
+            } else {
+                local_market_dir
+            },
             skip_default_plugins,
         }
     }
@@ -142,6 +154,23 @@ impl HostCli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_market_uses_explicit_directory_and_respects_safe_mode() {
+        let args = [
+            "--profile",
+            "desktop",
+            "--local-market-dir",
+            "/tmp/local packages",
+        ];
+        let cli = HostCli::parse_from_args(args);
+        assert_eq!(
+            cli.local_market_dir,
+            Some(PathBuf::from("/tmp/local packages"))
+        );
+        let safe = HostCli::parse_from_args(args.into_iter().chain(["--disable-external-plugins"]));
+        assert!(safe.local_market_dir.is_none());
+    }
 
     #[test]
     fn parse_from_args_defaults_safe_mode_off() {

@@ -9,6 +9,7 @@ use crate::market_download::{
 };
 use transport::Fetch;
 
+pub(crate) mod local;
 pub(crate) mod npm;
 pub(crate) mod oci;
 pub(crate) mod output;

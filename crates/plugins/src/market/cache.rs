@@ -51,7 +51,12 @@ impl PluginMarketService {
         let cached = crate::agipkg::read_file(&path, MARKET_MAX_INDEX_BYTES as u64 * 4)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CachedIndexFile>(&bytes).ok())
-            .filter(|c| c.fetched_at_secs <= now && c.items.iter().all(|p| p.index_id == idx.id));
+            .filter(|c| {
+                c.fetched_at_secs <= now
+                    && c.items.iter().all(|p| {
+                        p.index_id == idx.id && crate::market_parsers::valid_remote_item(p)
+                    })
+            });
         if !refresh {
             if let Some(c) = cached
                 .as_ref()

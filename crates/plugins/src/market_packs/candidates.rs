@@ -36,7 +36,10 @@ impl<'a> Sources<'a> {
                 .seed_plugins_dir
                 .read()
                 .ok()
-                .and_then(|dir| dir.clone()),
+                .and_then(|dir| dir.clone())
+                // The development launcher can seed first boot from the local
+                // market. Online pack plans must not select those builds by ID.
+                .filter(|dir| !manager.market().is_local_dir(dir)),
             catalog: None,
             seed_manifests: None,
         }

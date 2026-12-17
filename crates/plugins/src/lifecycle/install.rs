@@ -19,7 +19,7 @@ use crate::fiber_bridge::{InstalledPackageState, PluginInstallRequest, PluginUpd
 use crate::log_store::InstalledVersionRecord;
 use crate::manager::PluginManager;
 use crate::manifest::{verify_package_entries, CompatibilityState, SemVer};
-use crate::market::read_package_readme;
+use crate::market::{read_package_readme, LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX};
 use crate::market_download::download_remote_archive;
 use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, TaskContext};
 
@@ -101,7 +101,17 @@ impl PluginManager {
         if spec.is_empty() {
             return Err("install spec must not be empty".into());
         }
-        let target_label = guess_plugin_id_from_spec(&spec);
+        let local_id = if spec.starts_with(LOCAL_SPEC_PREFIX) {
+            let (id, _) = self
+                .market()
+                .local_selection(&spec, expected_sha256.as_deref())?;
+            Some(id.to_owned())
+        } else {
+            None
+        };
+        let target_label = local_id
+            .clone()
+            .unwrap_or_else(|| guess_plugin_id_from_spec(&spec));
         let mgr = Arc::clone(self);
         let spec_for_task = spec.clone();
 
@@ -116,7 +126,9 @@ impl PluginManager {
                     &spec_for_task,
                     agipkg::InstallBinding {
                         expected_sha256: expected_sha256.as_deref(),
-                        update_id: None,
+                        // Enforce identity and downgrade checks even if a local
+                        // install races another task for the same plugin.
+                        update_id: local_id.as_deref(),
                     },
                     options,
                 )
@@ -155,7 +167,17 @@ impl PluginManager {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let spec = if let Some(ver) = target_ver {
+        let spec = if let Some(local) = update_req.local_spec {
+            let (id, version) = self
+                .market()
+                .local_selection(&local, update_req.expected_sha256.as_deref())?;
+            if id != pid || target_ver.is_some_and(|v| v != version) {
+                return Err("local market update target does not match selected release".into());
+            }
+            local
+        } else if preferred_index_id.as_deref() == Some(LOCAL_INDEX_ID) {
+            return Err("select and inspect a release in the local market before updating".into());
+        } else if let Some(ver) = target_ver {
             format!("{pid}@{ver}")
         } else if let Some(local) = source.strip_prefix("local:") {
             local.to_string()
@@ -321,12 +343,21 @@ impl PluginManager {
         let mut staging_guard = TempDirCleanup::new(staging_dir.clone());
 
         let mut download = None;
-        let local_src = if options.pinned_remote.is_some() {
+        let local_market = spec.starts_with(LOCAL_SPEC_PREFIX);
+        let local_src = if options.pinned_remote.is_some() || local_market {
             None
         } else {
             resolve_local_source(spec)?
         };
-        let source_label = if let Some(local_src) = local_src {
+        let source_label = if local_market {
+            ctx.report(
+                18,
+                "extracting",
+                Some("Verifying local market archive".into()),
+            );
+            self.stage_local_market(spec, &staging_dir).await?;
+            format!("market:{LOCAL_INDEX_ID}")
+        } else if let Some(local_src) = local_src {
             match local_src {
                 LocalPluginSource::Directory(local_path) => {
                     agipkg::copy_source(&local_path, &staging_dir)?;
@@ -502,7 +533,13 @@ impl PluginManager {
                 .ok()
                 .and_then(|l| l.packages.get(&manifest.id).cloned());
             if let Some(prev) = current_record {
-                if !options.force && prev.version == manifest.version && prev.sha256 == sha256 {
+                // Selecting the same bytes from another source changes which
+                // index may supply future updates.
+                if !options.force
+                    && prev.source == source_label
+                    && prev.version == manifest.version
+                    && prev.sha256 == sha256
+                {
                     drop(serial);
                     return Ok(TaskCompletion {
                         summary_line: Some(format!(
