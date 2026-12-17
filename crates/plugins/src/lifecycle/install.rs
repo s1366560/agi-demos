@@ -533,7 +533,13 @@ impl PluginManager {
                 .ok()
                 .and_then(|l| l.packages.get(&manifest.id).cloned());
             if let Some(prev) = current_record {
-                if !options.force && prev.version == manifest.version && prev.sha256 == sha256 {
+                // Selecting the same bytes from another source changes which
+                // index may supply future updates.
+                if !options.force
+                    && prev.source == source_label
+                    && prev.version == manifest.version
+                    && prev.sha256 == sha256
+                {
                     drop(serial);
                     return Ok(TaskCompletion {
                         summary_line: Some(format!(

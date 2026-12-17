@@ -7,7 +7,7 @@ import { prepareLocalMarket } from '../../scripts/plugin-local.mjs';
 import { randomSecret, waitUntil } from './lib/env.mjs';
 import { startHost, startHostExpectFailure } from './lib/host_process.mjs';
 import { api, indexId, localId, localProject } from './lib/local_market.mjs';
-import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
 test('local market cannot be exposed off loopback or enabled in safe mode', async () => {
   const env = { AGISTACK_LOCAL_MARKET_DIR: tmpdir() };
@@ -79,6 +79,44 @@ test('a fresh development profile seeds its dependencies and trusts a separately
   } finally {
     await host.stop();
   }
+});
+
+test('an identical local reinstall records its selected source and orders numeric prereleases', async t => {
+  const { kit, archives, publish } = localProject(t);
+  kit.trust(kit.options.dataDir, 'desktop');
+  const rc2 = '0.1.0-rc.2';
+  const rc10 = '0.1.0-rc.10';
+  publish(1, { version: rc2 });
+  const host = await startHost({ ...kit.options, extraArgs: ['--local-market-dir', archives] });
+  t.after(() => host.stop());
+  const file = join(archives, localId + '-' + rc2 + '.agipkg');
+  const first = await installLocalPluginAndWait(host, file, { acceptRisk: false });
+  assert.equal(first.status, 'done', first.error);
+  const select = async () => {
+    await host.json('POST', api + '/market/indexes/refresh', { json: { index_id: indexId } });
+    const result = await host.json('GET', api + '/market/search?index_id=' + indexId);
+    return result.items[0];
+  };
+  const update = async (item, expected) => {
+    const spec = item.install_spec;
+    const report = await host.json('POST', api + '/inspect', { json: { spec } });
+    const task = await host.json('POST', api + '/' + localId + '/update', {
+      json: { local_spec: spec, expected_sha256: report.package_sha256 },
+    });
+    const result = await host.pollPluginTask(task.id);
+    assert.equal(result.status, expected, result.error);
+    return result;
+  };
+  const previous = await select();
+  await update(previous, 'done');
+  const ledger = JSON.parse(readFileSync(join(host.dataDir, 'profiles/desktop/installed-versions.json')));
+  assert.equal(ledger.packages[localId].source, 'market:' + indexId);
+  publish(2, { version: rc10 });
+  const latest = await select();
+  assert.equal(latest.version, rc10);
+  assert.equal(latest.update_available, true);
+  await update(latest, 'done');
+  assert.match((await update(previous, 'failed')).error, /downgrade rejected/);
 });
 
 test('local market pins inspected archives, replaces the same version and restores failed updates', async t => {
