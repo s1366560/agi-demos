@@ -30,6 +30,18 @@ fn summary(def: WorkflowDefinition) -> WorkflowSummaryDto {
     }
 }
 
+fn ptc_step_output(res: &serde_json::Value) -> agistack_core::ports::CoreResult<String> {
+    res.get("output")
+        .filter(|_| res["is_error"] != true)
+        .map(|value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .ok_or_else(|| {
+            agistack_core::ports::CoreError::Tool("missing or failed program result".into())
+        })
+}
+
 struct EventBusWorkflowExecutor {
     host: ScopedHostApi,
     principal: PrincipalContext,
@@ -90,13 +102,7 @@ impl WorkflowExecutorPort for EventBusWorkflowExecutor {
             )
             .await
             .map_err(|e| agistack_core::ports::CoreError::Tool(e.to_string()))?;
-        res["output"]
-            .as_str()
-            .filter(|_| res["is_error"] != true)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                agistack_core::ports::CoreError::Tool("missing or failed program result".into())
-            })
+        ptc_step_output(&res)
     }
 
     fn request_gate_approval(&self, _session_id: &str, gate_id: &str, _prompt: &str) -> String {
@@ -366,5 +372,30 @@ impl PluginFactory for WorkflowsFactory {
             self.access.clone(),
             self.persistence.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptc_results_distinguish_json_null_from_absent_or_failed_output() {
+        for value in [
+            json!({"ok":true}),
+            json!([1, 2]),
+            json!(42),
+            json!(false),
+            json!(null),
+        ] {
+            let text = ptc_step_output(&json!({"output":value})).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+                value
+            );
+        }
+        assert_eq!(ptc_step_output(&json!({"output":"raw"})).unwrap(), "raw");
+        assert!(ptc_step_output(&json!({})).is_err());
+        assert!(ptc_step_output(&json!({"output":{},"is_error":true})).is_err());
     }
 }

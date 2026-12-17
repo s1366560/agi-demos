@@ -94,6 +94,15 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   const get = path => host.json('GET',api+path);
   const {session_id} = await host.createSession({title:'delivery'});
   const session='agent-runtime/sessions/'+session_id;
+  const workflows=api+'workflows/workflows';
+  await host.json('POST',workflows,{json:{id:'json-output',name:'Structured output',steps:[
+    {kind:'ptc_script',id:'object',source:'return {ok:true};'},
+    {kind:'ptc_script',id:'array',source:'return [42,false,null];'},
+    {kind:'ptc_script',id:'last',source:'return "done";'},
+  ]}});
+  const run=await host.json('POST',workflows+'/json-output/run',{json:{session_id}});
+  assert.equal(run.status,'completed',JSON.stringify(run.steps));
+  assert.deepEqual(run.steps.map(step=>step.output),['{"ok":true}','[42,false,null]','done']);
   await host.configureMockLlm(model);
   model.enqueueTurns([{toolCalls:[
     {id:'present',name:'present_deliverable',arguments:{kind:'report',title:'Report',content:'Package result'}},
