@@ -8,6 +8,8 @@ mod ports;
 #[cfg(feature = "in-host")]
 mod terminal_ws;
 #[cfg(feature = "in-host")]
+mod terminals;
+#[cfg(feature = "in-host")]
 pub mod workspace_sync;
 #[cfg(feature = "in-host")]
 pub use desktop::{DevWorkspaceFactory, DevWorkspacePlugin};

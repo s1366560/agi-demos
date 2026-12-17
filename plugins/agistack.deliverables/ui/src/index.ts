@@ -3,7 +3,7 @@ import { ChangesDeliverablesPanel } from './ChangesDeliverablesPanel';
 
 import './styles.css';
 export { DeliverablesProvider, useDeliverables } from './provider';
-export { ChangesReviewTab } from './ChangesReviewTab';
+export { ChangesReviewTab, ChangesTabSlot } from './ChangesReviewTab';
 export {
   ChangesDeliverablesPanel,
   ChangesDeliverablesPanel as default,

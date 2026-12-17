@@ -99,10 +99,10 @@ fn ui(dir: &Path, id: &str, standalone: bool) -> Result<(), String> {
             "@agistack/plugin-ui-sdk":env!("CARGO_PKG_VERSION"),
             "@agistack/ui-primitives":env!("CARGO_PKG_VERSION")
         },
-        "peerDependencies":{"react":"^19"},
+        "peerDependencies":{"react":"^19", "react-dom":"^19"},
         "devDependencies":{
             "@agistack/plugin-bundler":env!("CARGO_PKG_VERSION"), "vite":"^6",
-            "typescript":"^5.8", "@types/react":"^19"
+            "typescript":"^5.8", "@types/react":"^19", "@types/react-dom":"^19"
         }
     });
     write(dir, "ui/package.json", pkg.to_string())?;

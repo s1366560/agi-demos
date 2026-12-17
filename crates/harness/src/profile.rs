@@ -426,6 +426,7 @@ mod tests {
                 "agistack.llm-router",
                 "agistack.agent-runtime",
                 "agistack.tools-workspace",
+                "agistack.rightbar",
                 "agistack.dev-workspace",
             ]
         );
@@ -435,9 +436,17 @@ mod tests {
                 "agistack.llm-router",
                 "agistack.agent-runtime",
                 "agistack.tools-workspace",
+                "agistack.rightbar",
             ]
         );
-        assert_eq!(headless.default_plugins, cloud.default_plugins);
+        assert_eq!(
+            headless.default_plugins,
+            [
+                "agistack.llm-router",
+                "agistack.agent-runtime",
+                "agistack.tools-workspace"
+            ]
+        );
         assert_eq!(headless.sandbox.mode, "os_local");
     }
 

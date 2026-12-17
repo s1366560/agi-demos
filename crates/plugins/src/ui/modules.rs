@@ -163,7 +163,7 @@ impl PluginManager {
                 || manifest.ui.slots.iter().any(|s| {
                     s.renderer == PluginUiRenderer::ClientModule
                         && s.entry.as_deref() == Some(entry)
-                        && self.has_plugin_grant(id, &format!("ui:slot:{}", s.slot))
+                        && self.has_slot_grant(id, &s.slot)
                 })
         };
         for entry in entries(&manifest) {

@@ -49,7 +49,7 @@ test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async 
   const seeds = join(kit.stage, 'seeds');
   mkdirSync(seeds);
   const seed = id => join(seeds, 'agistack.' + id + '.agipkg');
-  for (const id of ['llm-router', 'agent-runtime']) copyFileSync(kit.pack(id), seed(id));
+  for (const id of ['llm-router', 'agent-runtime', 'rightbar']) copyFileSync(kit.pack(id), seed(id));
   const workspace = kit.pack('tools-workspace');
   const browser = await chromium.launch({
     headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }),
@@ -79,6 +79,7 @@ test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async 
     const state = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
     assert.equal(state.status, 'completed');
     assert.deepEqual(state.failed_plugins, {});
+    assert.ok(state.installed_plugins.includes('agistack.rightbar'));
   });
 
   await t.test('installs all three signed packages from a reviewed plan on an empty profile', async child => {

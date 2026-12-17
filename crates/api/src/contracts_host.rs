@@ -609,6 +609,9 @@ pub struct UiAssemblySlotDto {
     pub entry: Option<String>,
     pub export_name: Option<String>,
     pub match_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "import('./PluginUiTabSpec').PluginUiTabSpec")]
+    pub tab: Option<agistack_runtime::manifest::PluginUiTabSpec>,
     pub module_url: Option<String>,
     pub asset_url: Option<String>,
 }
@@ -630,6 +633,7 @@ impl From<UiAssemblySlot> for UiAssemblySlotDto {
             entry: s.slot.entry,
             export_name: s.slot.export_name,
             match_key: s.slot.match_key,
+            tab: s.slot.tab,
             module_url: s.module_url,
             asset_url: s.asset_url,
         }

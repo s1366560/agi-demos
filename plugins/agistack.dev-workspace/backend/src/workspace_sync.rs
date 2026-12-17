@@ -185,6 +185,25 @@ pub async fn session_roots<P: WorkspaceFolderPort>(
     sid: &str,
     create: bool,
 ) -> Result<Vec<PathBuf>, PluginHttpResponse> {
+    Ok(session_workspace::<P>(host, roots, principal, sid, create)
+        .await?
+        .roots)
+}
+
+pub(crate) struct SessionWorkspace {
+    pub roots: Vec<PathBuf>,
+    pub pinned: bool,
+    pub tenant_id: String,
+}
+
+/// Pinned sessions retain their own authorized mount across desktop switches.
+pub(crate) async fn session_workspace<P: WorkspaceFolderPort>(
+    host: &ScopedHostApi,
+    roots: Vec<PathBuf>,
+    principal: &PrincipalContext,
+    sid: &str,
+    create: bool,
+) -> Result<SessionWorkspace, PluginHttpResponse> {
     let scope = host
         .events_request_to(
             principal,
@@ -203,8 +222,8 @@ pub async fn session_roots<P: WorkspaceFolderPort>(
     let Some(primary) = roots.first() else {
         return Err(PluginHttpResponse::error(503, "workspace unavailable"));
     };
-    let selected = match scope.get("workspace_root") {
-        Some(Value::Null) => roots,
+    let (selected, pinned) = match scope.get("workspace_root") {
+        Some(Value::Null) => (roots, false),
         Some(Value::String(path)) => {
             let root = agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution_detailed(
                 std::path::Path::new(path),
@@ -213,12 +232,20 @@ pub async fn session_roots<P: WorkspaceFolderPort>(
                 false,
             )
             .map_err(|e| PluginHttpResponse::error(403, e.to_string()))?;
-            vec![root]
+            (vec![root], true)
         }
         _ => return Err(PluginHttpResponse::error(503, "session scope unavailable")),
     };
     for root in &selected {
         P::mounted(root).map_err(|e| PluginHttpResponse::error(403, e))?;
     }
-    Ok(selected)
+    let tenant_id = scope["tenant_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| PluginHttpResponse::error(503, "session owner unavailable"))?;
+    Ok(SessionWorkspace {
+        roots: selected,
+        pinned,
+        tenant_id: tenant_id.to_owned(),
+    })
 }

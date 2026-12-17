@@ -1,2 +1,2 @@
 export { TerminalWorkspacesPanel } from './TerminalWorkspacesPanel';
-export { TerminalDockTab } from './rightbar/TerminalDockTab';
+export { TerminalDockTab, TerminalTabSlot } from './rightbar/TerminalDockTab';

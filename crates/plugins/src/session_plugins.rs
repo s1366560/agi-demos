@@ -183,6 +183,13 @@ impl SessionDynamicPluginManager {
         if input.backend_js.is_none() && input.ui_slot.is_none() {
             return Err("session plugin must declare backend_js, ui_slot, or both".to_string());
         }
+        if input
+            .ui_slot
+            .as_ref()
+            .is_some_and(|s| agistack_runtime::manifest::is_sidebar_slot(&s.slot))
+        {
+            return Err("sidebar slots require an installed plugin with UI grants".into());
+        }
 
         let key = (tenant_id.to_string(), input.session_id.clone());
         let view = {

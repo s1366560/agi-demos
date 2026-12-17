@@ -1,7 +1,8 @@
 import type {
   ClientPluginProviderEntry, ClientPluginViewComponent, HeaderActionComponent, PluginSettingsActionComponent,
-  PluginSettingsViewComponent, PluginUiSdk, RightbarTabRegistration, SidebarWidgetEntry,
+  PluginSettingsViewComponent, PluginUiSdk, SidebarWidgetEntry,
 } from '@agistack/plugin-ui-sdk';
+import { scopedNavigation, type NavigationReader } from './rightbar/assembly';
 import { createUiServices } from '@/plugins/packages/uiServices';
 import { pluginRouteStream } from '@/services/pluginRouteStream';
 import { subscribePluginEvents, validateEventTopicPattern } from '@/services/hostEventStream';
@@ -29,6 +30,7 @@ export function disposePluginUiSdk(sdk: PluginUiSdk) {
 export function createPluginUiSdk(
   pluginId: string,
   opts: {
+    readNavigation?: NavigationReader;
     getPrincipal: () => PrincipalDto | null;
     getActivePlugins?: () => readonly string[];
     generation?: string;
@@ -117,6 +119,8 @@ export function createPluginUiSdk(
   };
   const sdk: PluginUiSdk = {
     pluginId, scope, commands,
+    rightbar: opts.readNavigation && scopedNavigation(pluginId, () => scope.getSnapshot().sessionId,
+      lifetime.signal, opts.readNavigation),
     routes: {
       stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal), opts.generation),
       url: (relativePath) => scopedUrl(pluginRouteUrl(pluginId, relativePath)),
@@ -175,7 +179,7 @@ export function createPluginUiSdk(
 }
 
 /**
- * Decoupled client-side view, sidebar widget, rightbar tab, settings view,
+ * Decoupled client-side view, sidebar widget, settings view,
  * settings action, and plugin provider registry mapping Schema v2 plugin/view
  * IDs to self-contained React components.
  */
@@ -183,7 +187,6 @@ class ClientPluginRegistry {
   private readonly headerActions = new Map<string, HeaderActionComponent>();
   private readonly views = new Map<string, ClientPluginViewComponent>();
   private readonly sidebarWidgets = new Map<string, SidebarWidgetEntry>();
-  private readonly rightbarTabs = new Map<string, RightbarTabRegistration>();
   private readonly settingsActions = new Map<string, PluginSettingsActionComponent>();
   private readonly settingsViews = new Map<string, PluginSettingsViewComponent>();
   private readonly providers = new Map<string, ClientPluginProviderEntry>();
@@ -249,26 +252,6 @@ class ClientPluginRegistry {
     return Array.from(this.sidebarWidgets.values())
       .filter((entry) => activeSet.has(entry.pluginId))
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
-  }
-
-  registerRightbarTab(entry: RightbarTabRegistration): () => void {
-    this.rightbarTabs.set(entry.kind, entry);
-    return () => {
-      if (this.rightbarTabs.get(entry.kind) === entry) {
-        this.rightbarTabs.delete(entry.kind);
-      }
-    };
-  }
-
-  getRightbarTab(kind: string): RightbarTabRegistration | undefined {
-    return this.rightbarTabs.get(kind);
-  }
-
-  getActiveRightbarTabs(activePlugins: string[]): RightbarTabRegistration[] {
-    const activeSet = new Set(activePlugins);
-    return Array.from(this.rightbarTabs.values())
-      .filter((entry) => activeSet.has(entry.pluginId))
-      .sort((a, b) => a.order - b.order || a.kind.localeCompare(b.kind));
   }
 
   registerSettingsAction(

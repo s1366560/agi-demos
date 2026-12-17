@@ -53,6 +53,7 @@ export interface PluginSlotProps<P = Record<string, unknown>> {
  * strictly through the Host Event Bus.
  */
 export interface PluginUiSdk {
+  readonly rightbar?: import('./rightbar').RightbarNavigation;
   readonly pluginId: string;
   readonly routes: {
     stream: <T = unknown>(relativePath: string, body: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<T>;
@@ -129,8 +130,9 @@ export interface HostViewContext {
   principal: PrincipalDto | null;
   sidebarOpen: boolean;
   rightbarOpen: boolean;
+  onToggleBottom?: () => void;
   onToggleSidebar: () => void;
-  onToggleRightbar: () => void;
+  onToggleRightbar?: () => void;
   onOpenFile: (path: string, line?: number) => void;
   onOpenChanges: (path?: string) => void;
   onOpenSettings: (category?: string, target?: PluginSettingsTarget) => void;
@@ -139,22 +141,6 @@ export interface HostViewContext {
   onNavigateView: (viewId: string) => void;
   onNotify: (message: string) => void;
   onAssemblyChanged: () => Promise<void>;
-}
-
-export interface RightbarTabRegistration {
-  pluginId: string;
-  kind: string;
-  titleKey: string;
-  descriptionKey?: string;
-  icon: string;
-  order: number;
-  multiple?: boolean;
-  component: React.ComponentType<{
-    sdk: PluginUiSdk;
-    host: HostViewContext;
-    params?: Record<string, unknown>;
-    revision: number;
-  }>;
 }
 
 export interface ClientPluginViewProps {

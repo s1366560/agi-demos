@@ -30,6 +30,7 @@ function checkTypes(entry) {
       '@agistack/plugin-contracts': [local('plugin-contracts/src/index.ts')],
       'react': [local('plugin-ui-sdk/node_modules/@types/react/index.d.ts')],
       'react/*': [local('plugin-ui-sdk/node_modules/@types/react/*')],
+      'react-dom': [local('plugin-ui-sdk/node_modules/@types/react-dom/index.d.ts')],
     } : undefined,
   });
   const diagnostics = ts.getPreEmitDiagnostics(program);

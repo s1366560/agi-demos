@@ -117,12 +117,57 @@ async function terminal(host, revision) {
   const socket = await connectRawWs(url,{headers:host.authHeaders()});
   try {
     socket.sendJson({type:'resize', cols:80, rows:24});
-    socket.sendJson({type:'input', data:'cat probe.txt\r'});
+    // The host has both credentials. Check presence without reading either value.
+    const clean = 'test -z "${AGISTACK_IPC_SECRET+x}${AGISTACK_BROWSER_BRIDGE_TOKEN+x}"';
+    socket.sendJson({type:'input', data:`sh -c '${clean} && cat probe.txt'\r`});
     await socket.waitForJson(frame => frame.type === 'output' && frame.data.includes('alpha-result'), 12000);
   } finally {
     await socket.close();
     await host.json('DELETE',workspace+'/terminals/'+term.terminal_id);
   }
+}
+
+async function sessionTerminals(host) {
+  const {session_id} = await host.createSession({title:'terminal A'});
+  const other = (await host.createSession({title:'terminal B'})).session_id;
+  const base = workspace+'/terminals';
+  const query = sid => '?session_id='+encodeURIComponent(sid);
+  const scope = query(session_id);
+  const term = await host.json('POST',base,{json:{session_id}});
+  const path = base+'/'+term.terminal_id;
+  const url = host.wsUrl+workspace+'/ws/terminals/'+term.terminal_id;
+  const connect = suffix => connectRawWs(url+suffix,{headers:host.authHeaders()});
+  try {
+    assert.equal(term.session_id,session_id);
+    const socket = await connect(scope);
+    try {
+      socket.sendJson({type:'resize',cols:91,rows:29});
+      socket.sendJson({type:'input',data:'cat probe.txt\r'});
+      await socket.waitForJson(frame => frame.type === 'output' && frame.data.includes('alpha-result'),12000);
+    } finally { await socket.close(); }
+    for (const mismatch of ['',query(other)]) {
+      assert.deepEqual(await host.json('GET',base+mismatch),[]);
+      assert.equal((await host.request('DELETE',path+mismatch)).status,404);
+      const denied = await connect(mismatch);
+      try {
+        await waitUntil(() => denied.isClosed(),{timeoutMs:5000});
+        assert.equal(denied.textFrames.length,0,'a denied socket must not replay scrollback');
+      } finally { await denied.close(); }
+    }
+    const [existing] = await host.json('GET',base+scope);
+    assert.equal(existing.terminal_id,term.terminal_id);
+    assert.deepEqual([existing.cols,existing.rows],[91,29]);
+    const restored = await connect(scope);
+    try {
+      await restored.waitForJson(frame => frame.type === 'output' && frame.data.includes('alpha-result'),5000);
+      const deleted = await host.json('DELETE',api+'agent-runtime/sessions/'+session_id);
+      assert.equal(deleted.deleted,true);
+      await waitUntil(() => restored.isClosed(),{timeoutMs:3000,label:'deleted session PTY disconnect'});
+      await host.createSession({session_id,title:'reused terminal session id'});
+      assert.deepEqual(await host.json('GET',base+scope),[]);
+    } finally { await restored.close(); }
+    assert.equal((await host.request('POST',base,{json:{session_id:'unknown-terminal-session'}})).status,404);
+  } finally { await host.request('DELETE',path+scope); }
 }
 
 test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t => {
@@ -198,6 +243,10 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   await terminal(host,current.revision);
   await kit.install(host,['llm-router','agent-runtime']);
   assert.equal((await host.configureMockLlm(mock)).ok,true);
+  await sessionTerminals(host);
+  const {session_id: browse} = await host.createSession({title:'Browse workspace'});
+  assert.equal((await host.request('GET',workspace+'/fs/list?session_id='+browse)).status,200);
+  assert.equal((await host.request('GET',workspace+'/fs/list?session_id=missing-browser-session')).status,404);
   const distilled = await distillSession(host,mock);
 
   async function turn(title,calls,workspace_root) {

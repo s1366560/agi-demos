@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workspace panels",
+    "description": "Arrange plugin tabs in the right sidebar, bottom panel and floating windows."
+  },
+  "ui": {}
+}

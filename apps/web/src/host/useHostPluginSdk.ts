@@ -8,6 +8,7 @@ export function useHostPluginSdk(
   active: string[], principal: PrincipalDto | null, navigate: (view: string) => void,
   notify: (message: string) => void, refresh: () => Promise<void>,
   versions?: Record<string, string>, sources?: ScopeSources,
+  readNavigation?: import('./rightbar/assembly').NavigationReader,
 ) {
   const state = useRef({ active, principal, navigate, notify, refresh });
   state.current = { active, principal, navigate, notify, refresh };
@@ -49,7 +50,7 @@ export function useHostPluginSdk(
     const existing = cache.get(keyFor(pluginId));
     if (existing) return existing;
     const sdk = createPluginUiSdk(pluginId, {
-      sources, generation: versions?.[pluginId],
+      sources, readNavigation, generation: versions?.[pluginId],
       getPrincipal: () => state.current.principal,
       getActivePlugins: () => state.current.active,
       navigate: view => state.current.navigate(view),
@@ -58,5 +59,5 @@ export function useHostPluginSdk(
     });
     cache.set(keyFor(pluginId), sdk);
     return sdk;
-  }, [cache, keyFor, versions, sources]);
+  }, [cache, keyFor, versions, sources, readNavigation]);
 }

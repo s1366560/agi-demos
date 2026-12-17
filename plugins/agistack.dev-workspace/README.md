@@ -28,6 +28,23 @@ before binding a handler. A package directory alone never enables a plugin.
   file tree, terminal and request lifecycle. A provider change retires the
   previous state. The host supplies the SDK, directory picker, workspace listeners and desktop bridge.
 
+## Terminal lifecycle
+
+The [terminal pool](backend/src/terminals.rs) groups PTYs by authenticated tenant,
+user and conversation. Send `session_id` in the request body for `POST /terminals`
+and as a query parameter on `GET /terminals`, `DELETE /terminals/{id}` and
+`/ws/terminals/{id}`. Omitting the ID selects a separate desktop pool for use
+without a conversation. A session-bound request must pass Agent Runtime
+authorization before the terminal is looked up or any output is replayed.
+Pinned sessions use their authorized directory. Other terminals follow the
+current desktop mounts.
+
+The bottom panel and the standalone terminal view offer explicit selection
+and creation. Hiding or closing a tab detaches its socket. Reopening a bound
+tab replays the live PTY's scrollback. A missing process stays offline until
+the user starts or selects a terminal. Ending a process, deleting its session
+or unloading the workspace plugin closes the associated PTYs.
+
 ## Migration boundary
 
 The `in-host` feature enables the scoped handlers. The standalone crate can test
@@ -48,6 +65,7 @@ cargo test -p agistack-host --bin agistack-host -- workspace
 pnpm --filter @agistack/dev-workspace-ui test
 pnpm --filter @agistack/dev-workspace-ui build
 cargo build --locked -p agistack-host
+node --test tests/e2e/plugin_workspace.mjs
 node --test --test-name-pattern=T1-MICRO-08 tests/e2e/tiers/tier1_sec_micro.test.mjs
 make test-plugin-clients
 ```

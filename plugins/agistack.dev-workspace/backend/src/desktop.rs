@@ -7,10 +7,9 @@ mod files;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use crate::{DesktopPort, TerminalPort};
-use agistack_dev_workspace_contracts::{
-    CreateDirectoryRequest, CreateTerminalRequest, CreateWorktreeRequest,
-};
+use crate::terminals::TerminalPool;
+use crate::DesktopPort;
+use agistack_dev_workspace_contracts::{CreateDirectoryRequest, CreateWorktreeRequest};
 use agistack_plugin_sdk::native::{
     route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, RuntimeError,
     RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
@@ -29,18 +28,16 @@ pub use agistack_dev_workspace_contracts::DEV_WORKSPACE_PLUGIN_ID;
 pub struct DevWorkspacePlugin<P: DesktopPort> {
     mutations: Arc<tokio::sync::Mutex<()>>,
     state: Arc<RwLock<WorkspaceRegistryState<P>>>,
-    terminals: P::Terminal,
+    terminals: TerminalPool<P>,
 }
 
 impl<P: DesktopPort> DevWorkspacePlugin<P> {
     pub fn new(workspace_root: PathBuf) -> Self {
         let registry = WorkspaceRegistryState::new(workspace_root, Vec::new(), Default::default());
-        let primary = registry.current_root().to_owned();
-        let active_roots = registry.active_roots();
-        let terminals = P::terminals(primary);
-        terminals.set_workspace_roots(active_roots);
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let terminals = TerminalPool::new(registry.active_roots(), mutations.clone());
         Self {
-            mutations: Arc::new(tokio::sync::Mutex::new(())),
+            mutations,
             state: Arc::new(RwLock::new(registry)),
             terminals,
         }
@@ -158,82 +155,7 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
             )?;
         }
         self.register_files(host)?;
-        {
-            let tm = self.terminals.clone();
-            host.routes_register(
-                "GET",
-                "/terminals",
-                route_handler(move |_| {
-                    let t = tm.clone();
-                    async move { PluginHttpResponse::ok_json(&t.list()) }
-                }),
-            )?;
-        }
-        {
-            let tm = self.terminals.clone();
-            let serial = self.mutations.clone();
-            host.routes_register(
-                "POST",
-                "/terminals",
-                route_handler(move |req| {
-                    let t = tm.clone();
-                    let serial = serial.clone();
-                    async move {
-                        let _guard = serial.lock().await;
-                        let body: CreateTerminalRequest = match req.json_body_or_default() {
-                            Ok(v) => v,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let ws = t.workspace_roots();
-                        let validated_cwd =
-                            match crate::filesystem::resolve_and_validate_terminal_cwd(
-                                &ws,
-                                body.cwd.as_deref(),
-                            ) {
-                                Ok(p) => p,
-                                Err((status, msg)) => {
-                                    return PluginHttpResponse::error(status, msg)
-                                }
-                            };
-                        let cwd_str = validated_cwd.to_string_lossy().into_owned();
-                        let cols = body.cols.unwrap_or(100);
-                        let rows = body.rows.unwrap_or(28);
-                        match t.spawn(&cwd_str, cols, rows) {
-                            Ok(info) => PluginHttpResponse::ok_json(&info),
-                            Err(e) => PluginHttpResponse::error(400, e.to_string()),
-                        }
-                    }
-                }),
-            )?;
-        }
-        {
-            let tm = self.terminals.clone();
-            host.routes_register(
-                "DELETE",
-                "/terminals/{id}",
-                route_handler(move |req| {
-                    let t = tm.clone();
-                    async move {
-                        let id = req.param("id").unwrap_or("");
-                        let closed = t.close(id);
-                        PluginHttpResponse::ok_json(&json!({ "terminal_id": id, "closed": closed }))
-                    }
-                }),
-            )?;
-        }
-
-        // Register transport-agnostic WebSocket PTY bridge via `ScopedHostApi::ws_register`.
-        crate::terminal_ws::register_terminal_ws_route(host, self.terminals.clone())?;
-
-        // Clean up all PTYs when plugin unloads.
-        {
-            let tm = self.terminals.clone();
-            host.on_dispose_sync(move || {
-                for info in tm.list() {
-                    tm.close(&info.terminal_id);
-                }
-            });
-        }
+        self.terminals.register(host)?;
         Ok(())
     }
 }

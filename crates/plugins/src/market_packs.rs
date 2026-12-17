@@ -124,9 +124,10 @@ const OFFICIAL_PACKS: &[PackDefinition] = &[
     PackDefinition {
         id: "developer-workstation",
         name: "Developer Workstation",
-        description: "Multi-folder workspace, Git diff review, plan mode, LSP intelligence, MCP client, and QuickJS PTC.",
+        description: "Workspace sidebar, multi-folder workspace, Git diff review, plan mode, LSP intelligence, MCP client, and QuickJS PTC.",
         category: "developer-tools",
         plugins: &[
+            "agistack.rightbar",
             "agistack.dev-workspace",
             "agistack.deliverables",
             "agistack.plan-todo",

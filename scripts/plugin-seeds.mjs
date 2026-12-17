@@ -11,12 +11,15 @@ try {
   const dataDir = join(dir,'data');
   const seedDir = join(dir,'archives');
   mkdirSync(seedDir);
-  for (const id of ['llm-router','agent-runtime','tools-workspace','dev-workspace']) {
+  // The profiles select which archives to install. Keep the optional panel
+  // providers available offline under the same temporary signing key.
+  const plugins = ['llm-router','agent-runtime','tools-workspace','rightbar','dev-workspace','deliverables','plan-todo'];
+  for (const id of plugins) {
     const archive = kit.pack(id);
     copyFileSync(archive,join(seedDir,basename(archive)));
   }
   for (const profile of ['cloud','desktop','headless','acp']) kit.trust(dataDir,profile);
-  console.log('Created isolated development profiles and four signed plugins in',dir);
+  console.log('Created isolated development profiles and',plugins.length,'signed plugins in',dir);
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   console.log('export AGISTACK_SEED_PLUGINS_DIR=' + quote(seedDir));
   console.log('export AGISTACK_DATA_DIR=' + quote(dataDir));

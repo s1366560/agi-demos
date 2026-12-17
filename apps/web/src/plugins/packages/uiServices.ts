@@ -3,7 +3,8 @@ import type { PluginScope, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import { activeSession } from '@agistack/agent-runtime-ui/scope';
 import { workspaceScope } from '@agistack/dev-workspace-ui/runtime';
-import { useRightbarStore } from '@/host/rightbar/dockStore';
+import type { NavigationReader } from '@/host/rightbar/assembly';
+import { fileResource } from './navigation';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
 import { fetchCapabilitiesStatus } from './capabilities';
@@ -25,6 +26,7 @@ function freeze(value: unknown): unknown {
 
 /** Only publish detached, plugin-owned projections. Never hand the stores to client modules. */
 export function createUiServices(pluginId: string, opts: {
+  readNavigation?: NavigationReader;
   sources?: ScopeSources;
   getActivePlugins?: () => readonly string[];
   getPrincipal: () => PrincipalDto | null;
@@ -91,8 +93,9 @@ export function createUiServices(pluginId: string, opts: {
   // Handlers expose fixed operations only. The providing route still checks RBAC and session access.
   const available = (name: string) => {
     if (lifetime.aborted || !active(pluginId)) return false;
-    if (pluginId === PLUGIN_IDS.PLAN_TODO && name === 'plan.open') return true;
-    if (pluginId === PLUGIN_IDS.DELIVERABLES && name === 'workspace.openFile') return active(PLUGIN_IDS.DEV_WORKSPACE);
+    if (pluginId === PLUGIN_IDS.PLAN_TODO && name === 'plan.open') return !!opts.readNavigation?.();
+    if ((pluginId === PLUGIN_IDS.DELIVERABLES || pluginId === PLUGIN_IDS.PLAN_TODO || pluginId === PLUGIN_IDS.DEV_WORKSPACE)
+      && name === 'workspace.openFile') return active(PLUGIN_IDS.DEV_WORKSPACE) && !!opts.readNavigation?.();
     if (name === 'capabilities.status') return reportsCapabilities;
     if (pluginId !== PLUGIN_IDS.OBSERVABILITY) return false;
     const permissions = opts.getPrincipal()?.permissions ?? [];
@@ -113,17 +116,16 @@ export function createUiServices(pluginId: string, opts: {
         if (!available(name) || scope.getSnapshot().sessionId !== sessionId) throw new Error('Command unavailable');
         return result;
       }
+      const binding = opts.readNavigation?.();
+      if (!binding || binding.sessionId !== sessionId) throw new Error('Inactive navigation scope');
       if (name === 'plan.open') {
-        useRightbarStore.getState().openTab(sessionId ?? 'default', {
-          id: 'tab:plan', kind: 'plan', title: 'Plan', closable: true,
-        });
+        if (!binding.nav.openTab({ entryId: pluginId + ':plan' })) throw new Error('Plan unavailable');
         return undefined as T;
       }
-      if (name === 'workspace.openFile' && typeof args?.path === 'string' && typeof args.folderRoot === 'string') {
-        useRightbarStore.getState().openTab(sessionId ?? 'default', {
-          id: 'tab:files', kind: 'files', title: args.path.split(/[\\/]/).pop() || args.path,
-          closable: false, params: { path: args.path, folderRoot: args.folderRoot },
-        });
+      if (name === 'workspace.openFile' && typeof args?.path === 'string') {
+        const spec = fileResource(workspaceSource, args.path, typeof args.line === 'number' ? args.line : undefined,
+          typeof args.folderRoot === 'string' ? args.folderRoot : undefined);
+        if (!binding.nav.openResource(spec)) throw new Error('File preview unavailable');
         return undefined as T;
       }
       throw new Error('Command unavailable');

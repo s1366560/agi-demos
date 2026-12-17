@@ -25,10 +25,40 @@ pub struct TerminalSessionInfo {
     pub alive: bool,
 }
 
+/// Publish and attach share one lock so each chunk belongs to either the
+/// subscriber's replay or its live stream, even during a busy reconnect.
+struct TerminalOutput {
+    scrollback: Mutex<Vec<u8>>,
+    live: broadcast::Sender<Vec<u8>>,
+}
+
+impl TerminalOutput {
+    fn new() -> Self {
+        Self {
+            scrollback: Mutex::new(Vec::new()),
+            live: broadcast::channel(512).0,
+        }
+    }
+
+    fn publish(&self, chunk: &[u8]) {
+        let mut replay = self.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        replay.extend_from_slice(chunk);
+        if replay.len() > MAX_SCROLLBACK_BYTES {
+            let drain = replay.len() - MAX_SCROLLBACK_BYTES;
+            replay.drain(..drain);
+        }
+        let _ = self.live.send(chunk.to_vec());
+    }
+
+    fn subscribe(&self) -> (Vec<u8>, broadcast::Receiver<Vec<u8>>) {
+        let replay = self.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        (replay.clone(), self.live.subscribe())
+    }
+}
+
 struct TerminalInstance {
     info: RwLock<TerminalSessionInfo>,
-    scrollback: Arc<Mutex<Vec<u8>>>,
-    output_tx: broadcast::Sender<Vec<u8>>,
+    output: Arc<TerminalOutput>,
     writer: Arc<Mutex<std::fs::File>>,
     #[cfg(unix)]
     master_fd: std::os::fd::RawFd,
@@ -100,13 +130,6 @@ impl TerminalInstance {
                 alive: false,
             }
         }
-    }
-
-    fn scrollback_bytes(&self) -> Vec<u8> {
-        self.scrollback
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
     }
 }
 
@@ -193,7 +216,7 @@ impl TerminalManager {
     pub fn subscribe(&self, terminal_id: &str) -> Option<(Vec<u8>, broadcast::Receiver<Vec<u8>>)> {
         let guard = self.sessions.read().ok()?;
         let inst = guard.get(terminal_id)?;
-        Some((inst.scrollback_bytes(), inst.output_tx.subscribe()))
+        Some(inst.output.subscribe())
     }
 
     pub fn write_input(&self, terminal_id: &str, data: &[u8]) -> CoreResult<()> {
@@ -313,7 +336,14 @@ fn spawn_pty_instance(
     let slave_raw = slave_in.as_raw_fd();
 
     let mut cmd = Command::new(&shell);
+    // Preserve the user's shell environment without handing the child any
+    // host-owned AGISTACK credentials (including the desktop IPC secret).
     cmd.current_dir(&cwd)
+        .env_clear()
+        .envs(
+            std::env::vars_os()
+                .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"AGISTACK_")),
+        )
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave_in))
         .stdout(Stdio::from(slave_out))
@@ -336,11 +366,8 @@ fn spawn_pty_instance(
         .try_clone()
         .map_err(|e| CoreError::Tool(format!("clone pty master reader: {e}")))?;
     let raw_master = master_file.as_raw_fd();
-    let (output_tx, _) = broadcast::channel::<Vec<u8>>(512);
-    let scrollback = Arc::new(Mutex::new(Vec::<u8>::new()));
-
-    let tx_bg = output_tx.clone();
-    let sb_bg = Arc::clone(&scrollback);
+    let output = Arc::new(TerminalOutput::new());
+    let writer = Arc::clone(&output);
     std::thread::Builder::new()
         .name(format!("pty-read-{terminal_id}"))
         .spawn(move || {
@@ -348,17 +375,7 @@ fn spawn_pty_instance(
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(n) => {
-                        let chunk = buf[..n].to_vec();
-                        if let Ok(mut sb) = sb_bg.lock() {
-                            sb.extend_from_slice(&chunk);
-                            if sb.len() > MAX_SCROLLBACK_BYTES {
-                                let drain = sb.len() - MAX_SCROLLBACK_BYTES;
-                                sb.drain(..drain);
-                            }
-                        }
-                        let _ = tx_bg.send(chunk);
-                    }
+                    Ok(n) => writer.publish(&buf[..n]),
                     Err(_) => break,
                 }
             }
@@ -375,8 +392,7 @@ fn spawn_pty_instance(
             created_at_ms: Utc::now().timestamp_millis(),
             alive: true,
         }),
-        scrollback,
-        output_tx,
+        output,
         writer: Arc::new(Mutex::new(master_file)),
         master_fd: raw_master,
         child: Arc::new(Mutex::new(child)),
@@ -387,6 +403,27 @@ fn spawn_pty_instance(
 mod tests {
     use super::*;
 
+    #[test]
+    fn reconnect_during_output_replays_and_streams_every_chunk_once() {
+        let output = TerminalOutput::new();
+        output.publish(&[0]);
+        let readers = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 1..255 {
+                    output.publish(&[n]);
+                }
+            });
+            (0..32).map(|_| output.subscribe()).collect::<Vec<_>>()
+        });
+        output.publish(&[255]);
+        for (mut bytes, mut live) in readers {
+            while let Ok(chunk) = live.try_recv() {
+                bytes.extend(chunk);
+            }
+            assert_eq!(bytes, (0..=255).collect::<Vec<_>>());
+        }
+    }
+
     #[tokio::test]
     async fn unix_pty_spawns_runs_command_and_closes_cleanly() {
         let dir = std::env::temp_dir();
@@ -394,7 +431,12 @@ mod tests {
         let info = mgr.spawn(None, 80, 24).expect("spawn pty");
         let (_, mut rx) = mgr.subscribe(&info.terminal_id).expect("subscribe");
 
-        mgr.write_input(&info.terminal_id, b"echo AGI_PTY_OK\n")
+        // Split the marker so echoed input cannot satisfy the output assertion.
+        let probe = concat!(
+            "sh -c 'if test -z \"${AGISTACK_IPC_SECRET+x}${AGISTACK_BROWSER_BRIDGE_TOKEN+x}\"; ",
+            "then result=OK; else result=UNSAFE; fi; printf \"AGI_PTY_%s\\n\" \"$result\"'\n",
+        );
+        mgr.write_input(&info.terminal_id, probe.as_bytes())
             .expect("write input");
 
         let mut collected = String::new();
@@ -403,7 +445,7 @@ mod tests {
             match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
                 Ok(Ok(bytes)) => {
                     collected.push_str(&String::from_utf8_lossy(&bytes));
-                    if collected.contains("AGI_PTY_OK") {
+                    if collected.contains("AGI_PTY_OK") || collected.contains("AGI_PTY_UNSAFE") {
                         break;
                     }
                 }
@@ -411,8 +453,12 @@ mod tests {
             }
         }
         assert!(
+            !collected.contains("AGI_PTY_UNSAFE"),
+            "PTY inherited host credentials"
+        );
+        assert!(
             collected.contains("AGI_PTY_OK"),
-            "expected PTY output to include marker, got: {collected:?}"
+            "PTY output marker missing"
         );
         mgr.resize(&info.terminal_id, 120, 40).expect("resize");
         assert!(mgr.close(&info.terminal_id));

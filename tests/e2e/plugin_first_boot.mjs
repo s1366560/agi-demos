@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync} from 'node:fs';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import test from 'node:test';
 import {assertBinaryExists, DEFAULT_TIMEOUT_MS, randomSecret, waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
@@ -14,7 +14,8 @@ const root = '/api/v1/plugins';
 const bootstrap = root + '/bootstrap';
 const tasks = root + '/tasks';
 const core = ['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace'];
-const desktop = [...core,'agistack.dev-workspace'];
+const cloud = [...core,'agistack.rightbar'];
+const desktop = [...cloud,'agistack.dev-workspace'];
 const agent = '/api/v1/p/agistack.agent-runtime';
 
 async function settled(host, auth) {
@@ -29,8 +30,8 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
   t.after(() => kit.cleanup());
   const seeds = join(kit.stage,'seeds');
   mkdirSync(seeds);
-  const seed = id => join(seeds, id + '-0.2.1.agipkg');
   const source = id => kit.pack(id.slice('agistack.'.length));
+  const seed = id => join(seeds, basename(source(id)));
   for (const id of desktop) copyFileSync(source(id), seed(id));
   const opts = {...kit.options,extraArgs:['--seed-plugins-dir',seeds]};
   const {dataDir,workspaceDir,env} = opts;
@@ -55,7 +56,7 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
     cpSync(seeds,recovery,{recursive:true});
     const recoveryOpts = {...opts,extraArgs:['--seed-plugins-dir',recovery]};
     const target = core[2];
-    const damaged = join(recovery,target+'-0.2.1.agipkg');
+    const damaged = join(recovery,basename(source(target)));
     copyFileSync(source(core[0]),damaged);
     for (let restart=0; restart<2; restart++) {
       const host = await startHost(recoveryOpts);
@@ -76,6 +77,10 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
         assert.equal((await host.json('GET',tasks)).length,before+1);
         assert.deepEqual({current_plugin:null,...recovered},diskState('desktop'));
         assert.equal((await host.request('GET',agent+'/sessions')).status,200);
+        const {slots} = await host.json('GET','/api/v1/ui/assembly');
+        const files = slots.find(s=>s.plugin_id==='agistack.dev-workspace' && s.slot==='rightbar.tab.body' && s.id==='files');
+        assert.ok(files?.module_url && files.tab.locations.includes('right'));
+        assert.ok(slots.some(s=>s.plugin_id==='agistack.rightbar' && s.slot==='workspace.bottom' && s.module_url));
         const del = await host.json('DELETE',root+'/agistack.dev-workspace');
         assert.equal((await host.pollPluginTask(del.id)).status,'done');
       } finally { await host.stop(); }
@@ -126,15 +131,18 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
     } finally { await restarted.stop(); }
   });
 
-  await t.test('Cloud installs core only and denies tenant members access to provisioning',async child=>{
+  await t.test('Cloud installs the UI without desktop tools and denies members access to provisioning',async child=>{
     kit.trust(dataDir,'cloud');
     const {host,adminAuth} = await startCloudWithSuperadmin(child,{
       adminPassword: randomSecret()+'!Aa',hostOpts:{...opts,profile:'cloud'},
     });
     const state = await settled(host,adminAuth);
-    assert.deepEqual(state.installed_plugins,core);
+    assert.deepEqual(state.installed_plugins,cloud);
     assert.ok(state.completed);
     const {member} = await provisionTenantActors(host,adminAuth,{tenantId:'second',tenantName:'Second'});
+    const {slots} = await host.json('GET','/api/v1/ui/assembly',{auth:member.auth});
+    assert.ok(slots.some(s=>s.plugin_id==='agistack.rightbar' && s.slot==='workspace.rightbar' && s.module_url));
+    assert.ok(!slots.some(s=>s.plugin_id==='agistack.dev-workspace'));
     for (const [method,path,json] of [['GET',bootstrap],['POST',bootstrap+'/retry'],['GET',root+'/market/packs'],
       ['POST',root+'/market/plan',{specs:core}],['POST',root+'/install/batch',{specs:core,plan_sha256:'0'.repeat(64)}]]) {
       assert.equal((await host.request(method,path,{auth:member.auth,json})).status,403,path);

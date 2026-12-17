@@ -97,8 +97,13 @@ export async function exerciseSettings(page, app) {
   assert.equal(await modal.getByTestId('llm-tab-network').count(),0);
   await capture(page, profile + '-model');
   await modal.getByTestId('llm-advanced').click();
-  await modal.getByTestId('llm-tab-network').click();
-  await modal.getByTestId('llm-tab-network').waitFor({timeout:5000});
+  assert.equal(await modal.getByTestId('llm-tab-network').count(), 0);
+  await modal.getByTestId('settings-cat-network').click();
+  const policy = modal.getByTestId('network-security-pane');
+  const unrestricted = policy.getByTestId('network-mode-unrestricted');
+  await unrestricted.waitFor({timeout:5000});
+  assert.equal(await unrestricted.getAttribute('aria-checked'), 'true');
+  await capture(page, profile + '-network');
   await page.keyboard.press('Escape');
   await page.getByTestId('open-bot-workspace').click({timeout:5000});
   const bot = page.locator('dialog.standalone-view[open]');

@@ -34,6 +34,7 @@ export const EN_DICTIONARY = {
   'shell.brand': 'AGI Stack',
   'shell.collapseSidebar': 'Collapse sidebar',
   'shell.openSidebar': 'Open sidebar',
+  'shell.toggleBottom': 'Toggle bottom panel',
   'shell.openRightSidebar': 'Toggle right sidebar',
   'shell.commandPalette': 'Command Palette',
   'shell.searchPlaceholder': 'Search sessions...',
@@ -48,6 +49,7 @@ export const EN_DICTIONARY = {
   'shell.online': 'online',
   'shell.offline': 'offline',
   'shell.noActiveView': 'No active view selected. Enable or install plugins in the Plugin Hub.',
+  'shell.panelUnavailable': 'This tab is unavailable. Check the workspace panels and the plugin providing the tab.',
   'shell.viewIsolated': 'Plugin View Isolated',
 
   // Right Sidebar

@@ -34,6 +34,29 @@ cmp dist/acme.hello-0.1.0.agipkg repeat/acme.hello-0.1.0.agipkg
 
 已有构建流程可用 `plugin pack <dir> --prebuilt --out-dir <dir>` 导入独立的发布目录。输入使用 `agistack-plugin.json` 和已构建的 `backend/`、`ui/` 等资源。只放可发布文件，输出目录置于输入之外。已有签名、摘要、制品元数据和外部字节码会被拒绝。该模式不会检查 TypeScript 源码或运行 Rust 构建，调用方负责原始项目的检查。包上限 64 MiB，单个文件上限 16 MiB。
 
+## 在工作区添加标签
+
+Schema 2.1 插件可以在 `agistack-plugin.toml` 中声明一个标签。把以下权限合并到已有的 `permissions.required`，从 `ui/src/index.tsx` 导出 `Notes` 组件。组件可通过 `PluginSlotProps<RightbarTabProps>` 访问当前会话、可见状态和标签参数。
+
+```toml
+[permissions]
+required = ["ui:client_module", "ui:slot:rightbar.tab.body"]
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "notes"
+title = "Notes"
+scope = "session"
+renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "Notes"
+tab = { locations = ["right", "bottom", "float"], keep_mounted = true }
+```
+
+`scope = "session"` 要求先选择会话。允许在未选中会话时使用的标签可声明 `session_maybe`。`tab = {}` 默认只在右栏打开一个实例。设置 `multiple = true` 可打开多个实例。设置 `default_location` 时应将该位置列入 `locations`。省略整个 `tab` 会保留旧插槽行为，开始页不添加入口。
+
+可选的 `rightbar.tab.title` 和 `rightbar.guide` 分别控制标签标题和开始页说明，需单独授权，并与本插件的标签主体使用相同的 `id` 和 `scope`。替换布局可贡献根插槽 `workspace.rightbar`，如需底栏则在同一插件声明 `workspace.bottom`。可参考[默认布局](../plugins/agistack.rightbar/)和[第三方标签与替换布局的签名包测试](../tests/e2e/plugin_rightbar.mjs)。
+
 ## 本地调试
 
 在同一台机器启动测试宿主。将测试宿主颁发的凭据经进程环境 `AGISTACK_API_TOKEN` 提供给 CLI，避免在命令参数、项目文件或日志中放入凭据。以下命令仅适用于可丢弃的本地开发环境。
@@ -74,12 +97,18 @@ agistack-host plugin verify "$pkg" --trusted-keys trusted-keys.json
 
 ### 首次安装
 
-`default_plugins` 定义首次安装的包。Cloud、Headless 和 ACP 安装 `agistack.llm-router`、`agistack.agent-runtime` 和 `agistack.tools-workspace`。Desktop 还安装 `agistack.dev-workspace`。Cloud 与 Desktop 在后台执行，Headless 与 ACP 等待安装完成后再接受首个请求。
+`default_plugins` 定义首次安装的包。所有 Profile 都安装 `agistack.llm-router`、`agistack.agent-runtime` 和 `agistack.tools-workspace`。Cloud 和 Desktop 在后台安装这些包及 `agistack.rightbar`，Desktop 还安装 `agistack.dev-workspace`。Headless 与 ACP 等待安装完成后再接受首个请求。已有 Profile 可在市场单独安装侧栏，也可选择 Developer Workstation 组合包。文件、终端、变更和计划标签需要相应的业务插件声明入口，已安装旧包需单独升级。
 
 1. 用 `--seed-plugins-dir <路径>` 或环境变量 `AGISTACK_SEED_PLUGINS_DIR` 指向宿主可读的签名制品目录，启动参数优先。先匹配 `<id>.agipkg`，否则选择 `<id>-<版本>.agipkg` 中最高的稳定语义版本。只有缺包时才访问内置官方签名索引。已找到的包校验失败会直接报错。
-2. 仓库开发可运行 `make plugin-seeds`，按输出设置两个临时目录变量并选择 Cloud 或 Desktop 启动命令。该目标构建四个签名包，仅将临时发布者公钥写入新目录的各个 Profile。结束时删除临时私钥。需要脱机首装时请备齐对应 Profile 所需的所有包。
+2. 仓库开发可运行 `make plugin-seeds`，按输出设置两个临时目录变量并选择 Cloud 或 Desktop 启动命令。该目标构建七个签名包，仅将临时发布者公钥写入新目录的各个 Profile。开发用的制品目录还包含可选的变更和计划插件，可在插件管理页通过制品路径安装。结束时删除临时私钥。需要脱机首装时请备齐对应 Profile 所需的所有包。
 3. 已有安装目录、配置补丁或版本记录的 Profile 不自动补装。首次安装状态保存在 `<data-dir>/profiles/<profile>/.bootstrap-state.json`，中断后从未成功的步骤继续。管理员通过 `GET /api/v1/plugins/bootstrap` 查询进度，修复错误后通过 `POST /api/v1/plugins/bootstrap/retry` 重试。已成功的步骤在用户停用、卸载后不会重做。
 4. `--skip-default-plugins` 仅跳过本次自动安装。显式传入 `--plugin-package` 时也跳过默认列表。安全模式 `--disable-external-plugins` 同时禁止启动补装、首装重试和市场批量安装。这些选项不会清除先前进度。
+
+### 升级已有工作区
+
+1. 使用同一次构建的宿主、Web 客户端和可信签名包。先在插件管理页更新已使用的业务插件。此版本的 `agistack.dev-workspace` 和 `agistack.plan-todo` 变更了授权声明，新宿主会跳过与服务契约不匹配的 0.2.1 包。若已安装列表中没有旧包，直接安装相应的 0.2.2 制品即可。保留原 Profile 和配置。
+2. 安装并启用 `agistack.rightbar`。文件和终端由 `agistack.dev-workspace` 提供，变更由 `agistack.deliverables` 提供，计划由 `agistack.plan-todo` 提供。这三个业务插件从 0.2.2 版开始提供标签。聊天页的底部面板按钮需要 `agistack.agent-runtime` 0.2.3 或更新版本。未安装的业务插件不会占用开始页。终端在用户请求创建时启动。
+3. 在聊天页按 **Cmd/Ctrl+Alt+B** 打开右栏。替换布局时启用新布局并停用原布局。如果两者同时启用，按根插槽的 `order` 从小到大选择，数值相同时按完整 ID 排序。停用所有布局后仍可使用聊天。关闭终端标签会保留进程，点击终端中的终止按钮或删除所属会话会结束进程。
 
 ### 无 HTTP 的启动补装
 
@@ -88,8 +117,8 @@ agistack-host plugin verify "$pkg" --trusted-keys trusted-keys.json
 ```sh
 LLM_PROVIDER=local LLM_MODEL=echo AGISTACK_MODELS_DEV_OFFLINE=1 agistack-host \
   --profile headless --data-dir ./local-data --workspace "$PWD" \
-  --plugin-package ./dist/agistack.llm-router-0.2.1.agipkg \
-  --plugin-package ./dist/agistack.agent-runtime-0.2.1.agipkg \
+  --plugin-package ./dist/agistack.llm-router-0.2.3.agipkg \
+  --plugin-package ./dist/agistack.agent-runtime-0.2.3.agipkg \
   --prompt "Hello"
 ```
 

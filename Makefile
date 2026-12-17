@@ -86,7 +86,7 @@ test-plugin-clients:
 	cargo build --locked -p agistack-host
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
-	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_first_boot_ui.mjs
+	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs
 
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs
