@@ -123,6 +123,7 @@ impl Account {
     fn revoke_memory(&mut self, bot_id: &str, memory_id: &str, version: u32) {
         let cutoff = self.tick();
         self.memories.entry(bot_id.into()).or_default().cutoff = cutoff;
+        self.missions.remove(&bot(bot_id));
         // Source jobs carry the excerpt even before their first call. This
         // includes repeated saves and historical rows without a source pin.
         // Other queued jobs can simply re-read the current grants.

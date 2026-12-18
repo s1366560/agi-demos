@@ -298,13 +298,16 @@ impl Runtime {
                 if !followup && job.task.state == BotState::Accepted {
                     a.emit(&mut job, BotKind::Accepted, "")
                 }
+                let record_mission = job.task.memory_receipt.is_none();
                 a.save(job);
-                a.record_mission_requirement(
-                    &m.conversation_id,
-                    Some(m.message_id.clone()),
-                    &m.text,
-                    !followup,
-                );
+                if record_mission {
+                    a.record_mission_requirement(
+                        &m.conversation_id,
+                        Some(m.message_id.clone()),
+                        &m.text,
+                        !followup,
+                    );
+                }
                 a.receipts
                     .insert(m.message_id.clone(), (digest.clone(), receipt.clone()));
                 Ok(receipt)
