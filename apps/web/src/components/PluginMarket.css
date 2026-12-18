@@ -1,0 +1,216 @@
+.plugin-market {
+  container: market / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.market-search {
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+
+.market-search > fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.market-query {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.market-query input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--text-primary);
+  background: transparent;
+  font-size: 14px;
+  border: none;
+  outline: none;
+}
+
+.market-query input::placeholder {
+  color: var(--text-secondary);
+}
+
+.market-query input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.market-search:has(.market-query input:focus) {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+
+.market-query .btn.primary {
+  gap: 10px;
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .market-query .btn.primary:disabled svg {
+    animation: market-search-spin 900ms linear infinite;
+  }
+}
+
+@keyframes market-search-spin {
+  to { transform: rotate(360deg); }
+}
+
+.market-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.market-selects {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.market-select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.market-select svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.market-select svg:last-child {
+  left: auto;
+  right: 9px;
+}
+
+.market-select .select-input {
+  appearance: none;
+  field-sizing: content;
+  min-width: 0;
+  max-width: 240px;
+  padding: 0 30px 0 32px;
+  border-radius: var(--radius-sm);
+  text-overflow: ellipsis;
+}
+
+.market-select .select-input:not(:has(option:first-child:checked)) {
+  border-color: var(--border-focus);
+  font-weight: 500;
+}
+
+.market-select .select-input:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-control-hover);
+}
+
+.market-select .select-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+
+.market-filters .toggle-switch {
+  margin-left: 10px;
+  min-height: 32px;
+  white-space: nowrap;
+}
+
+.market-filters .btn {
+  margin-left: auto;
+}
+
+.market-results-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin-bottom: -6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plugin-market .panel-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.plugin-market .panel-grid .pill {
+  flex-shrink: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+@container market (max-width: 860px) {
+  .market-filters {
+    flex-wrap: wrap;
+  }
+
+  .market-selects {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    flex-basis: 100%;
+  }
+
+  .market-select .select-input {
+    width: 100%;
+    max-width: none;
+  }
+
+  .market-filters .toggle-switch {
+    margin-left: 0;
+  }
+}
+
+@container market (max-width: 630px) {
+  .market-selects {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .market-select:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .market-query {
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .market-select .select-input,
+  .market-query .btn.primary {
+    height: 36px;
+  }
+}
+
+@container market (max-width: 385px) {
+  .market-select svg:first-child,
+  .market-query .btn.primary svg {
+    display: none;
+  }
+
+  .market-select .select-input {
+    padding-left: 10px;
+  }
+
+  .market-filters,
+  .market-filters .btn,
+  .market-query .btn.primary {
+    padding-inline: 8px;
+  }
+}

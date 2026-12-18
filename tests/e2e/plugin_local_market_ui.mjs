@@ -43,7 +43,7 @@ async function exercise(page, publish) {
     assert.match(body.local_spec ?? body.spec, /^local-market:demo\.local-market@0\.1\.0#[a-f0-9]{64}$/);
     assert.match(body.expected_sha256, /^[a-f0-9]{64}$/);
     const task = await res.json();
-    await page.getByTestId('plugin-task-' + task.id).getByText(/^done \(100%\)$/).waitFor();
+    await page.getByTestId('plugin-task-' + task.id).getByText(/^(done \(100%\)|已完成（100%）)$/).waitFor();
     await page.getByTestId('nav-view-' + localId + ':hello').click();
     await page.getByTestId('local-market-active').filter({hasText:'Revision ' + revision}).waitFor();
     return body.expected_sha256;

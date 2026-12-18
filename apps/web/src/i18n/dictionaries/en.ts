@@ -1,3 +1,8 @@
+import { pluginAuditEn } from './pluginAudit';
+import { pluginHubEn } from './pluginHub';
+import { pluginInstalledEn } from './pluginInstalled';
+import { pluginMarketEn } from './pluginMarket';
+import { pluginTasksEn } from './pluginTasks';
 import { en as DeliverablesEn } from '@agistack/deliverables-ui/locale';
 import { en as PlanTodoEn } from '@agistack/plan-todo-ui/locale';
 import { en as AgentRuntimeEn } from '@agistack/agent-runtime-ui/locale';
@@ -9,6 +14,11 @@ export const EN_DICTIONARY = {
   ...AgentRuntimeEn,
   ...DevWorkspaceEn,
   ...LlmRouterEn,
+  ...pluginAuditEn,
+  ...pluginHubEn,
+  ...pluginInstalledEn,
+  ...pluginMarketEn,
+  ...pluginTasksEn,
   // Common & Host shell
   'common.close': 'Close',
   'common.cancel': 'Cancel',
@@ -32,6 +42,7 @@ export const EN_DICTIONARY = {
 
   // Navigation & Host Shell
   'shell.brand': 'AGI Stack',
+  'shell.windowTitle': 'AGI Stack — Unified Agent Runtime',
   'shell.collapseSidebar': 'Collapse sidebar',
   'shell.openSidebar': 'Open sidebar',
   'shell.toggleBottom': 'Toggle bottom panel',
@@ -148,6 +159,18 @@ export const EN_DICTIONARY = {
   'plugin.publisherRequired': 'This profile requires a trusted publisher. Development exceptions are available only on desktop and headless hosts.',
   'plugin.exceptionReason': 'Reason for granting an exception (optional)',
   'plugin.acceptRisk': 'Accept Risk & {action}',
+  'plugin.marketPlaceholder': 'Search plugins',
+  'plugin.clearSearch': 'Clear search',
+  'plugin.searching': 'Searching…',
+  'plugin.compiledWasm': 'Compiled WASM',
+  'plugin.filterIndex': 'Filter market index',
+  'plugin.allIndexes': 'All indexes',
+  'plugin.sortStars': 'Stars',
+  'plugin.sortForks': 'Forks',
+  'plugin.syncing': 'Syncing…',
+  'plugin.syncResult': 'Synced {ok}/{total} market indexes.',
+  'plugin.marketResults': 'Plugins ({count})',
+  'plugin.noMatches': 'No matching plugins',
   'plugin.install': 'Custom Install',
   'plugin.toggleConflict': 'Plugin settings changed elsewhere. Review the current dependencies before trying again.',
   'plugin.installed': 'Installed',

@@ -327,7 +327,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const paletteActions = useMemo<CommandAction[]>(() => {
     const items: CommandAction[] = assembly.commands.map((c) => ({
       id: `plugin:${c.plugin_id}:${c.command.id}`,
-      group: c.plugin_id || 'Plugins',
+      group: c.plugin_id || t('shell.plugins'),
       label: c.command.title,
       keywords: c.command.keywords.join(' '),
       run: () => {
@@ -345,7 +345,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     }));
     if (available) items.push({
       id: 'host:rightbar',
-      group: 'Host Platform',
+      group: t('shell.hostPlatform'),
       label: t('shell.openRightSidebar'),
       keywords: 'rightbar files diff terminal split sidebar',
       run: handleToggleRightbar,
@@ -358,7 +358,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         ['security', t('settings.cat.security'), '用户 权限 security tenants users roles api keys audit'],
         ['inspector', t('settings.cat.inspector'), '事件 路由 events bus routes inspector'],
       ] as const).map(([id, label, keywords]) => ({
-        id: 'host:' + id, label, keywords, group: 'Host Platform', run: () => setActiveViewId('host:' + id),
+        id: 'host:' + id, label, keywords, group: t('shell.hostPlatform'), run: () => setActiveViewId('host:' + id),
       })),
     );
     return items.filter(item => canOpen(item.id, assembly.host_access));
@@ -586,9 +586,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
                 </button>
               )}
               <span className="workspace-header-title">
-                {activePluginView
-                  ? activePluginView.view.title
-                  : activeViewId.replace('host:', 'Host · ')}
+                {activePluginView?.view.title ?? (activeViewId === 'host:plugins'
+                  ? t('plugin.hub.title')
+                  : activeViewId.replace('host:', 'Host · '))}
               </span>
             </div>
             <div className="workspace-header-right">

@@ -60,7 +60,7 @@ export function PluginGrantsEditor({ plugin, revision, onSave, close }: {
       </label>)}
     </div>
     <div className="plugin-summary">
-      <input aria-label={'Add capability grant for ' + plugin.id} className="text-input mono"
+      <input aria-label={t('plugin.installedTab.addGrant', { id: plugin.id })} className="text-input mono"
         placeholder="events.publish:custom.*" value={custom} onChange={e => setCustom(e.target.value)} />
       <button type="button" className="btn ghost sm" disabled={!custom.trim()} onClick={() => {
         if (!draft.includes(custom.trim())) setDraft([...draft, custom.trim()]);

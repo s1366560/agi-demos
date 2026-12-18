@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginsPanel } from '@/components/PluginsPanel';
+import { localeRuntime } from '@/i18n/localeRuntime';
 import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
@@ -11,6 +12,36 @@ import { admin, mockPluginPanel, sampleDiag, sampleInspection, sampleMarket, sam
 
 describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
   beforeEach(mockPluginPanel);
+
+  it('updates the selected tab and existing notices without reloading plugin data on locale changes', async () => {
+    vi.spyOn(hostApiClient, 'listTrustedPublishers').mockResolvedValue([]);
+    const sync = vi.spyOn(hostApiClient, 'refreshMarketIndexes').mockResolvedValue([]);
+    const panel = render(<PluginsPanel access={admin} />);
+    try {
+      fireEvent.click(screen.getByRole('tab', { name: 'Indexes, Logs & Diagnostics' }));
+      await screen.findByText('Plugin Runtime Diagnostics');
+      vi.mocked(hostApiClient.listPluginLogs).mockResolvedValue([{
+        timestamp_ms: 2000, level: 'info', category: 'market', plugin_id: null,
+        task_id: null, message: 'Refreshed market indexes (0/0 succeeded)', details: {},
+      }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh All' }));
+      await screen.findByText('Synced 0/0 market indexes.');
+      await screen.findByText(/Refreshed market indexes/);
+      const calls = vi.mocked(hostApiClient.getPluginsOverview).mock.calls.length;
+      act(() => localeRuntime.setLocale('zh-CN'));
+      expect(screen.getByRole('tab', { name: '索引、日志与诊断', selected: true })).toBeVisible();
+      expect(screen.getByRole('tab', { name: '任务（1）' })).toBeVisible();
+      expect(screen.getByRole('button', { name: '刷新' })).toBeVisible();
+      expect(screen.getByText('已同步 0/0 个市场索引。')).toBeVisible();
+      expect(screen.getByText(/已刷新市场索引/)).toBeVisible();
+      expect(screen.getByText('插件运行时诊断')).toBeVisible();
+      expect(hostApiClient.getPluginsOverview).toHaveBeenCalledTimes(calls);
+      expect(sync).toHaveBeenCalledOnce();
+    } finally {
+      panel.unmount();
+      localeRuntime.setLocale('en');
+    }
+  });
 
   it('refreshes dependencies without repeating a conflicted toggle', async () => {
     const toggle = vi.spyOn(hostApiClient, 'togglePlugin').mockRejectedValue(new HttpError(409, ''));
@@ -287,6 +318,77 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     id: 'core-agent', name: 'Core Agent Essentials', description: 'Core plugins', category: 'runtime',
     plugin_ids: ['demo.agent', 'demo.router'], installed_count: 1, total_count: 2,
   };
+
+  it('keeps filters when clearing the market query and resets an empty search in one step', async () => {
+    vi.mocked(hostApiClient.listMarketPacks).mockResolvedValue([pack]);
+    const search = vi.mocked(hostApiClient.searchPluginMarket).mockImplementation(async (options) =>
+      options?.updates_only ? { ...sampleMarket, items: [], total: 0 } : sampleMarket,
+    );
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+    await screen.findByTestId('market-starter-packs');
+    const input = screen.getByRole('searchbox', { name: 'Search plugin market' });
+    expect(screen.queryByLabelText('Filter market index')).toBeNull();
+    fireEvent.change(input, { target: { value: '  文本  ' } });
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ q: '文本', page: 1 }));
+    expect(screen.queryByTestId('market-starter-packs')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Filter category'), { target: { value: 'productivity' } });
+    fireEvent.change(screen.getByLabelText('Filter plugin kind'), { target: { value: 'wasm_js' } });
+    fireEvent.change(screen.getByLabelText('Sort plugins'), { target: { value: 'stars' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('');
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      q: undefined, category: 'productivity', kind: 'wasm_js', sort: 'stars',
+    }));
+    fireEvent.click(screen.getByLabelText('Updates only'));
+    await screen.findByText('No matching plugins');
+    expect(screen.queryByTestId('market-starter-packs')).toBeNull();
+    const reset = screen.getByRole('button', { name: 'Reset' });
+    reset.focus();
+    fireEvent.click(reset);
+    expect(input).toHaveFocus();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      category: undefined, kind: undefined, updates_only: undefined, sort: 'relevance', page: 1,
+    }));
+    await screen.findByTestId('market-starter-packs');
+    expect(screen.queryByText('No matching plugins')).toBeNull();
+  });
+
+  it('submits the chosen market index independently of index sync', async () => {
+    const index = { name: 'Local', id: 'local', url: 'builtin://local', kind: 'builtin', enabled: true, priority: 0 };
+    vi.mocked(hostApiClient.listMarketIndexes).mockResolvedValue([
+      index, { ...index, id: 'second', name: 'Second' }, { ...index, id: 'other', name: 'Other', enabled: false },
+    ]);
+    let finishSync!: () => void;
+    const sync = vi.spyOn(globalThis, 'fetch').mockReturnValue(
+      new Promise(resolve => { finishSync = () => resolve(Response.json([])); }),
+    );
+    const search = vi.mocked(hostApiClient.searchPluginMarket);
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+    const select = await screen.findByLabelText('Filter market index');
+    expect(screen.queryByRole('option', { name: 'Other' })).toBeNull();
+    fireEvent.change(select, { target: { value: 'local' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Search' })).toBeEnabled());
+    search.mockClear();
+    fireEvent.submit(screen.getByRole('search'));
+    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index_id: 'local' }));
+    expect(sync).not.toHaveBeenCalled();
+    const syncButton = screen.getByRole('button', { name: 'Sync Indexes' });
+    await waitFor(() => expect(syncButton).toBeEnabled());
+    fireEvent.click(syncButton);
+    expect(screen.getByRole('button', { name: /Syncing/ })).toBeDisabled();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'new query' } });
+    await act(async () => finishSync());
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'new query', index_id: 'local' }));
+    expect(sync).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/plugins/market/indexes/refresh',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ index_id: 'local' }) }),
+    );
+  });
+
   const plan = {
     requested: ['pack:core-agent'], plan_sha256: 'a'.repeat(64), unresolved: [], to_install_count: 1,
     steps: [{

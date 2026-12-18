@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, RefreshCw, Search, Star } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, Puzzle, RotateCcw, Star } from 'lucide-react';
 
 import { LocalBuildInfo, LocalMarketEmpty } from './LocalMarketInfo';
 import {
@@ -10,35 +10,23 @@ import {
   type UpdatePlugin,
 } from './PluginInstallReview';
 import { PluginMarketPacks, type PluginMarketPacksProps } from './PluginMarketPacks';
+import { PluginMarketSearch, type PluginMarketSearchProps } from './PluginMarketSearch';
+import { compatibilityLabel, marketWarning, pluginKindLabel, type PluginTranslate } from './pluginLabels';
+import { catalogDefault } from '@/i18n/dictionaries/pluginMarket';
 import { useI18n } from '@/i18n/localeRuntime';
-import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 import type { MarketPluginSummaryDto } from '@/generated/MarketPluginSummaryDto';
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 
-export interface PluginMarketTabProps {
+import './PluginMarket.css';
+
+export interface PluginMarketTabProps extends PluginMarketSearchProps {
   market: MarketSearchResponseDto | null;
-  indexes?: MarketIndexConfigDto[];
   packs?: MarketPackSummaryDto[];
-  loading: boolean;
-  query: string;
-  category: string;
-  kind?: string;
-  indexId?: string;
-  updatesOnly?: boolean;
   page?: number;
-  sort: string;
-  onQueryChange: (q: string) => void;
-  onCategoryChange: (cat: string) => void;
-  onKindChange?: (kind: string) => void;
-  onIndexIdChange?: (indexId: string) => void;
-  onUpdatesOnlyChange?: (updatesOnly: boolean) => void;
   onPageChange?: (page: number) => void;
-  onSortChange: (sort: string) => void;
-  onSearch: () => void;
-  onRefreshIndexes?: () => Promise<void>;
   onListVersions?: (pluginId: string) => Promise<MarketVersionDto[]>;
   onPlanInstall?: PluginMarketPacksProps['onPlanInstall'];
   onBatchInstall?: PluginMarketPacksProps['onBatchInstall'];
@@ -53,44 +41,58 @@ function isSafeIconUrl(url: string | null | undefined, local: boolean): boolean 
   return (!local && url.startsWith('https://')) || url.startsWith('data:image/svg+xml;base64,');
 }
 
+function catalogText(item: MarketPluginSummaryDto, locale: string, t: PluginTranslate) {
+  const metadata = item.locales?.[locale] ?? item.locales?.[locale.split('-')[0]];
+  function fallback(field: 'name' | 'description') {
+    if (item.index_id !== 'agistack-official' && item.index_id !== 'agistack-github') return item[field];
+    // The signed online examples share the embedded names but ship different descriptions.
+    const source = item.index_id === 'agistack-github' && field === 'description' ? 'online' : 'builtin';
+    return catalogDefault(t, `${source}.${item.id}.${field}`, item[field]);
+  }
+  const title = [metadata?.title, metadata?.name].find(
+    (value): value is string => typeof value === 'string' && !!value.trim(),
+  );
+  const description = metadata?.description;
+  return {
+    name: title ?? fallback('name'),
+    description: typeof description === 'string' && description.trim() ? description : fallback('description'),
+  };
+}
+
 export function PluginMarketTab({
   market,
-  indexes = [],
   packs = [],
   profile,
-  loading,
-  query,
-  category,
-  kind = 'all',
-  indexId = '',
-  updatesOnly = false,
   page = 1,
-  sort,
-  onQueryChange,
-  onCategoryChange,
-  onKindChange,
-  onIndexIdChange,
-  onUpdatesOnlyChange,
   onPageChange,
-  onSortChange,
-  onSearch,
-  onRefreshIndexes,
   onListVersions,
   onPlanInstall,
   onBatchInstall,
   onInstall,
   onUpdate,
   onInspect,
+  ...search
 }: PluginMarketTabProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const { loading, query, category, kind = 'all', indexId = '', updatesOnly, sort, indexes = [], onIndexIdChange } = search;
   const localIndex = indexes.find(i => i.kind === 'local_dir' && i.enabled);
   const local = indexId === localIndex?.id;
   const onlineIndexes = indexes.filter(i => i.kind !== 'local_dir' && i.enabled);
-  const filtered = !!query.trim() || category !== 'all' || kind !== 'all' || updatesOnly;
+  const [refreshing, setRefreshing] = useState(false);
+  const filtered = !!query.trim() || category !== 'all' || kind !== 'all' || (!local && !!indexId) || updatesOnly;
+  const resetSearch = () => {
+    search.onQueryChange('');
+    search.onCategoryChange('all');
+    search.onKindChange?.('all');
+    if (!local) onIndexIdChange?.('');
+    search.onUpdatesOnlyChange?.(false);
+    search.onSortChange('relevance');
+    searchInput.current?.focus();
+  };
   const [detail, setDetail] = useState<PluginInspectDto | null>(null);
   const [detailVersions, setDetailVersions] = useState<MarketVersionDto[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [pending, setPending] = useState<{
     spec: string;
     report: PluginInspectDto;
@@ -130,7 +132,7 @@ export function PluginMarketTab({
   const totalPages = market ? Math.max(1, Math.ceil(market.total / Math.max(1, market.page_size))) : 1;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div className="plugin-market">
       {localIndex && onIndexIdChange && (
         <div role="group" aria-label={t('plugin.marketSource')}
           style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -149,135 +151,44 @@ export function PluginMarketTab({
           </span>}
         </div>
       )}
-      {!local && packs.length > 0 && onPlanInstall && onBatchInstall && !query.trim() && (
+      <PluginMarketSearch
+        {...search}
+        inputRef={searchInput}
+        categories={market?.categories ?? []}
+        indexes={onlineIndexes}
+        local={local}
+        inspecting={busyId !== null}
+        refreshing={refreshing}
+        onRefreshIndexes={search.onRefreshIndexes && (async () => {
+          setDetail(null);
+          setPending(null);
+          setRefreshing(true);
+          try {
+            await search.onRefreshIndexes?.();
+          } finally {
+            setRefreshing(false);
+          }
+        })}
+      />
+      {!local && packs.length > 0 && onPlanInstall && onBatchInstall && !filtered && (
         <PluginMarketPacks
           packs={packs}
           onPlanInstall={onPlanInstall}
           onBatchInstall={onBatchInstall}
         />
       )}
-      <div
-        className="card"
-        style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 220px', minWidth: 0 }}>
-          <Search size={14} style={{ color: 'var(--text-muted)' }} />
-          <input
-            aria-label={t('plugin.marketSearch')}
-            className="text-input"
-            style={{ flex: 1, minWidth: 0 }}
-            placeholder={t('plugin.marketSearch')}
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') onSearch();
-            }}
-          />
-        </div>
-        <select
-          aria-label={t('plugin.marketCategory')}
-          className="text-input"
-          style={{ width: 140 }}
-          value={category}
-          onChange={(e) => onCategoryChange(e.target.value)}
-        >
-          <option value="all">{t('plugin.marketAllCategories')}</option>
-          {(market?.categories ?? []).map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
-        </select>
-        {onKindChange && (
-          <select
-            aria-label={t('plugin.marketKind')}
-            className="text-input"
-            style={{ width: 135 }}
-            value={kind}
-            onChange={(e) => onKindChange(e.target.value)}
-          >
-            <option value="all">{t('plugin.marketAllKinds')}</option>
-            <option value="wasm_js">WASM / JS</option>
-            <option value="wasm_module">Compiled WASM</option>
-            <option value="mcp">MCP</option>
-            <option value="declarative">{t('plugin.marketDeclarative')}</option>
-          </select>
-        )}
-        {!local && onIndexIdChange && onlineIndexes.length > 1 && (
-          <select
-            aria-label="Filter market index"
-            className="text-input"
-            style={{ width: 150 }}
-            value={indexId}
-            onChange={(e) => onIndexIdChange(e.target.value)}
-          >
-            <option value="">All indexes</option>
-            {onlineIndexes.map((idx) => (
-              <option key={idx.id} value={idx.id}>
-                {idx.name}
-              </option>
-            ))}
-          </select>
-        )}
-        <select
-          aria-label={t('plugin.marketSort')}
-          className="text-input"
-          style={{ width: 130 }}
-          value={sort}
-          onChange={(e) => onSortChange(e.target.value)}
-        >
-          <option value="relevance">{t('plugin.marketRelevance')}</option>
-          {!local && <option value="stars">Stars</option>}
-          {!local && <option value="forks">Forks</option>}
-          <option value="updated">{t('plugin.marketUpdated')}</option>
-          <option value="name">{t('plugin.marketName')}</option>
-        </select>
-        {onUpdatesOnlyChange && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-            <input
-              type="checkbox"
-              checked={updatesOnly}
-              onChange={(e) => onUpdatesOnlyChange(e.target.checked)}
-            />
-            {t('plugin.marketUpdatesOnly')}
-          </label>
-        )}
-        <button type="button" className="btn" disabled={loading || refreshing} onClick={onSearch}>
-          <Search size={13} />
-          {loading ? t('common.loading') : t('common.search')}
-        </button>
-        {onRefreshIndexes && (
-          <button
-            type="button"
-            className={local ? 'btn primary' : 'btn ghost'}
-            data-testid={local ? 'local-market-refresh' : undefined}
-            disabled={refreshing || loading || busyId !== null}
-            onClick={() => {
-              setDetail(null);
-              setPending(null);
-              setRefreshing(true);
-              void onRefreshIndexes().finally(() => setRefreshing(false));
-            }}
-          >
-            <RefreshCw size={13} />
-            {refreshing ? t('common.loading') : t(local ? 'plugin.localRefresh' : 'plugin.marketSync')}
-          </button>
-        )}
-      </div>
 
       {(market?.warnings ?? []).length > 0 && (
         <div className="card" style={{ borderColor: 'var(--border-strong)' }}>
           {market?.warnings.map((w) => (
-            <div key={w} style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {t('plugin.marketNotice', { warning: w })}
+            <div key={w} title={w} style={{ fontSize: 12, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
+              {t('plugin.marketNotice', { warning: marketWarning(t, w) })}
             </div>
           ))}
         </div>
       )}
 
-      {local && market?.total === 0 && !refreshing && (
-        filtered ? <div role="status">{t('plugin.localNoMatch')}</div> : <LocalMarketEmpty />
-      )}
+      {local && market?.total === 0 && !filtered && !refreshing && <LocalMarketEmpty />}
 
       {pending && (
         <div className="card" data-testid="plugin-install-review-card">
@@ -299,10 +210,25 @@ export function PluginMarketTab({
         </div>
       )}
 
+      {market && (!local || market.total > 0 || filtered) && (
+        <div className="market-results-heading">
+          <Puzzle size={15} aria-hidden />
+          <span role="status" aria-busy={loading}>
+            {market.total ? t('plugin.marketResults', { count: market.total }) : t(local ? 'plugin.localNoMatch' : 'plugin.noMatches')}
+          </span>
+          {(filtered || sort !== 'relevance') && (
+            <button type="button" className="btn ghost sm" onClick={resetSearch}>
+              <RotateCcw size={13} aria-hidden />
+              {t('common.reset')}
+            </button>
+          )}
+        </div>
+      )}
       <div className="panel-grid" data-testid="plugin-market-grid">
         {(market?.items ?? []).map((item) => {
           const compatState = item.compatibility?.state ?? 'compatible';
           const olderLocal = local && item.installed && !item.update_available && item.version !== item.installed_version;
+          const { name, description } = catalogText(item, locale, t);
           return (
             <div key={item.id} className="card" style={{ overflowWrap: 'anywhere' }} data-testid={`market-card-${item.id}`}>
               <div className="card-title">
@@ -316,12 +242,12 @@ export function PluginMarketTab({
                       style={{ borderRadius: 4, objectFit: 'contain' }}
                     />
                   )}
-                  {item.name}
+                  {name}
                 </span>
-                <span className="pill">{item.kind}</span>
+                <span className="pill">{pluginKindLabel(t, item.kind)}</span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
-                {item.description}
+                {description}
               </div>
               <div
                 style={{
@@ -343,14 +269,14 @@ export function PluginMarketTab({
                     rel="noreferrer noopener"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
                   >
-                    Repo <ExternalLink size={10} />
+                    {t('plugin.catalog.repo')} <ExternalLink size={10} />
                   </a>
                 )}
               </div>
               {local && <LocalBuildInfo item={item} />}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                 <span className="pill mono">v{item.version}</span>
-                <span className="pill">{item.category}</span>
+                <span className="pill">{catalogDefault(t, `category.${item.category}`, item.category)}</span>
                 {!local && <span className="pill">
                   <Star size={11} /> {item.stars}
                 </span>}
@@ -363,14 +289,18 @@ export function PluginMarketTab({
                         : 'pill err'
                   }
                 >
-                  {t(`plugin.compat.${compatState}`)}
+                  {compatibilityLabel(t, compatState)}
                 </span>
                 {item.installed && (
-                  <span className="pill ok">{t('plugin.installed')} v{item.installed_version}</span>
+                  <span className="pill ok">
+                    {item.installed_version
+                      ? t('plugin.catalog.installedVersion', { version: item.installed_version })
+                      : t('plugin.installed')}
+                  </span>
                 )}
               </div>
               {!item.install_spec ? (
-                <span className="pill">Metadata only · {item.keywords.join(' / ')}</span>
+                <span className="pill">{t('plugin.catalog.metadata')} · {item.keywords.join(' / ')}</span>
               ) : (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 'auto' }}>
                 {item.installed && item.update_available ? (
@@ -417,7 +347,7 @@ export function PluginMarketTab({
           data-testid="market-pagination"
         >
           <span style={{ color: 'var(--text-muted)' }}>
-            Showing page {page} of {totalPages} ({market.total} plugins)
+            {t('plugin.catalog.pagination', { page, pages: totalPages, count: market.total })}
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
@@ -426,7 +356,7 @@ export function PluginMarketTab({
               disabled={page <= 1 || loading}
               onClick={() => onPageChange(page - 1)}
             >
-              <ChevronLeft size={12} /> Prev
+              <ChevronLeft size={12} /> {t('plugin.catalog.prev')}
             </button>
             <button
               type="button"
@@ -434,7 +364,7 @@ export function PluginMarketTab({
               disabled={page >= totalPages || loading}
               onClick={() => onPageChange(page + 1)}
             >
-              Next <ChevronRight size={12} />
+              {t('plugin.catalog.next')} <ChevronRight size={12} />
             </button>
           </div>
         </div>
@@ -452,22 +382,22 @@ export function PluginMarketTab({
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
             <PluginPublisher report={detail} />
-            <span className="pill">{detail.kind}</span>
-            {detail.engine_range && <span className="pill mono">engine {detail.engine_range}</span>}
-            {detail.declared_tools.map((t) => (
-              <span key={t} className="pill ok mono">
-                tool:{t}
+            <span className="pill">{pluginKindLabel(t, detail.kind)}</span>
+            {detail.engine_range && <span className="pill mono">{t('plugin.catalog.engine', { range: detail.engine_range })}</span>}
+            {detail.declared_tools.map((name) => (
+              <span key={name} className="pill ok mono">
+                {t('plugin.ops.tool', { name })}
               </span>
             ))}
-            {detail.has_skills && <span className="pill">skills</span>}
-            {detail.has_workflows && <span className="pill">workflows</span>}
-            {detail.has_rules && <span className="pill">rules</span>}
-            {detail.has_ui_assets && <span className="pill ok">ui assets</span>}
+            {detail.has_skills && <span className="pill">{t('plugin.ops.skills')}</span>}
+            {detail.has_workflows && <span className="pill">{t('plugin.ops.workflows')}</span>}
+            {detail.has_rules && <span className="pill">{t('plugin.ops.rules')}</span>}
+            {detail.has_ui_assets && <span className="pill ok">{t('plugin.ops.uiAssets')}</span>}
             {detail.declared_routes.length > 0 && (
-              <span className="pill mono">{detail.declared_routes.length} routes</span>
+              <span className="pill mono">{t('plugin.catalog.routes', { count: detail.declared_routes.length })}</span>
             )}
             {detail.permissions_required.length > 0 && (
-              <span className="pill mono">{detail.permissions_required.length} perms</span>
+              <span className="pill mono">{t('plugin.catalog.permissions', { count: detail.permissions_required.length })}</span>
             )}
           </div>
           {detailVersions.length > 0 && (
@@ -492,14 +422,14 @@ export function PluginMarketTab({
                   >
                     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                       <strong className="mono">v{ver.version}</strong>
-                      {ver.prerelease && <span className="pill">prerelease</span>}
+                      {ver.prerelease && <span className="pill">{t('plugin.catalog.prerelease')}</span>}
                       {ver.engine_range && <span className="pill mono">{ver.engine_range}</span>}
                       {ver.published_at && (
                         <span style={{ color: 'var(--text-muted)' }}>{ver.published_at.slice(0, 10)}</span>
                       )}
                       {ver.signer_key_id && (
                         <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          key:{ver.signer_key_id.slice(0, 12)}
+                          {t('plugin.catalog.key', { id: ver.signer_key_id.slice(0, 12) })}
                         </span>
                       )}
                     </span>

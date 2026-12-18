@@ -1,3 +1,8 @@
+import { pluginAuditZh } from './pluginAudit';
+import { pluginHubZh } from './pluginHub';
+import { pluginInstalledZh } from './pluginInstalled';
+import { pluginMarketZh } from './pluginMarket';
+import { pluginTasksZh } from './pluginTasks';
 import { zhCN as DeliverablesZhCN } from '@agistack/deliverables-ui/locale';
 import { zhCN as PlanTodoZhCN } from '@agistack/plan-todo-ui/locale';
 import { zhCN as AgentRuntimeZhCN } from '@agistack/agent-runtime-ui/locale';
@@ -11,6 +16,11 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   ...AgentRuntimeZhCN,
   ...DevWorkspaceZhCN,
   ...LlmRouterZhCN,
+  ...pluginAuditZh,
+  ...pluginHubZh,
+  ...pluginInstalledZh,
+  ...pluginMarketZh,
+  ...pluginTasksZh,
   // Common & Host shell
   'common.close': '关闭',
   'common.cancel': '取消',
@@ -34,6 +44,7 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
 
   // Navigation & Host Shell
   'shell.brand': 'AGI Stack',
+  'shell.windowTitle': 'AGI Stack — 统一智能体运行时',
   'shell.collapseSidebar': '收起左侧边栏',
   'shell.openSidebar': '展开左侧边栏',
   'shell.toggleBottom': '切换底部工作台',
@@ -140,7 +151,7 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'plugin.compat.exempted': '已豁免',
   'plugin.trustedPublisher': '受信任的发布者',
   'plugin.untrustedPublisher': '未受信任的发布者',
-  'plugin.unsigned': '未签名的包',
+  'plugin.unsigned': '未签名的插件包',
   'plugin.versionChange': '版本变化',
   'plugin.invalidDigest': '预检摘要缺失或无效，请重新检查插件包。',
   'plugin.inspectionDigest': '预检 SHA-256',
@@ -149,6 +160,18 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'plugin.publisherRequired': '当前配置要求发布者受信任。只有桌面版和无界面宿主可以授予开发豁免。',
   'plugin.exceptionReason': '豁免原因（可选）',
   'plugin.acceptRisk': '接受风险并{action}',
+  'plugin.marketPlaceholder': '搜索插件',
+  'plugin.clearSearch': '清空搜索',
+  'plugin.searching': '搜索中…',
+  'plugin.compiledWasm': '编译型 WASM',
+  'plugin.filterIndex': '按市场索引筛选',
+  'plugin.allIndexes': '全部索引',
+  'plugin.sortStars': '星标数',
+  'plugin.sortForks': '复刻数',
+  'plugin.syncing': '同步中…',
+  'plugin.syncResult': '已同步 {ok}/{total} 个市场索引。',
+  'plugin.marketResults': '插件（{count}）',
+  'plugin.noMatches': '未找到匹配的插件',
   'plugin.install': '自定义安装',
   'plugin.toggleConflict': '插件设置已在其他位置更改。请核对最新依赖关系后再试。',
   'plugin.installed': '已安装',

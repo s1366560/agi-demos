@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Power, RefreshCw, ShieldCheck, Sliders, Trash2 } from 'lucide-react';
 
 import { PluginGrantsEditor } from './PluginGrantsEditor';
+import { pluginKindLabel, type PluginTranslate } from './pluginLabels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { categoryOf, type Access } from '@/host/settings/catalog';
 import type { UiAssemblySettingsSectionDto as Section } from '@/generated/UiAssemblySettingsSectionDto';
@@ -32,6 +33,27 @@ export interface PluginInstalledTabProps extends PluginEditorOptions {
 
 type KindFilter = 'all' | PluginRuntimeKind;
 
+function stateLabel(t: PluginTranslate, state: string): string {
+  switch (state) {
+    case 'pending': return t('plugin.installedTab.pending');
+    case 'loading': return t('plugin.installedTab.loading');
+    case 'active': return t('plugin.installedTab.active');
+    case 'failed': return t('plugin.installedTab.failed');
+    case 'unloading': return t('plugin.installedTab.unloading');
+    case 'disposed': return t('plugin.installedTab.disposed');
+    default: return state;
+  }
+}
+
+function sourceLabel(t: PluginTranslate, source: string): string {
+  if (source === 'packaged') return t('plugin.installedTab.packaged');
+  if (source === 'local') return t('plugin.installedTab.local');
+  if (source.startsWith('local:')) return t('plugin.installedTab.localPath', { path: source.slice(6) });
+  if (source.startsWith('market:')) return t('plugin.installedTab.market', { index: source.slice(7) });
+  if (source.startsWith('url:')) return t('plugin.installedTab.url', { url: source.slice(4) });
+  return source;
+}
+
 export function PluginInstalledTab({
   plugins, updates = [], checkingUpdates = false, patchRevision, refreshing,
   access, sections = [], onConfigure,
@@ -57,42 +79,32 @@ export function PluginInstalledTab({
     return p.kind === filter;
   });
 
-  const filterButtons: { id: KindFilter; label: string }[] = [
-    { id: 'all', label: `All (${plugins.length})` },
-    {
-      id: 'native_module',
-      label: `Native Modules (${plugins.filter((p) => p.kind === 'native_module').length})`,
-    },
-    {
-      id: 'wasm_js',
-      label: `WASM / JS (${plugins.filter((p) => p.kind === 'wasm_js').length})`,
-    },
-    {
-      id: 'wasm_module',
-      label: `Compiled WASM (${plugins.filter((p) => p.kind === 'wasm_module').length})`,
-    },
-    {
-      id: 'mcp',
-      label: `MCP (${plugins.filter((p) => p.kind === 'mcp').length})`,
-    },
-    {
-      id: 'declarative',
-      label: `Declarative (${plugins.filter((p) => p.kind === 'declarative').length})`,
-    },
+  const filters: { id: KindFilter; label: string }[] = [
+    { id: 'all', label: t('plugin.installedTab.all') },
+    { id: 'native_module', label: t('plugin.installedTab.native') },
+    { id: 'wasm_js', label: 'WASM / JS' },
+    { id: 'wasm_module', label: t('plugin.compiledWasm') },
+    { id: 'mcp', label: 'MCP' },
+    { id: 'declarative', label: t('plugin.marketDeclarative') },
   ];
+  const filterButtons = filters.map(({ id, label }) => ({
+    id,
+    label,
+    count: id === 'all' ? plugins.length : plugins.filter((p) => p.kind === id).length,
+  }));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          {filterButtons.filter(b => b.id === 'all' || plugins.some(p => p.kind === b.id)).map((btn) => (
+          {filterButtons.filter(b => b.id === 'all' || b.count > 0).map((btn) => (
             <button
               key={btn.id}
               type="button"
               className={`btn sm ${filter === btn.id ? 'primary' : 'ghost'}`}
               onClick={() => setFilter(btn.id)}
             >
-              {btn.label}
+              {t('plugin.installedTab.filter', { kind: btn.label, count: btn.count })}
             </button>
           ))}
         </div>
@@ -106,7 +118,7 @@ export function PluginInstalledTab({
                 onClick={() => void onCheckUpdates()}
               >
                 <RefreshCw size={12} />
-                {checkingUpdates ? 'Checking...' : 'Check Updates'}
+                {checkingUpdates ? t('plugin.installedTab.checking') : t('plugin.installedTab.checkUpdates')}
               </button>
             )}
             {onUpdateAll && updates.length > 0 && (
@@ -116,7 +128,7 @@ export function PluginInstalledTab({
                 disabled={checkingUpdates || refreshing}
                 onClick={() => void onUpdateAll()}
               >
-                Update All ({updates.length})
+                {t('plugin.installedTab.updateAll', { count: updates.length })}
               </button>
             )}
           </div>
@@ -157,11 +169,13 @@ export function PluginInstalledTab({
                     }}
                   >
                     <RefreshCw size={12} />
-                    Update v{pendingUpdate.current_version} -&gt; v{pendingUpdate.latest_version}
+                    {t('plugin.installedTab.updateVersion', {
+                      current: pendingUpdate.current_version, latest: pendingUpdate.latest_version,
+                    })}
                   </button>
                 )}
                 <span className={'pill ' + (!plugin.enabled ? '' : plugin.state === 'active' ? 'ok' : 'err')}>
-                  {plugin.enabled ? plugin.state : t('common.disabled')}
+                  {plugin.enabled ? stateLabel(t, plugin.state) : t('common.disabled')}
                 </span>
                 {access.can_manage_plugins && <button
                   type="button"
@@ -201,14 +215,14 @@ export function PluginInstalledTab({
                     className="btn ghost sm"
                     data-testid={`cascade-disable-${plugin.id}`}
                     disabled={refreshing || busyId != null || patchRevision == null}
-                    title={`Disable this plugin and ${plugin.dependents.length} dependent(s)`}
+                    title={t('plugin.installedTab.cascadeHint', { count: plugin.dependents.length })}
                     onClick={() => {
                       setBusyId(plugin.id);
                       void onToggle(plugin.id, false, true).finally(() => setBusyId(null));
                     }}
                   >
                     <Power size={12} />
-                    Cascade Disable ({plugin.dependents.length})
+                    {t('plugin.installedTab.cascadeDisable', { count: plugin.dependents.length })}
                   </button>
                 )}
 
@@ -235,7 +249,7 @@ export function PluginInstalledTab({
                 <details>
                   <summary>{t('settings.advanced')}</summary>
                   <div className="plugin-technical mono">
-                    <div>{plugin.id} · {plugin.source} · {plugin.kind}</div>
+                    <div>{plugin.id} · {sourceLabel(t, plugin.source)} · {pluginKindLabel(t, plugin.kind)}</div>
                     {[...plugin.provides, ...plugin.tools, ...plugin.ui_slots.map(slot => slot.slot)]
                       .map((v, i) => <span key={i} className="pill">{v}</span>)}
                     {plugin.routes.map(r => <div key={r.method + r.path}>{r.method} {r.path}</div>)}
@@ -253,7 +267,7 @@ export function PluginInstalledTab({
                     }}
                   >
                     <RefreshCw size={12} />
-                    Update
+                    {t('plugin.installedTab.update')}
                   </button>
                 )}
 
@@ -268,7 +282,7 @@ export function PluginInstalledTab({
                     }}
                   >
                     <Trash2 size={12} />
-                    Uninstall
+                    {t('plugin.installedTab.uninstall')}
                   </button>
                 )}
               </div>

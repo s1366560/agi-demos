@@ -26,6 +26,7 @@ describe('LocaleRuntime & i18n Dictionary Parity', () => {
   it('switches locales live, updates documentElement.lang, interpolates params, and formats durations', () => {
     localeRuntime.setLocale('en');
     expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toBe('AGI Stack — Unified Agent Runtime');
     expect(localeRuntime.translate('timeline.turnCompleted', { duration: '4s' })).toBe(
       'Completed in 4s',
     );
@@ -33,6 +34,7 @@ describe('LocaleRuntime & i18n Dictionary Parity', () => {
 
     localeRuntime.setLocale('zh-CN');
     expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe('AGI Stack — 统一智能体运行时');
     expect(localeRuntime.translate('settings.title')).toBe('设置');
     expect(localeRuntime.formatDuration(75_000)).toBe('1 分 15 秒');
   });
