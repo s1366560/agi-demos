@@ -95,6 +95,10 @@ pub(crate) fn spawn_scheduler_loop(
                 )
                 .await;
             }
+            // Retirement closes admission. Keep the existing execution leases
+            // alive until their Agent receipts settle. Revocation or shutdown
+            // still aborts this owner (and the JoinSet) through on_dispose_sync.
+            while deliveries.workers.join_next().await.is_some() {}
         });
         h.on_dispose_sync(move || handle.abort());
     })
