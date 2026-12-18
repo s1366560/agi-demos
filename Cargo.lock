@@ -323,6 +323,8 @@ dependencies = [
  "agistack-harness",
  "agistack-plugin-sdk",
  "agistack-runtime",
+ "agistack-storage-pg",
+ "agistack-storage-sqlite",
  "async-trait",
  "futures",
  "reqwest",

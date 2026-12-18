@@ -153,3 +153,24 @@ async fn pre_journal_workflow_and_orchestration_contracts_do_not_gain_new_grants
         assert!(kernel.preflight_guest_service(&manifest).is_err());
     }
 }
+
+#[tokio::test]
+async fn pre_journal_edge_keeps_its_original_capabilities_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
+    let kernel = manager.kernel();
+    let mut old = agistack_cloud_edge::manifest();
+    assert!(old
+        .permissions
+        .required
+        .iter()
+        .any(|p| p == "storage:journal:self"));
+    old.permissions
+        .required
+        .retain(|p| p != "storage:journal:self");
+    assert!(kernel.preflight_guest_service(&old).is_err());
+    old.version = "0.2.0".into();
+    kernel.preflight_guest_service(&old).unwrap();
+    old.permissions.required.push("sandbox:exec".into());
+    assert!(kernel.preflight_guest_service(&old).is_err());
+}

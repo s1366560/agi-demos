@@ -47,6 +47,12 @@ fn http_req(
 #[tokio::test]
 async fn device_registry_isolates_users_and_dispatches_tasks_over_ws_tunnel() {
     let kernel = HostKernel::new("cloud");
+    kernel.attach_journal_port(Arc::new(
+        agistack_storage_sqlite::SqliteStore::open_in_memory()
+            .unwrap()
+            .journal(),
+    ));
+    kernel.attach_identity_port(Arc::new(dispatch_recovery::Identity));
     let factory = CloudEdgeFactory::new("cloud");
     kernel
         .mount_plugin(factory.build(), None, None)
@@ -229,3 +235,6 @@ async fn session_execution_target_defaults_to_local_and_switches_to_cloud() {
     let body = body_json(resp);
     assert_eq!(body["target"]["mode"], "cloud");
 }
+
+#[path = "dispatch_recovery_tests.rs"]
+mod dispatch_recovery;

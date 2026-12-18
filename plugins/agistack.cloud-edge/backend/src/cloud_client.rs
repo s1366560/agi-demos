@@ -11,6 +11,9 @@ use agistack_cloud_edge_contracts::{
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_STEER,
 };
+use agistack_plugin_sdk::native::journal::{
+    JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
+};
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -18,14 +21,24 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "device_receipt_tests.rs"]
+mod device_receipt_tests;
+#[path = "device_receipts.rs"]
+mod device_receipts;
+
 const SECRET_CLOUD_AUTH_TOKEN: &str = "cloud_auth_token";
+const TARGETS: &str = "edge.target.v1";
 const STORAGE_DEVICE_ID: &str = "client/device_id";
 const STORAGE_SESSION_TARGETS_PREFIX: &str = "session_targets/";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CloudBinding {
     cloud_url: String,
     token: String,
+    user_id: String,
+    owner: (String, String),
+    scope: String,
     user_email: Option<String>,
     tenant_id: Option<String>,
 }
@@ -34,16 +47,19 @@ struct CloudBinding {
 pub(crate) struct CloudEdgeClient {
     host: ScopedHostApi,
     runtime_profile: String,
+    shared_targets: bool,
     http: reqwest::Client,
     device_id: RwLock<String>,
     device_name: RwLock<String>,
     allow_remote_dispatch: RwLock<bool>,
     binding: RwLock<Option<CloudBinding>>,
+    connect_lock: tokio::sync::Mutex<()>,
     tunnel_state: RwLock<String>,
     last_error: RwLock<Option<String>>,
     tunnel_task: RwLock<Option<tokio::task::JoinHandle<()>>>,
     paired_cloud_sessions: RwLock<BTreeMap<(String, String), String>>,
     dispatched_task_sessions: RwLock<BTreeMap<String, String>>,
+    receipt_lock: tokio::sync::Mutex<()>,
 }
 
 impl CloudEdgeClient {
@@ -56,6 +72,9 @@ impl CloudEdgeClient {
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| format!("agistack-{runtime_profile}"));
         Self {
+            shared_targets: host
+                .journal("agistack.cloud-edge:read")
+                .is_ok_and(|j| j.shared_scheduling()),
             host,
             runtime_profile,
             http,
@@ -66,11 +85,13 @@ impl CloudEdgeClient {
             device_name: RwLock::new(default_name),
             allow_remote_dispatch: RwLock::new(true),
             binding: RwLock::new(None),
+            connect_lock: Default::default(),
             tunnel_state: RwLock::new("disconnected".into()),
             last_error: RwLock::new(None),
             tunnel_task: RwLock::new(None),
             paired_cloud_sessions: RwLock::new(BTreeMap::new()),
             dispatched_task_sessions: RwLock::new(BTreeMap::new()),
+            receipt_lock: Default::default(),
         }
     }
 
@@ -114,7 +135,14 @@ impl CloudEdgeClient {
         self.allow_remote_dispatch
             .read()
             .map(|g| *g)
-            .unwrap_or(true)
+            .unwrap_or(false)
+    }
+
+    pub fn owns_binding(&self, p: &PrincipalContext) -> bool {
+        self.binding.read().is_ok_and(|slot| {
+            slot.as_ref()
+                .is_none_or(|b| b.owner.0 == p.tenant_id && b.owner.1 == p.user_id)
+        })
     }
 
     pub fn status(&self) -> CloudConnectionStatusDto {
@@ -146,7 +174,30 @@ impl CloudEdgeClient {
         &self,
         tenant_id: &str,
         session_id: &str,
+        journal: RuntimeResult<ScopedJournal>,
     ) -> RuntimeResult<ExecutionTarget> {
+        if self.shared_targets {
+            let j = journal?;
+            let p = j.bound_principal()?;
+            if tenant_id != p.tenant_id || session_id.is_empty() {
+                return Err(RuntimeError::Other(
+                    "execution target scope mismatch".into(),
+                ));
+            }
+            let query = JournalQuery {
+                category: TARGETS.into(),
+                channel: session_id.into(),
+                through: i64::MAX,
+                reverse: true,
+                limit: 1,
+                ..Default::default()
+            };
+            if let Some(row) = j.page(tenant_id, &p.user_id, query).await?.first() {
+                return serde_json::from_str(&row.body)
+                    .map_err(|_| RuntimeError::Other("invalid execution target".into()));
+            }
+        }
+        // Desktop and pre-journal installations keep their original local targets.
         let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
         match self.host.storage_get(tenant_id, &key).await? {
             Some(value) => serde_json::from_value(value)
@@ -160,7 +211,42 @@ impl CloudEdgeClient {
         tenant_id: &str,
         session_id: &str,
         target: ExecutionTarget,
+        journal: RuntimeResult<ScopedJournal>,
     ) -> RuntimeResult<ExecutionTarget> {
+        if self.shared_targets {
+            let j = journal?;
+            let p = j.bound_principal()?;
+            if tenant_id != p.tenant_id || session_id.is_empty() {
+                return Err(RuntimeError::Other(
+                    "execution target scope mismatch".into(),
+                ));
+            }
+            for _ in 0..16 {
+                let (rev, body) = j
+                    .load(tenant_id, &p.user_id)
+                    .await?
+                    .unwrap_or((0, "{}".into()));
+                let batch = JournalBatch {
+                    expected_revision: rev,
+                    body,
+                    append: vec![JournalEntry {
+                        category: TARGETS.into(),
+                        channel: session_id.into(),
+                        item: String::new(),
+                        seq: rev.checked_add(1).ok_or_else(|| {
+                            RuntimeError::Other("journal revision exhausted".into())
+                        })?,
+                        body: json!(target).to_string(),
+                    }],
+                    ..Default::default()
+                };
+                if j.compare_and_append(tenant_id, &p.user_id, batch).await? {
+                    return Ok(target);
+                }
+            }
+            return Err(RuntimeError::Other("execution target busy".into()));
+        }
+
         let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
         self.host
             .storage_set(tenant_id, &key, serde_json::json!(target))
@@ -170,8 +256,15 @@ impl CloudEdgeClient {
 
     pub async fn connect(
         self: &Arc<Self>,
+        p: &PrincipalContext,
         req: ConnectCloudRequest,
     ) -> RuntimeResult<CloudConnectionStatusDto> {
+        let _guard = self.connect_lock.lock().await;
+        if !self.owns_binding(p) {
+            return Err(RuntimeError::Other(
+                "cloud binding belongs to a different principal".into(),
+            ));
+        }
         let cloud_url = req.cloud_url.trim().trim_end_matches('/').to_string();
         if cloud_url.is_empty() {
             return Err(RuntimeError::Other("cloud_url must not be empty".into()));
@@ -245,6 +338,23 @@ impl CloudEdgeClient {
             .and_then(Value::as_str)
             .map(str::to_string);
 
+        let user_id = me["user_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RuntimeError::Other("cloud identity unavailable".into()))?;
+        let owner = tenant_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RuntimeError::Other("cloud tenant unavailable".into()))?;
+        let scope = json!([
+            cloud_url,
+            me["project_id"],
+            owner,
+            user_id,
+            self.device_id()
+        ])
+        .to_string();
+
         // Store token securely in ApplicationCredentialVault via ScopedSecretPort (never OS keychain).
         let _ = self
             .host
@@ -252,6 +362,9 @@ impl CloudEdgeClient {
             .await;
 
         let binding = CloudBinding {
+            user_id: user_id.into(),
+            owner: (p.tenant_id.clone(), p.user_id.clone()),
+            scope,
             cloud_url,
             token,
             user_email,
@@ -399,6 +512,7 @@ impl CloudEdgeClient {
                 app_version: env!("CARGO_PKG_VERSION").to_string(),
                 capabilities: vec![
                     "local_agent".into(),
+                    "task_receipts_v1".into(),
                     "local_tools".into(),
                     "workspace".into(),
                 ],
@@ -436,7 +550,7 @@ impl CloudEdgeClient {
                         let Ok(frame) = serde_json::from_str::<DeviceTunnelFrame>(&text) else {
                             continue;
                         };
-                        self.handle_incoming_tunnel_frame(frame, out_tx.clone()).await;
+                        self.handle_incoming_tunnel_frame(frame, out_tx.clone(),&binding.scope).await;
                     }
                 }
             }
@@ -452,98 +566,32 @@ impl CloudEdgeClient {
         self: &Arc<Self>,
         frame: DeviceTunnelFrame,
         out_tx: mpsc::Sender<DeviceTunnelFrame>,
+        scope: &str,
     ) {
         match frame {
+            DeviceTunnelFrame::TaskReceiptQuery { task_id } => {
+                if let Ok(Some(frame)) = self
+                    .saved_receipt(&device_receipts::key(scope, &task_id), &task_id)
+                    .await
+                {
+                    let _ = out_tx.try_send(frame);
+                }
+            }
             DeviceTunnelFrame::TaskDispatch {
                 task_id,
                 prompt,
                 preset_id,
                 ..
             } => {
-                if !self.allow_remote_dispatch() {
-                    let _ = out_tx
-                        .send(DeviceTunnelFrame::TaskFailed {
-                            task_id,
-                            error: "remote task dispatch is disabled by local device policy".into(),
-                        })
-                        .await;
-                    return;
-                }
-                let remote_session_id = format!("cloud-task-{task_id}");
-                if let Ok(mut g) = self.dispatched_task_sessions.write() {
-                    g.insert(task_id.clone(), remote_session_id.clone());
-                }
-                let _ = out_tx
-                    .send(DeviceTunnelFrame::TaskAck {
-                        task_id: task_id.clone(),
-                        remote_session_id: remote_session_id.clone(),
-                    })
+                self.start_device_task(scope, task_id, prompt, preset_id, out_tx)
                     .await;
-
-                let client = Arc::clone(self);
-                tokio::spawn(async move {
-                    let payload = json!({
-                        "session_id": remote_session_id,
-                        "message": prompt,
-                        "preset_id": preset_id,
-                        "bypass_execution_router": true,
-                    });
-                    let res = client
-                        .host
-                        .events_request(
-                            &PrincipalContext::local_desktop(),
-                            TOPIC_AGENT_CMD_SEND,
-                            payload,
-                        )
-                        .await;
-                    if let Ok(mut g) = client.dispatched_task_sessions.write() {
-                        g.remove(&task_id);
-                    }
-                    match res {
-                        Ok(val)
-                            if val["session_id"] == remote_session_id
-                                && val["reason"] == "completed"
-                                && val["turn"].as_u64().is_some() =>
-                        {
-                            let final_text = val
-                                .get("final_text")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let _ = out_tx
-                                .send(DeviceTunnelFrame::TaskCompleted {
-                                    task_id,
-                                    final_text,
-                                })
-                                .await;
-                        }
-                        other => {
-                            let code = match other {
-                                Ok(val)
-                                    if val["session_id"] == remote_session_id
-                                        && val["reason"] == "aborted"
-                                        && val["turn"].as_u64().is_some() =>
-                                {
-                                    "AGENT_ABORTED"
-                                }
-                                _ => "AGENT_COMPLETION_UNCONFIRMED",
-                            };
-                            let _ = out_tx
-                                .send(DeviceTunnelFrame::TaskFailed {
-                                    task_id,
-                                    error: code.into(),
-                                })
-                                .await;
-                        }
-                    }
-                });
             }
             DeviceTunnelFrame::TaskCancel { task_id } => {
                 let sid = self
                     .dispatched_task_sessions
                     .read()
                     .ok()
-                    .and_then(|g| g.get(&task_id).cloned());
+                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
                 if let Some(session_id) = sid {
                     let _ = self
                         .host
@@ -560,7 +608,7 @@ impl CloudEdgeClient {
                     .dispatched_task_sessions
                     .read()
                     .ok()
-                    .and_then(|g| g.get(&task_id).cloned());
+                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
                 if let Some(session_id) = sid {
                     let _ = self
                         .host
@@ -585,7 +633,7 @@ impl CloudEdgeClient {
                     .dispatched_task_sessions
                     .read()
                     .ok()
-                    .and_then(|g| g.get(&task_id).cloned());
+                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
                 if let Some(session_id) = sid {
                     let _ = self
                         .host

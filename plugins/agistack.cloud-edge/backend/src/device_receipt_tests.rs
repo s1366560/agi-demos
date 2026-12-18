@@ -1,0 +1,306 @@
+use super::*;
+use agistack_plugin_sdk::native::{PluginManifestV2, ZeroPrivilegePlugin};
+use agistack_runtime::HostKernel;
+use async_trait::async_trait;
+
+#[derive(Default)]
+struct Capture(std::sync::OnceLock<ScopedHostApi>);
+
+#[async_trait]
+impl ZeroPrivilegePlugin for Capture {
+    fn manifest(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        self.0.get_or_init(|| host.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn query_only_returns_saved_result_for_original_binding_and_never_starts_an_agent() {
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let frame = DeviceTunnelFrame::TaskDispatch {
+        task_id: "job".into(),
+        idempotency_key: "stable".into(),
+        prompt: "write once".into(),
+        preset_id: None,
+        workspace_hint: None,
+        timeout_ms: None,
+    };
+    let key = device_receipts::key("owner", "job");
+    let result = DeviceTunnelFrame::TaskCompleted {
+        task_id: "job".into(),
+        final_text: "written".into(),
+    };
+    host.storage_set("default", &key, json!(result))
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::channel(4);
+    let query = DeviceTunnelFrame::TaskReceiptQuery {
+        task_id: "job".into(),
+    };
+    client
+        .handle_incoming_tunnel_frame(query.clone(), tx.clone(), "other")
+        .await;
+    assert!(rx.try_recv().is_err());
+    client
+        .handle_incoming_tunnel_frame(query, tx.clone(), "owner")
+        .await;
+    assert_eq!(json!(rx.try_recv().unwrap()), json!(result));
+    client
+        .handle_incoming_tunnel_frame(frame, tx, "owner")
+        .await;
+    assert_eq!(json!(rx.try_recv().unwrap()), json!(result));
+    assert!(client.dispatched_task_sessions.read().unwrap().is_empty());
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn lost_terminal_frame_queries_device_without_repeating_file_write() {
+    use std::io::Write;
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let effects = agistack_runtime::EffectStack::new();
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("output.txt");
+    let path = output.clone();
+    kernel.events().handle("agistack.agent-runtime",TOPIC_AGENT_CMD_SEND,Arc::new(move |env|{
+        let file=path.clone();
+        Box::pin(async move{
+            let mut f=std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+            writeln!(f,"effect").unwrap();
+            Ok(json!({"session_id":env.payload["session_id"],"reason":"completed","turn":1,"final_text":"written"}))
+        })
+    }),&effects).unwrap();
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let frame = DeviceTunnelFrame::TaskDispatch {
+        task_id: "job".into(),
+        idempotency_key: "stable".into(),
+        prompt: "write once".into(),
+        preset_id: None,
+        workspace_hint: None,
+        timeout_ms: None,
+    };
+    let (tx, mut rx) = mpsc::channel(4);
+    client
+        .handle_incoming_tunnel_frame(frame.clone(), tx, "owner")
+        .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DeviceTunnelFrame::TaskAck { .. })
+    ));
+    drop(rx);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !client.dispatched_task_sessions.read().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(client);
+    let replacement = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let (tx, mut rx) = mpsc::channel(4);
+    replacement
+        .handle_incoming_tunnel_frame(
+            DeviceTunnelFrame::TaskReceiptQuery {
+                task_id: "job".into(),
+            },
+            tx.clone(),
+            "owner",
+        )
+        .await;
+    replacement
+        .handle_incoming_tunnel_frame(frame, tx, "owner")
+        .await;
+    for _ in 0..2 {
+        assert!(
+            matches!(rx.try_recv(),Ok(DeviceTunnelFrame::TaskCompleted{final_text,..}) if final_text=="written")
+        );
+    }
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "effect\n");
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
+    use agistack_cloud_edge_contracts::DispatchTaskRequest;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let mut client = CloudEdgeClient::new(host.clone(), "desktop".into());
+    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *client.binding.write().unwrap() = Some(CloudBinding {
+        cloud_url: format!("http://{}", listener.local_addr().unwrap()),
+        token: "test-only".into(),
+        scope: "test".into(),
+        user_email: None,
+        tenant_id: Some("tenant".into()),
+        user_id: "alice".into(),
+        owner: ("default".into(), "local-owner".into()),
+    });
+    let mut outsider = PrincipalContext::local_desktop();
+    outsider.user_id = "other".into();
+    assert!(client
+        .proxy_turn_to_cloud(
+            &outsider,
+            "s",
+            &ExecutionTarget::Device {
+                device_id: "dev".into()
+            },
+            "write",
+            None
+        )
+        .await
+        .is_err());
+    let server = tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        let (mut first, _) = listener.accept().await.unwrap();
+        let mut n = 0;
+        loop {
+            let bytes = first.read(&mut buf[n..]).await.unwrap();
+            assert_ne!(bytes, 0);
+            n += bytes;
+            if buf[..n].ends_with(b"}") {
+                break;
+            }
+        }
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text.starts_with("POST /api/v1/p/agistack.cloud-edge/tasks "));
+        let req: DispatchTaskRequest =
+            serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let (key, id) = crate::task_dispatcher::dispatch_identity("tenant", "alice", &req);
+        drop(first);
+        let (mut second, _) = listener.accept().await.unwrap();
+        let mut n = 0;
+        loop {
+            let bytes = second.read(&mut buf[n..]).await.unwrap();
+            assert_ne!(bytes, 0);
+            n += bytes;
+            if buf[..n].ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text.starts_with(&format!("GET /api/v1/p/agistack.cloud-edge/tasks/{id} ")));
+        let body=json!({"task_id":id,"idempotency_key":key,"target_device_id":"dev","source_session_id":"s","prompt":"write",
+            "tenant_id":"tenant","user_id":"alice","status":"completed","final_text":"done","created_at_ms":1,"updated_at_ms":2}).to_string();
+        second.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+    });
+    let target = ExecutionTarget::Device {
+        device_id: "dev".into(),
+    };
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.proxy_turn_to_cloud(
+            &PrincipalContext::local_desktop(),
+            "s",
+            &target,
+            "write",
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(answer["reason"], "completed");
+    assert_eq!(answer["final_text"], "done");
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn device_cancel_uses_the_original_task_and_waits_for_terminal_confirmation() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let mut client = CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into());
+    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *client.binding.write().unwrap() = Some(CloudBinding {
+        cloud_url: format!("http://{}", listener.local_addr().unwrap()),
+        token: "test-only".into(),
+        scope: "test".into(),
+        user_email: None,
+        tenant_id: Some("tenant".into()),
+        user_id: "alice".into(),
+        owner: ("default".into(), "local-owner".into()),
+    });
+    let server = tokio::spawn(async move {
+        let id = "ctask-1234567890abcdef1234567890abcdef";
+        let task = json!({"task_id":id,"idempotency_key":"key","target_device_id":"dev","source_session_id":"s","prompt":"write",
+            "tenant_id":"tenant","user_id":"alice","status":"running","remote_session_id":"remote","created_at_ms":1,"updated_at_ms":2});
+        for (path, body) in [
+            (
+                "GET /api/v1/p/agistack.cloud-edge/tasks ".to_string(),
+                json!({"tasks":[task]}),
+            ),
+            (
+                format!("POST /api/v1/p/agistack.cloud-edge/tasks/{id}/cancel "),
+                task,
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let mut n = 0;
+            loop {
+                let count = stream.read(&mut buf[n..]).await.unwrap();
+                assert_ne!(count, 0);
+                n += count;
+                let suffix: &[u8] = if path.starts_with("POST") {
+                    b"{}"
+                } else {
+                    b"\r\n\r\n"
+                };
+                if buf[..n].ends_with(suffix) {
+                    break;
+                }
+            }
+            assert!(buf[..n].starts_with(path.as_bytes()));
+            let body = body.to_string();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+        }
+    });
+    let target = ExecutionTarget::Device {
+        device_id: "dev".into(),
+    };
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.proxy_control_to_cloud(
+            &PrincipalContext::local_desktop(),
+            "s",
+            &target,
+            "cancel",
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(reply["cancelled"], false);
+    assert_eq!(reply["stop_requested"], true);
+    kernel.dispose().await;
+}
