@@ -27,4 +27,4 @@ jobs:
       - run: pnpm --filter @agistack/plugin-sdk install --frozen-lockfile
       - run: cargo build --locked -p agistack-host
       - name: Verify the public index and install from the market in empty profiles
-        run: node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs
+        run: node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_upgrade.mjs

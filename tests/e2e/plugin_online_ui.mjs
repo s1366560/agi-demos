@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { publicReleases } from './lib/public_market.mjs';
+import { onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs, randomSecret, waitUntil } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
@@ -68,7 +68,7 @@ test('live public market launches real clients and completes a chat', { timeout:
       const dirs = await createEphemeralDirs('online-ui-' + profile + '-');
       const { dataDir, workspaceDir, rootDir } = dirs;
       assert.deepEqual(readdirSync(dataDir), []);
-      const env = { HOME: rootDir, LLM_PROVIDER: 'local', LLM_MODEL: 'echo', AGISTACK_MODELS_DEV_OFFLINE: '1' };
+      const env = onlineProfileEnv(profile, rootDir);
       const errors = [];
       let client, page, host, get;
       try {

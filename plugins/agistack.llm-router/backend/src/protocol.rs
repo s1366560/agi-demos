@@ -104,6 +104,22 @@ fn normalize_chat(payload: &mut Value) -> Result<()> {
         _ => {}
     }
     if let Some(delta) = first["delta"].as_object_mut() {
+        // Some Chat gateways stream a list of text parts instead of a string.
+        // Reject mixed fragments before emitting any partial text.
+        if let Some(parts) = delta.get("content").and_then(Value::as_array) {
+            let mut text = String::new();
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) != Some("text") {
+                    return Err("unsupported chat content part");
+                }
+                text.push_str(
+                    part.get("text")
+                        .and_then(Value::as_str)
+                        .ok_or("invalid chat text part")?,
+                );
+            }
+            delta.insert("content".into(), Value::String(text));
+        }
         if !delta.contains_key("reasoning_content") {
             if let Some(reasoning) = delta.remove("reasoning") {
                 delta.insert("reasoning_content".into(), reasoning);
