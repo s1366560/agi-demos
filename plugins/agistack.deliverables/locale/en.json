@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Changes & Deliverables",
-    "description": "Git workspace diff/revert inspector and structured agent deliverable cards."
+    "description": "Review Git changes in the current workspace, revert files and open deliverables from the session."
   },
   "ui": {}
 }

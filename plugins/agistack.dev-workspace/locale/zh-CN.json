@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "开发者工作区与终端",
-    "description": "多目录工作区切换、文件浏览器、Git Worktree 与交互式 PTY 终端。"
+    "description": "在桌面端打开本机文件夹，管理 Git 工作树，并在所选工作区运行终端。"
   },
   "ui": {}
 }

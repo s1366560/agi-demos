@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "MCP 客户端管理器",
-    "description": "支持 stdio、Streamable HTTP 与 WebSocket 的多路复用 MCP 服务器客户端。"
+    "description": "通过流式 HTTP 或 WebSocket 连接 MCP 工具。本机 stdio 服务需要宿主允许启动进程。"
   },
   "ui": {}
 }

@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { heldTurns } from './public_upgrade_stream.mjs';
+import { sha256 } from './public_market.mjs';
+
+const plugins = '/api/v1/plugins';
+const leases = '/api/v1/ui/leases';
+const networkFailure = /error sending request|plugin or package path not found|failed to download/;
+
+export function publicHost({ t, host, auth, profile, dataDir }) {
+  const get = path => host.json('GET', path, { auth });
+  const post = (path, json) => host.json('POST', path, { auth, json, timeoutMs: 90000 });
+  const pid = host.child.pid;
+  const ledger = join(dataDir, 'profiles', profile, 'installed-versions.json');
+  const records = () => existsSync(ledger) ? JSON.parse(readFileSync(ledger, 'utf8')).packages : {};
+  const release = id => get(plugins + '/' + id + '/release');
+  function running() {
+    assert.equal(host.child.pid, pid);
+    assert.equal(host.child.exitCode, null);
+    assert.equal(host.child.signalCode, null);
+  }
+
+  // Only retry reads or a definitively failed download with no installed
+  // changes. Never resubmit an ambiguous job or a rollback.
+  async function inspect(pkg) {
+    let report;
+    for (let i = 0; ; i++) {
+      try {
+        report = await post(plugins + '/inspect', { spec: pkg.spec });
+        break;
+      } catch (err) {
+        if (i >= 2 || !networkFailure.test(err.message)) throw err;
+        t.diagnostic('Retrying market lookup for ' + pkg.spec);
+        await delay(1000 * (i + 1));
+      }
+    }
+    assert.equal(report.id, pkg.id);
+    assert.equal(report.version, pkg.version);
+    assert.equal(report.signer_key_id, pkg.signer);
+    assert.equal(report.trusted, true);
+    assert.equal(report.entries_valid, true);
+    assert.equal(report.compatibility.state, 'compatible');
+    assert.match(report.package_sha256, /^[0-9a-f]{64}$/);
+    return { expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false };
+  }
+
+  async function change(path, json, rejection) {
+    const before = records();
+    for (let i = 0; ; i++) {
+      const job = await post(path, json);
+      const task = await host.pollPluginTask(job.id, { auth, timeoutMs: 120000 });
+      running();
+      if (task.status === 'failed' && json && networkFailure.test(task.error) && i < 2) {
+        assert.deepEqual(records(), before);
+        t.diagnostic('Retrying failed download for ' + path);
+        await delay(1000 * (i + 1));
+        continue;
+      }
+      if (rejection) {
+        assert.equal(task.status, 'failed');
+        assert.match(task.error, rejection);
+        assert.deepEqual(records(), before);
+        return;
+      }
+      assert.equal(task.status, 'done', task.error);
+      assert.equal(task.needs_restart, false);
+      return;
+    }
+  }
+
+  const install = async pkg => change(plugins + '/install', { spec: pkg.spec, ...await inspect(pkg) });
+  const update = async (pkg, rejection) => change(plugins + '/' + pkg.id + '/update',
+    { target_version: pkg.version, ...await inspect(pkg) }, rejection);
+  const rollback = (id, revision) => change(plugins + '/' + id + '/rollback/' + revision);
+
+  async function installed(pkg, enabled = true) {
+    running();
+    const { id, version, signer } = pkg;
+    const record = records()[id];
+    assert.equal(record.version, version);
+    assert.equal(record.source, 'market:agistack-github');
+    assert.ok(record.package_trust.trusted && !record.package_trust.risk_accepted);
+    assert.equal(record.package_trust.signer_key_id, signer);
+    const row = (await get(plugins)).plugins.find(p => p.id === id);
+    assert.equal(row?.enabled, enabled, id);
+    assert.equal(row.state, enabled ? 'active' : 'disposed', id);
+    assert.equal(row.version, version);
+    const current = await release(id);
+    assert.equal(current.artifact, record.sha256);
+    return current;
+  }
+
+  async function siblings(target) {
+    const installed = records();
+    const rows = (await get(plugins)).plugins.filter(p => p.id !== target);
+    assert.deepEqual(rows.map(p => p.id).sort(), Object.keys(installed).filter(id => id !== target).sort());
+    return Promise.all(rows.sort((a, b) => a.id.localeCompare(b.id)).map(async row => {
+      assert.equal(row.state, 'active', row.id);
+      const current = await release(row.id);
+      assert.equal(current.artifact, installed[row.id].sha256);
+      return [row.id, row.version, row.permissions_granted, current.revision, current.artifact];
+    }));
+  }
+
+  async function acquire(pkg, sessionId) {
+    if (!pkg.client) return;
+    const assembly = await get('/api/v1/ui/assembly');
+    assert.ok(assembly.parallel_plugins.includes(pkg.id));
+    const entry = [...assembly.views, ...assembly.slots]
+      .find(row => row.plugin_id === pkg.id && row.module_url)?.module_url ??
+      assembly.settings_sections.find(row => row.plugin_id === pkg.id)?.settings_module_url;
+    assert.ok(entry, pkg.id + ' requires a published client entry');
+    const request = { plugin_id: pkg.id, scope: 'page-' + randomUUID(), entry };
+    if (assembly.session_plugins.includes(pkg.id)) {
+      assert.ok(sessionId, pkg.id + ' requires the creating session');
+      request.session_id = sessionId;
+    }
+    const page = await post(leases, request);
+    assert.equal(page.generation, page.assembly.plugin_generations[pkg.id]);
+    assert.ok(page.entry.startsWith(plugins + '/' + pkg.id + '/leases/' + page.lease_id + '/modules/'));
+    const path = leases + '/' + page.lease_id;
+    async function verify(snapshot) {
+      assert.equal(snapshot.entry, page.entry);
+      assert.equal(snapshot.generation, page.generation);
+      assert.equal(snapshot.graph.plugins.find(row => row.plugin_id === pkg.id)?.version, pkg.version);
+      const response = await fetch(host.url + snapshot.entry, {
+        headers: host.authHeaders(auth), redirect: 'error', signal: AbortSignal.timeout(15000),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(sha256(Buffer.from(await response.arrayBuffer())), pkg.client);
+    }
+    await verify(page);
+    return {
+      generation: page.generation,
+      renew: async () => verify(await post(path + '/renew')),
+      close: async () => {
+        const reply = await host.request('DELETE', path, { auth });
+        assert.ok(reply.status >= 200 && reply.status < 300);
+      },
+    };
+  }
+
+  return { get, post, inspect, install, update, rollback, installed, siblings, acquire, running };
+}
+
+export async function exerciseRelease(t, ctx, { original, updated }, probe, segmented = false) {
+  const { host, auth, mock, api, gates, sockets } = ctx;
+  const { get, acquire, installed, siblings, update, rollback } = api;
+  const { id } = original;
+  const name = id.slice('agistack.'.length);
+  const stable = await siblings(id);
+  const pause = heldTurns({ host, auth, get, mock, gates, sockets });
+  const before = await installed(original);
+  const a = await acquire(original, await probe?.('original'));
+  const old = await pause('before-' + name);
+  await update(updated);
+  const next = await installed(updated);
+  assert.ok(BigInt(next.revision) > BigInt(before.revision));
+  assert.equal(next.previous_artifact, before.artifact);
+  assert.notEqual(next.artifact, before.artifact);
+  assert.deepEqual(await siblings(id), stable);
+  const newer = await pause('during-' + name, segmented);
+  const b = await acquire(updated, await probe?.('updated'));
+  if (a) {
+    assert.notEqual(a.generation, b.generation);
+    await a.renew();
+  }
+  await old.pending();
+  await newer.pending();
+
+  await rollback(id, next.revision);
+  const back = await installed(original);
+  assert.ok(BigInt(back.revision) > BigInt(next.revision));
+  assert.equal(back.artifact, before.artifact);
+  assert.equal(back.previous_artifact, next.artifact);
+  assert.deepEqual(await siblings(id), stable);
+  await a?.renew();
+  await b?.renew();
+  const restored = await acquire(original, await probe?.('rollback'));
+  await (await pause('after-' + name)).finish();
+  await old.pending();
+  await newer.pending();
+  await newer.finish();
+  await old.finish();
+  for (const page of [a, b, restored]) await page?.close();
+  api.running();
+  t.diagnostic(id + ' ' + original.version + ' -> ' + updated.version + ' -> ' + original.version +
+    ', three complete streams, unchanged siblings' + (a ? ', both signed UI leases retained' : ''));
+}

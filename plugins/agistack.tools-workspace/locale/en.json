@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Workspace & Sandbox Tools",
-    "description": "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
+    "description": "Search, read and edit files, run commands and manage Git worktrees within the authorized workspace."
   },
   "ui": {}
 }

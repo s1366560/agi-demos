@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent Plugin & Runtime Tools",
-    "description": "Exposes plugin_market, plugin_manager, runtime_inspect, session_plugin, and plugin_recommend tools to agents."
+    "description": "Let agents inspect runtime services, search the market and manage plugins within their granted permissions."
   },
   "ui": {}
 }

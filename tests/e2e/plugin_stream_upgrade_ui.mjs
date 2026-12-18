@@ -10,7 +10,7 @@ import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {findEventsByType,getEventData,installLocalPluginAndWait,startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
-import {streamPackages} from './lib/stream_upgrade.mjs';
+import {cancelLiveStream,sendDuringHistoryLoad,streamPackages} from './lib/stream_upgrade.mjs';
 
 const {chromium,_electron}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
 const desktop=join(REPO_ROOT,'apps/desktop');
@@ -220,10 +220,10 @@ test('Chrome keeps both live providers through publish, rollback and independent
     await continuous(a,first);
     await host.createSession({session_id:B,title:B},adminAuth);
     const b=await login(B,true);
-    const second=await send(b.page,B,true);
+    const second=await sendDuringHistoryLoad(b.page,B,()=>send(b.page,B,true));
     await publish(api,true);
     await continuous(b,second,true);
-    await b.page.locator('.composer-stop-btn').click();
+    await cancelLiveStream(b,B);
     await verify(b,api,B,true,true);
     second.finish();
     await continuous(a,first);

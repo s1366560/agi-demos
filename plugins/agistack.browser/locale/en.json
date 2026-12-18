@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Browser Bridge Automation (MCP Sidecar)",
-    "description": "Out-of-process MCP stdio sidecar (agistack-browser-mcp) for Chrome Browser Bridge automation."
+    "description": "Control Chrome through a connected Browser Bridge. Requires the MCP plugin and a host that allows local stdio processes."
   },
   "ui": {}
 }

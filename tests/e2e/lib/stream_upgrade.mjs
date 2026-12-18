@@ -5,6 +5,46 @@ import {cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync}
 import {join,resolve} from 'node:path';
 import {REPO_ROOT} from './env.mjs';
 
+// Reproduce two real, independent history reads straddling the first turn.
+// The snapshot is already back when we send. Let the page request reach the
+// server only once the live stream is on screen, without editing any replies.
+export async function sendDuringHistoryLoad(page,id,send) {
+  const session='/api/v1/p/agistack.agent-runtime/sessions/'+encodeURIComponent(id);
+  const history=url=>url.pathname===session+'/events' && url.searchParams.has('limit');
+  const release=Promise.withResolvers();
+  const hold=async route=>{await release.promise; await route.continue();};
+  await page.route(history,hold);
+  try {
+    const [snapshot]=await Promise.all([
+      page.waitForResponse(r=>r.request().method()==='GET' && new URL(r.url()).pathname===session),
+      page.waitForRequest(r=>history(new URL(r.url()))),
+      page.getByTestId('session-item-'+id).locator('.session-item-hit').click(),
+    ]);
+    assert.equal((await snapshot.json()).current_turn,0);
+    const live=await send();
+    const response=page.waitForResponse(r=>history(new URL(r.url())));
+    release.resolve();
+    const events=await (await response).json();
+    assert.ok(events.some(row=>row.event_type==='turn_start'),'history must contain the live turn');
+    return live;
+  } finally {
+    release.resolve();
+    await page.unroute(history,hold);
+  }
+}
+
+export async function cancelLiveStream({page,sockets,wires},id) {
+  const frame=wires.findLast(f=>f.session_id===id && f.wire==='stream_frame');
+  assert.ok(frame,'expected a live stream before cancellation');
+  const [sent]=await Promise.all([
+    sockets[0].waitForEvent('framesent',{predicate:({payload})=>JSON.parse(String(payload)).type==='cancel'}),
+    page.locator('.composer-stop-btn').click(),
+  ]);
+  const command=JSON.parse(String(sent.payload));
+  assert.equal(command.session_id,id);
+  assert.equal(command.expected_turn,frame.frame.turn,'cancel must target the displayed stream');
+}
+
 export function release(kit,id,edits,legacy) {
   const source=join(REPO_ROOT,'plugins','agistack.'+id);
   const dir=join(kit.stage,'release-'+id);

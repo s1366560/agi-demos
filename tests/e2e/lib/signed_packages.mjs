@@ -8,6 +8,10 @@ import {join, resolve} from 'node:path';
 import {assertBinaryExists} from './env.mjs';
 import {installLocalPluginAndWait} from './scenario_helpers.mjs';
 
+export function packageVersion(archive) {
+  return JSON.parse(execFileSync('tar', ['-xzOf', archive, 'agistack-plugin.json'], {encoding:'utf8'})).version;
+}
+
 export function signedPackages() {
   const binary = assertBinaryExists('host');
   const stage = mkdtempSync(join(tmpdir(), 'agistack-package-'));

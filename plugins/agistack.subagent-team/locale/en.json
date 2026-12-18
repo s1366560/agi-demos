@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Subagent & Team Task Board",
-    "description": "Hierarchical subagent spawning and collaborative team task board orchestration."
+    "description": "Delegate work to subagents, follow child sessions and coordinate tasks on a shared team board."
   },
   "ui": {}
 }
