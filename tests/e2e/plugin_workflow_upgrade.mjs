@@ -25,6 +25,11 @@ function packages(kit) {
     (_,base,n) => base + (Number(n)+1) + '"');
   writeFileSync(manifest,next);
   const third = kit.pack('workflows',source,{cacheKey:'workflows-third'});
+  // 0.3.0 added only UI grants. A UI migration cannot authorize the
+  // journal capability introduced in the next release.
+  writeFileSync(manifest,next.replace(/^version = ".+"$/m,'version = "0.3.0"')
+    .replace('    "storage:journal:self",\n',''));
+  const uiOnly = kit.pack('workflows',source,{cacheKey:'workflows-ui-only'});
   // Reproduce the pre-slot delegate through the same signing path.
   const delegate = next.replace('parallel = true\n','')
     .replace(/^version = ".+"$/m,'version = "0.2.2"')
@@ -35,7 +40,7 @@ function packages(kit) {
   writeFileSync(join(source,'backend/src/guest.rs'),
     'agistack_plugin_sdk::delegate_service!(WorkflowsGuest, WorkflowsGuestFactory, "workflows");\n');
   const legacy = kit.pack('workflows',source,{cacheKey:'workflows-legacy'});
-  return {first, second, third, legacy};
+  return {first, second, third, legacy, uiOnly};
 }
 
 const definition = name => ({id:'same', name, steps:[
@@ -63,7 +68,7 @@ test('signed workflows preserve definition, inputs, completed branches and polic
       await mock.close();
       kit.cleanup();
     });
-    const {first, second, third, legacy} = packages(kit);
+    const {first, second, third, legacy, uiOnly} = packages(kit);
     const options = {...kit.options, skipDefaultPlugins:true};
     host = await startHost(options);
     await kit.install(host,['llm-router','agent-runtime']);
@@ -120,10 +125,12 @@ test('signed workflows preserve definition, inputs, completed branches and polic
     const denied = await installLocalPluginAndWait(host,first,{acceptRisk:false});
     assert.equal(denied.status,'failed');
     assert.match(denied.error,/additional permissions/);
-    const preview = await post('/api/v1/plugins/inspect',{spec:first});
+    const full = await post('/api/v1/plugins/inspect',{spec:first});
+    assert.ok(!full.ui_module_migration);
+    const preview = await post('/api/v1/plugins/inspect',{spec:uiOnly});
     assert.match(preview.ui_module_migration,/^[0-9a-f]{64}$/);
     const migrate = async key => {
-      const job = await post('/api/v1/plugins/install',{spec:first,
+      const job = await post('/api/v1/plugins/install',{spec:uiOnly,
         expected_sha256:preview.package_sha256,ui_module_migration:key});
       return host.pollPluginTask(job.id);
     };
@@ -131,7 +138,15 @@ test('signed workflows preserve definition, inputs, completed branches and polic
     const accepted = await migrate(preview.ui_module_migration);
     assert.equal(accepted.status,'done',accepted.error);
     assert.equal(accepted.needs_restart,false);
-    const v1 = await get(control+'/release');
+    assert.equal((await installLocalPluginAndWait(host,first,{acceptRisk:false})).status,'failed');
+    await host.stop({keepDirs:true});
+    // Test current signed packages on a fresh profile with their own grants.
+    options.dataDir = join(kit.stage,'current-data');
+    mkdirSync(options.dataDir);
+    host = await startHost(options);
+    await kit.install(host,['llm-router','agent-runtime']);
+    assert.equal((await host.configureMockLlm(mock)).ok,true);
+    const v1 = await publish(first);
     const old = await start('One','A');
     const pid = host.child.pid;
     const v2 = await publish(second);
