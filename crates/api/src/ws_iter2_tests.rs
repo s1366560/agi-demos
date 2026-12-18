@@ -463,7 +463,7 @@ async fn ws_buffering_to_live_preserves_order_and_gates_resync_task_until_live()
     }
     snap_release.notify_one();
 
-    // Publish seq=6 right after release; must never overtake buffered 3,4,5.
+    // Read through the end of the buffered frames before publishing delayed events.
     let mut received = Vec::new();
     for _ in 0..6 {
         received.push(recv_wire_frame(&mut ws).await);
@@ -482,6 +482,30 @@ async fn ws_buffering_to_live_preserves_order_and_gates_resync_task_until_live()
         summary,
         vec!["ev:1", "ev:2", "proj:2", "ev:3", "ev:4", "ev:5"],
         "Buffering->Live flush must deduplicate seq<=2 and preserve strict ascending order"
+    );
+
+    // The asynchronous wire pump can deliver a journal event *after*
+    // snapshot and buffered flush. It was already emitted by the replay.
+    for seq in [1u64, 2, 6] {
+        let frame = ServerWireFrame::SessionEvent {
+            session_id: "s-order".into(),
+            event: sample_event(seq, &format!("late-{seq}")),
+        };
+        state
+            .kernel
+            .events()
+            .publish(EventEnvelope::new(
+                "wire.session_event",
+                "test",
+                &principal,
+                serde_json::to_value(&frame).unwrap(),
+            ))
+            .await;
+    }
+    let live = recv_wire_frame(&mut ws).await;
+    assert!(
+        matches!(&live, ServerWireFrame::SessionEvent { event, .. } if event.seq == 6),
+        "replayed event appeared again after cutover: {live:?}"
     );
 
     // Case 2: Overflowing SubState::Buffering MUST NOT invoke resync_task mid-replay;

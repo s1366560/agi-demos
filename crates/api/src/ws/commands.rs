@@ -84,7 +84,7 @@ impl WsConnCtx {
             .lock()
             .await
             .entry(sid.to_owned())
-            .or_insert(SubState::Live);
+            .or_insert(SubState::Live(None));
         let p = self.principal.clone();
         tokio::spawn(async move {
             // Serialize the validated enum. Never forward raw JSON or caller-supplied identity.
