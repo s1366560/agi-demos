@@ -398,6 +398,22 @@ impl PluginFactory for AgentRuntimeFactory {
     fn manifest(&self) -> PluginManifestV2 {
         AgentRuntimePlugin::build_manifest(&self.initial_permission_preset)
     }
+    fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
+        if profile != "desktop"
+            || !matches!(
+                base_version,
+                "0.2.1" | "0.2.2" | "0.2.3" | "0.2.4" | "0.2.5"
+            )
+        {
+            return None;
+        }
+        let mut contract = self.guest_contract();
+        contract
+            .permissions
+            .required
+            .retain(|cap| !execution_router::ROUTING_CAPABILITIES.contains(&cap.as_str()));
+        Some(contract)
+    }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(AgentRuntimePlugin::with_recovery(
             Arc::clone(&self.harness),

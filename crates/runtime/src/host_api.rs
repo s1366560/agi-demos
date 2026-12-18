@@ -491,6 +491,15 @@ pub trait PluginFactory: Send + Sync {
     fn guest_contract(&self) -> PluginManifestV2 {
         self.manifest()
     }
+    /// An earlier contract the service still implements with the guest's original grants.
+    /// The kernel compares the complete authorization surface before accepting it.
+    fn legacy_guest_contract(
+        &self,
+        _profile: &str,
+        _base_version: &str,
+    ) -> Option<PluginManifestV2> {
+        None
+    }
     fn readme_markdown(&self) -> Option<String> {
         None
     }

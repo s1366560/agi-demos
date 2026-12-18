@@ -502,10 +502,17 @@ impl SqliteStateStore {
 
     pub fn insert_workflow_run(&self, row: &StoredWorkflowRunRow) -> CoreResult<()> {
         self.db.write_sync(|conn| {
+            // REPLACE deletes the parent row and cascades to its decision receipts.
             conn.execute(
-                "INSERT OR REPLACE INTO workflow_runs
+                "INSERT INTO workflow_runs
                  (run_id, workflow_id, session_id, status, steps_json, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(run_id) DO UPDATE SET
+                   workflow_id = excluded.workflow_id,
+                   session_id = excluded.session_id,
+                   status = excluded.status,
+                   steps_json = excluded.steps_json,
+                   created_at_ms = excluded.created_at_ms",
                 params![
                     row.run_id,
                     row.workflow_id,

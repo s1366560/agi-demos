@@ -150,6 +150,15 @@ impl<P: DesktopPort> PluginFactory for DevWorkspaceFactory<P> {
     fn manifest(&self) -> PluginManifestV2 {
         DevWorkspacePlugin::<P>::build_manifest()
     }
+    fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
+        if profile != "desktop" || !matches!(base_version, "0.2.2" | "0.2.3") {
+            return None;
+        }
+        // The removed workspace settings page declared an empty object.
+        let mut contract = self.guest_contract();
+        contract.settings.schema = Some(json!({"type": "object", "properties": {}}));
+        Some(contract)
+    }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(DevWorkspacePlugin::<P>::new(self.workspace_root.clone()))
     }

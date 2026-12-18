@@ -245,16 +245,19 @@ function spawnHost(
     let stdoutRemainder = '';
     const secrets = [ipcSecret];
 
+    // The debug host compiles installed Wasm plugins before reporting readiness.
+    const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
     const timeout = setTimeout(() => {
       if (!settled) {
         settled = true;
         if (hostProcess === child) {
+          hostLogBuffer.pushLine(`HOST_READY_TIMEOUT ${readyTimeoutMs}ms`);
           hostLogBuffer.flushPending(secrets);
           void stopHost();
         }
         reject(new Error('Timed out waiting for agistack-host readiness handshake'));
       }
-    }, 15_000);
+    }, readyTimeoutMs);
 
     // Never persist provider output, user content or arbitrary host stderr.
     child.stderr?.resume();

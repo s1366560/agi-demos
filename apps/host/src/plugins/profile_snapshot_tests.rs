@@ -30,6 +30,12 @@ async fn snapshot_packaged_profiles_keep_their_own_scopes() {
         kernel
             .preflight_guest_service(&agistack_agent_runtime::manifest())
             .unwrap();
+        assert_eq!(
+            kernel
+                .preflight_guest_service(&desktop_upgrade::local_agent_manifest())
+                .is_ok(),
+            profile == HostProfile::Desktop
+        );
         kernel
             .preflight_guest_service(&agistack_llm_router::manifest())
             .unwrap();
@@ -361,5 +367,6 @@ async fn test_agent_factory_survives_ordered_shutdown_and_reassembly() {
 }
 
 mod agent_lifecycle;
+mod desktop_upgrade;
 
 mod workspace_grants;

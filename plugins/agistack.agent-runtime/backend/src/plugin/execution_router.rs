@@ -6,6 +6,22 @@ use agistack_harness::event_contracts::{
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeResult, ScopedHostApi};
 use serde_json::{json, Value};
 
+pub(super) const ROUTING_CAPABILITIES: [&str; 2] = [
+    "event:request:agent.execution.dispatch",
+    "event:request:agent.execution.control",
+];
+
+// Pre-routing guests only support local execution. An actual denial for a
+// declared operation must still propagate through the scoped API.
+fn local_only(scoped: &ScopedHostApi) -> bool {
+    !scoped
+        .manifest()
+        .permissions
+        .required
+        .iter()
+        .any(|cap| ROUTING_CAPABILITIES.contains(&cap.as_str()))
+}
+
 pub(super) async fn bail_dispatch(
     scoped: &ScopedHostApi,
     principal: &PrincipalContext,
@@ -15,6 +31,9 @@ pub(super) async fn bail_dispatch(
     preset_id: Option<&str>,
     attachment_ids: &[String],
 ) -> RuntimeResult<Option<Value>> {
+    if local_only(scoped) {
+        return Ok(None);
+    }
     scoped
         .events_bail(
             principal,
@@ -38,6 +57,9 @@ pub(super) async fn bail_control(
     tenant_id: &str,
     message: Option<&str>,
 ) -> RuntimeResult<Option<Value>> {
+    if local_only(scoped) {
+        return Ok(None);
+    }
     let mut payload = json!({
         "action": action,
         "session_id": session_id,

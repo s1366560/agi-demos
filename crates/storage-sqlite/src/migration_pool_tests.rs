@@ -624,6 +624,54 @@ async fn v4_database_migrates_to_v5_and_projection_checkpoints_roundtrip_and_res
 }
 
 #[test]
+fn v11_migrates_workflow_runs_and_reopens_uncheckpointed_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agistack.db");
+    let mut db = Connection::open(&path).unwrap();
+    crate::schema::init_schema(&mut db).unwrap();
+    db.execute_batch(
+        "DROP TABLE IF EXISTS workflow_decision_receipts;
+         INSERT INTO workflow_runs VALUES ('run','workflow','session','pending','[]',1);
+         PRAGMA user_version = 10;
+         PRAGMA wal_autocheckpoint = 0;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+
+    crate::schema::init_schema(&mut db).unwrap();
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 11);
+    db.execute_batch(
+        "INSERT INTO workflow_decision_receipts VALUES ('run','call','approved','[]');",
+    )
+    .unwrap();
+
+    // Keep the writer open so the desktop preflight sees v10 on disk and v11 in the WAL.
+    let store = SqliteStore::open(&path).unwrap();
+    let state = store.state();
+    let mut run = state.load_workflow_runs(1).unwrap().pop().unwrap();
+    assert_eq!(run.status, "pending");
+    run.status = "completed".into();
+    state.insert_workflow_run(&run).unwrap();
+    assert_eq!(state.load_workflow_runs(1).unwrap()[0].status, "completed");
+    let receipt_count = || {
+        db.query_row(
+            "SELECT count(*) FROM workflow_decision_receipts
+             WHERE run_id='run' AND approval_call_id='call' AND status='approved'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(receipt_count(), 1);
+    db.execute("DELETE FROM workflow_runs WHERE run_id='run'", [])
+        .unwrap();
+    assert_eq!(receipt_count(), 0);
+}
+
+#[test]
 fn migrate_legacy_workspace_once_without_overwriting_scoped_settings() {
     const SCOPED: &str = "kv:default:agistack.dev-workspace:workspaces";
     for version in [5, 7] {
