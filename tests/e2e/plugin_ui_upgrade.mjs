@@ -8,6 +8,8 @@ import { REPO_ROOT, assertBinaryExists, randomSecret, waitUntil } from './lib/en
 import { startHost } from './lib/host_process.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { agentRevision, verifyAgentReplacement } from './lib/agent_upgrade.mjs';
+import { verifyUpgradeRestart } from './lib/upgrade_restart.mjs';
+import { compete } from './lib/resume_clients.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -173,6 +175,13 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
       await verifyAgentReplacement({ ...kit, options: isolated.options }, nextAgent, incompatible);
     } finally { isolated.cleanup(); }
   });
+  await t.test('Two independent clients continue one build after a hard restart and signed upgrade', async () => {
+    const isolated = signedPackages();
+    try {
+      await compete({ ...kit, stage: isolated.stage, options: isolated.options }, nextAgent);
+    } finally { isolated.cleanup(); }
+  });
+  await t.test('Crash during signed agent upgrade', async () => verifyUpgradeRestart(kit, nextAgent));
   await t.test('Chrome with Cloud authentication', async t => {
     copyFileSync(versions[0], feed);
     const { host, adminAuth, adminEmail, adminPassword } = await startCloudWithSuperadmin(t, {
