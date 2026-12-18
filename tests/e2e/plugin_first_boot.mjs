@@ -14,8 +14,8 @@ const root = '/api/v1/plugins';
 const bootstrap = root + '/bootstrap';
 const tasks = root + '/tasks';
 const core = ['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace'];
-const cloud = [...core,'agistack.rightbar'];
-const desktop = [...cloud,'agistack.dev-workspace'];
+const cloud = [...core,'agistack.cloud-sandbox','agistack.cloud-edge','agistack.rightbar'];
+const desktop = [...core,'agistack.cloud-edge','agistack.rightbar','agistack.dev-workspace'];
 const agent = '/api/v1/p/agistack.agent-runtime';
 
 async function settled(host, auth) {
@@ -32,7 +32,7 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
   mkdirSync(seeds);
   const source = id => kit.pack(id.slice('agistack.'.length));
   const seed = id => join(seeds, basename(source(id)));
-  for (const id of desktop) copyFileSync(source(id), seed(id));
+  for (const id of new Set([...cloud, ...desktop])) copyFileSync(source(id), seed(id));
   const opts = {...kit.options,extraArgs:['--seed-plugins-dir',seeds]};
   const {dataDir,workspaceDir,env} = opts;
   const marker = profile => join(dataDir,'profiles',profile,'.bootstrap-state.json');

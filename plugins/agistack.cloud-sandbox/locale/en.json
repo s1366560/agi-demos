@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Cloud Sandbox Infrastructure",
+    "description": "Pluggable per-session isolated cloud sandbox infrastructure (CubeSandbox MicroVM / E2B, Docker, and extensible providers) with live switching."
+  },
+  "ui": {}
+}

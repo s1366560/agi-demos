@@ -208,7 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
-    kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config(
+    kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config_and_kernel(
         HostSandboxConfig {
             endpoint_sources: plugins::DUPLEX_ENDPOINT_SOURCES,
             default_workspace_root: cli.workspace.clone(),
@@ -219,6 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_max_output_bytes: resolved_sandbox.max_output_bytes,
             docker_hardening: resolved_sandbox.docker_hardening.clone(),
         },
+        kernel.clone(),
     )));
     if let Some(v) = vault.clone() {
         kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));

@@ -16,13 +16,14 @@ use std::sync::Arc;
 
 use agistack_core::{SandboxMode, SubprocessPort, SubprocessRequest};
 use agistack_runtime::{
-    PrincipalContext, RuntimeError, RuntimeResult, SandboxAvailability, SandboxExecRequest,
-    SandboxExecResult, ScopedSandboxPort,
+    HostKernel, PrincipalContext, RuntimeError, RuntimeResult, SandboxAvailability,
+    SandboxExecRequest, SandboxExecResult, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort,
 };
 use agistack_sandbox_docker::{
     DockerContainerRuntime, DockerHardeningPolicy, DockerSubprocessAdapter,
 };
 use agistack_sandbox_local::{os_confinement_available, LocalSubprocessAdapter};
+use agistack_sandbox_provider::BoundCloudSandboxHandle;
 use agistack_tools_builtin::SandboxBackendMode;
 #[cfg(test)]
 use agistack_tools_builtin::DEFAULT_DOCKER_SANDBOX_IMAGE;
@@ -58,10 +59,12 @@ impl HostSandboxConfig {
     }
 }
 
-/// Unified Host sandbox port supporting both local OS confinement and hardened Docker containers.
+/// Unified Host sandbox port supporting pluggable cloud sandbox providers (CubeSandbox/Docker),
+/// hardened ephemeral Docker containers, and local OS confinement.
 pub struct HostScopedSandboxAdapter {
     endpoints: duplex::Catalog,
     config: HostSandboxConfig,
+    kernel: Option<HostKernel>,
 }
 
 impl HostScopedSandboxAdapter {
@@ -76,11 +79,32 @@ impl HostScopedSandboxAdapter {
         self
     }
 
+    #[cfg(test)]
     pub fn with_config(config: HostSandboxConfig) -> Self {
         Self {
             endpoints: duplex::Catalog::from_env(config.endpoint_sources),
             config,
+            kernel: None,
         }
+    }
+
+    pub fn with_config_and_kernel(config: HostSandboxConfig, kernel: HostKernel) -> Self {
+        Self {
+            endpoints: duplex::Catalog::from_env(config.endpoint_sources),
+            config,
+            kernel: Some(kernel),
+        }
+    }
+
+    fn bound_cloud_sandbox(
+        &self,
+    ) -> Option<(
+        agistack_runtime::HostSandboxProviderMetadata,
+        Arc<BoundCloudSandboxHandle>,
+    )> {
+        self.kernel
+            .as_ref()
+            .and_then(|k| k.active_sandbox_provider_handle::<BoundCloudSandboxHandle>())
     }
 }
 
@@ -115,10 +139,35 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
 
     async fn exec(
         &self,
-        _principal: &PrincipalContext,
+        principal: &PrincipalContext,
         plugin_id: &str,
         request: SandboxExecRequest,
     ) -> RuntimeResult<SandboxExecResult> {
+        let requested_local = request
+            .backend
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|raw| SandboxBackendMode::parse(raw) == Some(SandboxBackendMode::Local));
+        if requested_local && self.config.forbid_local_backend {
+            return Err(RuntimeError::PermissionDenied {
+                plugin: plugin_id.to_string(),
+                capability: "sandbox:local".into(),
+                reason: "local OS sandbox backend is forbidden in cloud profile; hardened docker or cloud sandbox is required"
+                    .into(),
+            });
+        }
+
+        // Route through the active pluggable cloud sandbox provider (e.g. CubeSandbox or Docker)
+        // whenever one is bound into HostKernel. Fail-closed: never fall back to local OS.
+        if let Some((_meta, handle)) = self.bound_cloud_sandbox() {
+            let session_id = request.session_id.clone();
+            return handle
+                .0
+                .exec_for_session(&principal.tenant_id, session_id.as_deref(), request)
+                .await
+                .map_err(|e| RuntimeError::Other(format!("cloud sandbox exec failed: {e}")));
+        }
+
         // A trailing space can distinguish two directories. Preserve the
         // authorized path verbatim when forwarding it to the sandbox.
         let workspace_root = request
@@ -225,6 +274,30 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
         })
     }
 
+    async fn fs_op(
+        &self,
+        principal: &PrincipalContext,
+        _plugin_id: &str,
+        request: SandboxFsRequest,
+    ) -> RuntimeResult<SandboxFsResult> {
+        let Some((_meta, handle)) = self.bound_cloud_sandbox() else {
+            return Err(RuntimeError::Other(
+                "no active cloud sandbox provider bound for remote filesystem".into(),
+            ));
+        };
+        let session_id = request.session_id.clone();
+        handle
+            .0
+            .fs_op_for_session(&principal.tenant_id, session_id.as_deref(), request)
+            .await
+            .map_err(|e| RuntimeError::Other(format!("cloud sandbox fs_op failed: {e}")))
+    }
+
+    fn uses_remote_fs(&self, _session_id: Option<&str>) -> bool {
+        self.bound_cloud_sandbox()
+            .is_some_and(|(meta, _)| meta.remote_fs_enabled)
+    }
+
     async fn docker_image_available(&self, image: &str) -> RuntimeResult<bool> {
         let image = match image.trim() {
             "" => &self.config.default_docker_image,
@@ -242,6 +315,10 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
 
     async fn availability(&self) -> RuntimeResult<SandboxAvailability> {
         let docker_available = DockerContainerRuntime::connect().await.is_ok();
+        let (active_provider, providers) = match self.bound_cloud_sandbox() {
+            Some((meta, handle)) => (Some(meta.provider_id), handle.0.registry().ids()),
+            None => (None, Vec::new()),
+        };
         Ok(SandboxAvailability {
             os_confinement_available: if self.config.forbid_local_backend {
                 false
@@ -249,6 +326,8 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
                 os_confinement_available()
             },
             docker_available,
+            active_provider,
+            providers,
         })
     }
 }
@@ -274,17 +353,8 @@ mod tests {
         let req = SandboxExecRequest {
             command: "sh".into(),
             args: vec!["-c".into(), "echo hi".into()],
-            workspace_root: None,
-            cwd: None,
-            sandbox_mode: None,
             backend: Some("local".into()),
-            docker_image: None,
-            allow_network: false,
-            timeout_ms: None,
-            max_output_bytes: None,
-            writable_paths: vec![],
-            env_allowlist: vec![],
-            extra_env: Default::default(),
+            ..Default::default()
         };
         let err = adapter
             .exec(&PrincipalContext::system(), "agistack.tools-workspace", req)

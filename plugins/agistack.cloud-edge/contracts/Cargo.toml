@@ -1,0 +1,11 @@
+[package]
+name = "agistack-cloud-edge-contracts"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

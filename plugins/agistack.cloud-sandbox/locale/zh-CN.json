@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "云端沙箱基础设施",
+    "description": "可插拔会话级隔离云端沙箱（支持 CubeSandbox MicroVM / E2B、Docker 及扩展后端）与热切换管理。"
+  },
+  "ui": {}
+}

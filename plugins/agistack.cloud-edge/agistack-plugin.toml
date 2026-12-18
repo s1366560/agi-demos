@@ -1,0 +1,307 @@
+schema_version = "2.1"
+id = "agistack.cloud-edge"
+name = "Cloud-Edge Fusion & Device Hub"
+version = "0.2.0"
+description = "Unified end-cloud execution: choose Local or Cloud execution per session, recognize logged-in user devices, and dispatch tasks from Cloud to Desktop devices over a reverse WebSocket tunnel."
+category = "cloud"
+keywords = ["cloud", "edge", "devices", "remote", "dispatch", "tunnel"]
+listed_by_default = true
+dependencies = []
+provides = ["capability:cloud-edge"]
+projections = []
+
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
+[runtime]
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:request:host.service.cloud-edge",
+    "storage:kv:self",
+    "secret:self",
+    "event:handle:agent.execution.dispatch",
+    "event:handle:agent.execution.control",
+    "event:request:agent.command.send_message",
+    "event:request:agent.command.steer",
+    "event:request:agent.command.cancel",
+    "event:request:agent.command.resolve_approval",
+    "event:request:agent.command.snapshot",
+    "event:publish:wire.session_event",
+    "event:publish:wire.stream_frame",
+    "event:publish:wire.projection",
+    "event:subscribe:wire.*",
+    "event:publish:cloud_edge.device.changed",
+    "event:publish:cloud_edge.task.updated",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.list_user_devices",
+    "event:handle:tools.invoke.dispatch_device_task",
+    "route:register:/status",
+    "route:register:/devices",
+    "route:register:/devices/presence",
+    "route:register:/devices/{device_id}",
+    "route:register:/device-tunnel",
+    "route:register:/tasks",
+    "route:register:/tasks/{task_id}",
+    "route:register:/tasks/{task_id}/cancel",
+    "route:register:/tasks/{task_id}/approve",
+    "route:register:/cloud/status",
+    "route:register:/cloud/connect",
+    "route:register:/cloud/disconnect",
+    "route:register:/sessions/{session_id}/target",
+    "ui:view",
+    "ui:slot:composer.toolbar",
+    "ui:client_module",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.cloud-edge:read"
+description = "Inspect user logged-in devices, cloud connection status, and dispatched tasks"
+default_roles = ["owner", "admin", "member", "viewer"]
+
+[[permissions.declares]]
+id = "agistack.cloud-edge:connect"
+description = "Bind client device to Cloud and maintain a reverse device tunnel"
+default_roles = ["owner", "admin", "member"]
+
+[[permissions.declares]]
+id = "agistack.cloud-edge:dispatch"
+description = "Dispatch tasks from Cloud to user devices and switch session execution targets"
+default_roles = ["owner", "admin", "member"]
+
+[events]
+metadata_only_topics = ["cloud_edge.*"]
+
+[[events.publishes]]
+client_visible = true
+mode = "parallel"
+topic = "cloud_edge.device.changed"
+description = "Emitted when a user device connects, updates status, or disconnects"
+
+[[events.publishes]]
+client_visible = true
+mode = "parallel"
+topic = "cloud_edge.task.updated"
+description = "Emitted when a cloud-to-device dispatched task changes status or completes"
+
+[[events.publishes]]
+client_visible = false
+mode = "parallel"
+topic = "wire.session_event"
+description = "Proxied cloud session events for remote-executing local sessions"
+
+[[events.publishes]]
+client_visible = false
+mode = "parallel"
+topic = "wire.stream_frame"
+description = "Proxied cloud stream frames for remote-executing local sessions"
+
+[[events.publishes]]
+client_visible = false
+mode = "parallel"
+topic = "wire.projection"
+description = "Proxied cloud projections for remote-executing local sessions"
+
+[[events.subscribes]]
+topic = "wire.*"
+description = "Forward local wire frames back to Cloud during remote-dispatched tasks"
+
+[[events.handles]]
+topic = "agent.execution.dispatch"
+description = "Bail hook routing Cloud/Device targeted turns to the bound Cloud Host"
+
+[[events.handles]]
+topic = "agent.execution.control"
+description = "Bail hook routing steer/cancel/approval for remote-executing sessions"
+
+[[events.handles]]
+topic = "tools.invoke.list_user_devices"
+description = "Agent-First tool listing the current user's logged-in devices and capabilities"
+
+[[events.handles]]
+topic = "tools.invoke.dispatch_device_task"
+description = "Agent-First tool dispatching a task from Cloud to an online user device"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 50
+description = "Expose list_user_devices and dispatch_device_task tools to Cloud agents"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "Inspect Cloud-Edge plugin mode, local device identity, and cloud binding"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/devices"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "List logged-in devices belonging to the current authenticated user"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/devices/presence"
+auth = "required"
+permission = "agistack.cloud-edge:connect"
+description = "Register or refresh a lightweight Web browser device presence"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/devices/{device_id}"
+auth = "required"
+permission = "agistack.cloud-edge:connect"
+description = "Forget and disconnect a device belonging to the current user"
+
+[[routes]]
+response_mode = "duplex_ws"
+method = "WS"
+path = "/device-tunnel"
+auth = "required"
+permission = "agistack.cloud-edge:connect"
+description = "Authenticated full-duplex reverse WebSocket tunnel for Desktop/Edge devices"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/tasks"
+auth = "required"
+permission = "agistack.cloud-edge:dispatch"
+description = "Dispatch a task from Cloud to a specific online user device"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/tasks"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "List cloud-to-device dispatched tasks for the current user"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/tasks/{task_id}"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "Inspect status and output of a dispatched device task"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/tasks/{task_id}/cancel"
+auth = "required"
+permission = "agistack.cloud-edge:dispatch"
+description = "Cancel a running dispatched task on the target device"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/tasks/{task_id}/approve"
+auth = "required"
+permission = "agistack.cloud-edge:dispatch"
+description = "Forward an approval decision to a waiting task on the target device"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/cloud/status"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "Inspect Desktop client connection to Cloud Host"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/cloud/connect"
+auth = "required"
+permission = "agistack.cloud-edge:connect"
+description = "Connect Desktop client to a Cloud Host and start reverse device tunnel"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/cloud/disconnect"
+auth = "required"
+permission = "agistack.cloud-edge:connect"
+description = "Disconnect Desktop client from Cloud Host and close reverse tunnel"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sessions/{session_id}/target"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "Get the execution target (local, cloud, or device) for a session"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/sessions/{session_id}/target"
+auth = "required"
+permission = "agistack.cloud-edge:dispatch"
+description = "Set the execution target (local, cloud, or device) for a session"
+
+[settings]
+scope = "user"
+placement = "settings"
+category = "cloud"
+secret_fields = ["cloud_auth_token"]
+
+[settings.defaults]
+cloud_url = ""
+device_name = ""
+allow_remote_dispatch = true
+heartbeat_ttl_secs = 45
+
+[ui]
+commands = []
+external_imports = []
+
+[[ui.slots]]
+id = "execution-target-selector"
+title = "Execution Target"
+slot = "composer.toolbar"
+scope = "session_maybe"
+renderer = "client_module"
+entry = "ui/client.mjs"
+order = 35
+
+[[ui.views]]
+id = "cloud-edge-devices"
+title = "Devices & Remote Tasks"
+description = "Inspect logged-in devices and dispatch tasks from Cloud to client devices."
+icon = "monitor"
+nav_group = "workspace"
+order = 40
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[ui.settings_view]
+id = "cloud-edge-settings"
+title = "Cloud-Edge"
+description = "Bind Desktop to Cloud, manage logged-in devices, and configure remote task dispatch policy."
+icon = "cloud"
+nav_group = "settings"
+order = 44
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[assets]
+ui_dir = "ui"

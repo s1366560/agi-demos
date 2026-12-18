@@ -93,7 +93,8 @@ impl HostKernel {
         self.events.inner.begin(branch)?;
         self.permissions.inner.begin(branch)?;
         self.active_manifests.begin(branch)?;
-        self.active_model.begin(branch)
+        self.active_model.begin(branch)?;
+        self.active_sandbox_provider.begin(branch)
     }
 
     fn finish_registries(&self, branch: &Arc<Branch>) {
@@ -105,6 +106,7 @@ impl HostKernel {
         self.permissions.inner.finish(branch);
         self.active_manifests.finish(branch);
         self.active_model.finish(branch);
+        self.active_sandbox_provider.finish(branch);
     }
 
     pub(super) async fn announce(&self, row: &str, env: EventEnvelope) {

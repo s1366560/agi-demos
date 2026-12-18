@@ -1,0 +1,40 @@
+[package]
+name = "agistack-cloud-sandbox"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-cloud-sandbox-contracts",
+    "dep:agistack-harness",
+    "dep:agistack-sandbox-docker",
+    "dep:agistack-sandbox-provider",
+    "dep:async-trait",
+    "dep:serde",
+    "dep:tokio",
+    "dep:tracing",
+]
+
+[dependencies]
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
+agistack-cloud-sandbox-contracts = { path = "../contracts", version = "0.2.0", optional = true }
+agistack-harness = { path = "../../../crates/harness", version = "0.2.0", optional = true }
+agistack-sandbox-docker = { path = "../../../crates/sandbox-docker", version = "0.2.0", optional = true }
+agistack-sandbox-provider = { path = "../../../crates/sandbox-provider", version = "0.2.0", optional = true }
+async-trait = { version = "0.1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "time", "sync"], optional = true }
+tracing = { version = "0.1", optional = true }
+
+[dev-dependencies]
+agistack-runtime = { path = "../../../crates/runtime" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
