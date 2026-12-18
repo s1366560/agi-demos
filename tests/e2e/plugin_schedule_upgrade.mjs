@@ -45,7 +45,16 @@ test('signed scheduler reserves once, recovers both sides of dispatch and fences
     const post=(path,json)=>host.json('POST',path,{json});
     const schedule=async sid=>{
       await host.createSession({session_id:sid,title:sid});
-      return post(schedules,{scope_id:sid,title:sid,kind:'after',after_seconds:1,prompt:'run '+sid});
+      const json={scope_id:sid,title:sid,kind:'after',after_seconds:1,prompt:'run '+sid};
+      // A retiring worker may commit a receipt between load and create. Only
+      // this explicit pre-commit conflict is safe to submit again.
+      for (let attempt=0;attempt<3;attempt++) {
+        const result=await host.request('POST',schedules,{json});
+        if (result.status===409 && result.json?.error==='runtime error: schedule writer changed') continue;
+        assert.equal(result.status,200,'create schedule '+sid);
+        return result.json;
+      }
+      assert.fail('schedule writer did not stabilize for '+sid);
     };
     const events=async sid=>get('/api/v1/p/agistack.agent-runtime/sessions/'+sid+'/events');
     const messages=async sid=>findEventsByType(await events(sid),'user_message');

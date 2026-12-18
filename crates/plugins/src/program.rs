@@ -127,9 +127,13 @@ pub fn stage_program(source: &Path, stage: &Path, raw: &mut Value) -> Result<(),
     let mut rows = BTreeMap::new();
     let mut remaining = crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
     for (platform, path) in candidates {
-        let bytes = crate::agipkg::read_file(&path, LIMIT.min(remaining)).map_err(|_| {
+        let limit = LIMIT.min(remaining);
+        let bytes = crate::agipkg::read_file(&path, limit).map_err(|reason| {
+            if path.symlink_metadata().is_ok_and(|s| s.is_file() && s.len() > limit) {
+                return format!("{name} for {platform} exceeds {limit} bytes; strip debug symbols before packing");
+            }
             format!(
-                "build {name} for {platform} before packing, or supply programs/<os>-<arch>/{name}"
+                "build {name} for {platform} before packing, or supply programs/<os>-<arch>/{name}: {reason}"
             )
         })?;
         if bytes.is_empty() {
@@ -268,6 +272,21 @@ mod tests {
     use super::*;
     fn raw() -> Value {
         json!({"name":"example","transport":"stdio","program":"agistack-example-mcp","sidecar_bin":"agistack-example-mcp"})
+    }
+
+    #[test]
+    fn oversized_program_reports_the_size_limit_before_staging() {
+        let stage = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let folder = source.path().join("programs").join(target());
+        fs::create_dir_all(&folder).unwrap();
+        fs::File::create(folder.join(filename("agistack-example-mcp", &target())))
+            .unwrap()
+            .set_len(LIMIT + 1)
+            .unwrap();
+        let error = stage_program(source.path(), stage.path(), &mut raw()).unwrap_err();
+        assert!(error.contains(&format!("exceeds {LIMIT} bytes")), "{error}");
+        assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
     }
 
     #[test]

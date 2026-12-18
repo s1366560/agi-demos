@@ -121,7 +121,10 @@ test('stream upgrades keep turns pinned across tool execution, approval and roll
       const results=findToolResults(rows,id);
       assert.equal(results.length,1);
       assert.equal(results[0].is_error,false,JSON.stringify(results[0]).slice(0,300));
-      assert.match(JSON.stringify(results[0]),/gate-open/);
+      // The terminal card also contains the command text, even on failure.
+      const output=JSON.parse(results[0].content[0].text);
+      assert.equal(output.exit_code,0,id);
+      assert.equal(output.stdout.trim(),'gate-open',id);
       assert.equal(findEventsByType(rows,'turn_end').length,1);
     }};
   }
@@ -129,9 +132,10 @@ test('stream upgrades keep turns pinned across tool execution, approval and roll
   check('old');
   const waiting=await tool('waiting','echo gate-open');
   check('waiting');
-  // A real shell completion, independent of the model's stream gate.
+  // The bash tool uses /bin/sh, where brace expansion is optional. Only the
+  // resume file should open this gate. The sandbox bounds the wait to 30 s.
   const running=await tool('running',
-    'touch started; for i in {1..300}; do if [ -f resume ]; then echo gate-open; exit 0; fi; sleep 0.1; done; exit 1');
+    'touch started || exit 1; while [ ! -f resume ]; do sleep 1 || exit 1; done; echo gate-open');
   await running.approve();
   await waitUntil(()=>existsSync(join(host.workspaceDir,'started')),{label:'tool started',timeoutMs:5000});
   await publish(model2,router);
@@ -144,6 +148,7 @@ test('stream upgrades keep turns pinned across tool execution, approval and roll
   const newer=await pause('new');
   check('new',true,true,'second');
   // Both continuations must use the original transport and original model.
+  assert.equal(findToolResults(await events('running'),'running').length,0,'tool finished before release');
   mock.enqueueTurn({text:'running done'});
   writeFileSync(join(host.workspaceDir,'resume'),'go');
   await running.verify();

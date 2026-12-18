@@ -117,11 +117,23 @@ test-plugin-process-native: plugin-test-host
 	cargo build --locked --release -p agistack-browser-mcp -p agistack-lsp-mcp
 	AGISTACK_TEST_NATIVE_PROGRAM_DIR="$${CARGO_TARGET_DIR:-target}/release" node --test tests/e2e/plugin_process_upgrade.mjs
 
-test-plugin-packages: plugin-test-host
+.PHONY: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+
+test-plugin-catalog: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
+	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
+
+test-plugin-tools: plugin-test-host
 	cargo test --locked -p agistack-plugins --test parallel_tools -- --ignored
 	cargo test --locked -p agistack-host --bin agistack-host guest_idle_timeout_does_not_stall_a_second_call_or_fall_back -- --ignored
-	node --test --test-concurrency=2 tests/e2e/plugin_profiles.mjs tests/e2e/plugin_cloud_state.mjs tests/e2e/plugin_plan_upgrade.mjs tests/e2e/plugin_stream_upgrade.mjs tests/e2e/plugin_workspace.mjs tests/e2e/plugin_workspace_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_workflow_upgrade.mjs tests/e2e/plugin_memory_upgrade.mjs tests/e2e/plugin_schedule_upgrade.mjs tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_deliverables.mjs tests/e2e/plugin_first_boot.mjs
-	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
+	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs
+
+test-plugin-sessions: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_stream_upgrade.mjs tests/e2e/plugin_plan_upgrade.mjs tests/e2e/plugin_workflow_upgrade.mjs tests/e2e/plugin_cloud_state.mjs tests/e2e/plugin_memory_upgrade.mjs tests/e2e/plugin_deliverables.mjs
+
+test-plugin-automation: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
 
 test-plugin-clients: plugin-test-host plugin-test-web
 	pnpm --filter @agistack/desktop build

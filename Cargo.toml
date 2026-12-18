@@ -116,6 +116,14 @@ opt-level = 1
 [profile.dev.package.regalloc2]
 opt-level = 1
 
+# The CLI packages its sibling programs in development too. Keep DWARF and
+# symbol tables out of signed MCP payloads without changing the archive limits.
+[profile.dev.package.agistack-browser-mcp]
+strip = "symbols"
+
+[profile.dev.package.agistack-lsp-mcp]
+strip = "symbols"
+
 [profile.test]
 debug = 1
 incremental = false
