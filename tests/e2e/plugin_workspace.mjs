@@ -230,17 +230,21 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   await host.json('PUT','/api/v1/plugins/agistack.browser/config',{json:{config:{bridge_url:bridge.wsUrl,sidecar_bin:''}}});
   await toggle('browser',false);
   await toggle('browser',true);
-  for (const id of ['browser','cua','lsp']) {
+  for (const id of ['browser','lsp']) {
     const live = await status(id);
     assert.equal(live.connected,true,JSON.stringify(live));
   }
+  const cuaStatus = await status('cua');
+  assert.equal(cuaStatus.mounted,true,JSON.stringify(cuaStatus));
+  assert.equal(cuaStatus.mode,'dsh_wasm_service',JSON.stringify(cuaStatus));
+  assert.equal((await get(api+'cua/access/system-input')).blocked,true);
   assert.equal(bridge.upgrades.length,1);
   const probe = await writeMockAnnotatedMcpServer(kit.stage);
   const source = readFileSync(probe.scriptPath,'utf8');
   writeFileSync(probe.scriptPath,`if (process.env.AGISTACK_IPC_SECRET || process.env.AGISTACK_BROWSER_BRIDGE_TOKEN) process.exit(1);\n`+source);
   assert.equal((await post(servers,{name:'probe',command:probe.command,args:probe.args})).tool_count,2);
   assert.equal((await post(servers+'/probe/reload',{})).tool_count,2);
-  assert.equal((await get(servers)).length,4);
+  assert.equal((await get(servers)).length,3);
   await terminal(host,current.revision);
   await kit.install(host,['llm-router','agent-runtime']);
   assert.equal((await host.configureMockLlm(mock)).ok,true);
@@ -293,7 +297,7 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   // Isolate a deliberately failed call from other tool batches. Recovery
   // can pause an entire batch when a helper's outcome is uncertain.
   await turn('unavailable',[
-    ['mcp__agistack_cua__computer_list_apps',{},/helper|unavailable|No such file/i,true],
+    ['cua',{method:'listApps',params:{}},/helper|unavailable|No such file/i,true],
   ]);
   const revoke = await host.request('PUT','/api/v1/plugins/agistack.browser/permissions',{
     json:{granted_permissions:['route:register:/status','event:request:mcp.server.status','event:request:mcp.server.disconnect']},
@@ -301,8 +305,7 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   assert.equal(revoke.status,200,revoke.text);
   assert.equal((await status('browser')).connected,false);
   assert.ok(!(await get(servers)).some(s=>s.name==='agistack_browser'));
-  await host.json('DELETE',servers+'/agistack_cua');
-  assert.equal((await status('cua')).connected,false);
+  assert.equal((await post(api+'cua/reset',{})).reset,true);
   for (const id of ['browser','cua','lsp']) await toggle(id,false);
   assert.deepEqual((await get(servers)).map(s=>s.name),['probe']);
   await toggle('agent-runtime',false);

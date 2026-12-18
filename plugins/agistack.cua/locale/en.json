@@ -1,6 +1,6 @@
 {
-  "manifest": {
-    "name": "Desktop Computer Use",
+  "meta": {
+    "title": "Desktop Computer Use",
     "description": "DeepSeek Harness-aligned Desktop Computer Use: object-oriented QuickJS-NG PTC API (`cua_run_code`), durable per-app consent, OS permission controls, and operation event hooks."
   },
   "settings": {
@@ -8,7 +8,7 @@
     "system_input_blocked": "Block System Mouse and Keyboard Input",
     "max_click_hold_ms": "Maximum Click Hold Duration (ms)"
   },
-  "view": {
+  "ui": {
     "title": "Computer Use",
     "subtitle": "Inspect OS permissions, control system mouse/keyboard input policy, and manage saved application grants."
   }

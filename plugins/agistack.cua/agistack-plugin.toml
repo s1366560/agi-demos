@@ -49,6 +49,8 @@ required = [
     "route:register:/access/revoke",
     "route:register:/access/retry-approval",
     "route:register:/reset",
+    "ui:client_module",
+    "ui:view",
 ]
 optional = []
 

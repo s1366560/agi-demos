@@ -575,9 +575,11 @@ test('T4-SCEN-04: Adversarial security and SSRF red-team sweep across Cloud, Des
   const cuaClient = new McpStdioClient({ command: assertBinaryExists('cua-mcp'), args: [] });
   desktopCleanup.add(() => cuaClient.close());
   await cuaClient.initialize();
-  const cuaDeny = await cuaClient.callTool('computer_get_app_state', { app: 'Keychain Access' });
+  const cuaDeny = await cuaClient.callTool('cua_run_code', {
+    code: 'return await tools.cua({ method: "getApp", params: { selector: "Keychain Access" } });',
+  });
   assert.equal(cuaDeny.result.isError, true);
-  assert.match(cuaDeny.result.content[0].text, /cua_target_forbidden/i);
+  assert.match(cuaDeny.result.content[0].text, /APP_TARGET_FORBIDDEN/i);
 });
 
 test('T4-SCEN-05: High-throughput streaming, mid-stream cancel, backward pagination, WS catch-up, WAL readers, and blob GC', async (t) => {
@@ -725,7 +727,7 @@ test('T4-SCEN-06: Full architecture, 3 standalone sidecars, pure boundaries, web
   const cua = new McpStdioClient({ command: assertBinaryExists('cua-mcp'), args: [] });
   cleanup.add(() => cua.close());
   assert.equal((await cua.initialize()).result.serverInfo.name, 'agistack-cua-mcp');
-  assert.equal((await cua.listTools()).result.tools.length, 29);
+  assert.equal((await cua.listTools()).result.tools.length, 3);
 
   // 2. Cargo decoupling, zero keychain, zero Clippy exemptions.
   assert.equal(hasCargoDependency(path.join(REPO_ROOT, 'apps/host/Cargo.toml'), 'agistack-adapters-browser'), false);
