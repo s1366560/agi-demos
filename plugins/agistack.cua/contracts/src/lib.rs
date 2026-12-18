@@ -70,6 +70,9 @@ pub struct CuaSystemPermissionStateDto {
     pub capture_available: Option<bool>,
     pub elevated: Option<bool>,
     pub helper_available: bool,
+    // Native support, independent of the user's system input policy.
+    #[serde(default)]
+    pub supports_system_input: Option<bool>,
     pub helper_error: Option<String>,
     pub recovery_guidance: Option<String>,
     pub responsible_process: Option<CuaPermissionProcessDto>,
@@ -148,6 +151,16 @@ pub struct CuaPermissionActionRequest {
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
 pub struct CuaApplicationIdRequest {
     pub id: String,
+}
+
+/// Explicit desktop permission decision for one exact application ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct CuaApplicationDecisionRequest {
+    pub id: String,
+    pub decision: CuaApplicationDecision,
 }
 
 /// Event payload published on `cua.operation.submit`.

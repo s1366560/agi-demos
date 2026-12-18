@@ -78,6 +78,7 @@ while True:
     elif method=='emit_input':
         for event in params['events']:send({'jsonrpc':'2.0','method':'native_input_telemetry','params':event})
         result={'ok':True}
+    elif method=='click' and MODE=='lost_click': os._exit(0)
     elif method=='perform_action':
         with open(os.path.join(ROOT,'actions'),'a') as f: f.write('executed\n')
         if MODE=='lost_action': os._exit(0)
@@ -753,5 +754,17 @@ async fn refused_cleanup_closes_the_owned_helper_instead_of_leaving_input_alive(
     .await
     .unwrap();
     assert_eq!(helper.count("pids"), 1);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_dsh_click_is_not_a_retryable_read() {
+    let helper = Helper::new("lost_click");
+    let client = helper.client(Duration::from_secs(2));
+    let error = client
+        .request_in_session(&context(), "click", json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CuaError::OutcomeUnknown(_)), "{error}");
     client.shutdown().await;
 }

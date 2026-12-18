@@ -139,10 +139,11 @@ impl ScopedHostApi {
             self.scope(),
             self.plugin_id.clone(),
             topic,
-            Arc::new(move |env| {
+            Arc::new(move |mut env| {
                 let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
                 Box::pin(async move {
                     api.check_operation(&env.to_principal(), &cap).await?;
+                    env.bind_native_service(api.service.is_some());
                     handler(env).await
                 })
             }),

@@ -7,9 +7,64 @@ impl ImageBlobResolver for StaticBlobResolver {
     fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>> {
         if media_id == "att-local-1" {
             Ok(Some(("image/png".into(), "iVBORw0KGgo=".into())))
+        } else if media_id == "att-screen" {
+            Ok(Some(("image/jpeg".into(), "/9j/2Q==".into())))
         } else {
             Ok(None)
         }
+    }
+}
+
+#[test]
+fn deepseek_flash_tool_screenshot_is_hydrated_for_direct_and_compatible_chat() {
+    let model = "deepseek-flash";
+    let messages = [DerivedModelMessage {
+        seq: 3,
+        role: DerivedRole::Tool,
+        content: vec![
+            ContentBlock::Text { text: "ok".into() },
+            ContentBlock::ImageRef {
+                media_id: "att-screen".into(),
+                mime_type: "image/jpeg".into(),
+                offloaded: false,
+            },
+        ],
+        tool_calls: vec![],
+        call_id: Some("screen".into()),
+        is_error: false,
+    }];
+    for (provider, config) in [
+        ("deepseek", LlmProviderConfig::deepseek("", model)),
+        (
+            "openai_compatible",
+            LlmProviderConfig::openai_compatible("https://gateway.example.org/v1", "", model),
+        ),
+    ] {
+        let client = OpenAiCompatibleClient::new(config)
+            .unwrap()
+            .with_image_resolver(Arc::new(StaticBlobResolver));
+        let body = client.build_chat_request_body(&ModelStepRequest {
+            header: &EpochHeader {
+                provider: provider.into(),
+                model: model.into(),
+                reasoning_effort: None,
+                max_tokens: None,
+                tool_names: vec![],
+            },
+            messages: &messages,
+            tools: &[],
+            cache_hints: vec![],
+            turn: 1,
+            step: 2,
+        });
+        assert_eq!(body["model"], model);
+        assert_eq!(
+            body["messages"][0],
+            json!({"role":"tool","tool_call_id":"screen","content":[
+                {"type":"text","text":"ok"},
+                {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/2Q=="}}
+            ]})
+        );
     }
 }
 

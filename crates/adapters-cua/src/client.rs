@@ -192,7 +192,7 @@ impl CuaClient {
             .helper_path
             .as_ref()
             .ok_or_else(|| CuaError::HelperSpawnFailed("no helper path configured".into()))?;
-        let mut child = Command::new(helper)
+        let mut child = lifecycle::helper_command(helper)
             .args(&self.helper_args)
             .arg("--stdio")
             .stdin(Stdio::piped())

@@ -45,6 +45,9 @@ pub enum CoreError {
     Storage(String),
     #[error("tool error: {0}")]
     Tool(String),
+    /// An in-process host verified that this call had no external effect.
+    #[error("tool error: {0}")]
+    ToolRejected(String),
     /// A native helper acknowledged interruption; the owning host verifies user intent.
     #[error("native control interrupted")]
     NativeControlInterrupted,

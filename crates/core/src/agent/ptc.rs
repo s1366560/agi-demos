@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use crate::agent::loop_driver::LoopCancellation;
 use crate::agent::session::{ContentBlock, SessionEventPayload, SessionLog, ToolCallSpec};
 use crate::agent::spill::SpillStorePort;
 use crate::agent::tool_pipeline::{
-    ToolCallContext, ToolExecutionPipeline, ToolExecutionToken, ToolStep,
+    ToolCallContext, ToolExecutionPipeline, ToolExecutionToken, ToolRiskMetadata, ToolStep,
 };
 use crate::ports::{CoreError, CoreResult, ToolHost};
 
@@ -119,6 +120,65 @@ pub trait PtcRuntimePort: Send + Sync {
     ) -> CoreResult<PtcOutcome>;
 }
 
+/// One program's host-observed effects, independent of guest output and audit records.
+#[derive(Clone, Default)]
+pub struct PtcEffects {
+    state: Arc<Mutex<EffectState>>,
+    writes: Arc<futures::lock::Mutex<()>>,
+}
+
+#[derive(Default)]
+struct EffectState {
+    pending: bool,
+    unknown: bool,
+    closed: bool,
+}
+
+impl PtcEffects {
+    // Promise.all can enqueue writes before the first receipt arrives. Wait
+    // for that receipt before checking admission, even across callback hosts.
+    async fn begin(&self) -> Option<PendingCall<'_>> {
+        let slot = self.writes.lock().await;
+        let mut state = self.state.lock().expect("PTC effects");
+        if state.closed || state.unknown {
+            return None;
+        }
+        state.pending = true;
+        Some(PendingCall {
+            effects: self,
+            _slot: slot,
+            confirmed: false,
+        })
+    }
+
+    /// Close admission before accepting the program's result. A pending write
+    /// can outlive the guest if its promise was never awaited.
+    pub fn finish(&self) -> CoreResult<()> {
+        let mut state = self.state.lock().expect("PTC effects");
+        state.closed = true;
+        if state.unknown || state.pending {
+            return Err(CoreError::Tool(
+                "PTC_OUTCOME_UNKNOWN: check the nested tool's effect before continuing".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct PendingCall<'a> {
+    effects: &'a PtcEffects,
+    _slot: futures::lock::MutexGuard<'a, ()>,
+    confirmed: bool,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        let mut state = self.effects.state.lock().expect("PTC effects");
+        state.pending = false;
+        state.unknown |= !self.confirmed;
+    }
+}
+
 /// Bridges PTC inner tool calls through `ToolExecutionPipeline` so monotonic
 /// `ToolGuard`s, `PreExecutePolicy`, and spill-on-write apply uniformly.
 pub struct ToolPtcDispatch<'a> {
@@ -131,6 +191,7 @@ pub struct ToolPtcDispatch<'a> {
     max_tool_calls: usize,
     parent_token: Option<ToolExecutionToken>,
     cancel: Option<&'a LoopCancellation>,
+    effects: Option<&'a PtcEffects>,
     calls_used: AtomicUsize,
     seq: AtomicU64,
 }
@@ -155,6 +216,7 @@ impl<'a> ToolPtcDispatch<'a> {
             max_tool_calls,
             parent_token: None,
             cancel: None,
+            effects: None,
             calls_used: AtomicUsize::new(0),
             seq: AtomicU64::new(1),
         }
@@ -167,6 +229,11 @@ impl<'a> ToolPtcDispatch<'a> {
 
     pub fn with_cancel(mut self, cancel: Option<&'a LoopCancellation>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    pub fn with_effects(mut self, effects: &'a PtcEffects) -> Self {
+        self.effects = Some(effects);
         self
     }
 
@@ -205,9 +272,18 @@ impl<'a> PtcToolInvoker for ToolPtcDispatch<'a> {
             name: tool.to_string(),
             raw_arguments: arguments.to_string(),
         };
+        let effects = self.effects.filter(|_| {
+            self.step.risk_for(tool) != ToolRiskMetadata::read_only()
+                || !self.host.guarantees_read_only(tool)
+        });
+        let mut pending = match effects {
+            Some(tracker) => tracker.begin().await,
+            None => None,
+        };
+        let blocked = (effects.is_some() && pending.is_none()).then_some("TOOL_BATCH_SKIPPED");
         let outcome = self
             .pipeline
-            .execute_call_with_context(
+            .execute_with_recovery(
                 ToolCallContext {
                     session_id: self.session_id,
                     step: self.step,
@@ -217,8 +293,13 @@ impl<'a> PtcToolInvoker for ToolPtcDispatch<'a> {
                     cancel: self.cancel,
                 },
                 &spec,
+                blocked,
             )
             .await;
+        if let Some(guard) = &mut pending {
+            guard.confirmed = !outcome.error.as_ref().is_some_and(|e| e.outcome_unknown());
+        }
+        drop(pending);
 
         let (output, preview) = outcome_to_value(&outcome.content);
         if outcome.is_error {

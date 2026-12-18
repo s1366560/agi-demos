@@ -1,5 +1,6 @@
 import type { ClientUiContributions } from '@agistack/plugin-ui-sdk';
 import { ComputerUseSettingsPanel } from './ComputerUseSettingsPanel';
+import './styles.css';
 
 export {
   ComputerUseSettingsPanel,

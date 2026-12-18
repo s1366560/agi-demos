@@ -333,7 +333,10 @@ impl ToolHost for EventBusToolHost {
                 )));
             }
             res = workspace::with_binding(&self.session_id, self.workspace_binding.as_ref(),
-                self.requests.request_to(&self.tools[tool].plugin_id, env)) => res.map_err(|e| CoreError::Tool(e.to_string()))?
+                self.requests.request_to(&self.tools[tool].plugin_id, env)) => res.map_err(|e| match e {
+                    agistack_runtime::RuntimeError::ToolRejected(_) => CoreError::ToolRejected(e.to_string()),
+                    _ => CoreError::Tool(e.to_string()),
+                })?
         };
 
         if let Some(arr) = resp.get("session_events").and_then(Value::as_array) {

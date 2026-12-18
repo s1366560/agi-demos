@@ -1,12 +1,17 @@
 //! HTTP route handlers for `/api/v1/p/agistack.cua/*`.
 use std::sync::Arc;
 
-use agistack_adapters_cua::DshCuaEngine;
+use agistack_adapters_cua::{
+    is_forbidden_app_target, CuaAppDescriptor, CuaConsentChoice, DshCuaEngine,
+};
+use agistack_agent_runtime_contracts::validate_session_id;
 use agistack_cua_contracts::{
-    CuaApplicationIdRequest, CuaPermissionActionRequest, SetSystemInputBlockedRequest,
+    CuaApplicationDecision, CuaApplicationDecisionRequest, CuaApplicationIdRequest,
+    CuaPermissionActionRequest, CuaPermissionStatus, CuaSystemPermissionStateDto,
+    SetSystemInputBlockedRequest,
 };
 use agistack_plugin_sdk::native::{
-    route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi,
+    route_handler, PluginHttpRequest, PluginHttpResponse, RuntimeResult, ScopedHostApi,
 };
 use serde_json::{json, Value};
 
@@ -14,10 +19,73 @@ fn err_resp(status: u16, code: &str, message: &str) -> PluginHttpResponse {
     PluginHttpResponse::json(status, &json!({ "error": code, "message": message }))
 }
 
+fn save_decision(
+    host: &ScopedHostApi,
+    engine: &DshCuaEngine,
+    request: &PluginHttpRequest,
+) -> PluginHttpResponse {
+    if host
+        .check_principal_permission(&request.principal, "agistack.cua:manage")
+        .is_err()
+    {
+        return err_resp(
+            403,
+            "FORBIDDEN",
+            "Desktop Computer Use management access required",
+        );
+    }
+    let CuaApplicationDecisionRequest { id, decision } = match request.json_body() {
+        Ok(parsed) => parsed,
+        Err(error) => return err_resp(400, "INVALID_BODY", &error),
+    };
+    if is_forbidden_app_target(&id) {
+        return err_resp(
+            403,
+            "APP_TARGET_FORBIDDEN",
+            "This application is forbidden for Computer Use",
+        );
+    }
+    // Do not accept display names, patterns, paths or caller-supplied identity aliases.
+    if id.len() > 255
+        || !id.contains('.')
+        || !id.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return err_resp(
+            400,
+            "INVALID_APP_ID",
+            "Provide one exact bundle ID such as com.example.Editor",
+        );
+    }
+    let app = CuaAppDescriptor {
+        app_name: id.clone(),
+        id,
+        executable_path: None,
+        icon_target: None,
+        attributes: Default::default(),
+    };
+    let choice = match decision {
+        CuaApplicationDecision::AlwaysAllow => CuaConsentChoice::AlwaysAllow,
+        CuaApplicationDecision::AlwaysDeny => CuaConsentChoice::AlwaysDeny,
+    };
+    if let Err(error) = engine
+        .permissions
+        .record_decision("desktop-settings", &app, choice)
+    {
+        return err_resp(500, "PERMISSION_STORE_ERROR", &error);
+    }
+    if choice == CuaConsentChoice::AlwaysDeny {
+        engine.sessions.invalidate_app(&app.id);
+    }
+    PluginHttpResponse::ok_json(&engine.applications())
+}
+
 pub(crate) fn register_routes(
     host: &ScopedHostApi,
     engine: Arc<DshCuaEngine>,
 ) -> RuntimeResult<()> {
+    let desktop = host.runtime_profile() == "desktop";
     {
         let eng = Arc::clone(&engine);
         host.routes_register(
@@ -37,6 +105,21 @@ pub(crate) fn register_routes(
             route_handler(move |_| {
                 let eng = Arc::clone(&eng);
                 async move {
+                    if !desktop {
+                        return PluginHttpResponse::ok_json(&CuaSystemPermissionStateDto {
+                            platform: "unsupported".into(),
+                            accessibility: CuaPermissionStatus::Unknown,
+                            screen_recording: CuaPermissionStatus::Unknown,
+                            desktop_locked: None,
+                            capture_available: None,
+                            elevated: None,
+                            helper_available: false,
+                            supports_system_input: Some(false),
+                            helper_error: None,
+                            recovery_guidance: Some("Open Computer Use in the desktop app.".into()),
+                            responsible_process: None,
+                        });
+                    }
                     match eng.system_status().await {
                         Ok(state) => PluginHttpResponse::ok_json(&state),
                         Err(err) => err_resp(503, err.code, &err.message),
@@ -74,9 +157,30 @@ pub(crate) fn register_routes(
             "/access/system-input",
             route_handler(move |_| {
                 let eng = Arc::clone(&eng);
-                async move { PluginHttpResponse::ok_json(&eng.system_input_config()) }
+                async move {
+                    let mut config = eng.system_input_config();
+                    config.supported &= desktop;
+                    PluginHttpResponse::ok_json(&config)
+                }
             }),
         )?;
+    }
+    if !desktop {
+        // Keep the management view readable without exposing local effects.
+        for route in host.manifest().routes.iter().filter(|r| r.method == "POST") {
+            host.routes_register(
+                "POST",
+                &route.path,
+                route_handler(|_| async {
+                    err_resp(
+                        403,
+                        "DESKTOP_REQUIRED",
+                        "Computer Use requires the desktop app",
+                    )
+                }),
+            )?;
+        }
+        return Ok(());
     }
     {
         let eng = Arc::clone(&engine);
@@ -150,6 +254,19 @@ pub(crate) fn register_routes(
         )?;
     }
     {
+        let access = host.clone();
+        let eng = Arc::clone(&engine);
+        host.routes_register(
+            "POST",
+            "/access/decision",
+            route_handler(move |req| {
+                let eng = Arc::clone(&eng);
+                let access = access.clone();
+                async move { save_decision(&access, &eng, &req) }
+            }),
+        )?;
+    }
+    {
         let eng = Arc::clone(&engine);
         host.routes_register(
             "POST",
@@ -205,12 +322,20 @@ pub(crate) fn register_routes(
             route_handler(move |req| {
                 let eng = Arc::clone(&eng);
                 async move {
-                    let body: Value =
-                        serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
-                    let session_id = body
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("default");
+                    let body = match req.json_value() {
+                        Ok(Value::Object(fields)) => fields,
+                        _ => return err_resp(400, "INVALID_BODY", "Expected an object"),
+                    };
+                    let session_id = if body.is_empty() {
+                        "default"
+                    } else {
+                        match body.get("session_id").and_then(Value::as_str) {
+                            Some(id) if body.len() == 1 && validate_session_id(id).is_ok() => id,
+                            _ => {
+                                return err_resp(400, "INVALID_BODY", "Expected a valid session_id")
+                            }
+                        }
+                    };
                     match eng.reset_session(session_id).await {
                         Ok(res) => PluginHttpResponse::ok_json(&res),
                         Err(err) => err_resp(500, err.code, &err.message),

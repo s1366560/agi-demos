@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::client::{CuaCallContext, CuaClient};
 use crate::dsh_protocol::{DshCuaError, DshCuaRequest, DSH_CUA_METHODS};
+use crate::session_state::CuaHeldInput;
 
 /// Native or mock desktop provider backing `agistack.cua`.
 #[async_trait]
@@ -48,6 +49,11 @@ pub trait CuaProvider: Send + Sync {
     /// Optional PNG data URL icons keyed by icon target / executable path.
     async fn application_icons(&self, _targets: &[String]) -> BTreeMap<String, String> {
         BTreeMap::new()
+    }
+
+    /// Release inputs and retire native handles when resetting a session.
+    async fn reset_session(&self, session_id: &str) -> Result<Value, DshCuaError> {
+        self.release_held_inputs(session_id).await
     }
 
     /// Release any held keys or mouse buttons owned by `session_id`.
@@ -143,6 +149,65 @@ impl HelperCuaProvider {
         }
     }
 
+    async fn system_request(&self, method: &str, params: Value) -> Result<Value, DshCuaError> {
+        let ctx = self.call_context("system-status", false);
+        self.client
+            .request_in_session(&ctx, method, params)
+            .await
+            .map_err(native_error)
+    }
+
+    fn unavailable(&self, reason: String, guidance: &str) -> CuaSystemPermissionStateDto {
+        CuaSystemPermissionStateDto {
+            platform: self.platform.clone(),
+            accessibility: CuaPermissionStatus::Unknown,
+            screen_recording: CuaPermissionStatus::Unknown,
+            desktop_locked: None,
+            capture_available: None,
+            elevated: None,
+            supports_system_input: None,
+            helper_available: false,
+            helper_error: Some(reason),
+            recovery_guidance: Some(guidance.into()),
+            responsible_process: None,
+        }
+    }
+
+    fn permission_state(&self, caps: &Value) -> CuaSystemPermissionStateDto {
+        let responsible_process = caps.get("responsibleProcess").and_then(|process| {
+            let pid = |name: &str| u32::try_from(process.get(name)?.as_u64()?).ok();
+            Some(CuaPermissionProcessDto {
+                name: process.get("name")?.as_str()?.to_owned(),
+                path: process
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                bundle_id: process
+                    .get("bundleId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                pid: pid("pid"),
+                parent_pid: pid("parentPid"),
+            })
+        });
+        CuaSystemPermissionStateDto {
+            platform: self.platform.clone(),
+            accessibility: parse_perm_status(caps.get("accessibility")),
+            screen_recording: parse_perm_status(caps.get("screenRecording")),
+            desktop_locked: caps.get("desktopLocked").and_then(Value::as_bool),
+            capture_available: caps.get("captureAvailable").and_then(Value::as_bool),
+            elevated: caps.get("elevated").and_then(Value::as_bool),
+            supports_system_input: caps.get("systemInput").and_then(Value::as_bool),
+            helper_available: true,
+            helper_error: None,
+            recovery_guidance: caps
+                .get("recoveryGuidance")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            responsible_process,
+        }
+    }
+
     fn call_context(&self, session_id: &str, use_system_input: bool) -> CuaCallContext {
         CuaCallContext {
             user_id: "local".into(),
@@ -189,75 +254,144 @@ impl CuaProvider for HelperCuaProvider {
             .get("useSystemInput")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if use_sys {
+            let caps = self
+                .system_request("getCapabilities", json!({}))
+                .await
+                .map_err(DshCuaError::rejected)?;
+            if caps.get("systemInput").and_then(Value::as_bool) != Some(true) {
+                return Err(DshCuaError::new(
+                    "UNSUPPORTED_OPERATION",
+                    "the native provider does not support system mouse or keyboard input",
+                )
+                .rejected());
+            }
+        }
         let ctx = self.call_context(session_id, use_sys);
         self.client
             .request_in_session(&ctx, &req.method, req.params.clone())
             .await
-            .map_err(|err| DshCuaError::new("NATIVE_HELPER_ERROR", err.to_string()))
+            .map_err(native_error)
+    }
+
+    async fn reset_session(&self, session_id: &str) -> Result<Value, DshCuaError> {
+        // A reset must never launch a new helper merely to release a past binding.
+        if self.client.current_input_generation(session_id).is_none() {
+            return Ok(json!({"released": 0}));
+        }
+        let released = self.release_held_inputs(session_id).await;
+        self.client
+            .end_session(session_id)
+            .await
+            .map_err(native_error)?;
+        released
     }
 
     async fn system_status(&self) -> CuaSystemPermissionStateDto {
-        let helper_configured = self
+        if self
             .helper_bin
             .as_deref()
-            .is_some_and(|p| !p.trim().is_empty());
-        let proc_info = CuaPermissionProcessDto {
-            name: self.name.clone(),
-            path: self.helper_bin.clone(),
-            bundle_id: None,
-            pid: Some(std::process::id()),
-            parent_pid: None,
-        };
-        if !helper_configured {
-            return CuaSystemPermissionStateDto {
-                platform: self.platform.clone(),
-                accessibility: CuaPermissionStatus::Unknown,
-                screen_recording: CuaPermissionStatus::Unknown,
-                desktop_locked: (self.platform == "windows").then_some(false),
-                capture_available: (self.platform == "windows").then_some(false),
-                elevated: (self.platform == "windows").then_some(false),
-                helper_available: false,
-                helper_error: Some("No native CUA helper binary configured (`helper_bin`).".into()),
-                recovery_guidance: Some(
-                    "Configure a platform helper binary in plugin settings or launch with --helper-bin."
-                        .into(),
-                ),
-                responsible_process: Some(proc_info),
-            };
-        }
-        let ctx = self.call_context("system-status", false);
-        match self
-            .client
-            .request_in_session(&ctx, "getCapabilities", json!({}))
-            .await
+            .is_none_or(|p| p.trim().is_empty())
         {
-            Ok(caps) => CuaSystemPermissionStateDto {
-                platform: self.platform.clone(),
-                accessibility: parse_perm_status(caps.get("accessibility")),
-                screen_recording: parse_perm_status(caps.get("screenRecording")),
-                desktop_locked: caps.get("desktopLocked").and_then(Value::as_bool),
-                capture_available: caps.get("captureAvailable").and_then(Value::as_bool),
-                elevated: caps.get("elevated").and_then(Value::as_bool),
-                helper_available: true,
-                helper_error: None,
-                recovery_guidance: None,
-                responsible_process: Some(proc_info),
-            },
-            Err(err) => CuaSystemPermissionStateDto {
-                platform: self.platform.clone(),
-                accessibility: CuaPermissionStatus::Unknown,
-                screen_recording: CuaPermissionStatus::Unknown,
-                desktop_locked: None,
-                capture_available: None,
-                elevated: None,
-                helper_available: false,
-                helper_error: Some(err.to_string()),
-                recovery_guidance: Some(
-                    "Verify the configured helper binary is executable and retry.".into(),
-                ),
-                responsible_process: Some(proc_info),
-            },
+            return self.unavailable(
+                "No native CUA helper binary configured (`helper_bin`).".into(),
+                "Set helper_bin or AGISTACK_CUA_HELPER_BIN to the absolute path of the native helper.",
+            );
         }
+        match self.system_request("getCapabilities", json!({})).await {
+            Ok(caps) if caps.is_object() => self.permission_state(&caps),
+            Ok(_) => self.unavailable(
+                "Invalid native capabilities response.".into(),
+                "Check that the configured helper supports the Computer Use protocol.",
+            ),
+            Err(err) => self.unavailable(
+                err.to_string(),
+                "Verify the configured helper binary is executable and retry.",
+            ),
+        }
+    }
+
+    async fn request_permission(
+        &self,
+        permission: CuaSystemPermission,
+        locale: &str,
+    ) -> Result<CuaSystemPermissionStateDto, DshCuaError> {
+        let caps = self
+            .system_request(
+                "requestPermission",
+                json!({"permission": permission, "locale": locale}),
+            )
+            .await?;
+        let field = match permission {
+            CuaSystemPermission::Accessibility => "accessibility",
+            CuaSystemPermission::ScreenRecording => "screenRecording",
+        };
+        if caps.get(field).is_none() {
+            return Err(DshCuaError::new(
+                "INVALID_PROVIDER_RESPONSE",
+                "native permission response is missing the requested status",
+            ));
+        }
+        Ok(self.permission_state(&caps))
+    }
+
+    async fn open_settings(
+        &self,
+        permission: CuaSystemPermission,
+        locale: &str,
+    ) -> Result<(), DshCuaError> {
+        let response = self
+            .system_request(
+                "openSettings",
+                json!({"permission": permission, "locale": locale}),
+            )
+            .await?;
+        if response.get("opened").and_then(Value::as_bool) != Some(true) {
+            return Err(DshCuaError::new(
+                "NATIVE_HELPER_ERROR",
+                "native helper could not open privacy settings",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn native_error(err: crate::CuaError) -> DshCuaError {
+    let error = DshCuaError::new("NATIVE_HELPER_ERROR", err.to_string());
+    match err {
+        crate::CuaError::HelperSpawnFailed(_) => error.rejected(),
+        // Native preconditions fail before invoking an OS action. Never infer
+        // this from the message or include post-action AX failures here.
+        crate::CuaError::Request { kind, .. }
+            if matches!(
+                kind.as_str(),
+                "invalid_context"
+                    | "session_owner_mismatch"
+                    | "invalid_session"
+                    | "invalid_selector"
+                    | "app_unavailable"
+                    | "invalid_app_handle"
+                    | "permission_required"
+                    | "unsupported"
+                    | "ax_unavailable"
+                    | "invalid_window"
+                    | "stale_window"
+                    | "screenshot_required"
+                    | "invalid_point"
+                    | "out_of_bounds"
+                    | "ambiguous_hit"
+                    | "no_focus"
+                    | "invalid_element"
+                    | "stale_element"
+                    | "not_pressable"
+                    | "invalid_value"
+                    | "missing_text"
+                    | "invalid_selection"
+            ) =>
+        {
+            error.rejected()
+        }
+        _ => error,
     }
 }
 
@@ -275,11 +409,13 @@ fn parse_perm_status(v: Option<&Value>) -> CuaPermissionStatus {
     }
 }
 
+type MockHeldInputs = BTreeMap<String, Vec<(CuaHeldInput, Value)>>;
+
 /// Deterministic in-process mock CUA provider for unit, integration, and QuickJS PTC tests.
 pub struct MockCuaProvider {
     platform: String,
     seq: AtomicU64,
-    held_inputs: Mutex<BTreeMap<String, Vec<Value>>>,
+    held_inputs: Mutex<MockHeldInputs>,
     dispatched_log: Mutex<Vec<(String, String, Value)>>,
 }
 
@@ -401,24 +537,19 @@ impl CuaProvider for MockCuaProvider {
                 "systemPointerMoved": req.params.get("useSystemInput").and_then(Value::as_bool).unwrap_or(false)
             })),
             "toggleMouse" | "sendKeyEvent" => {
-                let dir = req
-                    .params
-                    .get("direction")
-                    .and_then(Value::as_str)
-                    .unwrap_or("up");
+                let input = CuaHeldInput::from_request(req);
                 let mut held = self.held_inputs.lock().expect("mock held lock");
                 let list = held.entry(session_id.to_string()).or_default();
-                if dir == "down" {
-                    list.push(req.params.clone());
-                } else {
-                    list.clear();
+                list.retain(|(existing, _)| existing != &input);
+                if req.params["direction"] == "down" {
+                    list.push((input, req.params.clone()));
                 }
                 Ok(json!({ "dispatched": true }))
             }
             "getHeldInputs" => {
                 let held = self.held_inputs.lock().expect("mock held lock");
                 Ok(json!({
-                    "held": held.get(session_id).cloned().unwrap_or_default()
+                    "held": held.get(session_id).into_iter().flatten().map(|(_, params)|params).collect::<Vec<_>>()
                 }))
             }
             "releaseHeldInputs" => {
@@ -440,6 +571,7 @@ impl CuaProvider for MockCuaProvider {
             desktop_locked: (self.platform == "windows").then_some(false),
             capture_available: (self.platform == "windows").then_some(true),
             elevated: (self.platform == "windows").then_some(false),
+            supports_system_input: Some(true),
             helper_available: true,
             helper_error: None,
             recovery_guidance: None,

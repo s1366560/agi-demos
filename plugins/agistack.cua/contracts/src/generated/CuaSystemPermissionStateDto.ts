@@ -9,4 +9,4 @@ export type CuaSystemPermissionStateDto = {
 /**
  * `"darwin" | "windows" | "linux" | "unsupported"`
  */
-platform: string, accessibility: CuaPermissionStatus, screen_recording: CuaPermissionStatus, desktop_locked: boolean | null, capture_available: boolean | null, elevated: boolean | null, helper_available: boolean, helper_error: string | null, recovery_guidance: string | null, responsible_process: CuaPermissionProcessDto | null, };
+platform: string, accessibility: CuaPermissionStatus, screen_recording: CuaPermissionStatus, desktop_locked: boolean | null, capture_available: boolean | null, elevated: boolean | null, helper_available: boolean, supports_system_input: boolean | null, helper_error: string | null, recovery_guidance: string | null, responsible_process: CuaPermissionProcessDto | null, };

@@ -1,4 +1,5 @@
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
 import type { CuaApplicationIdRequest } from '@agistack/cua-contracts/generated/CuaApplicationIdRequest';
 import type { CuaApplicationStateDto } from '@agistack/cua-contracts/generated/CuaApplicationStateDto';
 import type { CuaPermissionActionRequest } from '@agistack/cua-contracts/generated/CuaPermissionActionRequest';
@@ -26,6 +27,13 @@ export function fetchSystemPermissions(sdk: PluginUiSdk): Promise<CuaSystemPermi
 
 export function fetchSavedApplications(sdk: PluginUiSdk): Promise<CuaApplicationStateDto> {
   return sdk.routes.fetch<CuaApplicationStateDto>('/access/applications');
+}
+
+export function saveApplicationDecision(
+  sdk: PluginUiSdk,
+  body: CuaApplicationDecisionRequest,
+): Promise<CuaApplicationStateDto> {
+  return postJson<CuaApplicationStateDto>(sdk, '/access/decision', body);
 }
 
 export function fetchApplicationIcons(sdk: PluginUiSdk): Promise<Record<string, string>> {
