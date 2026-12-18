@@ -31,7 +31,7 @@ fn successful(log: &mut SessionLog, id: &str, path: &str, result: Value) {
             meta: None,
         },
         2,
-        None,
+        Some(agistack_core::agent::session::SurfaceOp::Append),
         vec![],
         "g",
         false,

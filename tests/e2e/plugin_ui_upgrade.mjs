@@ -165,7 +165,7 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
   const feed = join(kit.stage, 'current.agipkg');
   const nextAgent = agentRevision(kit);
   const incompatible = agentRevision(kit, true);
-  await t.test('Signed Agent waits for a step boundary and rolls back an incompatible guest', async () => {
+  await t.test('Signed Agent waits for a step boundary and rolls back a guest activation failure', async () => {
     const isolated = signedPackages();
     try {
       // Use the original temporary signing key with an independent data directory.

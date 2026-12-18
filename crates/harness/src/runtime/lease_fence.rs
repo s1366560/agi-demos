@@ -55,7 +55,6 @@ impl TurnLeaseGuard {
                 "session '{session_id}' is currently leased by another writer"
             )));
         };
-
         if initial.session_id != session_id
             || initial.owner != owner
             || initial.expires_at_ms <= chrono::Utc::now().timestamp_millis()
@@ -71,7 +70,6 @@ impl TurnLeaseGuard {
         let hb_token = Arc::clone(&token);
         let hb_tenant = norm_tenant.clone();
         let interval_ms = (effective_ttl / 3).clamp(100, 10_000) as u64;
-
         let heartbeat = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -119,7 +117,6 @@ impl TurnLeaseGuard {
                 }
             }
         });
-
         Ok(Self {
             port,
             token,
@@ -129,31 +126,28 @@ impl TurnLeaseGuard {
             released: false,
         })
     }
-
     pub(crate) fn cancel_on_loss(&self, cancel: &LoopCancellation) {
         self.lost.link_child(cancel);
     }
-
     pub fn token_snapshot(&self) -> SessionLeaseToken {
         match self.token.read() {
             Ok(g) => g.clone(),
             Err(e) => e.into_inner().clone(),
         }
     }
-
     pub fn fenced_persistence(
         &self,
         inner: Arc<dyn SessionPersistencePort>,
     ) -> Arc<dyn SessionPersistencePort> {
         Arc::new(LeaseFencedPersistence {
             inner,
+            failure: Default::default(),
             leases: Arc::clone(&self.port),
             token: Arc::clone(&self.token),
             lost: self.lost.clone(),
             expected_tenant: self.expected_tenant.clone(),
         })
     }
-
     pub async fn release(mut self) {
         if let Some(hb) = self.heartbeat.take() {
             hb.abort();
@@ -205,6 +199,7 @@ impl Drop for TurnLeaseGuard {
 /// [`SessionPersistencePort`] decorator enforcing [`SessionLeasePort::append_events_with_lease`]
 /// for every mid-turn journal flush, compaction flush, and end-of-turn append.
 pub struct LeaseFencedPersistence {
+    failure: std::sync::OnceLock<String>,
     inner: Arc<dyn SessionPersistencePort>,
     leases: Arc<dyn SessionLeasePort>,
     token: Arc<RwLock<SessionLeaseToken>>,
@@ -221,6 +216,9 @@ impl LeaseFencedPersistence {
     ) -> CoreResult<()> {
         let token = self.token.read().unwrap_or_else(|e| e.into_inner()).clone();
         let now = chrono::Utc::now().timestamp_millis();
+        if let Some(first) = self.failure.get() {
+            return Err(CoreError::Storage(first.clone()));
+        }
         if self.lost.is_cancelled() || token.expires_at_ms < now {
             self.lost.cancel();
             return Err(CoreError::Storage("session writer lease lost".into()));
@@ -229,7 +227,10 @@ impl LeaseFencedPersistence {
             .leases
             .append_events_with_lease(session_id, tenant, &token, now, events)
             .await;
-        if result.is_err() {
+        if let Err(error) = &result {
+            if let CoreError::Storage(message) = error {
+                let _ = self.failure.set(message.clone());
+            }
             self.lost.cancel();
         }
         result
@@ -741,7 +742,6 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Trigger early `?` inside run_locked_turn right after lease acquisition (line 119).
         let setup_err = rt
             .send_message_with_attachments_for_tenant("s-early", "t1", "early fail", None, &[])
             .await
@@ -756,8 +756,7 @@ mod tests {
             "lease MUST be synchronously released before send_message* returns on setup error"
         );
 
-        // 2. Trigger early flush_and_broadcast failure (run_locked_turn line 460) while a steer
-        //    is pushed mid-turn so dispatch.rs immediately invokes flush_inbox_while_locked on Err!
+        // A cleanup flush must preserve the first storage error.
         lease_store.set_fail_append_all(true);
         let rt_steer = Arc::clone(&rt);
         let steer_task = tokio::spawn(async move {

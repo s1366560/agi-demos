@@ -189,7 +189,7 @@ mod tests {
                 meta: None,
             },
             2,
-            None,
+            Some(agistack_core::agent::session::SurfaceOp::Append),
             vec![],
             "g",
             false,

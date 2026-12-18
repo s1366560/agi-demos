@@ -25,12 +25,29 @@ export function agentRevision(kit, broken = false) {
   writeFileSync(cargo, readFileSync(cargo, 'utf8').replace(/path = "([^"]+)"/g,
     (_, path) => 'path = ' + JSON.stringify(resolve(source, 'backend', path))));
   const file = join(copy, 'agistack-plugin.toml');
-  let toml = readFileSync(file, 'utf8').replace(/^version = ".*"$/m,
+  const toml = readFileSync(file, 'utf8').replace(/^version = ".*"$/m,
     broken ? 'version = "0.2.902"' : 'version = "0.2.901"');
-  // A valid, signed Wasm module with an incompatible delegated service
-  // contract must fail activation and leave the previous registrations live.
-  if (broken) toml = toml.replace('provides = ["capability:agent-runtime"]',
-    'provides = ["capability:agent-runtime", "capability:unexpected"]');
+  // Changing the manifest fails preflight before a swap. Keep the exact
+  // contract and fail in the signed guest after the old fiber is unloaded.
+  if (broken) writeFileSync(join(copy, 'backend/src/guest.rs'), `
+use agistack_plugin_sdk::{agistack_plugin, async_trait, AgiStackPlugin, GuestHostApi, PluginError, PluginManifestV2};
+
+#[agistack_plugin(FailingFactory)]
+#[derive(Default)]
+pub struct FailingGuest;
+
+#[async_trait(?Send)]
+impl AgiStackPlugin for FailingGuest {
+    fn manifest() -> PluginManifestV2 { Self::build_manifest() }
+    async fn activate(&mut self, _: &GuestHostApi) -> Result<(), PluginError> {
+        Err(PluginError::new("activation_failed", "injected activation fault"))
+    }
+    fn service(&self, _: &str) -> Option<&'static str> { Some("agent-runtime") }
+}
+
+#[unsafe(export_name = "__agistack_service_v1_agent-runtime")]
+pub extern "C" fn service_marker() {}
+`);
   writeFileSync(file, toml);
   return kit.pack(plugin, copy);
 }

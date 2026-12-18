@@ -195,6 +195,15 @@ impl SurfaceModelPort for DualTenantModel {
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
         if Self::has(req.messages, "PROMPT_A") {
+            // The driver drops cancelled generation futures even for a provider
+            // that never polls its token. Observe actual release in both cases.
+            struct Finished<'a>(&'a watch::Sender<usize>);
+            impl Drop for Finished<'_> {
+                fn drop(&mut self) {
+                    self.0.send_modify(|n| *n += 1);
+                }
+            }
+            let _finished = Finished(&self.a_done);
             let (gen, mut rx) = (*self.a_release.borrow(), self.a_release.subscribe());
             if let Some(partial) = self.partial_a {
                 on_frame(CompactStreamFrame::TextDelta {
@@ -203,12 +212,10 @@ impl SurfaceModelPort for DualTenantModel {
                 self.a_entered.send_modify(|n| *n += 1);
                 await_cancel(cancel).await;
                 let _ = rx.wait_for(|&v| v > gen).await;
-                self.a_done.send_modify(|n| *n += 1);
                 return Err(CoreError::Cancelled("sub-A streaming cancelled".into()));
             }
             self.a_entered.send_modify(|n| *n += 1);
             let _ = rx.wait_for(|&v| v > gen).await;
-            self.a_done.send_modify(|n| *n += 1);
             return Ok(Self::text_out(self.out_a));
         }
         if Self::has(req.messages, "PROMPT_B") {

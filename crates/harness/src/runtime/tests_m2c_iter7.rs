@@ -281,9 +281,15 @@ impl SurfaceModelPort for Iter7Model {
             }
         }
         if self.cancel_prompt.is_some_and(|p| msg_has(req.messages, p)) {
+            struct OnDrop<'a>(&'a LoopCancellation, &'a AtomicBool);
+            impl Drop for OnDrop<'_> {
+                fn drop(&mut self) {
+                    self.1.store(self.0.is_cancelled(), Ordering::SeqCst);
+                }
+            }
+            let _release = OnDrop(cancel.expect("subagent cancellation"), &self.cancel_hit);
             self.cancel_entered.send_modify(|n| *n += 1);
             await_cancel(cancel).await;
-            self.cancel_hit.store(true, Ordering::SeqCst);
             return Err(CoreError::Cancelled("cancel-only".into()));
         }
         if !self.target_prompt.is_empty() && msg_has(req.messages, self.target_prompt) {
