@@ -315,6 +315,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-cloud-edge"
+version = "0.2.0"
+dependencies = [
+ "agistack-cloud-edge-contracts",
+ "agistack-harness",
+ "agistack-plugin-sdk",
+ "agistack-runtime",
+ "async-trait",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "agistack-cloud-edge-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "agistack-cloud-sandbox"
+version = "0.2.0"
+dependencies = [
+ "agistack-cloud-sandbox-contracts",
+ "agistack-harness",
+ "agistack-plugin-sdk",
+ "agistack-runtime",
+ "agistack-sandbox-docker",
+ "agistack-sandbox-provider",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "agistack-cloud-sandbox-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "agistack-contracts"
 version = "0.2.0"
 dependencies = [
@@ -498,6 +554,8 @@ dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
  "agistack-browser-plugin",
+ "agistack-cloud-edge",
+ "agistack-cloud-sandbox",
  "agistack-contracts",
  "agistack-core",
  "agistack-cua-plugin",
@@ -525,6 +583,7 @@ dependencies = [
  "agistack-runtime",
  "agistack-sandbox-docker",
  "agistack-sandbox-local",
+ "agistack-sandbox-provider",
  "agistack-schedule",
  "agistack-skills-rules-plugin",
  "agistack-storage-graph",
@@ -959,6 +1018,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-sandbox-provider"
+version = "0.2.0"
+dependencies = [
+ "agistack-core",
+ "agistack-runtime",
+ "agistack-sandbox-docker",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "agistack-schedule"
 version = "0.2.0"
 dependencies = [
@@ -1172,6 +1251,7 @@ dependencies = [
  "agistack-tools-builtin",
  "agistack-workspace-policy",
  "async-trait",
+ "base64 0.22.1",
  "rustix",
  "serde",
  "serde_json",

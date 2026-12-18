@@ -90,6 +90,8 @@ required = [
     "ui:view",
     "ui:client_module",
     "event:request:workspace.snapshot",
+    "event:request:agent.execution.dispatch",
+    "event:request:agent.execution.control",
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
 ]

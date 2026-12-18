@@ -16,7 +16,8 @@ pub use agistack_runtime::{
     WsFrame,
 };
 pub use agistack_runtime::{
-    sandbox_duplex, EffectState, PluginFactory, PluginToolSpec, SandboxExecRequest,
+    sandbox_duplex, EffectState, HostSandboxProviderMetadata, PluginFactory, PluginToolSpec,
+    SandboxExecRequest, SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult,
     ZeroPrivilegePlugin,
 };
 use serde_json::Value;

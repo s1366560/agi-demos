@@ -26,6 +26,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 mod bot_ports;
+mod scoped_sandbox_fs;
 mod scoped_subprocess;
 use agistack_dev_workspace_contracts::WorkspaceAccess;
 pub const TOOLS_PLUGIN_ID: &str = "agistack.tools-workspace";
@@ -288,6 +289,27 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                         let raw = serde_json::to_string(&args)
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
 
+                        let session_id = env
+                            .payload
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+
+                        if host_inner.sandbox_uses_remote_fs(session_id.as_deref())
+                            && scoped_sandbox_fs::is_remote_fs_tool(&name)
+                        {
+                            let principal = env.to_principal();
+                            let output = scoped_sandbox_fs::invoke_remote_fs_tool(
+                                &host_inner,
+                                &principal,
+                                session_id.as_deref(),
+                                &name,
+                                &args,
+                            )
+                            .await?;
+                            return Ok(json!({ "output": output }));
+                        }
+
                         let snapshot = tools_c.workspace_roots();
                         let (env, roots) = resolve_tool_roots(env, snapshot, is_cloud).await?;
 
@@ -305,7 +327,8 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             env.to_principal(),
                             tools_c.sandbox_backend().as_str(),
                             tools_c.docker_image(),
-                        );
+                        )
+                        .with_session_id(session_id);
 
                         let output = tools_c
                             .call_with_roots(

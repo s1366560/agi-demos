@@ -498,12 +498,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             self.operations.register_write(
                 host,
                 "send_message",
                 "/sessions/{id}/messages",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("").to_string();
                         let owner_tenant =
@@ -515,6 +517,21 @@ impl AgentRuntimePlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        match super::execution_router::bail_dispatch(
+                            &scoped,
+                            &req.principal,
+                            &sid,
+                            &owner_tenant,
+                            &body.message,
+                            body.preset_id.as_deref(),
+                            &body.attachment_ids,
+                        )
+                        .await
+                        {
+                            Ok(Some(delegated)) => return PluginHttpResponse::ok_json(&delegated),
+                            Err(e) => return PluginHttpResponse::error(502, e.to_string()),
+                            Ok(None) => {}
+                        }
                         match rt
                             .send_message_with_attachments_for_tenant(
                                 &sid,
@@ -540,12 +557,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             self.operations.register_write(
                 host,
                 "steer",
                 "/sessions/{id}/steer",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
@@ -557,6 +576,20 @@ impl AgentRuntimePlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        match super::execution_router::bail_control(
+                            &scoped,
+                            &req.principal,
+                            "steer",
+                            sid,
+                            &owner_tenant,
+                            Some(&body.message),
+                        )
+                        .await
+                        {
+                            Ok(Some(delegated)) => return PluginHttpResponse::ok_json(&delegated),
+                            Err(e) => return PluginHttpResponse::error(502, e.to_string()),
+                            Ok(None) => {}
+                        }
                         match rt
                             .steer_message_for_tenant(sid, &owner_tenant, &body.message)
                             .await
@@ -570,12 +603,14 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             self.operations.register_write(
                 host,
                 "cancel",
                 "/sessions/{id}/cancel",
                 route_handler(move |req| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("");
                         let owner_tenant =
@@ -583,6 +618,20 @@ impl AgentRuntimePlugin {
                                 Ok(owner) => owner,
                                 Err(resp) => return resp,
                             };
+                        match super::execution_router::bail_control(
+                            &scoped,
+                            &req.principal,
+                            "cancel",
+                            sid,
+                            &owner_tenant,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(Some(delegated)) => return PluginHttpResponse::ok_json(&delegated),
+                            Err(e) => return PluginHttpResponse::error(502, e.to_string()),
+                            Ok(None) => {}
+                        }
                         let cancelled = rt.cancel_session_for_tenant(sid, &owner_tenant).await;
                         PluginHttpResponse::ok_json(&json!({ "cancelled": cancelled }))
                     }
@@ -746,38 +795,5 @@ impl AgentRuntimePlugin {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_list_resolves_hidden_presets_without_changing_stored_headers() {
-        let presets = PresetCatalog::from_yaml_str(
-            r#"
-schema_version: 1
-presets:
-  - { id: builtin:planner, name: planner, display_name: Planner, enabled: true, discoverable: false }
-  - { id: disabled, name: disabled, display_name: Disabled, enabled: false }
-"#,
-        )
-        .unwrap();
-        assert_eq!(presets.discoverable().count(), 0);
-        for (recorded, available) in [
-            (Some("builtin:planner"), Some(true)),
-            (Some("planner"), Some(true)),
-            (Some("disabled"), Some(false)),
-            (Some("missing"), Some(false)),
-            (None, None),
-        ] {
-            let header: SessionHeader = serde_json::from_value(json!({
-                "session_id":"s", "tenant_id":"tenant", "format_version":3, "agent_preset":recorded,
-                "created_at_ms":1, "updated_at_ms":2, "inherited_event_count":4
-            }))
-            .unwrap();
-            let mut expected = json!(header);
-            if let Some(value) = available {
-                expected["agent_preset_available"] = json!(value);
-            }
-            assert_eq!(json!(session_summary(header, &presets)), expected);
-        }
-    }
-}
+#[path = "routes_tests.rs"]
+mod tests;

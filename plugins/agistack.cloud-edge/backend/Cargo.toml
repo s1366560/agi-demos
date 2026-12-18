@@ -1,0 +1,44 @@
+[package]
+name = "agistack-cloud-edge"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-cloud-edge-contracts",
+    "dep:agistack-harness",
+    "dep:async-trait",
+    "dep:futures",
+    "dep:reqwest",
+    "dep:serde",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:tracing",
+    "dep:uuid",
+]
+
+[dependencies]
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
+agistack-cloud-edge-contracts = { path = "../contracts", version = "0.2.0", optional = true }
+agistack-harness = { path = "../../../crates/harness", version = "0.2.0", optional = true }
+async-trait = { version = "0.1", optional = true }
+futures = { version = "0.3", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "time", "sync"], optional = true }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"], optional = true }
+tracing = { version = "0.1", optional = true }
+uuid = { version = "1", features = ["v4", "v5"], optional = true }
+
+[dev-dependencies]
+agistack-runtime = { path = "../../../crates/runtime" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net"] }

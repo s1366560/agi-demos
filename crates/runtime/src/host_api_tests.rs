@@ -445,6 +445,7 @@ impl ScopedSandboxPort for MockSandbox {
         Ok(SandboxAvailability {
             os_confinement_available: true,
             docker_available: false,
+            ..Default::default()
         })
     }
 }

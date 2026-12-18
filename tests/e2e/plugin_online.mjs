@@ -57,8 +57,9 @@ test('live signed market installs defaults from GitHub Releases', {timeout:60000
         },{timeoutMs:250000,intervalMs:500,label:'market first boot'});
         assert.deepEqual(state.failed_plugins,{});
         assert.ok(state.completed);
-        const expected=['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace','agistack.rightbar'];
-        if (profile==='desktop') expected.push('agistack.dev-workspace');
+        const expected = profile === 'desktop'
+          ? ['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace','agistack.cloud-edge','agistack.rightbar','agistack.dev-workspace']
+          : ['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace','agistack.cloud-sandbox','agistack.cloud-edge','agistack.rightbar'];
         assert.deepEqual(state.requested_plugins,expected);
         assert.deepEqual(state.installed_plugins,expected);
         const {plugins}=await host.json('GET','/api/v1/plugins',{auth});

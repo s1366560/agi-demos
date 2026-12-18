@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Cloud-Edge Fusion & Device Hub",
+    "description": "Choose Local or Cloud execution per session, recognize logged-in user devices, and dispatch tasks from Cloud to Desktop devices."
+  },
+  "ui": {}
+}

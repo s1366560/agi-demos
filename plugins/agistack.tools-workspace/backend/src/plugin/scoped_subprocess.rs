@@ -13,6 +13,7 @@ pub struct ScopedHostSubprocessAdapter {
     principal: PrincipalContext,
     backend: String,
     docker_image: String,
+    session_id: Option<String>,
 }
 
 impl ScopedHostSubprocessAdapter {
@@ -27,7 +28,13 @@ impl ScopedHostSubprocessAdapter {
             principal,
             backend: backend.into(),
             docker_image: docker_image.into(),
+            session_id: None,
         }
+    }
+
+    pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
+        self
     }
 }
 
@@ -48,6 +55,10 @@ impl SubprocessPort for ScopedHostSubprocessAdapter {
             writable_paths: spec.writable_paths,
             env_allowlist: spec.env_allowlist,
             extra_env: spec.extra_env,
+            session_id: self.session_id.clone(),
+            sandbox_id: None,
+            provider: None,
+            template: None,
         };
 
         let res = self

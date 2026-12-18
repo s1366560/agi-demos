@@ -1,0 +1,26 @@
+[package]
+name = "agistack-sandbox-provider"
+description = "Pluggable cloud sandbox infrastructure SPI with CubeSandbox (E2B-compatible MicroVM) and Docker drivers plus per-session lifecycle management."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agistack-core = { path = "../core" }
+agistack-runtime = { path = "../runtime" }
+agistack-sandbox-docker = { path = "../sandbox-docker" }
+async-trait.workspace = true
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+tokio = { workspace = true }
