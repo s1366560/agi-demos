@@ -10,6 +10,27 @@ apps/web/dist/
 apps/desktop/dist/
 *.tsbuildinfo
 
+# Python bytecode, virtual environments & packaging
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+__pypackages__/
+.eggs/
+*.egg-info/
+*.egg
+*.whl
+
+# Python tests, coverage & tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+
 # Local runtime state & databases
 .agistack-data/
 *.db
