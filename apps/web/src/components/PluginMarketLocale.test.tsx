@@ -47,7 +47,7 @@ it('localizes official online entries without replacing custom descriptions or s
   };
   const show = (entry: MarketPluginSummaryDto) => (
     <PluginMarketTab
-      market={{ items: [entry], categories: [entry.category], total: 1, page: 1, page_size: 24, warnings: [] }}
+      market={{ items: [entry], categories: [entry.category, 'extensions'], total: 1, page: 1, page_size: 24, warnings: [] }}
       packs={[pack]} query="" category="all" sort="relevance" loading={false}
       onQueryChange={vi.fn()} onCategoryChange={vi.fn()} onSortChange={vi.fn()}
       onSearch={vi.fn()} onPlanInstall={vi.fn()} onBatchInstall={vi.fn()}
@@ -60,6 +60,7 @@ it('localizes official online entries without replacing custom descriptions or s
   expect(card).toHaveTextContent('发布工程套件');
   expect(card).toHaveTextContent('提交规范');
   expect(screen.getByRole('option', { name: '自动化' })).toHaveValue('automation');
+  expect(screen.getByRole('option', { name: '扩展' })).toHaveValue('extensions');
   rerender(show({ ...online, description: 'Updated metadata' }));
   expect(card).toHaveTextContent('Updated metadata');
   rerender(show({ ...online, index_id: 'external' }));

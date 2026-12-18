@@ -13,6 +13,7 @@ export const pluginMarketEn = {
 
   'plugin.catalog.category.automation': 'automation',
   'plugin.catalog.category.collaboration': 'collaboration',
+  'plugin.catalog.category.extensions': 'extensions',
   'plugin.catalog.category.integrations': 'integrations',
   'plugin.catalog.category.knowledge': 'knowledge',
   'plugin.catalog.category.memory': 'memory',
@@ -62,6 +63,7 @@ export const pluginMarketZh = {
 
   'plugin.catalog.category.automation': '自动化',
   'plugin.catalog.category.collaboration': '协作',
+  'plugin.catalog.category.extensions': '扩展',
   'plugin.catalog.category.integrations': '集成',
   'plugin.catalog.category.knowledge': '知识',
   'plugin.catalog.category.memory': '记忆',
@@ -69,7 +71,7 @@ export const pluginMarketZh = {
   'plugin.catalog.category.observability': '可观测性',
   'plugin.catalog.category.platform': '平台',
   'plugin.catalog.category.runtime': '运行时',
-  'plugin.catalog.category.workflow': '工作流引擎',
+  'plugin.catalog.category.workflow': '工作流工具',
   'plugin.catalog.category.developer-tools': '开发工具',
   'plugin.catalog.category.experimental': '实验性',
   'plugin.catalog.category.productivity': '效率工具',
