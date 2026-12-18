@@ -61,9 +61,18 @@ impl Job {
             "poll" if steer.is_some() || action == "steer" => "",
             _ => &self.task.objective,
         };
-        let mut payload = json!({"action":verb,"target":self.task.target,
-            "task_id":self.task.task_id,"message":message,"approved":action=="approve",
-            "answer":self.answer,"approval_id":self.task.approval_id});
+        let mut payload = json!({
+            "action": verb,
+            "target": self.task.target,
+            "task_id": self.task.task_id,
+            "conversation_id": self.task.conversation_id,
+            "root_task_id": self.task.root_task_id,
+            "parent_task_id": self.task.parent_task_id,
+            "message": message,
+            "approved": action == "approve",
+            "answer": self.answer,
+            "approval_id": self.task.approval_id,
+        });
         if verb == "start" && self.agent_run_id.is_some() {
             payload["run_id"] = json!(self.agent_run_id);
         }

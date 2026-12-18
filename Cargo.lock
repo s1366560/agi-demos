@@ -193,6 +193,7 @@ dependencies = [
  "agistack-plugin-sdk",
  "agistack-tools-builtin",
  "async-trait",
+ "futures",
  "serde_json",
  "sha2 0.10.9",
  "tokio",

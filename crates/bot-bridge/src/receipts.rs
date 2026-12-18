@@ -44,9 +44,22 @@ impl Receipts {
 
     pub async fn recover(&self) -> RuntimeResult<Value> {
         let latest = self.latest(i64::MAX).await?;
-        Ok(latest
-            .and_then(|v| v.get("receipt").cloned())
-            .unwrap_or_else(unknown))
+        Ok(match latest {
+            Some(v) if v.get("receipt").is_some() => v["receipt"].clone(),
+            Some(v) if v["stage"] == "reserved" => json!({
+                "status": "unknown",
+                "code": "orphaned",
+                "side_effects_possible": false,
+                "text": "Delegated worker stopped before starting execution."
+            }),
+            Some(_) => json!({
+                "status": "unknown",
+                "code": "orphaned",
+                "side_effects_possible": true,
+                "text": "No durable confirmation from the external Agent. Verify its outcome before continuing."
+            }),
+            None => unknown(),
+        })
     }
 
     /// The same immutable launch parameters may recover a result. A missing
@@ -68,6 +81,56 @@ impl Receipts {
             .map(|_| ())
     }
 
+    pub async fn orphan(&self, reason: &str, side_effects_possible: bool) -> RuntimeResult<()> {
+        let value = json!({
+            "status": "unknown",
+            "code": "orphaned",
+            "side_effects_possible": side_effects_possible,
+            "text": reason,
+        });
+        self.finish(&value).await
+    }
+
+    pub async fn ack(&self) -> RuntimeResult<()> {
+        for _ in 0..32 {
+            let rev = self
+                .journal
+                .load(&self.tenant, &self.user)
+                .await?
+                .map_or(0, |row| row.0);
+            let Some(old) = self.latest(rev).await? else {
+                return Ok(());
+            };
+            if old["stage"] == "acked" || old["stage"] != "finished" {
+                return Ok(());
+            }
+            let mut record = old.clone();
+            record["stage"] = json!("acked");
+            let entry = JournalEntry {
+                category: "delegation".into(),
+                seq: rev + 1,
+                channel: String::new(),
+                item: self.key.clone(),
+                body: record.to_string(),
+            };
+            let batch = JournalBatch {
+                expected_revision: rev,
+                body: "{}".into(),
+                append: vec![entry],
+                ..Default::default()
+            };
+            if self
+                .journal
+                .compare_and_append(&self.tenant, &self.user, batch)
+                .await?
+            {
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+        Err(error("ACP receipt storage busy"))
+    }
+
     async fn commit(
         &self,
         launch: Option<&str>,
@@ -84,7 +147,7 @@ impl Receipts {
                 if launch.is_some_and(|digest| old["digest"] != digest) {
                     return Err(error("ACP operation id conflict"));
                 }
-                if launch.is_some() || old["stage"] == "finished" {
+                if launch.is_some() || old["stage"] == "finished" || old["stage"] == "acked" {
                     return Ok(Some(old.get("receipt").cloned().unwrap_or_else(unknown)));
                 }
                 record["digest"] = old["digest"].clone();

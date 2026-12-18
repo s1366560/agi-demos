@@ -29,6 +29,7 @@ required = [
     "event:request:host.service.bot-acp",
     "event:handle:bot.acp.v1",
     "event:subscribe:host.plugin.deactivated",
+    "event:publish:bot.v2.event.bridge",
     "process:acp",
     "storage:journal:self",
     "storage:kv:self",
@@ -48,8 +49,13 @@ default_roles = [
 
 [events]
 metadata_only_topics = ["*"]
-publishes = []
 intercepts = []
+
+[[events.publishes]]
+client_visible = false
+mode = "emit"
+topic = "bot.v2.event.bridge"
+description = "Push durable ACP delegation lifecycle events to the Bot coordinator"
 
 [[events.subscribes]]
 topic = "host.plugin.deactivated"

@@ -38,6 +38,10 @@ mod memory;
 pub use memory::*;
 mod steer;
 pub use steer::*;
+mod events;
+pub use events::*;
+mod mission;
+pub use mission::*;
 
 dto!(BotEndpoint {
     #[ts(optional)] pub available: Option<bool>,
@@ -119,6 +123,17 @@ pub enum BotState {
 impl BotState {
     pub fn terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+
+    pub fn needs_coordinator_attention(self) -> bool {
+        matches!(
+            self,
+            Self::Failed
+                | Self::Cancelled
+                | Self::Unknown
+                | Self::WaitingInput
+                | Self::WaitingApproval
+        )
     }
 }
 
@@ -231,6 +246,18 @@ dto!(BotTask {
     #[ts(optional)] pub control: Option<bool>,
     #[ts(optional)] pub related_task_id: Option<String>,
     #[ts(optional)] pub routine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub last_heartbeat_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub deadline_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side_effects_possible: Option<bool>,
     #[ts(type="number")] pub created_at: i64, #[ts(type="number")] pub updated_at: i64,
 });
 

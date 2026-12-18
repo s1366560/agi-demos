@@ -152,6 +152,8 @@ async fn fast_completions_do_not_exhaust_admission() {
                 stop: watch::channel(false).0,
                 handle,
                 expires,
+                receipts: None,
+                events: None,
             },
         );
     }
@@ -183,6 +185,8 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
             stop,
             handle,
             expires,
+            receipts: None,
+            events: None,
         },
     );
     jobs.prune(Instant::now() + Duration::from_secs(3600));

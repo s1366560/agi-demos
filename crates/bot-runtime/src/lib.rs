@@ -4,6 +4,7 @@ mod changes;
 mod context;
 mod controls;
 mod coordination;
+mod event_inbox;
 mod failure;
 mod history;
 mod inbox;
@@ -11,6 +12,7 @@ mod legacy;
 mod library;
 mod memory;
 mod metering;
+mod mission;
 mod onboarding;
 mod permissions;
 mod questions;
@@ -127,6 +129,8 @@ struct Account {
     read: BTreeMap<String, i64>,
     #[serde(default)]
     unread: Option<store::Unread>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    missions: BTreeMap<String, BotMissionLedger>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -202,6 +206,10 @@ struct Job {
     baseline: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acp_selection: Option<BotAcpSelection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    coordinator_inbox: Vec<BotDomainEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seen_event_keys: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -553,6 +561,8 @@ impl Job {
             approval_bindings: None,
             baseline: None,
             acp_selection: None,
+            coordinator_inbox: vec![],
+            seen_event_keys: vec![],
         }
     }
 }

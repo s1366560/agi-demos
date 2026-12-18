@@ -1,6 +1,7 @@
 //! Independent outbound Bot Protocol v1 adapters. The durable task/outbox belongs
 //! to the caller. Only a live delegation and its last progress are retained here.
 mod admission;
+mod events;
 mod receipts;
 use agistack_plugin_sdk::native::{
     journal::ScopedJournal,
@@ -14,13 +15,16 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 const DEACTIVATED: &str = "host.plugin.deactivated";
 pub const MAX_BYTES: usize = 64 * 1024;
+pub const DEFAULT_TIMEOUT_MS: u64 = 600_000;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const HEARTBEAT_LEASE_MS: i64 = 25_000;
 
 /// Transport hooks for the common delegation lifecycle. Each mount has its
 /// own job table, journal capability and unload barrier.
@@ -33,6 +37,12 @@ pub trait Transport: Send + Sync + 'static {
     }
     fn journaled(&self) -> bool {
         false
+    }
+    fn strict_journal(&self) -> bool {
+        self.journaled()
+    }
+    fn default_timeout_ms(&self) -> Option<u64> {
+        Some(DEFAULT_TIMEOUT_MS)
     }
     fn authorize(&self, _host: &ScopedHostApi, _p: &PrincipalContext) -> RuntimeResult<()> {
         Ok(())
@@ -71,16 +81,29 @@ pub fn activate(transport: impl Transport, host: &ScopedHostApi) -> RuntimeResul
     let permission = transport.permission();
     let dependency = transport.dependency();
     let journaled = transport.journaled();
+    let strict_journal = transport.strict_journal();
     let jobs = Arc::new(Mutex::new(Jobs::default()));
     let runtime = Arc::new(Runtime {
         bridge: Arc::new(transport),
         host: host.clone(),
         jobs: jobs.clone(),
     });
-    if journaled {
+    if journaled
+        && (strict_journal
+            || host
+                .require_capability("default", "storage:journal:self")
+                .is_ok())
+    {
         host.events_handle_with_journal(topic, permission, move |env, journal| {
             let runtime = runtime.clone();
-            async move { runtime.handle(env, Some(journal?)).await }
+            async move {
+                let journal = if strict_journal {
+                    Some(journal?)
+                } else {
+                    journal.ok()
+                };
+                runtime.handle(env, journal).await
+            }
         })?;
     } else {
         host.events_handle(
@@ -119,15 +142,33 @@ pub fn activate(transport: impl Transport, host: &ScopedHostApi) -> RuntimeResul
                 .into_values()
                 .map(|job| {
                     job.stop.send_replace(true);
-                    job.handle
+                    (job.handle, job.receipts, job.events)
                 })
                 .collect::<Vec<_>>()
         };
-        let until = Instant::now() + Duration::from_secs(2);
-        for mut handle in handles {
+        let until = Instant::now() + Duration::from_secs(5);
+        for (mut handle, receipts, events) in handles {
             if tokio::time::timeout_at(until, &mut handle).await.is_err() {
                 handle.abort();
                 let _ = handle.await;
+                if let Some(receipts) = receipts {
+                    let _ = receipts
+                        .orphan("Bridge unloaded while delegated task was running", true)
+                        .await;
+                }
+                if let Some(events) = events {
+                    events
+                        .emit_terminal_value(
+                            &json!({
+                                "status": "unknown",
+                                "code": "orphaned",
+                                "side_effects_possible": true,
+                                "text": "Bridge unloaded while delegated task was running",
+                            }),
+                            0,
+                        )
+                        .await;
+                }
             }
         }
     });
@@ -140,6 +181,12 @@ pub struct Request {
     pub target: String,
     #[serde(default)]
     pub task_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
+    #[serde(default)]
+    pub root_task_id: String,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
     #[serde(default)]
     pub message: String,
     pub approved: Option<bool>,
@@ -196,6 +243,8 @@ struct Job {
     stop: watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
     expires: Arc<OnceLock<Instant>>,
+    receipts: Option<Receipts>,
+    events: Option<events::EventContext>,
 }
 
 pub struct Worker {
@@ -374,13 +423,15 @@ impl Runtime {
         } else {
             None
         };
-        let (saved, endpoint_ms) = if self.bridge.journaled() && permit.is_some() {
+        let (saved, endpoint_ms) = if permit.is_some() {
             let limit = self.bridge.validate_start(&self.host, p, &req).await?;
-            let saved = receipts
-                .as_ref()
-                .ok_or_else(|| error("ACP receipts unavailable"))?
-                .reserve(&digest)
-                .await?;
+            let saved = if let Some(r) = receipts.as_ref() {
+                r.reserve(&digest).await?
+            } else if self.bridge.strict_journal() {
+                return Err(error("ACP receipts unavailable"));
+            } else {
+                None
+            };
             (saved, limit)
         } else {
             (None, None)
@@ -388,6 +439,14 @@ impl Runtime {
         let mut jobs = self.jobs.lock().await;
         if jobs.closed {
             return Err(error("adapter unloading"));
+        }
+        if req.action == "ack" {
+            let removed = jobs.entries.remove(&key);
+            drop(jobs);
+            if let Some(receipts) = receipts {
+                let _ = receipts.ack().await;
+            }
+            return Ok(json!({"status": "acked", "removed": removed.is_some()}));
         }
         if let Some(job) = jobs.lookup(&key) {
             return job.respond(req, &digest);
@@ -397,11 +456,14 @@ impl Runtime {
                 jobs.window.cancel(key.clone(), Instant::now());
             }
             drop(jobs);
-            if req.action == "poll" && !self.bridge.journaled() {
-                return Ok(self.bridge.recover(&self.host, p, &key).await);
-            }
             if let Some(receipts) = receipts {
-                return receipts.recover().await;
+                let recovered = receipts.recover().await?;
+                if recovered["status"] != "unknown" || self.bridge.strict_journal() {
+                    return Ok(recovered);
+                }
+            }
+            if matches!(req.action.as_str(), "poll" | "reconcile") {
+                return Ok(self.bridge.recover(&self.host, p, &key).await);
             }
             return Ok(receipts::unknown());
         }
@@ -411,10 +473,13 @@ impl Runtime {
         if !jobs.window.allows(&key, began, Instant::now()) {
             return Ok(receipts::unknown());
         }
-        let until = req.deadline(Instant::now(), endpoint_ms);
+        let until = req.deadline(
+            Instant::now(),
+            endpoint_ms.or_else(|| self.bridge.default_timeout_ms()),
+        );
         // Allocating the adapter's worker is not yet a peer acknowledgement.
         let queued = json!({"status":"running","text":"","accepted":false});
-        let (progress, _) = watch::channel(queued.clone());
+        let (progress, progress_rx) = watch::channel(queued.clone());
         let (controls, commands) = mpsc::channel(16);
         let (stop, rx) = watch::channel(false);
         let worker = Worker {
@@ -423,6 +488,17 @@ impl Runtime {
             commands,
             stop: rx,
             until,
+        };
+        let event_ctx = events::EventContext {
+            host: self.host.clone(),
+            principal: principal.clone(),
+            source: self.bridge.topic().to_string(),
+            delegation_key: key.clone(),
+            conversation_id: req.conversation_id.clone(),
+            root_task_id: req.root_task_id.clone(),
+            parent_task_id: req.parent_task_id.clone(),
+            task_id: req.task_id.clone(),
+            target: req.target.clone(),
         };
         // Retain the terminal reply for late polls, even when the live turn
         // ran longer than the retention interval or had no deadline at all.
@@ -442,10 +518,51 @@ impl Runtime {
         };
         let host = self.host.clone();
         let bridge = self.bridge.clone();
+        let job_receipts = receipts.clone();
+        let job_events = event_ctx.clone();
         let handle = tokio::spawn(async move {
+            let started = Instant::now();
+            event_ctx.emit_accepted().await;
+            let watcher_ctx = event_ctx.clone();
+            let mut watch_rx = progress_rx;
+            let watcher = tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        changed = watch_rx.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            let val = watch_rx.borrow_and_update().clone();
+                            watcher_ctx.emit_progress_value(&val).await;
+                        }
+                        _ = ticker.tick() => {
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as i64;
+                            let summary = watch_rx
+                                .borrow()
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .chars()
+                                .take(240)
+                                .collect::<String>();
+                            watcher_ctx
+                                .emit_heartbeat(now_ms + HEARTBEAT_LEASE_MS, summary)
+                                .await;
+                        }
+                    }
+                }
+            });
             let result = bridge
                 .drive(host.clone(), principal.clone(), req, worker)
                 .await;
+            watcher.abort();
+            let _ = watcher.await;
             let published = match receipts {
                 Some(receipts)
                     if bridge.authorize(&host, &principal).is_err()
@@ -455,6 +572,8 @@ impl Runtime {
                 }
                 _ => result,
             };
+            let elapsed_ms = started.elapsed().as_millis() as i64;
+            event_ctx.emit_terminal_value(&published, elapsed_ms).await;
             finish(published).await;
         });
         jobs.entries.insert(
@@ -466,6 +585,8 @@ impl Runtime {
                 stop,
                 handle,
                 expires,
+                receipts: job_receipts,
+                events: Some(job_events),
             },
         );
         Ok(queued)
@@ -536,7 +657,7 @@ impl Job {
                     permit.send(decision);
                 }
             }
-            "poll" | "start" => (),
+            "poll" | "reconcile" | "start" => (),
             _ => return Err(error("unsupported delegation action")),
         }
         Ok(self.progress.borrow().clone())

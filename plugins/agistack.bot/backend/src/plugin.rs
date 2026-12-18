@@ -181,14 +181,24 @@ impl Ports for Providers {
 
     async fn changed(&self, c: &Caller, revision: i64) {
         if let Ok(p) = self.principal(c) {
+            let payload = json!({"version":VERSION,"revision":revision});
             let _ = self
                 .host
-                .events_publish(
-                    &p,
-                    "bot.v1.changed",
-                    json!({"version":VERSION,"revision":revision}),
-                )
+                .events_publish(&p, "bot.v1.changed", payload.clone())
                 .await;
+            if self
+                .host
+                .require_capability(
+                    &p.tenant_id,
+                    &format!("event:publish:{TOPIC_BOT_CHANGED_V2}"),
+                )
+                .is_ok()
+            {
+                let _ = self
+                    .host
+                    .events_publish(&p, TOPIC_BOT_CHANGED_V2, payload)
+                    .await;
+            }
         }
     }
 
@@ -275,9 +285,50 @@ impl ZeroPrivilegePlugin for BotFactory {
                 }),
             )?;
         }
+        let bridge_sub_cap = format!("event:subscribe:{TOPIC_BRIDGE_EVENT_V2}");
+        if host.require_capability("default", &bridge_sub_cap).is_ok() {
+            let runtime = rt.clone();
+            let bridge_ports = ports.clone();
+            host.events_subscribe(
+                TOPIC_BRIDGE_EVENT_V2,
+                "*",
+                Arc::new(move |env| {
+                    let runtime = runtime.clone();
+                    let bridge_ports = bridge_ports.clone();
+                    Box::pin(async move {
+                        if !matches!(
+                            env.source_plugin.as_str(),
+                            "agistack.bot-agent-bridge" | "agistack.bot-acp"
+                        ) {
+                            return;
+                        }
+                        if env.tenant_id.trim().is_empty() || env.user_id.trim().is_empty() {
+                            return;
+                        }
+                        let Ok(event) = serde_json::from_value::<BotDomainEvent>(env.payload)
+                        else {
+                            return;
+                        };
+                        let owner = Owner {
+                            tenant: env.tenant_id,
+                            user: env.user_id,
+                        };
+                        if let Ok(true) = runtime.ingest_bridge_event(&owner, event).await {
+                            let caller = Caller {
+                                owner: owner.clone(),
+                                auth: Value::Null,
+                            };
+                            if let Ok(status) = runtime.status(&owner).await {
+                                bridge_ports.changed(&caller, status.revision).await;
+                            }
+                        }
+                    })
+                }),
+            )?;
+        }
         for route in &host.manifest().routes {
             let (method, path) = (route.method.as_str(), route.path.as_str());
-            if path.starts_with("/acp/")
+            if (path.starts_with("/acp/") || path == "/stream")
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
                     .is_err()
@@ -366,7 +417,7 @@ fn failure_response(msg: &str) -> PluginHttpResponse {
 
 async fn handle(
     rt: &Runtime,
-    ports: &Providers,
+    ports: &Arc<Providers>,
     r: PluginHttpRequest,
 ) -> Result<PluginHttpResponse, String> {
     let c = caller(&r.principal);
@@ -441,6 +492,48 @@ async fn handle(
                 .await?
         ),
         "/memories/control" => json!(rt.control_memory(&c, r.json_body()?).await?),
+        "/stream" => {
+            let after = r
+                .query
+                .get("after")
+                .or_else(|| r.headers.get("last-event-id"))
+                .map(|n| n.parse::<i64>())
+                .transpose()
+                .map_err(|_| "invalid cursor")?
+                .unwrap_or(0);
+            let stream_rt = rt.clone();
+            let stream_ports = Arc::clone(ports);
+            let stream_caller = c.clone();
+            let stream_owner = key.clone();
+            let stream = futures::stream::unfold(after, move |cursor| {
+                let rt = stream_rt.clone();
+                let ports = stream_ports.clone();
+                let caller = stream_caller.clone();
+                let owner = stream_owner.clone();
+                async move {
+                    if ports.principal(&caller).is_err() {
+                        return None;
+                    }
+                    let page = match rt.event_page(&owner, cursor, 15_000).await {
+                        Ok(page) => page,
+                        Err(_) => return None,
+                    };
+                    if ports.principal(&caller).is_err() {
+                        return None;
+                    }
+                    if page.revision == cursor && page.messages.is_empty() && page.tasks.is_empty()
+                    {
+                        return Some((Ok(b": keepalive\n\n".to_vec()), cursor));
+                    }
+                    let next_cursor = page.revision.max(cursor);
+                    let data = serde_json::to_string(&page).unwrap_or_else(|_| "{}".to_string());
+                    let frame = format!("id: {next_cursor}\nevent: snapshot\ndata: {data}\n\n")
+                        .into_bytes();
+                    Some((Ok(frame), next_cursor))
+                }
+            });
+            return Ok(PluginHttpResponse::sse(Box::pin(stream)));
+        }
         "/snapshot" | "/events" => {
             let after = r
                 .query
