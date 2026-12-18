@@ -196,7 +196,7 @@ impl DynamicEventBusToolStepProvider {
             }
             let arc = Arc::new(eb);
             composite = composite
-                .with_event_bus(bus.clone(), self.tool_principal.clone())
+                .with_event_snapshot(arc.requests.clone(), self.tool_principal.clone())
                 .with_provider(Arc::clone(&arc) as Arc<dyn ToolHost>);
             event_host_arc = Some(arc);
         }
@@ -354,7 +354,7 @@ impl LoopHookPort for BroadcastLoopHook {
             .run_intercept(
                 EventEnvelope::new(
                     TOPIC_AGENT_PRE_STEP,
-                    "agistack.agent-runtime",
+                    agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
                     &self.tool_principal,
                     payload,
                 ),

@@ -65,7 +65,7 @@ impl Admission {
 }
 
 impl Jobs {
-    pub(super) fn lookup(&mut self, key: &str) -> Option<&Job> {
+    pub(super) fn lookup(&mut self, key: &str) -> Option<&mut Job> {
         if self
             .entries
             .get(key)
@@ -74,7 +74,7 @@ impl Jobs {
         {
             self.entries.remove(key);
         }
-        self.entries.get(key)
+        self.entries.get_mut(key)
     }
 
     pub(super) fn prune(&mut self, now: Instant) {
@@ -146,6 +146,8 @@ async fn fast_completions_do_not_exhaust_admission() {
         jobs.entries.insert(
             index.to_string(),
             Job {
+                owner: Weak::new(),
+                decisions: BTreeMap::new(),
                 digest: String::new(),
                 progress: watch::channel(update("completed", "done")).0,
                 controls: mpsc::channel(1).0,
@@ -179,6 +181,8 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
     jobs.entries.insert(
         "job".into(),
         Job {
+            owner: Weak::new(),
+            decisions: BTreeMap::new(),
             digest: String::new(),
             progress,
             controls,
@@ -198,4 +202,54 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
     assert!(jobs.entries.contains_key("job"));
     jobs.prune(expiry);
     assert!(jobs.entries.is_empty());
+}
+
+#[tokio::test]
+async fn repeated_decisions_observe_progress_but_never_enqueue_or_reverse_an_approval() {
+    let (controls, mut queue) = mpsc::channel(4);
+    let (progress, _) = watch::channel(approval("gate", "request", false));
+    let mut job = Job {
+        owner: Weak::new(),
+        decisions: BTreeMap::new(),
+        digest: String::new(),
+        progress,
+        controls,
+        stop: watch::channel(false).0,
+        handle: tokio::spawn(std::future::pending()),
+        expires: Arc::new(OnceLock::new()),
+        receipts: None,
+        events: None,
+    };
+    let vote = |id: &str, approved| {
+        serde_json::from_value(json!({
+            "action":"approve","approval_id":id,"approved":approved,
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        job.respond(vote("gate", true), "").unwrap()["status"],
+        "running"
+    );
+    assert_eq!(
+        job.respond(vote("gate", true), "").unwrap()["status"],
+        "running"
+    );
+    assert!(job.respond(vote("gate", false), "").is_err());
+    assert!(queue.try_recv().is_ok());
+    assert!(queue.try_recv().is_err());
+    job.progress.send_replace(update("completed", "result"));
+    assert_eq!(
+        job.respond(vote("gate", true), "").unwrap()["status"],
+        "completed"
+    );
+    assert!(job.respond(vote("different", true), "").is_err());
+    assert!(job.respond(vote("gate", false), "").is_err());
+    job.handle.abort();
+    let _ = (&mut job.handle).await;
+    job.progress.send_replace(update("running", ""));
+    assert_eq!(
+        job.respond(vote("gate", true), "").unwrap()["status"],
+        "unknown"
+    );
+    assert!(job.respond(vote("gate", false), "").is_err());
 }

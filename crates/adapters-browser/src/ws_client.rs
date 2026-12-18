@@ -160,14 +160,16 @@ fn ensure_rustls_crypto_provider() {
 async fn establish(url: &str, token: &str) -> CoreResult<Ws> {
     let mut request = url
         .into_client_request()
-        .map_err(|e| tool_err(format!("invalid bridge url {url}: {e}")))?;
-    let auth = format!("Bearer {token}")
-        .parse()
-        .map_err(|_| tool_err("bridge token is not a valid header value"))?;
-    request.headers_mut().insert(
-        tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
-        auth,
-    );
+        .map_err(|_| tool_err("invalid bridge url"))?;
+    if !token.is_empty() {
+        let auth = format!("Bearer {token}")
+            .parse()
+            .map_err(|_| tool_err("bridge token is not a valid header value"))?;
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
+            auth,
+        );
+    }
     ensure_rustls_crypto_provider();
     let (ws, _response) = connect_async(request)
         .await

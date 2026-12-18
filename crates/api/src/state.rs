@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use agistack_plugins::PluginManager;
 use agistack_runtime::{EffectStack, HostKernel, PrincipalContext, RouteAuthMode};
-use agistack_vault_auth::{verify_session_token, TenantUserStore};
+use agistack_vault_auth::{verify_session_token, TenantRole, TenantUserStore};
 use axum::extract::ws::WebSocket;
 use futures::future::BoxFuture;
 
@@ -220,6 +220,40 @@ impl ApiState {
         self
     }
 
+    /// Recheck membership when accepting a credential or consuming a ticket.
+    /// API keys can delegate a role below the user's current role. Sessions
+    /// require a fresh login after a role change in either direction.
+    pub(crate) fn has_current_membership(&self, principal: &PrincipalContext) -> bool {
+        if !matches!(principal.auth_method.as_str(), "jwt" | "api_key") {
+            return true;
+        }
+        let Ok(Some(current)) = self
+            .identity
+            .get_membership_role(&principal.tenant_id, &principal.user_id)
+        else {
+            return false;
+        };
+        let Some(role) = TenantRole::parse(&principal.role) else {
+            return false;
+        };
+        if principal.auth_method == "api_key" {
+            role <= current
+        } else {
+            role == current
+        }
+    }
+
+    fn authenticated_member(&self, mut principal: PrincipalContext) -> Option<PrincipalContext> {
+        if !self.has_current_membership(&principal) {
+            return None;
+        }
+        principal.permissions = self
+            .kernel
+            .permissions()
+            .effective_permissions_for_role(&principal.role);
+        Some(principal)
+    }
+
     /// Resolve authenticated [`PrincipalContext`] from Desktop IPC secret, Cloud JWT,
     /// or `as_sk_` API key headers (failing closed when credentials are required and invalid).
     ///
@@ -256,17 +290,12 @@ impl ApiState {
         if let Some(token) = candidate {
             if token.starts_with("as_sk_") {
                 if let Some(verified) = self.identity.verify_api_key(token) {
-                    let role = verified.role.as_str().to_string();
-                    let perms = self
-                        .kernel
-                        .permissions()
-                        .effective_permissions_for_role(&role);
-                    return Some(PrincipalContext {
+                    return self.authenticated_member(PrincipalContext {
                         tenant_id: verified.tenant_id,
                         user_id: verified.user_id,
                         email: String::new(),
-                        role,
-                        permissions: perms,
+                        role: verified.role.as_str().into(),
+                        permissions: Default::default(),
                         auth_method: "api_key".into(),
                     });
                 }
@@ -279,29 +308,12 @@ impl ApiState {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 if let Ok(claims) = verify_session_token(token, &self.jwt_secret, now_secs) {
-                    // Host-wide grants must not survive a membership downgrade
-                    // until a previously issued platform session expires.
-                    if claims.role == agistack_vault_auth::TenantRole::Superadmin
-                        && self
-                            .identity
-                            .get_membership_role(&claims.tenant_id, &claims.user_id)
-                            .ok()
-                            .flatten()
-                            != Some(claims.role)
-                    {
-                        return None;
-                    }
-                    let role = claims.role.as_str().to_string();
-                    let perms = self
-                        .kernel
-                        .permissions()
-                        .effective_permissions_for_role(&role);
-                    return Some(PrincipalContext {
+                    return self.authenticated_member(PrincipalContext {
                         tenant_id: claims.tenant_id,
                         user_id: claims.user_id,
                         email: claims.email,
-                        role,
-                        permissions: perms,
+                        role: claims.role.as_str().into(),
+                        permissions: Default::default(),
                         auth_method: "jwt".into(),
                     });
                 }
@@ -348,7 +360,11 @@ impl ApiState {
         path: &str,
     ) -> WsAuthOutcome {
         if let Some(raw_ticket) = query_ticket {
-            return match self.ws_tickets.consume(raw_ticket.trim()) {
+            return match self
+                .ws_tickets
+                .consume(raw_ticket.trim())
+                .filter(|p| self.has_current_membership(p))
+            {
                 Some(principal) => WsAuthOutcome::Authenticated(principal),
                 None => WsAuthOutcome::InvalidTicket,
             };

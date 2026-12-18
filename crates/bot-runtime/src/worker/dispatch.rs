@@ -1,11 +1,7 @@
 use super::*;
 
 impl Runtime {
-    pub(super) async fn dispatch(
-        &self,
-        c: &Caller,
-        j: &Job,
-    ) -> metering::Preparation<(Value, Vec<Value>)> {
+    async fn authorized_claim(&self, c: &Caller, j: &Job) -> Result<Account> {
         let a = self.store.read(&c.owner).await?;
         if !self.ports.authorized(c, j.provider())
             || !a.valid(j)
@@ -13,6 +9,15 @@ impl Runtime {
         {
             return Err("Grant or lease expired".into());
         }
+        Ok(a)
+    }
+
+    pub(super) async fn dispatch(
+        &self,
+        c: &Caller,
+        j: &Job,
+    ) -> metering::Preparation<(Value, Vec<Value>)> {
+        let a = self.authorized_claim(c, j).await?;
         if j.context.repository.is_some() && matches!(j.phase, Phase::Decide | Phase::Review) {
             return self
                 .review_repository(c, j)
@@ -94,10 +99,26 @@ impl Runtime {
                 if j.context.billed.is_some() {
                     return Ok((j.consume_billed(&tools)?, tools));
                 }
+                let policy = self
+                    .ports
+                    .decision_policy(
+                        c,
+                        job.phase == Phase::Observe,
+                        a.direct_decision(&job, &tools),
+                        job.context.report,
+                    )
+                    .await?;
                 let resolved = binding.clone();
                 let catalog = tools.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    a.assemble_context(&job, &catalog, reference, history, Some(&resolved))
+                    a.assemble_context(
+                        &job,
+                        &catalog,
+                        reference,
+                        history,
+                        Some(&resolved),
+                        Some(policy),
+                    )
                 })
                 .await
                 .map_err(|_| "Context preparation unavailable")?;
@@ -123,6 +144,9 @@ impl Runtime {
                 } else {
                     "bot.agent.v1"
                 };
+                if self.ports.delegation_topic(c, &j.task.target).await? != topic {
+                    return Err("invalid delegation transport".into());
+                }
                 (topic, j.bridge_command(action))
             }
             Phase::Idle => return Err("job paused".into()),
@@ -163,7 +187,7 @@ impl Runtime {
                 .filter_map(|v| Some((v["task_id"].as_str()?.to_owned(), v["revision"].as_i64()?)))
                 .collect();
             self.store
-                .update_guarded(&c.owner, None, None, Some(j.due), |a| {
+                .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                     if !self.ports.authorized(c, topic)
                         || !a.valid(j)
                         || !j.archived_authorized(self.ports.as_ref(), c)
@@ -198,6 +222,11 @@ impl Runtime {
         }
         let materials = (topic == "llm.bot.generate").then(|| library::offered(&payload));
         let history = (topic == "llm.bot.generate").then(|| history::offered(&payload));
+        if matches!(j.phase, Phase::Bridge(_)) {
+            // Routing awaits the package policy. A cancellation or takeover
+            // during that wait must fence the RPC itself, not just its reply.
+            self.authorized_claim(c, j).await?;
+        }
         let mut response = self.ports.request(c, topic, payload).await?;
         if let Some(offered) = history {
             offered.validate(&mut response)?;

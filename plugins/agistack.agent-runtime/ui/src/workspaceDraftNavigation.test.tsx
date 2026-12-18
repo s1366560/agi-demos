@@ -29,6 +29,8 @@ async function setup() {
     notify: vi.fn(), navigate: vi.fn(),
     onMenuCommand: cb => { command = cb; return () => {}; },
   };
+  const connect = vi.fn();
+  const close = vi.fn();
   const ports: AgentPorts = {
     workspace: {
       ensureRoot: async () => '/default', files: async () => [], reload: async () => {},
@@ -36,13 +38,13 @@ async function setup() {
         workspace_id: path, revision: 1, folders: [{ path, source_root: path, branch: null, head: null }],
       }),
     },
-    createSocket: () => ({ connect() {}, close() {}, send: () => true }),
+    createSocket: () => ({ connect, close, send: () => true }),
     restoreStage: (_, work) => work, defaultWorkspaceRoot: '/default',
     listSkills: async () => [], refreshByTool: new Map(), onResume: () => () => {},
     mode: 'execute', pendingApproval: false, todoCount: 0,
     ModeToggle: () => null, TodoDock: () => null, ModelSelector: () => null, PlanReviewCard: () => null,
   };
-  const { result } = renderHook(() => {
+  const { result, rerender, unmount } = renderHook(() => {
     const actions = useAgentRuntimeController(sdk, host);
     const active = useSessionStore(s => s.activeSessionId);
     const editor = useComposerDraft(active, sdk.routes, 'en', actions.localSession?.id);
@@ -61,8 +63,24 @@ async function setup() {
   expect(result.current.editor.text).toBe('');
   expect(result.current.editor.staged).toEqual([]);
   act(() => result.current.editor.setDraft('saved session input'));
-  return { result, draft, attachment, fetch, menu: () => command('new-session') };
+  return { result, draft, attachment, fetch, menu: () => command('new-session'),
+    ports, connect, close, rerender, unmount };
 }
+
+it('keeps the active transport and composer when a hydration provider changes', async () => {
+  const { ports, result, fetch, rerender, unmount, connect, close } = await setup();
+  fetch.mockClear();
+  await act(async () => {
+    Object.assign(ports, { refreshByTool: new Map([['review', vi.fn()]]) });
+    rerender();
+  });
+  expect(close).not.toHaveBeenCalled();
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(result.current.editor.text).toBe('saved session input');
+  unmount();
+  expect(close).toHaveBeenCalledTimes(1);
+});
 
 it('resumes unsent input, environment and staged files on global New after visiting a saved session', async () => {
   const { result, draft, attachment, menu, fetch } = await setup();

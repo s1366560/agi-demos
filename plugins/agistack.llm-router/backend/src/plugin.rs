@@ -1,4 +1,5 @@
 //! Native model router. The host injects the catalog and image resolver.
+mod binding;
 pub mod bootstrap;
 mod bot_ports;
 mod llm_and_tools;

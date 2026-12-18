@@ -3,6 +3,7 @@
 
 pub mod http_ws;
 pub mod manager;
+mod pending;
 pub mod protocol;
 pub mod secret_store;
 pub mod stdio;

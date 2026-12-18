@@ -89,6 +89,16 @@ macro_rules! export_guest {
 #[macro_export]
 macro_rules! delegate_service {
     ($plugin:ident, $factory:ident, $name:literal) => {
+        $crate::service_adapter!($plugin, $factory, $name);
+        #[unsafe(export_name = concat!("__agistack_service_v1_", $name))]
+        pub extern "C" fn service_marker() {}
+    };
+}
+
+/// Declare a service with optional package-owned, import-free operations.
+#[macro_export]
+macro_rules! service_adapter {
+    ($plugin:ident, $factory:ident, $name:literal $(, $dispatch:path)?) => {
         #[$crate::agistack_plugin($factory)]
         #[derive(Default)]
         pub struct $plugin;
@@ -125,8 +135,25 @@ macro_rules! delegate_service {
                     })
                     .then_some($name)
             }
+            $(
+                async fn handle_event(&self, env: $crate::EventEnvelope, _: &$crate::GuestHostApi)
+                    -> Result<serde_json::Value, $crate::PluginError> {
+                    $dispatch(&env.topic, env.payload)
+                        .ok_or_else(|| $crate::PluginError::new("INVALID_OPERATION", "invalid policy input"))
+                }
+            )?
         }
+    };
+}
+
+/// Opt in to the pure stream policy transport. Calls are delivered via
+/// handle_event with no guest imports. The adapter owns all transport state.
+#[macro_export]
+macro_rules! stream_service {
+    ($plugin:ident, $name:literal) => {
         #[unsafe(export_name = concat!("__agistack_service_v1_", $name))]
         pub extern "C" fn service_marker() {}
+        #[unsafe(export_name = concat!("__agistack_stream_v1_", $name))]
+        pub extern "C" fn stream_marker() {}
     };
 }

@@ -96,6 +96,8 @@ async fn deploy(dir: &Path, host: &Url, accept_risk: bool) -> Result<(), String>
         .ok_or("host preview lacks an install binding")?;
     let url = origin.join("/api/v1/plugins/install").map_err(io)?;
     let request = PluginInstallRequestDto {
+        session_document_migration: None,
+        ui_module_migration: None,
         spec,
         expected_sha256: Some(digest),
         allow_incompatible: false,

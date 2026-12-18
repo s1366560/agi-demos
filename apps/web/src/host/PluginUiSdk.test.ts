@@ -15,6 +15,7 @@ import { hostEventStream } from '@/services/hostEventStream';
 import { HttpError, setHostAuthToken } from '@/services/httpBase';
 
 import type { PrincipalDto } from '@/generated/PrincipalDto';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 
 class SpyEventSource {
   static instances: SpyEventSource[] = [];
@@ -100,6 +101,94 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     disposePluginUiSdk(sdk);
     expect(() => sdk.routes.url('/file')).toThrow();
     expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+
+  it('preserves a leased page SDK across publications, retiring it on revocation', async () => {
+    const lease = {
+      plugin_id:'demo', generation:'first', lease_id:'bfbaae63-6600-45a1-bbed-676728e9637b',
+      graph:{plugins:[{plugin_id:'demo', rev:'a'.repeat(64)}]},
+    } as UiLeaseDto;
+    const hook = renderHook((generation:string) => {
+      const pages = new Map(generation === 'denied' ? [] : [['demo',lease] as const]);
+      const make = useHostPluginSdk(['demo'], null, vi.fn(), vi.fn(), vi.fn(),
+        {demo:generation}, undefined, undefined, pages);
+      return make('demo');
+    }, {initialProps:'first', wrapper:StrictMode});
+    const sdk = hook.result.current;
+    hook.rerender('second');
+    expect(hook.result.current).toBe(sdk);
+    expect(sdk.execution?.id).toBe(lease.lease_id);
+    const media = new URL(sdk.routes.url('/file?q=one?two&__agistack_lease=bad'),location.origin);
+    expect(media.searchParams.get('q')).toBe('one?two');
+    expect(media.searchParams.getAll('__agistack_lease')).toEqual([lease.lease_id]);
+    expect(sdk.routes.wsUrl?.('/live')).toContain('?__agistack_generation=first&__agistack_lease='+lease.lease_id);
+    hook.rerender('denied');
+    expect(() => sdk.routes.url('/file')).toThrow();
+  });
+
+  it('retains the signed execution for assets, fetch and events even when the caller supplies conflicting headers', async () => {
+    const lease = {
+      plugin_id:'demo', generation:'first', lease_id:'bfbaae63-6600-45a1-bbed-676728e9637b',
+      graph:{plugins:[{plugin_id:'demo', rev:'a'.repeat(64)}]},
+    } as UiLeaseDto;
+    const options = {lease, generation:'first', getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn()};
+    expect(() => createPluginUiSdk('other',options)).toThrow('execution mismatch');
+    expect(() => createPluginUiSdk('demo',{...options,generation:'second'})).toThrow('execution mismatch');
+    const sdk = createPluginUiSdk('demo',options);
+    expect(sdk.routes.url('/file?q=1')).toMatch(/\?q=1&__agistack_generation=first$/);
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+    globalThis.fetch = request;
+    await sdk.routes.fetch('/jobs',{headers:{'X-Agistack-Ui-Lease':'other'}});
+    expect(request.mock.calls[0][1]?.headers).toMatchObject({
+      'x-agistack-plugin-generation':'first', 'x-agistack-ui-lease':lease.lease_id,
+    });
+    expect(sdk.assets.url('ui/icon.svg')).toBe('/api/v1/plugins/demo/leases/'+lease.lease_id+
+      '/modules/'+lease.graph.plugins[0].rev+'/ui/icon.svg');
+    const publish = vi.spyOn(hostApiClient,'publishPluginEvent').mockResolvedValue({topic:'demo.ready',delivered:1});
+    await sdk.events.publish('demo.ready',{});
+    expect(publish).toHaveBeenCalledWith('demo','first',{topic:'demo.ready',payload:{}},expect.any(AbortSignal),lease.lease_id);
+    disposePluginUiSdk(sdk);
+    expect(() => sdk.assets.url('ui/icon.svg')).toThrow();
+  });
+
+  it('uses the panel lease for terminal sockets even when a different page generation is mounted', () => {
+    const id = 'agistack.dev-workspace';
+    const page = {
+      plugin_id:id, generation:'page', lease_id:'bfbaae63-6600-45a1-bbed-676728e9637b',
+      graph:{plugins:[{plugin_id:id, rev:'a'.repeat(64)}]},
+    } as UiLeaseDto;
+    const panel = {...page,generation:'tab',lease_id:'eb7a4eb5-06d6-4760-8aec-d98c17882906'};
+    const { result } = renderHook(() => useHostPluginSdk([id], null, vi.fn(), vi.fn(), vi.fn(), { [id]:'latest' },
+      undefined, undefined, new Map([[id,page]])));
+    const sdk = result.current(id,panel);
+    const url = new URL(sdk.routes.wsUrl!('/terminals/pty?__agistack_lease=bad'),location.origin);
+    expect(url.searchParams.get('__agistack_generation')).toBe(panel.generation);
+    expect(url.searchParams.getAll('__agistack_lease')).toEqual([panel.lease_id]);
+    expect(result.current(id).routes.wsUrl!('/terminals/pty')).toContain(page.lease_id);
+    disposePluginUiSdk(sdk);
+  });
+
+  it('loads protected media from the same signed page with header authentication and no redirect', async () => {
+    const lease = {
+      plugin_id:'demo', generation:'old', lease_id:'bfbaae63-6600-45a1-bbed-676728e9637b',
+      graph:{plugins:[{plugin_id:'demo',rev:'a'.repeat(64)}]},
+    } as UiLeaseDto;
+    const sdk=createPluginUiSdk('demo',{lease,generation:'old',pageLease:true,
+      getPrincipal:()=>null,navigate:vi.fn(),notify:vi.fn()});
+    setHostAuthToken('example');
+    const fetch=vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('file'));
+    globalThis.fetch=fetch;
+    const file=await sdk.routes.fetchBlob!('/attachment/1');
+    expect(file.size).toBe(4);
+    const [url,init]=fetch.mock.calls[0];
+    expect(url).toBe(sdk.routes.url('/attachment/1'));
+    expect(url).not.toContain('example');
+    expect(init).toMatchObject({cache:'no-store',redirect:'error',headers:{Authorization:'Bearer example'}});
+    await expect(sdk.routes.fetchBlob!('/../other')).rejects.toThrow();
+    disposePluginUiSdk(sdk);
+    expect(init?.signal?.aborted).toBe(true);
+    await expect(sdk.routes.fetchBlob!('/attachment/1')).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('does not advance a settings draft after a write with an unconfirmed profile version', async () => {

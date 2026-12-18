@@ -74,12 +74,23 @@ impl Client {
             note["toolName"].as_str().ok_or_else(invalid)?,
             note["reason"].as_str().unwrap_or_default()
         );
-        let (approved, text) = decision(self, worker, &details, question).await?;
-        let action = approval_action(approved, question, &text);
-        self.write(
+        let (approved, text, digest) = decision(self, worker, &details, question).await?;
+        let action = self
+            .policy(
+                "acp.resolve",
+                json!({
+                    "approved": approved, "question": question, "answered": !text.trim().is_empty()
+                }),
+            )
+            .await?;
+        if action != approval_action(approved, question, &text) {
+            return Err(invalid());
+        }
+        self.dispatch(
             json!({"id":id,"method":"session/resolve_approval","params":{
                 "sessionId":self.session,"callId":call,"text":text,"decision":action
             }}),
+            Some(&digest),
         )
         .await?;
         self.approvals.outstanding.insert(id);

@@ -14,6 +14,8 @@ const INPUT: &str = "operation.input.v1";
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Record {
     pub receipt: OperationReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
     pub digest: String,
     pub floor: u64,
     pub attempt: String,
@@ -22,7 +24,9 @@ pub(super) struct Record {
     pub cancel_turn: Option<u32>,
 }
 
+#[derive(Clone)]
 pub(super) struct Store {
+    pub host: agistack_plugin_sdk::native::ScopedHostApi,
     pub project: String,
     pub principal: PrincipalContext,
     pub journal: ScopedJournal,
@@ -91,7 +95,8 @@ impl Store {
             let id = &record.receipt.operation_id;
             match (self.lookup(id).await?, input) {
                 (Some(old), Some(_)) => {
-                    if old.digest != record.digest
+                    if old.sender != record.sender
+                        || old.digest != record.digest
                         || old.session_created != record.session_created
                         || old.session_owner != record.session_owner
                     {

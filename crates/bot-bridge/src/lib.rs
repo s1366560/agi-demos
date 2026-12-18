@@ -2,6 +2,7 @@
 //! to the caller. Only a live delegation and its last progress are retained here.
 mod admission;
 mod events;
+mod lifecycle;
 mod receipts;
 use agistack_plugin_sdk::native::{
     journal::ScopedJournal,
@@ -9,13 +10,18 @@ use agistack_plugin_sdk::native::{
     EventEnvelope, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
 };
 use async_trait::async_trait;
-use receipts::Receipts;
+use lifecycle::Owner;
+pub use lifecycle::{activate, shared_factory};
+pub use receipts::Receipts;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock, Weak,
+};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -26,14 +32,17 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 600_000;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT_LEASE_MS: i64 = 25_000;
 
-/// Transport hooks for the common delegation lifecycle. Each mount has its
-/// own job table, journal capability and unload barrier.
+/// Both releases use a factory-local job table. Each live worker retains
+/// the original delegation, authority and transport until it exits.
 #[async_trait]
 pub trait Transport: Send + Sync + 'static {
     fn topic(&self) -> &'static str;
     fn permission(&self) -> &'static str;
     fn dependency(&self) -> Option<&'static str> {
         None
+    }
+    fn check_permission(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<()> {
+        host.check_principal_permission(p, self.permission())
     }
     fn journaled(&self) -> bool {
         false
@@ -76,104 +85,41 @@ pub trait Transport: Send + Sync + 'static {
     ) -> Value;
 }
 
-pub fn activate(transport: impl Transport, host: &ScopedHostApi) -> RuntimeResult<()> {
-    let topic = transport.topic();
-    let permission = transport.permission();
-    let dependency = transport.dependency();
-    let journaled = transport.journaled();
-    let strict_journal = transport.strict_journal();
-    let jobs = Arc::new(Mutex::new(Jobs::default()));
-    let runtime = Arc::new(Runtime {
-        bridge: Arc::new(transport),
-        host: host.clone(),
-        jobs: jobs.clone(),
-    });
-    if journaled
-        && (strict_journal
-            || host
-                .require_capability("default", "storage:journal:self")
-                .is_ok())
-    {
-        host.events_handle_with_journal(topic, permission, move |env, journal| {
-            let runtime = runtime.clone();
-            async move {
-                let journal = if strict_journal {
-                    Some(journal?)
-                } else {
-                    journal.ok()
-                };
-                runtime.handle(env, journal).await
-            }
-        })?;
-    } else {
-        host.events_handle(
-            topic,
-            Arc::new(move |env| {
-                let runtime = runtime.clone();
-                Box::pin(async move { runtime.handle(env, None).await })
-            }),
-        )?;
-    }
-    let active = jobs.clone();
-    host.events_subscribe(
-        DEACTIVATED,
-        "*",
-        Arc::new(move |env| {
-            let active = active.clone();
-            Box::pin(async move {
-                let target = &env.payload["plugin_id"];
-                if env.source_plugin == "host"
-                    && (target == "agistack.bot" || dependency.is_some_and(|id| target == id))
-                {
-                    let mut state = active.lock().await;
-                    state.window.deactivated = Some(Instant::now());
-                    for job in state.entries.values() {
-                        job.stop.send_replace(true);
-                    }
-                }
-            })
-        }),
-    )?;
-    host.on_dispose_async(move || async move {
-        let handles = {
-            let mut state = jobs.lock().await;
-            state.closed = true;
-            std::mem::take(&mut state.entries)
-                .into_values()
-                .map(|job| {
-                    job.stop.send_replace(true);
-                    (job.handle, job.receipts, job.events)
-                })
-                .collect::<Vec<_>>()
-        };
-        let until = Instant::now() + Duration::from_secs(5);
-        for (mut handle, receipts, events) in handles {
-            if tokio::time::timeout_at(until, &mut handle).await.is_err() {
-                handle.abort();
-                let _ = handle.await;
-                if let Some(receipts) = receipts {
-                    let _ = receipts
-                        .orphan("Bridge unloaded while delegated task was running", true)
-                        .await;
-                }
-                if let Some(events) = events {
-                    events
-                        .emit_terminal_value(
-                            &json!({
-                                "status": "unknown",
-                                "code": "orphaned",
-                                "side_effects_possible": true,
-                                "text": "Bridge unloaded while delegated task was running",
-                            }),
-                            0,
-                        )
-                        .await;
-                }
-            }
-        }
-    });
-    Ok(())
+pub fn require_authority(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    bridge: &dyn Transport,
+) -> RuntimeResult<()> {
+    require_actor(host, p, bridge)?;
+    bridge.authorize(host, p)
 }
+
+fn require_actor(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    bridge: &dyn Transport,
+) -> RuntimeResult<()> {
+    host.require_capability(&p.tenant_id, &format!("event:handle:{}", bridge.topic()))?;
+    if host.has_stream_policy() {
+        // Event envelopes deliberately normalize auth methods. The original
+        // credential stays private to the execution and cannot widen an event.
+        let origin = host
+            .execution_principal()
+            .filter(|actor| {
+                actor.tenant_id == p.tenant_id
+                    && actor.user_id == p.user_id
+                    && actor.role == p.role
+                    && actor.is_platform_superadmin() == p.is_platform_superadmin()
+            })
+            .ok_or_else(|| error("delegation identity unavailable"))?;
+        host.verify_execution_identity(&origin)?;
+        if !host.source_can_request("agistack.bot", &p.tenant_id, bridge.topic()) {
+            return Err(error("Bot delegation permission revoked"));
+        }
+    }
+    bridge.check_permission(host, p)
+}
+
 #[derive(Deserialize)]
 pub struct Request {
     pub action: String,
@@ -233,10 +179,11 @@ struct Jobs {
     window: admission::LaunchWindow,
     admission: admission::Admission,
     entries: BTreeMap<String, Job>,
-    closed: bool,
 }
 
 struct Job {
+    owner: Weak<Owner>,
+    decisions: BTreeMap<String, String>,
     digest: String,
     progress: watch::Sender<Value>,
     controls: mpsc::Sender<Control>,
@@ -263,7 +210,9 @@ pub enum Control {
     },
 }
 
+#[derive(Clone)]
 pub struct Runtime {
+    closed: Arc<AtomicBool>,
     bridge: Arc<dyn Transport>,
     pub host: ScopedHostApi,
     jobs: Arc<Mutex<Jobs>>,
@@ -338,7 +287,7 @@ impl Runtime {
             return Err(error("expected a poll"));
         }
         let mut jobs = self.jobs.lock().await;
-        if jobs.closed {
+        if self.closed.load(Ordering::Acquire) {
             return Err(error("adapter unloading"));
         }
         jobs.lookup(sid)
@@ -363,10 +312,6 @@ impl Runtime {
         {
             return Err(error("delegation requires an authenticated host identity"));
         }
-        self.host.require_capability(
-            &env.tenant_id,
-            &format!("event:handle:{}", self.bridge.topic()),
-        )?;
         let principal = env.to_principal();
         let p = &principal;
         let mut launch = env.payload.clone();
@@ -380,8 +325,8 @@ impl Runtime {
         };
         let req: Request =
             serde_json::from_value(env.payload).map_err(|_| error("invalid delegation request"))?;
-        self.host
-            .check_principal_permission(p, self.bridge.permission())?;
+        require_actor(&self.host, p, self.bridge.as_ref())?;
+        // A live caller may still stop a worker whose endpoint was revoked.
         if req.action != "cancel" {
             self.bridge.authorize(&self.host, p)?;
         }
@@ -397,20 +342,36 @@ impl Runtime {
         {
             return Err(error("invalid target, task ID or message length"));
         }
+        let key = req.key(p);
         if req.steer.is_some() {
+            let owner = self
+                .jobs
+                .lock()
+                .await
+                .lookup(&key)
+                .and_then(|job| job.owner.upgrade());
+            if let Some(owner) = owner {
+                let original = &owner.runtime;
+                return owner
+                    .binding
+                    .run(async {
+                        require_authority(&original.host, p, original.bridge.as_ref())?;
+                        original.bridge.steer(original, p, req).await
+                    })
+                    .await;
+            }
             return self.bridge.steer(self, p, req).await;
         }
-        let key = req.key(p);
         let receipts = journal.map(|j| Receipts::new(j, p, &key));
         // Discovery and the durable launch reservation can both block on I/O.
         // Leave the job table available for concurrent cancellation and approval.
         let permit = if req.action == "start" {
             let mut jobs = self.jobs.lock().await;
-            if jobs.closed {
+            if self.closed.load(Ordering::Acquire) {
                 return Err(error("adapter unloading"));
             }
             jobs.prune(Instant::now());
-            if let Some(job) = jobs.entries.get(&key) {
+            if let Some(job) = jobs.entries.get_mut(&key) {
                 return job.respond(req, &digest);
             }
             if req.message.trim().is_empty() {
@@ -437,7 +398,7 @@ impl Runtime {
             (None, None)
         };
         let mut jobs = self.jobs.lock().await;
-        if jobs.closed {
+        if self.closed.load(Ordering::Acquire) {
             return Err(error("adapter unloading"));
         }
         if req.action == "ack" {
@@ -457,7 +418,7 @@ impl Runtime {
             }
             drop(jobs);
             if let Some(receipts) = receipts {
-                let recovered = receipts.recover().await?;
+                let recovered = receipts.recover_request(&req).await?;
                 if recovered["status"] != "unknown" || self.bridge.strict_journal() {
                     return Ok(recovered);
                 }
@@ -516,69 +477,51 @@ impl Runtime {
                 }
             }
         };
-        let host = self.host.clone();
-        let bridge = self.bridge.clone();
         let job_receipts = receipts.clone();
         let job_events = event_ctx.clone();
+        let owner = Arc::new(Owner {
+            runtime: self.clone(),
+            binding: self.host.bind_execution(&principal)?,
+        });
+        let live = Arc::downgrade(&owner);
+        let shutdown = stop.clone();
         let handle = tokio::spawn(async move {
-            let started = Instant::now();
-            event_ctx.emit_accepted().await;
-            let watcher_ctx = event_ctx.clone();
-            let mut watch_rx = progress_rx;
-            let watcher = tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                ticker.tick().await;
-                loop {
-                    tokio::select! {
-                        changed = watch_rx.changed() => {
-                            if changed.is_err() {
-                                break;
-                            }
-                            let val = watch_rx.borrow_and_update().clone();
-                            watcher_ctx.emit_progress_value(&val).await;
+            let host = &owner.runtime.host;
+            let bridge = owner.runtime.bridge.as_ref();
+            owner
+                .binding
+                .run(async {
+                    let started = Instant::now();
+                    event_ctx.emit_accepted().await;
+                    // The watcher shares the original binding and cannot outlive
+                    // its worker when the host unloads or cancels it.
+                    let drive = owner.drive(principal.clone(), req, worker, shutdown);
+                    tokio::pin!(drive);
+                    let result = tokio::select! {
+                        value = &mut drive => value,
+                        () = event_ctx.track(progress_rx) => drive.await,
+                    };
+                    let published = match receipts {
+                        Some(receipts)
+                            if bridge.authorize(host, &principal).is_err()
+                                || receipts.finish(&result).await.is_err() =>
+                        {
+                            receipts::unknown()
                         }
-                        _ = ticker.tick() => {
-                            let now_ms = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis() as i64;
-                            let summary = watch_rx
-                                .borrow()
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .chars()
-                                .take(240)
-                                .collect::<String>();
-                            watcher_ctx
-                                .emit_heartbeat(now_ms + HEARTBEAT_LEASE_MS, summary)
-                                .await;
-                        }
-                    }
-                }
-            });
-            let result = bridge
-                .drive(host.clone(), principal.clone(), req, worker)
+                        _ => result,
+                    };
+                    event_ctx
+                        .emit_terminal_value(&published, started.elapsed().as_millis() as i64)
+                        .await;
+                    finish(published).await;
+                })
                 .await;
-            watcher.abort();
-            let _ = watcher.await;
-            let published = match receipts {
-                Some(receipts)
-                    if bridge.authorize(&host, &principal).is_err()
-                        || receipts.finish(&result).await.is_err() =>
-                {
-                    receipts::unknown()
-                }
-                _ => result,
-            };
-            let elapsed_ms = started.elapsed().as_millis() as i64;
-            event_ctx.emit_terminal_value(&published, elapsed_ms).await;
-            finish(published).await;
         });
         jobs.entries.insert(
             key,
             Job {
+                owner: live,
+                decisions: BTreeMap::new(),
                 digest,
                 progress,
                 controls,
@@ -594,7 +537,7 @@ impl Runtime {
 }
 
 impl Job {
-    fn respond(&self, req: Request, digest: &str) -> RuntimeResult<Value> {
+    fn respond(&mut self, req: Request, digest: &str) -> RuntimeResult<Value> {
         if req.action == "start" && digest != self.digest {
             return Err(error("delegation id conflict"));
         }
@@ -602,6 +545,36 @@ impl Job {
         // this poll, the next poll must see the actual result, not "unknown".
         let finished = self.handle.is_finished();
         let last = self.progress.borrow().clone();
+        if req.action == "approve" {
+            let id = req
+                .approval_id
+                .as_deref()
+                .ok_or_else(|| error("missing approval ID"))?;
+            let approved = req
+                .approved
+                .ok_or_else(|| error("missing approval decision"))?;
+            if let Some(saved) = self.decisions.get(id) {
+                let digest = receipts::decision_digest(
+                    id,
+                    approved,
+                    req.answer.as_deref().unwrap_or_default(),
+                );
+                if *saved != digest {
+                    return Err(error("approval decision conflict"));
+                }
+                if finished
+                    && matches!(
+                        last["status"].as_str(),
+                        Some("running" | "waiting_approval")
+                    )
+                {
+                    return Ok(update("unknown", "Agent worker stopped without a result"));
+                }
+                return Ok(last);
+            } else if last["status"] != "waiting_approval" || last["approval_id"] != id {
+                return Err(error("stale approval ID"));
+            }
+        }
         if !matches!(
             last["status"].as_str(),
             Some("running" | "waiting_approval")
@@ -623,9 +596,6 @@ impl Job {
                 let id = req
                     .approval_id
                     .ok_or_else(|| error("missing approval ID"))?;
-                if last["status"] != "waiting_approval" || last["approval_id"] != id {
-                    return Err(error("stale approval ID"));
-                }
                 if req.approved == Some(true) {
                     let answered = req.answer.as_ref().is_some_and(|s| !s.trim().is_empty());
                     if !matches!(
@@ -635,27 +605,27 @@ impl Job {
                         return Err(error("approval does not match the requested action"));
                     }
                 }
-                let decision = Control::Approve {
-                    id,
-                    approved: req
-                        .approved
-                        .ok_or_else(|| error("missing approval decision"))?,
-                    text: req.answer.unwrap_or_default(),
-                };
+                let approved = req
+                    .approved
+                    .ok_or_else(|| error("missing approval decision"))?;
+                let text = req.answer.unwrap_or_default();
+                let digest = receipts::decision_digest(&id, approved, &text);
                 // Reserve the one-shot response before waking the adapter.
                 let permit = self
                     .controls
                     .try_reserve()
                     .map_err(|_| error("approval unavailable"))?;
-                if self.progress.send_if_modified(|current| {
+                if !self.progress.send_if_modified(|current| {
                     if *current != last {
                         return false;
                     }
                     *current = update("running", "");
                     true
                 }) {
-                    permit.send(decision);
+                    return Err(error("approval is no longer pending"));
                 }
+                self.decisions.insert(id.clone(), digest);
+                permit.send(Control::Approve { id, approved, text });
             }
             "poll" | "reconcile" | "start" => (),
             _ => return Err(error("unsupported delegation action")),

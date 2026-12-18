@@ -31,6 +31,7 @@ pub struct LlmRouteDeps {
     pub committed_gen: Arc<AtomicU64>,
     /// Short-lived synchronous lock serializing `model_bind` + metadata commit (NEVER held across `.await`).
     pub rebind_commit_lock: Arc<Mutex<()>>,
+    pub(super) write_gate: Arc<tokio::sync::Mutex<()>>,
     pub registry: Arc<ModelsDevRegistry>,
     pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     pub allow_loopback: bool,

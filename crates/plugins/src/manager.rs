@@ -74,6 +74,7 @@ pub struct PluginManager {
     pub(crate) market: Arc<PluginMarketService>,
     pub(crate) tasks: Arc<PluginTaskQueue>,
     pub(crate) logs: Arc<PluginLogStore>,
+    pub(crate) ui_leases: crate::ui::UiLeases,
     pub(crate) client_slots: Arc<crate::client_slots::ClientSlotsBroker>,
     pub(crate) session_plugins: Arc<crate::session_plugins::SessionDynamicPluginManager>,
     pub(crate) bootstrap_state: RwLock<crate::lifecycle::first_boot::BootstrapState>,
@@ -108,6 +109,7 @@ impl PluginManager {
         let market = Arc::new(PluginMarketService::open(&profile_dir));
         let tasks = Arc::new(PluginTaskQueue::new());
         let logs = Arc::new(PluginLogStore::open(log_path));
+        let ui_leases = crate::ui::UiLeases::load(&profile_dir);
         let client_slots = Arc::new(crate::client_slots::ClientSlotsBroker::new());
         let session_plugins = Arc::new(crate::session_plugins::SessionDynamicPluginManager::new(
             &profile_dir,
@@ -140,6 +142,7 @@ impl PluginManager {
             market,
             tasks,
             logs,
+            ui_leases,
             client_slots,
             session_plugins,
             bootstrap_state: RwLock::new(initial_bootstrap),
@@ -275,7 +278,11 @@ impl PluginManager {
             let mut manifest = pkg.manifest.clone();
             manifest.id = plugin_id.into();
             return self
-                .mount_zero_privilege(&manifest, self.disk_implementation(&pkg).await?, grants)
+                .mount_zero_privilege(
+                    &manifest,
+                    self.disk_implementation(&pkg, false).await?,
+                    grants,
+                )
                 .await;
         }
         self.activate_native_plugin(plugin_id, grants).await
@@ -285,8 +292,9 @@ impl PluginManager {
         &self,
         pkg: &InstalledPackageState,
         grants: Option<Vec<String>>,
+        replacing: bool,
     ) -> Result<(), String> {
-        let plugin = self.disk_implementation(pkg).await?;
+        let plugin = self.disk_implementation(pkg, replacing).await?;
         self.mount_zero_privilege(&pkg.manifest, plugin, grants)
             .await
     }
@@ -443,6 +451,7 @@ impl PluginManager {
                 .collect();
 
             views.push(InstalledPluginView {
+                release: self.release_view(&id),
                 plugin_id: self.instance_package(&id),
                 multi_instance: manifest.multi_instance,
                 id: id.clone(),

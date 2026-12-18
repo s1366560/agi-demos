@@ -321,6 +321,16 @@ fn default_enabled() -> bool {
     true
 }
 
+fn validate_owned_key(key: &str, expected: String) -> Result<(), McpError> {
+    validate_mcp_secret_key(key)?;
+    if key != expected {
+        return Err(McpError::SecretStore(
+            "MCP credential belongs to another setting".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Convert a runtime [`McpServerConfig`] into its scrubbed [`PersistedMcpServerConfig`]
 /// plus the list of `(vault_key, secret_value)` pairs that must be stored in the vault.
 pub fn plan_scrubbed_config(
@@ -437,8 +447,8 @@ pub async fn migrate_disk_entry(
             env,
             cwd,
         } => {
-            for sk in env_secret_keys.values() {
-                validate_mcp_secret_key(sk)?;
+            for (var, sk) in &env_secret_keys {
+                validate_owned_key(sk, env_key(&name, var))?;
             }
             if let Some(legacy_env) = env {
                 had_legacy_fields = true;
@@ -471,10 +481,10 @@ pub async fn migrate_disk_entry(
             headers,
         } => {
             if let Some(sk) = bearer_token_secret_key.as_deref() {
-                validate_mcp_secret_key(sk)?;
+                validate_owned_key(sk, bearer_token_key(&name))?;
             }
-            for sk in header_secret_keys.values() {
-                validate_mcp_secret_key(sk)?;
+            for (header, sk) in &header_secret_keys {
+                validate_owned_key(sk, header_key(&name, header))?;
             }
             if let Some(tok) = bearer_token {
                 had_legacy_fields = true;
@@ -512,7 +522,7 @@ pub async fn migrate_disk_entry(
             bearer_token,
         } => {
             if let Some(sk) = bearer_token_secret_key.as_deref() {
-                validate_mcp_secret_key(sk)?;
+                validate_owned_key(sk, bearer_token_key(&name))?;
             }
             if let Some(tok) = bearer_token {
                 had_legacy_fields = true;

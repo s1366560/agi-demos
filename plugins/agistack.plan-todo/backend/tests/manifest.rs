@@ -20,3 +20,26 @@ fn factory_and_instance_declare_the_same_plan_plugin() {
         .any(|event| event.topic == "tools.invoke.todo_write"));
     manifest.validate().unwrap();
 }
+
+#[test]
+fn legacy_factory_and_parallel_guest_have_distinct_authority() {
+    let old = PlanTodoFactory::new(None).guest_contract();
+    let guest = agistack_plugin_sdk::plugin_manifest!();
+    assert!(old
+        .permissions
+        .required
+        .iter()
+        .any(|grant| grant == "event:request:host.service.plan-todo"));
+    assert!(!old.runtime.parallel);
+    assert!(guest.runtime.parallel);
+    assert!(guest
+        .permissions
+        .required
+        .iter()
+        .all(|grant| !grant.starts_with("event:request:host.service.")));
+    assert!(guest
+        .permissions
+        .required
+        .iter()
+        .any(|grant| grant == "event:request:host.session.document"));
+}

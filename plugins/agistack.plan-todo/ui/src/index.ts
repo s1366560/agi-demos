@@ -1,6 +1,20 @@
+import { PlanProvider, usePlan, usePlanHydration } from './provider';
+import { PlanReviewCard, ModeToggle, TodoDock } from './composer';
+import { en, zhCN } from './locale';
 import './styles.css';
-export { PlanProvider, usePlan, usePlanHydration } from './provider';
-export { PlanReviewCard, TodoDock, ModeToggle } from './composer';
 export { PlanPreviewTab, PlanTabSlot } from './PlanPreviewTab';
 
-export const agistackUi = { sdkVersion: 1 } as const;
+export {
+    PlanProvider, usePlan, usePlanHydration,
+    PlanReviewCard, ModeToggle, TodoDock,
+  };
+
+export const agistackUi = {
+  sdkVersion: 1,
+  ports: { version: 1, bindings: {
+    PlanProvider, usePlan, usePlanHydration,
+    PlanReviewCard, ModeToggle, TodoDock,
+  } },
+  translations: { en, 'zh-CN': zhCN },
+  sessionProvider: PlanProvider,
+} as const;

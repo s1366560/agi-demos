@@ -111,6 +111,7 @@ impl<'a> Sources<'a> {
         let manager = self.manager;
         if manager.external_plugins_disabled()
             || !agistack_runtime::is_valid_plugin_id(id)
+            || manager.parallel_entry(id).is_some()
             || manager
                 .installed_dir
                 .join(id)

@@ -25,7 +25,11 @@ use crate::secret_store::{
 use crate::stdio::StdioMcpClient;
 
 mod catalog;
+mod settings;
 mod sidecar;
+
+// Registrations are short-lived discovery receipts across all managers in this process.
+static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
 
 enum ConnectedTransport {
     Stdio(StdioMcpClient),
@@ -42,7 +46,18 @@ impl ConnectedTransport {
         }
     }
 
-    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
+    async fn call_tool(
+        &self,
+        name: &str,
+        arguments: Value,
+        meta: Option<Value>,
+    ) -> Result<Value, McpError> {
+        if let Some(meta) = meta {
+            let Self::Stdio(client) = self else {
+                return Err(McpError::Disconnected("invalid sidecar transport".into()));
+            };
+            return client.request("tools/call",serde_json::json!({"name":name,"arguments":arguments,"_meta":{"agistack":meta}})).await;
+        }
         match self {
             Self::Stdio(c) => c.call_tool(name, arguments).await,
             Self::Http(c) => c.call_tool(name, arguments).await,
@@ -73,7 +88,9 @@ fn binding(endpoint: &[u8; 32], tool: &McpToolInfo) -> CoreResult<String> {
 
 struct ServerEntry {
     registration: u64,
-    sidecar_owner: Option<String>,
+    // Empty for user-managed servers. During replacement the current and
+    // candidate activation can each hold a lease on the same transport.
+    sidecar_owners: BTreeSet<String>,
     endpoint: [u8; 32],
     persisted: PersistedMcpServerConfig,
     /// Only populated in pure ephemeral in-memory mode (`config_path` and `secret_store` both `None`).
@@ -94,7 +111,6 @@ pub struct McpManager {
     secret_store: RwLock<Option<Arc<dyn McpSecretStore>>>,
     persist_lock: tokio::sync::Mutex<()>,
     registration_lock: tokio::sync::Mutex<()>,
-    next_registration: AtomicU64,
     has_unmigrated_legacy: AtomicBool,
     #[cfg(test)]
     net_guard_policy_override: RwLock<Option<agistack_net_guard::NetGuardPolicy>>,
@@ -330,8 +346,8 @@ impl McpManager {
             guard.insert(
                 name,
                 ServerEntry {
-                    registration: self.next_registration.fetch_add(1, Ordering::Relaxed),
-                    sidecar_owner: None,
+                    registration: NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed),
+                    sidecar_owners: BTreeSet::new(),
                     endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config: None,
@@ -343,34 +359,6 @@ impl McpManager {
         }
         self.rebuild_cached_defs().await;
         Ok(tools)
-    }
-
-    async fn persist_configs(&self) -> Result<(), McpError> {
-        let _persist_guard = self.persist_lock.lock().await;
-        let Some(path) = self.current_config_path() else {
-            return Ok(());
-        };
-        if self.has_unmigrated_legacy.load(Ordering::SeqCst) {
-            return Err(McpError::SecretStore(
-                "refusing to overwrite mcp_servers.json while unmigrated legacy secret entries remain on disk"
-                    .into(),
-            ));
-        }
-        let mut combined: BTreeMap<String, PersistedMcpServerConfig> = {
-            let inactive = self.inactive_persisted.read().await;
-            inactive.clone()
-        };
-        {
-            let active = self.servers.read().await;
-            for (name, entry) in active.iter() {
-                if entry.sidecar_owner.is_none() {
-                    combined.insert(name.clone(), entry.persisted.clone());
-                }
-            }
-        }
-        let ordered: Vec<PersistedMcpServerConfig> = combined.into_values().collect();
-        let bytes = serde_json::to_vec_pretty(&ordered)?;
-        write_private_atomic(&path, &bytes)
     }
 
     pub async fn connect_server(
@@ -402,27 +390,12 @@ impl McpManager {
 
         let _registration = self.registration_lock.lock().await;
         self.reject_sidecar(&config.name).await?;
-        // Step 3: Persist secrets into vault BEFORE mutating active state or disk.
         let old_keys = self.existing_secret_keys(&config.name).await;
         let new_keys = persisted.secret_keys();
-        if has_secrets {
-            if let Some(secret_store) = store.as_deref() {
-                let mut newly_created: Vec<String> = Vec::new();
-                for (k, v) in &secrets {
-                    if let Err(err) = secret_store.set_secret(k, v).await {
-                        for created in &newly_created {
-                            let _ = secret_store.delete_secret(created).await;
-                        }
-                        return Err(err);
-                    }
-                    if !old_keys.contains(k) {
-                        newly_created.push(k.clone());
-                    }
-                }
-            }
-        }
-
-        // Step 4: Commit in-memory state, atomically persist scrubbed config, clean up orphan keys.
+        // Stage the scrubbed file and compensate vault failures before
+        // granting any execution access to the replacement connection.
+        self.commit_settings(&config.name, Some(&persisted), &secrets)
+            .await?;
         let ephemeral_config = if store.is_none() && !has_config_path {
             Some(config.clone())
         } else {
@@ -434,8 +407,8 @@ impl McpManager {
             guard.insert(
                 name.clone(),
                 ServerEntry {
-                    registration: self.next_registration.fetch_add(1, Ordering::Relaxed),
-                    sidecar_owner: None,
+                    registration: NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed),
+                    sidecar_owners: BTreeSet::new(),
                     endpoint: endpoint_digest(&config)?,
                     persisted,
                     ephemeral_config,
@@ -447,7 +420,6 @@ impl McpManager {
         }
         self.inactive_persisted.write().await.remove(&name);
         self.rebuild_cached_defs().await;
-        self.persist_configs().await?;
 
         if let Some(secret_store) = store.as_deref() {
             for orphan in old_keys.difference(&new_keys) {
@@ -462,68 +434,6 @@ impl McpManager {
             }
         }
         Ok(tools)
-    }
-
-    async fn existing_secret_keys(&self, name: &str) -> BTreeSet<String> {
-        if let Some(keys) = self
-            .servers
-            .read()
-            .await
-            .get(name)
-            .map(|e| e.persisted.secret_keys())
-        {
-            return keys;
-        }
-        self.inactive_persisted
-            .read()
-            .await
-            .get(name)
-            .map(PersistedMcpServerConfig::secret_keys)
-            .unwrap_or_default()
-    }
-
-    pub async fn disconnect_server(&self, name: &str) -> bool {
-        let _registration = self.registration_lock.lock().await;
-        let removed_active = self.servers.write().await.remove(name);
-        if removed_active
-            .as_ref()
-            .is_some_and(|entry| entry.sidecar_owner.is_some())
-        {
-            self.rebuild_cached_defs().await;
-            return true;
-        }
-        let removed_inactive = self.inactive_persisted.write().await.remove(name);
-        let mut keys_to_delete = BTreeSet::new();
-        if let Some(entry) = &removed_active {
-            keys_to_delete.extend(entry.persisted.secret_keys());
-        }
-        if let Some(persisted) = &removed_inactive {
-            keys_to_delete.extend(persisted.secret_keys());
-        }
-        let removed = removed_active.is_some() || removed_inactive.is_some();
-        if removed {
-            self.rebuild_cached_defs().await;
-            // Persist updated disk file BEFORE deleting vault keys so a crash cannot resurrect
-            // an entry pointing to already-deleted keys.
-            if let Err(err) = self.persist_configs().await {
-                tracing::warn!(server = %name, error = %err, "failed to persist mcp_servers.json after disconnect");
-            }
-            if !keys_to_delete.is_empty() {
-                if let Some(secret_store) = self.current_secret_store() {
-                    for key in &keys_to_delete {
-                        if let Err(err) = secret_store.delete_secret(key).await {
-                            tracing::warn!(
-                                server = %name,
-                                secret_key = %key,
-                                error = %err,
-                                "failed to delete vaulted MCP secret on disconnect"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        removed
     }
 
     /// Close all live MCP transports and subprocesses in memory WITHOUT modifying
@@ -684,7 +594,7 @@ impl ToolHost for McpManager {
         };
 
         let result = client
-            .call_tool(raw_tool, arguments)
+            .call_tool(raw_tool, arguments, None)
             .await
             .map_err(|e| CoreError::Tool(e.to_string()))?;
         parse_mcp_call_result(&result)

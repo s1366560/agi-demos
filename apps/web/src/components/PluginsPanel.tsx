@@ -289,10 +289,14 @@ export function PluginsPanel({
     await Promise.allSettled([loadAll(), onAssemblyChanged?.()]);
   };
 
-  const handleUpdate = async (pluginId: string, req?: PluginUpdateRequestDto): Promise<void> => {
+  const handleUpdate = async (
+    pluginId: string, req?: PluginUpdateRequestDto, rollbackRevision?: string,
+  ): Promise<void> => {
     try {
       setError(null);
-      const task = await hostApiClient.updatePlugin(pluginId, req);
+      const task = rollbackRevision
+        ? await hostApiClient.rollbackPlugin(pluginId, rollbackRevision)
+        : await hostApiClient.updatePlugin(pluginId, req);
       setPendingUpdate(null);
       setNotice({ key: 'plugin.hub.updateQueued', params: { task: task.id, id: pluginId } });
       setSubTab('tasks');
@@ -538,6 +542,7 @@ export function PluginsPanel({
             onToggle={handleToggle}
             onUpdatePermissions={handleUpdatePermissions}
             onUpdate={(id) => handleUpdate(id)}
+            onRollback={(id, revision) => handleUpdate(id, undefined, revision)}
             onCheckUpdates={handleCheckUpdates}
             onUpdateAll={handleUpdateAll}
             onReviewUpdate={handleReviewUpdate}

@@ -52,6 +52,25 @@
   transition: opacity 120ms ease;
 }
 
+.plan-card .hitl-header,
+.plan-card .hitl-actions,
+.plan-card .hitl-title-group,
+.plan-card .hitl-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plan-card .hitl-header {
+  justify-content: space-between;
+}
+
+.plan-card .hitl-status {
+  color: var(--warning-text);
+  font-size: 12px;
+}
+
 .checklist-card {
   padding: 13px 16px;
   border-radius: var(--radius-md);
@@ -247,4 +266,15 @@
 .mode-toggle button.active {
   background: var(--bg-elevated-card);
   color: var(--text-primary);
+}
+
+.plan-dispatch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-hairline);
 }

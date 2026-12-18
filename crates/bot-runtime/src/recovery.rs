@@ -51,6 +51,18 @@ impl Runtime {
                     }
                     return Ok(None);
                 }
+                // A new peer decision cannot be held for a future activation.
+                // Previously accepted operations still return their own receipt
+                // above. Local change proposals have no live peer to contact.
+                if matches!(cmd.action.as_str(), "approve" | "deny") {
+                    if let Some(job) = a.jobs.get(&cmd.task_id).filter(|j| j.awaiting_peer()) {
+                        let topic = job.provider();
+                        check(
+                            self.ports.authorized(c, topic) && self.ports.ready(c, topic),
+                            "delegation channel unavailable",
+                        )?;
+                    }
+                }
                 let receipt = a.apply_control(c, &cmd)?;
                 if let Some(id) = op {
                     let seq = a.tick();

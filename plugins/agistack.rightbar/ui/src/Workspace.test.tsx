@@ -36,12 +36,14 @@ function setup() {
   let nav!: RightbarNavigation;
   const present = vi.fn<(snap: RightbarPresentation) => void>();
   const release = vi.fn();
+  const onTabClosed = vi.fn();
+  const usePublishedLayout = vi.fn(async () => {});
   const container = () => document.body.appendChild(document.createElement('div'));
   const props = {
     storageKey: 'account', sessionId: 'A', entries,
     right: container(), bottom: container(), overlay: container(),
     bind: (value: RightbarNavigation) => { nav = value; return release; },
-    present,
+    present, onTabClosed, usePublishedLayout,
     renderTab: (id, props, surface) => surface
       ? <span data-testid={surface + '-' + id}>{surface}</span>
       : <input aria-label={id} data-visible={props.visible} />,
@@ -53,7 +55,7 @@ function setup() {
   const ui = render(view(entries));
   act(() => nav.toggleRightbar());
   return {
-    nav, present, release, ui, change: (items: RightbarEntry[]) => ui.rerender(view(items)),
+    nav, present, release, ui, onTabClosed, usePublishedLayout, change: (items: RightbarEntry[]) => ui.rerender(view(items)),
     compact: (value: boolean) => ui.rerender(view(entries, value)),
     right: within(props.right), bottom: within(props.bottom), overlay: within(props.overlay),
   };
@@ -117,6 +119,18 @@ it('honors default locations, merges on narrow screens and restores split panes'
   expect(right.getByTestId('rightbar-secondary-pane')).toBeVisible();
   fireEvent.click(bottom.getByTestId('rightbar-add-btn'));
   expect(bottom.queryByTestId('rightbar-guide-files')).toBeNull();
+});
+
+it('offers an explicit layout switch only after all tasks have closed', async () => {
+  const { right, nav, usePublishedLayout } = setup();
+  let tab: string | undefined;
+  act(() => { tab = nav.openTab({entryId:notes.id, location:'float'}); });
+  fireEvent.click(right.getByTestId('rightbar-settings-btn'));
+  expect(right.getByTestId('rightbar-use-published')).toBeDisabled();
+  expect(usePublishedLayout).not.toHaveBeenCalled();
+  act(() => nav.closeTab(tab!));
+  await act(async () => { fireEvent.click(right.getByTestId('rightbar-use-published')); });
+  expect(usePublishedLayout).toHaveBeenCalledOnce();
 });
 
 it('orders, hides and resets guide cards including the overflow', () => {
@@ -297,4 +311,20 @@ it('can switch to a hidden file tab from the start page without horizontal scrol
   fireEvent.click(overlay.getByText('a/first-long-file-name.ts'));
   expect(right.getByRole('tab', { selected: true })).toHaveTextContent('a/first-long-file-name.ts');
   expect(overlay.queryByTestId('rightbar-menu')).toBeNull();
+});
+
+it('reports only a real close, not hiding, moving, temporarily losing the entry or unmounting', () => {
+  const {nav, change, ui, onTabClosed} = setup();
+  let first!: string;
+  act(() => { first = nav.openTab({entryId: notes.id})!; });
+  act(() => nav.toggleRightbar());
+  act(() => nav.moveTab(first, 'float'));
+  change([files]);
+  change(entries);
+  expect(onTabClosed).not.toHaveBeenCalled();
+  act(() => nav.closeTab(first));
+  expect(onTabClosed).toHaveBeenCalledExactlyOnceWith(notes.id, first);
+  act(() => { nav.openTab({entryId: files.id}); });
+  ui.unmount();
+  expect(onTabClosed).toHaveBeenCalledTimes(1);
 });

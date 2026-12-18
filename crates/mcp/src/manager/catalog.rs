@@ -3,7 +3,7 @@ use super::*;
 use crate::secret_store::PersistedMcpTransportConfig;
 
 impl ServerEntry {
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.persisted.enabled
             && self.client.tools_changed_generation() == self.last_synced_gen
             && match self.client.as_ref() {
@@ -57,7 +57,7 @@ impl McpManager {
     }
 
     pub async fn call_bound(&self, tool: &str, expected: &str, args: Value) -> CoreResult<Value> {
-        self.call_checked(tool, Some(expected), true, None, args)
+        self.call_scoped(tool, Some(expected), true, None, args, None)
             .await
     }
 
@@ -69,20 +69,21 @@ impl McpManager {
         args: Value,
     ) -> CoreResult<ToolResult> {
         let result = self
-            .call_checked(tool, expected, false, workspace_root, args)
+            .call_scoped(tool, expected, false, workspace_root, args, None)
             .await?;
         parse_mcp_call_result(&result)
     }
 
     // Capture the checked client under the catalog lock, then release it
     // before awaiting the remote request.
-    async fn call_checked(
+    pub async fn call_scoped(
         &self,
         tool: &str,
         expected: Option<&str>,
         durable: bool,
         workspace_root: Option<&str>,
         args: Value,
+        meta: Option<Value>,
     ) -> CoreResult<Value> {
         let (server, raw_tool) = parse_namespaced_tool(tool)
             .ok_or_else(|| CoreError::ToolObservation("Invalid MCP tool name".into()))?;
@@ -95,7 +96,7 @@ impl McpManager {
             // A pinned session must not use a project process that followed
             // the active desktop workspace to a different directory. Bot
             // bindings already include the endpoint's exact working directory.
-            if !durable && entry.sidecar_owner.is_some() {
+            if !durable && !entry.sidecar_owners.is_empty() {
                 if let PersistedMcpTransportConfig::Stdio {
                     cwd: Some(root), ..
                 } = &entry.persisted.transport
@@ -122,7 +123,7 @@ impl McpManager {
             Arc::clone(&entry.client)
         };
         client
-            .call_tool(raw_tool, args)
+            .call_tool(raw_tool, args, meta)
             .await
             .map_err(|e| CoreError::Tool(e.to_string()))
     }

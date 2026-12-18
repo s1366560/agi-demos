@@ -50,8 +50,18 @@ impl ProjectRulesCatalog {
 
     /// Materialize an isolated ordered view; never rebind the shared catalog for a turn.
     pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
+        self.with_mounts(roots, vec![])
+    }
+
+    pub(super) fn with_mounts(&self, roots: &[PathBuf], mounts: Vec<(String, PathBuf)>) -> Self {
+        let mut dirs = self
+            .plugin_dirs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        dirs.extend(mounts);
         let scoped = Self {
-            plugin_dirs: self.plugin_dirs.clone(),
+            plugin_dirs: Arc::new(RwLock::new(dirs)),
             ..Self::new()
         };
         scoped.set_workspace_roots(roots);
@@ -211,6 +221,15 @@ impl ProjectRulesCatalog {
     }
 
     /// Render rules for inclusion in a derived model request.
+    pub(super) fn sections(&self) -> Vec<serde_json::Value> {
+        self.rules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|rule| serde_json::json!({"path":rule.meta.path,"content":rule.content}))
+            .collect()
+    }
+
     pub fn render_static_section(&self) -> Option<String> {
         let guard = self.rules.read().ok()?;
         if guard.is_empty() {

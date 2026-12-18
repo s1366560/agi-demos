@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+pub(crate) mod scoped;
+
+use agistack_core::ports::session_document::SessionDocumentPort;
 use agistack_core::ports::{CoreError, CoreResult};
 use chrono::Utc;
 
@@ -44,8 +47,27 @@ struct PlanState {
     persistence: Option<Arc<dyn PlanPersistencePort>>,
 }
 
+impl PlanState {
+    fn restore(&mut self, row: PersistedPlanState) {
+        let mode = if row
+            .plan
+            .as_ref()
+            .is_some_and(|doc| doc.status == PlanStatus::PendingApproval)
+        {
+            ExecutionMode::Plan
+        } else {
+            row.mode
+        };
+        self.modes.insert(row.session_id.clone(), mode);
+        if let Some(doc) = row.plan {
+            self.plans.insert(row.session_id, doc);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct PlanService {
+    pub(crate) documents: Option<Arc<dyn SessionDocumentPort>>,
     inner: Arc<RwLock<PlanState>>,
 }
 
@@ -58,19 +80,7 @@ impl PlanService {
         let rows = store.load_plan_states()?;
         if let Ok(mut guard) = self.inner.write() {
             for row in rows {
-                let mode = if row
-                    .plan
-                    .as_ref()
-                    .is_some_and(|doc| doc.status == PlanStatus::PendingApproval)
-                {
-                    ExecutionMode::Plan
-                } else {
-                    row.mode
-                };
-                guard.modes.insert(row.session_id.clone(), mode);
-                if let Some(doc) = row.plan {
-                    guard.plans.insert(row.session_id, doc);
-                }
+                guard.restore(row);
             }
             guard.persistence = Some(store);
         }
@@ -348,6 +358,7 @@ struct TodoState {
 
 #[derive(Clone, Default)]
 pub struct TodoService {
+    pub(crate) documents: Option<Arc<dyn SessionDocumentPort>>,
     inner: Arc<RwLock<TodoState>>,
 }
 

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.ptc-wasm"
 name = "QuickJS-NG WASM PTC Runtime"
-version = "0.2.2"
+version = "0.3.0"
 description = "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
 category = "runtime"
 keywords = ["ptc", "wasm", "quickjs", "run_code", "sandbox"]
@@ -18,6 +18,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []

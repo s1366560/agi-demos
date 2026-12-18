@@ -139,7 +139,7 @@ impl AgiStackPlugin for SubagentTeamPlugin {
 
         for tool in TEAM_TASK_TOOLS {
             if env.topic == tool_invoke_topic(tool) {
-                return crate::team_tasks::validate_team_task(tool, &env);
+                return crate::team_tasks::execute_team_task(tool, &env);
             }
         }
 

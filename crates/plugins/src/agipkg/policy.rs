@@ -90,7 +90,7 @@ pub(crate) fn extract(bytes: &[u8], dest: &Path, portable: bool) -> Result<(), S
     Ok(())
 }
 
-fn unchanged(root: &Path, digest: &str) -> Result<(), String> {
+pub(crate) fn unchanged(root: &Path, digest: &str) -> Result<(), String> {
     fn regular(path: &Path, depth: usize) -> Result<(), String> {
         let stat = fs::symlink_metadata(path).map_err(err)?;
         if stat.is_file() {
@@ -170,6 +170,7 @@ impl PluginManager {
             return Err("update changed plugin identity".into());
         }
         trust.check_binding(&manifest, remote)?;
+        trust.check_parallel(&manifest)?;
         trust.curated = curated;
         if self.requires_publisher_trust(&trust, remote) && !trust.trusted {
             // A global mounted package cannot be exempted for just one tenant.
@@ -219,6 +220,9 @@ impl PluginManager {
         dir: &Path,
     ) -> Result<(PluginManifestV2, Option<String>), String> {
         let (manifest, current) = self.read_candidate(dir)?;
+        // A development directory cannot opt itself into parallel execution
+        // by bypassing install. This also applies when migrating a legacy row.
+        current.check_parallel(&manifest)?;
         let ledger = self
             .ledger
             .read()
@@ -275,6 +279,15 @@ impl PluginManager {
 }
 
 impl PackageTrust {
+    fn check_parallel(&self, manifest: &PluginManifestV2) -> Result<(), String> {
+        if manifest.runtime.parallel
+            && !(self.portable && self.trusted && self.signer_key_id.is_some())
+        {
+            return Err("parallel packages require a trusted signature".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_binding(
         &self,
         manifest: &PluginManifestV2,

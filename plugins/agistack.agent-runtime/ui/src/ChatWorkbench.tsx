@@ -23,6 +23,7 @@ import { ActionPopover } from './ActionPopover';
 import { useAgentRuntime } from './AgentRuntimeContext';
 import { ToolReview } from './ToolReview';
 import { DeliveryNotice } from './DeliveryNotice';
+import { download } from './media';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import {
   sessionPreset,
@@ -300,8 +301,14 @@ export function ChatWorkbench({
     }
   };
 
-  const exportUrl = (format: 'md' | 'jsonl') =>
-    routes.url(`/sessions/${encodeURIComponent(activeSessionId ?? '')}/export?format=${format}`);
+  const exportPath = (format: 'md' | 'jsonl') =>
+    `/sessions/${encodeURIComponent(activeSessionId ?? '')}/export?format=${format}`;
+  const protectedMedia = !!routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt';
+  const exportSession = (format:'md'|'jsonl') => {
+    const path = exportPath(format);
+    if (protectedMedia) void download(sdk,path,activeSessionId+'.'+format,t('timeline.downloadFailed'));
+    else window.open(routes.url(path),'_blank','noopener,noreferrer');
+  };
 
   // Keep disabled built-ins reserved. A removed plugin must never turn its
   // command (and any staged attachments) into a message or a steering request.
@@ -314,8 +321,8 @@ export function ChatWorkbench({
     ['/execute', (activeSessionId || localSession) && onChangeExecutionMode ? command(() => onChangeExecutionMode('execute')) : undefined],
     ['/fork', activeSessionId ? command(onFork) : undefined],
     ['/reload', workspace && onReloadWorkspace ? command(onReloadWorkspace) : undefined],
-    ['/export-md', activeSessionId ? command(() => window.open(exportUrl('md'), '_blank', 'noopener,noreferrer')) : undefined],
-    ['/export-jsonl', activeSessionId ? command(() => window.open(exportUrl('jsonl'), '_blank', 'noopener,noreferrer')) : undefined],
+    ['/export-md', activeSessionId ? command(() => exportSession('md')) : undefined],
+    ['/export-jsonl', activeSessionId ? command(() => exportSession('jsonl')) : undefined],
     ['/clear', () => setDraft('')],
   ]);
   const text = draft.trim();
@@ -481,10 +488,12 @@ export function ChatWorkbench({
               <button type="button" onClick={() => { close(); void toggleLineage(); }}>
                 <GitBranch size={14} />{t('timeline.lineage')}
               </button>
-              {(['md', 'jsonl'] as const).map(format =>
-                <a key={format} href={exportUrl(format)} target="_blank" rel="noreferrer" onClick={close}>
-                  <Download size={14} />{t(format === 'md' ? 'timeline.exportMd' : 'timeline.exportJsonl')}
-                </a>)}
+              {(['md', 'jsonl'] as const).map(format => {
+                const label = <><Download size={14} />{t(format === 'md' ? 'timeline.exportMd' : 'timeline.exportJsonl')}</>;
+                return protectedMedia ? <button key={format} type="button" data-testid={'export-'+format}
+                  onClick={() => { close(); exportSession(format); }}>{label}</button>
+                  : <a key={format} href={routes.url(exportPath(format))} target="_blank" rel="noreferrer" onClick={close}>{label}</a>;
+              })}
             </>}
           </ActionPopover>}
 
@@ -522,12 +531,111 @@ export function ChatWorkbench({
         </div>
       </header>
 
-      {isWelcomeEmpty ? (
-        <div className="welcome-stage">
-          <div className="welcome-inner">
+      {/* Keep the composer mounted while history replaces the welcome screen.
+          Changing the session still resets the keyed editor and its controls. */}
+      <div className={isWelcomeEmpty ? 'welcome-stage' : undefined}
+        style={isWelcomeEmpty ? undefined : { display: 'contents' }}>
+        <div className={isWelcomeEmpty ? 'welcome-inner' : 'chat-active-shell'}>
+          {isWelcomeEmpty ? <>
             <h1 className="welcome-heading">{t('timeline.welcomeHeading')}</h1>
             <p className="welcome-subtitle">{t(workspace ? 'timeline.welcomeSubtitle' : 'timeline.welcomeWithoutWorkspace')}</p>
-            {composerElement}
+          </> : (
+            <div className="chat-scroll-stage">
+              <div
+                ref={scrollContainerRef}
+                className="chat-scroll-pane"
+                data-following={isFollowing ? 'true' : undefined}
+              >
+                <div className="chat-column">
+                  {lineageOpen && (
+                    <ChatStatusCards
+                      lineageOpen={lineageOpen}
+                      lineage={lineage}
+                      onCloseLineage={() => setLineageOpen(false)}
+                      onSelectSession={onSelectSession}
+                    />
+                  )}
+
+                  <TimelineHistoryLoader
+                    hasMore={hasMoreEvents}
+                    loading={loadingOlderEvents}
+                    onLoadOlder={onLoadOlderEvents}
+                  />
+
+                  <div
+                    key={activeSessionId ?? 'no-session'}
+                    className="timeline-list"
+                    data-testid="agent-timeline"
+                  >
+                    {timelineTurns.map((turn, idx) => (
+                      <TimelineTurnView
+                        key={`turn-${turn.turn}`}
+                        turn={turn}
+                        toolReview={turn.uncertainTool && activeSessionId && turn.userMessages[0]?.operationId
+                          ? <ToolReview key={turn.userMessages[0].operationId} routes={routes}
+                              sessionId={activeSessionId} operationId={turn.userMessages[0].operationId} />
+                          : undefined}
+                        isLatestTurn={idx === timelineTurns.length - 1}
+                        attachmentMetaById={attachmentMetaById}
+                        onOpenFile={onOpenFile}
+                        onOpenChanges={onOpenChanges}
+                        onFork={onFork}
+                        onRetry={handleRetryTurn}
+                        onOpenModelsSettings={onOpenModelsSettings}
+                        onEditPrompt={handleEditPrompt}
+                      />
+                    ))}
+                  </div>
+
+                  {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>
+                    <DeliveryNotice key={input.id} input={input} sid={activeSessionId} routes={routes}
+                      restore={text => setDraft(draft ? draft + '\n' + text : text)} />)}
+                  <RunningStatus
+                    active={isTurnActivelyRunning}
+                    startedAtMs={runningStartedAtMs}
+                    phase={runningPhase}
+                  />
+
+                  {steeringPendingInputs.map((item) => (
+                    <div
+                      key={item.id}
+                      className="user-turn-row steering pending"
+                      data-testid={`pending-steer-${item.id}`}
+                    >
+                      <UserAttachments
+                        imageIds={item.attachmentIds}
+                        attachmentMetaById={attachmentMetaById}
+                      />
+                      <article className="message-card user">
+                        <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
+                      </article>
+                      <span className="pending-input-hint">{t('timeline.sending')}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <TurnNavigator
+                turns={timelineTurns}
+                activeTurn={activeTurn}
+                onJumpToTurn={scrollToTurn}
+              />
+
+              {showScrollBottom && (
+                <button
+                  type="button"
+                  className="scroll-bottom-btn"
+                  onClick={() => scrollToBottom('smooth')}
+                  aria-label={t('timeline.scrollToBottom')}
+                >
+                  <ArrowDown size={14} />
+                  <span>{t('timeline.scrollToBottom')}</span>
+                </button>
+              )}
+            </div>
+          )}
+          {composerElement}
+          {isWelcomeEmpty && (
             <div className="starter-grid">
               {starterPrompts.map((item) => (
                 <button
@@ -540,107 +648,9 @@ export function ChatWorkbench({
                 </button>
               ))}
             </div>
-          </div>
+          )}
         </div>
-      ) : (
-        <div className="chat-active-shell">
-          <div className="chat-scroll-stage">
-            <div
-              ref={scrollContainerRef}
-              className="chat-scroll-pane"
-              data-following={isFollowing ? 'true' : undefined}
-            >
-              <div className="chat-column">
-                {lineageOpen && (
-                  <ChatStatusCards
-                    lineageOpen={lineageOpen}
-                    lineage={lineage}
-                    onCloseLineage={() => setLineageOpen(false)}
-                    onSelectSession={onSelectSession}
-                  />
-                )}
-
-                <TimelineHistoryLoader
-                  hasMore={hasMoreEvents}
-                  loading={loadingOlderEvents}
-                  onLoadOlder={onLoadOlderEvents}
-                />
-
-                <div
-                  key={activeSessionId ?? 'no-session'}
-                  className="timeline-list"
-                  data-testid="agent-timeline"
-                >
-                  {timelineTurns.map((turn, idx) => (
-                    <TimelineTurnView
-                      key={`turn-${turn.turn}`}
-                      turn={turn}
-                      toolReview={turn.uncertainTool && activeSessionId && turn.userMessages[0]?.operationId
-                        ? <ToolReview key={turn.userMessages[0].operationId} routes={routes}
-                            sessionId={activeSessionId} operationId={turn.userMessages[0].operationId} />
-                        : undefined}
-                      isLatestTurn={idx === timelineTurns.length - 1}
-                      attachmentMetaById={attachmentMetaById}
-                      onOpenFile={onOpenFile}
-                      onOpenChanges={onOpenChanges}
-                      onFork={onFork}
-                      onRetry={handleRetryTurn}
-                      onOpenModelsSettings={onOpenModelsSettings}
-                      onEditPrompt={handleEditPrompt}
-                    />
-                  ))}
-                </div>
-
-                {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>
-                  <DeliveryNotice key={input.id} input={input} sid={activeSessionId} routes={routes}
-                    restore={text => setDraft(draft ? draft + '\n' + text : text)} />)}
-                <RunningStatus
-                  active={isTurnActivelyRunning}
-                  startedAtMs={runningStartedAtMs}
-                  phase={runningPhase}
-                />
-
-                {steeringPendingInputs.map((item) => (
-                  <div
-                    key={item.id}
-                    className="user-turn-row steering pending"
-                    data-testid={`pending-steer-${item.id}`}
-                  >
-                    <UserAttachments
-                      imageIds={item.attachmentIds}
-                      attachmentMetaById={attachmentMetaById}
-                    />
-                    <article className="message-card user">
-                      <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
-                    </article>
-                    <span className="pending-input-hint">{t('timeline.sending')}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <TurnNavigator
-              turns={timelineTurns}
-              activeTurn={activeTurn}
-              onJumpToTurn={scrollToTurn}
-            />
-
-            {showScrollBottom && (
-              <button
-                type="button"
-                className="scroll-bottom-btn"
-                onClick={() => scrollToBottom('smooth')}
-                aria-label={t('timeline.scrollToBottom')}
-              >
-                <ArrowDown size={14} />
-                <span>{t('timeline.scrollToBottom')}</span>
-              </button>
-            )}
-          </div>
-
-          {composerElement}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

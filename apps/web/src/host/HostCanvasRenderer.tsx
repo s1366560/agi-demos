@@ -1,6 +1,7 @@
 import React, { Suspense } from 'react';
 
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
+import { usePackageBindings } from '@/plugins/packages/composition';
 import type { PluginNavigation } from '@/components/PluginsPanel';
 import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
 import { ExternalClientModuleHost } from '@/host/ExternalClientModuleHost';
@@ -47,6 +48,7 @@ export function HostCanvasRenderer({
   onRefreshAssembly,
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
+  const lease = usePackageBindings().pages?.get(activePluginView?.plugin_id ?? '');
 
   const loadingFallback = (
     <div className="workspace-body">
@@ -128,7 +130,8 @@ export function HostCanvasRenderer({
         <ExternalClientModuleHost
           fullViewId={activePluginView.full_view_id}
           title={activePluginView.view.title}
-          moduleUrl={activePluginView.module_url}
+          moduleUrl={lease?.entry ?? activePluginView.module_url}
+          lease={lease}
           sdk={sdk}
           host={hostContext}
         />
@@ -149,7 +152,8 @@ export function HostCanvasRenderer({
 
   return (
     <SlotEntryBoundary
-      key={JSON.stringify([activeViewId, activePluginView.module_url, assembly.plugin_generations?.[activePluginView.plugin_id]])}
+      key={JSON.stringify([activeViewId, lease?.entry ?? activePluginView.module_url,
+        lease?.generation ?? assembly.plugin_generations?.[activePluginView.plugin_id]])}
       entryId={activePluginView.full_view_id}
       onAbdicate={() =>
         onNotify(`Plugin view '${activePluginView.full_view_id}' crashed and was isolated.`)

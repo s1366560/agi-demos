@@ -1,10 +1,61 @@
 //! Tenant-scoped telemetry and Agent decision audit over the public plugin SDK.
+use agistack_observability_contracts::ObservabilityRefreshDto;
 use agistack_observability_contracts::{TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_TELEMETRY_SUMMARY};
 use agistack_plugin_sdk::{
     agistack_plugin, async_trait, AgiStackPlugin, GuestHostApi, PluginError, PluginHttpRequest,
     PluginHttpResponse, PluginManifestV2,
 };
 use serde_json::json;
+
+fn audit_query(req: &PluginHttpRequest) -> serde_json::Value {
+    let limit = req
+        .query
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .min(500);
+    json!({"limit":limit,"kind":req.query.get("kind")})
+}
+
+async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityRefreshDto {
+    const AGENT: &str = "agistack.agent-runtime";
+    let mut panel = ObservabilityRefreshDto {
+        version: ObservabilityPlugin::build_manifest().version,
+        source_instance: None,
+        summary: None,
+        audit: Vec::new(),
+        failed_stage: Some("summary".into()),
+    };
+    let Ok((source, summary)) = host
+        .events_request_bound(AGENT, TOPIC_AGENT_TELEMETRY_SUMMARY, json!({}))
+        .await
+    else {
+        return panel;
+    };
+    panel.source_instance = Some(source.clone());
+    let Ok(summary) = serde_json::from_value(summary) else {
+        return panel;
+    };
+    panel.summary = Some(summary);
+    panel.failed_stage = Some("audit".into());
+    let Ok((next, audit)) = host
+        .events_request_bound(AGENT, TOPIC_AGENT_AUDIT_LIST, audit_query(req))
+        .await
+    else {
+        return panel;
+    };
+    if source != next {
+        panel.failed_stage = Some("binding".into());
+        panel.summary = None;
+        panel.source_instance = None;
+        return panel;
+    }
+    if let Ok(entries) = serde_json::from_value(audit) {
+        panel.audit = entries;
+        panel.failed_stage = None;
+    }
+    panel
+}
 
 #[agistack_plugin(ObservabilityFactory)]
 #[derive(Default)]
@@ -28,20 +79,20 @@ impl AgiStackPlugin for ObservabilityPlugin {
         req: PluginHttpRequest,
         host: &GuestHostApi,
     ) -> Result<PluginHttpResponse, PluginError> {
-        let (topic, payload) = match (req.method.as_str(), req.relative_path.as_str()) {
-            ("GET", "/summary") => (TOPIC_AGENT_TELEMETRY_SUMMARY, json!({})),
+        let result = match (req.method.as_str(), req.relative_path.as_str()) {
+            ("GET", "/summary") if req.query.get("include_audit").is_some_and(|s| s == "true") => {
+                json!(refresh(host, &req).await)
+            }
+            ("GET", "/summary") => {
+                host.events_request(TOPIC_AGENT_TELEMETRY_SUMMARY, json!({}))
+                    .await?
+            }
             ("GET", "/audit") => {
-                let limit = req
-                    .query
-                    .get("limit")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(100);
-                let kind = req.query.get("kind");
-                (TOPIC_AGENT_AUDIT_LIST, json!({"limit":limit,"kind":kind}))
+                host.events_request(TOPIC_AGENT_AUDIT_LIST, audit_query(&req))
+                    .await?
             }
             _ => return Ok(PluginHttpResponse::not_found()),
         };
-        let result = host.events_request(topic, payload).await?;
         Ok(PluginHttpResponse {
             status: 200,
             headers: [("content-type".into(), "application/json".into())].into(),

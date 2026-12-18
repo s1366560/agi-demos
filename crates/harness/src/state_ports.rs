@@ -75,8 +75,31 @@ pub trait StatePersistencePort: Send + Sync {
     fn save_workflow(&self, def: &WorkflowDefinition) -> CoreResult<()>;
     fn load_workflows(&self) -> CoreResult<Vec<WorkflowDefinition>>;
 
+    fn running_workflow_ids(&self) -> CoreResult<Vec<String>>;
+    fn claim_workflow_run(&self, id: &str) -> CoreResult<Option<Box<dyn Send + Sync>>>;
+    fn workflow_policy_in_use(&self, artifact: &str) -> CoreResult<bool>;
+    fn advance_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+    ) -> CoreResult<bool>;
     fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()>;
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>>;
+    /// Load the current checkpoint, or the exact reply to a particular approval.
+    fn load_workflow_run(
+        &self,
+        run_id: &str,
+        approval_call_id: Option<&str>,
+    ) -> CoreResult<Option<WorkflowRunResult>>;
+
+    /// Atomically transition the expected checkpoint and its approval receipt.
+    /// Only the winning caller may execute a newly claimed continuation.
+    fn compare_and_set_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+        approval_call_id: &str,
+    ) -> CoreResult<bool>;
 }
 
 /// Only the goal and workflow persistence methods are shared with the
@@ -124,8 +147,40 @@ impl agistack_workflows_contracts::WorkflowStore for WorkflowStorage {
     fn load_workflows(&self) -> CoreResult<Vec<WorkflowDefinition>> {
         self.0.load_workflows()
     }
+    fn running_workflow_ids(&self) -> CoreResult<Vec<String>> {
+        self.0.running_workflow_ids()
+    }
+    fn claim_workflow_run(&self, id: &str) -> CoreResult<Option<Box<dyn Send + Sync>>> {
+        self.0.claim_workflow_run(id)
+    }
+    fn workflow_policy_in_use(&self, artifact: &str) -> CoreResult<bool> {
+        self.0.workflow_policy_in_use(artifact)
+    }
+    fn advance_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+    ) -> CoreResult<bool> {
+        self.0.advance_workflow_run(expected, next)
+    }
     fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()> {
         self.0.save_workflow_run(run, created_at_ms)
+    }
+    fn load_workflow_run(
+        &self,
+        run_id: &str,
+        approval_call_id: Option<&str>,
+    ) -> CoreResult<Option<WorkflowRunResult>> {
+        self.0.load_workflow_run(run_id, approval_call_id)
+    }
+    fn compare_and_set_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+        approval_call_id: &str,
+    ) -> CoreResult<bool> {
+        self.0
+            .compare_and_set_workflow_run(expected, next, approval_call_id)
     }
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>> {
         self.0.load_workflow_runs(limit)

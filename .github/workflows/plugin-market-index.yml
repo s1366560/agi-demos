@@ -8,6 +8,20 @@ on:
       - market/trusted-publishers.json
       - crates/plugins/src/builtin_catalog.rs
       - crates/plugins/examples/export_curated.rs
+      - apps/*-mcp/**
+      - apps/host/src/plugin_cli/**
+      - crates/adapters-browser/**
+      - crates/adapters-cua/**
+      - crates/lsp/**
+      - crates/core/**
+      - crates/plugins/src/program.rs
+      - crates/plugins/src/market_index/**
+      - Cargo.lock
+      - Cargo.toml
+      - scripts/plugin-programs.mjs
+      - scripts/lib/plugin-programs.test.mjs
+      - .github/workflows/plugin-programs.yml
+      - .github/workflows/plugin-release.yml
       - plugins/agistack.*/**
       - crates/plugin-abi/**
       - crates/plugin-sdk/**
@@ -18,6 +32,20 @@ on:
       - .github/workflows/plugin-market-index.yml
   pull_request:
     paths:
+      - apps/*-mcp/**
+      - apps/host/src/plugin_cli/**
+      - crates/adapters-browser/**
+      - crates/adapters-cua/**
+      - crates/lsp/**
+      - crates/plugins/src/program.rs
+      - crates/plugins/src/market_index/**
+      - plugins/agistack.browser/**
+      - plugins/agistack.cua/**
+      - plugins/agistack.lsp/**
+      - scripts/plugin-programs.mjs
+      - scripts/lib/plugin-programs.test.mjs
+      - .github/workflows/plugin-programs.yml
+      - .github/workflows/plugin-release.yml
       - market/sources.yaml
       - market/trusted-publishers.json
       - scripts/check-market-publication.mjs
@@ -48,7 +76,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  programs:
+    uses: ./.github/workflows/plugin-programs.yml
+    permissions:
+      contents: read
+    with:
+      reuse_published: ${{ github.event_name == 'schedule' || github.event_name == 'repository_dispatch' }}
+
   build-and-verify:
+    needs: programs
     runs-on: ubuntu-latest
     env:
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only }}
@@ -86,17 +122,33 @@ jobs:
 
       - name: Build agistack-host CLI and curated exporter
         run: |
-          cargo build --bin agistack-host
-          cargo build -p agistack-plugins --example export_curated
+          cargo build --locked -p agistack-host
+          cargo build --locked -p agistack-plugins --example export_curated
 
       - name: Test publication checks with a local signed index
-        run: node --test scripts/lib/check-market-publication.test.mjs
+        run: node --test scripts/lib/check-market-publication.test.mjs scripts/lib/plugin-programs.test.mjs
+
+      - uses: actions/download-artifact@v4
+        if: needs.programs.outputs.source == 'build'
+        with:
+          pattern: mcp-*
+          path: ${{ runner.temp }}/mcp-artifacts
+      - name: Assemble and check all native variants before signing
+        if: needs.programs.outputs.source == 'build'
+        run: |
+          set -euo pipefail
+          node scripts/plugin-programs.mjs "$RUNNER_TEMP/mcp-artifacts"
+          for dir in plugins/agistack.browser plugins/agistack.lsp; do
+            ./target/debug/agistack-host plugin check "$dir" --strict
+            ./target/debug/agistack-host plugin pack "$dir" --out-dir "$RUNNER_TEMP/program-check"
+          done
 
       - name: Publish official public plugins to GitHub Releases
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PLUGIN_SIGNING_KEY_B64: ${{ secrets.PLUGIN_SIGNING_KEY_B64 }}
+          PROGRAM_SOURCE: ${{ needs.programs.outputs.source }}
         run: |
           set -euo pipefail
           : "${PLUGIN_SIGNING_KEY_B64:?Official releases require PLUGIN_SIGNING_KEY_B64}"
@@ -162,6 +214,12 @@ jobs:
             pkg_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
             tag="${pkg_id}@${pkg_ver}"
             pkg_file="${pkg_id}-${pkg_ver}.agipkg"
+
+            if [[ "$PROGRAM_SOURCE" == published && "$pkg_id" =~ ^agistack\.(browser|lsp)$ ]]; then
+              gh release download "$tag" --pattern "$pkg_file" --dir "$DIST"
+              "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
+              continue
+            fi
 
             "$HOST" plugin check "$dir" --strict
             "$HOST" plugin pack "$dir" --out-dir "$DIST"

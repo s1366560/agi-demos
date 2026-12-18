@@ -3,19 +3,9 @@ import { pluginHubZh } from './pluginHub';
 import { pluginInstalledZh } from './pluginInstalled';
 import { pluginMarketZh } from './pluginMarket';
 import { pluginTasksZh } from './pluginTasks';
-import { zhCN as DeliverablesZhCN } from '@agistack/deliverables-ui/locale';
-import { zhCN as PlanTodoZhCN } from '@agistack/plan-todo-ui/locale';
-import { zhCN as AgentRuntimeZhCN } from '@agistack/agent-runtime-ui/locale';
-import { zhCN as DevWorkspaceZhCN } from '@agistack/dev-workspace-ui/locale';
-import { zhCN as LlmRouterZhCN } from '@agistack/llm-router-ui/locale';
 import type { I18nDictionary } from '@/i18n/dictionaries/en';
 
 export const ZH_CN_DICTIONARY: I18nDictionary = {
-  ...DeliverablesZhCN,
-  ...PlanTodoZhCN,
-  ...AgentRuntimeZhCN,
-  ...DevWorkspaceZhCN,
-  ...LlmRouterZhCN,
   ...pluginAuditZh,
   ...pluginHubZh,
   ...pluginInstalledZh,
@@ -85,7 +75,9 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'auth.failed': '登录失败，请检查邮箱、密码与租户 ID 后重试。',
   'auth.temporary': '刷新或关闭此页面后，需要重新登录。',
   'auth.loadFailed': '工作区加载失败，请检查与主机的连接后重试。',
+  'auth.signOut': '退出登录',
   'auth.retry': '重试',
+  'rightbar.usePublished': '在此窗口使用已发布的布局',
 
   'plugin.savePermissions': '保存权限',
   'plugin.add': '添加',
@@ -154,6 +146,8 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'plugin.unsigned': '未签名的插件包',
   'plugin.versionChange': '版本变化',
   'plugin.invalidDigest': '预检摘要缺失或无效，请重新检查插件包。',
+  'plugin.allowWorkspaceModule': '允许此签名更新在下列位置加载前端模块。',
+  'plugin.allowSessionDocuments': '允许此更新按当前用户的权限读写该插件自己的会话文档。',
   'plugin.inspectionDigest': '预检 SHA-256',
   'plugin.compatibilityRisk': '接受兼容性风险，并为当前配置授予豁免。',
   'plugin.developmentRisk': '接受本次安装的开发风险。宿主无法验证该发布者的可信度。',
@@ -175,6 +169,10 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'plugin.install': '自定义安装',
   'plugin.toggleConflict': '插件设置已在其他位置更改。请核对最新依赖关系后再试。',
   'plugin.installed': '已安装',
+  'plugin.activeRelease': '默认制品',
+  'plugin.rollback': '回退至 {digest}',
+  'plugin.optionalMissing': '可选依赖不可用 · {names}',
+  'plugin.releaseBusy': '旧版本仍有任务或面板在使用。默认版本未改变，请等待任务结束或关闭旧面板后重试。',
   'plugin.enable': '启用',
   'plugin.disable': '停用',
   'plugin.needsActive': '启用后可打开此插件的专用编辑器。',

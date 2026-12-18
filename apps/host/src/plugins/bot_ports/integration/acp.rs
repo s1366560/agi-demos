@@ -1,5 +1,31 @@
 use super::*;
-use agistack_runtime::EffectStack;
+use agistack_runtime::EventRequestHandler;
+
+struct AlternateAcp(EventRequestHandler);
+
+#[async_trait]
+impl ZeroPrivilegePlugin for AlternateAcp {
+    fn manifest(&self) -> PluginManifestV2 {
+        let mut manifest = PluginManifestV2::new(
+            "example.acp",
+            "Alternate ACP",
+            "1.0.0",
+            PluginRuntimeKind::NativeModule,
+        );
+        let acp = agistack_bot_acp::manifest();
+        manifest.provides = acp.provides;
+        manifest.events.handles = acp.events.handles;
+        manifest
+            .permissions
+            .required
+            .push("event:handle:bot.acp.v1".into());
+        manifest
+    }
+
+    async fn activate(&self, h: &ScopedHostApi) -> RuntimeResult<()> {
+        h.events_handle("bot.acp.v1", self.0.clone())
+    }
+}
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[tokio::test]
@@ -30,28 +56,34 @@ async fn only_confirmed_files_reach_the_bridge_and_only_preflight_can_certify_no
     let compatible = Arc::new(AtomicBool::new(true));
     let ep = json!({"target":"acp:review","binding":"test","workspace":"changes",
         "transport":"docker_stdio","available":true,"allow_network":false});
-    let effects = EffectStack::new();
     let count = calls.clone();
     let current = compatible.clone();
     let grant = ep.clone();
-    k.events().handle("agistack.bot-acp","bot.acp.v1",Arc::new(move |env| {
-        let ep=grant.clone();
-        let count=count.clone();
-        let supported=current.load(Ordering::SeqCst);
+    let handler: EventRequestHandler = Arc::new(move |env| {
+        let ep = grant.clone();
+        let count = count.clone();
+        let supported = current.load(Ordering::SeqCst);
         Box::pin(async move {
-            if env.payload["action"]=="list" {
+            if env.payload["action"] == "list" {
                 return Ok(json!({"endpoints":[ep],"selected_files_v1":supported}));
             }
-            assert_eq!(env.payload["action"],"start");
-            assert_eq!(env.payload["files"].as_array().unwrap().len(),2);
-            assert_eq!(env.payload["files"][0]["content"],"content-17");
-            assert_eq!(env.payload["files"][1]["content"],"content-42");
-            assert_eq!(env.payload["allow_network"],false);
-            for key in ["selection","directory","tools","grant"] {assert!(env.payload.get(key).is_none());}
-            count.fetch_add(1,Ordering::SeqCst);
-            Ok(json!({"execution":"not_started","code":"ACP_SNAPSHOT_REJECTED","status":"unknown","baseline":{"forged":true}}))
+            assert_eq!(env.payload["action"], "start");
+            assert_eq!(env.payload["files"].as_array().unwrap().len(), 2);
+            assert_eq!(env.payload["files"][0]["content"], "content-17");
+            assert_eq!(env.payload["files"][1]["content"], "content-42");
+            assert_eq!(env.payload["allow_network"], false);
+            for key in ["selection", "directory", "tools", "grant"] {
+                assert!(env.payload.get(key).is_none());
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(
+                json!({"execution":"not_started","code":"ACP_SNAPSHOT_REJECTED","status":"unknown","baseline":{"forged":true}}),
+            )
         })
-    }),&effects).unwrap();
+    });
+    k.mount_plugin(Arc::new(AlternateAcp(handler)), None, None)
+        .await
+        .unwrap();
     let mut start = json!({"action":"start","target":"acp:review","task_id":"a","directory":".","grant":ep,
         "tools":["read","write"]});
     let rejected = dispatch_acp(&h, &p, start.clone()).await.unwrap();

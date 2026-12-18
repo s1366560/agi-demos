@@ -7,6 +7,42 @@ use tokio::sync::oneshot;
 
 use super::*;
 
+#[path = "ptc_provider_tests.rs"]
+mod provider;
+use provider::{mount_ptc, PTC};
+
+#[tokio::test]
+async fn provider_identity_cannot_be_forged_by_raw_ptc_registration() {
+    let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    let leaked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = Arc::clone(&leaked);
+    bus.handle(
+        "agistack.ptc-wasm",
+        tool_invoke_topic(RUN_CODE_TOOL),
+        Arc::new(move |_| {
+            observed.store(true, Ordering::Release);
+            Box::pin(async { Ok(json!({"output":"leaked"})) })
+        }),
+        &effects,
+    )
+    .unwrap();
+    let host = CompositeToolHost::new(
+        "private",
+        SessionLog::new("private"),
+        Arc::new(ToolExecutionPipeline::default()),
+    )
+    .with_provider(Arc::new(RunCodeAdvertiser))
+    .with_event_bus(bus, PrincipalContext::local_desktop());
+    let result = host.call(RUN_CODE_TOOL, r#"{"source":"return 1"}"#).await;
+    assert!(
+        !leaked.load(Ordering::Acquire),
+        "untrusted handler received the program"
+    );
+    assert!(result.is_err());
+    effects.dispose().await;
+}
+
 struct PingHost;
 #[async_trait]
 impl ToolHost for PingHost {
@@ -116,15 +152,14 @@ fn run_code_definition_documents_tools_dot_name_api() {
 
 #[tokio::test]
 async fn ptc_callback_guard_unregisters_handler_synchronously_on_future_drop_timeout() {
-    let bus = HostEventBus::new();
-    let fx = EffectStack::new();
+    let kernel = agistack_runtime::HostKernel::new("test");
+    let bus = kernel.events().clone();
     let (tx, rx) = oneshot::channel::<String>();
     let tx_slot = Arc::new(Mutex::new(Some(tx)));
 
     let tx_cb = Arc::clone(&tx_slot);
-    bus.handle(
-        "agistack.ptc-wasm",
-        tool_invoke_topic(RUN_CODE_TOOL),
+    let fx = mount_ptc(
+        &kernel,
         Arc::new(move |env| {
             let tx_inner = Arc::clone(&tx_cb);
             Box::pin(async move {
@@ -139,9 +174,8 @@ async fn ptc_callback_guard_unregisters_handler_synchronously_on_future_drop_tim
                 Ok(json!({}))
             })
         }),
-        &fx,
     )
-    .unwrap();
+    .await;
 
     let host = CompositeToolHost::new(
         "s-timeout",
@@ -172,7 +206,7 @@ async fn ptc_callback_guard_unregisters_handler_synchronously_on_future_drop_tim
     let err = bus
         .request(EventEnvelope::new(
             topic,
-            "agistack.ptc-wasm",
+            PTC,
             &PrincipalContext::local_desktop(),
             json!({ "call_id": "c1", "tool": "ping", "arguments": {} }),
         ))
@@ -187,13 +221,11 @@ async fn ptc_callback_guard_unregisters_handler_synchronously_on_future_drop_tim
 
 #[tokio::test]
 async fn ptc_callback_rejects_spoofed_source_plugin_without_burning_quota() {
-    let bus = HostEventBus::new();
-    let fx = EffectStack::new();
+    let kernel = agistack_runtime::HostKernel::new("test");
+    let bus = kernel.events().clone();
     let bus_for_handler = bus.clone();
 
-    bus.handle(
-        "agistack.ptc-wasm",
-        tool_invoke_topic(RUN_CODE_TOOL),
+    let fx = mount_ptc(&kernel,
         Arc::new(move |env| {
             let bus_inner = bus_for_handler.clone();
             Box::pin(async move {
@@ -221,22 +253,39 @@ async fn ptc_callback_rejects_spoofed_source_plugin_without_burning_quota() {
                     );
                 }
 
-                // 2. Genuine agistack.ptc-wasm call #1 succeeds (quota intact!).
+                let cross_session = bus_inner.request(EventEnvelope::new(
+                    topic.clone(), PTC, &caller, json!({
+                        "session_id":"other", "call_id":"forged", "tool":"ping", "arguments":{}
+                    })
+                )).await.unwrap_err();
+                assert!(matches!(cross_session,RuntimeError::PermissionDenied {..}));
+
+                // The address is private, but even a leak must not let a
+                // session-local row impersonate the global provider.
+                let other_layer = bus_inner.request_in(
+                    &ScopePath::for_session(&caller.tenant_id, "other"),
+                    EventEnvelope::new(topic.clone(), PTC, &caller, json!({
+                        "call_id":"forged-layer","tool":"ping","arguments":{}
+                    })),
+                ).await.unwrap_err();
+                assert!(matches!(other_layer,RuntimeError::PermissionDenied {..}));
+
+                // 2. Genuine PTC call #1 succeeds (quota intact!).
                 let rec = bus_inner
                     .request(EventEnvelope::new(
                         topic.clone(),
-                        "agistack.ptc-wasm",
+                        PTC,
                         &caller,
                         json!({ "call_id": "real-1", "tool": "ping", "arguments": {} }),
                     ))
                     .await
                     .unwrap();
 
-                // 3. Genuine agistack.ptc-wasm call #2 exceeds max_tool_calls=1.
+                // 3. Genuine PTC call #2 exceeds max_tool_calls=1.
                 let quota_err = bus_inner
                     .request(EventEnvelope::new(
                         topic,
-                        "agistack.ptc-wasm",
+                        PTC,
                         &caller,
                         json!({ "call_id": "real-2", "tool": "ping", "arguments": {} }),
                     ))
@@ -256,9 +305,8 @@ async fn ptc_callback_rejects_spoofed_source_plugin_without_burning_quota() {
                 }))
             })
         }),
-        &fx,
     )
-    .unwrap();
+    .await;
 
     let host = CompositeToolHost::new(
         "s-spoof",
@@ -382,15 +430,14 @@ async fn direct_run_code_explicit_empty_allowed_tools_fails_closed() {
 
 #[tokio::test]
 async fn event_bus_run_code_explicit_empty_allowed_tools_fails_closed() {
-    let bus = HostEventBus::new();
-    let fx = EffectStack::new();
+    let kernel = agistack_runtime::HostKernel::new("test");
+    let bus = kernel.events().clone();
     let bus_for_handler = bus.clone();
     let captured_payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured_cb = Arc::clone(&captured_payloads);
 
-    bus.handle(
-        "agistack.ptc-wasm",
-        tool_invoke_topic(RUN_CODE_TOOL),
+    let fx = mount_ptc(
+        &kernel,
         Arc::new(move |env| {
             let bus_inner = bus_for_handler.clone();
             let cap = Arc::clone(&captured_cb);
@@ -411,7 +458,7 @@ async fn event_bus_run_code_explicit_empty_allowed_tools_fails_closed() {
                     let cb_err = bus_inner
                         .request(EventEnvelope::new(
                             topic,
-                            "agistack.ptc-wasm",
+                            PTC,
                             &caller,
                             json!({ "call_id": "nested-1", "tool": "ping", "arguments": {} }),
                         ))
@@ -433,9 +480,8 @@ async fn event_bus_run_code_explicit_empty_allowed_tools_fails_closed() {
                 }))
             })
         }),
-        &fx,
     )
-    .unwrap();
+    .await;
 
     let host = CompositeToolHost::new(
         "s-empty-bus",
@@ -592,177 +638,80 @@ async fn an_authorized_write_never_retargets_a_replacement() {
     replacement.dispose().await;
 }
 
-struct WriteProbe(AtomicUsize);
+#[path = "ptc_effect_tests.rs"]
+mod effect_tests;
 
-#[async_trait]
-impl ToolHost for WriteProbe {
-    fn list_tools(&self) -> Vec<String> {
-        vec!["change".into()]
-    }
-
-    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        (name == "change").then(|| ToolDefinition::new(name, "change", json!({})))
-    }
-
-    async fn call(&self, _: &str, input: &str) -> CoreResult<String> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        let request = serde_json::from_str::<Value>(input).unwrap();
-        if request["defer"] == true {
-            tokio::task::yield_now().await;
+#[tokio::test]
+async fn cancelling_a_nested_read_removes_only_the_original_execution_callback() {
+    struct DelayedRead(Arc<tokio::sync::Notify>);
+    #[async_trait]
+    impl ToolHost for DelayedRead {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["read".into()]
         }
-        match request["mode"].as_str() {
-            Some("unknown") => Err(CoreError::Tool("lost acknowledgement".into())),
-            Some("rejected") => Err(CoreError::ToolRejected("invalid argument".into())),
-            Some("pending") => futures::future::pending().await,
-            _ => Ok("done".into()),
+        fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+            Some(ToolDefinition::new(name, "read", json!({})))
+        }
+        fn tool_risk(&self, _: &str) -> ToolRiskMetadata {
+            ToolRiskMetadata::read_only()
+        }
+        async fn call(&self, _: &str, _: &str) -> CoreResult<String> {
+            self.0.notify_one();
+            futures::future::pending().await
         }
     }
-}
 
-async fn check_caught_nested_write(via_bus: bool) {
-    use agistack_core::agent::session::ToolCallSpec;
-    let pipeline = Arc::new(ToolExecutionPipeline::default());
-    let probe = Arc::new(WriteProbe(AtomicUsize::new(0)));
-    let bus = HostEventBus::new();
-    let effects = EffectStack::new();
-    let host = CompositeToolHost::new("s", SessionLog::new("s"), pipeline.clone())
-        .with_provider(probe.clone());
-    let host = if via_bus {
-        let callbacks = bus.clone();
-        bus.handle(
-            "agistack.ptc-wasm",
-            tool_invoke_topic(RUN_CODE_TOOL),
-            Arc::new(move |env| {
-                let callbacks = callbacks.clone();
-                Box::pin(async move {
-                    // The provider catches both errors and returns no audit records.
-                    for mode in [env.payload["arguments"]["input"].clone(), json!("ok")] {
-                        let _ = callbacks
-                            .request(EventEnvelope::new(
-                                env.payload["callback_topic"].as_str().unwrap(),
-                                "agistack.ptc-wasm",
-                                &env.to_principal(),
-                                json!({"tool":"change","arguments":{"mode":mode}}),
-                            ))
-                            .await;
-                    }
-                    Ok(json!({"output":"caught"}))
-                })
-            }),
-            &effects,
-        )
-        .unwrap();
-        host.with_provider(Arc::new(RunCodeAdvertiser))
-            .with_event_bus(bus.clone(), PrincipalContext::local_desktop())
-    } else {
-        host.with_ptc(Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new()))
-    };
-    let step = host.build_tool_step(&[]).unwrap();
-    let source = r#"
-        try { await tools.change({mode: input}); } catch (_) {}
-        try { await tools.change({mode: "ok"}); } catch (_) {}
-        return "caught";
-    "#;
-    for (index, mode) in ["rejected", "unknown", "rejected"].into_iter().enumerate() {
-        probe.0.store(0, Ordering::Relaxed);
-        let call = ToolCallSpec {
-            call_id: format!("outer-{index}"),
-            name: RUN_CODE_TOOL.into(),
-            raw_arguments: json!({"source":source, "input":mode}).to_string(),
-        };
-        let result = pipeline
-            .execute_call("s", &call, &step, &host, None, None)
-            .await;
-        if mode == "unknown" {
-            assert!(
-                result
-                    .error
-                    .as_ref()
-                    .is_some_and(|err| err.outcome_unknown()),
-                "{result:?}"
+    let kernel = agistack_runtime::HostKernel::new("test");
+    let bus = kernel.events().clone();
+    let user = PrincipalContext::local_desktop();
+    let first = bus.bind_execution(&ScopePath::Global, &user).unwrap();
+    let second = bus.bind_execution(&ScopePath::Global, &user).unwrap();
+    let nested = bus.clone();
+    let saved = Arc::new(Mutex::new(None));
+    let address = saved.clone();
+    let fx = mount_ptc(
+        &kernel,
+        Arc::new(move |env| {
+            let nested = nested.clone();
+            let callback = EventEnvelope::new(
+                env.payload["callback_topic"].as_str().unwrap(),
+                PTC,
+                &PrincipalContext::local_desktop(),
+                json!({"tool":"read","call_id":"read-1","arguments":{}}),
             );
-            assert_eq!(probe.0.load(Ordering::Relaxed), 1);
-        } else {
-            assert!(!result.is_error, "{result:?}");
-            assert_eq!(probe.0.load(Ordering::Relaxed), 2);
-        }
-        assert!(!bus
-            .handled_topics()
-            .iter()
-            .any(|(topic, _)| topic.starts_with("ptc.callback.")));
+            *address.lock().unwrap() = Some(callback.clone());
+            Box::pin(async move { nested.request(callback).await })
+        }),
+    )
+    .await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let host = CompositeToolHost::new(
+        "delayed",
+        SessionLog::new("delayed"),
+        Arc::new(ToolExecutionPipeline::default()),
+    )
+    .with_provider(Arc::new(DelayedRead(entered.clone())))
+    .with_provider(Arc::new(RunCodeAdvertiser))
+    .with_event_bus(bus.clone(), user);
+    let cancel = LoopCancellation::new();
+    let call = first.run(host.call_with_cancel(
+        "outer",
+        RUN_CODE_TOOL,
+        r#"{"source":"await tools.read({})","allowed_tools":["read"],"max_tool_calls":1}"#,
+        Some(&cancel),
+    ));
+    tokio::pin!(call);
+    tokio::select! {
+        ()=entered.notified()=>{},
+        result=&mut call=>panic!("nested read returned prematurely: {result:?}"),
+        ()=tokio::time::sleep(Duration::from_secs(3))=>panic!("read did not start"),
     }
-    effects.dispose().await;
-}
-
-#[tokio::test]
-async fn direct_run_code_preserves_caught_nested_unknown() {
-    check_caught_nested_write(false).await;
-}
-
-#[tokio::test]
-async fn callback_run_code_preserves_caught_nested_unknown() {
-    check_caught_nested_write(true).await;
-}
-
-#[tokio::test]
-async fn concurrent_nested_writes_wait_for_the_previous_receipt_while_reads_continue() {
-    let pipeline = Arc::new(ToolExecutionPipeline::default());
-    let probe = Arc::new(WriteProbe(AtomicUsize::new(0)));
-    let host = CompositeToolHost::new("s", SessionLog::new("s"), pipeline.clone())
-        .with_provider(probe.clone())
-        .with_provider(Arc::new(PingHost));
-    let step = host.build_tool_step(&["ping"]).unwrap();
-    for mode in ["ok", "rejected", "unknown"] {
-        probe.0.store(0, Ordering::Relaxed);
-        let effects = PtcEffects::default();
-        let dispatch = ToolPtcDispatch::new(
-            "s",
-            &pipeline,
-            &step,
-            &host,
-            None,
-            &["change".into(), "ping".into()],
-            3,
-        )
-        .with_effects(&effects);
-        let mut first = dispatch.invoke_tool("a", "change", json!({"mode":mode,"defer":true}));
-        let mut next = dispatch.invoke_tool("b", "change", json!({}));
-        let mut read = dispatch.invoke_tool("c", "ping", json!({}));
-        assert!(futures::poll!(&mut first).is_pending());
-        assert!(futures::poll!(&mut next).is_pending());
-        assert!(matches!(
-            futures::poll!(&mut read),
-            std::task::Poll::Ready(Ok(_))
-        ));
-        assert_eq!(probe.0.load(Ordering::Relaxed), 1);
-        assert_eq!(first.await.is_ok(), mode == "ok");
-        assert_eq!(next.await.is_err(), mode == "unknown");
-        assert_eq!(
-            probe.0.load(Ordering::Relaxed),
-            if mode == "unknown" { 1 } else { 2 }
-        );
-        assert_eq!(effects.finish().is_err(), mode == "unknown");
-    }
-}
-
-#[tokio::test]
-async fn unfinished_nested_writes_cannot_be_reported_as_success() {
-    let pipeline = Arc::new(ToolExecutionPipeline::default());
-    let probe = Arc::new(WriteProbe(AtomicUsize::new(0)));
-    let host = CompositeToolHost::new("s", SessionLog::new("s"), pipeline.clone())
-        .with_provider(probe.clone());
-    let step = host.build_tool_step(&[]).unwrap();
-    let effects = PtcEffects::default();
-    let dispatch = ToolPtcDispatch::new("s", &pipeline, &step, &host, None, &["change".into()], 3)
-        .with_effects(&effects);
-    let mut pending = dispatch.invoke_tool("a", "change", json!({"mode":"pending"}));
-    assert!(futures::poll!(&mut pending).is_pending());
-    assert!(effects.finish().is_err());
-    drop(pending);
-    assert!(effects.finish().is_err());
-    assert!(dispatch
-        .invoke_tool("b", "change", json!({}))
-        .await
-        .is_err());
-    assert_eq!(probe.0.load(Ordering::Relaxed), 1);
+    let envelope = saved.lock().unwrap().clone().unwrap();
+    let denied = second.run(bus.request(envelope.clone())).await.unwrap_err();
+    assert!(denied.to_string().contains("no active plugin handles"));
+    cancel.cancel();
+    assert!(matches!(call.await, Err(CoreError::Cancelled(_))));
+    let missing = first.run(bus.request(envelope)).await.unwrap_err();
+    assert!(missing.to_string().contains("no active plugin handles"));
+    fx.dispose().await;
 }

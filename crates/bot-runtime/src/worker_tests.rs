@@ -297,3 +297,176 @@ fn acp_preflight_rejection_differs_from_lost_dispatch() {
         }
     }
 }
+
+#[tokio::test]
+async fn bridge_dispatch_rechecks_ownership_and_grants_after_async_routing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Routing {
+        entered: Notify,
+        resume: Notify,
+        revoked: AtomicBool,
+        sent: AtomicBool,
+    }
+    #[async_trait]
+    impl Ports for Routing {
+        fn authorized(&self, _: &Caller, _: &str) -> bool {
+            !self.revoked.load(Ordering::SeqCst)
+        }
+
+        async fn delegation_topic(&self, _: &Caller, _: &str) -> Result<String> {
+            self.entered.notify_one();
+            self.resume.notified().await;
+            Ok("bot.agent.v1".into())
+        }
+
+        async fn request(&self, _: &Caller, _: &str, _: Value) -> Result<Value> {
+            self.sent.store(true, Ordering::SeqCst);
+            Ok(json!({"status":"running"}))
+        }
+    }
+    let caller = Caller {
+        owner: Owner {
+            tenant: "test".into(),
+            user: id(),
+        },
+        auth: Value::Null,
+    };
+    for (action, change) in [
+        ("start", "cancel"),
+        ("approve", "revoke"),
+        ("approve", "none"),
+    ] {
+        let ports = Arc::new(Routing::default());
+        let store = store::sqlite::open(":memory:".as_ref()).unwrap();
+        let job = store
+            .update(&caller.owner, |account| {
+                let (mut a, mut j) = working(Phase::Bridge(action.into()));
+                j.task.target = "agent:peer".into();
+                j.task.state = BotState::Running;
+                a.jobs.insert(j.task.task_id.clone(), j.clone());
+                *account = a;
+                Ok(j)
+            })
+            .await
+            .unwrap();
+        let rt = Runtime::new(store, ports.clone());
+        let request = rt.dispatch(&caller, &job);
+        tokio::pin!(request);
+        tokio::select! {
+            _ = ports.entered.notified() => (),
+            _ = &mut request => panic!("bridge bypassed routing"),
+        }
+        if change == "cancel" {
+            rt.control(
+                &caller,
+                BotControl {
+                    action: "cancel".into(),
+                    task_id: job.task.task_id.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        } else if change == "revoke" {
+            ports.revoked.store(true, Ordering::SeqCst);
+        }
+        ports.resume.notify_one();
+        let result = request.await;
+        assert_eq!(
+            ports.sent.load(Ordering::SeqCst),
+            change == "none",
+            "{change}"
+        );
+        assert_eq!(result.is_ok(), change == "none");
+    }
+}
+
+#[test]
+fn only_the_existing_channel_can_continue_without_the_publication_ticket() {
+    let (mut account, mut job) = working(Phase::Bridge("start".into()));
+    job.claim_bridge(Some("live"), now());
+    let scope = ClaimScope::Continuing("live");
+    assert!(!scope.accepts(&job, now()));
+    for action in ["approve", "deny", "steer", "cancel", "poll"] {
+        job.phase = Phase::Bridge(action.into());
+        assert!(scope.accepts(&job, now()));
+        assert!(!ClaimScope::Continuing("elsewhere").accepts(&job, now()));
+    }
+    for phase in [
+        Phase::Bridge("start".into()),
+        Phase::Decide,
+        Phase::Tool(json!({})),
+    ] {
+        job.phase = phase;
+        job.fence.clear();
+        job.due = 0;
+        account.jobs.insert(job.task.task_id.clone(), job.clone());
+        assert!(account
+            .claim_scoped(scope, false, false, |_, _| true)
+            .is_err());
+        assert!(account.jobs[&job.task.task_id].fence.is_empty());
+    }
+    job.phase = Phase::Bridge("poll".into());
+    job.bridge_owner.as_mut().unwrap().heartbeat = 0;
+    job.claim_bridge(Some("elsewhere"), now());
+    assert!(!scope.accepts(&job, now()));
+}
+
+#[tokio::test]
+async fn orphaned_private_channel_stops_only_after_durable_takeover() {
+    #[derive(Default)]
+    struct Peer(std::sync::Mutex<Vec<Value>>);
+    #[async_trait]
+    impl Ports for Peer {
+        async fn request(&self, _: &Caller, topic: &str, input: Value) -> Result<Value> {
+            assert_eq!(topic, "bot.agent.v1");
+            self.0.lock().unwrap().push(input);
+            Ok(json!({"status":"cancelled"}))
+        }
+    }
+    let peer = Arc::new(Peer::default());
+    let rt = Runtime::new(
+        store::sqlite::open(":memory:".as_ref()).unwrap(),
+        peer.clone(),
+    );
+    let owner = Owner {
+        tenant: "test".into(),
+        user: id(),
+    };
+    let channel = rt
+        .store
+        .update(&owner, |a| {
+            let (mut state, mut job) = working(Phase::Bridge("start".into()));
+            job.task.target = "agent:peer".into();
+            job.task.state = BotState::Running;
+            job.claim_bridge(Some("original"), now());
+            let channel = ownership::Channel::launched(&owner, &job).unwrap();
+            job.phase = Phase::Bridge("poll".into());
+            state.jobs.insert(job.task.task_id.clone(), job);
+            *a = state;
+            Ok(channel)
+        })
+        .await
+        .unwrap();
+    assert!(channel.live(&rt).await);
+    assert!(peer.0.lock().unwrap().is_empty());
+    let id = rt
+        .store
+        .update(&owner, |a| {
+            let job = a.jobs.values_mut().next().unwrap();
+            job.claim_bridge(Some("replacement"), now());
+            Ok(job.task.task_id.clone())
+        })
+        .await
+        .unwrap();
+    assert!(!channel.live(&rt).await);
+    let after = rt.store.read(&owner).await.unwrap();
+    assert_eq!(after.jobs[&id].bridge_epoch(), Some(("replacement", 2)));
+    let stopped = peer.0.lock().unwrap();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["action"], "cancel");
+    assert_eq!(stopped[0]["task_id"], id);
+}

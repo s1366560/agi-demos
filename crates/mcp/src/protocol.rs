@@ -235,6 +235,19 @@ impl McpToolInfo {
 /// surfacing `isError: true` as `CoreError::Tool` and converting `image` and
 /// image `resource` blocks into [`MediaAttachment`] items without bloating text output.
 pub fn parse_mcp_call_result(result: &Value) -> CoreResult<ToolResult> {
+    let (parts, media) = parse_mcp_call_parts(result)?;
+    Ok(ToolResult {
+        output_json: parts.join("\n"),
+        media,
+        control_outcome: None,
+        control_generation: None,
+        permission_required: None,
+    })
+}
+
+/// Keep text and text resources in wire order for a signed formatting policy.
+/// Media stays on the host and retains the same limits as the native parser.
+pub fn parse_mcp_call_parts(result: &Value) -> CoreResult<(Vec<String>, Vec<MediaAttachment>)> {
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)
@@ -363,9 +376,10 @@ pub fn parse_mcp_call_result(result: &Value) -> CoreResult<ToolResult> {
         return Err(CoreError::Tool(msg));
     }
 
-    let output_json = if !text_parts.is_empty() {
-        text_parts.join("\n")
-    } else if dropped_oversized_media > 0 {
+    if !text_parts.is_empty() {
+        return Ok((text_parts, media));
+    }
+    let fallback = if dropped_oversized_media > 0 {
         json!({
             "media_count": media.len(),
             "dropped_oversized_media": dropped_oversized_media,
@@ -379,13 +393,7 @@ pub fn parse_mcp_call_result(result: &Value) -> CoreResult<ToolResult> {
         serde_json::to_string(result).map_err(|e| CoreError::Tool(e.to_string()))?
     };
 
-    Ok(ToolResult {
-        output_json,
-        media,
-        control_outcome: None,
-        control_generation: None,
-        permission_required: None,
-    })
+    Ok((vec![fallback], media))
 }
 
 pub fn parse_namespaced_tool(full_name: &str) -> Option<(&str, &str)> {

@@ -7,7 +7,7 @@ pub use market::{
     MarketIndexConfigDto, MarketIndexRefreshRequest, MarketIndexRefreshResultDto,
     MarketPackSummaryDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
     PluginBatchInstallRequest, PluginBatchInstallResponseDto, PluginBatchUpdateRequest,
-    PluginInstallPlanRequest, PluginUpdateCandidateDto, PluginUpdateRequestDto,
+    PluginInstallPlanRequest, PluginReleaseDto, PluginUpdateCandidateDto, PluginUpdateRequestDto,
     TrustedPublisherDto,
 };
 
@@ -93,6 +93,9 @@ impl From<CompatibilityReport> for CompatibilityReportDto {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct InstalledPluginDto {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<PluginReleaseDto>,
     // Absent on the package's default row, whose ID equals the plugin ID.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +145,7 @@ pub struct InstalledPluginDto {
 impl From<InstalledPluginView> for InstalledPluginDto {
     fn from(v: InstalledPluginView) -> Self {
         Self {
+            release: v.release.map(Into::into),
             plugin_id: v.plugin_id,
             multi_instance: v.multi_instance.then_some(true),
             id: v.id,
@@ -193,6 +197,12 @@ pub struct PluginInspectRequest {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginInspectDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_document_migration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui_module_migration: Option<String>,
     pub package_sha256: Option<String>,
     pub signer_key_id: Option<String>,
     pub trusted: bool,
@@ -235,6 +245,8 @@ pub struct PluginInspectDto {
 impl From<PluginInspectResult> for PluginInspectDto {
     fn from(r: PluginInspectResult) -> Self {
         Self {
+            session_document_migration: r.session_document_migration,
+            ui_module_migration: r.ui_module_migration,
             package_sha256: r.package_sha256,
             signer_key_id: r.signer_key_id,
             trusted: r.trusted,
@@ -440,6 +452,12 @@ impl From<PluginConfigUpdateResult> for PluginConfigUpdateResponse {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginInstallRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_document_migration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui_module_migration: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub expected_sha256: Option<String>,

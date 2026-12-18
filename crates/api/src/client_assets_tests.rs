@@ -5,6 +5,21 @@ use axum::response::Response;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tokio::test]
+async fn client_lease_listing_requires_a_real_principal_and_is_private() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    let app = build_router(state.clone(), None);
+    let url = "/api/v1/ui/leases";
+    assert_eq!(fetch(&app, url, "").await.status(), 401);
+    let reply = fetch(&app, url, &jwt).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(parse(reply).await, json!([]));
+    state.kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn spa_documents_bind_the_script_policy_to_each_response() {
     let (state, dir) = make_api_state("desktop", false);
     let web = dir.join("web");
@@ -275,6 +290,7 @@ async fn graph_issues_read_only_tickets_for_current_grants_and_revisions() {
     let plugins = parse(response).await["plugins"].clone();
     let row = &plugins[0];
     assert_eq!(row["plugin_id"], "ext.test");
+    assert_eq!(row["version"], "1.0.0");
     let rev = row["rev"].as_str().unwrap();
     assert_eq!(rev.len(), 64);
     let url = row["entries"][0].as_str().unwrap();
@@ -483,3 +499,6 @@ async fn ui_commands_are_authorized_per_instance_and_settings_use_the_same_revis
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[path = "client_lease_tests.rs"]
+mod leases;

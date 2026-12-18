@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
+import { releaseLayout } from '@/host/rightbar/panelLeases';
+import { setHostAuthToken } from '@/services/httpBase';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
@@ -84,6 +86,54 @@ const styles = () => document.head.querySelectorAll('link[data-plugin="ext.chat"
 
 describe('client_module slots', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it.each([403,404])('renders a manual layout recovery action only when the previous lease is missing (%i)', async status => {
+    setHostAuthToken('first-login');
+    const lease = 'bfbaae63-6600-45a1-bbed-676728e9637b';
+    const entry = url.replace('/modules/', '/leases/'+lease+'/modules/') + 'node.mjs';
+    const layout = {...item, slot:'workspace.rightbar', scope:'root' as const, match_key:null};
+    const registry = new SlotRegistry();
+    registry.defineSlot(layout.slot,'single');
+    const fetch = vi.fn(async (_url:string, init:RequestInit) => {
+      if (init.method === 'DELETE') return new Response('',{status:404});
+      const body = JSON.parse(String(init.body));
+      if (body.expected_lease_id) return new Response('',{status});
+      return Response.json({lease_id:lease,plugin_id:owner,generation:'original',scope:body.scope,entry,
+        assembly:{active_plugins:[owner],slots:[{...layout,module_url:entry}]},
+        graph:{plugins:[{plugin_id:owner,rev,entries:[entry],external_imports:[]}]}});
+    });
+    vi.stubGlobal('fetch',fetch);
+    vi.stubGlobal('crypto',{subtle:{digest: async () => new Uint8Array(32).buffer}});
+    const load = vi.fn(async () => ({ChatNode: () => <span>Original layout</span>}));
+    const switchLayout = vi.fn(() => releaseLayout(owner+':'+layout.id));
+    syncPluginUiSlots(registry,[layout],undefined,create,load,undefined,[owner]);
+    const tree = <SlotRegistryProvider registry={registry}>
+      <SlotHost name={layout.slot} props={{usePublishedLayout:switchLayout}} />
+    </SlotRegistryProvider>;
+    try {
+      const mounted = render(tree);
+      expect(await screen.findByText('Original layout')).toBeVisible();
+      mounted.unmount();
+      setHostAuthToken('fresh-login');
+      render(tree);
+      await screen.findByRole('status');
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(load).toHaveBeenCalledOnce();
+      expect(switchLayout).not.toHaveBeenCalled();
+      if (status === 403) {
+        expect(screen.queryByTestId('recover-panel-layout')).toBeNull();
+      } else {
+        await act(async () => { fireEvent.click(screen.getByTestId('recover-panel-layout')); });
+        expect(switchLayout).toHaveBeenCalledOnce();
+        expect(fetch.mock.calls[2][1].method).toBe('DELETE');
+      }
+    } finally {
+      cleanup();
+      clearPluginUiSlots(registry);
+      setHostAuthToken(null);
+      sessionStorage.clear();
+    }
+  });
 
   it('binds a named component to matching session nodes and releases styles with the last owner', async () => {
     const registry = new SlotRegistry();

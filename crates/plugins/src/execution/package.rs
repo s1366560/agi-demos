@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// Disk-installed external plugin adapter implementing [`ZeroPrivilegePlugin`]
 /// strictly through [`ScopedHostApi`].
 pub(crate) struct PackageZeroPrivilegePlugin {
+    pub(crate) replacing: bool,
     pub(crate) package_dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,
     pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
@@ -93,26 +94,38 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
             (&assets.rules_dir, "rules.mount_dir", "rules.unmount_dir"),
         ] {
             let Some(rel) = rel else { continue };
+            let mount_id = host.execution_activation(&plugin_id);
             let dir = self.package_dir.join(rel);
             if !dir.is_dir() {
+                if self.manifest.runtime.parallel {
+                    return Err(RuntimeError::Other("missing package directory".into()));
+                }
                 continue;
             }
             if let Err(err) = host
                 .events_request_with_cleanup(
                     &system,
                     mount,
-                    json!({ "plugin_id": plugin_id, "dir": dir.to_string_lossy() }),
+                    json!({ "plugin_id": plugin_id, "mount_id": mount_id, "dir": dir.to_string_lossy() }),
                     unmount,
-                    json!({ "plugin_id": plugin_id }),
+                    json!({ "plugin_id": plugin_id, "mount_id": mount_id }),
                 )
                 .await
             {
+                if self.manifest.runtime.parallel { return Err(err); }
                 tracing::warn!(plugin = %plugin_id, topic = mount, error = %err, "failed to mount plugin directory");
             }
         }
 
         // 3. Connect declared MCP servers (including declarative sidecars) via Host Event Bus.
-        super::mcp_sidecar::activate_mcp_servers(&self.manifest, host, &plugin_id).await?;
+        super::mcp_sidecar::activate_mcp_servers(
+            &self.manifest,
+            host,
+            &plugin_id,
+            self.replacing,
+            &self.package_dir,
+        )
+        .await?;
 
         Ok(())
     }

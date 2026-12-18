@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agistack_bot_protocol::{BotDefinition, BotMessage, BotState};
-use agistack_bot_runtime::{Caller, Owner, Ports, Result, Runtime, Store};
+use agistack_bot_runtime::{Caller, Owner, Ports, Publication, Result, Runtime, Store};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
@@ -44,7 +44,9 @@ async fn durable_inbox_ack_under_concurrent_execution() {
         auth: Value::Null,
     };
     let model = Arc::new(BusyModel(Semaphore::new(0)));
-    let rt = Runtime::new(sqlite::open(&db).unwrap(), model.clone());
+    let releases = Publication::default();
+    let mut rt = Runtime::new(sqlite::open(&db).unwrap(), model.clone())
+        .with_publication(&releases, "bench-v1");
     let bot = rt
         .define(
             &caller.owner,
@@ -110,7 +112,15 @@ async fn durable_inbox_ack_under_concurrent_execution() {
 
     let mut durations = Vec::with_capacity(SAMPLES);
     let mut expected = BTreeSet::new();
+    let mut successor = None;
     for n in 4..(4 + SAMPLES) {
+        if n == 4 + SAMPLES / 2 {
+            rt = Runtime::new(sqlite::open(&db).unwrap(), model.clone())
+                .with_publication(&releases, "bench-v2");
+            rt.publish().await.unwrap();
+            let next = rt.clone();
+            successor = Some(tokio::spawn(async move { next.serve().await }));
+        }
         let input = message(n);
         let start = Instant::now();
         let receipt = timeout(WATCHDOG, rt.send(&caller, input))
@@ -133,12 +143,15 @@ async fn durable_inbox_ack_under_concurrent_execution() {
         .map(|t| t.task_id)
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
+    let next = successor.unwrap();
+    next.abort();
+    assert!(next.await.unwrap_err().is_cancelled());
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
 
     durations.sort_unstable();
     let p95 = durations[(SAMPLES * 95).div_ceil(100) - 1];
-    println!("Bot inbox ACK ({SAMPLES} SQLite commits, 3 blocked model calls) p50={:?} p95={:?} max={:?}",
+    println!("Bot inbox ACK ({SAMPLES} SQLite commits across two versions, 3 blocked model calls) p50={:?} p95={:?} max={:?}",
         durations[SAMPLES/2], p95, durations.last().unwrap());
     assert!(p95 < MAX_P95, "Bot ACK p95 {p95:?} exceeded {MAX_P95:?}");
 }

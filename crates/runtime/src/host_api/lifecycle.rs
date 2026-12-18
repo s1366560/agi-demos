@@ -1,6 +1,8 @@
 //! Registry changes and lifecycle announcements use the same publication boundary.
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::sync::{atomic::Ordering, Arc};
 use std::task::{Context, Poll};
 
@@ -11,11 +13,13 @@ use futures::future::BoxFuture;
 pub(super) struct Pending {
     branch: Arc<Branch>,
     events: Vec<EventEnvelope>,
+    published: Vec<BoxFuture<'static, ()>>,
 }
 
 /// Owns one unpublished set of registrations. Dropping it cancels the change.
 #[must_use]
 pub struct LifecycleBatch {
+    preserve: Mutex<BTreeSet<String>>,
     host: Option<HostKernel>,
     branch: Arc<Branch>,
 }
@@ -33,6 +37,11 @@ impl LifecycleView {
 }
 
 impl HostKernel {
+    /// In-process work still holds an outgoing activation of this row.
+    pub fn has_retired_executions(&self, row: &str) -> bool {
+        self.events.has_retired(&self.scope, row)
+    }
+
     /// Direct mounts use the same boundary. An enclosing profile transaction
     /// owns publication and groups its entire dependency graph into one change.
     pub(super) async fn transition<T>(
@@ -78,8 +87,10 @@ impl HostKernel {
         *pending = Some(Pending {
             branch: branch.clone(),
             events: Vec::new(),
+            published: Vec::new(),
         });
         Ok(LifecycleBatch {
+            preserve: Mutex::default(),
             host: Some(self.clone()),
             branch,
         })
@@ -109,6 +120,16 @@ impl HostKernel {
         self.active_sandbox_provider.finish(branch);
     }
 
+    pub(crate) fn after_publication(&self, work: BoxFuture<'static, ()>) -> RuntimeResult<()> {
+        let mut guard = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let batch = guard
+            .as_mut()
+            .filter(|p| p.branch.selected())
+            .ok_or_else(|| RuntimeError::Other("activation outside a lifecycle draft".into()))?;
+        batch.published.push(work);
+        Ok(())
+    }
+
     pub(super) async fn announce(&self, row: &str, env: EventEnvelope) {
         {
             let mut guard = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
@@ -117,11 +138,53 @@ impl HostKernel {
                 return;
             }
         }
-        self.events.publish_in(&self.scope, env).await;
+        self.events.publish_lifecycle(&self.scope, env).await;
     }
 }
 
 impl LifecycleBatch {
+    /// Opt a verified parallel replacement into draining. Unmarked unloads
+    /// and permission revocations never inherit an earlier execution.
+    pub fn preserve_executions(&self, row: &str) -> RuntimeResult<()> {
+        if !self.branch.rows.contains(row) {
+            return Err(RuntimeError::Other("row outside lifecycle batch".into()));
+        }
+        self.preserve
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(row.into());
+        Ok(())
+    }
+
+    /// Replace one validated provider without tearing down its consumers.
+    /// This deliberately cannot be used for a disable or public unload.
+    pub fn retire_provider(&self, next: &crate::PluginManifestV2) -> RuntimeResult<()> {
+        let id = &next.id;
+        if !next.runtime.parallel
+            || !self.branch.selected()
+            || !self
+                .preserve
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(id)
+        {
+            return Err(RuntimeError::Other(
+                "provider replacement requires a draining draft".into(),
+            ));
+        }
+        let host = self
+            .host
+            .as_ref()
+            .ok_or_else(|| RuntimeError::Other("closed draft".into()))?;
+        let registry = host.context.plugin_registry();
+        let effects = registry
+            .mark_unloading(id, None)
+            .ok_or_else(|| RuntimeError::PluginNotFound { plugin: id.clone() })?;
+        self.retire_registrations(&effects)?;
+        registry.mark_disposed(id, &effects);
+        Ok(())
+    }
+
     /// Remove the previous handlers in this draft only. The live stack stays
     /// intact on rollback. Consuming the batch also ends access to this method.
     pub fn retire_registrations(&self, effects: &EffectStack) -> RuntimeResult<()> {
@@ -142,14 +205,26 @@ impl LifecycleBatch {
 
     fn cleanup(&self, commit: bool) -> Cleanup {
         let host = self.host.as_ref().expect("batch is consumed exactly once");
-        let stacks = self.branch.cleanup(commit);
+        let mut stacks = self.branch.cleanup(commit);
         for effects in &stacks {
             effects.forget_registrations();
         }
+        let admitted = if commit && self.branch.enabled.load(Ordering::Acquire) {
+            let preserve = self.preserve.lock().unwrap_or_else(|e| e.into_inner());
+            host.events
+                .publish_change(host, &preserve, &mut stacks, || {
+                    self.branch.published.store(true, Ordering::Release);
+                })
+        } else {
+            Vec::new()
+        };
         let branch = Arc::clone(&self.branch);
         Cleanup {
             parent: host.context.effects().clone(),
             pending: Some(Box::pin(async move {
+                // A task may have completed during publication. Release the
+                // last lease only after leaving the profile and admission locks.
+                drop(admitted);
                 branch
                     .run(async move {
                         for stack in stacks {
@@ -161,20 +236,14 @@ impl LifecycleBatch {
         }
     }
 
-    fn seal(&mut self, commit: bool) -> (HostKernel, Vec<EventEnvelope>) {
+    fn seal(&mut self) -> (HostKernel, Option<Pending>) {
         let host = self.host.take().expect("batch is consumed exactly once");
-        if commit && self.branch.enabled.load(Ordering::Acquire) {
-            // Every registry switches before the first physical table swap.
-            self.branch.published.store(true, Ordering::Release);
-        }
         host.finish_registries(&self.branch);
         let events = host
             .lifecycle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .map(|batch| batch.events)
-            .unwrap_or_default();
+            .take();
         (host, events)
     }
 
@@ -182,11 +251,28 @@ impl LifecycleBatch {
     /// notify subscribers only after releasing the lock.
     pub fn commit(mut self) -> impl Future<Output = ()> + Send + 'static {
         let cleanup = self.cleanup(true);
-        let (kernel, events) = self.seal(true);
+        let (kernel, mut batch) = self.seal();
+        // Replacing a generation does not disable its logical capability.
+        // A real removal (no published successor) still notifies consumers.
+        if let Some(batch) = &mut batch {
+            let draining = self.preserve.lock().unwrap_or_else(|e| e.into_inner());
+            batch.events.retain(|event| {
+                event.topic != "host.plugin.deactivated"
+                    || !event.payload["plugin_id"].as_str().is_some_and(|id| {
+                        draining.contains(id) && kernel.context.plugin_registry().is_active(id)
+                    })
+            });
+        }
         async move {
+            let Some(batch) = batch else {
+                return;
+            };
+            for start in batch.published {
+                start.await;
+            }
             cleanup.await;
-            for event in events {
-                kernel.events.publish_in(&kernel.scope, event).await;
+            for event in batch.events {
+                kernel.events.publish_lifecycle(&kernel.scope, event).await;
             }
         }
     }
@@ -195,7 +281,7 @@ impl LifecycleBatch {
         // Bound release requests still need the provisional grant and the
         // original provider. Discard these private tables only after cleanup.
         self.cleanup(false).await;
-        self.seal(false);
+        self.seal();
     }
 }
 
@@ -203,7 +289,7 @@ impl Drop for LifecycleBatch {
     fn drop(&mut self) {
         if self.host.is_some() {
             drop(self.cleanup(false));
-            self.seal(false);
+            self.seal();
         }
     }
 }
@@ -239,4 +325,11 @@ impl Drop for Cleanup {
             }
         }
     }
+}
+
+pub(crate) fn release_retired(parent: &EffectStack, stack: EffectStack) -> BoxFuture<'static, ()> {
+    Box::pin(Cleanup {
+        parent: parent.clone(),
+        pending: Some(Box::pin(async move { stack.dispose().await })),
+    })
 }

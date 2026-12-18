@@ -44,6 +44,21 @@ impl GuestHostApi {
         host_call("events_request", request)
     }
 
+    pub async fn events_request_bound(
+        &self,
+        target: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<(String, Value), PluginError> {
+        self.require_active()?;
+        let reply = host_call(
+            "events_request_bound",
+            serde_json::json!({"target_plugin_id":target,"topic":topic,"payload":payload}),
+        )?;
+        serde_json::from_value(reply)
+            .map_err(|_| PluginError::new("binding", "invalid bound response"))
+    }
+
     pub async fn events_request_to(
         &self,
         target_plugin_id: &str,
@@ -75,6 +90,19 @@ impl GuestHostApi {
         } else {
             Ok(None)
         }
+    }
+
+    pub async fn storage_append_once(
+        &self,
+        prefix: &str,
+        item: &str,
+        value: Value,
+    ) -> Result<Value, PluginError> {
+        self.require_active()?;
+        host_call(
+            "storage_append_once",
+            serde_json::json!({"prefix":prefix,"item":item,"value":value}),
+        )
     }
 
     pub async fn storage_set(&self, key: &str, value: Value) -> Result<(), PluginError> {

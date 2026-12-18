@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::folders::Roots;
+use crate::plugin::policy;
 use crate::plugin::scoped_subprocess::ScopedHostSubprocessAdapter;
 use agistack_core::fs_port::{FileSystemPort, FsObservation, FsVersion, FsWriteIntent};
 use agistack_core::ports::ToolHost;
@@ -82,6 +83,7 @@ pub(crate) fn register_workspace(
     host: &ScopedHostApi,
     startup: PathBuf,
     config: Arc<BuiltinToolsHost>,
+    definitions: Arc<[ToolDefinition]>,
 ) -> RuntimeResult<()> {
     if !super::enabled(host, &[ROOT, WORKSPACE]) {
         return Ok(());
@@ -90,12 +92,14 @@ pub(crate) fn register_workspace(
     let h = host.clone();
     let allowed = roots.clone();
     let tools = config.clone();
+    let published = definitions.clone();
     host.events_handle(
         ROOT,
         Arc::new(move |env| {
             let h = h.clone();
             let allowed = allowed.clone();
             let tools = tools.clone();
+            let published = published.clone();
             Box::pin(async move {
                 authorize(&h, &env, FILE_GRANT)?;
                 let actor = folder_actor(&env)?;
@@ -133,8 +137,8 @@ pub(crate) fn register_workspace(
                     };
                     let mut bindings = json!({});
                     for &name in NAMES {
-                        if let Some(def) = tools.tool_definition(name) {
-                            bindings[name] = json!(fingerprint(&root, &def, &image)?);
+                        if let Some(def) = published.iter().find(|d| d.name == name) {
+                            bindings[name] = json!(fingerprint(&root, def, &image)?);
                         }
                     }
                     if inventory {
@@ -178,6 +182,7 @@ pub(crate) fn register_workspace(
         Arc::new(move |env| {
             let roots = roots.clone();
             let config = config.clone();
+            let definitions = definitions.clone();
             let h = h.clone();
             Box::pin(async move {
                 authorize(&h, &env, FILE_GRANT)?;
@@ -188,6 +193,12 @@ pub(crate) fn register_workspace(
                     .await
                     .map_err(|_| error("Workspace authorization worker unavailable"))??;
                 authorize(&h, &env, FILE_GRANT)?;
+                let mut payload = env.payload.clone();
+                let name = text(&payload, "tool")?.to_string();
+                let plan = policy::plan(&h, &actor, &name, &mut payload["arguments"]).await?;
+                authorize(&h, &env, FILE_GRANT)?;
+                // Bot writes always carry an observation or use create-if-absent.
+                let config = policy::guarded(&h, &config, &env.tenant_id, WORKSPACE, true);
                 let image = config.docker_image();
                 let scoped = ScopedHostSubprocessAdapter::new(
                     h,
@@ -195,7 +206,16 @@ pub(crate) fn register_workspace(
                     SandboxBackendMode::Docker.as_str(),
                     image.clone(),
                 );
-                dispatch(&root, &config, env.payload, &image, Some(&scoped)).await
+                dispatch(
+                    &root,
+                    &config,
+                    payload,
+                    &image,
+                    Some(&scoped),
+                    &definitions,
+                    Some(plan),
+                )
+                .await
             })
         }),
     )
@@ -207,11 +227,14 @@ async fn dispatch(
     payload: Value,
     image: &str,
     subprocess: Option<&dyn SubprocessPort>,
+    definitions: &[ToolDefinition],
+    plan: Option<policy::Plan>,
 ) -> RuntimeResult<Value> {
     let name = text(&payload, "tool")?;
-    let tool = config
-        .tool_definition(name)
-        .filter(|_| NAMES.contains(&name))
+    let tool = definitions
+        .iter()
+        .find(|def| def.name == name && NAMES.contains(&name))
+        .cloned()
         .ok_or_else(|| error("Bot tool not permitted"))?;
     let mut args = payload["arguments"].clone();
     validate_json_schema(
@@ -309,6 +332,11 @@ async fn dispatch(
     {
         return Ok(json!({"outcome_unknown":true}));
     }
+    let output = if let Some(plan) = plan {
+        plan.present(output)?
+    } else {
+        output
+    };
     let mut result = json!({"output":output});
     if matches!(name, "read" | "write" | "edit" | "patch") {
         let meta: Value =
@@ -331,16 +359,19 @@ mod tests {
         std::fs::write(root.join("data"), "initial").unwrap();
         std::fs::write(root.join("other/data"), "switched").unwrap();
         let config = BuiltinToolsHost::new(&root, "default");
-        let binding = fingerprint(&root, &config.tool_definition("read").unwrap(), "").unwrap();
+        let defs = [config.tool_definition("read").unwrap()];
+        let binding = fingerprint(&root, &defs[0], "").unwrap();
         let mut payload =
             json!({"workspace":".","tool":"read","arguments":{"path":"data"},"binding":binding});
         config.set_workspace_root(root.join("other"));
-        let output = dispatch(&root, &config, payload.clone(), "", None)
+        let output = dispatch(&root, &config, payload.clone(), "", None, &defs, None)
             .await
             .unwrap();
         assert!(output["output"].as_str().unwrap().contains("initial"));
         payload["binding"] = json!("stale");
-        assert!(dispatch(&root, &config, payload, "", None).await.is_err());
+        assert!(dispatch(&root, &config, payload, "", None, &defs, None)
+            .await
+            .is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

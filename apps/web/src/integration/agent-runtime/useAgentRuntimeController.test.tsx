@@ -2,7 +2,7 @@ import { render } from '@/integration/render';
 import { MockWebSocket } from './MockWebSocket';
 import { DeliverablesProvider } from '@agistack/deliverables-ui/provider';
 import { PlanProvider, usePlan } from '@agistack/plan-todo-ui/provider';
-import { createPluginUiSdk } from '../../host/PluginUiSdk';
+import { createPluginUiSdk } from '@/integration/packages';
 import { WorkspaceProvider } from '../../plugins/packages/WorkspaceProvider';
 import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { act, fireEvent, screen } from '@testing-library/react';
@@ -13,7 +13,8 @@ import { clientPluginRegistry } from '../../host/PluginUiSdk';
 import { AgentProvider } from '@/plugins/packages/AgentProvider';
 import { useAgentRuntime } from '@agistack/agent-runtime-ui/provider';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
-import { registerPackagedClientPlugins } from '@/plugins/packages';
+import { activePackageProviders } from '@/plugins/packages';
+import { packages } from '../packages';
 
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 import type { SessionSnapshotDto } from '@/generated/SessionSnapshotDto';
@@ -786,11 +787,14 @@ describe('useAgentRuntimeController targeted hydration & SSE lifecycle', () => {
     unmount();
   });
 
-  it('registerPackagedClientPlugins registers agistack.observability:observability and AgentRuntimeProvider', () => {
-    registerPackagedClientPlugins();
-    expect(clientPluginRegistry.getView('agistack.observability:observability')).toBeDefined();
+  it('mounts the authorized observability view and AgentRuntimeProvider without a static registration', async () => {
+    const { agistackUi, ObservabilityPanel } = await import('@agistack/observability-ui');
+    expect(agistackUi.views.observability).toBe(ObservabilityPanel);
+    expect(agistackUi.views).not.toHaveProperty('telemetry');
+    expect(clientPluginRegistry.getView('agistack.observability:observability')).toBeUndefined();
     expect(clientPluginRegistry.getView('agistack.observability:telemetry')).toBeUndefined();
-    const providers = clientPluginRegistry.getActiveProviders(['agistack.agent-runtime']);
+    const providers = activePackageProviders(['agistack.agent-runtime'], packages);
     expect(providers.map((p) => p.pluginId)).toEqual(['agistack.agent-runtime']);
+    expect(providers[0].provider).toBe(AgentProvider);
   });
 });

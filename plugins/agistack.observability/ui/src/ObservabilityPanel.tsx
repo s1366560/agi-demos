@@ -4,6 +4,7 @@ import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button, Panel } from '@agistack/ui-primitives';
 import type { CapabilitiesStatusDto, DistillSessionResponse } from '@agistack/plugin-contracts';
 import type { AuditEntryDto } from '@agistack/observability-contracts/generated/AuditEntryDto';
+import type { ObservabilityRefreshDto } from '@agistack/observability-contracts/generated/ObservabilityRefreshDto';
 import type { TelemetrySummaryDto } from '@agistack/observability-contracts/generated/TelemetrySummaryDto';
 
 const AUDIT_KINDS = [
@@ -19,6 +20,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
   const { routes, commands } = sdk;
   const { sessionId: activeSessionId, capabilityGeneration } = usePluginScope(sdk);
   const canDistill = commands.available('memory.distill');
+  const [binding, setBinding] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySummaryDto | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
   const [auditEntries, setAuditEntries] = useState<AuditEntryDto[]>([]);
@@ -38,18 +40,19 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
       setLoading(true);
       try {
         setError(null);
-        const auditParams = new URLSearchParams({ limit: '100' });
+        const auditParams = new URLSearchParams({ include_audit: 'true', limit: '100' });
         if (selectedKind !== 'all') auditParams.set('kind', selectedKind);
-        const [tel, cap, audits] = await Promise.all([
-          routes.fetch<TelemetrySummaryDto>('/summary', { signal }),
+        const [snapshot, cap] = await Promise.all([
+          routes.fetch<ObservabilityRefreshDto>(`/summary?${auditParams.toString()}`, { signal }),
           commands.available('capabilities.status')
             ? commands.execute<CapabilitiesStatusDto>('capabilities.status').catch(() => null) : null,
-          routes.fetch<AuditEntryDto[]>(`/audit?${auditParams.toString()}`, { signal }),
         ]);
         if (signal.aborted) return;
-        setTelemetry(tel);
+        setBinding(snapshot.source_instance ? `v${snapshot.version} · Agent #${snapshot.source_instance}` : null);
+        if (snapshot.failed_stage) setError(`Refresh failed during ${snapshot.failed_stage}`);
+        setTelemetry(snapshot.summary);
         setCapabilities(cap);
-        setAuditEntries(audits);
+        setAuditEntries(snapshot.audit);
       } catch (err) {
         if (!signal.aborted) setError(String(err));
       } finally {
@@ -89,6 +92,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <Activity size={16} />
           Observability, KV-Cache Telemetry &amp; Agent-First Audit Ledger
+          {binding && <small data-testid="audit-binding">{binding}</small>}
         </span>
         <Button
           type="button"
@@ -196,6 +200,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
               className={distillResult.skipped ? 'pill' : 'pill ok'}
               style={{ alignSelf: 'flex-start' }}
             >
+              {distillResult.index_failures ? `${distillResult.index_failures} index updates failed. ` : ''}
               {distillResult.skipped
                 ? `Skipped (${distillResult.latency_ms}ms): ${distillResult.rationale}`
                 : `Saved ${distillResult.memories_saved} memories, upserted ${distillResult.graph_edges_upserted} graph facts (${distillResult.latency_ms}ms)`}

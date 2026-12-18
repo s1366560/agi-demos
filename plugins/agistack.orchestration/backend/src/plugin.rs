@@ -18,6 +18,7 @@ use crate::{
 use agistack_agent_runtime_contracts::{
     tool_invoke_topic, TOPIC_AGENT_SESSION_DELETED, TOPIC_PROMPT_ASSEMBLE, TOPIC_TOOLS_CATALOG,
 };
+use agistack_core::ports::session_document::{SessionDocumentError, SessionDocumentPort};
 use agistack_core::ports::ToolHost;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -28,9 +29,23 @@ use crate::schedules::{
     hydrate_schedule_owners, purge_session_schedules, spawn_scheduler_loop, ScheduleOwnersMap,
 };
 use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
-use agistack_agent_runtime_contracts::{authorize_session_via_bus, normalize_tenant_id};
+use agistack_agent_runtime_contracts::{
+    authorize_session_via_bus, normalize_tenant_id, request_session_owner,
+};
 
 pub const PLUGIN_ID: &str = "agistack.orchestration";
+
+fn goal_error(error: SessionDocumentError) -> RuntimeError {
+    if error == SessionDocumentError::Forbidden {
+        RuntimeError::PermissionDenied {
+            plugin: PLUGIN_ID.to_string(),
+            capability: "session:tenant_isolation".into(),
+            reason: error.to_string(),
+        }
+    } else {
+        RuntimeError::Other(error.to_string())
+    }
+}
 
 const ORCHESTRATION_TOOLS: &[&str] = &[
     "goal_set",
@@ -72,7 +87,9 @@ impl OrchestrationPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut m = crate::manifest();
+        m.runtime.parallel = false;
+        m
     }
 }
 
@@ -148,17 +165,12 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             .unwrap_or("default");
                         // Session IDs are ordinary data. Verify current visibility even
                         // for superadmins before serving cached tool results.
-                        if name != "schedule_create"
-                            && authorize_session_via_bus(&h, &env.to_principal(), sid)
-                                .await
-                                .is_err()
-                        {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: PLUGIN_ID.into(),
-                                capability: format!("{PLUGIN_ID}:read"),
-                                reason: "session access denied".into(),
-                            });
-                        }
+                        let owner = if name == "schedule_create" {
+                            // Scheduled scopes use their own authorization below.
+                            normalize_tenant_id(&env.tenant_id)
+                        } else {
+                            request_session_owner(&h, &env.to_principal(), sid).await?
+                        };
                         let args = env
                             .payload
                             .get("arguments")
@@ -178,32 +190,29 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                                 args,
                             )
                             .await?
-                        } else if !env.caller_superadmin && name == "goal_set" {
-                            let title = args
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| RuntimeError::Other("missing title".into()))?
-                                .to_string();
-                            let acceptance_criteria = args
-                                .get("acceptance_criteria")
-                                .and_then(Value::as_array)
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_string)
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let goal = SessionGoal {
-                                title,
-                                acceptance_criteria,
-                                updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                            };
-                            let caller_tenant = normalize_tenant_id(&env.tenant_id);
+                        } else if name == "goal_get" && p.goals.documents.is_some() {
+                            let goal = p.goals.read_goal(sid, &owner).await.map_err(goal_error)?;
+                            json!(goal).to_string()
+                        } else if name == "goal_set" {
+                            let actor = env.to_principal();
+                            let proposed = crate::policy::evaluate(
+                                &h,
+                                &actor,
+                                "goal.set",
+                                json!({"args":args,"now_ms":chrono::Utc::now().timestamp_millis()}),
+                            )
+                            .await?;
+                            let goal: SessionGoal = serde_json::from_value(proposed)
+                                .map_err(|_| RuntimeError::Other("invalid goal".into()))?;
+                            if env.caller_superadmin && p.goals.documents.is_none() {
+                                p.goals.set_goal(sid, goal.clone());
+                                return Ok(json!({"output":json!(goal).to_string()}));
+                            }
                             let written = p
                                 .goals
-                                .set_goal_for_tenant(sid, &caller_tenant, goal.clone())
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                                .write_goal(sid, &owner, &goal)
+                                .await
+                                .map_err(goal_error)?;
                             if !written {
                                 return Err(RuntimeError::PermissionDenied {
                                     plugin: PLUGIN_ID.to_string(),
@@ -230,11 +239,13 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
 
         // 3. Intercept `prompt.assemble` to inject active session Goal.
         let goals_prompt = self.goals.clone();
+        let goal_host = host.clone();
         host.events_intercept(
             TOPIC_PROMPT_ASSEMBLE,
             30,
             Arc::new(move |mut env, next| {
                 let g = goals_prompt.clone();
+                let h = goal_host.clone();
                 Box::pin(async move {
                     if env.payload.get("phase").and_then(Value::as_str) == Some("runtime_reminder")
                     {
@@ -243,18 +254,28 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             .get("session_id")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        if let Some(goal) = g.get_goal(sid) {
+                        if let Some(goal) = g
+                            .read_goal(sid, &normalize_tenant_id(&env.tenant_id))
+                            .await
+                            .map_err(goal_error)?
+                        {
                             let mut sections = env
                                 .payload
                                 .get("sections")
                                 .and_then(Value::as_array)
                                 .cloned()
                                 .unwrap_or_default();
-                            sections.push(Value::String(format!(
-                                "Active Goal: {}\nAcceptance Criteria: {}",
-                                goal.title,
-                                goal.acceptance_criteria.join("; ")
-                            )));
+                            let reminder = crate::policy::evaluate(
+                                &h,
+                                &env.to_principal(),
+                                "goal.reminder",
+                                json!(goal),
+                            )
+                            .await?;
+                            if !reminder.is_string() {
+                                return Err(RuntimeError::Other("invalid goal reminder".into()));
+                            }
+                            sections.push(reminder);
                             env.payload["sections"] = Value::Array(sections);
                         }
                     }
@@ -307,7 +328,7 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
             self.schedules.clone(),
             Arc::clone(&self.schedule_owners),
             host,
-        );
+        )?;
 
         // 5. Register isolated HTTP routes `/api/v1/p/agistack.orchestration/*`.
         self.register_routes(host)?;
@@ -365,7 +386,18 @@ impl OrchestrationPlugin {
                 Err(_) => PluginHttpResponse::error(503, "legacy storage unavailable"),
             };
         }
-        PluginHttpResponse::ok_json(&self.goals.get_goal(sid))
+        match self.goals.read_goal(sid, &owner).await {
+            Ok(goal) => PluginHttpResponse::ok_json(&goal),
+            Err(error) => {
+                let status = match error {
+                    SessionDocumentError::Forbidden => 403,
+                    SessionDocumentError::NotFound => 404,
+                    SessionDocumentError::Conflict => 409,
+                    SessionDocumentError::Unavailable => 503,
+                };
+                PluginHttpResponse::error(status, error.to_string())
+            }
+        }
     }
 
     fn register_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
@@ -446,6 +478,9 @@ impl OrchestrationPlugin {
 }
 
 pub struct OrchestrationFactory {
+    documents: Option<Arc<dyn SessionDocumentPort>>,
+    ledger: Option<Arc<dyn crate::ScheduleLedger>>,
+    history: crate::schedules::authority::History,
     state_store: Option<Arc<dyn GoalStore>>,
     schedule_store: Option<Arc<dyn SchedulePersistencePort>>,
     jobs: JobsService,
@@ -457,10 +492,28 @@ impl OrchestrationFactory {
         schedule_store: Option<Arc<dyn SchedulePersistencePort>>,
     ) -> Self {
         Self {
+            documents: None,
+            ledger: None,
+            history: Default::default(),
             state_store,
             schedule_store,
             jobs: JobsService::new(),
         }
+    }
+
+    pub fn with_documents(
+        goals: Arc<dyn SessionDocumentPort>,
+        schedule_store: Option<Arc<dyn SchedulePersistencePort>>,
+    ) -> Self {
+        Self {
+            documents: Some(goals),
+            ..Self::new(None, schedule_store)
+        }
+    }
+
+    pub fn with_ledger(mut self, ledger: Arc<dyn crate::ScheduleLedger>) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     pub fn jobs(&self) -> JobsService {
@@ -472,9 +525,26 @@ impl PluginFactory for OrchestrationFactory {
     fn manifest(&self) -> PluginManifestV2 {
         OrchestrationPlugin::build_manifest()
     }
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        let mut plugin =
-            OrchestrationPlugin::new(self.state_store.clone(), self.schedule_store.clone());
+        let shared = self.ledger.as_ref().is_some_and(|l| l.shared());
+        let mut plugin = OrchestrationPlugin::new(
+            self.state_store.clone(),
+            if shared {
+                None
+            } else {
+                self.schedule_store.clone()
+            },
+        );
+        if shared {
+            plugin.schedules.store = self.schedule_store.clone();
+        }
+        plugin.goals.documents = self.documents.clone();
+        plugin.schedules.ledger = self.ledger.clone();
+        plugin.schedules.authority =
+            crate::schedules::authority::Authority::new(self.history.clone());
         plugin.jobs = self.jobs.clone();
         Arc::new(plugin)
     }

@@ -117,7 +117,7 @@ impl Runtime {
         attempt: u32,
     ) -> Result<()> {
         self.store
-            .update_guarded(&c.owner, None, None, Some(j.due), |a| {
+            .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                 if !self.permitted_review(c, j) || !a.valid(j) {
                     return Err("Grant revoked".into());
                 }

@@ -55,7 +55,11 @@ jobs:
         run: make bench
 
   signed-packages:
-    name: Signed packages and isolated runtime profiles
+    name: Signed packages and isolated runtime profiles (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [catalog, tools, sessions, automation]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +85,7 @@ jobs:
           # The unoptimized host compiles each guest during inspection and mount.
           AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
           AGISTACK_E2E_TIMEOUT_MS: "120000"
-        run: make test-plugin-packages
+        run: make test-plugin-${{ matrix.suite }}
 
   frontend:
     name: Web SPA & Electron Shell

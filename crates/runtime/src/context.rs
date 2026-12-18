@@ -210,7 +210,7 @@ impl Context {
             }
         }
 
-        let fiber_effects = EffectStack::new();
+        let fiber_effects = EffectStack::for_plugin(&plugin_id);
         if let Some(draft) = self.plugins.inner.current() {
             draft.track(&fiber_effects);
         }

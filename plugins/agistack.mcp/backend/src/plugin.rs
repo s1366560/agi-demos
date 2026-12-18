@@ -17,8 +17,11 @@ use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTra
 use agistack_mcp_contracts::{
     AddMcpServerRequest, ConnectExecdRequest, McpCapabilitiesDto, McpServerSummaryDto,
 };
+mod dispatch;
+mod pool;
 mod sidecars;
 use async_trait::async_trait;
+use pool::{Instance, Shared};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -54,18 +57,20 @@ impl McpSecretStore for ScopedHostMcpSecretStore {
 }
 
 pub struct McpClientPlugin {
-    manager: Arc<McpManager>,
+    instance: Arc<Instance>,
 }
 
 impl McpClientPlugin {
     pub fn new(config_file: PathBuf) -> Self {
         Self {
-            manager: Arc::new(McpManager::new().with_config_file(config_file)),
+            instance: Instance::new(config_file, Arc::default()),
         }
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -202,138 +207,13 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        self.manager
+        self.instance
+            .managed
             .set_secret_store(Arc::new(ScopedHostMcpSecretStore { host: host.clone() }));
-
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
-        match self.manager.load_persisted_configs().await {
-            Ok(configs) => {
-                for cfg in configs {
-                    if !cfg.enabled {
-                        continue;
-                    }
-                    if is_cloud && matches!(cfg.transport, McpTransportConfig::Stdio { .. }) {
-                        tracing::warn!(
-                            server = %cfg.name,
-                            "skipping persisted stdio MCP server in cloud profile"
-                        );
-                        continue;
-                    }
-                    if let Err(err) = self.manager.connect_persisted_server(cfg.clone()).await {
-                        tracing::warn!(
-                            server = %cfg.name,
-                            error = %err,
-                            "failed to reconnect persisted MCP server"
-                        );
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load persisted MCP server configs");
-            }
-        }
-
-        let bot_enabled = bot_ports::enabled(host, &[bot_ports::MCP]);
-        if bot_enabled {
-            crate::bot::register_mcp(host, self.manager.clone())?;
-        }
-
-        // Dynamic `tools.catalog` interceptor querying live connected MCP tools.
-        {
-            let mgr = Arc::clone(&self.manager);
-            let provider = host.clone();
-            host.events_intercept(
-                TOPIC_TOOLS_CATALOG,
-                35,
-                Arc::new(move |mut env, next| {
-                    let m = Arc::clone(&mgr);
-                    let is_bot = env.source_plugin == "agistack.bot";
-                    let allowed = !is_bot
-                        || (bot_enabled && bot_ports::mcp_enabled(&provider, &env.to_principal()));
-                    Box::pin(async move {
-                        if !allowed {
-                            return next(env).await;
-                        }
-                        let _ = m.sync_changed_catalogs().await;
-                        let defs = m.catalog_entries(is_bot).await.unwrap_or_default();
-                        let mut arr = env
-                            .payload
-                            .get("tools")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        for (d, risk, binding) in defs {
-                            let item = json!({
-                                "binding": binding,
-                                "plugin_id": MCP_PLUGIN_ID,
-                                "name": d.name,
-                                "description": d.description,
-                                "input_schema": d.input_schema,
-                                "read_only": risk.read_only,
-                                "mutating": risk.mutating,
-                                "elevated": risk.elevated,
-                            });
-                            arr.push(item);
-                        }
-                        env.payload["tools"] = Value::Array(arr);
-                        next(env).await
-                    })
-                }),
-            )?;
-        }
-
-        // Close live MCP subprocesses/sockets on plugin unload WITHOUT wiping persisted
-        // server definitions or vaulted secrets.
-        {
-            let mgr = Arc::clone(&self.manager);
-            host.on_dispose_async(move || async move {
-                mgr.shutdown_all().await;
-            });
-        }
-
-        // Wildcard `tools.invoke.mcp__*` handler.
-        {
-            let mgr = Arc::clone(&self.manager);
-            host.events_handle(
-                "tools.invoke.mcp__*",
-                Arc::new(move |env| {
-                    let m = Arc::clone(&mgr);
-                    Box::pin(async move {
-                        let tool_name = env
-                            .topic
-                            .strip_prefix("tools.invoke.")
-                            .unwrap_or(&env.topic);
-                        let args = env
-                            .payload
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        let binding = env.payload.get("binding").and_then(Value::as_str);
-                        if binding.is_none() && !env.caller_superadmin {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: env.source_plugin,
-                                capability: "mcp:execute".into(),
-                                reason: "MCP tool must be discovered before invocation".into(),
-                            });
-                        }
-                        let workspace_root =
-                            env.payload.get("workspace_root").and_then(Value::as_str);
-                        let result = m
-                            .call_discovered(tool_name, binding, workspace_root, args)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let mut resp = json!({ "output": result.output_json });
-                        if !result.media.is_empty() {
-                            resp["media"] = serde_json::to_value(&result.media)
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        }
-                        Ok(resp)
-                    })
-                }),
-            )?;
-        }
-
-        sidecars::register(host, &self.manager, is_cloud)?;
+        self.instance.prepare(host, is_cloud).await?;
+        dispatch::register(host, &self.instance)?;
+        sidecars::register(host, &self.instance, is_cloud)?;
 
         // HTTP routes under `/api/v1/p/agistack.mcp/*`.
         // An older profile may have pinned a smaller set of route grants.
@@ -370,16 +250,20 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
         {
-            let mgr = Arc::clone(&self.manager);
+            let mgr = Arc::clone(&self.instance);
+            let h = host.clone();
             host.routes_register(
                 "GET",
                 "/servers",
                 route_handler(move |_| {
                     let m = Arc::clone(&mgr);
+                    let h = h.clone();
                     async move {
-                        let list: Vec<McpServerSummaryDto> = m
-                            .server_summaries()
-                            .await
+                        let mut summaries = m.managed.server_summaries().await;
+                        for peer in m.selected(&h) {
+                            summaries.extend(peer.manager.server_summaries().await)
+                        }
+                        let list: Vec<McpServerSummaryDto> = summaries
                             .into_iter()
                             .map(|(cfg, tool_count)| {
                                 let transport = match cfg.transport {
@@ -403,16 +287,23 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
         {
-            let mgr = Arc::clone(&self.manager);
+            let mgr = Arc::clone(&self.instance);
+            let h = host.clone();
             host.routes_register(
                 "POST",
                 "/servers",
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
+                    let h = h.clone();
                     async move {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
+                        let _writer = match m.enter_writer(&h).await {
+                            Ok(guard) => guard,
+                            Err(resp) => return resp,
+                        };
+                        let _registration = m.registration.lock().await;
                         #[derive(Deserialize)]
                         struct AddMcpServerHttpPayload {
                             #[serde(flatten)]
@@ -441,7 +332,13 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             Err((status, msg)) => return PluginHttpResponse::error(status, msg),
                         };
                         let name = cfg.name.clone();
-                        match m.connect_server(cfg).await {
+                        if m.reserved(&cfg.name) {
+                            return PluginHttpResponse::error(
+                                409,
+                                "name belongs to an MCP sidecar",
+                            );
+                        }
+                        match m.managed.connect_server(cfg).await {
                             Ok(tools) => PluginHttpResponse::ok_json(&json!({
                                 "name": name,
                                 "tool_count": tools.len(),
@@ -453,36 +350,67 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
         {
-            let mgr = Arc::clone(&self.manager);
+            let mgr = Arc::clone(&self.instance);
+            let h = host.clone();
             host.routes_register(
                 "DELETE",
                 "/servers/{name}",
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
+                    let h = h.clone();
                     async move {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
+                        let _writer = match m.enter_writer(&h).await {
+                            Ok(guard) => guard,
+                            Err(resp) => return resp,
+                        };
+                        let _registration = m.registration.lock().await;
                         let name = req.param("name").unwrap_or("");
-                        let removed = m.disconnect_server(name).await;
+                        // An administrator can disconnect a live sidecar. Only
+                        // remove the activation selected by this request. A
+                        // retained task still owns its earlier client.
+                        let removed = if let Some(peer) =
+                            m.selected(&h).into_iter().find(|p| p.lease.name == name)
+                        {
+                            m.remove(&peer.lease, peer.activation)
+                        } else {
+                            match m.managed.try_disconnect_server(name).await {
+                                Ok(removed) => removed,
+                                Err(_) => {
+                                    return PluginHttpResponse::error(
+                                        503,
+                                        "failed to persist MCP removal",
+                                    )
+                                }
+                            }
+                        };
                         PluginHttpResponse::ok_json(&json!({ "name": name, "removed": removed }))
                     }
                 }),
             )?;
         }
         {
-            let mgr = Arc::clone(&self.manager);
+            let mgr = Arc::clone(&self.instance);
+            let h = host.clone();
             host.routes_register(
                 "POST",
                 "/servers/{name}/reload",
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
+                    let h = h.clone();
                     async move {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
+                        let _writer = match m.enter_writer(&h).await {
+                            Ok(guard) => guard,
+                            Err(resp) => return resp,
+                        };
+                        let _registration = m.registration.lock().await;
                         let name = req.param("name").unwrap_or("");
-                        match m.reload_server(name).await {
+                        match m.managed.reload_server(name).await {
                             Ok(tools) => PluginHttpResponse::ok_json(&json!({
                                 "name": name,
                                 "tool_count": tools.len(),
@@ -494,16 +422,23 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
             )?;
         }
         {
-            let mgr = Arc::clone(&self.manager);
+            let mgr = Arc::clone(&self.instance);
+            let h = host.clone();
             host.routes_register(
                 "POST",
                 "/execd/mount",
                 route_handler(move |req| {
                     let m = Arc::clone(&mgr);
+                    let h = h.clone();
                     async move {
                         if let Some(resp) = require_cloud_superadmin(is_cloud, &req.principal) {
                             return resp;
                         }
+                        let _writer = match m.enter_writer(&h).await {
+                            Ok(guard) => guard,
+                            Err(resp) => return resp,
+                        };
+                        let _registration = m.registration.lock().await;
                         let body: ConnectExecdRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -532,7 +467,13 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
                             Ok(c) => c,
                             Err(e) => return PluginHttpResponse::error(400, e.to_string()),
                         };
-                        match m.connect_server(cfg).await {
+                        if m.reserved(&cfg.name) {
+                            return PluginHttpResponse::error(
+                                409,
+                                "name belongs to an MCP sidecar",
+                            );
+                        }
+                        match m.managed.connect_server(cfg).await {
                             Ok(tools) => PluginHttpResponse::ok_json(&json!({
                                 "name": spec.name,
                                 "tool_count": tools.len(),
@@ -549,11 +490,15 @@ impl ZeroPrivilegePlugin for McpClientPlugin {
 
 pub struct McpClientFactory {
     config_file: PathBuf,
+    shared: Arc<Shared>,
 }
 
 impl McpClientFactory {
     pub fn new(config_file: PathBuf) -> Self {
-        Self { config_file }
+        Self {
+            config_file,
+            shared: Arc::default(),
+        }
     }
 }
 
@@ -561,8 +506,13 @@ impl PluginFactory for McpClientFactory {
     fn manifest(&self) -> PluginManifestV2 {
         McpClientPlugin::build_manifest()
     }
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(McpClientPlugin::new(self.config_file.clone()))
+        Arc::new(McpClientPlugin {
+            instance: Instance::new(self.config_file.clone(), self.shared.clone()),
+        })
     }
 }
 

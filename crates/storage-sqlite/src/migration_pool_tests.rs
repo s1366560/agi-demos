@@ -631,7 +631,7 @@ fn v11_migrates_workflow_runs_and_reopens_uncheckpointed_receipts() {
     crate::schema::init_schema(&mut db).unwrap();
     db.execute_batch(
         "DROP TABLE IF EXISTS workflow_decision_receipts;
-         INSERT INTO workflow_runs VALUES ('run','workflow','session','pending','[]',1);
+         INSERT INTO workflow_runs VALUES ('run','workflow','session','running','[]',1);
          PRAGMA user_version = 10;
          PRAGMA wal_autocheckpoint = 0;
          PRAGMA wal_checkpoint(TRUNCATE);",
@@ -642,19 +642,22 @@ fn v11_migrates_workflow_runs_and_reopens_uncheckpointed_receipts() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, crate::schema::CURRENT_SCHEMA_VERSION);
     db.execute_batch(
         "INSERT INTO workflow_decision_receipts VALUES ('run','call','approved','[]');",
     )
     .unwrap();
 
-    // Keep the writer open so the desktop preflight sees v10 on disk and v11 in the WAL.
+    // Keep the writer open so the desktop preflight sees v10 on disk and the current schema in the WAL.
     let store = SqliteStore::open(&path).unwrap();
     let state = store.state();
     let mut run = state.load_workflow_runs(1).unwrap().pop().unwrap();
-    assert_eq!(run.status, "pending");
+    assert_eq!(run.status, "running");
+    assert!(state.insert_workflow_run(&run).is_err());
+    let prior = run.clone();
     run.status = "completed".into();
-    state.insert_workflow_run(&run).unwrap();
+    assert!(state.advance_workflow_run(&prior, &run).unwrap());
+    assert!(!state.advance_workflow_run(&prior, &run).unwrap());
     assert_eq!(state.load_workflow_runs(1).unwrap()[0].status, "completed");
     let receipt_count = || {
         db.query_row(

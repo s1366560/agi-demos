@@ -134,7 +134,7 @@ pub(super) fn build(dir: &Path, stage: &Path, strict: bool) -> Result<PluginMani
     if fs::read_dir(&stage).map_err(io)?.next().is_some() {
         return Err("build stage is not empty".into());
     }
-    let manifest = check::source(&dir, strict)?;
+    let mut manifest = check::source(&dir, strict)?;
     stage_assets(&dir, &stage)?;
     check::locales(&stage, strict)?;
     for subdir in ["backend", "ui"] {
@@ -167,6 +167,11 @@ pub(super) fn build(dir: &Path, stage: &Path, strict: bool) -> Result<PluginMani
             WasmtimePtcRuntime::new()
                 .validate_js_syntax(&source)
                 .map_err(io)?;
+        }
+        PluginRuntimeKind::Mcp if manifest.runtime.parallel => {
+            for server in &mut manifest.runtime.mcp_servers {
+                agistack_plugins::program::stage_program(&dir, &stage, server)?;
+            }
         }
         PluginRuntimeKind::Declarative | PluginRuntimeKind::Mcp => {}
         PluginRuntimeKind::NativeModule => return Err("native_module is not a guest target".into()),

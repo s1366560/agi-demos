@@ -14,12 +14,18 @@ test('guest has a single host import, enforces the ABI and propagates host denia
   ]);
   const calls = [];
   let allowed = true;
+  let drift = false;
+  const summary = {total_sessions:1,total_turns:2,prompt_tokens:4,completion_tokens:2,
+    cached_tokens:0,cache_write_tokens:0,kv_cache_hit_rate:0,audit_events_count:0,dynamic_providers:[]};
   const host = (opPtr, opLen, reqPtr, reqLen) => {
     const op = string(opPtr, opLen);
     const request = JSON.parse(string(reqPtr, reqLen));
     calls.push({ op, request });
     const [ptr, len] = write(allowed
-      ? { Ok: { summary: 'ok' } }
+      ? { Ok: op === 'events_request_bound'
+        ? [drift && request.topic === 'agent.audit.list' ? '2' : '1',
+          request.topic === 'agent.audit.list' ? [] : summary]
+        : { summary: 'ok' } }
       : { Err: { code: 'denied', message: 'missing capability' } });
     return (BigInt(ptr) << 32n) | BigInt(len);
   };
@@ -65,7 +71,22 @@ test('guest has a single host import, enforces the ABI and propagates host denia
   }]);
   allowed = false;
   assert.equal(call(guest.__agistack_invoke, request, 2).Err.code, 'denied');
+  allowed = true;
+  const refresh = () => {
+    const res = call(guest.__agistack_invoke, {...request,relative_path:'/summary',
+      query:{include_audit:'true',kind:'router'}}, 2).Ok;
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(res.body)));
+  };
+  assert.deepEqual(refresh(),{source_instance:'1',version:manifest.version,summary,audit:[],failed_stage:null});
+  assert.equal(calls.at(-1).request.payload.kind,'router');
+  drift = true;
+  const rejected = refresh();
+  assert.equal(rejected.failed_stage,'binding');
+  assert.deepEqual(rejected.audit,[]);
+  assert.equal(rejected.summary,null);
+  allowed=false;
+  assert.equal(refresh().failed_stage,'summary');
   guest.__agistack_dispose();
   assert.ok(call(guest.__agistack_invoke, request, 2).Err);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 7);
 });

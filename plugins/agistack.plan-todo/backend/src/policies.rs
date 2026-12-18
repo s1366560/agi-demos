@@ -1,13 +1,8 @@
 use agistack_core::agent::tool_pipeline::{PreExecutePolicy, PreToolDecision, ToolExecutionView};
 use async_trait::async_trait;
 
-use crate::{ExecutionMode, PlanService, SUBMIT_PLAN_TOOL, TODO_READ_TOOL, TODO_WRITE_TOOL};
-
-pub(crate) fn blocks_tool(mode: ExecutionMode, name: &str, mutating: bool, elevated: bool) -> bool {
-    mode == ExecutionMode::Plan
-        && !matches!(name, SUBMIT_PLAN_TOOL | TODO_READ_TOOL | TODO_WRITE_TOOL)
-        && (mutating || elevated)
-}
+pub(crate) use crate::catalog::blocks_tool;
+use crate::{PlanService, SUBMIT_PLAN_TOOL};
 
 /// Pre-execution policy enforcing read-only workspace boundaries while a session
 /// is in `ExecutionMode::Plan`.

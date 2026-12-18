@@ -1,5 +1,5 @@
-import { WorkspaceBindings } from '@/plugins/packages/WorkspaceProvider';
-import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { WorkspaceBindings } from '@/integration/packages';
+import { createPluginUiSdk } from '@/integration/packages';
 import { McpProvider } from '@agistack/mcp-ui/provider';
 import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';

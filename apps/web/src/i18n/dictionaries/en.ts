@@ -3,17 +3,7 @@ import { pluginHubEn } from './pluginHub';
 import { pluginInstalledEn } from './pluginInstalled';
 import { pluginMarketEn } from './pluginMarket';
 import { pluginTasksEn } from './pluginTasks';
-import { en as DeliverablesEn } from '@agistack/deliverables-ui/locale';
-import { en as PlanTodoEn } from '@agistack/plan-todo-ui/locale';
-import { en as AgentRuntimeEn } from '@agistack/agent-runtime-ui/locale';
-import { en as DevWorkspaceEn } from '@agistack/dev-workspace-ui/locale';
-import { en as LlmRouterEn } from '@agistack/llm-router-ui/locale';
 export const EN_DICTIONARY = {
-  ...DeliverablesEn,
-  ...PlanTodoEn,
-  ...AgentRuntimeEn,
-  ...DevWorkspaceEn,
-  ...LlmRouterEn,
   ...pluginAuditEn,
   ...pluginHubEn,
   ...pluginInstalledEn,
@@ -84,7 +74,9 @@ export const EN_DICTIONARY = {
   'auth.failed': 'Sign-in failed. Check your email, password and tenant ID, then try again.',
   'auth.temporary': 'Refreshing or closing this page ends your sign-in.',
   'auth.loadFailed': 'Could not load the workspace. Check the connection to the host and try again.',
+  'auth.signOut': 'Sign out',
   'auth.retry': 'Retry',
+  'rightbar.usePublished': 'Use the published layout in this window',
 
   'plugin.savePermissions': 'Save Permissions',
   'plugin.add': 'Add',
@@ -153,6 +145,8 @@ export const EN_DICTIONARY = {
   'plugin.unsigned': 'Unsigned package',
   'plugin.versionChange': 'Version change',
   'plugin.invalidDigest': 'Missing or invalid inspection digest. Inspect the package again.',
+  'plugin.allowWorkspaceModule': 'Allow this signed update to load its client module in the listed slot.',
+  'plugin.allowSessionDocuments': 'Allow this update to read and write its own session documents under the current user’s permissions.',
   'plugin.inspectionDigest': 'Inspection SHA-256',
   'plugin.compatibilityRisk': 'Accept compatibility risk and grant a profile exemption.',
   'plugin.developmentRisk': 'Accept development risk for this installation. The publisher could not be verified.',
@@ -174,6 +168,10 @@ export const EN_DICTIONARY = {
   'plugin.install': 'Custom Install',
   'plugin.toggleConflict': 'Plugin settings changed elsewhere. Review the current dependencies before trying again.',
   'plugin.installed': 'Installed',
+  'plugin.activeRelease': 'Default build',
+  'plugin.rollback': 'Roll back to {digest}',
+  'plugin.optionalMissing': 'Optional dependencies unavailable · {names}',
+  'plugin.releaseBusy': 'The previous version is still in use. The default is unchanged. Retry when tasks finish or old panels close.',
   'plugin.enable': 'Enable',
   'plugin.disable': 'Disable',
   'plugin.needsActive': 'Enable this plugin to open its dedicated editor.',

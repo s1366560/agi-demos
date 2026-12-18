@@ -201,3 +201,44 @@ fn scoped_publication_is_visible_only_in_its_lineage_and_keeps_audit_private() {
     });
     assert_eq!(*seen.lock().unwrap(), ["all", "private", "all", "all"]);
 }
+
+#[test]
+fn reused_registration_number_never_retargets_discovery_or_cleanup() {
+    let bus = HostEventBus::new();
+    let old = EffectStack::new();
+    let next = EffectStack::new();
+    let actor = event("acme").to_principal();
+    let number = bus.next_id.load(Ordering::Relaxed);
+    bus.handle("reader", "tools.read", answer("first"), &old)
+        .unwrap();
+    let bound = bus.bind_exact_request("tools.read", &actor).unwrap();
+    let discovery = bus.request_snapshot(&actor);
+    assert!(bus.unregister_handler("reader", "tools.read"));
+    bus.next_id.store(number, Ordering::Relaxed);
+    bus.handle("reader", "tools.read", answer("second"), &next)
+        .unwrap();
+    assert!(!bound.is_current());
+    assert!(block_on(discovery.request_to("reader", event("acme"))).is_err());
+    old.dispose_sync();
+    assert_eq!(block_on(bus.request(event("acme"))).unwrap(), "second");
+    next.dispose_sync();
+}
+
+#[test]
+fn discovery_does_not_delegate_the_same_tenant_to_another_user_or_role() {
+    let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    let actor = PrincipalContext::anonymous("acme");
+    bus.handle("reader", "tools.read", answer("ok"), &effects)
+        .unwrap();
+    let batch = bus.request_snapshot(&actor);
+    let event = || EventEnvelope::new("tools.read", "caller", &actor, json!({}));
+    let mut other = event();
+    other.user_id = "other".into();
+    assert!(block_on(batch.request_to("reader", other)).is_err());
+    let mut elevated = event();
+    elevated.caller_superadmin = true;
+    assert!(block_on(batch.request_to("reader", elevated)).is_err());
+    assert_eq!(block_on(batch.request_to("reader", event())).unwrap(), "ok");
+    effects.dispose_sync();
+}

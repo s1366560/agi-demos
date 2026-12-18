@@ -115,8 +115,14 @@ test('an identical local reinstall records its selected source and orders numeri
   const latest = await select();
   assert.equal(latest.version, rc10);
   assert.equal(latest.update_available, true);
+  const toggle = enabled => host.json('POST',api+'/'+localId+'/toggle',{json:{enabled,cascade:false}});
+  await toggle(false);
   await update(latest, 'done');
+  const hello = '/api/v1/p/'+localId+'/hello';
+  assert.equal((await host.request('GET',hello)).status,503);
   assert.match((await update(previous, 'failed')).error, /downgrade rejected/);
+  await toggle(true);
+  assert.equal((await host.json('GET',hello)).revision,2);
 });
 
 test('local market pins inspected archives, replaces the same version and restores failed updates', async t => {

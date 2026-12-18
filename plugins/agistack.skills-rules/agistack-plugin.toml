@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.2.2"
+version = "0.3.0"
 description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
@@ -19,6 +19,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []
@@ -33,6 +34,8 @@ optional = true
 
 [permissions]
 required = [
+    "ui:client_module",
+    "ui:slot:workspace.resources",
     "event:intercept:prompt.assemble",
     "event:intercept:tools.catalog",
     "event:handle:tools.invoke.load_skill",
@@ -158,8 +161,16 @@ secret_fields = []
 
 [ui]
 views = []
-slots = []
 commands = []
 external_imports = []
 
+[[ui.slots]]
+slot = "workspace.resources"
+id = "skills"
+title = "Skills and project rules"
+renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "SkillsPanel"
+
 [assets]
+ui_dir = "ui"

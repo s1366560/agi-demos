@@ -62,6 +62,21 @@ describe('authorized module graph', () => {
     expect(urls.flatMap(url => url.split('=')[1].split(','))).toEqual(plugins.map(p => p.plugin_id + '@' + rev));
   });
 
+  it('keeps dependency import maps, entries and combos inside the same UI lease', () => {
+    const lease = '9e6f7a23-10a7-4e43-a30e-244c0be645e7';
+    const leased = (id: string) => entry(id).replace('/modules/', '/leases/' + lease + '/modules/');
+    const plugins = [row('demo', ['base']), row('base')].map(p => ({...p, entries: [leased(p.plugin_id)]}));
+    const plan = resolveClientEntry({plugins}, 'demo', leased('demo'), lease);
+    expect(plan.url).toBe(leased('demo'));
+    expect(Object.values(plan.scopes)).toEqual([{base: leased('base')}]);
+    expect(comboUrls([plugins[1]], lease)).toEqual([
+      '/api/v1/plugins/leases/' + lease + '/combo.mjs?entries=base@' + rev,
+    ]);
+    expect(() => resolveClientEntry({plugins}, 'demo', leased('demo'))).toThrow();
+    expect(() => resolveClientEntry({plugins}, 'demo', leased('demo').replace(lease, 'other'), lease)).toThrow();
+    expect(() => resolveClientEntry({plugins: [plugins[0],row('base')]}, 'demo', leased('demo'), lease)).toThrow();
+  });
+
   it('cancels before evaluating a module after account changes', async () => {
     const load = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({plugins:[row('demo')]})));

@@ -1,17 +1,20 @@
 use super::*;
 use tokio::task::JoinSet;
+mod lease;
 mod ownership;
+use lease::LEASE_MS;
+use ownership::ClaimScope;
 
 impl Job {
     pub(super) fn holds(&self, claim: &Job) -> bool {
         !self.fence.is_empty()
             && self.fence == claim.fence
             && self.bridge_epoch() == claim.bridge_epoch()
-            && self.due == claim.due
+            && self.due == claim.expires()
             && self.due > now()
     }
 
-    fn provider(&self) -> &'static str {
+    pub(super) fn provider(&self) -> &'static str {
         if matches!(self.phase, Phase::Bridge(_)) || self.awaiting_peer() {
             return if self.task.target.starts_with("acp:") {
                 "bot.acp.v1"
@@ -118,6 +121,7 @@ impl Account {
         self.claim_on(None, reserved, starting, gate)
     }
 
+    #[cfg(test)]
     pub(super) fn claim_on(
         &mut self,
         instance: Option<&str>,
@@ -125,13 +129,25 @@ impl Account {
         starting: bool,
         gate: impl Fn(&Value, &str) -> bool,
     ) -> Result<Option<Job>> {
+        self.claim_scoped(ClaimScope::Published(instance), reserved, starting, gate)
+    }
+
+    fn claim_scoped(
+        &mut self,
+        scope: ClaimScope<'_>,
+        reserved: bool,
+        starting: bool,
+        gate: impl Fn(&Value, &str) -> bool,
+    ) -> Result<Option<Job>> {
         let t = now();
-        let fired = self.fire_authorized(t, |auth| gate(auth, "llm.bot.generate"));
+        let instance = scope.instance();
+        let fired = matches!(scope, ClaimScope::Published(_))
+            && self.fire_authorized(t, |auth| gate(auth, "llm.bot.generate"));
         let key = self
             .jobs
             .iter()
             .filter(|(_, j)| j.runnable() && j.due <= t && (!reserved || j.interactive()))
-            .filter(|(_, j)| j.can_claim_bridge(instance, t))
+            .filter(|(_, j)| scope.accepts(j, t))
             .filter(|(_, j)| j.eligible(t, starting, &gate))
             .min_by_key(|(_, j)| (!j.stopping(), !j.interactive(), j.due, j.task.created_at))
             .map(|(k, _)| k.clone());
@@ -226,11 +242,7 @@ impl Account {
             j.inference_started = false;
         }
         j.fence = id();
-        j.due = t + if matches!(j.phase, Phase::Bridge(_)) {
-            16000
-        } else {
-            130000
-        };
+        j.due = t + LEASE_MS;
         j.seq = self.tick();
         if j.task.revision.is_none() {
             j.task.revision = Some(j.seq);
@@ -543,8 +555,15 @@ impl Runtime {
     /// Aborting this future on unload also aborts the JoinSet. Unfinished
     /// calls are fenced, and ambiguous side effects require reconciliation.
     pub async fn serve(&self) {
-        let instance = self.store.shared_scheduling().then(id);
+        while self.publish().await.is_err() {
+            if !self.ports.is_current() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let instance = self.worker_instance();
         let mut workers = JoinSet::new();
+        let mut channels = JoinSet::new();
         const EXECUTION: usize = 64;
         const INTERACTIVE_RESERVE: usize = 16;
         const CAPACITY: usize = EXECUTION + INTERACTIVE_RESERVE;
@@ -558,6 +577,14 @@ impl Runtime {
                 _=tokio::time::sleep(delay), if workers.len() < CAPACITY=>(),
                 _=self.notify.notified()=>(),
                 Some(_)=workers.join_next(),if !workers.is_empty()=>(),
+                Some(_)=channels.join_next(),if !channels.is_empty()=>(),
+            }
+            if !self.ports.is_current() {
+                // A hot replacement retires admission only. Dropping this
+                // JoinSet would abort every accepted call and its commit.
+                while workers.join_next().await.is_some() {}
+                while channels.join_next().await.is_some() {}
+                return;
             }
             if workers.len() >= CAPACITY {
                 continue;
@@ -579,35 +606,72 @@ impl Runtime {
                 };
                 let reserved = workers.len() >= EXECUTION;
                 let rt = self.with_store(store);
-                let Ok(Some(job)) = rt
-                    .store
-                    .update(&key, |a| {
-                        let blocked = std::cell::Cell::new(false);
-                        let starting = startup.elapsed() < Duration::from_secs(5);
-                        let claim =
-                            a.claim_on(instance.as_deref(), reserved, starting, |auth, topic| {
-                                let caller = Caller {
-                                    owner: key.clone(),
-                                    auth: auth.clone(),
-                                };
-                                if !self.ports.authorized(&caller, topic) {
-                                    return false;
-                                }
-                                let ready = topic.is_empty() || self.ports.ready(topic);
-                                if !ready {
-                                    blocked.set(true);
-                                }
-                                ready
-                            });
-                        missing |= blocked.get();
-                        claim
-                    })
-                    .await
-                else {
+                let Ok(claims) = rt.claim_store() else {
+                    break;
+                };
+                let mut select = |a: &mut Account, scope: ClaimScope<'_>| {
+                    if !self.ports.is_current() {
+                        return Err("inactive worker".into());
+                    }
+                    let blocked = std::cell::Cell::new(false);
+                    let starting = startup.elapsed() < Duration::from_secs(5);
+                    let claim = a.claim_scoped(scope, reserved, starting, |auth, topic| {
+                        let caller = Caller {
+                            owner: key.clone(),
+                            auth: auth.clone(),
+                        };
+                        if !self.ports.authorized(&caller, topic) {
+                            return false;
+                        }
+                        let ready = topic.is_empty() || self.ports.ready(&caller, topic);
+                        if !ready {
+                            blocked.set(true);
+                        }
+                        ready
+                    });
+                    missing |= blocked.get();
+                    let Some(job) = claim? else { return Ok(None) };
+                    let caller = Caller {
+                        owner: key.clone(),
+                        auth: job.auth.clone(),
+                    };
+                    let binding = self.ports.bind_work(&caller, &job.task.task_id)?;
+                    Ok(Some((job, binding)))
+                };
+                // A different process may have published the next release.
+                // Keep servicing our live pipes under the account CAS, without
+                // letting that path fire a routine or start a new delegation.
+                let resumed = if let Some(id) = instance.as_deref() {
+                    rt.store
+                        .update(&key, |a| select(a, ClaimScope::Continuing(id)))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                let picked = match resumed {
+                    Some(result) => result,
+                    None => claims
+                        .update(&key, |a| {
+                            select(a, ClaimScope::Published(instance.as_deref()))
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                };
+                let Some((job, binding)) = picked else {
                     continue;
                 };
+                if let Some(channel) = ownership::Channel::launched(&key, &job) {
+                    channels.spawn(channel.watch(rt.clone(), binding.clone()));
+                }
                 workers.spawn(async move {
-                    rt.execute(key, job).await;
+                    let work = rt.execute(key, job);
+                    if let Some(binding) = binding {
+                        binding.run(work).await;
+                    } else {
+                        work.await;
+                    }
                 });
                 self.notify.notify_one();
             }
@@ -618,12 +682,13 @@ impl Runtime {
             };
         }
     }
-    async fn execute(&self, key: Owner, j: Job) {
+    async fn execute(&self, key: Owner, mut j: Job) {
+        j.track_lease();
         let c = Caller {
             owner: key.clone(),
             auth: j.auth.clone(),
         };
-        // Each RPC must finish before its lease. No wall clock limit spans
+        // Renewals never extend the RPC timeout. No wall clock limit spans
         // multiple steps, user approvals or waits for other participants.
         let limit = if j.stopping() {
             10_000
@@ -644,6 +709,7 @@ impl Runtime {
                     let Ok(a)=self.store.read(&key).await else {return};
                     if !self.ports.authorized(&c, j.provider()) || a.jobs.get(&j.task.task_id).is_none_or(|v|!v.holds(&j)){return}
                     if !a.valid(&j) || !j.archived_authorized(self.ports.as_ref(),&c) {break Err("Grant revoked".into())}
+                    if self.renew_if_due(&c, &j).await.is_err() { return; }
                 }
             }
         };
@@ -656,7 +722,7 @@ impl Runtime {
         };
         let committed = self
             .store
-            .update_guarded(&key, None, None, Some(j.due), |a| {
+            .update_guarded(&key, None, None, Some(j.expires()), |a| {
                 if !self.ports.authorized(&c, j.provider()) {
                     return Err("stale lease".into());
                 }

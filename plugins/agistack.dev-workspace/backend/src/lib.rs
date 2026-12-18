@@ -1,5 +1,7 @@
 //! Multi-folder workspace state, scoped Git inspection and per-file revert.
 #[cfg(feature = "in-host")]
+mod adapter;
+#[cfg(feature = "in-host")]
 mod desktop;
 #[cfg(feature = "in-host")]
 pub mod filesystem;
@@ -351,3 +353,6 @@ fn truncate_diff(diff: &str, max_bytes: usize) -> String {
 pub fn build_manifest() -> agistack_plugin_sdk::native::PluginManifestV2 {
     agistack_plugin_sdk::plugin_manifest!()
 }
+
+#[cfg(any(feature = "in-host", target_arch = "wasm32", test))]
+mod policy;

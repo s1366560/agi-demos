@@ -15,6 +15,10 @@ thread_local! {
     static CURRENT: Cell<usize> = const { Cell::new(0) };
 }
 
+pub(crate) fn in_lifecycle_view() -> bool {
+    CURRENT.get() != 0
+}
+
 struct Reset(usize);
 
 impl Drop for Reset {
@@ -60,14 +64,16 @@ impl Branch {
             .push(effects.clone());
     }
 
-    pub(crate) fn retire(&self, effects: &EffectStack) -> bool {
-        if self
-            .created
+    pub(crate) fn tracks(&self, effects: &EffectStack) -> bool {
+        self.created
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|item| item.same_stack(effects))
-        {
+    }
+
+    pub(crate) fn retire(&self, effects: &EffectStack) -> bool {
+        if self.tracks(effects) {
             return false;
         }
         // Remove registrations only in the draft. The actual old fiber,
@@ -155,6 +161,10 @@ impl<T> DerefMut for Write<'_, T> {
 }
 
 impl<T> Registry<T> {
+    pub(crate) fn committed(&self) -> Read<'_, T> {
+        Read(self.0.read().unwrap_or_else(|e| e.into_inner()), false)
+    }
+
     pub(crate) fn read(&self) -> Result<Read<'_, T>, PoisonError<()>> {
         let guard = self.0.read().map_err(|_| PoisonError::new(()))?;
         let selected = guard.select();

@@ -1,5 +1,5 @@
 //! Single-file SQLite schema validation (`PRAGMA application_id`) and
-//! transactional incremental `PRAGMA user_version` migrations up to v11.
+//! transactional incremental `PRAGMA user_version` migrations up to v12.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ pub(crate) use crate::schema_preflight::{preflight_file, validate_existing_db};
 pub const AGISTACK_APPLICATION_ID: u32 = 0x4147_4953;
 
 /// Latest SQLite schema version supported by this binary.
-pub const CURRENT_SCHEMA_VERSION: i64 = 11;
+pub const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 const CONNECTION_PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -465,6 +465,17 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
             .map_err(|e| CoreError::Storage(format!("add workflow decision receipts: {e}")))?;
             tx.commit()
                 .map_err(|e| CoreError::Storage(format!("commit sqlite v11 migration: {e}")))?;
+        }
+    }
+    if version < 12 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v12 migration: {e}")))?;
+        if !migration_advanced(&tx, 11)? {
+            tx.execute_batch(include_str!("session_documents.sql"))
+                .map_err(|e| CoreError::Storage(format!("migrate session documents: {e}")))?;
+            tx.commit()
+                .map_err(|e| CoreError::Storage(format!("commit sqlite v12 migration: {e}")))?;
         }
     }
     Ok(())

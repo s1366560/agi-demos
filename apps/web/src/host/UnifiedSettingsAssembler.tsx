@@ -6,6 +6,7 @@ import {
 import { settingsModuleUrl } from './settings/catalog';
 import { PluginSdkProvider, type PluginSettingsViewComponent } from '@agistack/plugin-ui-sdk';
 import { useClientModule } from './useClientModule';
+import { usePackageBindings } from '@/plugins/packages/composition';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -29,8 +30,10 @@ export interface UnifiedSettingsAssemblerProps extends
 /** A single editor owns one versioned instance. Changing its identity destroys its draft. */
 export function UnifiedSettingsAssembler(props: UnifiedSettingsAssemblerProps) {
   const { principal: p, section: s, canManageConfig, inactive } = props;
+  const page = usePackageBindings().pages?.get(s.plugin_id);
   const key = JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id, s.plugin_id,
-    p?.role, p?.permissions.slice().sort(), s.settings_view?.id, s.settings_module_url, s.settings_asset_url, inactive, canManageConfig]);
+    p?.role, p?.permissions.slice().sort(), s.settings_view?.id, page?.entry ?? s.settings_module_url,
+    page?.entry ?? s.settings_asset_url, inactive, canManageConfig]);
   return <Editor key={key} {...props} />;
 }
 
@@ -39,8 +42,9 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   const id = section.plugin_id;
   const { t } = useI18n();
   const view = section.settings_view;
-  const moduleUrl = inactive ? undefined : settingsModuleUrl(section);
-  const loaded = useClientModule(id, moduleUrl, view?.id, undefined, 'settings');
+  const page = usePackageBindings().pages?.get(id);
+  const moduleUrl = inactive ? undefined : page?.entry ?? settingsModuleUrl(section);
+  const loaded = useClientModule(id, moduleUrl, view?.id, undefined, 'settings', page?.generation, page);
   const latest = useRef(props);
   latest.current = props;
   const refresh = () => {

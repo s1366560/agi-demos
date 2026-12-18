@@ -1,6 +1,6 @@
 //! Pure EventBus-driven Agent Client Protocol (ACP) JSON-RPC 2.0 host (`--profile acp`).
 //!
-//! Zero direct `&HarnessRuntime` bypass: verifies `agistack.agent-runtime` is active
+//! Zero direct `&HarnessRuntime` bypass: verifies the Agent command provider is active
 //! on [`HostKernel`], routes all 7 ACP methods strictly via `HostEventBus`, and uses
 //! bounded channels for backpressure-safe streaming.
 
@@ -28,30 +28,10 @@ use crate::event_contracts::{
 use crate::guards::PendingApproval;
 use agistack_plan_todo_contracts::{ExecutionMode, PlanDocument};
 
-const AGENT_RUNTIME_PLUGIN_ID: &str = "agistack.agent-runtime";
 const ACP_SOURCE_ID: &str = "host.acp";
 
-/// An alternate agent provider must own the live command, not merely
-/// advertise a matching capability.
-pub fn ensure_agent_runtime_active(kernel: &HostKernel) -> Result<(), String> {
-    let active = kernel
-        .events()
-        .handled_topics()
-        .into_iter()
-        .any(|(topic, owner)| {
-            topic == TOPIC_AGENT_CMD_SEND
-                && kernel.active_manifest(&owner).is_some_and(|m| {
-                    owner == AGENT_RUNTIME_PLUGIN_ID
-                        || m.provides
-                            .iter()
-                            .any(|cap| cap == "capability:agent-runtime")
-                })
-        });
-    if !active {
-        return Err(format!("missing active {TOPIC_AGENT_CMD_SEND} provider; install a signed {AGENT_RUNTIME_PLUGIN_ID} package with --plugin-package or enable the installed provider"));
-    }
-    Ok(())
-}
+mod provider;
+pub use provider::ensure_agent_runtime_active;
 
 /// Run the EventBus-driven streaming ACP server over standard input and output.
 pub async fn run_acp_stdio_via_kernel(kernel: &HostKernel) -> std::io::Result<()> {
@@ -160,18 +140,17 @@ where
                     }
                     continue;
                 }
-                if let Err(err) = bus
-                    .request(EventEnvelope::new(
-                        TOPIC_AGENT_CMD_AUTHORIZE,
-                        ACP_SOURCE_ID,
-                        &principal,
-                        agistack_agent_runtime_contracts::AuthorizeSession {
-                            create_if_missing: true,
-                            ..agistack_agent_runtime_contracts::AuthorizeSession::existing(&sid)
-                        }
-                        .payload(),
-                    ))
-                    .await
+                if let Err(err) = provider::request(
+                    &bus,
+                    &principal,
+                    TOPIC_AGENT_CMD_AUTHORIZE,
+                    agistack_agent_runtime_contracts::AuthorizeSession {
+                        create_if_missing: true,
+                        ..agistack_agent_runtime_contracts::AuthorizeSession::existing(&sid)
+                    }
+                    .payload(),
+                )
+                .await
                 {
                     if let Some(id) = id {
                         send_error(&out_tx, id, -32000, &err.to_string()).await;
@@ -206,14 +185,13 @@ where
             }
             "session/load" => {
                 let sid = extract_session_id(&params);
-                match bus
-                    .request(EventEnvelope::new(
-                        TOPIC_AGENT_SESSION_EVENTS,
-                        ACP_SOURCE_ID,
-                        &principal,
-                        json!({ "session_id": sid }),
-                    ))
-                    .await
+                match provider::request(
+                    &bus,
+                    &principal,
+                    TOPIC_AGENT_SESSION_EVENTS,
+                    json!({ "session_id": sid }),
+                )
+                .await
                 {
                     Ok(resp) => {
                         let events = resp
@@ -295,14 +273,13 @@ where
             }
             "session/cancel" => {
                 let sid = extract_session_id(&params);
-                match bus
-                    .request(EventEnvelope::new(
-                        TOPIC_AGENT_CMD_CANCEL,
-                        ACP_SOURCE_ID,
-                        &principal,
-                        json!({ "session_id": sid }),
-                    ))
-                    .await
+                match provider::request(
+                    &bus,
+                    &principal,
+                    TOPIC_AGENT_CMD_CANCEL,
+                    json!({ "session_id": sid }),
+                )
+                .await
                 {
                     Ok(resp) => {
                         let cancelled = resp
@@ -349,19 +326,18 @@ where
                 let p_bg = principal.clone();
                 let tx_bg = out_tx.clone();
                 tokio::spawn(async move {
-                    let res = bus_bg
-                        .request(EventEnvelope::new(
-                            TOPIC_AGENT_CMD_APPROVAL,
-                            ACP_SOURCE_ID,
-                            &p_bg,
-                            json!({
-                                "session_id": sid,
-                                "call_id": call_id,
-                                "decision": decision,
-                                "text": text,
-                            }),
-                        ))
-                        .await;
+                    let res = provider::request(
+                        &bus_bg,
+                        &p_bg,
+                        TOPIC_AGENT_CMD_APPROVAL,
+                        json!({
+                            "session_id": sid,
+                            "call_id": call_id,
+                            "decision": decision,
+                            "text": text,
+                        }),
+                    )
+                    .await;
                     if let Some(id) = id {
                         match res {
                             Ok(val) => {
@@ -423,6 +399,15 @@ async fn run_prompt_via_bus(
     prompt: String,
     preset: Option<String>,
 ) {
+    let agent = match provider::Agent::bind(&bus, &principal, &sid) {
+        Ok(agent) => Arc::new(agent),
+        Err(err) => {
+            if let Some(id) = id {
+                send_error(&tx, id, -32000, &err.to_string()).await;
+            }
+            return;
+        }
+    };
     let turn_effects = EffectStack::new();
     // A fast model may finish before the asynchronous wire bridge catches up.
     // Serialize completion with in-flight deltas and close this turn's stream.
@@ -434,31 +419,24 @@ async fn run_prompt_via_bus(
         let stream = text_stream.clone();
         let sid_sub = sid.clone();
         let tx_sub = tx.clone();
-        let bus_sub = bus.clone();
-        let p_sub = principal.clone();
+        let agent_sub = Arc::downgrade(&agent);
         let emitted_sub = Arc::clone(&emitted_approvals);
         let seq_sub = Arc::clone(&last_seen_seq);
-        bus.subscribe(
-            ACP_SOURCE_ID,
-            "wire.*",
-            "*",
+        bus.subscribe_local_publisher(
+            &agent.scope,
+            agent.owner.clone(),
+            principal.tenant_id.clone(),
             Arc::new(move |env| {
                 let stream = stream.clone();
                 let target_sid = sid_sub.clone();
                 let tx_inner = tx_sub.clone();
-                let bus_inner = bus_sub.clone();
-                let p_inner = p_sub.clone();
+                let bound = agent_sub.upgrade();
                 let emitted_inner = Arc::clone(&emitted_sub);
                 let seq_inner = Arc::clone(&seq_sub);
                 Box::pin(async move {
-                    let frame_sid = env
-                        .payload
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if frame_sid != target_sid {
+                    let Some(bound) = bound.filter(|agent| agent.accepts(&env)) else {
                         return;
-                    }
+                    };
                     match env.topic.as_str() {
                         TOPIC_WIRE_STREAM_FRAME => {
                             if let Some(update) = wire_stream_frame_to_acp_update(&env.payload) {
@@ -492,25 +470,19 @@ async fn run_prompt_via_bus(
                                     skipped
                                 };
                                 if let Some(skipped) = gap {
-                                    if bus_inner.has_handler(TOPIC_AGENT_CMD_SNAPSHOT) {
-                                        if let Ok(snap_val) = bus_inner
-                                            .request(EventEnvelope::new(
-                                                TOPIC_AGENT_CMD_SNAPSHOT,
-                                                ACP_SOURCE_ID,
-                                                &p_inner,
-                                                json!({ "session_id": target_sid }),
-                                            ))
-                                            .await
-                                        {
-                                            send_update(
-                                                &tx_inner,
-                                                &target_sid,
-                                                build_wire_projection_resync_update(
-                                                    &snap_val, skipped,
-                                                ),
-                                            )
-                                            .await;
-                                        }
+                                    if let Ok(snap_val) = bound
+                                        .request(
+                                            TOPIC_AGENT_CMD_SNAPSHOT,
+                                            json!({ "session_id": target_sid }),
+                                        )
+                                        .await
+                                    {
+                                        send_update(
+                                            &tx_inner,
+                                            &target_sid,
+                                            build_wire_projection_resync_update(&snap_val, skipped),
+                                        )
+                                        .await;
                                     }
                                 }
                             }
@@ -550,9 +522,7 @@ async fn run_prompt_via_bus(
                                     .collect()
                             };
                             if !new_calls.is_empty() {
-                                let pending_list =
-                                    bus_list_pending_approvals(&bus_inner, &p_inner, &target_sid)
-                                        .await;
+                                let pending_list = bound.pending().await;
                                 for call_id in new_calls {
                                     if let Some(item) =
                                         pending_list.iter().find(|p| p.call_id == call_id)
@@ -585,18 +555,16 @@ async fn run_prompt_via_bus(
         );
     }
 
-    let result = bus
-        .request(EventEnvelope::new(
+    let result = agent
+        .request(
             TOPIC_AGENT_CMD_SEND,
-            ACP_SOURCE_ID,
-            &principal,
             json!({
                 "session_id": sid,
                 "message": prompt,
                 "preset_id": preset,
                 "attachment_ids": [],
             }),
-        ))
+        )
         .await;
 
     turn_effects.dispose().await;
@@ -633,7 +601,7 @@ async fn run_prompt_via_bus(
         .await;
     }
 
-    let pending_list = bus_list_pending_approvals(&bus, &principal, &sid).await;
+    let pending_list = agent.pending().await;
     let unemitted: Vec<PendingApproval> = {
         let mut guard = emitted_approvals.lock().unwrap_or_else(|e| e.into_inner());
         pending_list
@@ -752,27 +720,6 @@ async fn bus_get_plan(
     resp.get("plan")
         .filter(|v| !v.is_null())
         .and_then(|v| serde_json::from_value::<PlanDocument>(v.clone()).ok())
-}
-
-async fn bus_list_pending_approvals(
-    bus: &HostEventBus,
-    principal: &PrincipalContext,
-    session_id: &str,
-) -> Vec<PendingApproval> {
-    if !bus.has_handler(TOPIC_AGENT_CMD_APPROVALS_LIST) {
-        return Vec::new();
-    }
-    bus.request(EventEnvelope::new(
-        TOPIC_AGENT_CMD_APPROVALS_LIST,
-        ACP_SOURCE_ID,
-        principal,
-        json!({ "session_id": session_id }),
-    ))
-    .await
-    .ok()
-    .and_then(|resp| resp.get("approvals").cloned())
-    .and_then(|v| serde_json::from_value::<Vec<PendingApproval>>(v).ok())
-    .unwrap_or_default()
 }
 
 #[cfg(test)]

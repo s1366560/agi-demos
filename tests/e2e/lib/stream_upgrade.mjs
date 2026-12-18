@@ -1,0 +1,70 @@
+// Change signed package sources only. Both versions use the same host,
+// transport, browser, model endpoint and principal.
+import assert from 'node:assert/strict';
+import {cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {REPO_ROOT} from './env.mjs';
+
+export function release(kit,id,edits,legacy) {
+  const source=join(REPO_ROOT,'plugins','agistack.'+id);
+  const dir=join(kit.stage,'release-'+id);
+  const backend=join(dir,'backend');
+  for(const part of ['locale','ui/src','backend/src']) {
+    if (!existsSync(join(source,part))) continue;
+    mkdirSync(join(dir,part),{recursive:true});
+    cpSync(join(source,part),join(dir,part),{recursive:true});
+  }
+  if (existsSync(join(dir,'ui'))) symlinkSync(join(source,'ui/node_modules'),join(dir,'ui/node_modules'),'dir');
+  const read=file=>readFileSync(join(source,file),'utf8');
+  const cargo=read('backend/Cargo.toml').replace(/path\s*=\s*"(\.\.[^"]+)"/g,(_,path)=>
+    'path = '+JSON.stringify(resolve(source,'backend',path)));
+  writeFileSync(join(backend,'Cargo.toml'),cargo+'\n[workspace]\n');
+  cpSync(join(REPO_ROOT,'Cargo.lock'),join(backend,'Cargo.lock'));
+  const manifest='agistack-plugin.toml';
+  writeFileSync(join(dir,manifest),read(manifest));
+  const pack=version=>kit.pack(id,dir,{cacheKey:id+'-'+version});
+  const one=pack(1);
+  const version=read(manifest).replace(/^(version = "\d+\.\d+\.)(\d+)"/m,
+    (_,base,n)=>base+(Number(n)+1)+'"');
+  assert.notEqual(version,read(manifest));
+  writeFileSync(join(dir,manifest),version);
+  for (const [file,before,after] of edits) {
+    const updated=read(file).replace(before,after);
+    assert.notEqual(updated,read(file),'Missing test variant in '+file);
+    writeFileSync(join(dir,file),updated);
+  }
+  const two=pack(2);
+  if(!legacy) return [one,two];
+  // Reproduce the pre-stream delegation ABI with the current SDK.
+  for (const [file] of edits) writeFileSync(join(dir,file),read(file));
+  const [name,old]={
+    'agent-runtime':['AgentRuntimeGuest','0.2.5'],
+    'llm-router':['LlmRouterGuest','0.2.4'],
+    'skills-rules':['SkillsRulesGuest','0.2.3'],
+    'bot':['BotGuest','0.2.3'],
+    'bot-agent-bridge':['AgentBridgeGuest','0.2.2'],
+    'bot-acp':['AcpBridgeGuest','0.2.2'],
+  }[id];
+  let previous=read(manifest).replace('parallel = true\n','').replace(/^version = ".+"$/m,'version = "'+old+'"');
+  if (id==='skills-rules'){
+    previous=previous.replace(/^    "ui:.+",$\n/gm,'').replace(/\[\[ui.slots\]\][\s\S]*$/,'[assets]\n');
+  }
+  writeFileSync(join(dir,manifest),previous);
+  writeFileSync(join(backend,'src/guest.rs'),
+    'agistack_plugin_sdk::delegate_service!('+name+', '+name+'Factory, "'+id+'");\n');
+  return [one,two,pack('legacy')];
+}
+
+export async function streamPackages(kit,{legacy=false}={}) {
+  const [model1,model2,oldModel]=release(kit,'llm-router',[
+    ['backend/src/protocol.rs',/body\["stream_options"\]\s*=\s*json!\(\{"include_usage":\s*true\}\);/,
+      '$&\n        body["store"] = json!(false);'],
+    ['ui/src/composer/ModelSelector.tsx','<Icon size={13}','<Icon size={18}'],
+  ],legacy);
+  const [agent1,agent2,oldAgent]=release(kit,'agent-runtime',[
+    ['backend/src/policy.rs','const USER_MESSAGE_PREFIX: &str = "";','const USER_MESSAGE_PREFIX: &str = "[V2] ";'],
+    ['ui/src/ChatWorkbench.tsx','<div className="chat-topbar-right">',
+      '<div className="chat-topbar-right" style={{flexDirection:"row-reverse"}}>'],
+  ],legacy);
+  return {model1,model2,agent1,agent2,oldModel,oldAgent};
+}

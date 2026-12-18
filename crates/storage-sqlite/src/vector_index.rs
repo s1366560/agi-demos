@@ -99,32 +99,18 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 
 #[async_trait]
 impl VectorIndexPort for SqliteVectorIndex {
+    async fn upsert_if_current(
+        &self,
+        project_id: &str,
+        id: &str,
+        revision: &str,
+        vector: &[f32],
+    ) -> CoreResult<bool> {
+        self.persist(project_id, id, vector, Some(revision)).await
+    }
+
     async fn upsert(&self, project_id: &str, id: &str, vector: &[f32]) -> CoreResult<()> {
-        let project_id = project_id.to_string();
-        let id = id.to_string();
-        let vec_owned = vector.to_vec();
-        self.db
-            .write_async(move |conn| {
-                let raw = serde_json::to_string(&vec_owned)
-                    .map_err(|e| CoreError::Vector(e.to_string()))?;
-                let dims = i64::try_from(vec_owned.len()).unwrap_or(0);
-                let blob = encode_f32_le(&vec_owned);
-                let now_ms = unix_epoch_ms();
-                conn.execute(
-                    "INSERT INTO memory_vectors
-                        (project_id, item_id, vector_json, dimensions, updated_at_ms, vector_blob)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(project_id, item_id) DO UPDATE SET
-                       vector_json = excluded.vector_json,
-                       dimensions = excluded.dimensions,
-                       updated_at_ms = excluded.updated_at_ms,
-                       vector_blob = excluded.vector_blob",
-                    params![project_id, id, raw, dims, now_ms, blob],
-                )
-                .map_err(|e| CoreError::Vector(e.to_string()))?;
-                Ok(())
-            })
-            .await
+        self.persist(project_id, id, vector, None).await.map(|_| ())
     }
 
     async fn query(&self, project_id: &str, vector: &[f32], k: usize) -> CoreResult<Vec<ScoredId>> {
@@ -188,6 +174,49 @@ impl VectorIndexPort for SqliteVectorIndex {
                 )
                 .map_err(|e| CoreError::Vector(e.to_string()))?;
                 Ok(())
+            })
+            .await
+    }
+}
+
+impl SqliteVectorIndex {
+    async fn persist(
+        &self,
+        project_id: &str,
+        id: &str,
+        vector: &[f32],
+        revision: Option<&str>,
+    ) -> CoreResult<bool> {
+        let revision = revision.map(str::to_string);
+        let project_id = project_id.to_string();
+        let id = id.to_string();
+        let vec_owned = vector.to_vec();
+        self.db
+            .write_async(move |conn| {
+                let raw = serde_json::to_string(&vec_owned)
+                    .map_err(|e| CoreError::Vector(e.to_string()))?;
+                let dims = i64::try_from(vec_owned.len()).unwrap_or(0);
+                let blob = encode_f32_le(&vec_owned);
+                let now_ms = unix_epoch_ms();
+                let result = conn
+                    .execute(
+                        "INSERT INTO memory_vectors
+                        (project_id, item_id, vector_json, dimensions, updated_at_ms, vector_blob)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                     WHERE ?7 IS NULL OR EXISTS (
+                        SELECT 1 FROM memories WHERE project_id=?1 AND id=?2
+                         AND json_extract(payload_json,'$._memory_revision')=?7
+                         AND json_extract(payload_json,'$.status')='active'
+                     )
+                     ON CONFLICT(project_id, item_id) DO UPDATE SET
+                       vector_json = excluded.vector_json,
+                       dimensions = excluded.dimensions,
+                       updated_at_ms = excluded.updated_at_ms,
+                       vector_blob = excluded.vector_blob",
+                        params![project_id, id, raw, dims, now_ms, blob, revision],
+                    )
+                    .map_err(|e| CoreError::Vector(e.to_string()))?;
+                Ok(result == 1)
             })
             .await
     }

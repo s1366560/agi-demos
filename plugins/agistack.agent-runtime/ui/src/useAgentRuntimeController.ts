@@ -201,19 +201,23 @@ export function useAgentRuntimeController(
     [client, setApprovals],
   );
 
+  // Optional session providers rotate independently of the socket. Capture
+  // their current callbacks at the time of hydration, not at connection time.
+  const refreshPorts = useRef(refreshByTool);
+  refreshPorts.current = refreshByTool;
   const hydrateAuxState = useCallback(
     async (sessionId: string) => {
       const epoch = getSessionStoreResetEpoch();
       const [approvals, attachments] = await Promise.all([
         client.listApprovals(sessionId).catch(() => null),
         client.listSessionAttachments(sessionId).catch(() => null),
-        ...Array.from(new Set(refreshByTool.values()), refresh => refresh(sessionId)),
+        ...Array.from(new Set(refreshPorts.current.values()), refresh => refresh(sessionId)),
       ]);
       if (epoch !== getSessionStoreResetEpoch()) return;
       if (approvals) setApprovals(sessionId, approvals);
       if (attachments) setSessionAttachments(sessionId, attachments);
     },
-    [client, refreshByTool, setApprovals, setSessionAttachments],
+    [client, setApprovals, setSessionAttachments],
   );
 
   const selectAndHydrate = useCallback(

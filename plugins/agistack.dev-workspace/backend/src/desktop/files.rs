@@ -100,8 +100,10 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                     let api = api.clone();
                     async move {
                         let path = req.query_param("path");
-                        let show_hidden =
-                            matches!(req.query_param("show_hidden"), Some("1" | "true" | "yes"));
+                        let (_, show_hidden) = match crate::adapter::query(&api, &req).await {
+                            Ok(value) => value,
+                            Err(error) => return error,
+                        };
                         let selected = req.query_param("folder_root");
                         let restricted = req.query_param("session_id").is_some()
                             || req.query_param("selection").is_some();
@@ -155,14 +157,19 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
         {
             let state = self.state.clone();
             let serial = self.mutations.clone();
+            let api = host.clone();
             host.routes_register(
                 "POST",
                 "/fs/mkdir",
                 route_handler(move |req| {
                     let state = state.clone();
                     let serial = serial.clone();
+                    let api = api.clone();
                     async move {
                         let _lock = serial.lock().await;
+                        if !api.is_current() {
+                            return PluginHttpResponse::error(409, "workspace replaced");
+                        }
                         let body: CreateDirectoryRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -268,18 +275,23 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
         {
             let state = self.state.clone();
             let serial = self.mutations.clone();
+            let api = host.clone();
             host.routes_register(
                 "POST",
                 "/worktrees",
                 route_handler(move |req| {
                     let state = state.clone();
                     let serial = serial.clone();
+                    let api = api.clone();
                     async move {
                         let body: CreateWorktreeRequest = match req.json_body() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let _lock = serial.lock().await;
+                        if !api.is_current() {
+                            return PluginHttpResponse::error(409, "workspace replaced");
+                        }
                         if body.mode.is_some()
                             && (body.folder_root.is_none() || body.revision.is_none())
                         {
@@ -315,18 +327,23 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
         {
             let state = self.state.clone();
             let serial = self.mutations.clone();
+            let api = host.clone();
             host.routes_register(
                 "DELETE",
                 "/worktrees",
                 route_handler(move |req| {
                     let state = state.clone();
                     let serial = serial.clone();
+                    let api = api.clone();
                     async move {
                         let path = req.query_param("path").unwrap_or("").trim().to_string();
                         if path.is_empty() {
                             return PluginHttpResponse::error(400, "missing path query param");
                         }
                         let _lock = serial.lock().await;
+                        if !api.is_current() {
+                            return PluginHttpResponse::error(409, "workspace replaced");
+                        }
                         let revision = req.query_param("revision").map(|r| r.parse().unwrap_or(0));
                         let root = match select_root(
                             &state,

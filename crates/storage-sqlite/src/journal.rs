@@ -142,6 +142,11 @@ impl ScopedJournalPort for SqliteJournal {
         self.0.write_async(move|db|{
             let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
             check(&k)?;
+            if let Some(ticket)=&b.publication {
+                let valid=tx.query_row("SELECT rev FROM plugin_journal_state WHERE plugin_id=?1 AND tenant='' AND owner='' AND body=?2",
+                    params![ticket.namespace(),ticket.code()],|r|r.get::<_,i64>(0)).optional().map_err(db_error)?;
+                if valid!=Some(ticket.revision()){return Err(CoreError::Storage("worker publication changed".into()));}
+            }
             let changed=if b.expected_revision==0 {
                 tx.execute("INSERT INTO plugin_journal_state(plugin_id,tenant,owner,rev,due,body) VALUES (?1,?2,?3,1,?4,?5)
                     ON CONFLICT(plugin_id,tenant,owner) DO NOTHING", params![k.plugin,k.tenant,k.user,b.due,b.body])

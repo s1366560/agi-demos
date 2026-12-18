@@ -1,24 +1,34 @@
 //! Concurrent multiplexed stdio MCP client with background reader dispatch and
 //! live `notifications/tools/list_changed` change counter.
 
-use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::pending::Pending;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::protocol::{parse_rpc_result, McpError, McpToolInfo, MCP_PROTOCOL_VERSION};
 
-type PendingMap = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, McpError>>>>>;
+/// Hash only a regular file selected by absolute path. In particular a
+/// symlink cannot stand in for an approved private executable.
+pub fn program_sha256(path: &std::path::Path) -> Result<String, McpError> {
+    use sha2::{Digest, Sha256};
+    if !path.is_absolute() || path.is_symlink() || !path.is_file() {
+        return Err(McpError::Disconnected("invalid sidecar executable".into()));
+    }
+    let mut digest = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
 
 pub struct StdioMcpClient {
-    stdin: Arc<Mutex<ChildStdin>>,
-    pending: PendingMap,
+    tx: mpsc::Sender<String>,
+    pending: Pending,
     next_id: AtomicI64,
     call_timeout: Duration,
     tools_changed_rx: watch::Receiver<u64>,
@@ -32,6 +42,17 @@ impl StdioMcpClient {
         env: &std::collections::BTreeMap<String, String>,
         cwd: Option<&str>,
         call_timeout_ms: u64,
+    ) -> Result<Self, McpError> {
+        Self::connect_verified(command, args, env, cwd, call_timeout_ms, None).await
+    }
+
+    pub(crate) async fn connect_verified(
+        command: &str,
+        args: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+        cwd: Option<&str>,
+        call_timeout_ms: u64,
+        expected: Option<&str>,
     ) -> Result<Self, McpError> {
         let mut cmd = Command::new(command);
         // Do not inherit the host vault bootstrap, desktop IPC secret or API keys.
@@ -65,6 +86,12 @@ impl StdioMcpClient {
             cmd.envs(env);
         }
 
+        // Repeat at every spawn, including a reconnect in a new MCP instance.
+        if let Some(expected) = expected {
+            if program_sha256(std::path::Path::new(command))? != expected {
+                return Err(McpError::Disconnected("sidecar executable changed".into()));
+            }
+        }
         let mut child = cmd.spawn()?;
         let stdin = child
             .stdin
@@ -75,11 +102,26 @@ impl StdioMcpClient {
             .take()
             .ok_or_else(|| McpError::Disconnected("missing child stdout".into()))?;
 
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending = Pending::default();
+        // Write complete frames from a transport-owned task. Dropping the
+        // caller during a partial write must not corrupt the next frame.
+        let (tx, mut outgoing) = mpsc::channel::<String>(64);
+        let writer_pending = pending.clone();
+        tokio::spawn(async move {
+            let mut stdin = stdin;
+            while let Some(mut frame) = outgoing.recv().await {
+                frame.push('\n');
+                if stdin.write_all(frame.as_bytes()).await.is_err() || stdin.flush().await.is_err()
+                {
+                    writer_pending.close();
+                    break;
+                }
+            }
+        });
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let change_counter = Arc::new(AtomicU64::new(0));
 
-        let reader_pending = Arc::clone(&pending);
+        let reader_pending = pending.clone();
         let reader_counter = Arc::clone(&change_counter);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -92,9 +134,7 @@ impl StdioMcpClient {
                     continue;
                 };
                 if let Some(id) = msg.get("id").and_then(Value::as_i64) {
-                    if let Some(tx) = reader_pending.lock().await.remove(&id) {
-                        let _ = tx.send(parse_rpc_result(&msg));
-                    }
+                    reader_pending.resolve(id, parse_rpc_result(&msg));
                 } else if msg.get("method").and_then(Value::as_str)
                     == Some("notifications/tools/list_changed")
                 {
@@ -102,14 +142,11 @@ impl StdioMcpClient {
                     let _ = changed_tx.send(next);
                 }
             }
-            let mut guard = reader_pending.lock().await;
-            for (_, tx) in guard.drain() {
-                let _ = tx.send(Err(McpError::Disconnected("stdio server exited".into())));
-            }
+            reader_pending.close();
         });
 
         let client = Self {
-            stdin: Arc::new(Mutex::new(stdin)),
+            tx,
             pending,
             next_id: AtomicI64::new(1),
             call_timeout: Duration::from_millis(call_timeout_ms.max(100)),
@@ -148,50 +185,18 @@ impl StdioMcpClient {
             "method": method,
             "params": params,
         }))?;
-        let mut stdin = self.stdin.lock().await;
-        stdin.write_all(payload.as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
-        stdin.flush().await?;
-        Ok(())
+        self.tx
+            .send(payload)
+            .await
+            .map_err(|_| McpError::Disconnected("stdio writer closed".into()))
     }
 
     /// Issue a concurrent JSON-RPC request multiplexed by `id`.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-
-        let payload = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
-
-        {
-            let mut stdin = self.stdin.lock().await;
-            if let Err(err) = stdin.write_all(payload.as_bytes()).await {
-                self.pending.lock().await.remove(&id);
-                return Err(err.into());
-            }
-            if let Err(err) = stdin.write_all(b"\n").await {
-                self.pending.lock().await.remove(&id);
-                return Err(err.into());
-            }
-            if let Err(err) = stdin.flush().await {
-                self.pending.lock().await.remove(&id);
-                return Err(err.into());
-            }
-        }
-
-        match tokio::time::timeout(self.call_timeout, rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(McpError::Disconnected("response channel closed".into())),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(McpError::TimedOut(self.call_timeout.as_millis() as u64))
-            }
-        }
+        self.pending
+            .request(&self.tx, id, method, params, self.call_timeout)
+            .await
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>, McpError> {
@@ -209,5 +214,41 @@ impl StdioMcpClient {
             }),
         )
         .await
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn changed_program_is_refused_before_any_side_effect() {
+        let base = std::env::temp_dir().join(format!(
+            "agi-mcp-sidecar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let program = base.join("agent");
+        std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+        let approved = program_sha256(&program).unwrap();
+        std::fs::write(&program, b"#!/bin/sh\ntouch changed\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = StdioMcpClient::connect_verified(
+            program.to_str().unwrap(),
+            &[],
+            &Default::default(),
+            base.to_str(),
+            1000,
+            Some(&approved),
+        )
+        .await;
+        assert!(matches!(result, Err(McpError::Disconnected(_))));
+        assert!(!base.join("changed").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

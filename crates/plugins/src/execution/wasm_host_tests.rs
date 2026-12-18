@@ -92,6 +92,7 @@ async fn executes_wasm_tool_route_and_event_with_live_config() {
     .unwrap();
 
     let spec = PluginRuntimeSpec {
+        parallel: false,
         bytecode_entry: None,
         kind: PluginRuntimeKind::WasmJs,
         entry: Some("index.js".into()),
@@ -238,6 +239,7 @@ async fn wasm_host_api_enforces_capabilities_tenant_isolation_and_blocks_bridge_
     kernel.attach_secret_port(Arc::new(InMemorySecretPort::default()));
 
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        replacing: false,
         signed_js: None,
         compiled: None,
         package_dir: dir.clone(),
@@ -392,6 +394,7 @@ async fn wasm_prelude_isolates_globals_lexical_scope_and_resists_prototype_tampe
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        replacing: false,
         signed_js: None,
         compiled: None,
         package_dir: dir.clone(),

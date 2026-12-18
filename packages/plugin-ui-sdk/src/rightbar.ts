@@ -66,5 +66,9 @@ export interface RightbarLayoutProps {
   overlay: HTMLElement | null;
   bind: (navigation: RightbarNavigation) => () => void;
   present: (state: RightbarPresentation) => void;
+  /** Closing a task is distinct from detaching or hiding a React tree. */
+  onTabClosed?: (entryId: string, tabId: string) => void;
+  /** Explicitly reopen this window's layout after closing its active panels. */
+  usePublishedLayout?: () => Promise<void>;
   renderTab: (entryId: string, props: RightbarTabProps, surface?: 'body' | 'title' | 'guide') => ReactNode;
 }

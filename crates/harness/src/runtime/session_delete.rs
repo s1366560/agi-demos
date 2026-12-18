@@ -49,7 +49,7 @@ impl HarnessRuntime {
             let principal = crate::event_bridge::session_tool_principal(&normalized, session_id);
             let env = agistack_runtime::EventEnvelope::new(
                 crate::event_contracts::TOPIC_AGENT_SESSION_DELETED,
-                "agistack.agent-runtime",
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
                 &principal,
                 serde_json::json!({
                     "session_id": session_id,

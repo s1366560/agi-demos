@@ -120,6 +120,8 @@ async function installPanels(page, api, packages) {
     await menu.click();
     const panel = nav.locator('.session-action-panel');
     await panel.waitFor();
+    await waitUntil(async () => await panel.evaluate(el => getComputedStyle(el).position) === 'fixed',
+      { label: 'signed session menu stylesheet' });
     assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });

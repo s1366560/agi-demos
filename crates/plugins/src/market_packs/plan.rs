@@ -10,7 +10,7 @@ pub(super) struct Resolved {
     pub sources: BTreeMap<String, Source>,
 }
 
-fn provides(m: &PluginManifestV2, target: &str) -> bool {
+pub(crate) fn provides(m: &PluginManifestV2, target: &str) -> bool {
     if is_valid_plugin_id(target) {
         return m.id == target;
     }

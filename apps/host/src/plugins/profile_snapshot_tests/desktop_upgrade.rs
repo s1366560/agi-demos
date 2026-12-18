@@ -15,6 +15,7 @@ const CONTROL: &str = "event:request:agent.execution.control";
 pub(super) fn local_agent_manifest() -> PluginManifestV2 {
     let mut agent = agistack_agent_runtime::manifest();
     agent.version = "0.2.5".into();
+    agent.runtime.parallel = false;
     agent
         .permissions
         .required
@@ -54,6 +55,9 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     let mut agent = local_agent_manifest();
     kernel.preflight_guest_service(&agent).unwrap();
     let mut invalid = agent.clone();
+    invalid.runtime.parallel = true;
+    assert!(kernel.preflight_guest_service(&invalid).is_err());
+    invalid = agent.clone();
     invalid.routes[0].permission = None;
     assert!(kernel.preflight_guest_service(&invalid).is_err());
     invalid = agent.clone();
@@ -109,6 +113,8 @@ async fn desktop_upgrade_accepts_only_the_old_empty_workspace_schema() {
     let mut workspace = agistack_dev_workspace::build_manifest();
     workspace.version = "0.2.3-local.1".into();
     workspace.settings.schema = Some(json!({"type":"object","properties":{}}));
+    assert!(kernel.preflight_guest_service(&workspace).is_err());
+    workspace.runtime.parallel = false;
     kernel.preflight_guest_service(&workspace).unwrap();
     workspace.settings.schema =
         Some(json!({"type":"object","properties":{"path":{"type":"string"}}}));

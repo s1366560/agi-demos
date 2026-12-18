@@ -167,6 +167,9 @@ fn default_tool_schema() -> Value {
 )]
 pub struct PluginRuntimeSpec {
     pub kind: PluginRuntimeKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub parallel: bool,
     #[serde(default)]
     pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,6 +581,7 @@ impl PluginManifestV2 {
             listed_by_default: true,
             compatibility: PluginCompatibilitySpec::default(),
             runtime: PluginRuntimeSpec {
+                parallel: false,
                 bytecode_entry: None,
                 kind,
                 entry: None,
@@ -657,6 +661,9 @@ impl PluginManifestV2 {
                 return Err("wasm_module requires Schema 2.1 and a relative .wasm entry".into());
             }
         }
+        if self.runtime.parallel && self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1 {
+            return Err("runtime.parallel requires Schema 2.1".into());
+        }
         if self.multi_instance && self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1 {
             return Err("multi_instance requires Schema 2.1".into());
         }
@@ -668,6 +675,20 @@ impl PluginManifestV2 {
         }
         if self.version.trim().is_empty() {
             return Err("plugin version must not be empty".into());
+        }
+        // The runtime defaults omitted flags. A mistyped flag must never
+        // weaken readiness checks or discard the workspace binding.
+        for (index, server) in self.runtime.mcp_servers.iter().enumerate() {
+            let Some(fields) = server.as_object() else {
+                return Err(format!("runtime.mcp_servers[{index}] must be an object"));
+            };
+            for flag in ["required", "enabled", "workspace_snapshot"] {
+                if fields.get(flag).is_some_and(|value| !value.is_boolean()) {
+                    return Err(format!(
+                        "runtime.mcp_servers[{index}].{flag} must be a boolean"
+                    ));
+                }
+            }
         }
         if let Some(bytes) = self.runtime.limits.max_memory_bytes {
             if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1

@@ -137,6 +137,7 @@ mod tests {
         let mut request = InputFence {
             message_id: "run",
             session_created_at_ms: 1,
+            sender: None,
             authorized: &|| true,
         };
         queue.open(Some(&request), &cancel);
@@ -156,6 +157,7 @@ mod tests {
         let mut fence = InputFence {
             message_id: "run-1",
             session_created_at_ms: 1,
+            sender: None,
             authorized: &|| true,
         };
         queue.open(Some(&fence), &cancel);
@@ -163,6 +165,7 @@ mod tests {
             let request = InputFence {
                 message_id: run,
                 session_created_at_ms: 1,
+                sender: None,
                 authorized: &|| true,
             };
             queue.request(&request, "one", proof, Some("More"))

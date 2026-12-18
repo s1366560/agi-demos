@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { createPluginUiSdk } from '../../host/PluginUiSdk';
 import { recoveryStore } from '@/host/useRecoveryStore';
-import { RecoveryProvider } from '@/plugins/packages/RecoveryProvider';
+import { RecoveryProvider } from '@/integration/RecoveryProvider';
 import { draftBot } from '@agistack/bot-ui/testing';
 import BotWorkspace from '@agistack/bot-ui';
 import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';

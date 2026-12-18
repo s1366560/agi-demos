@@ -25,7 +25,7 @@ test.before(() => {
 });
 
 const id = 'browser.demo';
-const webDist = path.join(REPO_ROOT, 'apps/web/dist');
+const webDist = process.env.AGISTACK_WEB_DIST ?? path.join(REPO_ROOT, 'apps/web/dist');
 
 // The desktop seed and Cloud login must use the same isolated model as the UI.
 function localModelEnv() {

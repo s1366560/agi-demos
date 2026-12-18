@@ -1,4 +1,8 @@
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
+import { useMemo } from 'react';
+import { useI18n } from '@agistack/plugin-ui-sdk';
+import { AttachmentUrlProvider } from '@agistack/ui-primitives';
+import { protectedAttachments } from './media';
 import { ChatWorkbench } from './ChatWorkbench';
 import { useAgentRuntime } from './AgentRuntimeContext';
 import { useAgentPorts } from './ports';
@@ -6,7 +10,10 @@ import { useAgentPorts } from './ports';
 export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.Element {
   const agentRuntime = useAgentRuntime();
   const workspace = useAgentPorts().workspace;
-  return (
+  const error = useI18n().t('timeline.downloadFailed');
+  const source = useMemo(() => sdk.routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt'
+    ? protectedAttachments(sdk,error) : (id:string)=>sdk.routes.url('/attachments/'+encodeURIComponent(id)),[sdk,error]);
+  return <AttachmentUrlProvider value={source}>
     <ChatWorkbench
       sdk={sdk}
       onSend={agentRuntime.handleSendMessage}
@@ -31,5 +38,5 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       onToggleRightbar={host.onToggleRightbar}
       onToggleBottom={host.onToggleBottom}
     />
-  );
+  </AttachmentUrlProvider>;
 }

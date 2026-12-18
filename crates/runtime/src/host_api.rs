@@ -9,8 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 mod lifecycle;
+mod policy_runs;
 use crate::registry::Registry;
+pub(crate) use lifecycle::release_retired;
 pub use lifecycle::{LifecycleBatch, LifecycleView};
+pub use policy_runs::PolicyRunGuard;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -45,6 +48,7 @@ pub struct HostKernel {
     pub(crate) services: crate::scoped_api::service::Services,
     scope: ScopePath,
     lifecycle: Arc<Mutex<Option<lifecycle::Pending>>>,
+    policy_runs: policy_runs::Admissions,
     context: Context,
     events: HostEventBus,
     routes: HostRouteRegistry,
@@ -53,6 +57,7 @@ pub struct HostKernel {
     active_manifests: Arc<Registry<BTreeMap<String, PluginManifestV2>>>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
+    pub(crate) session_artifacts: Arc<std::sync::OnceLock<Arc<dyn crate::SessionArtifactPort>>>,
     pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
     active_model: Arc<Registry<Option<HostModelBinding>>>,
@@ -77,21 +82,26 @@ impl HostKernel {
     }
 
     pub fn from_context(context: Context) -> Self {
+        let active_model = Arc::new(Registry::default());
+        let mut events = HostEventBus::new();
+        events.model_source = Arc::downgrade(&active_model);
         Self {
             services: Default::default(),
             scope: ScopePath::Global,
             lifecycle: Default::default(),
+            policy_runs: Default::default(),
             context,
-            events: HostEventBus::new(),
+            events,
             routes: HostRouteRegistry::new(),
             ws_routes: HostWsRouteRegistry::new(),
             permissions: PermissionGrantTable::new(),
             active_manifests: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
+            session_artifacts: Default::default(),
             journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
-            active_model: Default::default(),
+            active_model,
             active_sandbox_provider: Default::default(),
         }
     }
@@ -259,6 +269,26 @@ impl HostKernel {
         let binding = self.active_model_binding()?;
         let typed = binding.downcast::<T>()?;
         Some((binding.metadata, typed))
+    }
+
+    /// Resolves the binding admitted with this turn. Revocations always
+    /// consult live authority, even while an older stream is draining.
+    pub fn execution_model_handle<T: Send + Sync + 'static>(
+        &self,
+    ) -> Option<(HostModelMetadata, Arc<T>)> {
+        if self.scope != ScopePath::Global {
+            return None;
+        }
+        let binding = self
+            .events
+            .execution_model()
+            .unwrap_or_else(|| self.active_model_binding())?;
+        let tenant = self.events.execution_tenant().unwrap_or_else(|| "*".into());
+        self.permissions
+            .check_plugin_capability(&binding.metadata.owner_plugin, &tenant, "llm:bind")
+            .ok()?;
+        let handle = binding.downcast::<T>()?;
+        Some((binding.metadata, handle))
     }
 
     /// Clear the active model binding if it is owned by `plugin_id`.
@@ -434,21 +464,31 @@ impl HostKernel {
         };
         let fiber = self.transition(self.context.mount(adapter)).await?;
 
-        let principal = PrincipalContext::system();
-        let mut activated_env = EventEnvelope::new(
+        let activated_env = EventEnvelope::new(
             "host.plugin.activated",
             "host",
-            &principal,
+            &self.lifecycle_principal(),
             json!({
                 "plugin_id": manifest.id,
                 "version": manifest.version,
                 "runtime_kind": manifest.runtime.kind.as_str(),
             }),
         );
-        activated_env.tenant_id = self.scope.tenant_id().unwrap_or("*").into();
         self.announce(&manifest.id, activated_env).await;
 
         Ok(fiber)
+    }
+
+    // The desktop authority is local to the system tenant. Its subscribers
+    // must be able to request a fresh snapshot within the same execution.
+    fn lifecycle_principal(&self) -> PrincipalContext {
+        let mut principal = PrincipalContext::system();
+        if let Some(tenant) = self.scope.tenant_id() {
+            principal.tenant_id = tenant.to_owned();
+        } else if self.context.label() != "desktop" {
+            principal.tenant_id = "*".into();
+        }
+        principal
     }
 
     /// Unload a plugin honoring pure dependency-graph integrity (zero privileged plugins).
@@ -460,15 +500,14 @@ impl HostKernel {
         let unloaded = self
             .transition(self.context.unload_plugin_checked(plugin_id, cascade))
             .await?;
-        let principal = PrincipalContext::system();
+        let principal = self.lifecycle_principal();
         for id in &unloaded {
-            let mut deactivated_env = EventEnvelope::new(
+            let deactivated_env = EventEnvelope::new(
                 "host.plugin.deactivated",
                 "host",
                 &principal,
                 json!({ "plugin_id": id }),
             );
-            deactivated_env.tenant_id = self.scope.tenant_id().unwrap_or("*").into();
             self.announce(id, deactivated_env).await;
         }
         Ok(unloaded)
@@ -487,6 +526,15 @@ impl HostKernel {
 pub trait PluginFactory: Send + Sync {
     fn manifest(&self) -> PluginManifestV2;
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin>;
+    /// A durable run may resume a pure policy from the other signed slot.
+    fn retains_policy(&self) -> bool {
+        false
+    }
+    fn policy_in_use(&self, _artifact: &str) -> RuntimeResult<bool> {
+        Err(RuntimeError::Other(
+            "durable policy registry unavailable".into(),
+        ))
+    }
     /// The portable contract before applying platform-specific restrictions.
     fn guest_contract(&self) -> PluginManifestV2 {
         self.manifest()
@@ -667,6 +715,10 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             kernel: self.kernel.clone(),
         };
 
+        self.kernel
+            .context()
+            .plugin_registry()
+            .attach_effects(&plugin_id, ctx.effects());
         self.plugin.activate(&scoped_api).await?;
 
         // Track active manifest (removed automatically when Fiber EffectStack disposes).

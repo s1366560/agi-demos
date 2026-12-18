@@ -3,7 +3,7 @@
 //! open database transaction during inference or external calls.
 use crate::{Account, Owner, Result};
 use agistack_runtime::journal::{
-    DueCursor, JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
+    DueCursor, JournalBatch, JournalEntry, JournalPublication, JournalQuery, ScopedJournal,
 };
 
 #[path = "unread.rs"]
@@ -130,23 +130,53 @@ impl Account {
 }
 
 #[derive(Clone)]
-pub struct Store(ScopedJournal, wakeups::Wakeups);
+pub struct Store(ScopedJournal, wakeups::Wakeups, Option<Admission>);
+
+use std::sync::Arc;
+#[derive(Clone)]
+struct Admission {
+    ticket: JournalPublication,
+    ports: Arc<dyn crate::Ports>,
+}
 
 fn sql<E>(_error: E) -> String {
     tracing::warn!(code = "STORAGE_UNAVAILABLE", "Bot storage failure");
     "storage unavailable".into()
 }
 impl Store {
+    pub(super) async fn publish(
+        &self,
+        code: &str,
+        previous: Option<&JournalPublication>,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<JournalPublication> {
+        self.0
+            .publish_worker(code, previous, current)
+            .await
+            .map_err(|_| "worker publication unavailable".into())
+    }
+    pub(super) fn claiming(
+        &self,
+        ticket: JournalPublication,
+        ports: Arc<dyn crate::Ports>,
+    ) -> Self {
+        Self(
+            self.0.clone(),
+            self.1.clone(),
+            Some(Admission { ticket, ports }),
+        )
+    }
+
     pub(super) fn shared_scheduling(&self) -> bool {
         self.0.shared_scheduling()
     }
 
     pub fn new(journal: ScopedJournal) -> Self {
-        Self(journal, wakeups::Wakeups::default())
+        Self(journal, wakeups::Wakeups::default(), None)
     }
 
     pub(super) fn with_journal(&self, store: Self) -> Self {
-        Self(store.0, self.1.clone())
+        Self(store.0, self.1.clone(), None)
     }
 
     pub(crate) async fn due(
@@ -164,7 +194,7 @@ impl Store {
                             tenant: k.tenant,
                             user: k.user,
                         },
-                        Self(j, self.1.clone()),
+                        Self(j, self.1.clone(), None),
                     )
                 })
                 .collect(),
@@ -345,6 +375,7 @@ impl Store {
             a.unread = Some(unread);
             let batch = JournalBatch {
                 expected_revision: rev,
+                publication: None,
                 expires_at,
                 trim: seen
                     .into_iter()
@@ -363,12 +394,25 @@ impl Store {
                     .collect(),
                 body: serde_json::to_string(&a).map_err(sql)?,
             };
-            if self
-                .0
-                .compare_and_append(&key.tenant, &key.user, batch)
-                .await
-                .map_err(sql)?
-            {
+            let committed = if let Some(admission) = &self.2 {
+                let ports = admission.ports.clone();
+                self.0
+                    .commit_claim(
+                        &key.tenant,
+                        &key.user,
+                        batch,
+                        &admission.ticket,
+                        Arc::new(move || ports.is_current()),
+                    )
+                    .await
+                    .map_err(|_| "claim unavailable")?
+            } else {
+                self.0
+                    .compare_and_append(&key.tenant, &key.user, batch)
+                    .await
+                    .map_err(sql)?
+            };
+            if committed {
                 if a.seq >= before {
                     self.1.publish(key);
                 }

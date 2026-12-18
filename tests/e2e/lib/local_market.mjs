@@ -41,5 +41,5 @@ type = "string"
     `);
     kit.cli('publish', src, '--key', join(kit.stage, 'publisher.key'), '--target', 'dir://' + archives);
   };
-  return { kit, archives, publish, webDist: join(REPO_ROOT, 'apps/web/dist') };
+  return { kit, archives, publish, webDist: process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist') };
 }

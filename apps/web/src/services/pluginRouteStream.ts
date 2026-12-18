@@ -59,10 +59,10 @@ async function* readSseResponse<T>(
 
 /** Read a scoped POST SSE response lazily. Do not retry POSTs or replay across accounts. */
 export function pluginRouteStream<T>(
-  pluginId: string, path: string, body: unknown, signal?: AbortSignal, generation?: string,
+  pluginId: string, path: string, body: unknown, signal?: AbortSignal, generation?: string, lease?: string,
 ): AsyncGenerator<T> {
   return readSseResponse<T>(
-    (innerSignal) => requestPluginStream(pluginId, path, body, innerSignal, generation),
+    (innerSignal) => requestPluginStream(pluginId, path, body, innerSignal, generation, lease),
     signal,
   );
 }
@@ -73,9 +73,10 @@ export function pluginRouteEventSource<T>(
   path: string,
   options?: { signal?: AbortSignal; lastEventId?: string },
   generation?: string,
+  lease?: string,
 ): AsyncGenerator<T> {
   return readSseResponse<T>(
-    (innerSignal) => requestPluginEventSource(pluginId, path, innerSignal, generation, options?.lastEventId),
+    (innerSignal) => requestPluginEventSource(pluginId, path, innerSignal, generation, options?.lastEventId, lease),
     options?.signal,
   );
 }

@@ -6,15 +6,67 @@ import {readFileSync, writeFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {signedPackages} from './lib/signed_packages.mjs';
+import {release} from './lib/stream_upgrade.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {assertBinaryExists,DEFAULT_TIMEOUT_MS,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
-import {startCloudWithSuperadmin, provisionTenantActors} from './lib/scenario_helpers.mjs';
+import {startCloudWithSuperadmin, provisionTenantActors, installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
 
 const agent = '/api/v1/p/agistack.agent-runtime';
 const llm = '/api/v1/p/agistack.llm-router';
 const message = 'package-turn-42';
 const local = {provider_id: 'local', model: 'echo', activate: true};
+
+test('signed observability changes the token summary independently of the Agent',async t=>{
+  const kit=signedPackages();
+  const mock=await startMockLlm();
+  let host;
+  t.after(async()=>{await host?.stop();await mock.close();kit.cleanup();});
+  const [first,next]=release(kit,'observability',[
+    ['backend/src/lib.rs',/host\.events_request\(TOPIC_AGENT_TELEMETRY_SUMMARY, json!\(\{\}\)\)\s*\.await\?/,
+      `let mut summary = $&;
+       let total = summary["prompt_tokens"].as_u64().unwrap_or_default()
+           + summary["completion_tokens"].as_u64().unwrap_or_default();
+       summary["total_tokens"] = json!(total);
+       summary`],
+  ],false);
+  host=await startHost(kit.options);
+  const pid=host.child.pid;
+  await kit.install(host,['llm-router','agent-runtime']);
+  await host.configureMockLlm(mock);
+  const {session_id}=await host.createSession({title:'Token accounting'});
+  const control='/api/v1/plugins/agistack.observability';
+  const endpoint='/api/v1/p/agistack.observability/summary';
+  const summary=()=>host.json('GET',endpoint);
+  const publish=async pkg=>{
+    const job=await installLocalPluginAndWait(host,pkg,{acceptRisk:false});
+    assert.equal(job.status,'done',job.error);
+    assert.equal(job.needs_restart,false);
+    assert.equal(host.child.pid,pid);
+  };
+  const turn=async (prompt_tokens,completion_tokens)=>{
+    mock.enqueueTurn({text:'Recorded',usage:{prompt_tokens,completion_tokens}});
+    await host.json('POST',agent+'/sessions/'+session_id+'/messages',{json:{message:'Usage '+prompt_tokens}});
+  };
+  await publish(first);
+  await turn(97,13);
+  const original=await summary();
+  assert.equal(original.total_turns,1);
+  assert.equal(original.total_tokens,undefined);
+  await publish(next);
+  assert.deepEqual(await summary(),{...original,total_tokens:110});
+  await turn(47,3);
+  const {total_tokens,...raw}=await summary();
+  assert.equal(total_tokens,160);
+  assert.equal(raw.total_turns,2);
+  const {revision}=await host.json('GET',control+'/release');
+  const job=await host.json('POST',control+'/rollback/'+revision,{json:{}});
+  const rolled=await host.pollPluginTask(job.id);
+  assert.equal(rolled.status,'done',rolled.error);
+  assert.equal(rolled.needs_restart,false);
+  assert.deepEqual(await summary(),raw);
+  assert.equal(host.child.pid,pid);
+});
 
 test('signed package bootstrap, lifecycle and four runtime profiles', async t => {
   const kit = signedPackages();

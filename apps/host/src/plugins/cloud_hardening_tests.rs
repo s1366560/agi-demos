@@ -258,6 +258,26 @@ async fn cloud_profile_rejects_stdio_mcp_and_local_execd_across_all_entry_points
         "expected PermissionDenied on TOPIC_MCP_CONNECT stdio in cloud, got {err:?}"
     );
 
+    // A complete lease for an active caller must still hit the cloud
+    // transport check. Missing identity alone must not account for the denial.
+    for transport in [json!("stdio"), Value::Null] {
+        let err = kernel
+            .events()
+            .request(EventEnvelope::new(
+                TOPIC_MCP_CONNECT,
+                MCP_PLUGIN_ID,
+                &PrincipalContext::system(),
+                json!({"plugin_id":MCP_PLUGIN_ID,"instance_id":"lease","name":"s5",
+                   "config":{"name":"s5","transport":transport,"command":"echo"}}),
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err,RuntimeError::PermissionDenied{ref reason,..} if reason.contains("stdio")),
+            "{err:?}"
+        );
+    }
+
     // 4. HTTP POST /execd/mount rejects omitted mode (default local) and explicit local with 403,
     //    while docker mode passes the cloud local-only gate (returning 400 for missing target).
     let (st, _) = call_plugin_json(

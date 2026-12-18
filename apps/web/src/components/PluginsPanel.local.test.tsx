@@ -31,6 +31,56 @@ describe('host-configured local market', () => {
     return screen.findByTestId(`market-card-${item.id}`);
   }
 
+  it('requests the reviewed session document migration only after explicit approval', async () => {
+    const installed = { installed: true, installed_version: '0.0.9', update_available: true };
+    vi.mocked(hostApiClient.searchPluginMarket).mockResolvedValue({ ...result, items: [{ ...item, ...installed }] });
+    const migration = 'd'.repeat(64);
+    vi.mocked(hostApiClient.inspectPlugin).mockResolvedValue({
+      ...sampleInspection, ...installed, trusted: true, signer_key_id: 'test-publisher',
+      session_document_migration: migration,
+      added_permissions: ['event:request:host.session.document'],
+    });
+    const update = vi.spyOn(hostApiClient, 'updatePlugin').mockResolvedValue(sampleOverview.tasks[0]);
+    const card = within(await openMarket());
+    fireEvent.click(card.getByText(/Update to v0.1.0/));
+    const consent = await screen.findByRole('checkbox', { name: /session documents/i });
+    const confirm = screen.getByTestId('plugin-confirm-install');
+    expect(consent).not.toBeChecked();
+    expect(confirm).toBeDisabled();
+    fireEvent.click(consent);
+    fireEvent.click(confirm);
+    await screen.findByTestId('plugin-task-ptask-1234');
+    expect(update).toHaveBeenCalledWith(item.id, expect.objectContaining({
+      expected_sha256: sampleInspection.package_sha256, session_document_migration: migration,
+      local_spec: item.install_spec, accept_risk: false,
+    }));
+  });
+
+  it.each(['workspace.resources','orchestration.workflows'])('requests signed UI permission for %s only after explicit approval', async slot => {
+    const installed = { installed: true, installed_version: '0.0.9', update_available: true };
+    vi.mocked(hostApiClient.searchPluginMarket).mockResolvedValue({ ...result, items: [{ ...item, ...installed }] });
+    const migration = 'd'.repeat(64);
+    vi.mocked(hostApiClient.inspectPlugin).mockResolvedValue({
+      ...sampleInspection, ...installed, trusted: true, signer_key_id: 'test-publisher',
+      ui_module_migration: migration,
+      added_permissions: ['ui:client_module', 'ui:slot:' + slot],
+    });
+    const update = vi.spyOn(hostApiClient, 'updatePlugin').mockResolvedValue(sampleOverview.tasks[0]);
+    const card = within(await openMarket());
+    fireEvent.click(card.getByText(/Update to v0.1.0/));
+    const consent = await screen.findByRole('checkbox', { name: new RegExp('ui:slot:' + slot.replace('.', '\\.')) });
+    const confirm = screen.getByTestId('plugin-confirm-install');
+    expect(consent).not.toBeChecked();
+    expect(confirm).toBeDisabled();
+    fireEvent.click(consent);
+    fireEvent.click(confirm);
+    await screen.findByTestId('plugin-task-ptask-1234');
+    expect(update).toHaveBeenCalledWith(item.id, expect.objectContaining({
+      expected_sha256: sampleInspection.package_sha256, ui_module_migration: migration,
+      local_spec: item.install_spec, accept_risk: false,
+    }));
+  });
+
   it('waits for index discovery, stays offline, and installs the inspected local build', async () => {
     let resolve!: (indexes: typeof local[]) => void;
     vi.mocked(hostApiClient.listMarketIndexes).mockReturnValueOnce(new Promise(r => { resolve = r; }));

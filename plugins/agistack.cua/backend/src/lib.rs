@@ -11,3 +11,5 @@ pub use plugin::*;
 
 #[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
 mod guest;
+#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+mod policy;

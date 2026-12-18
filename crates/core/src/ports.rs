@@ -9,6 +9,8 @@
 //! port names a concrete runtime.
 
 pub mod legacy_memory;
+pub mod mcp_sidecar;
+pub mod session_document;
 pub use crate::ports_container::{
     ContainerRuntime, ContainerSpec, ContainerState, ContainerStatus, NamedVolumeMount, PortBinding,
 };
@@ -236,6 +238,20 @@ pub struct ScoredId {
 pub trait VectorIndexPort: Send + Sync {
     /// Insert or replace the vector for `id` within `project_id` scope.
     async fn upsert(&self, project_id: &str, id: &str, vector: &[f32]) -> CoreResult<()>;
+
+    /// Only apply to the exact persisted body. False means superseded or
+    /// deleted. A standalone index cannot emulate this with a read then write.
+    async fn upsert_if_current(
+        &self,
+        _project_id: &str,
+        _id: &str,
+        _revision: &str,
+        _vector: &[f32],
+    ) -> CoreResult<bool> {
+        Err(CoreError::Vector(
+            "conditional indexing not supported".into(),
+        ))
+    }
 
     /// Return up to `k` nearest ids to `vector`, scoped to `project_id`.
     async fn query(&self, project_id: &str, vector: &[f32], k: usize) -> CoreResult<Vec<ScoredId>>;
@@ -549,6 +565,13 @@ pub trait MemoryRepository: Send + Sync {
     async fn close_write_admission(&self);
 
     async fn save(&self, memory: Memory) -> CoreResult<Memory>;
+
+    /// The trusted adapter supplies a fresh opaque revision for each save.
+    /// Coupled stores persist it with the body and invalidate it on any edit
+    /// or delete. Other repositories can still provide keyword-only storage.
+    async fn save_for_index(&self, memory: Memory, _revision: &str) -> CoreResult<Memory> {
+        self.save(memory).await
+    }
     async fn find_by_id(&self, id: &str) -> CoreResult<Option<Memory>>;
 
     /// Batch fetch by ids — backs semantic-search hydration, which needs k rows

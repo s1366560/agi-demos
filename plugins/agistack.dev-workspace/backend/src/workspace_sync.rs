@@ -173,7 +173,13 @@ pub async fn subscribe<P: WorkspaceFolderPort>(
             result => result?,
         }
     }
-    consumer.refresh::<P>(None).await;
+    // Validate mandatory subscriptions inside the draft. Only the published
+    // stream adapter may query the provider and change the shared roots.
+    if host.has_stream_policy() {
+        host.on_published(move || async move { consumer.refresh::<P>(None).await })?;
+    } else {
+        consumer.refresh::<P>(None).await;
+    }
     Ok(())
 }
 

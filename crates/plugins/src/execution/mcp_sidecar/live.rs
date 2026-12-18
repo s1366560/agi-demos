@@ -8,7 +8,7 @@ const DISCONNECT: &str = "mcp.server.disconnect";
 
 #[derive(Default)]
 struct Connection {
-    acquired: bool,
+    cleanup_registered: bool,
     error: Option<&'static str>,
     revision: Option<u64>,
 }
@@ -26,6 +26,7 @@ impl LiveSidecar {
         plugin_id: &str,
         resolved: ResolvedMcpServer,
         scoped: bool,
+        replacing: bool,
     ) -> RuntimeResult<Arc<Self>> {
         let this = Arc::new(Self {
             host: host.clone(),
@@ -33,6 +34,7 @@ impl LiveSidecar {
                 plugin_id: plugin_id.to_string(),
                 instance_id: uuid::Uuid::new_v4().to_string(),
                 name: resolved.name.clone(),
+                replacing: false,
                 config: None,
             },
             resolved,
@@ -57,32 +59,40 @@ impl LiveSidecar {
                             let lifecycle = event.source_plugin == "host"
                                 && event.payload["plugin_id"] == WORKSPACE;
                             if workspace || lifecycle {
-                                server.refresh(true).await;
+                                server.refresh(true, false).await;
                             }
                         })
                     }),
                 )?;
             }
         }
-        this.refresh(scoped).await;
+        this.refresh(scoped, replacing).await;
         Ok(this)
     }
 
-    async fn refresh(&self, scoped: bool) {
+    pub(super) async fn ensure_ready(&self, replacing: bool) -> RuntimeResult<()> {
+        if let Some(code) = self.state.lock().await.error {
+            let action = if replacing {
+                "replacement deferred"
+            } else {
+                "activation failed"
+            };
+            return Err(agistack_runtime::RuntimeError::Other(format!(
+                "MCP sidecar '{}' not ready ({code}): {action}",
+                self.lease.name
+            )));
+        }
+        Ok(())
+    }
+
+    async fn refresh(&self, scoped: bool, replacing: bool) {
         let mut state = self.state.lock().await;
         let system = PrincipalContext::system();
         let mut config = self.resolved.config.clone();
         let host = &self.host;
-        if state.acquired {
-            // Do not leave a client for the old project in the tool catalog.
-            if host
-                .events_request(&system, DISCONNECT, json!(&self.lease))
-                .await
-                .is_err()
-            {
-                state.error = Some("disconnect_denied");
-                return;
-            }
+        if self.resolved.override_denied {
+            state.error = Some("program_override_denied");
+            return;
         }
         state.revision = None;
         if scoped {
@@ -95,17 +105,19 @@ impl LiveSidecar {
             let (Some(root), Some(revision)) =
                 (root.filter(|r| !r.is_empty()), revision.filter(|r| *r > 0))
             else {
-                state.error = Some("workspace_unavailable");
+                self.invalidate(&mut state, "workspace_unavailable").await;
                 return;
             };
             state.revision = Some(revision);
             config["cwd"] = json!(root);
+            config["workspace_revision"] = json!(revision);
         }
         let request = McpSidecarRequest {
             config: Some(config),
+            replacing,
             ..self.lease.clone()
         };
-        let reply = if state.acquired {
+        let reply = if state.cleanup_registered {
             // The original cleanup envelope is still bound to this lease.
             host.events_request(&system, CONNECT, json!(request)).await
         } else {
@@ -118,18 +130,39 @@ impl LiveSidecar {
             )
             .await
         };
+        // A no-tools response is a successful RPC. Its disposal hook stays
+        // registered even if we invalidate the catalog until the next snapshot.
+        state.cleanup_registered |= reply.is_ok();
         state.error = match reply {
-            Ok(reply) if reply["connected"] != false => {
-                state.acquired = true;
-                None
+            Ok(reply) if reply["connected"] == true && reply["tool_count"].is_u64() => {
+                (reply["tool_count"] == 0).then_some("no_tools")
             }
+            Ok(reply) if reply["error"] == "no_tools" => Some("no_tools"),
             Err(agistack_runtime::RuntimeError::PermissionDenied { .. }) => {
                 Some("permission_denied")
             }
             _ => Some("connection_failed"),
         };
         if let Some(code) = state.error {
+            if scoped {
+                self.invalidate(&mut state, code).await;
+            }
             tracing::warn!(plugin = %self.lease.plugin_id, server = %self.lease.name, code, "MCP sidecar unavailable");
+        }
+    }
+
+    // Reconnect atomically on success. Only invalidate on failure, so requests
+    // already assigned to the previous root can finish on their own client.
+    async fn invalidate(&self, state: &mut Connection, code: &'static str) {
+        state.error = Some(code);
+        if state.cleanup_registered
+            && self
+                .host
+                .events_request(&PrincipalContext::system(), DISCONNECT, json!(&self.lease))
+                .await
+                .is_err()
+        {
+            state.error = Some("disconnect_denied");
         }
     }
 
@@ -158,6 +191,7 @@ impl LiveSidecar {
             "retryable": error.is_some() && error != Some("permission_denied"),
             "tool_count": tool_count,
             "workspace_revision": state.revision,
+            "program_sha256": self.resolved.config.get("program_sha256"),
         })
     }
 }

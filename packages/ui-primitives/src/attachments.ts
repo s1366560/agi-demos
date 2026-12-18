@@ -1,5 +1,11 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 
-const AttachmentUrl = createContext<((id: string) => string) | undefined>(undefined);
+/** A URL alone cannot authenticate an image or download in a bearer session.
+ * The caller may supply an image renderer and a user-initiated download. */
+type AttachmentSource = ((id:string) => string) & {
+  Preview?: ComponentType<{id:string; children:(src?:string) => ReactNode}>;
+  download?: (id:string,name:string) => void;
+};
+const AttachmentUrl = createContext<AttachmentSource | undefined>(undefined);
 export const AttachmentUrlProvider = AttachmentUrl.Provider;
 export const useAttachmentUrl = () => useContext(AttachmentUrl);

@@ -23,6 +23,11 @@ impl ZeroPrivilegePlugin for Caller {
             "1.0.0",
             PluginRuntimeKind::NativeModule,
         );
+        // Exercise provider discovery before and after each independent mount.
+        manifest.dependencies = agistack_bot::manifest().dependencies;
+        for dep in &mut manifest.dependencies {
+            dep.optional = true;
+        }
         manifest.permissions.required = [
             "bot.acp.v1",
             "tools.catalog",

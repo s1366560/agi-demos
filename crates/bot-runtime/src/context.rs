@@ -288,7 +288,14 @@ impl Account {
         reference: String,
         history: Vec<Value>,
     ) -> metering::Preparation<Prepared> {
-        self.assemble_context(j, tools, reference, history, None)
+        self.assemble_context(j, tools, reference, history, None, None)
+    }
+
+    pub(super) fn direct_decision(&self, j: &Job, tools: &[Value]) -> bool {
+        let isolated = j.task.memory_receipt.is_some() || j.check_prior_work();
+        j.phase != Phase::Observe
+            && self.targets(j).is_empty()
+            && (isolated || tools.is_empty() && self.active_context(j).is_empty())
     }
 
     pub(crate) fn assemble_context(
@@ -298,6 +305,7 @@ impl Account {
         mut reference: String,
         history: Vec<Value>,
         binding: Option<&MeteringBinding>,
+        policy: Option<(String, Value)>,
     ) -> metering::Preparation<Prepared> {
         let metered_model = binding.map(|b| b.model.as_str()).filter(|m| !m.is_empty());
         let observe = j.phase == Phase::Observe;
@@ -333,14 +341,21 @@ impl Account {
             || !j.reviews.is_empty()
             || j.depth != 0;
         let generation = j.context.generation()?;
+        let (instruction, base) = policy.unwrap_or_else(|| {
+            (
+                agistack_bot_contracts::decisions::instruction(observe, direct || j.context.report)
+                    .into(),
+                contract(observe, direct),
+            )
+        });
         let (version, mut system, mut tool) = if recovery {
             templates::recovery()
         } else {
-            let (version, system) = templates::select(j, direct, guarded, generation);
+            let (version, system) = templates::select(j, direct, guarded, generation, &instruction);
             (
                 version,
                 system,
-                decision_tool(j, direct, guarded, !reference.is_empty()),
+                decision_tool(j, base, direct, guarded, !reference.is_empty()),
             )
         };
         if !tools.is_empty() && !observe {
@@ -627,8 +642,7 @@ impl Account {
     }
 }
 
-fn decision_tool(j: &Job, direct: bool, guarded: bool, reference: bool) -> Value {
-    let mut tool = contract(j.phase == Phase::Observe, direct);
+fn decision_tool(j: &Job, mut tool: Value, direct: bool, guarded: bool, reference: bool) -> Value {
     if j.phase == Phase::Observe {
         return tool;
     }

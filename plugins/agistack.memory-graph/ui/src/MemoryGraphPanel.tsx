@@ -5,6 +5,7 @@ import { usePluginScope } from '@agistack/plugin-ui-sdk';
 import type { CreateMemoryRequest } from '@agistack/memory-graph-contracts/generated/CreateMemoryRequest';
 import type { DistillSessionResponse } from '@agistack/plugin-contracts/generated/DistillSessionResponse';
 import type { GraphSliceDto } from '@agistack/memory-graph-contracts/generated/GraphSliceDto';
+import type { MemoryWriteDto } from '@agistack/memory-graph-contracts/generated/MemoryWriteDto';
 import type { MemoryItemDto } from '@agistack/memory-graph-contracts/generated/MemoryItemDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
@@ -36,6 +37,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
   const [tags, setTags] = useState('');
   const [distilling, setDistilling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [indexNotice, setIndexNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
@@ -65,7 +67,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
     e.preventDefault();
     if (!title.trim() || !content.trim()) return;
     try {
-      await routes.fetch<MemoryItemDto>('/memories', {
+      const saved = await routes.fetch<MemoryWriteDto>('/memories', {
         method: 'POST',
         body: JSON.stringify({
           project_id: 'default',
@@ -77,6 +79,9 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
             .filter(Boolean),
         } satisfies CreateMemoryRequest),
       });
+      setIndexNotice(saved.index_status === 'embedding_failed' || saved.index_status === 'index_failed'
+        ? 'Memory saved. The vector index could not be updated.'
+        : saved.index_status === 'superseded' ? 'A newer change superseded this index update.' : null);
       setTitle('');
       setContent('');
       setTags('');
@@ -107,6 +112,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         `/distill/${encodeURIComponent(activeSessionId)}`,
         { method: 'POST' },
       );
+      setIndexNotice(res.index_failures ? `${res.index_failures} vector index updates failed.` : null);
       setNotice(
         res.skipped
           ? `Distillation skipped: ${res.rationale}`
@@ -122,6 +128,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
 
   return (
     <div className="panel-stack">
+      {indexNotice && <span role="status" className="pill warn">{indexNotice}</span>}
       {notice && (
         <div>
           <span className="pill ok">{notice}</span>

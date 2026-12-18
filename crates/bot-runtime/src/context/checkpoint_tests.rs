@@ -156,6 +156,7 @@ fn unresolved_models_use_bytes_and_resolved_proxies_are_labelled() {
                 model: model.into(),
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
     assert_eq!(

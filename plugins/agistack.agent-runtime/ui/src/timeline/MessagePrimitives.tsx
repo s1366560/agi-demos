@@ -126,7 +126,8 @@ export function UserAttachments({
   const attachmentUrl = useAttachmentUrl();
   if (!attachmentUrl || imageIds.length === 0) return null;
 
-  const imageEntries: Array<{ id: string; src: string; name: string }> = [];
+  const Preview=attachmentUrl.Preview;
+  const imageEntries: Array<{ id: string; name: string }> = [];
   const fileEntries: Array<{ id: string; name: string; mime: string }> = [];
 
   for (const id of imageIds) {
@@ -136,7 +137,6 @@ export function UserAttachments({
     if (mime.startsWith('image/')) {
       imageEntries.push({
         id,
-        src: attachmentUrl(id),
         name,
       });
     } else {
@@ -151,33 +151,30 @@ export function UserAttachments({
       <div className="user-attachments" data-testid="user-attachments">
         {imageEntries.length > 0 && (
           <div className={`user-image-grid ${singleImage ? 'single' : 'multi'}`}>
-            {imageEntries.map((img) => (
-              <button
+            {imageEntries.map((img) => {
+              const thumb=(src?:string) => <button
                 key={img.id}
                 type="button"
                 className={`user-image-tile ${singleImage ? 'single' : 'multi'}`}
-                onClick={() => setLightbox({ src: img.src, alt: img.name })}
+                disabled={!src}
+                onClick={() => src && setLightbox({ src, alt: img.name })}
                 title={img.name}
               >
-                <img src={img.src} alt={img.name} />
-              </button>
-            ))}
+                <img src={src} alt={img.name} />
+              </button>;
+              return Preview ? <Preview key={img.id} id={img.id}>{thumb}</Preview> : thumb(attachmentUrl(img.id));
+            })}
           </div>
         )}
         {fileEntries.length > 0 && (
           <div className="user-file-grid">
-            {fileEntries.map((file) => (
-              <a
-                key={file.id}
-                className="user-file-card"
-                href={attachmentUrl(file.id)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <FileText size={14} />
-                <span className="user-file-name">{file.name}</span>
-              </a>
-            ))}
+            {fileEntries.map((file) => {
+              const label=<><FileText size={14} /><span className="user-file-name">{file.name}</span></>;
+              return attachmentUrl.download ? <button key={file.id} className="user-file-card" type="button"
+                onClick={()=>attachmentUrl.download?.(file.id,file.name)}>{label}</button>
+                : <a key={file.id} className="user-file-card" href={attachmentUrl(file.id)}
+                  target="_blank" rel="noreferrer">{label}</a>;
+            })}
           </div>
         )}
       </div>

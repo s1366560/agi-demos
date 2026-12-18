@@ -11,7 +11,7 @@ import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
 const desktop = join(REPO_ROOT, 'apps/desktop');
-const webDist = join(REPO_ROOT, 'apps/web/dist');
+const webDist = process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist');
 const id = 'agistack.memory-graph';
 const root = '/api/v1/plugins/' + id;
 

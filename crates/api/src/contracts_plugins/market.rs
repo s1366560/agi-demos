@@ -147,6 +147,12 @@ pub struct AddTrustedPublisherRequest {
 pub struct PluginUpdateRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub session_document_migration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui_module_migration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub local_spec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -539,6 +545,29 @@ impl From<agistack_plugins::BatchInstallResult> for PluginBatchInstallResponseDt
             enqueued_tasks: r.enqueued_tasks.into_iter().map(Into::into).collect(),
             skipped_already_installed: r.skipped_already_installed,
             unresolved: r.unresolved,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginReleaseDto {
+    pub revision: String,
+    pub artifact: String,
+    pub previous_artifact: Option<String>,
+    pub unavailable_optional: Vec<String>,
+}
+
+impl From<agistack_plugins::fiber_bridge::PluginReleaseView> for PluginReleaseDto {
+    fn from(v: agistack_plugins::fiber_bridge::PluginReleaseView) -> Self {
+        Self {
+            revision: v.revision.to_string(),
+            artifact: v.artifact,
+            previous_artifact: v.previous_artifact,
+            unavailable_optional: v.unavailable_optional,
         }
     }
 }

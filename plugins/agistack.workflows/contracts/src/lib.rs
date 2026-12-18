@@ -5,6 +5,9 @@ use serde_json::Value;
 pub const TOPIC_WORKFLOWS_MOUNT_DIR: &str = "workflows.mount_dir";
 pub const TOPIC_WORKFLOWS_UNMOUNT_DIR: &str = "workflows.unmount_dir";
 
+mod definition;
+pub use definition::*;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
@@ -36,6 +39,9 @@ pub struct RunWorkflowRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub session_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
+    pub input: Option<std::collections::BTreeMap<String, Value>>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub decision: Option<WorkflowDecision>,

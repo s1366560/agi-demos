@@ -1,5 +1,5 @@
 import { render as renderHost, testSdk } from '@/integration/render';
-import { createPluginUiSdk } from '../../host/PluginUiSdk';
+import { createPluginUiSdk } from '@/integration/packages';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ import { WorkspaceTreeSidebar } from '@/integration/views';
 import type { HostViewContext } from '../../host/PluginUiSdk';
 import { localeRuntime } from '../../i18n/localeRuntime';
 import { createFileClient, workspaceScope } from '@agistack/dev-workspace-ui/runtime';
-import { WorkspaceBindings } from '@/plugins/packages/WorkspaceProvider';
+import { WorkspaceBindings } from '@/integration/packages';
 import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 
@@ -394,6 +394,10 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     ];
     const revertSpy = vi.fn();
     const createTermSpy = vi.fn();
+    // Check the folder at dispatch. Keep the response pending until the dock
+    // closes so this routing test never loads the browser-only xterm canvas.
+    let finishCreate!: () => void;
+    const pendingCreate = new Promise<void>(resolve => { finishCreate = resolve; });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/p/agistack.deliverables/changes?session_id=sess-1') return Response.json(changes);
@@ -408,7 +412,8 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
         if (init?.method !== 'POST') return Response.json([]);
         const req = JSON.parse(String(init.body));
         createTermSpy(req);
-        return Response.json({ ...req, terminal_id: 'term-sec-1', shell: '/bin/bash', alive: true });
+        await pendingCreate;
+        return Response.json({ ...req, cols: 132, terminal_id: 'term-sec-1', shell: '/bin/bash', alive: true });
       }
       throw new Error(`Unexpected request to ${url}`);
     });
@@ -432,7 +437,7 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     });
 
     // Terminal folder selector spawns PTY inside chosen secondary folder
-    render(<TerminalDockTab />);
+    const dock = render(<TerminalDockTab />);
     const selector = await screen.findByTestId('terminal-folder-select');
     fireEvent.change(selector, { target: { value: '/repos/memory-cloud' } });
     fireEvent.click(screen.getAllByRole('button', { name: /Terminal/i })[0]);
@@ -440,10 +445,12 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
     await waitFor(() => {
       expect(createTermSpy).toHaveBeenCalledWith({
         cwd: '/repos/memory-cloud',
-        cols: 100,
+        cols: null,
         rows: 24,
       });
     });
+    dock.unmount();
+    await act(async () => { finishCreate(); });
   });
 });
 

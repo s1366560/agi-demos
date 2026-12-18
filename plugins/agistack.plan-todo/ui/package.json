@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./provider": "./src/provider.tsx",
+    "./composer": "./src/composer.tsx",
     "./styles.css": "./src/styles.css",
     "./locale": "./src/locale.ts"
   },

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use agistack_core::ports::session_document::SessionDocumentPort;
 use agistack_plugin_sdk::native::{
     PluginFactory, PluginManifestV2, RuntimeError, RuntimeResult, ScopedHostApi,
     ZeroPrivilegePlugin,
@@ -26,7 +27,9 @@ impl PlanTodoPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        agistack_plugin_sdk::plugin_manifest!()
+        // Preserve the authorization contract of signed 0.2.x guests.
+        // The standalone guest no longer has a continuation on this service.
+        agistack_plugin_sdk::decode_manifest(include_str!("legacy_service_v02.json"))
     }
 }
 
@@ -52,13 +55,33 @@ impl ZeroPrivilegePlugin for PlanTodoPlugin {
     }
 }
 
+#[derive(Clone)]
+struct Documents {
+    plans: Arc<dyn SessionDocumentPort>,
+    todos: Arc<dyn SessionDocumentPort>,
+}
+
 pub struct PlanTodoFactory {
+    documents: Option<Documents>,
     persistence: Option<Arc<dyn PlanPersistencePort>>,
 }
 
 impl PlanTodoFactory {
     pub fn new(persistence: Option<Arc<dyn PlanPersistencePort>>) -> Self {
-        Self { persistence }
+        Self {
+            persistence,
+            documents: None,
+        }
+    }
+
+    pub fn with_documents(
+        plans: Arc<dyn SessionDocumentPort>,
+        todos: Arc<dyn SessionDocumentPort>,
+    ) -> Self {
+        Self {
+            persistence: None,
+            documents: Some(Documents { plans, todos }),
+        }
     }
 }
 
@@ -67,6 +90,11 @@ impl PluginFactory for PlanTodoFactory {
         PlanTodoPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(PlanTodoPlugin::new(self.persistence.clone()))
+        let mut plugin = PlanTodoPlugin::new(self.persistence.clone());
+        if let Some(docs) = &self.documents {
+            plugin.plans.documents = Some(docs.plans.clone());
+            plugin.todos.documents = Some(docs.todos.clone());
+        }
+        Arc::new(plugin)
     }
 }

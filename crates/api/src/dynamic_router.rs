@@ -4,10 +4,11 @@
 //! and plugin-declared RBAC permissions before invoking any plugin handler.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use agistack_runtime::{
-    ws_channel_pair, PluginHttpRequest, PluginWsSession, RouteAuthMode, ScopedWsPort, WsFrame,
-    WsSink, WsStream, DEFAULT_WS_CHANNEL_CAPACITY,
+    ws_channel_pair, ExecutionBinding, MatchedWsRoute, PluginHttpRequest, PluginWsSession,
+    RouteAuthMode, ScopePath, ScopedWsPort, WsFrame, WsSink, WsStream, DEFAULT_WS_CHANNEL_CAPACITY,
 };
 use axum::body::Body;
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket};
@@ -25,14 +26,49 @@ const MAX_PLUGIN_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// SDK requests include the activation seen in their UI snapshot. This is an
 /// optional version precondition for general clients, never an access grant.
 /// Browser WS and media elements cannot set custom headers.
-fn stale_activation(
+pub(crate) fn stale_activation(
     state: &ApiState,
     id: &str,
+    principal: &agistack_runtime::PrincipalContext,
     headers: &HeaderMap,
     query: &BTreeMap<String, String>,
 ) -> bool {
     let expected = query.get("__agistack_generation");
     let header = "x-agistack-plugin-generation";
+    if let Some(key) = query.get("__agistack_lease") {
+        // Media elements cannot attach the SDK request headers. A lease
+        // never authenticates the caller or grants access to a session.
+        if headers.contains_key("x-agistack-ui-lease")
+            || headers.contains_key(header)
+            || !state.plugin_manager.stream_ui(id)
+        {
+            return true;
+        }
+        let (Some(generation), Ok(owner)) = (
+            expected,
+            crate::client_tickets::lease_owner(state, principal, headers),
+        ) else {
+            return true;
+        };
+        return !state
+            .plugin_manager
+            .ui_lease_target_active(&owner, key, id, generation);
+    }
+    if let Some(lease) = headers.get("x-agistack-ui-lease") {
+        let (Some(key), Some(generation), Ok(owner)) = (
+            lease.to_str().ok(),
+            headers.get(header).and_then(|h| h.to_str().ok()),
+            crate::client_tickets::lease_owner(state, principal, headers),
+        ) else {
+            return true;
+        };
+        return headers.get_all("x-agistack-ui-lease").iter().count() != 1
+            || headers.get_all(header).iter().count() != 1
+            || expected.is_some_and(|value| value != generation)
+            || !state
+                .plugin_manager
+                .ui_lease_target_active(&owner, key, id, generation);
+    }
     if !headers.contains_key(header) && expected.is_none() {
         return false;
     }
@@ -109,22 +145,39 @@ pub async fn dispatch_plugin_ws(
                     .into_response();
             }
         }
-        if stale_activation(&state, &plugin_id, &headers, &query) {
+        let Ok(binding) = state
+            .kernel
+            .events()
+            .bind_execution(&ScopePath::Global, &principal)
+        else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let unchanged = binding
+            .run(async {
+                state
+                    .kernel
+                    .ws_routes()
+                    .match_ws(&plugin_id, &relative)
+                    .is_some_and(|current| {
+                        current.info == matched.info
+                            && Arc::ptr_eq(&current.handler, &matched.handler)
+                    })
+            })
+            .await;
+        if !unchanged || stale_activation(&state, &plugin_id, &principal, &headers, &query) {
             return StatusCode::CONFLICT.into_response();
         }
         let sanitized_query = sanitize_query_params(query);
-        let handler = matched.handler;
-        let params = matched.path_params;
         return ws
             .on_upgrade(move |socket| async move {
                 bridge_axum_socket_to_scoped_ws(
                     socket,
                     plugin_id,
                     relative,
-                    params,
+                    matched,
                     sanitized_query,
                     principal,
-                    handler,
+                    binding,
                 )
                 .await;
             })
@@ -182,13 +235,31 @@ pub async fn dispatch_plugin_ws(
         }
     }
 
-    if stale_activation(&state, &plugin_id, &headers, &query) {
+    let Ok(binding) = state
+        .kernel
+        .events()
+        .bind_execution(&ScopePath::Global, &principal)
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if !state
+        .ws_registry
+        .match_ws(&plugin_id, &relative)
+        .is_some_and(|current| {
+            Arc::ptr_eq(&current.handler, &matched.handler)
+                && current.auth == matched.auth
+                && current.permission == matched.permission
+        })
+        || stale_activation(&state, &plugin_id, &principal, &headers, &query)
+    {
         return StatusCode::CONFLICT.into_response();
     }
     let handler = matched.handler;
     let params = matched.path_params;
     ws.on_upgrade(move |socket| async move {
-        handler(socket, params, principal).await;
+        binding
+            .run(async move { handler(socket, params, principal).await })
+            .await;
     })
     .into_response()
 }
@@ -197,23 +268,27 @@ async fn bridge_axum_socket_to_scoped_ws(
     socket: WebSocket,
     plugin_id: String,
     relative_path: String,
-    path_params: BTreeMap<String, String>,
+    matched: MatchedWsRoute,
     query: BTreeMap<String, String>,
     principal: agistack_runtime::PrincipalContext,
-    handler: agistack_runtime::ScopedWsHandler,
+    binding: ExecutionBinding,
 ) {
     let ((mut transport_sink, mut transport_stream), (plugin_sink, plugin_stream)) =
         ws_channel_pair(DEFAULT_WS_CHANNEL_CAPACITY);
     let session = PluginWsSession {
         plugin_id,
         relative_path,
-        path_params,
+        path_params: matched.path_params,
         query,
         principal,
         stream: Box::new(plugin_stream),
         sink: Box::new(plugin_sink),
     };
-    let plugin_task = tokio::spawn(handler(session));
+    let plugin_task = tokio::spawn(async move {
+        binding
+            .run(async move { (matched.handler)(session).await })
+            .await;
+    });
 
     let (mut axum_tx, mut axum_rx) = socket.split();
     let mut outbound = tokio::spawn(async move {
@@ -269,7 +344,12 @@ fn sanitize_query_params(query: BTreeMap<String, String>) -> BTreeMap<String, St
         .filter(|(k, _)| {
             !matches!(
                 k.to_ascii_lowercase().as_str(),
-                "ticket" | "token" | "api_key" | "access_token" | "__agistack_generation"
+                "ticket"
+                    | "token"
+                    | "api_key"
+                    | "access_token"
+                    | "__agistack_generation"
+                    | "__agistack_lease"
             )
         })
         .collect()
@@ -351,6 +431,15 @@ async fn dispatch_plugin_route_inner(
         }
     }
 
+    // The first match determined authentication. Admit the authenticated
+    // principal before reading the body and resolve again inside its binding.
+    let Ok(binding) = state
+        .kernel
+        .events()
+        .bind_execution(&ScopePath::Global, &principal)
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let bytes = match axum::body::to_bytes(body, MAX_PLUGIN_BODY_BYTES).await {
         Ok(b) => b.to_vec(),
         Err(err) => {
@@ -362,9 +451,43 @@ async fn dispatch_plugin_route_inner(
         }
     };
 
-    if stale_activation(&state, &plugin_id, &headers, &query) {
+    if !state.has_current_membership(&principal) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let unchanged = binding
+        .run(async {
+            state
+                .kernel
+                .routes()
+                .match_route(&plugin_id, &method_str, &relative_path)
+                .is_some_and(|current| {
+                    current.info == matched.info && Arc::ptr_eq(&current.handler, &matched.handler)
+                })
+        })
+        .await;
+    if !unchanged || stale_activation(&state, &plugin_id, &principal, &headers, &query) {
         return StatusCode::CONFLICT.into_response();
     }
+    let session = if state.plugin_manager.session_ui(&plugin_id)
+        && headers.contains_key("x-agistack-ui-lease")
+    {
+        let expected = (|| {
+            let owner = crate::client_tickets::lease_owner(&state, &principal, &headers).ok()?;
+            state.plugin_manager.session_route_target(
+                &owner,
+                headers.get("x-agistack-ui-lease")?.to_str().ok()?,
+                &plugin_id,
+                matched.path_params.get("id")?,
+                headers.get("x-agistack-plugin-generation")?.to_str().ok()?,
+            )
+        })();
+        let Some(expected) = expected else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        Some(expected)
+    } else {
+        None
+    };
     let mut header_map = BTreeMap::new();
     for (k, v) in &headers {
         if let Ok(val) = v.to_str() {
@@ -377,6 +500,7 @@ async fn dispatch_plugin_route_inner(
                     | "x-api-key"
                     | "cookie"
                     | "x-agistack-plugin-generation"
+                    | "x-agistack-ui-lease"
             ) {
                 continue;
             }
@@ -403,7 +527,12 @@ async fn dispatch_plugin_route_inner(
         trace_id,
     };
 
-    let resp = (matched.handler)(req).await;
+    let response = binding.run(async { (matched.handler)(req).await });
+    let resp = if let Some(session) = session {
+        session.run(response).await
+    } else {
+        response.await
+    };
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let is_stream = resp.body.is_stream();
     if status.is_success() {

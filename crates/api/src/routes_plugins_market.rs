@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use crate::contracts_plugins::{
     AddTrustedPublisherRequest, MarketIndexConfigDto, MarketIndexRefreshRequest,
     MarketIndexRefreshResultDto, MarketSearchResponseDto, MarketVersionDto,
-    PluginBatchUpdateRequest, PluginTaskDto, PluginUpdateCandidateDto, PluginUpdateRequestDto,
-    TrustedPublisherDto,
+    PluginBatchUpdateRequest, PluginReleaseDto, PluginTaskDto, PluginUpdateCandidateDto,
+    PluginUpdateRequestDto, TrustedPublisherDto,
 };
 use crate::routes_plugins::{bad_request, require_plugin_admin};
 use crate::state::ApiState;
@@ -24,10 +24,12 @@ pub(super) async fn update_plugin(
     body: Option<Json<PluginUpdateRequestDto>>,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
-    let req = body.map(|Json(d)| d.into()).unwrap_or_default();
+    let mut req = body.map(|Json(d)| d).unwrap_or_default();
+    let migration = req.session_document_migration.take();
+    let ui = req.ui_module_migration.take();
     let task = state
         .plugin_manager
-        .enqueue_update_with_request(&id, req)
+        .enqueue_update_with_review(&id, req.into(), migration, ui)
         .map_err(bad_request)?;
     Ok(Json(task.into()))
 }
@@ -258,4 +260,31 @@ pub(super) async fn install_plugin_batch(
         .await
         .map_err(bad_request)?;
     Ok(Json(result.into()))
+}
+
+pub(super) async fn release(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path(id): Path<String>,
+) -> Result<Json<PluginReleaseDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    let release = state
+        .plugin_manager
+        .parallel_release(&id)
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(release.into()))
+}
+
+pub(super) async fn rollback(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path((id, revision)): Path<(String, u64)>,
+) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let task = state
+        .plugin_manager
+        .enqueue_rollback(&id, revision)
+        .map_err(bad_request)?;
+    Ok(Json(task.into()))
 }

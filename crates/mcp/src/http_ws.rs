@@ -2,11 +2,12 @@
 //! strictly guarded by `agistack-net-guard` (`allow_loopback: false`,
 //! `allow_private_ips: false`, `follow_redirects: false` across all profiles).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::pending::Pending;
 use agistack_net_guard::tokio_tungstenite::tungstenite::Message;
 use agistack_net_guard::{
     connect_ws_pinned, read_response_bytes_truncated, read_response_text_strict,
@@ -14,7 +15,7 @@ use agistack_net_guard::{
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::protocol::{parse_rpc_result, McpError, McpToolInfo, MCP_PROTOCOL_VERSION};
 
@@ -217,12 +218,10 @@ impl StreamableHttpMcpClient {
     }
 }
 
-type WsPending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, McpError>>>>>;
-
 /// Concurrent multiplexed WebSocket MCP client connected via pinned `agistack-net-guard`.
 pub struct WebSocketMcpClient {
-    tx: tokio::sync::mpsc::UnboundedSender<String>,
-    pending: WsPending,
+    tx: mpsc::Sender<String>,
+    pending: Pending,
     next_id: AtomicI64,
     call_timeout: Duration,
     tools_changed_rx: watch::Receiver<u64>,
@@ -266,20 +265,22 @@ impl WebSocketMcpClient {
             .map_err(map_net_guard_err)?;
 
         let (mut write, mut read) = ws_stream.split();
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let pending: WsPending = Arc::new(Mutex::new(HashMap::new()));
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+        let pending = Pending::default();
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let counter = Arc::new(AtomicU64::new(0));
 
+        let writer_pending = pending.clone();
         tokio::spawn(async move {
             while let Some(text) = out_rx.recv().await {
                 if write.send(Message::Text(text)).await.is_err() {
+                    writer_pending.close();
                     break;
                 }
             }
         });
 
-        let read_pending = Arc::clone(&pending);
+        let read_pending = pending.clone();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = read.next().await {
                 let Message::Text(text) = msg else {
@@ -289,9 +290,7 @@ impl WebSocketMcpClient {
                     continue;
                 };
                 if let Some(id) = val.get("id").and_then(Value::as_i64) {
-                    if let Some(tx) = read_pending.lock().await.remove(&id) {
-                        let _ = tx.send(parse_rpc_result(&val));
-                    }
+                    read_pending.resolve(id, parse_rpc_result(&val));
                 } else if val.get("method").and_then(Value::as_str)
                     == Some("notifications/tools/list_changed")
                 {
@@ -299,10 +298,7 @@ impl WebSocketMcpClient {
                     let _ = changed_tx.send(next);
                 }
             }
-            let mut guard = read_pending.lock().await;
-            for (_, tx) in guard.drain() {
-                let _ = tx.send(Err(McpError::Disconnected("websocket closed".into())));
-            }
+            read_pending.close();
         });
 
         let client = Self {
@@ -335,30 +331,9 @@ impl WebSocketMcpClient {
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-
-        let payload = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
-        if self.tx.send(payload).is_err() {
-            self.pending.lock().await.remove(&id);
-            return Err(McpError::Disconnected("websocket writer closed".into()));
-        }
-
-        match tokio::time::timeout(self.call_timeout, rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(McpError::Disconnected(
-                "websocket response channel closed".into(),
-            )),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(McpError::TimedOut(self.call_timeout.as_millis() as u64))
-            }
-        }
+        self.pending
+            .request(&self.tx, id, method, params, self.call_timeout)
+            .await
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>, McpError> {

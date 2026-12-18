@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+agistack-guest-adapters = { path = "../../apps/guest-adapters", features = ["skills-rules"] }
 agistack-lsp-plugin = { path = "../../plugins/agistack.lsp/backend", default-features = false }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }

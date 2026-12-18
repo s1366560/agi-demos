@@ -32,7 +32,7 @@ use agistack_mcp::McpManager;
 use agistack_mcp_plugin::{build_execd_mcp_config, ExecdMountSpec, ExecdTransportMode};
 use agistack_plan_todo_contracts::{ExecutionMode, PlanStatus, TodoStatus};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_skills_rules_plugin::{SkillCatalog, SkillTools};
+use agistack_skills_rules_plugin::SkillsRulesPlugin;
 use agistack_storage_sqlite::{SqliteAttachmentStore, SqliteStore, StoredAttachment};
 use agistack_tools_builtin::BuiltinToolsHost;
 use agistack_workflows_contracts::{WorkflowDefinition, WorkflowStep};
@@ -347,7 +347,6 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
     .unwrap();
     std::fs::write(ws.join("outside.txt"), "forbidden").unwrap();
 
-    let skills = SkillCatalog::discover(&ws, None);
     let model = Arc::new(ScriptedModel::new(vec![
         tool_step("c-sk-1", "load_skill", json!({"name": "db-tuning"})),
         tool_step(
@@ -363,24 +362,25 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
         text_step("Skill loaded and traversal blocked."),
     ]));
 
-    let bus = agistack_runtime::HostEventBus::new();
-    let effects = agistack_runtime::EffectStack::new();
-    agistack_harness::event_bridge::mount_tool_host_on_bus(
-        &bus,
-        "agistack.skills-rules",
-        Arc::new(SkillTools::new(skills.clone())),
-        &effects,
+    // Read-only classification and the reminder come from the same mounted
+    // provider. A raw handler with the same name has no capability grant.
+    let kernel = agistack_runtime::HostKernel::new("desktop");
+    let ws = ws.canonicalize().unwrap();
+    let plugin = SkillsRulesPlugin::new(
+        ws.clone(),
+        Arc::new(agistack_guest_adapters::workspace_sync::WorkspaceAdapter),
     );
-    let skills_prompt = skills.clone();
-    event_bus_helpers::mount_prompt_provider(
-        &bus,
-        "runtime_reminder",
-        move || skills_prompt.render_index_reminder(),
-        &effects,
-    );
+    let _skills = kernel
+        .mount_plugin(Arc::new(plugin), None, None)
+        .await
+        .unwrap();
+    let bus = kernel.events().clone();
 
     let harness = HarnessRuntime::new(
-        harness_cfg(),
+        HarnessConfig {
+            default_workspace_root: Some(ws),
+            ..harness_cfg()
+        },
         Arc::new(sqlite.sessions()),
         Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
     )
@@ -400,7 +400,7 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
         Some("Skill loaded and traversal blocked.")
     );
 
-    // Verify change-only <system-reminder> carried the skill index without mutating seq 0.
+    // The workspace provider scopes the skill index to the model request.
     let captured = model.captured_messages();
     assert!(captured[0].iter().any(|m| {
         m.content

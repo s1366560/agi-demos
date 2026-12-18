@@ -147,7 +147,8 @@ export function useBotClient(sdk: PluginUiSdk) {
     streamController.current?.abort();
     const abort = new AbortController();
     streamController.current = abort;
-    void (async () => {
+    const open = async () => {
+      if (abort.signal.aborted || !mounted.current) return;
       let receivedFrame = false;
       try {
         const iterable = openEventSource<BotSnapshot>(
@@ -209,7 +210,23 @@ export function useBotClient(sdk: PluginUiSdk) {
           timer.current = setTimeout(() => void refreshRef.current(false, true), delay);
         }
       }
-    })();
+    };
+    // An HTTP/1 connection occupied by each workspace and its shell can
+    // stall even POST /messages. Keep one Bot stream per origin and let
+    // other tabs reconcile their own cursors without holding a socket.
+    const poll = () => {
+      if (abort.signal.aborted || !mounted.current || streamController.current !== abort) return;
+      streamController.current = null;
+      const delay = executing(current.current) ? 800 : 3000;
+      timer.current = setTimeout(() => void refreshRef.current(), delay);
+    };
+    if (navigator.locks) {
+      void navigator.locks.request('agistack.bot.stream', {ifAvailable: true}, lock =>
+        lock ? open() : poll()
+      ).catch(poll);
+    } else {
+      void open();
+    }
     return true;
   }, []);
 

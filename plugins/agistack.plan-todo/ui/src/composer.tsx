@@ -1,14 +1,18 @@
 import { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, FileText, RefreshCw } from 'lucide-react';
 import { Button } from '@agistack/ui-primitives';
+import { PlanDecision } from './Decision';
 import { usePlan } from './provider';
 
 export function PlanReviewCard({ onApprovePlan }: {
   onApprovePlan?: (approved: boolean, feedback?: string) => void | Promise<void>;
 }) {
-  const { plan, sdk, approve } = usePlan();
-  const [planFeedback, setPlanFeedback] = useState('');
-  const [planBusy, setPlanBusy] = useState(false);
+  const { plan, sdk, approve, deciding } = usePlan();
+  const [feedbackDraft, setFeedback] = useState<{key:string; text:string}>();
+  const key = JSON.stringify([plan?.session_id, plan?.version]);
+  const planFeedback = feedbackDraft?.key === key ? feedbackDraft.text : '';
+  const [submitting, setPlanBusy] = useState(false);
+  const planBusy = submitting || !!deciding;
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const submit = (accepted: boolean) => {
@@ -17,13 +21,13 @@ export function PlanReviewCard({ onApprovePlan }: {
     const result = onApprovePlan
       ? onApprovePlan(accepted, feedback)
       : approve(accepted, plan.version, feedback);
-    setPlanFeedback('');
     if (result) {
       setPlanBusy(true);
       void result.finally(() => setPlanBusy(false));
     }
   };
-  return <>
+  return <div data-plugin={sdk.pluginId} style={{display:'contents'}}>
+    <PlanDecision />
     {plan && plan.status === 'pending_approval' && (
       <section className="plan-card" data-testid="plan-review-card">
         <div className="hitl-header">
@@ -50,7 +54,7 @@ export function PlanReviewCard({ onApprovePlan }: {
             placeholder={t('hitl.planFeedbackPlaceholder')}
             value={planFeedback}
             disabled={planBusy}
-            onChange={(e) => setPlanFeedback(e.target.value)}
+            onChange={(e) => setFeedback({key,text:e.target.value})}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter' && !planBusy) {
@@ -61,6 +65,7 @@ export function PlanReviewCard({ onApprovePlan }: {
           />
           <Button
             type="button"
+            data-testid="plan-approve"
             className="btn primary"
             disabled={planBusy}
             onClick={() => {
@@ -88,17 +93,18 @@ export function PlanReviewCard({ onApprovePlan }: {
         </div>
       </section>
     )}
-  </>;
+  </div>;
 }
 
 export function TodoDock() {
-  const { todos, sdk } = usePlan();
+  const { todos, sdk, plan } = usePlan();
   const [todoExpanded, setTodoExpanded] = useState(false);
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const completedTodos = todos.filter(item => item.status === 'completed').length;
   const todoPct = todos.length > 0 ? Math.round((completedTodos / todos.length) * 100) : 0;
-  return <>
+  return <div data-plugin={sdk.pluginId} style={{display:'contents'}}>
+    {plan?.receipt && <PlanDecision />}
     {todos.length > 0 && (
       <div className="todo-dock-strip" data-testid="todo-checklist">
         <Button
@@ -146,7 +152,7 @@ export function TodoDock() {
         )}
       </div>
     )}
-  </>;
+  </div>;
 }
 
 type ModeProps = {
@@ -168,6 +174,7 @@ export function ModeToggle({ draftMode, onChangeExecutionMode }: ModeProps) {
     </Button>;
   }
   return (
+    <div data-plugin={sdk.pluginId} style={{display:'contents'}}>
     <div className="mode-toggle" role="group" aria-label={t('composer.mode.title')}>
       <Button
         type="button"
@@ -187,6 +194,7 @@ export function ModeToggle({ draftMode, onChangeExecutionMode }: ModeProps) {
       >
         {t('composer.mode.plan')}
       </Button>
+    </div>
     </div>
   );
 }

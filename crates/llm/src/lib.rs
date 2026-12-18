@@ -5,101 +5,39 @@
 //! ephemeral `cache_control` breakpoints), DeepSeek, Gemini, Ollama, and custom
 //! OpenAI-compatible gateways with local multimodal image blob hydration.
 
+pub mod wire;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub mod anthropic;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod broker;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod echo;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod embeddings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod error;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod http_guard;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod models_dev;
+#[cfg(not(target_arch = "wasm32"))]
 mod network;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod openai;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod openai_responses;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sse;
+#[cfg(not(target_arch = "wasm32"))]
 mod stream;
 
-use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
 
-use agistack_core::agent::loop_driver::SurfaceModelPort;
-use agistack_core::ports::CoreResult;
-
-pub use anthropic::{AnthropicClient, AnthropicStreamAccumulator};
-pub use broker::{AutoBroker, ModelTarget, ModelTargetMeta, RoutingAuditHook, RoutingAuditRecord};
-pub use config::{
-    ImageBlobResolver, LlmProviderConfig, ProviderKind, DEFAULT_CONNECT_TIMEOUT_SECS,
-    DEFAULT_OLLAMA_BASE_URL, DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
-};
-pub use embeddings::{EmbeddingApiFlavor, HttpEmbeddingClient, LocalHashEmbedder};
-pub use error::LlmErrorCode;
-pub use models_dev::{
-    find_env_key_for_provider, CanonicalModelEntry, CanonicalModelOffering,
-    ModelsDevCanonicalModel, ModelsDevCatalog, ModelsDevCost, ModelsDevLimit, ModelsDevModalities,
-    ModelsDevModel, ModelsDevModelProviderOverride, ModelsDevProvider, ModelsDevRegistry,
-    ModelsDevSyncStatus, ResolvedModelConfig, ResolvedProviderEndpoint,
-    DEFAULT_MODELS_DEV_BASE_URL,
-};
-pub use network::{diagnose_network, NetworkDiagnosis, NetworkPolicy};
-pub use openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
-pub use openai_responses::{
-    build_responses_request_body, OpenAiResponsesAccumulator, OpenAiResponsesClient,
-};
-pub use sse::{SseEvent, SseParser};
-
-/// Construct a concrete streaming `SurfaceModelPort` from `LlmProviderConfig`.
-pub fn build_surface_model(config: LlmProviderConfig) -> CoreResult<Arc<dyn SurfaceModelPort>> {
-    build_surface_model_with_media(config, None)
-}
-
-/// Construct a streaming `SurfaceModelPort` wired with a local `ImageBlobResolver`
-/// so local `data_dir/blobs/<sha256>` screenshots hydrate into real Vision payloads.
-pub fn build_surface_model_with_media(
-    config: LlmProviderConfig,
-    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-) -> CoreResult<Arc<dyn SurfaceModelPort>> {
-    match config.kind {
-        ProviderKind::Anthropic => {
-            let mut client = AnthropicClient::new(config)?;
-            if let Some(resolver) = image_resolver {
-                client = client.with_image_resolver(resolver);
-            }
-            Ok(Arc::new(client))
-        }
-        ProviderKind::OpenAiResponses => {
-            let mut client = OpenAiResponsesClient::new(config)?;
-            if let Some(resolver) = image_resolver {
-                client = client.with_image_resolver(resolver);
-            }
-            Ok(Arc::new(client))
-        }
-        ProviderKind::OpenAi
-        | ProviderKind::DeepSeek
-        | ProviderKind::Gemini
-        | ProviderKind::Ollama
-        | ProviderKind::OpenAiCompatible => {
-            let mut client = OpenAiCompatibleClient::new(config)?;
-            if let Some(resolver) = image_resolver {
-                client = client.with_image_resolver(resolver);
-            }
-            Ok(Arc::new(client))
-        }
-    }
-}
-
-/// Probe connectivity and list available models for OpenAI-compatible/Ollama/Anthropic endpoints.
-pub async fn probe_provider_models(config: &LlmProviderConfig) -> CoreResult<Vec<String>> {
-    match config.kind {
-        ProviderKind::Anthropic => {
-            let client = AnthropicClient::new(config.clone())?;
-            client.list_models().await
-        }
-        ProviderKind::OpenAiResponses => {
-            let client = OpenAiResponsesClient::new(config.clone())?;
-            client.list_models().await
-        }
-        _ => {
-            let client = OpenAiCompatibleClient::new(config.clone())?;
-            client.list_models().await
-        }
-    }
-}
+#[cfg(not(target_arch = "wasm32"))]
+pub mod policy;

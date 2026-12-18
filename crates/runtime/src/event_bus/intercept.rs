@@ -74,7 +74,13 @@ impl HostEventBus {
                 .waterfalls
                 .entry(topic.clone())
                 .or_default()
-                .insert(key, Arc::clone(&middleware));
+                .insert(
+                    key,
+                    InterceptorEntry {
+                        owner: effects.owner.clone(),
+                        handler: Arc::clone(&middleware),
+                    },
+                );
         });
         let inner = Arc::clone(&self.inner);
         let scope = scope.clone();
@@ -108,39 +114,46 @@ impl HostEventBus {
         envelope: EventEnvelope,
         terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
     ) -> RuntimeResult<Value> {
-        let env = self.stamp_envelope(envelope);
-        let mut audit = self.audit_scope();
-        let pipeline = Self::lineage(scope, &env).and_then(|path| {
-            let g = self.inner.read().map_err(bus_poisoned)?;
-            g.check_mode(&path, &env, DispatchMode::Waterfall)?;
-            audit.private = g.protect(&path, &env, None);
-            // The innermost layer wraps the terminal first. Snapshot every layer
-            // under one read lock before invoking any user-supplied middleware.
-            let mut run = terminal;
-            for chain in path
-                .iter()
-                .filter_map(|s| g.layers.get(s)?.waterfalls.get(&env.topic))
-            {
-                let next = run;
-                let snapshot = Arc::new(Waterfall::new());
-                for ((priority, _), handler) in chain {
-                    let _remove = snapshot.use_middleware(*priority, Arc::clone(handler));
-                }
-                run = Arc::new(move |input| {
-                    let next = Arc::clone(&next);
-                    let snapshot = Arc::clone(&snapshot);
-                    Box::pin(async move { snapshot.run(input, next).await })
+        let binding = self.bind_tenant(scope, &envelope.tenant_id)?;
+        binding
+            .run(async {
+                let env = self.stamp_envelope(envelope);
+                let mut audit = self.audit_scope();
+                let pipeline = Self::lineage(scope, &env).and_then(|path| {
+                    let g = self.inner.read().map_err(bus_poisoned)?;
+                    let g = self.execution_view(&g);
+                    g.check_mode(&path, &env, DispatchMode::Waterfall)?;
+                    audit.private = g.protect(&path, &env, None);
+                    // The innermost layer wraps the terminal first. Snapshot every layer
+                    // under one read lock before invoking any user-supplied middleware.
+                    let mut run = terminal;
+                    for chain in path
+                        .iter()
+                        .filter_map(|s| g.layers.get(s)?.waterfalls.get(&env.topic))
+                    {
+                        let next = run;
+                        let snapshot = Arc::new(Waterfall::new());
+                        for ((priority, _), handler) in chain {
+                            let _remove =
+                                snapshot.use_middleware(*priority, Arc::clone(&handler.handler));
+                        }
+                        run = Arc::new(move |input| {
+                            let next = Arc::clone(&next);
+                            let snapshot = Arc::clone(&snapshot);
+                            Box::pin(async move { snapshot.run(input, next).await })
+                        });
+                    }
+                    Ok(run)
                 });
-            }
-            Ok(run)
-        });
-        let count = usize::from(pipeline.is_ok());
-        let result = match pipeline {
-            Ok(run) => run(env.clone()).await,
-            Err(err) => Err(err),
-        };
-        self.record_result(audit, &env, TopicKind::Intercept, count, &result);
-        result
+                let count = usize::from(pipeline.is_ok());
+                let result = match pipeline {
+                    Ok(run) => run(env.clone()).await,
+                    Err(err) => Err(err),
+                };
+                self.record_result(audit, &env, TopicKind::Intercept, count, &result);
+                result
+            })
+            .await
     }
 
     pub fn has_interceptors(&self, topic: &str) -> bool {
@@ -150,6 +163,7 @@ impl HostEventBus {
     pub fn has_interceptors_in(&self, scope: &ScopePath, topic: &str) -> bool {
         scope.validate().is_ok()
             && self.inner.read().is_ok_and(|g| {
+                let g = self.execution_view(&g);
                 scope.ancestors().iter().any(|layer| {
                     g.layers
                         .get(layer)

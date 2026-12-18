@@ -11,6 +11,80 @@ use serde_json::json;
 use crate::execution::PackageZeroPrivilegePlugin;
 
 #[tokio::test]
+async fn required_sidecar_must_report_connection_and_capabilities_before_activation() {
+    for (required, reply, ready) in [
+        (true, json!({"connected":false}), false),
+        (true, json!({}), false),
+        (true, json!({"connected":true}), false),
+        (true, json!({"connected":true, "tool_count":0}), false),
+        (true, json!({"connected":true, "tool_count":1}), true),
+        (false, json!({"connected":false}), true),
+    ] {
+        let kernel = HostKernel::new("desktop");
+        let topics = ["mcp.server.connect", "mcp.server.disconnect"];
+        for topic in topics {
+            let reply = reply.clone();
+            kernel
+                .events()
+                .handle(
+                    "provider",
+                    topic,
+                    Arc::new(move |_| {
+                        let reply = reply.clone();
+                        Box::pin(async move { Ok(reply) })
+                    }),
+                    kernel.context().effects(),
+                )
+                .unwrap();
+        }
+        let mut manifest =
+            PluginManifestV2::new("ext.required", "Required", "1.0.0", PluginRuntimeKind::Mcp);
+        manifest.permissions.required = topics
+            .iter()
+            .map(|t| format!("event:request:{t}"))
+            .collect();
+        manifest.runtime.mcp_servers = vec![json!({"name":"sidecar", "required":required})];
+        let plugin = Arc::new(PackageZeroPrivilegePlugin {
+            replacing: false,
+            signed_js: None,
+            compiled: None,
+            package_dir: env!("CARGO_MANIFEST_DIR").into(),
+            manifest,
+            ptc: Arc::new(WasmtimePtcRuntime::new()),
+        });
+        let result = kernel.mount_plugin(plugin, None, None).await;
+        assert_eq!(result.is_ok(), ready, "required={required} reply={reply}");
+        kernel.dispose().await;
+    }
+}
+
+#[tokio::test]
+async fn replacement_requires_permission_for_both_acquisition_and_cleanup() {
+    for remaining in ["mcp.server.connect", "mcp.server.disconnect"] {
+        let kernel = HostKernel::new("desktop");
+        let mut manifest =
+            PluginManifestV2::new("ext.replace", "Replace", "2.0.0", PluginRuntimeKind::Mcp);
+        manifest.permissions.required = vec![
+            "event:request:mcp.server.connect".into(),
+            "event:request:mcp.server.disconnect".into(),
+        ];
+        manifest.runtime.mcp_servers = vec![json!({"name":"sidecar"})];
+        let plugin = Arc::new(PackageZeroPrivilegePlugin {
+            replacing: true,
+            signed_js: None,
+            compiled: None,
+            package_dir: env!("CARGO_MANIFEST_DIR").into(),
+            manifest,
+            ptc: Arc::new(WasmtimePtcRuntime::new()),
+        });
+        let grants = vec![format!("event:request:{remaining}")];
+        let result = kernel.mount_plugin(plugin, None, Some(grants)).await;
+        assert!(result.is_err_and(|err| err.to_string().contains("permission_denied")));
+        kernel.dispose().await;
+    }
+}
+
+#[tokio::test]
 async fn package_disposes_mounts_in_reverse_order_on_unload_and_activation_timeout() {
     const ID: &str = "ext.cleanup";
     let topics = [
@@ -66,6 +140,7 @@ async fn package_disposes_mounts_in_reverse_order_on_unload_and_activation_timeo
         manifest.runtime.mcp_servers = vec![json!({"name": "sidecar"})];
         let plugin = Arc::new(crate::lifecycle::TimedActivation {
             plugin: Arc::new(PackageZeroPrivilegePlugin {
+                replacing: false,
                 signed_js: None,
                 compiled: None,
                 package_dir: env!("CARGO_MANIFEST_DIR").into(),
@@ -123,6 +198,7 @@ async fn wasm_package_catalog_emits_fail_closed_risk_flags() {
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        replacing: false,
         signed_js: None,
         compiled: None,
         package_dir: pkg_dir.clone(),
@@ -226,6 +302,7 @@ async fn wasm_package_wires_custom_handles_intercepts_and_real_tool_principal() 
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        replacing: false,
         signed_js: None,
         compiled: None,
         package_dir: pkg_dir.clone(),
