@@ -41,6 +41,22 @@ pub(crate) struct JournalPorts {
 }
 
 impl HostKernel {
+    pub(crate) async fn shared_policy_in_use(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        artifact: &str,
+    ) -> RuntimeResult<bool> {
+        let port = self.journal.storage.read().map_err(|_| denied())?.clone();
+        match port {
+            Some(port) if port.shared_scheduling() => {
+                port.policy_in_use(plugin, spec, artifact).await
+            }
+            _ if spec.project.is_some() => Err(denied()),
+            _ => Ok(false),
+        }
+    }
+
     pub fn attach_journal_port(&self, port: Arc<dyn ScopedJournalPort>) {
         if let Ok(mut slot) = self.journal.storage.write() {
             *slot = Some(port);
@@ -105,11 +121,29 @@ pub struct JournalScope {
     pub check: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// Host-only retention query for versioned journal runs. The adapter returns
+/// a boolean for one digest, never private records or owner identifiers.
+pub struct JournalRetention {
+    pub category: &'static str,
+    pub project: Option<String>,
+    pub active: &'static [&'static str],
+    pub terminal: &'static [&'static str],
+}
+
 #[async_trait]
 pub trait ScopedJournalPort: Send + Sync {
     /// Whether independent Host processes can compete for the same due work.
     fn shared_scheduling(&self) -> bool {
         false
+    }
+
+    async fn policy_in_use(
+        &self,
+        _plugin: &str,
+        _spec: &JournalRetention,
+        _artifact: &str,
+    ) -> RuntimeResult<bool> {
+        Err(denied())
     }
 
     async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>>;

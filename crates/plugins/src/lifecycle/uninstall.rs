@@ -50,6 +50,7 @@ impl PluginManager {
                 let in_use = if durable {
                     self.kernel
                         .policy_in_use(&manifest, &digest)
+                        .await
                         .map_err(|e| e.to_string())?
                 } else {
                     self.kernel

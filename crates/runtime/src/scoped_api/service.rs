@@ -155,13 +155,20 @@ impl HostKernel {
             None => Ok(false),
         }
     }
-    pub fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
+    pub async fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
         if !self.retains_policy(m)? {
             return Ok(false);
         }
         let name =
             service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
-        self.service_factory(m, name)?.policy_in_use(artifact)
+        let factory = self.service_factory(m, name)?;
+        if factory.policy_in_use(artifact)? {
+            return Ok(true);
+        }
+        match factory.journal_retention() {
+            Some(spec) => self.shared_policy_in_use(&m.id, &spec, artifact).await,
+            None => Ok(false),
+        }
     }
 
     pub fn effective_settings(

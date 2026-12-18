@@ -15,6 +15,7 @@ use serde_json::json;
 mod checkpoint;
 mod recovery;
 pub(crate) use checkpoint::RunIdentity;
+pub(crate) use recovery::retention;
 
 use crate::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowStep, WorkflowStepOutcome,

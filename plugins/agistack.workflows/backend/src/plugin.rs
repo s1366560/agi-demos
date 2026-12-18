@@ -137,7 +137,7 @@ impl EventBusWorkflowExecutor {
             .and_then(|v| v["session_identity"].as_str().map(str::to_owned))
             .ok_or_else(|| PluginHttpResponse::error(409, "workflow session unavailable"))?;
         service
-            .for_request(journal, self.identity().caller, identity, id, call)
+            .for_request(journal, self.identity(), identity, id, call)
             .await
             .map_err(|_| PluginHttpResponse::error(409, "workflow checkpoint unavailable"))
     }
@@ -627,6 +627,12 @@ impl WorkflowsFactory {
 impl PluginFactory for WorkflowsFactory {
     fn retains_policy(&self) -> bool {
         true
+    }
+
+    fn journal_retention(&self) -> Option<agistack_plugin_sdk::native::journal::JournalRetention> {
+        Some(crate::service::retention(
+            self.documents.as_ref().map(|d| d.project.clone()),
+        ))
     }
 
     fn policy_in_use(&self, artifact: &str) -> RuntimeResult<bool> {

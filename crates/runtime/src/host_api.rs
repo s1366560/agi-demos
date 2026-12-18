@@ -532,6 +532,11 @@ pub trait PluginFactory: Send + Sync {
     fn retains_policy(&self) -> bool {
         false
     }
+    /// Native service contract only. The guest cannot select a journal namespace
+    /// or inspect another owner's checkpoint through lifecycle checks.
+    fn journal_retention(&self) -> Option<crate::journal::JournalRetention> {
+        None
+    }
     fn policy_in_use(&self, _artifact: &str) -> RuntimeResult<bool> {
         Err(RuntimeError::Other(
             "durable policy registry unavailable".into(),

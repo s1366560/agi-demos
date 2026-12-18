@@ -756,3 +756,6 @@ async fn ambiguous_session_ids_are_inaccessible_to_dynamic_project_stores() {
 mod memory_revisions;
 #[path = "pg_contract_parity/takeover.rs"]
 mod takeover;
+
+#[path = "pg_contract_parity/policy_retention.rs"]
+mod policy_retention;

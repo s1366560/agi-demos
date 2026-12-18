@@ -1,7 +1,7 @@
 //! Generic plugin state on the same preflighted pool as the other Cloud stores.
 use crate::PgStore;
 use agistack_runtime::{
-    journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalScope},
+    journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalRetention, JournalScope},
     RuntimeError, RuntimeResult, ScopedJournalPort,
 };
 use async_trait::async_trait;
@@ -29,6 +29,65 @@ impl PgStore {
 impl ScopedJournalPort for PgJournal {
     fn shared_scheduling(&self) -> bool {
         true
+    }
+
+    async fn policy_in_use(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        artifact: &str,
+    ) -> RuntimeResult<bool> {
+        use futures::TryStreamExt;
+        let invalid = || RuntimeError::Other("invalid policy retention record".into());
+        if artifact.is_empty() || spec.project.as_deref() == Some("") {
+            return Err(invalid());
+        }
+        // One MVCC snapshot, independent of each owner's display history.
+        // Pre-project records are considered in every project until superseded.
+        // Both explicit null (unsigned) and signed checkpoints are supported.
+        // Only retention metadata leaves the database. Definitions, prompts,
+        // results and callers never leave the owner-scoped journal.
+        let mut rows = sqlx::query_as::<_, (String, serde_json::Value)>(
+            "WITH latest AS (
+                SELECT DISTINCT ON (tenant, owner, channel) channel, body::jsonb AS entry
+                FROM plugin_journal_entries
+                WHERE plugin_id = $1 AND category = $2
+                  AND ($3::text IS NULL OR body::jsonb->>'project' IS NULL
+                       OR body::jsonb->>'project' = $3)
+                ORDER BY tenant, owner, channel, seq DESC
+             )
+             SELECT channel, jsonb_build_object(
+                 'run_id', entry->'run_id',
+                 'status', entry->'status',
+                 'unsigned', entry->'checkpoint' = 'null'::jsonb,
+                 'artifact', entry->'checkpoint'->'artifact'
+             ) FROM latest",
+        )
+        .bind(plugin)
+        .bind(spec.category)
+        .bind(spec.project.as_deref())
+        .fetch(&self.0);
+        while let Some((channel, row)) = rows.try_next().await.map_err(failure)? {
+            if channel.is_empty() || row["run_id"] != channel {
+                return Err(invalid());
+            }
+            if row["unsigned"] == true {
+                continue;
+            }
+            let digest = row["artifact"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            let status = row["status"].as_str().ok_or_else(invalid)?;
+            if spec.active.contains(&status) {
+                if digest == artifact {
+                    return Ok(true);
+                }
+            } else if !spec.terminal.contains(&status) {
+                return Err(invalid());
+            }
+        }
+        Ok(false)
     }
 
     async fn load(&self, k: JournalScope) -> RuntimeResult<Option<(i64, String)>> {

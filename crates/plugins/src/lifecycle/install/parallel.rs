@@ -228,6 +228,7 @@ impl PluginManager {
             Some(old) => self
                 .kernel
                 .policy_in_use(&manifest, &old.sha256)
+                .await
                 .map_err(|e| e.to_string())?,
             None => false,
         };

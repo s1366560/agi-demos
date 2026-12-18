@@ -2,16 +2,33 @@
 //! local workflow index are never used as a distributed lock.
 use super::*;
 use agistack_plugin_sdk::native::journal::{
-    JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
+    JournalBatch, JournalEntry, JournalQuery, JournalRetention, ScopedJournal,
 };
 use std::sync::atomic::{AtomicI64, Ordering};
 
 const RECEIPT: &str = "workflow.decision.v1";
 const CATEGORY: &str = "workflow.run.v1";
+
+pub(crate) fn retention(project: Option<String>) -> JournalRetention {
+    JournalRetention {
+        category: CATEGORY,
+        project,
+        active: &["running", "awaiting_approval", "resumable"],
+        terminal: &[
+            "completed",
+            "cancelled",
+            "rejected",
+            "failed",
+            "interrupted",
+        ],
+    }
+}
+
 pub(super) struct Writer {
     journal: ScopedJournal,
     tenant: String,
     user: String,
+    project: Option<String>,
     seq: AtomicI64,
     pub(super) session_identity: String,
 }
@@ -80,6 +97,11 @@ impl Writer {
             // WorkflowRunResult intentionally hides the pinned policy from HTTP.
             // Only the private journal stores its verified definition and inputs.
             let mut private = serde_json::to_value(run).map_err(|_| unavailable())?;
+            // Record the project supplied by the session document adapter.
+            // Unscoped legacy writers remain visible to all retention checks.
+            if let Some(project) = &self.project {
+                private["project"] = serde_json::Value::String(project.clone());
+            }
             private["checkpoint"] =
                 serde_json::to_value(&run.checkpoint).map_err(|_| unavailable())?;
             let mut batch = JournalBatch {
@@ -121,15 +143,16 @@ impl WorkflowService {
     pub(crate) async fn for_request(
         &self,
         journal: ScopedJournal,
-        owner: (&str, &str),
+        owner: RunIdentity<'_>,
         session_identity: String,
         run_id: Option<&str>,
         call: Option<&str>,
     ) -> CoreResult<Self> {
         let writer = Writer {
             journal,
-            tenant: owner.0.into(),
-            user: owner.1.into(),
+            tenant: owner.caller.0.into(),
+            user: owner.caller.1.into(),
+            project: owner.instance.map(|(_, project, _)| project.into()),
             seq: AtomicI64::new(0),
             session_identity,
         };
