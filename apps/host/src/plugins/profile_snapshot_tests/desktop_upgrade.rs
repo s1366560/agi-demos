@@ -70,9 +70,11 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
         .required
         .retain(|c| c != "route:register:/operations/{id}/resume");
     kernel.preflight_guest_service(&previous).unwrap();
-    previous.version = "0.3.0".into();
     previous.runtime.parallel = true;
-    kernel.preflight_guest_service(&previous).unwrap();
+    for version in ["0.3.0", "0.3.1"] {
+        previous.version = version.into();
+        kernel.preflight_guest_service(&previous).unwrap();
+    }
     previous.permissions.required.push("sandbox:exec".into());
     assert!(kernel.preflight_guest_service(&previous).is_err());
     let mut invalid = agent.clone();
