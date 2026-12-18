@@ -385,6 +385,56 @@ importers:
         specifier: ^3.1.4
         version: 3.2.7(@types/node@22.20.7)(jsdom@26.1.0)
 
+  plugins/agistack.cloud-edge/ui:
+    dependencies:
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+
+  plugins/agistack.cloud-sandbox/ui:
+    dependencies:
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+
   plugins/agistack.cua/contracts: {}
 
   plugins/agistack.cua/ui:

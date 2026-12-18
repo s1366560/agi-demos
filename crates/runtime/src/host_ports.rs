@@ -93,6 +93,76 @@ pub struct SandboxExecRequest {
     pub env_allowlist: Vec<String>,
     #[serde(default)]
     pub extra_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub sandbox_id: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub template: Option<String>,
+}
+
+/// Filesystem operation kind executed inside an isolated remote sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxFsOp {
+    Stat,
+    ReadFile,
+    WriteFile,
+    Delete,
+    ListDir,
+    Mkdir,
+    Exists,
+}
+
+/// Structured filesystem request executed inside a session-scoped cloud sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxFsRequest {
+    pub op: SandboxFsOp,
+    pub path: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub sandbox_id: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub content_base64: Option<String>,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+/// Directory entry returned by [`SandboxFsOp::ListDir`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxFsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+/// Structured filesystem response returned by [`ScopedSandboxPort::fs_op`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxFsResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub content_base64: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<SandboxFsEntry>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Structured execution result returned by [`ScopedSandboxPort`].
@@ -116,14 +186,70 @@ pub struct SandboxExecResult {
     pub denial: Option<Value>,
 }
 
-/// Availability snapshot for host-owned confinement backends.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Availability snapshot for host-owned confinement backends and pluggable cloud sandboxes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxAvailability {
     pub os_confinement_available: bool,
     pub docker_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
 }
 
-/// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt or Docker).
+/// Serializable metadata describing the currently bound active cloud sandbox provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSandboxProviderMetadata {
+    pub owner_plugin: String,
+    pub provider_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub remote_fs_enabled: bool,
+}
+
+/// Zero-copy capability-gated active cloud sandbox provider binding stored inside [`crate::HostKernel`].
+///
+/// Mirrors [`HostModelBinding`]: concrete runtime types stay erased behind
+/// `Arc<dyn Any + Send + Sync>` so `agistack-runtime` stays 100% `wasm32-unknown-unknown` clean.
+#[derive(Clone)]
+pub struct HostSandboxProviderBinding {
+    pub metadata: HostSandboxProviderMetadata,
+    handle: Arc<dyn Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for HostSandboxProviderBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSandboxProviderBinding")
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
+impl HostSandboxProviderBinding {
+    pub fn new<T: Send + Sync + 'static>(
+        owner_plugin: impl Into<String>,
+        provider_id: impl Into<String>,
+        display_name: impl Into<String>,
+        remote_fs_enabled: bool,
+        handle: Arc<T>,
+    ) -> Self {
+        Self {
+            metadata: HostSandboxProviderMetadata {
+                owner_plugin: owner_plugin.into(),
+                provider_id: provider_id.into(),
+                display_name: display_name.into(),
+                remote_fs_enabled,
+            },
+            handle,
+        }
+    }
+
+    pub fn downcast<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.handle).downcast::<T>().ok()
+    }
+}
+
+/// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt, Docker, or pluggable cloud sandbox).
 #[async_trait]
 pub trait ScopedSandboxPort: Send + Sync {
     /// Readiness only. Never pull an image or start a container for discovery.
@@ -157,6 +283,19 @@ pub trait ScopedSandboxPort: Send + Sync {
         plugin_id: &str,
         request: SandboxExecRequest,
     ) -> RuntimeResult<SandboxExecResult>;
+
+    async fn fs_op(
+        &self,
+        _principal: &PrincipalContext,
+        _plugin_id: &str,
+        _request: SandboxFsRequest,
+    ) -> RuntimeResult<SandboxFsResult> {
+        Err(RuntimeError::Other("sandbox filesystem unavailable".into()))
+    }
+
+    fn uses_remote_fs(&self, _session_id: Option<&str>) -> bool {
+        false
+    }
 
     async fn availability(&self) -> RuntimeResult<SandboxAvailability> {
         Ok(SandboxAvailability::default())

@@ -29,6 +29,7 @@ use agistack_llm_router_contracts::BoundModelHandle;
 mod auth;
 mod commands;
 mod events;
+mod execution_router;
 mod live_input;
 mod operations;
 mod plugin_event;

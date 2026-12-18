@@ -27,8 +27,10 @@ use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
 use crate::{EffectStack, EffectState, ScopePath};
 
 pub use crate::host_ports::{
-    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, SandboxAvailability,
-    SandboxExecRequest, SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort,
+    HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
+    InMemoryScopedStorage, SandboxAvailability, SandboxExecRequest, SandboxExecResult,
+    SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort,
+    ScopedSecretPort, ScopedStoragePort,
 };
 pub use crate::scoped_api::ScopedHostApi;
 
@@ -54,6 +56,7 @@ pub struct HostKernel {
     pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
     active_model: Arc<Registry<Option<HostModelBinding>>>,
+    active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
 }
 
 impl std::fmt::Debug for HostKernel {
@@ -89,6 +92,7 @@ impl HostKernel {
             journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
             active_model: Default::default(),
+            active_sandbox_provider: Default::default(),
         }
     }
 
@@ -260,6 +264,61 @@ impl HostKernel {
     /// Clear the active model binding if it is owned by `plugin_id`.
     pub fn clear_active_model_if_owner(&self, plugin_id: &str) {
         if let Ok(mut guard) = self.active_model.write() {
+            if guard
+                .as_ref()
+                .is_some_and(|binding| binding.metadata.owner_plugin == plugin_id)
+            {
+                *guard = None;
+            }
+        }
+    }
+
+    pub(crate) fn set_active_sandbox_provider(
+        &self,
+        effects: &crate::effect::EffectStack,
+        binding: HostSandboxProviderBinding,
+    ) -> RuntimeResult<()> {
+        let mut guard = self
+            .active_sandbox_provider
+            .write()
+            .map_err(|_| RuntimeError::Other("active sandbox provider lock poisoned".into()))?;
+        if effects.state() != crate::effect::EffectState::Active {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{}' is disposing or disposed; cannot bind active sandbox provider",
+                binding.metadata.owner_plugin
+            )));
+        }
+        *guard = Some(binding);
+        Ok(())
+    }
+
+    pub(crate) fn active_sandbox_provider_binding(&self) -> Option<HostSandboxProviderBinding> {
+        self.active_sandbox_provider
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Return metadata for the currently bound active cloud sandbox provider.
+    pub fn active_sandbox_provider_metadata(&self) -> Option<HostSandboxProviderMetadata> {
+        self.active_sandbox_provider
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|b| b.metadata.clone()))
+    }
+
+    /// Return both metadata and downcast handle for the currently bound active cloud sandbox provider.
+    pub fn active_sandbox_provider_handle<T: Send + Sync + 'static>(
+        &self,
+    ) -> Option<(HostSandboxProviderMetadata, Arc<T>)> {
+        let binding = self.active_sandbox_provider_binding()?;
+        let typed = binding.downcast::<T>()?;
+        Some((binding.metadata, typed))
+    }
+
+    /// Clear the active cloud sandbox provider binding if it is owned by `plugin_id`.
+    pub fn clear_active_sandbox_provider_if_owner(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.active_sandbox_provider.write() {
             if guard
                 .as_ref()
                 .is_some_and(|binding| binding.metadata.owner_plugin == plugin_id)
@@ -580,11 +639,12 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
 
-        // O(1) automatic teardown of any active model binding owned by this plugin.
+        // O(1) automatic teardown of any active model or sandbox provider binding owned by this plugin.
         let model_cleanup_kernel = self.kernel.clone();
         let model_owner_id = plugin_id.clone();
         ctx.effects().push_registration(move || {
             model_cleanup_kernel.clear_active_model_if_owner(&model_owner_id);
+            model_cleanup_kernel.clear_active_sandbox_provider_if_owner(&model_owner_id);
         });
 
         let scoped_api = ScopedHostApi {

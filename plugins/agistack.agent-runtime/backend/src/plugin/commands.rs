@@ -3,17 +3,14 @@
 
 use std::sync::Arc;
 
-use agistack_contracts::{
-    format_turn_end_reason, ServerWireFrame, SessionEventDto, SessionSnapshotDto,
-};
+use agistack_contracts::{format_turn_end_reason, ServerWireFrame, SessionSnapshotDto};
 use agistack_core::agent::subagent::SubagentMode;
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_AUDIT_LIST, TOPIC_AGENT_AUDIT_RECORD, TOPIC_AGENT_CMD_APPROVAL,
     TOPIC_AGENT_CMD_APPROVALS_LIST, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_AGENT_CMD_CANCEL,
     TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_SNAPSHOT, TOPIC_AGENT_CMD_STEER,
-    TOPIC_AGENT_SESSION_DISTILL, TOPIC_AGENT_SESSION_EVENTS, TOPIC_AGENT_SUBAGENT_CANCEL,
-    TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN, TOPIC_AGENT_SUBAGENT_WAIT,
-    TOPIC_AGENT_TELEMETRY_SUMMARY,
+    TOPIC_AGENT_SUBAGENT_CANCEL, TOPIC_AGENT_SUBAGENT_LIST, TOPIC_AGENT_SUBAGENT_SPAWN,
+    TOPIC_AGENT_SUBAGENT_WAIT,
 };
 use agistack_harness::{AuditRecordInput, SubagentSpawnRequest};
 use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult, ScopedHostApi};
@@ -171,6 +168,26 @@ impl AgentRuntimePlugin {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        if !env
+                            .payload
+                            .get("bypass_execution_router")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            if let Ok(Some(delegated)) = super::execution_router::bail_dispatch(
+                                &scoped,
+                                &env.to_principal(),
+                                sid,
+                                &owner_tenant,
+                                msg,
+                                preset,
+                                &attachments,
+                            )
+                            .await
+                            {
+                                return Ok(delegated);
+                            }
+                        }
                         let authorized = || {
                             scoped
                                 .check_principal_permission(
@@ -205,10 +222,12 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             register(
                 TOPIC_AGENT_CMD_STEER,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -229,6 +248,25 @@ impl AgentRuntimePlugin {
                             .get("message")
                             .and_then(Value::as_str)
                             .unwrap_or("");
+                        if !env
+                            .payload
+                            .get("bypass_execution_router")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            if let Ok(Some(delegated)) = super::execution_router::bail_control(
+                                &scoped,
+                                &env.to_principal(),
+                                "steer",
+                                sid,
+                                &owner_tenant,
+                                Some(msg),
+                            )
+                            .await
+                            {
+                                return Ok(delegated);
+                            }
+                        }
                         rt.steer_message_for_tenant(sid, &owner_tenant, msg)
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
@@ -239,10 +277,12 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let scoped = host.clone();
             register(
                 TOPIC_AGENT_CMD_CANCEL,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let scoped = scoped.clone();
                     Box::pin(async move {
                         let sid = env
                             .payload
@@ -258,6 +298,25 @@ impl AgentRuntimePlugin {
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
+                        if !env
+                            .payload
+                            .get("bypass_execution_router")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            if let Ok(Some(delegated)) = super::execution_router::bail_control(
+                                &scoped,
+                                &env.to_principal(),
+                                "cancel",
+                                sid,
+                                &owner_tenant,
+                                None,
+                            )
+                            .await
+                            {
+                                return Ok(delegated);
+                            }
+                        }
                         let cancelled = rt.cancel_session_for_tenant(sid, &owner_tenant).await;
                         if events::private_caller(&env).is_some() {
                             rt.approvals().clear_pending(sid);
@@ -664,116 +723,10 @@ impl AgentRuntimePlugin {
                 }),
             )?;
         }
-        {
-            let h = Arc::clone(&self.harness);
-            register(
-                TOPIC_AGENT_TELEMETRY_SUMMARY,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let summary = if env.caller_superadmin {
-                            rt.telemetry_summary().await
-                        } else {
-                            let caller_tenant = normalize_tenant_id(&env.tenant_id);
-                            rt.telemetry_summary_for_tenant(&caller_tenant).await
-                        }
-                        .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        serde_json::to_value(&summary)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            register(
-                TOPIC_AGENT_SESSION_EVENTS,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let private = events::private_caller(&env).is_some();
-                        authorize_existing_session(
-                            &rt,
-                            sid,
-                            &env.tenant_id,
-                            env.caller_superadmin,
-                            events::private_caller(&env),
-                        )
-                        .await
-                        .map_err(|e| e.into_runtime_error())?;
-                        let after_seq = env.payload.get("after_seq").and_then(Value::as_u64);
-                        let wire_dtos = env
-                            .payload
-                            .get("wire_dtos")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let events = if let Some(after) = after_seq {
-                            match after.checked_add(1) {
-                                Some(start) => rt
-                                    .load_events_range(sid, start, None)
-                                    .await
-                                    .map_err(|e| RuntimeError::Other(e.to_string()))?,
-                                None => Vec::new(),
-                            }
-                        } else {
-                            rt.load_session(sid)
-                                .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?
-                                .events()
-                                .to_vec()
-                        };
-                        if private {
-                            return Ok(
-                                json!({"session_id":sid, "events":events, "pending_approvals":rt.list_pending_approvals(sid)}),
-                            );
-                        }
-                        if wire_dtos {
-                            let dtos: Vec<SessionEventDto> =
-                                events.iter().map(SessionEventDto::from).collect();
-                            Ok(json!({ "session_id": sid, "events": dtos }))
-                        } else {
-                            Ok(json!({ "session_id": sid, "events": events }))
-                        }
-                    })
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            register(
-                TOPIC_AGENT_SESSION_DISTILL,
-                Arc::new(move |env| {
-                    let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let owner_tenant = authorize_existing_session(
-                            &rt,
-                            sid,
-                            &env.tenant_id,
-                            env.caller_superadmin,
-                            events::private_caller(&env),
-                        )
-                        .await
-                        .map_err(|e| e.into_runtime_error())?;
-                        let outcome = rt
-                            .distill_session_memory_for_tenant(sid, &owner_tenant)
-                            .await
-                            .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        serde_json::to_value(&outcome)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
-                }),
-            )?;
-        }
+        self.register_telemetry_and_session_commands(host)?;
         Ok(())
     }
 }
+
+#[path = "commands_session.rs"]
+mod session_cmds;

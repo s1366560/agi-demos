@@ -1,0 +1,168 @@
+schema_version = "2.1"
+id = "agistack.cloud-sandbox"
+name = "Cloud Sandbox Infrastructure"
+version = "0.2.0"
+description = "Pluggable per-session isolated cloud sandbox infrastructure (CubeSandbox MicroVM / E2B, Docker, and extensible providers) with live switching."
+category = "sandbox"
+keywords = ["sandbox", "cubesandbox", "microvm", "e2b", "docker", "cloud"]
+listed_by_default = true
+dependencies = []
+provides = ["capability:cloud-sandbox"]
+projections = []
+
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+
+[runtime]
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[permissions]
+required = [
+    "event:request:host.service.cloud-sandbox",
+    "event:publish:sandbox.provider.rebound",
+    "sandbox:provider:bind",
+    "secret:self",
+    "storage:kv:self",
+    "route:register:/status",
+    "route:register:/providers",
+    "route:register:/configure",
+    "route:register:/test",
+    "route:register:/sandboxes",
+    "route:register:/sandboxes/{sandbox_id}/pause",
+    "route:register:/sandboxes/{sandbox_id}/resume",
+    "route:register:/sandboxes/{sandbox_id}",
+    "ui:view",
+    "ui:client_module",
+]
+optional = []
+
+[[permissions.declares]]
+id = "agistack.cloud-sandbox:read"
+description = "Inspect active cloud sandbox provider, health, and tenant sandboxes"
+default_roles = ["owner", "admin", "member", "viewer"]
+
+[[permissions.declares]]
+id = "agistack.cloud-sandbox:configure"
+description = "Switch active cloud sandbox infrastructure, update credentials, and manage sandboxes"
+default_roles = ["owner", "admin"]
+
+[events]
+metadata_only_topics = ["sandbox.*"]
+subscribes = []
+intercepts = []
+handles = []
+
+[[events.publishes]]
+client_visible = false
+mode = "serial"
+topic = "sandbox.provider.rebound"
+description = "Published whenever the active cloud sandbox provider is hot-switched"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+permission = "agistack.cloud-sandbox:read"
+description = "Inspect active cloud sandbox provider, lifecycle mode, and capabilities"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/providers"
+auth = "required"
+permission = "agistack.cloud-sandbox:read"
+description = "List available cloud sandbox infrastructure providers"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/configure"
+auth = "required"
+permission = "agistack.cloud-sandbox:configure"
+description = "Hot-switch active sandbox infrastructure provider and update configuration"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/test"
+auth = "required"
+permission = "agistack.cloud-sandbox:configure"
+description = "Test active cloud sandbox provider connectivity and latency"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sandboxes"
+auth = "required"
+permission = "agistack.cloud-sandbox:read"
+description = "List active per-session cloud sandboxes for the current tenant"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sandboxes/{sandbox_id}/pause"
+auth = "required"
+permission = "agistack.cloud-sandbox:configure"
+description = "Pause a running cloud sandbox"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sandboxes/{sandbox_id}/resume"
+auth = "required"
+permission = "agistack.cloud-sandbox:configure"
+description = "Resume a paused cloud sandbox"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/sandboxes/{sandbox_id}"
+auth = "required"
+permission = "agistack.cloud-sandbox:configure"
+description = "Destroy a cloud sandbox"
+
+[settings]
+scope = "global"
+placement = "settings"
+category = "sandbox"
+secret_fields = ["cubesandbox_api_key"]
+
+[settings.defaults]
+active_provider = "cubesandbox"
+lifecycle = "per_session"
+idle_timeout_secs = 600
+allow_internet_access = false
+cubesandbox_api_url = "http://127.0.0.1:3000"
+cubesandbox_domain = "cube.app"
+cubesandbox_proxy_node_ip = ""
+cubesandbox_proxy_port = 80
+cubesandbox_template_id = "base"
+docker_image = "agistack/execd:latest"
+
+[ui]
+views = []
+slots = []
+commands = []
+external_imports = []
+
+[ui.settings_view]
+id = "cloud-sandbox-settings"
+title = "Cloud Sandbox"
+description = "Select and configure isolated cloud sandbox infrastructure (CubeSandbox MicroVM / E2B or Docker)."
+icon = "box"
+nav_group = "settings"
+order = 45
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[assets]
+ui_dir = "ui"

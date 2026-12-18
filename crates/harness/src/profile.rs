@@ -97,6 +97,22 @@ pub struct SandboxProfileSection {
     pub max_output_bytes: usize,
     #[serde(default = "default_true")]
     pub scrub_env: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub api_url: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub proxy_node_ip: Option<String>,
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
+    #[serde(default)]
+    pub template_id: Option<String>,
+    #[serde(default)]
+    pub lifecycle: Option<String>,
+    #[serde(default)]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 impl Default for SandboxProfileSection {
@@ -112,6 +128,14 @@ impl Default for SandboxProfileSection {
             timeout_ms: default_timeout_ms(),
             max_output_bytes: default_max_output_bytes(),
             scrub_env: true,
+            provider: None,
+            api_url: None,
+            domain: None,
+            proxy_node_ip: None,
+            proxy_port: None,
+            template_id: None,
+            lifecycle: None,
+            idle_timeout_secs: None,
         }
     }
 }
@@ -426,6 +450,7 @@ mod tests {
                 "agistack.llm-router",
                 "agistack.agent-runtime",
                 "agistack.tools-workspace",
+                "agistack.cloud-edge",
                 "agistack.rightbar",
                 "agistack.dev-workspace",
             ]
@@ -436,6 +461,8 @@ mod tests {
                 "agistack.llm-router",
                 "agistack.agent-runtime",
                 "agistack.tools-workspace",
+                "agistack.cloud-sandbox",
+                "agistack.cloud-edge",
                 "agistack.rightbar",
             ]
         );

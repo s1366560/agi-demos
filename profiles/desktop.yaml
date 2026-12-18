@@ -5,6 +5,7 @@ default_plugins:
   - agistack.llm-router
   - agistack.agent-runtime
   - agistack.tools-workspace
+  - agistack.cloud-edge
   - agistack.rightbar
   - agistack.dev-workspace
 host:

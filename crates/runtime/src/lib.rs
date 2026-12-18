@@ -38,9 +38,11 @@ pub use event_bus::{
 };
 pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
 pub use host_ports::{
-    HostModelBinding, HostModelMetadata, InMemoryScopedStorage, JsExecOutcome, JsExecQuota,
-    JsExecRequest, JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest,
-    SandboxExecResult, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, WasmJsExecutorPort,
+    HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
+    InMemoryScopedStorage, JsExecOutcome, JsExecQuota, JsExecRequest, JsToolCallOutcome,
+    JsToolInvoker, SandboxAvailability, SandboxExecRequest, SandboxExecResult, SandboxFsEntry,
+    SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort, ScopedSecretPort,
+    ScopedStoragePort, WasmJsExecutorPort,
 };
 pub use journal::{ScopedIdentityPort, ScopedJournalPort};
 pub use manifest::{

@@ -34,6 +34,9 @@ pub use agistack_dev_workspace_contracts::{TOPIC_WORKSPACE_RELOAD, TOPIC_WORKSPA
 pub const TOPIC_LLM_REBIND: &str = "llm.model.rebound";
 pub const TOPIC_LLM_TEST: &str = "llm.test";
 pub const TOPIC_SANDBOX_CONFIG_UPDATED: &str = "sandbox.config.updated";
+pub const TOPIC_SANDBOX_PROVIDER_REBOUND: &str = "sandbox.provider.rebound";
+pub const TOPIC_AGENT_EXECUTION_DISPATCH: &str = "agent.execution.dispatch";
+pub const TOPIC_AGENT_EXECUTION_CONTROL: &str = "agent.execution.control";
 
 pub use agistack_skills_rules_contracts::{
     TOPIC_RULES_MOUNT_DIR, TOPIC_RULES_UNMOUNT_DIR, TOPIC_SKILLS_MOUNT_DIR,
