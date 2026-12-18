@@ -19,6 +19,32 @@ pub(crate) async fn run_fence<'a>(
     sid: &str,
     authorized: &'a (dyn Fn() -> bool + Send + Sync),
 ) -> RuntimeResult<Option<InputFence<'a>>> {
+    if let Some(expect) = env.payload["expected_session_identity"].as_str() {
+        if env.source_plugin != "agistack.orchestration" || !env.payload["run_id"].is_null() {
+            return Err(invalid());
+        }
+        let header = rt
+            .read_session_header(sid)
+            .await
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        if !header.visibility.is_public()
+            || header.tenant_id != env.tenant_id
+            || expect != format!("{}:{}", rt.session_project_id(), header.created_at_ms)
+        {
+            return Err(invalid());
+        }
+        let message_id = env.payload["occurrence_id"]
+            .as_str()
+            .filter(|v| v.starts_with("schedule:shared-") && v.len() < 128)
+            .ok_or_else(invalid)?;
+        return Ok(Some(InputFence {
+            admission: None,
+            message_id,
+            session_created_at_ms: header.created_at_ms,
+            authorized,
+        }));
+    }
     if env.payload["run_id"].is_null() {
         return Ok(None);
     }
@@ -35,6 +61,7 @@ pub(crate) async fn run_fence<'a>(
         .ok_or_else(invalid)?;
     check_visibility(&header, Some(private)).map_err(|e| e.into_runtime_error())?;
     Ok(Some(InputFence {
+        admission: None,
         message_id: run,
         session_created_at_ms: header.created_at_ms,
         authorized,

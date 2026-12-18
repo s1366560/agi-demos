@@ -296,6 +296,8 @@ struct AuditScope {
 /// topic catalog, and bounded audit history.
 #[derive(Clone, Default)]
 pub struct HostEventBus {
+    pub(crate) execution_grants: Arc<std::sync::OnceLock<crate::PermissionGrantTable>>,
+    pub(crate) executions: Arc<std::sync::Mutex<crate::upgrade::Executions>>,
     next_id: Arc<AtomicU64>,
     emit_spawner: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
     pub(crate) inner: Arc<Registry<EventBusInner>>,

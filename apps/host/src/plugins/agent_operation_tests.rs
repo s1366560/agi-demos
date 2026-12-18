@@ -196,7 +196,10 @@ impl<T: ScopedJournalPort> ScopedJournalPort for LostAck<T> {
         scope: JournalScope,
         batch: JournalBatch,
     ) -> RuntimeResult<bool> {
-        let is_reservation = batch.expected_revision == 0;
+        let is_reservation = batch
+            .append
+            .iter()
+            .any(|row| row.category == "operation.input.v1");
         if is_reservation {
             assert_eq!(
                 batch.append.len(),
@@ -412,4 +415,201 @@ async fn manual_tool_review_is_scoped_idempotent_and_never_resumes_execution() {
     );
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn restart_before_second_step_competing_resume() {
+    use agistack_core::{
+        agent::{
+            loop_driver::ModelStepOutput,
+            session::{DerivedModelMessage, EpochHeader, ToolCallSpec},
+        },
+        ports::{CoreError, CoreResult},
+    };
+    struct Interrupt;
+    #[async_trait::async_trait]
+    impl SurfaceModelPort for Interrupt {
+        async fn generate_step(
+            &self,
+            h: &EpochHeader,
+            m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            if m.iter()
+                .any(|row| matches!(row.role, agistack_core::agent::session::DerivedRole::Tool))
+            {
+                return Err(CoreError::Llm("FIRST_TOKEN_TIMEOUT: injected".into()));
+            }
+            let mut out = LocalEchoModel.generate_step(h, m).await?;
+            out.stop_reason = None;
+            out.tool_calls = vec![ToolCallSpec {
+                call_id: "first".into(),
+                name: "missing_test_tool".into(),
+                raw_arguments: "{}".into(),
+            }];
+            Ok(out)
+        }
+    }
+    let p = make_principal("tenant-a", "member");
+    if let Ok(dir) = std::env::var("AGISTACK_TEST_RESUME_CHILD") {
+        let dir = Path::new(&dir);
+        let (kernel, _pm, _rt, sqlite) =
+            boot_agent_with_model(dir, &dir.join("test.db"), Arc::new(Interrupt)).await;
+        kernel.attach_journal_port(Arc::new(sqlite.journal()));
+        kernel.attach_identity_port(Arc::new(Members));
+        let (_, r) = submit(&kernel, &p, "hello").await;
+        assert_eq!(r["failure"]["code"], "FIRST_TOKEN_TIMEOUT", "{r}");
+        return;
+    }
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("restart_before_second_step_competing_resume")
+        .env("AGISTACK_TEST_RESUME_CHILD", &dir)
+        .status()
+        .unwrap()
+        .success());
+    let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(&dir, &dir.join("test.db")).await;
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    let (_, old) = lookup(&kernel, &p).await;
+    let resume = |id: &str| {
+        call_route(
+            &kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "POST",
+            "/operations/op123/resume",
+            BTreeMap::new(),
+            p.clone(),
+            Some(json!({"session_id":"demo","request_id":id,"expected_revision":old["revision"]})),
+        )
+    };
+    // The reservation is durable, but no successor event was committed.
+    kernel.attach_journal_port(Arc::new(LostAck {
+        inner: sqlite.journal(),
+        before_dispatch: true,
+    }));
+    assert_eq!(resume("resume-a").await.0, 503);
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    let (a, b) = tokio::join!(resume("resume-a"), resume("resume-b"));
+    assert_eq!((a.0, b.0), (200, 200), "{a:?} {b:?}");
+    assert_eq!(a.1["operation_id"], b.1["operation_id"]);
+    assert_eq!(
+        lookup(&kernel, &p).await.1["successor_id"],
+        a.1["operation_id"]
+    );
+    assert_eq!(resume("resume-a").await.1["status"], "completed");
+    let log = rt.load_session("demo").await.unwrap();
+    assert_eq!(
+        log.iter_events()
+            .filter(|e| matches!(e.payload, SessionEventPayload::UserMessage { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        log.iter_events()
+            .filter(|e| matches!(e.payload, SessionEventPayload::TurnStart { .. }))
+            .count(),
+        2
+    );
+    kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn supervision_pause_reason_survives_restart_without_disclosing_evidence() {
+    use agistack_core::{
+        ports::{CoreError, CoreResult},
+        DerivedModelMessage, EpochHeader, ModelStepOutput, StopReason, ToolCallSpec,
+    };
+    struct Repeated(bool);
+    #[async_trait::async_trait]
+    impl SurfaceModelPort for Repeated {
+        async fn generate_step(
+            &self,
+            h: &EpochHeader,
+            m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            let mut output = LocalEchoModel.generate_step(h, m).await?;
+            output.stop_reason = Some(StopReason::ToolUse);
+            output.tool_calls = if h.tool_names == ["submit_supervisor_verdict"] {
+                if self.0 {
+                    return Err(CoreError::Llm("private-evidence".into()));
+                }
+                vec![ToolCallSpec {
+                    call_id: "review".into(),
+                    name: "submit_supervisor_verdict".into(),
+                    raw_arguments:
+                        json!({"health":"looping","next":"reassign","rationale":"private-evidence"})
+                            .to_string(),
+                }]
+            } else {
+                (1..=3)
+                    .map(|i| ToolCallSpec {
+                        call_id: format!("ping-{}-{i}", m.len()),
+                        name: "test_ping".into(),
+                        raw_arguments: "{}".into(),
+                    })
+                    .collect()
+            };
+            Ok(output)
+        }
+    }
+    let p = make_principal("tenant-a", "member");
+    for (failure, code) in [(true, "SUPERVISOR_UNAVAILABLE"), (false, "LOOP_PAUSED")] {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        for restart in [false, true] {
+            let (kernel, _pm, rt, sqlite) =
+                boot_cloud_agent_stack(&dir, &dir.join("test.db")).await;
+            kernel.attach_journal_port(Arc::new(sqlite.journal()));
+            kernel.attach_identity_port(Arc::new(Members));
+            let (status, receipt) = if restart {
+                lookup(&kernel, &p).await
+            } else {
+                rt.rebind_model("test", "test", Arc::new(Repeated(failure)), true);
+                submit(&kernel, &p, "hello").await
+            };
+            assert_eq!(status, 200, "{receipt}");
+            assert_eq!(receipt["status"], "awaiting_user", "{receipt}");
+            assert_eq!(receipt["failure"]["code"], code, "{receipt}");
+            assert!(!receipt.to_string().contains("private-evidence"));
+            kernel.dispose().await;
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[path = "agent_resume_integration.rs"]
+mod integration;
+
+#[tokio::test]
+async fn upgrading_before_admission_does_not_consume_the_request_id() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(&dir, &dir.join("test.db")).await;
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    let p = make_principal("tenant-a", "member");
+    let swap = kernel
+        .events()
+        .begin_replacement(&[AGENT_RUNTIME_PLUGIN_ID.into()])
+        .unwrap();
+    let (status, result) = submit(&kernel, &p, "hello").await;
+    assert_eq!(status, 503, "{result:?}");
+    assert_eq!(result["failure"]["code"], "PLUGIN_UPDATING");
+    assert_eq!(result["failure"]["effect"], "none");
+    assert_eq!(result["failure"]["actions"][0], "retry_safe");
+    assert!(rt.read_session_header("demo").await.unwrap().is_none());
+    swap.finish(true);
+    let (_, receipt) = submit(&kernel, &p, "hello").await;
+    assert_eq!(receipt["status"], "completed");
+    let swap = kernel
+        .events()
+        .begin_replacement(&[AGENT_RUNTIME_PLUGIN_ID.into()])
+        .unwrap();
+    assert_eq!(lookup(&kernel, &p).await.1, receipt);
+    assert_eq!(submit(&kernel, &p, "hello").await.1, receipt);
+    swap.finish(true);
+    kernel.dispose().await;
+    std::fs::remove_dir_all(dir).unwrap();
 }

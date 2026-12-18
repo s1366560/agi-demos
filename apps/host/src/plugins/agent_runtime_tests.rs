@@ -92,9 +92,22 @@ pub(super) async fn boot_cloud_agent_stack(
     Arc<HarnessRuntime>,
     SqliteStore,
 ) {
+    boot_agent_with_model(dir, db_path, Arc::new(LocalEchoModel)).await
+}
+
+pub(super) async fn boot_agent_with_model(
+    dir: &Path,
+    db_path: &Path,
+    model: Arc<dyn SurfaceModelPort>,
+) -> (
+    HostKernel,
+    Arc<PluginManager>,
+    Arc<HarnessRuntime>,
+    SqliteStore,
+) {
     let sqlite = SqliteStore::open(db_path).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
-    let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
+
     let kernel = HostKernel::new("cloud");
     let harness = HarnessRuntime::new(
         HarnessConfig {
@@ -713,3 +726,6 @@ mod operation_tests;
 
 #[path = "plugin_projection_tests.rs"]
 mod plugin_projection_tests;
+
+#[path = "shared_recovery_tests.rs"]
+mod shared_recovery_tests;

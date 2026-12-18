@@ -248,6 +248,15 @@ impl PermissionGrantTable {
             .unwrap_or_default()
     }
 
+    pub(crate) fn same_grants(&self, plugin_id: &str, expected: &[String]) -> bool {
+        self.inner.read().is_ok_and(|state| {
+            state
+                .plugin_grants
+                .get(plugin_id)
+                .map_or_else(|| expected.is_empty(), |grants| grants.iter().eq(expected))
+        })
+    }
+
     /// Fail-Closed capability check enforced on every `ScopedHostApi` call.
     pub fn check_plugin_capability(
         &self,

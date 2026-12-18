@@ -19,6 +19,10 @@ pub(super) struct Record {
     pub attempt: String,
     pub session_created: u64,
     pub session_owner: String,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
     pub cancel_turn: Option<u32>,
 }
 

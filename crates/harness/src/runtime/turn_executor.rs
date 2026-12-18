@@ -34,21 +34,24 @@ use crate::runtime::durable_inbox::{
 };
 use crate::runtime::prompt_assembler::SystemPromptAssembler;
 use crate::runtime::step_hooks::{
-    merge_pending_approvals, BroadcastLoopHook, DynamicCompositeToolHost,
-    DynamicEventBusToolStepProvider,
+    BroadcastLoopHook, DynamicCompositeToolHost, DynamicEventBusToolStepProvider,
 };
 use crate::runtime::subagent_storage::WeakHarnessSubagentRunner;
 use crate::runtime::HarnessRuntime;
-use crate::runtime_types::{HarnessEvent, SystemClock};
+use crate::runtime_types::SystemClock;
 use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{CoordinationTools, SubagentRunnerPort};
 use agistack_workspace_policy::workspace_snapshot_digest;
+
+mod summary;
+use summary::TurnSummarizer;
 
 pub(crate) struct TurnInput<'a> {
     pub session_id: &'a str,
     pub expected_tenant: Option<&'a str>,
     pub prompt: &'a str,
     pub operation: Option<super::InputFence<'a>>,
+    pub resume: Option<super::ResumeCheckpoint<'a>>,
     pub enqueue_user_prompt: bool,
     pub preset_id: Option<&'a str>,
     pub attachment_ids: &'a [String],
@@ -89,7 +92,8 @@ impl HarnessRuntime {
             session_id,
             expected_tenant,
             prompt,
-            operation,
+            mut operation,
+            resume,
             enqueue_user_prompt,
             preset_id,
             attachment_ids,
@@ -98,6 +102,15 @@ impl HarnessRuntime {
             allowed_tools_override,
             max_steps_override,
         } = req;
+        let admission = match operation.as_mut().and_then(|f| f.admission.take()) {
+            Some(ticket) => Some(ticket),
+            None => self.reserve_plugin_input()?,
+        };
+        let execution = admission.map(|ticket| ticket.0);
+        if let Some(token) = &execution {
+            let stopped = cancel.clone();
+            token.on_revoke(move || stopped.cancel());
+        }
         let header = match expected_tenant {
             Some(tenant) => Some(self.verify_session_tenant(session_id, tenant).await?),
             None => self.persistence.read_header(session_id).await?,
@@ -114,6 +127,9 @@ impl HarnessRuntime {
         let (turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
             .await?;
+        if let Some(guard) = &turn_lease {
+            guard.cancel_on_loss(cancel);
+        }
         let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = async {
             let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -142,8 +158,24 @@ impl HarnessRuntime {
         } else {
             None
         };
+        let mut max_steps = max_steps_override.filter(|&m| m>0)
+            .map_or(preset.max_iterations, |m| preset.max_iterations.min(m))
+            .min(self.config.max_steps_per_turn);
+        let identity = operation.as_ref().map(|f| f.message_id);
+        let policy_digest = if identity.is_some() {
+            let data = serde_json::to_string(&(&roots, workspace_binding, &preset))
+                .map_err(|_| CoreError::Storage("invalid checkpoint policy".into()))?;
+            agistack_core::tool_permission::permission_input_digest(&data)?
+        } else {String::new()};
+        if let Some(cp) = &resume {
+            let current = self.verify_session_tenant(session_id, &session_tenant_id).await?;
+            max_steps = max_steps.min(cp.remaining_steps(&session, &policy_digest, &current, operation.as_ref(), cancel)?);
+        }
         self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
-        self.fs_observations.set_session_workspaces(session_id, roots);
+        self.fs_observations.set_session_workspaces(session_id, roots.clone());
+        if let Some(cp)=&resume {
+            self.fs_observations.verify_checkpoint(&session,cp.turn).await?;
+        }
 
         self.close_stale_compaction_if_open(
             &mut session,
@@ -260,7 +292,13 @@ impl HarnessRuntime {
             CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
                 .with_allowed_patterns(allowed_patterns.clone()),
         );
-        let host_slot = Arc::new(DynamicCompositeToolHost::new(initial_composite, None));
+        let journal = SyncedSessionJournal::new(Arc::clone(&turn_persistence), persisted_len);
+        requeue_guard.attach_journal(journal.clone());
+        let upgrade = super::upgrade::TurnUpgrade {
+            execution, cancel: cancel.clone(), journal: journal.clone(), header: header.clone(),
+            roots, harness:self.self_weak.read().map(|h|h.clone()).unwrap_or_default(),
+        };
+        let host_slot = Arc::new(DynamicCompositeToolHost::new(initial_composite, None, upgrade));
         let tool_step_provider = DynamicEventBusToolStepProvider {
             session_id: session_id.to_string(),
             session_tenant_id,
@@ -282,9 +320,10 @@ impl HarnessRuntime {
             dynamic_providers: Arc::clone(&self.dynamic_tool_providers),
             host_slot: Arc::clone(&host_slot),
         };
+        // Enter the driver even when discovery is interrupted so the
+        // cancellation is closed with a durable turn end and inbox cleanup.
         let initial_step = tool_step_provider
-            .resolve_tool_step(&session, turn, 1)
-            .await?;
+            .discover_with_cancel(&session, turn, 1, Some(cancel)).await?.unwrap_or_default();
 
         let current_model = super::workspace_model::WorkspaceModel::for_turn(self.active_model(), &tool_step_provider, &session);
         let (current_provider, current_default_model) = self.current_provider_model();
@@ -307,10 +346,13 @@ impl HarnessRuntime {
         };
 
         let summarizer: Arc<dyn CompactionSummarizerPort> = if current_use_llm_compaction {
-            Arc::new(PrefixReusingLlmSummarizer {
-                model: Arc::clone(&current_model),
-                header: header.clone(),
-                tools: initial_step.definitions(),
+            Arc::new(TurnSummarizer {
+                inner: PrefixReusingLlmSummarizer {
+                    model: Arc::clone(&current_model),
+                    header: header.clone(),
+                    tools: initial_step.definitions(),
+                },
+                cancel: cancel.clone(),
             })
         } else {
             Arc::new(ExtractiveCompactionSummarizer)
@@ -333,8 +375,6 @@ impl HarnessRuntime {
             generation_digest: "harness-v2".into(),
         });
 
-        let journal = SyncedSessionJournal::new(Arc::clone(&turn_persistence), persisted_len);
-        requeue_guard.attach_journal(journal.clone());
         let broadcasted_len = Arc::new(AtomicUsize::new(persisted_len));
         let broadcast_hook = BroadcastLoopHook {
             session_id: session_id.to_string(),
@@ -365,10 +405,15 @@ impl HarnessRuntime {
         )
         .with_live_policy(Arc::new(move || policy_cell.get().as_ref().clone()));
 
-        let max_steps = max_steps_override
-            .filter(|&m| m > 0)
-            .map_or(preset.max_iterations, |m| preset.max_iterations.min(m))
-            .min(self.config.max_steps_per_turn);
+        if let Some(message)=identity {
+            let parent=resume.as_ref().map(|cp|serde_json::json!({
+                "message":cp.parent_message,"tail":cp.tail,"revision":cp.revision,"turn":cp.turn,"step":cp.step
+            }));
+            session.append(SessionEventPayload::PluginCustom{
+                plugin_id:"agistack.agent-runtime".into(),event_type:"operation.bound.v1".into(),
+                payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent})
+            },now_ms,None,vec![],"harness-v2",true)?;
+        }
 
         let driver = AgentLoopDriver {
             model: current_model.as_ref(),
@@ -383,7 +428,7 @@ impl HarnessRuntime {
 
         let budget = CostBudget::rounds(max_steps as u64);
         let turn_res = driver
-            .run_turn_with_options(
+            .run_admitted_turn(
                 &mut session,
                 TurnRunOptions {
                     turn,
@@ -394,7 +439,7 @@ impl HarnessRuntime {
                     max_parallel_tool_calls: self.config.max_parallel_tool_calls,
                     generation_digest: "harness-v2",
                     context_window: current_context_window,
-                },
+                }, resume.is_some(),
             )
             .await;
 
@@ -724,70 +769,5 @@ impl HarnessRuntime {
             }
         }
         Ok(user_blocks)
-    }
-
-    pub(crate) async fn flush_and_broadcast(
-        &self,
-        slot: &SessionSlot,
-        session: &SessionLog,
-        ctx: FlushBroadcast<'_>,
-    ) -> CoreResult<()> {
-        let events = session.events();
-        let target_persistence = ctx.persistence.unwrap_or(self.persistence.as_ref());
-        if ctx.already_persisted < events.len() {
-            let delta = &events[ctx.already_persisted..];
-            if let Some(expected) = ctx.expected_tenant {
-                target_persistence
-                    .append_events_for_tenant(ctx.session_id, expected, delta)
-                    .await?;
-            } else {
-                target_persistence
-                    .append_events(ctx.session_id, delta)
-                    .await?;
-            }
-        } else if let Some(expected) = ctx.expected_tenant {
-            let _ = self.verify_session_tenant(ctx.session_id, expected).await?;
-        }
-        let stamped_tenant = ctx
-            .expected_tenant
-            .map(normalize_tenant_id)
-            .or_else(|| ctx.broadcast_tenant.map(normalize_tenant_id));
-        for ev in events.iter().skip(ctx.already_broadcasted) {
-            self.broadcast_event(HarnessEvent::SessionEvent {
-                session_id: ctx.session_id.to_string(),
-                tenant_id: stamped_tenant.clone(),
-                event: ev.clone(),
-            });
-        }
-        let (snap_res, cp_opt) = {
-            let mut reg =
-                super::plugin_projections::registry(&slot.projections, self.event_bus.as_ref())
-                    .await;
-            let snap = reg.snapshot(session);
-            let cp = self
-                .projection_checkpoints
-                .as_ref()
-                .filter(|_| !events.is_empty())
-                .and_then(|_| reg.checkpoint_cached(ctx.session_id));
-            (snap, cp)
-        };
-        if let (Some(cp_store), Some(cp)) = (&self.projection_checkpoints, cp_opt) {
-            if let Err(err) = cp_store.save_projection_checkpoint(&cp).await {
-                tracing::warn!(
-                    session_id = %ctx.session_id,
-                    error = %err,
-                    "failed to persist projection checkpoint after turn"
-                );
-            }
-        }
-        if let Ok(mut snap) = snap_res {
-            merge_pending_approvals(&self.approvals, ctx.session_id, &mut snap);
-            let _ = self.events_tx.send(HarnessEvent::Projection {
-                session_id: ctx.session_id.to_string(),
-                tenant_id: stamped_tenant,
-                snapshot: snap,
-            });
-        }
-        Ok(())
     }
 }

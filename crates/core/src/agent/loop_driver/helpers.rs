@@ -1,7 +1,7 @@
 //! Pure helper routines for `AgentLoopDriver`: inbox draining, orphaned tool recovery,
 //! partial stream reconstruction, canonical call fingerprinting, and supervisor transcript building.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use crate::agent::inbox::{AgentInbox, InboxDisposition, InboxLane};
@@ -46,6 +46,7 @@ pub(super) fn attempt_diagnostic(
                         | "CONTEXT_WINDOW_EXCEEDED"
                         | "IMAGE_OFFLOAD_REQUIRED"
                         | "TLS_FAILED"
+                        | "CONNECT_FAILED"
                         | "TRANSPORT_FAILED"
                 )
             })
@@ -102,6 +103,42 @@ pub fn drain_agent_inbox_to_session(
     Ok(drained)
 }
 
+/// Provider IDs may be reused across steps. An old result cannot answer
+/// a newer call, even when the provider starts counting from zero again.
+pub(super) fn pending_calls(
+    session: &SessionLog,
+) -> Vec<(u32, u32, crate::agent::session::ToolCallSpec)> {
+    let mut pending = Vec::new();
+    let mut answered = BTreeMap::new();
+    for &seq in session.surface().nodes().iter().rev() {
+        let Some(ev) = session.event(seq) else {
+            continue;
+        };
+        match &ev.payload {
+            SessionEventPayload::ToolResult { call_id, .. } => {
+                *answered.entry(call_id).or_insert(0usize) += 1;
+            }
+            SessionEventPayload::AssistantMessage {
+                turn,
+                step,
+                tool_calls,
+                ..
+            } => {
+                for call in tool_calls.iter().rev() {
+                    if let Some(n) = answered.get_mut(&call.call_id).filter(|n| **n > 0) {
+                        *n -= 1;
+                    } else {
+                        pending.push((*turn, *step, call.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pending.reverse();
+    pending
+}
+
 /// Synthesize error `ToolResult` events for any active surface `AssistantMessage`
 /// tool calls that lack a matching `ToolResult`, preventing HTTP 400 protocol
 /// corruption after aborts, supervisor halts, or process crashes.
@@ -113,30 +150,9 @@ pub fn recover_orphaned_tool_calls(
     timestamp_ms: u64,
     generation_digest: &str,
 ) -> CoreResult<usize> {
-    let mut pending_ids: Vec<String> = Vec::new();
-    let mut answered: BTreeSet<String> = BTreeSet::new();
-    for &seq in session.surface().nodes() {
-        let Some(ev) = session.event(seq) else {
-            continue;
-        };
-        match &ev.payload {
-            SessionEventPayload::AssistantMessage { tool_calls, .. } => {
-                for tc in tool_calls {
-                    pending_ids.push(tc.call_id.clone());
-                }
-            }
-            SessionEventPayload::ToolResult { call_id, .. } => {
-                answered.insert(call_id.clone());
-            }
-            _ => {}
-        }
-    }
-
     let mut recovered = 0usize;
-    for call_id in pending_ids {
-        if answered.contains(&call_id) {
-            continue;
-        }
+    for (_, _, call) in pending_calls(session) {
+        let call_id = call.call_id;
         session.append(
             SessionEventPayload::ToolResult {
                 turn,
@@ -231,35 +247,31 @@ pub(crate) fn build_supervisor_transcript(
                 }
                 DerivedRole::Tool => Role::Observation,
             };
-            let mut text_parts: Vec<String> = msg
-                .content
-                .iter()
-                .map(|b| match b {
-                    ContentBlock::Text { text } => text.chars().take(400).collect(),
-                    ContentBlock::SpillPreview {
-                        spill_id, preview, ..
-                    } => format!(
-                        "[spill:{spill_id}] {}",
-                        preview.chars().take(200).collect::<String>()
-                    ),
-                    ContentBlock::ImageRef { media_id, .. } => format!("[image:{media_id}]"),
-                    ContentBlock::Thinking { text, redacted, .. } => {
-                        if *redacted {
-                            "[redacted thinking]".to_string()
-                        } else {
-                            format!("[thinking] {}", text.chars().take(200).collect::<String>())
-                        }
-                    }
-                })
-                .collect();
-            for tc in &msg.tool_calls {
-                text_parts.push(format!(
-                    "call {}({})",
-                    tc.name,
-                    tc.raw_arguments.chars().take(200).collect::<String>()
-                ));
+            let mut parts = Vec::new();
+            for call in msg.tool_calls.iter().take(8) {
+                let name = call.name.chars().take(96).collect::<String>();
+                let arguments = call.raw_arguments.chars().take(200).collect::<String>();
+                parts.push(format!("call {name}({arguments})"));
             }
-            TranscriptEntry::new((start + idx + 1) as u64, role, text_parts.join(" | "))
+            if msg.is_error {
+                parts.push("[error]".to_string());
+            }
+            for block in msg.content.iter().take(8) {
+                let snippet = match block {
+                    ContentBlock::Text { text } => text.chars().take(400).collect(),
+                    ContentBlock::SpillPreview { preview, .. } => {
+                        preview.chars().take(200).collect()
+                    }
+                    ContentBlock::ImageRef { .. } => "[image]".into(),
+                    ContentBlock::Thinking { .. } => continue,
+                };
+                parts.push(snippet);
+            }
+            TranscriptEntry::new(
+                (start + idx + 1) as u64,
+                role,
+                parts.join(" | ").chars().take(1024).collect::<String>(),
+            )
         })
         .collect()
 }

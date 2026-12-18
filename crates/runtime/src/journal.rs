@@ -388,6 +388,21 @@ impl ScopedJournal {
         Ok(())
     }
 
+    /// Return only the identity already authenticated by the route or due
+    /// scan. Standalone and unbound handles cannot mint an event principal.
+    pub fn bound_principal(&self) -> RuntimeResult<PrincipalContext> {
+        let Policy::Host {
+            principal: Some(p), ..
+        } = &self.policy
+        else {
+            return Err(denied());
+        };
+        self.check(&p.tenant_id, &p.user_id)?;
+        let mut principal = p.clone();
+        principal.email.clear();
+        Ok(principal)
+    }
+
     fn scope(&self, tenant: &str, user: &str) -> RuntimeResult<JournalScope> {
         self.check(tenant, user)?;
         let j = self.clone();

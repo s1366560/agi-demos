@@ -74,6 +74,13 @@ impl WorkflowExecutorPort for EventBusWorkflowExecutor {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| CoreError::Tool("missing agent result".into())),
+            Some("error")
+                if res["session_id"] == session_id && res["retry_without_effect"] == true =>
+            {
+                Err(CoreError::ToolRejected(
+                    "model timeout before dispatch".into(),
+                ))
+            }
             Some("aborted") => Err(CoreError::Cancelled("agent turn aborted".into())),
             _ => Err(CoreError::Tool("agent turn did not complete".into())),
         }
@@ -283,10 +290,11 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
             let svc = self.service.clone();
             let host_c = host.clone();
             let access = self.access.clone();
-            host.routes_register(
+            let durable = host.journal("agistack.workflows:write").is_ok();
+            host.routes_register_with_journal(
                 "POST",
                 "/workflows/{id}/run",
-                route_handler(move |req| {
+                move |req, journal| {
                     let s = svc.clone();
                     let access = access.clone();
                     let h = host_c.clone();
@@ -297,10 +305,12 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let create = body.session_id.is_none();
-                        if create && body.decision.is_some() {
+                        if (create && (body.decision.is_some() || body.resume_run_id.is_some()))
+                            || (body.decision.is_some() && body.resume_run_id.is_some())
+                        {
                             return PluginHttpResponse::error(
                                 400,
-                                "session_id is required for an approval",
+                                "provide session_id and one continuation",
                             );
                         }
                         let sid = body.session_id.unwrap_or_else(|| {
@@ -317,25 +327,64 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             host: h,
                             principal: req.principal,
                         };
-                        match s
-                            .run_as(
-                                &id,
-                                &sid,
-                                &roots,
-                                (&exec.principal.tenant_id, &exec.principal.user_id),
-                                body.decision.as_ref(),
-                                &exec,
-                            )
-                            .await
-                        {
+                        let owner = (&*exec.principal.tenant_id, &*exec.principal.user_id);
+                        let s = match journal {
+                            Ok(journal) => {
+                                let id = body
+                                    .resume_run_id
+                                    .as_deref()
+                                    .or_else(|| body.decision.as_ref().map(|d| d.run_id.as_str()));
+                                let identity = exec
+                                    .host
+                                    .events_request(
+                                        &exec.principal,
+                                        agistack_agent_runtime_contracts::TOPIC_AGENT_CMD_AUTHORIZE,
+                                        json!({"session_id":sid}),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(|reply| {
+                                        reply["session_identity"].as_str().map(str::to_owned)
+                                    });
+                                let Some(identity) = identity else {
+                                    return PluginHttpResponse::error(409, "session unavailable");
+                                };
+                                match s.for_request(journal, owner, identity, id).await {
+                                    Ok(scoped) => scoped,
+                                    Err(_) => {
+                                        return PluginHttpResponse::error(
+                                            409,
+                                            "workflow checkpoint unavailable",
+                                        )
+                                    }
+                                }
+                            }
+                            Err(_) if durable => {
+                                return PluginHttpResponse::error(
+                                    403,
+                                    "workflow journal unavailable",
+                                )
+                            }
+                            Err(_) => s,
+                        };
+                        let result = if let Some(run_id) = &body.resume_run_id {
+                            s.resume_as(&id, &sid, &roots, owner, run_id, &exec).await
+                        } else {
+                            s.run_as(&id, &sid, &roots, owner, body.decision.as_ref(), &exec)
+                                .await
+                        };
+                        match result {
                             Ok(run) => PluginHttpResponse::ok_json(&run),
-                            Err(_) if body.decision.is_some() => {
-                                PluginHttpResponse::error(409, "approval unavailable or stale")
+                            Err(_) if body.decision.is_some() || body.resume_run_id.is_some() => {
+                                PluginHttpResponse::error(
+                                    409,
+                                    "workflow continuation unavailable or stale",
+                                )
                             }
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
                     }
-                }),
+                },
             )?;
         }
         Ok(())
@@ -365,6 +414,20 @@ impl WorkflowsFactory {
 impl PluginFactory for WorkflowsFactory {
     fn manifest(&self) -> PluginManifestV2 {
         WorkflowsPlugin::build_manifest()
+    }
+    fn legacy_guest_contract(
+        &self,
+        _profile: &str,
+        base_version: &str,
+    ) -> Option<PluginManifestV2> {
+        if !matches!(base_version, "0.2.1" | "0.2.2") {
+            return None;
+        }
+        let mut old = self.guest_contract();
+        old.permissions
+            .required
+            .retain(|cap| cap != "storage:journal:self");
+        Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(WorkflowsPlugin::new(

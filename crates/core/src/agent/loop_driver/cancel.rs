@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 type CancelCallback = Box<dyn FnOnce() + Send + 'static>;
 
@@ -24,16 +24,20 @@ pub struct LoopCancellation {
 /// Dropping the guard before cancellation removes the callback so long-lived turns
 /// executing many steps and tools never accumulate stale registrations.
 pub struct CancelRegistration {
-    inner: Option<(Arc<LoopCancellationState>, u64)>,
+    inner: Option<(Weak<LoopCancellationState>, u64)>,
 }
 
 impl Drop for CancelRegistration {
     fn drop(&mut self) {
         if let Some((inner, id)) = self.inner.take() {
-            let mut guard = inner.callbacks.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(map) = guard.as_mut() {
-                map.remove(&id);
-            }
+            let Some(inner) = inner.upgrade() else { return };
+            // Captures may own registrations of their own. Drop them only
+            // after unlocking, including when removing a child link.
+            let removed = {
+                let mut guard = inner.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_mut().and_then(|map| map.remove(&id))
+            };
+            drop(removed);
         }
     }
 }
@@ -65,6 +69,24 @@ impl LoopCancellation {
 
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Run a cancellation-safe future. Stop wins a simultaneous completion.
+    /// Do not race a durable write or a side effect that needs reconciliation.
+    pub async fn until_cancelled<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        use futures::future::{select, Either};
+        let (send, stopped) = futures::channel::oneshot::channel();
+        let _registration = self.on_cancel_guard(move || {
+            let _ = send.send(());
+        });
+        futures::pin_mut!(work);
+        match select(stopped, work).await {
+            Either::Right((result, _)) if !self.is_cancelled() => Some(result),
+            _ => None,
+        }
     }
 
     /// Idempotently mark cancelled and invoke all registered callbacks strictly outside
@@ -121,7 +143,7 @@ impl LoopCancellation {
             return CancelRegistration { inner: None };
         }
         CancelRegistration {
-            inner: Some((Arc::clone(&self.inner), id)),
+            inner: Some((Arc::downgrade(&self.inner), id)),
         }
     }
 
@@ -141,11 +163,14 @@ impl LoopCancellation {
             return;
         }
         let weak = Arc::downgrade(&child.inner);
-        self.on_cancel(move || {
+        let registration = self.on_cancel_guard(move || {
             if let Some(inner) = weak.upgrade() {
                 Self { inner }.cancel();
             }
         });
+        // The child owns a weak registration. Finishing it releases the
+        // parent's observer without keeping either token alive.
+        child.on_cancel(move || drop(registration));
     }
 }
 
@@ -202,6 +227,57 @@ mod tests {
         });
         c.cancel();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn interrupted_wait_drops_observer_and_never_polls_after_stop() {
+        use futures::{
+            executor::block_on,
+            future::{pending, ready},
+        };
+        let token = LoopCancellation::new();
+        for _ in 0..128 {
+            assert_eq!(block_on(token.until_cancelled(ready(1))), Some(1));
+        }
+        assert!(token
+            .inner
+            .callbacks
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_empty());
+        let wait = token.until_cancelled(pending::<u8>());
+        assert_eq!(
+            block_on(async { futures::join!(wait, async { token.cancel() }).0 }),
+            None
+        );
+        assert_eq!(
+            block_on(token.until_cancelled(async { panic!("polled") })),
+            None::<()>
+        );
+    }
+
+    #[test]
+    fn finished_children_release_parent_observers() {
+        let parent = LoopCancellation::new();
+        for _ in 0..128 {
+            drop(parent.child());
+            parent.child().cancel();
+        }
+        assert!(parent
+            .inner
+            .callbacks
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_empty());
+        let child = parent.child();
+        let parent_state = Arc::downgrade(&parent.inner);
+        drop(parent);
+        assert!(parent_state.upgrade().is_none());
+        assert!(!child.is_cancelled());
     }
 
     #[test]

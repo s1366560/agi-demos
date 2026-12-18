@@ -44,13 +44,19 @@ use crate::subagent_tools::CoordinationTools;
 /// `Arc<CompositeToolHost>` so per-step EventBus tool catalog changes take effect
 /// immediately inside `AgentLoopDriver`.
 pub(crate) struct DynamicCompositeToolHost {
+    upgrade: super::upgrade::TurnUpgrade,
     active_composite: Arc<RwLock<Arc<CompositeToolHost>>>,
     active_event_host: Arc<RwLock<Option<Arc<EventBusToolHost>>>>,
 }
 
 impl DynamicCompositeToolHost {
-    pub fn new(initial: Arc<CompositeToolHost>, initial_eb: Option<Arc<EventBusToolHost>>) -> Self {
+    pub(super) fn new(
+        initial: Arc<CompositeToolHost>,
+        initial_eb: Option<Arc<EventBusToolHost>>,
+        upgrade: super::upgrade::TurnUpgrade,
+    ) -> Self {
         Self {
+            upgrade,
             active_composite: Arc::new(RwLock::new(initial)),
             active_event_host: Arc::new(RwLock::new(initial_eb)),
         }
@@ -95,6 +101,10 @@ impl ToolHost for DynamicCompositeToolHost {
         self.current().tool_definition(name)
     }
 
+    fn dispatch_provider(&self, name: &str) -> String {
+        self.current().dispatch_provider(name)
+    }
+
     fn guarantees_read_only(&self, name: &str) -> bool {
         self.current().guarantees_read_only(name)
     }
@@ -104,10 +114,12 @@ impl ToolHost for DynamicCompositeToolHost {
     }
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
+        self.upgrade.check()?;
         self.current().call(tool, input_json).await
     }
 
     async fn call_with_content(&self, tool: &str, input_json: &str) -> CoreResult<ToolResult> {
+        self.upgrade.check()?;
         self.current().call_with_content(tool, input_json).await
     }
 
@@ -117,6 +129,7 @@ impl ToolHost for DynamicCompositeToolHost {
         tool: &str,
         input_json: &str,
     ) -> CoreResult<ToolResult> {
+        self.upgrade.check()?;
         self.current()
             .call_with_context(call_id, tool, input_json)
             .await
@@ -129,6 +142,7 @@ impl ToolHost for DynamicCompositeToolHost {
         input_json: &str,
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ToolResult> {
+        self.upgrade.check()?;
         self.current()
             .call_with_cancel(call_id, tool, input_json, cancel)
             .await
@@ -234,15 +248,53 @@ impl DynamicEventBusToolStepProvider {
 
 #[async_trait]
 impl ToolStepProvider for DynamicEventBusToolStepProvider {
+    async fn before_step_checkpoint(
+        &self,
+        session: &mut SessionLog,
+        turn: u32,
+        step: u32,
+    ) -> CoreResult<bool> {
+        self.host_slot
+            .upgrade
+            .before_step(session, turn, step)
+            .await
+    }
+
     async fn resolve_tool_step(
+        &self,
+        session: &SessionLog,
+        turn: u32,
+        step: u32,
+    ) -> CoreResult<ToolStep> {
+        self.discover_with_cancel(session, turn, step, Some(&self.host_slot.upgrade.cancel))
+            .await?
+            .ok_or_else(|| CoreError::Cancelled("discovery stopped".into()))
+    }
+
+    async fn discover_with_cancel(
         &self,
         session: &SessionLog,
         _turn: u32,
         _step: u32,
-    ) -> CoreResult<ToolStep> {
-        let (composite, eb_host, step) = self.build_for_session(session).await?;
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<Option<ToolStep>> {
+        if let Err(error) = self.host_slot.upgrade.check() {
+            return if error.is_cancelled() {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        let discovery = self.build_for_session(session);
+        let (composite, eb_host, step) = match cancel {
+            Some(token) => match token.until_cancelled(discovery).await {
+                Some(result) => result?,
+                None => return Ok(None),
+            },
+            None => discovery.await?,
+        };
         self.host_slot.swap(composite, eb_host);
-        Ok(step)
+        Ok(Some(step))
     }
 }
 
@@ -327,6 +379,10 @@ impl BroadcastLoopHook {
 
 #[async_trait]
 impl LoopHookPort for BroadcastLoopHook {
+    fn check_model_attempt(&self) -> CoreResult<()> {
+        self.host_slot.upgrade.check()
+    }
+
     async fn on_pre_step(
         &self,
         _session: &SessionLog,

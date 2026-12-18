@@ -170,6 +170,8 @@ impl ToolExecutionPipeline {
         for post in &self.post_policies {
             outcome = post.transform(view, outcome).await;
         }
+        outcome.call_id.clone_from(&view.call_id);
+        outcome.name.clone_from(&view.name);
         // Post policies can redact output and presentation but cannot promote
         // a failure to success or remove evidence of a possible side effect.
         if let Some(original) = failure {
@@ -219,26 +221,11 @@ impl ToolExecutionPipeline {
         blocked: Option<&'static str>,
     ) -> ToolPipelineOutcome {
         let risk = ctx.step.risk_for(&call.name);
-        let parsed: Value = match serde_json::from_str(&call.raw_arguments) {
-            Ok(v) => v,
-            Err(e) => {
-                let msg = format!("invalid JSON tool arguments: {e}");
-                let view = ToolExecutionView {
-                    session_id: ctx.session_id.to_string(),
-                    call_id: call.call_id.clone(),
-                    root_call_id: call.call_id.clone(),
-                    parent_token: ctx.parent_token,
-                    token: next_token(),
-                    name: call.name.clone(),
-                    risk,
-                    arguments: Arc::new(Value::Null),
-                    cancel: ctx.cancel.cloned(),
-                };
-                let outcome = self.err_outcome(call, "ToolArgsError", "INVALID_ARGS", msg.clone());
-                return self.settle_outcome(&view, ctx.step, outcome, &msg).await;
-            }
-        };
-
+        let parsed = serde_json::from_str(&call.raw_arguments);
+        let parse_error = parsed
+            .as_ref()
+            .err()
+            .map(|e| format!("invalid JSON tool arguments: {e}"));
         let view = ToolExecutionView {
             session_id: ctx.session_id.to_string(),
             call_id: call.call_id.clone(),
@@ -247,15 +234,33 @@ impl ToolExecutionPipeline {
             token: next_token(),
             name: call.name.clone(),
             risk,
-            arguments: Arc::new(parsed),
+            arguments: Arc::new(parsed.unwrap_or(Value::Null)),
             cancel: ctx.cancel.cloned(),
         };
 
         if let Some(code) = blocked {
-            let reason =
-                "Previous tool outcome is unknown. Check its result before repeating.".to_string();
-            let out = self.err_outcome(call, "ToolCallRecovery", code, reason.clone());
-            return self.settle_outcome(&view, ctx.step, out, &reason).await;
+            let reason = match code {
+                "TOOL_CALL_INTERRUPTED" => {
+                    "Previous call was interrupted. Verify the result before repeating."
+                }
+                "TOOL_ALREADY_COMPLETED" => "This action succeeded before resumption. Use the original result and continue without repeating it.",
+                "TOOL_PROVIDER_CHANGED" => "The original tool provider cannot be verified. No action was taken.",
+                "TOOL_CANCELLED" => "Tool execution cancelled before dispatch.",
+                "TOOL_BATCH_SKIPPED" => "Tool batch stopped before dispatch.",
+                _ => "Previous tool outcome is unknown. Check its result before repeating.",
+            };
+            let mut out = self.err_outcome(call, "ToolCallRecovery", code, reason.into());
+            if code == "TOOL_CALL_INTERRUPTED" {
+                if let Some(err) = out.error.as_mut() {
+                    err.effect = Some(ToolEffect::Unknown);
+                }
+            }
+            return self.settle_outcome(&view, ctx.step, out, reason).await;
+        }
+
+        if let Some(msg) = parse_error {
+            let outcome = self.err_outcome(call, "ToolArgsError", "INVALID_ARGS", msg.clone());
+            return self.settle_outcome(&view, ctx.step, outcome, &msg).await;
         }
         if ctx.step.get(&call.name).is_none() {
             let msg = format!("unknown or undeclared tool for this step: {}", call.name);
@@ -337,11 +342,39 @@ impl ToolExecutionPipeline {
 
         let verified_read =
             risk == ToolRiskMetadata::read_only() && ctx.host.guarantees_read_only(&call.name);
+        let read_provider = verified_read.then(|| ctx.host.dispatch_provider(&call.name));
         let raw_args_str = view.arguments.to_string();
-        let (outcome, present_text) = match self
+        let mut result = self
             .dispatch_with_middlewares(0, &view, ctx.host, &raw_args_str)
-            .await
-        {
+            .await;
+        // Remote annotations and timeout strings do not authorize re-dispatch.
+        // The invocation remains under the same cancellation and provider fences.
+        if verified_read && matches!(result, Err(CoreError::ToolTimeout(_))) {
+            let message = "Read timed out before completion";
+            let failure = self.err_outcome(call, "ToolError", "TOOL_TIMEOUT", message.into());
+            let settled = self.settle_outcome(&view, ctx.step, failure, message).await;
+            if ctx.cancel.is_some_and(LoopCancellation::is_cancelled)
+                || !ctx.host.guarantees_read_only(&call.name)
+                || read_provider.as_ref().is_none_or(|provider| {
+                    provider.is_empty() || *provider != ctx.host.dispatch_provider(&call.name)
+                })
+            {
+                return settled;
+            }
+            for guard in &self.guards {
+                if let Some(denial) = guard.check(&view) {
+                    let denied =
+                        self.err_outcome(call, "GuardError", &denial.code, denial.reason.clone());
+                    return self
+                        .settle_outcome(&view, ctx.step, denied, &denial.reason)
+                        .await;
+                }
+            }
+            result = self
+                .dispatch_with_middlewares(0, &view, ctx.host, &raw_args_str)
+                .await;
+        }
+        let (outcome, present_text) = match result {
             Ok(result) => {
                 let text_copy = result.output_json.clone();
                 let out = self

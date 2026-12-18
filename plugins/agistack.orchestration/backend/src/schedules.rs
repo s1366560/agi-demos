@@ -515,6 +515,8 @@ fn superadmin_schedule_visible(
 }
 
 mod delivery;
+mod shared;
+use agistack_plugin_sdk::native::journal::ScopedJournal;
 pub(super) mod legacy;
 mod list;
 pub(super) use list::handle_list_schedules;
@@ -524,6 +526,7 @@ pub(super) async fn handle_create_schedule(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     #[derive(Deserialize)]
     struct ScheduleCreatePayload {
@@ -541,6 +544,24 @@ pub(super) async fn handle_create_schedule(
             Ok(tuple) => tuple,
             Err(resp) => return resp,
         };
+    if let Some(j) = journal {
+        if req.principal.tenant_id != owner_tenant {
+            return PluginHttpResponse::error(403, "invalid schedule owner");
+        }
+        return match shared::create(
+            &host,
+            &j,
+            &req.principal,
+            &scope,
+            !is_session_scoped,
+            parsed.spec,
+        )
+        .await
+        {
+            Ok(info) => PluginHttpResponse::ok_json(&info),
+            Err(_) => PluginHttpResponse::error(503, "schedule unavailable"),
+        };
+    }
     let created = match create_and_record_schedule(
         &schedules,
         &owners,
@@ -578,10 +599,17 @@ pub(super) async fn handle_delete_schedule(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     let id = req.param("id").unwrap_or("").trim();
     if id.is_empty() {
         return PluginHttpResponse::error(400, "schedule id is required");
+    }
+    if let Some(j) = journal.filter(|_| id.starts_with("shared-")) {
+        return match shared::cancel(&j, &req.principal, id).await {
+            Ok(cancelled) => PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":cancelled})),
+            Err(_) => PluginHttpResponse::error(503, "schedule unavailable"),
+        };
     }
     let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
     let meta = owners.lock().await.get(id).cloned();
@@ -660,12 +688,29 @@ pub(super) fn spawn_scheduler_loop(
         .and_then(Value::as_u64)
         .unwrap_or(1)
         .clamp(1, 300);
+    shared::spawn(host, interval_secs);
     let handle = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        let mut workers = tokio::task::JoinSet::new();
+        let mut active = std::collections::HashMap::new();
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            while let Some(result) = workers.try_join_next_with_id() {
+                let task_id = match result {
+                    Ok((id, ())) => id,
+                    Err(err) => err.id(),
+                };
+                active.remove(&task_id);
+            }
             let now_ms = chrono::Utc::now().timestamp_millis();
             for item in schedules.due_schedules(now_ms) {
+                if active.len() >= 32 {
+                    break;
+                }
+                if active.values().any(|id| id == &item.id) {
+                    continue;
+                }
                 let (owner_tenant, tenant_wide) = {
                     let guard = owners.lock().await;
                     match guard.get(&item.id) {
@@ -691,14 +736,21 @@ pub(super) fn spawn_scheduler_loop(
                     ]),
                     auth_method: "schedule".into(),
                 };
-                if !tenant_wide
-                    && !authorize_session_via_bus(&host_bg, &principal, &item.scope_id)
-                        .await
-                        .is_ok_and(|owner| owner == principal.tenant_id)
-                {
-                    continue;
-                }
-                delivery::send(&host_bg, &schedules, &principal, tenant_wide, item, now_ms).await;
+                let schedules = schedules.clone();
+                let host_bg = host_bg.clone();
+                let schedule_id = item.id.clone();
+                let worker = workers.spawn(async move {
+                    if !tenant_wide
+                        && !authorize_session_via_bus(&host_bg, &principal, &item.scope_id)
+                            .await
+                            .is_ok_and(|owner| owner == principal.tenant_id)
+                    {
+                        return;
+                    }
+                    delivery::send(&host_bg, &schedules, &principal, tenant_wide, item, now_ms)
+                        .await;
+                });
+                active.insert(worker.id(), schedule_id);
             }
         }
     });
@@ -706,44 +758,4 @@ pub(super) fn spawn_scheduler_loop(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn defect16_schedule_scope_purge_and_superadmin_filter_defense_in_depth() {
-        for ok in ["tenant:tenant-a", "sess-1", "tenant-a"] {
-            assert_eq!(validate_schedule_scope(ok).as_deref(), Ok(ok));
-        }
-        let bad = ["", " sess", "tenant:", "tenant: a", "TENANT:a", "a\nb"];
-        for s in bad {
-            assert!(validate_schedule_scope(s).is_err(), "{s}");
-        }
-        assert!(is_tenant_schedule_scope("TENANT:default"));
-        assert!(!is_tenant_schedule_scope("中文会话ID"));
-
-        let mk = |o: &str, sc: &str, wide| ScheduleOwnerMeta {
-            owner_tenant_id: o.into(),
-            scope_id: sc.into(),
-            purged: false,
-            tenant_wide: wide,
-            legacy_id: None,
-        };
-        let spoof = mk("tenant-b", "tenant:default", Some(false));
-        let legit = mk("tenant-a", "tenant:tenant-a", Some(true));
-        let vis =
-            |sc, m, q| superadmin_schedule_visible(sc, Some(m), "default", "tenant:default", q);
-        assert!(should_purge_session_schedule(
-            &spoof,
-            "tenant:default",
-            "tenant-b"
-        ));
-        assert!(!should_purge_session_schedule(
-            &legit,
-            "tenant:tenant-a",
-            "tenant-a"
-        ));
-        assert!(!vis("tenant:default", &spoof, None));
-        assert!(!vis("tenant:default", &spoof, Some("tenant:default")));
-        assert!(vis("tenant:tenant-a", &legit, Some("tenant:tenant-a")));
-    }
-}
+mod tests;

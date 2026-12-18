@@ -7,6 +7,7 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::session::{
     SessionEventEnvelope, SessionHeader, SessionMetaUpdate, SessionPersistencePort, SessionSeq,
 };
@@ -23,6 +24,7 @@ use crate::session_ops::{normalize_tenant_id, TenantScopedPersistence};
 pub struct TurnLeaseGuard {
     port: Arc<dyn SessionLeasePort>,
     token: Arc<RwLock<SessionLeaseToken>>,
+    lost: LoopCancellation,
     expected_tenant: Option<String>,
     heartbeat: Option<tokio::task::JoinHandle<()>>,
     released: bool,
@@ -54,7 +56,17 @@ impl TurnLeaseGuard {
             )));
         };
 
+        if initial.session_id != session_id
+            || initial.owner != owner
+            || initial.expires_at_ms <= chrono::Utc::now().timestamp_millis()
+        {
+            return Err(CoreError::Storage(
+                "invalid or expired session lease".into(),
+            ));
+        }
         let token = Arc::new(RwLock::new(initial));
+        let lost = LoopCancellation::new();
+        let hb_lost = lost.clone();
         let hb_port = Arc::clone(&port);
         let hb_token = Arc::clone(&token);
         let hb_tenant = norm_tenant.clone();
@@ -67,30 +79,41 @@ impl TurnLeaseGuard {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
+                if hb_lost.is_cancelled() {
+                    break;
+                }
                 let snapshot = match hb_token.read() {
                     Ok(g) => g.clone(),
                     Err(e) => e.into_inner().clone(),
                 };
                 let now = chrono::Utc::now().timestamp_millis();
-                match hb_port
-                    .renew_session_lease(
-                        &snapshot.session_id,
-                        hb_tenant.as_deref(),
-                        &snapshot.owner,
-                        snapshot.epoch,
-                        now,
-                        effective_ttl,
-                    )
-                    .await
-                {
-                    Ok(Some(renewed)) => {
+                // A hung renewal must not leave the loop dispatching past expiry.
+                let remaining = snapshot.expires_at_ms.saturating_sub(now);
+                if remaining <= 0 {
+                    hb_lost.cancel();
+                    break;
+                }
+                let renew = hb_port.renew_session_lease(
+                    &snapshot.session_id,
+                    hb_tenant.as_deref(),
+                    &snapshot.owner,
+                    snapshot.epoch,
+                    now,
+                    effective_ttl,
+                );
+                match tokio::time::timeout(Duration::from_millis(remaining as u64), renew).await {
+                    Ok(Ok(Some(renewed)))
+                        if renewed.epoch == snapshot.epoch
+                            && renewed.session_id == snapshot.session_id
+                            && renewed.owner == snapshot.owner
+                            && renewed.expires_at_ms > chrono::Utc::now().timestamp_millis() =>
+                    {
                         if let Ok(mut g) = hb_token.write() {
                             *g = renewed;
                         }
                     }
-                    Ok(None) | Err(_) => {
-                        // Lease was lost, stolen, or session deleted; stop renewing so
-                        // subsequent writes fail closed under epoch fencing.
+                    _ => {
+                        hb_lost.cancel();
                         break;
                     }
                 }
@@ -100,10 +123,15 @@ impl TurnLeaseGuard {
         Ok(Self {
             port,
             token,
+            lost,
             expected_tenant: norm_tenant,
             heartbeat: Some(heartbeat),
             released: false,
         })
+    }
+
+    pub(crate) fn cancel_on_loss(&self, cancel: &LoopCancellation) {
+        self.lost.link_child(cancel);
     }
 
     pub fn token_snapshot(&self) -> SessionLeaseToken {
@@ -121,6 +149,7 @@ impl TurnLeaseGuard {
             inner,
             leases: Arc::clone(&self.port),
             token: Arc::clone(&self.token),
+            lost: self.lost.clone(),
             expected_tenant: self.expected_tenant.clone(),
         })
     }
@@ -179,15 +208,31 @@ pub struct LeaseFencedPersistence {
     inner: Arc<dyn SessionPersistencePort>,
     leases: Arc<dyn SessionLeasePort>,
     token: Arc<RwLock<SessionLeaseToken>>,
+    lost: LoopCancellation,
     expected_tenant: Option<String>,
 }
 
 impl LeaseFencedPersistence {
-    fn current_token(&self) -> SessionLeaseToken {
-        match self.token.read() {
-            Ok(g) => g.clone(),
-            Err(e) => e.into_inner().clone(),
+    async fn append_fenced(
+        &self,
+        session_id: &str,
+        tenant: Option<&str>,
+        events: &[SessionEventEnvelope],
+    ) -> CoreResult<()> {
+        let token = self.token.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.lost.is_cancelled() || token.expires_at_ms < now {
+            self.lost.cancel();
+            return Err(CoreError::Storage("session writer lease lost".into()));
         }
+        let result = self
+            .leases
+            .append_events_with_lease(session_id, tenant, &token, now, events)
+            .await;
+        if result.is_err() {
+            self.lost.cancel();
+        }
+        result
     }
 }
 
@@ -198,16 +243,7 @@ impl SessionPersistencePort for LeaseFencedPersistence {
         session_id: &str,
         events: &[SessionEventEnvelope],
     ) -> CoreResult<()> {
-        let token = self.current_token();
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        self.leases
-            .append_events_with_lease(
-                session_id,
-                self.expected_tenant.as_deref(),
-                &token,
-                now_ms,
-                events,
-            )
+        self.append_fenced(session_id, self.expected_tenant.as_deref(), events)
             .await
     }
 
@@ -225,11 +261,7 @@ impl SessionPersistencePort for LeaseFencedPersistence {
                 )));
             }
         }
-        let token = self.current_token();
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        self.leases
-            .append_events_with_lease(session_id, Some(&norm), &token, now_ms, events)
-            .await
+        self.append_fenced(session_id, Some(&norm), events).await
     }
 
     async fn load_events(&self, session_id: &str) -> CoreResult<Vec<SessionEventEnvelope>> {
@@ -762,4 +794,6 @@ mod tests {
             "zero self-contention conflicts expected across early errors, queued steers, and retries"
         );
     }
+
+    mod loss;
 }

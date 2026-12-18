@@ -54,8 +54,22 @@ pub(super) async fn send(
     } else {
         item.scope_id.clone()
     };
-    let key = format!("{PREFIX}{}", uuid::Uuid::new_v4());
     let tenant = &principal.tenant_id;
+    // Keep the original occurrence blocked across scheduler restarts when the
+    // previous send vanished after a possible write. Include legacy notices.
+    let Ok(keys) = host.storage_list(tenant, PREFIX).await else {
+        return;
+    };
+    for key in keys {
+        match host.storage_get(tenant, &key).await {
+            Ok(Some(row)) if row["schedule_id"] == item.id => return,
+            Ok(Some(_)) | Ok(None) => (),
+            Err(_) => return,
+        }
+    }
+    // Separate speculative claims: the losing worker must never delete the
+    // winner's pending notice.
+    let key = format!("{PREFIX}{}:{due_ms}:{}", item.id, uuid::Uuid::new_v4());
     let notice = Notice {
         schedule_id: item.id.clone(),
         session_id: sid.clone(),
@@ -64,29 +78,37 @@ pub(super) async fn send(
     if host.storage_set(tenant, &key, json!(notice)).await.is_err() {
         return;
     }
-    if schedules.mark_fired(&item.id, now_ms).is_none() {
+    if schedules
+        .claim_occurrence(&item.id, due_ms, now_ms)
+        .is_none()
+    {
         let _ = host.storage_delete(tenant, &key).await;
         return;
     }
     // No notification or other await between the claim and dispatch.
-    let confirmed = if item.prompt.trim().is_empty() {
-        true
+    let (confirmed, settled) = if item.prompt.trim().is_empty() {
+        (true, true)
     } else {
         let prompt = format!(
             "[Scheduled Trigger: {}]\n[Occurrence {}@{}]\n{}",
             item.title, item.id, due_ms, item.prompt
         );
-        host.events_request(
-            principal,
-            TOPIC_AGENT_CMD_SEND,
-            json!({
-                "session_id":sid, "message":prompt, "require_existing":!tenant_wide,
-            }),
-        )
-        .await
-        .is_ok_and(|reply| confirmed_reply(&reply, &sid))
+        let response = host
+            .events_request(
+                principal,
+                TOPIC_AGENT_CMD_SEND,
+                json!({
+                    "session_id":sid, "message":prompt, "require_existing":!tenant_wide,
+                }),
+            )
+            .await;
+        match response {
+            Ok(reply) if confirmed_reply(&reply, &sid) => (true, true),
+            Ok(reply) if conclusive_failure(&reply, &sid) => (false, true),
+            _ => (false, false),
+        }
     };
-    if confirmed {
+    if settled {
         let _ = host.storage_delete(tenant, &key).await;
     }
     let _ = host
@@ -101,7 +123,17 @@ pub(super) async fn send(
         .await;
 }
 
-fn confirmed_reply(reply: &Value, sid: &str) -> bool {
+pub(super) fn conclusive_failure(reply: &Value, sid: &str) -> bool {
+    reply["session_id"] == sid
+        && reply["turn"].as_u64().is_some()
+        && reply["effect_unconfirmed"] == false
+        && matches!(
+            reply["reason"].as_str(),
+            Some("error" | "aborted" | "refusal" | "max_steps")
+        )
+}
+
+pub(super) fn confirmed_reply(reply: &Value, sid: &str) -> bool {
     reply["session_id"] == sid && reply["turn"].as_u64().is_some() && reply["reason"] == "completed"
 }
 

@@ -77,15 +77,18 @@ impl HostKernel {
     }
 
     pub fn from_context(context: Context) -> Self {
+        let events = HostEventBus::new();
+        let permissions = PermissionGrantTable::new();
+        let _ = events.execution_grants.set(permissions.clone());
         Self {
             services: Default::default(),
             scope: ScopePath::Global,
             lifecycle: Default::default(),
             context,
-            events: HostEventBus::new(),
+            events,
             routes: HostRouteRegistry::new(),
             ws_routes: HostWsRouteRegistry::new(),
-            permissions: PermissionGrantTable::new(),
+            permissions,
             active_manifests: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { REPO_ROOT, assertBinaryExists, randomSecret, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { agentRevision, verifyAgentReplacement } from './lib/agent_upgrade.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -68,7 +69,7 @@ async function seed(kit, host, file, auth) {
   assert.equal(task.status, 'done', task.error);
 }
 
-async function verify(page, api, feed, versions) {
+async function verify(page, api, feed, versions, nextAgent) {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
@@ -119,6 +120,18 @@ async function verify(page, api, feed, versions) {
   await page.getByTestId('settings-modal').waitFor({ state: 'detached' });
   await openBot();
   await page.getByTestId('composer-plus-btn').waitFor();
+  const draft = 'unsent-private-draft';
+  const composer = page.locator('textarea.composer-textarea');
+  await composer.fill(draft);
+  const update = await api('POST', '/api/v1/plugins/install', {
+    spec: nextAgent, allow_incompatible: false, accept_risk: false,
+  });
+  const result = await waitUntil(async () => {
+    const task = await api('GET', '/api/v1/plugins/tasks/' + update.id);
+    return ['failed', 'done', 'cancelled'].includes(task.status) && task;
+  });
+  assert.equal(result.status, 'done', result.error);
+  await page.waitForFunction(text => document.querySelector('textarea.composer-textarea')?.value === text, draft);
   await assertVersion(1);
   await page.getByTestId('nav-view-' + id + ':broken').click();
   const isolated = page.getByTestId('external-module-error-' + id + ':broken');
@@ -144,12 +157,21 @@ async function verify(page, api, feed, versions) {
 }
 
 test('Same signed view on Chrome and Electron opens, upgrades, disables, restores and rolls back', {
-  timeout: 480000,
+  timeout: 900000,
 }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const versions = [buildRevision(kit, 1), buildRevision(kit, 2)];
   const feed = join(kit.stage, 'current.agipkg');
+  const nextAgent = agentRevision(kit);
+  const incompatible = agentRevision(kit, true);
+  await t.test('Signed Agent waits for a step boundary and rolls back an incompatible guest', async () => {
+    const isolated = signedPackages();
+    try {
+      // Use the original temporary signing key with an independent data directory.
+      await verifyAgentReplacement({ ...kit, options: isolated.options }, nextAgent, incompatible);
+    } finally { isolated.cleanup(); }
+  });
   await t.test('Chrome with Cloud authentication', async t => {
     copyFileSync(versions[0], feed);
     const { host, adminAuth, adminEmail, adminPassword } = await startCloudWithSuperadmin(t, {
@@ -166,7 +188,7 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
       await page.locator('input[name=email]').fill(adminEmail);
       await page.locator('input[name=password]').fill(adminPassword);
       await page.getByTestId('host-login-submit').click();
-      await verify(page, (method, path, json) => host.json(method, path, { auth: adminAuth, json }), feed, versions);
+      await verify(page, (method, path, json) => host.json(method, path, { auth: adminAuth, json }), feed, versions, nextAgent);
     } finally { await browser.close(); }
   });
 
@@ -195,7 +217,7 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
         });
         if (!response.ok) throw Error(path + ' ' + response.status);
         return response.json();
-      }, { method, path, body }), feed, versions);
+      }, { method, path, body }), feed, versions, nextAgent);
     } finally { await app.close(); }
   });
 });

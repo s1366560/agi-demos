@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, StepRoute,
+    SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
@@ -142,6 +143,16 @@ impl AutoBroker {
         &self,
         request: &ModelStepRequest<'_>,
         cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
+        self.select_for_attempt(request, cancel, &StepRoute::default())
+            .await
+    }
+
+    async fn select_for_attempt(
+        &self,
+        request: &ModelStepRequest<'_>,
+        cancel: Option<&LoopCancellation>,
+        route: &StepRoute,
     ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
@@ -278,7 +289,17 @@ impl AutoBroker {
             step: request.step,
         };
 
-        let out = router.stream_step(&route_req, &|_| {}, cancel).await?;
+        let out = router
+            .stream_step(
+                &route_req,
+                &|_| {
+                    route
+                        .partial_decision
+                        .store(true, std::sync::atomic::Ordering::Release);
+                },
+                cancel,
+            )
+            .await?;
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
         }
@@ -349,15 +370,49 @@ impl SurfaceModelPort for AutoBroker {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
+        self.stream_attempt(request, on_frame, cancel, &StepRoute::default())
+            .await
+    }
+
+    async fn stream_attempt(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+        route: &StepRoute,
+    ) -> CoreResult<ModelStepOutput> {
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
         }
-        let (target, audit) = self.select_target_with_cancel(request, cancel).await?;
+        let cached = route
+            .target_id
+            .lock()
+            .map_err(|_| CoreError::Llm("route unavailable".into()))?
+            .clone();
+        let target = if let Some(id) = cached {
+            // Lookup in the current catalog, never retain the authorized port.
+            // The HTTP adapter still rechecks the live network grant for each send.
+            self.targets
+                .iter()
+                .find(|t| t.meta.id == id)
+                .ok_or_else(|| CoreError::Llm("route unavailable".into()))?
+        } else {
+            let (target, audit) = self.select_for_attempt(request, cancel, route).await?;
+            if let Some(hook) = &self.audit_hook {
+                hook(&audit);
+            }
+            *route
+                .target_id
+                .lock()
+                .map_err(|_| CoreError::Llm("route unavailable".into()))? =
+                Some(audit.chosen_target_id);
+            route
+                .partial_decision
+                .store(false, std::sync::atomic::Ordering::Release);
+            target
+        };
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
-        }
-        if let Some(hook) = &self.audit_hook {
-            hook(&audit);
         }
         let mut routed_header = request.header.clone();
         routed_header.provider = target.meta.provider.clone();

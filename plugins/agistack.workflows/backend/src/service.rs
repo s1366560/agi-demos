@@ -13,12 +13,13 @@ use async_trait::async_trait;
 use serde_json::json;
 
 mod checkpoint;
+mod recovery;
 
 use crate::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowStep, WorkflowStepOutcome,
     WorkflowStore,
 };
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WorkflowState {
     workspace_roots: Vec<std::path::PathBuf>,
     workspace_workflow_ids: Vec<String>,
@@ -32,6 +33,7 @@ struct WorkflowState {
 #[derive(Clone, Default)]
 pub struct WorkflowService {
     inner: Arc<RwLock<WorkflowState>>,
+    writer: Option<Arc<recovery::Writer>>,
 }
 
 impl WorkflowService {

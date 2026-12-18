@@ -64,35 +64,47 @@ impl CloudEdgeClient {
                         "cloud device dispatch rejected ({status}): {body}"
                     )));
                 }
-                let task: Value = resp.json().await.unwrap_or(Value::Null);
-                let task_id = task
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
+                let task: Value = resp
+                    .json()
+                    .await
+                    .map_err(|_| RuntimeError::Other("device dispatch unconfirmed".into()))?;
+                if task["task_id"].as_str().is_none_or(str::is_empty)
+                    || task["target_device_id"] != *device_id
+                    || task["source_session_id"] != local_session_id
+                {
+                    return Err(RuntimeError::Other("device dispatch unconfirmed".into()));
+                }
+                let reason = match task["status"].as_str() {
+                    Some("completed") => "completed",
+                    Some("failed") => "error",
+                    Some("cancelled") => "aborted",
+                    Some("dispatched" | "running" | "waiting_approval") => "accepted",
+                    _ => "unknown",
+                };
                 Ok(json!({
                     "session_id": local_session_id,
-                    "turn": 1,
-                    "steps_executed": 1,
-                    "reason": "completed",
-                    "final_text": format!("Dispatched task {task_id} to device {device_id}."),
+                    "steps_executed": 0,
+                    "reason": reason,
+                    "final_text": if reason=="completed" {task["final_text"].as_str()} else {None},
                     "delegated_target": target,
                     "task": task,
                 }))
             }
             ExecutionTarget::Cloud => {
+                let pair = (principal.tenant_id.clone(), local_session_id.to_owned());
                 let remote_session_id = {
                     let existing = self
                         .paired_cloud_sessions
                         .read()
                         .ok()
-                        .and_then(|g| g.get(local_session_id).cloned());
+                        .and_then(|g| g.get(&pair).cloned());
                     if let Some(id) = existing {
                         id
                     } else {
                         let new_id =
                             format!("cloud-{}", &Uuid::new_v4().simple().to_string()[..12]);
                         if let Ok(mut g) = self.paired_cloud_sessions.write() {
-                            g.insert(local_session_id.to_string(), new_id.clone());
+                            g.insert(pair, new_id.clone());
                         }
                         new_id
                     }
@@ -183,6 +195,7 @@ impl CloudEdgeClient {
 
     pub async fn proxy_control_to_cloud(
         &self,
+        tenant_id: &str,
         local_session_id: &str,
         action: &str,
         message: Option<&str>,
@@ -197,8 +210,8 @@ impl CloudEdgeClient {
             .paired_cloud_sessions
             .read()
             .ok()
-            .and_then(|g| g.get(local_session_id).cloned())
-            .unwrap_or_else(|| local_session_id.to_string());
+            .and_then(|g| g.get(&(tenant_id.into(), local_session_id.into())).cloned())
+            .ok_or_else(|| RuntimeError::Other("remote session unconfirmed".into()))?;
 
         let (path, body) = match action {
             "steer" => (

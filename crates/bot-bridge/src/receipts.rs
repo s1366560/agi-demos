@@ -11,15 +11,22 @@ pub struct Receipts {
     tenant: String,
     user: String,
     key: String,
+    run_id: Option<String>,
 }
 
 impl Receipts {
-    pub fn new(journal: ScopedJournal, principal: &PrincipalContext, key: &str) -> Self {
+    pub fn new(
+        journal: ScopedJournal,
+        principal: &PrincipalContext,
+        key: &str,
+        run_id: Option<String>,
+    ) -> Self {
         Self {
             journal,
             tenant: principal.tenant_id.clone(),
             user: principal.user_id.clone(),
             key: key.into(),
+            run_id,
         }
     }
 
@@ -45,6 +52,14 @@ impl Receipts {
     pub async fn recover(&self) -> RuntimeResult<Value> {
         let latest = self.latest(i64::MAX).await?;
         Ok(match latest {
+            Some(v) if v["run_id"].as_str() != self.run_id.as_deref() => {
+                // Legacy receipts had no run binding. A pinned caller can
+                // still prove ownership by querying the original private log.
+                if !v["run_id"].is_null() {
+                    return Err(error("Delegation run mismatch"));
+                }
+                unknown()
+            }
             Some(v) if v.get("receipt").is_some() => v["receipt"].clone(),
             Some(v) if v["stage"] == "reserved" => json!({
                 "status": "unknown",
@@ -101,7 +116,7 @@ impl Receipts {
             let Some(old) = self.latest(rev).await? else {
                 return Ok(());
             };
-            if old["stage"] == "acked" || old["stage"] != "finished" {
+            if old["run_id"].as_str() != self.run_id.as_deref() || old["stage"] != "finished" {
                 return Ok(());
             }
             let mut record = old.clone();
@@ -143,7 +158,11 @@ impl Receipts {
                 .await?
                 .map_or(0, |row| row.0);
             let prior = self.latest(rev).await?;
+            record["run_id"] = json!(self.run_id);
             if let Some(old) = prior {
+                if old["run_id"].as_str() != self.run_id.as_deref() {
+                    return Err(error("Delegation run mismatch"));
+                }
                 if launch.is_some_and(|digest| old["digest"] != digest) {
                     return Err(error("ACP operation id conflict"));
                 }

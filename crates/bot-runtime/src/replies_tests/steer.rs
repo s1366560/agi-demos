@@ -204,3 +204,11 @@ fn pending_steer_cannot_dismiss_an_approval_or_outrun_cancellation() {
     assert_eq!(rows[0].status, BotSteerStatus::Unknown);
     assert_eq!(rows[1].status, BotSteerStatus::Rejected);
 }
+
+#[test]
+fn every_lifecycle_request_retains_the_original_private_run() {
+    let (_, _, job) = pending();
+    for verb in ["poll", "reconcile", "approve", "deny", "cancel", "steer"] {
+        assert_eq!(job.bridge_command(verb)["run_id"], json!(job.agent_run_id));
+    }
+}

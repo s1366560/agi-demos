@@ -1,0 +1,231 @@
+//! Derive one child key per immutable parent revision. Reservation of that key is
+//! the linearization point, including when a competing client uses a different nonce.
+use super::*;
+use agistack_contracts::recovery::AgentResumeRequest;
+use agistack_harness::runtime::ResumeCheckpoint;
+
+pub(super) fn retryable(r: &OperationReceipt) -> bool {
+    r.failure.as_ref().is_some_and(|f| {
+        f.domain == FailureDomain::Model
+            && matches!(
+                f.code.as_str(),
+                "FIRST_TOKEN_TIMEOUT"
+                    | "CONNECT_FAILED"
+                    | "TRANSPORT_FAILED"
+                    | "STREAM_IDLE_TIMEOUT"
+                    | "STREAM_INTERRUPTED"
+                    | "PARTIAL_RESPONSE"
+            )
+    })
+}
+
+pub(super) fn successor(r: &OperationReceipt) -> RuntimeResult<String> {
+    let rev = r.revision.ok_or_else(|| error("STALE_OPERATION"))?;
+    Ok(format!(
+        "resume-{:x}",
+        Sha256::digest(format!("{}:{rev}", r.operation_id))
+    ))
+}
+
+impl Operations {
+    pub(super) async fn checkpoint<'a>(
+        &self,
+        r: &'a OperationReceipt,
+    ) -> RuntimeResult<ResumeCheckpoint<'a>> {
+        let stale = || error("STALE_OPERATION");
+        let sid = r.session_id.as_deref().ok_or_else(stale)?;
+        let parent_message = r.message_id.as_deref().ok_or_else(stale)?;
+        let log = self
+            .rt
+            .load_session(sid)
+            .await
+            .map_err(|_| error("OPERATION_STORAGE"))?;
+        let Some(Event::TurnEnd {
+            turn,
+            reason: TurnEndReason::Error,
+        }) = log.events().last().map(|e| &e.payload)
+        else {
+            return Err(stale());
+        };
+        let mut pending = BTreeSet::new();
+        let mut bound = false;
+        let mut failed = None;
+        for e in log.iter_events() {
+            match &e.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "operation.bound.v1" =>
+                {
+                    bound = payload["message"] == parent_message && payload["turn"] == *turn;
+                }
+                Event::ToolCall { call_id, .. } => {
+                    pending.insert(call_id);
+                }
+                Event::ToolResult { call_id, error, .. } => {
+                    if error.as_ref().is_some_and(|e| e.outcome_unknown()) {
+                        return Err(stale());
+                    }
+                    pending.remove(call_id);
+                }
+                Event::AssistantAttempt {
+                    turn: t,
+                    step,
+                    failure_code,
+                    ..
+                } if t == turn => {
+                    failed =
+                        if failure_code.as_deref() == r.failure.as_ref().map(|f| f.code.as_str()) {
+                            Some(*step)
+                        } else {
+                            None
+                        };
+                }
+                Event::AssistantMessage {
+                    turn: t,
+                    interrupted: false,
+                    ..
+                } if t == turn => failed = None,
+                _ => {}
+            }
+        }
+        if !bound || !pending.is_empty() {
+            return Err(stale());
+        }
+        Ok(ResumeCheckpoint {
+            parent_message,
+            tail: log.next_seq(),
+            turn: *turn,
+            step: failed.ok_or_else(stale)?,
+            revision: r.revision.ok_or_else(stale)?,
+        })
+    }
+
+    pub(super) async fn resume(
+        &self,
+        store: &Store,
+        id: &str,
+        req: AgentResumeRequest,
+    ) -> RuntimeResult<OperationReceipt> {
+        if !valid_operation_id(id) || !valid_operation_id(&req.request_id) {
+            return Err(error("INVALID_OPERATION"));
+        }
+        let sid = &req.session_id;
+        let (session_owner, session_created) = self.session(store, sid, false).await?;
+        let parent = store
+            .lookup(id)
+            .await?
+            .filter(|p| {
+                p.session_owner == session_owner
+                    && p.session_created == session_created
+                    && p.receipt.session_id.as_deref() == Some(sid)
+                    && p.receipt.revision == Some(req.expected_revision)
+            })
+            .ok_or_else(|| error("STALE_OPERATION"))?;
+        let preset = parent.preset.clone();
+        let r = self.reconcile(store, parent).await?;
+        if r.status != Status::Failed || !retryable(&r) || !store.authorized() {
+            return Err(error("STALE_OPERATION"));
+        }
+        let child = successor(&r)?;
+        if let Some(old) = store.lookup(&child).await? {
+            if old.parent.as_deref() != Some(id) {
+                return Err(error("OPERATION_CONFLICT"));
+            }
+            if old.receipt.status != Status::Accepted
+                || self
+                    .live
+                    .lock()
+                    .is_ok_and(|active| active.contains(&old.attempt))
+            {
+                return self.reconcile(store, old).await;
+            }
+        }
+        let admission = self
+            .rt
+            .reserve_plugin_input()
+            .map_err(|_| error("PLUGIN_UPDATING"))?;
+        let cp = match self.checkpoint(&r).await {
+            Ok(cp) => cp,
+            Err(err) => {
+                if let Some(old) = store
+                    .lookup(&child)
+                    .await?
+                    .filter(|o| o.parent.as_deref() == Some(id))
+                {
+                    return self.reconcile(store, old).await;
+                }
+                return Err(err);
+            }
+        };
+        let mut receipt = OperationReceipt::new(&child, Status::Accepted);
+        receipt.request_id = Some(req.request_id.clone());
+        receipt.session_id = Some(sid.clone());
+        let message = format!("op-{child}");
+        receipt.message_id = Some(message.clone());
+        let mut record = Record {
+            receipt,
+            attempt: Uuid::new_v4().to_string(),
+            parent: Some(id.into()),
+            preset,
+            digest: format!("resume:{child}"),
+            floor: cp.tail,
+            session_owner,
+            session_created,
+            cancel_turn: None,
+        };
+        let input = serde_json::to_string(&req).map_err(|_| error("INVALID_OPERATION"))?;
+        if let Some(old) = store.commit(&mut record, Some(&input)).await? {
+            // A lost reservation ACK is recoverable only while the session
+            // still ends at the parent's exact tail. The nonempty append
+            // before inference fences contenders from other host processes.
+            if old.receipt.status != Status::Accepted || old.floor != cp.tail {
+                return self.reconcile(store, old).await;
+            }
+            record = old;
+        }
+        let admitted = self
+            .live
+            .lock()
+            .map_err(|_| error("OPERATION_STORAGE"))?
+            .insert(record.attempt.clone());
+        if !admitted {
+            return self.reconcile(store, record).await;
+        }
+        let _attempt = Attempt(self, record.attempt.clone());
+        let fence = InputFence {
+            admission,
+            message_id: &message,
+            session_created_at_ms: session_created,
+            authorized: &|| store.authorized(),
+        };
+        let result = self
+            .rt
+            .resume_operation_for_tenant(
+                sid,
+                &record.session_owner,
+                record.preset.as_deref(),
+                fence,
+                cp,
+            )
+            .await;
+        record.receipt = self.reconcile(store, record.clone()).await?;
+        if result.is_err() && matches!(record.receipt.status, Status::Running | Status::Accepted) {
+            // A competing writer can still own this reservation. Never seal
+            // it as unknown and prevent the owner from committing its result.
+            record.receipt.status = Status::Unknown;
+            record.receipt.failure = Some(
+                FailureInfo::new(FailureDomain::Coordination, "CHECKPOINT_UNCONFIRMED")
+                    .operation(&child),
+            );
+            return Ok(record.receipt);
+        }
+        if matches!(record.receipt.status, Status::Running | Status::Accepted) {
+            record.receipt.status = result.map_or(Status::Unknown, |out| status(out.reason));
+        }
+        store.commit(&mut record, None).await?;
+        Ok(record.receipt)
+    }
+}

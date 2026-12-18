@@ -135,6 +135,7 @@ mod tests {
         let queue = Mailbox::default();
         let cancel = LoopCancellation::new();
         let mut request = InputFence {
+            admission: None,
             message_id: "run",
             session_created_at_ms: 1,
             authorized: &|| true,
@@ -154,6 +155,7 @@ mod tests {
         let queue = Mailbox::default();
         let cancel = LoopCancellation::new();
         let mut fence = InputFence {
+            admission: None,
             message_id: "run-1",
             session_created_at_ms: 1,
             authorized: &|| true,
@@ -161,6 +163,7 @@ mod tests {
         queue.open(Some(&fence), &cancel);
         let submit = |run, proof| {
             let request = InputFence {
+                admission: None,
                 message_id: run,
                 session_created_at_ms: 1,
                 authorized: &|| true,

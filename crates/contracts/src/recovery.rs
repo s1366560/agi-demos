@@ -139,7 +139,9 @@ impl FailureInfo {
         } else {
             "UNCLASSIFIED"
         };
+        let updating = domain == FailureDomain::Plugin && code == "PLUGIN_UPDATING";
         let mut actions = match (domain, code) {
+            _ if updating => vec![RetrySafe],
             (FailureDomain::Authentication, _) => vec![Reauthenticate],
             (FailureDomain::Configuration, _)
             | (
@@ -166,8 +168,12 @@ impl FailureInfo {
             severity: FailureSeverity::Error,
             operation_id: None,
             diagnostic_id: uuid::Uuid::new_v4().to_string(),
-            effect: EffectStatus::Unknown,
-            retry_after_ms: None,
+            effect: if updating {
+                EffectStatus::None
+            } else {
+                EffectStatus::Unknown
+            },
+            retry_after_ms: updating.then_some(1000),
             actions,
         }
     }
@@ -227,6 +233,19 @@ impl OperationReceipt {
             tool_review: None,
         }
     }
+}
+
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentResumeRequest {
+    pub session_id: String,
+    pub request_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u64,
 }
 
 #[cfg(test)]

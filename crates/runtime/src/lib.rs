@@ -25,6 +25,7 @@ pub mod routes;
 pub mod sandbox_duplex;
 pub mod scoped_api;
 pub mod security;
+pub mod upgrade;
 pub mod volatile;
 pub mod waterfall;
 pub mod ws_routes;

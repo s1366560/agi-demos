@@ -592,3 +592,6 @@ mod tests;
 #[cfg(test)]
 #[path = "fs_observation_roots_tests.rs"]
 mod roots_tests;
+
+#[path = "fs_observation_checkpoint.rs"]
+mod checkpoint;

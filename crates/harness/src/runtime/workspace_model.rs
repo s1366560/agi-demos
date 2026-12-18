@@ -5,7 +5,9 @@ use super::{
 };
 use crate::event_bridge::collect_bound_prompt_sections;
 use agistack_core::agent::{
-    loop_driver::{LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort},
+    loop_driver::{
+        LoopCancellation, ModelStepOutput, ModelStepRequest, StepRoute, SurfaceModelPort,
+    },
     session::{
         CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader,
         MessageSource, SessionEventPayload, SessionLog, SessionSeq,
@@ -155,17 +157,29 @@ impl SurfaceModelPort for WorkspaceModel {
         on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
         cancel: Option<&LoopCancellation>,
     ) -> CoreResult<ModelStepOutput> {
+        self.stream_attempt(request, on_frame, cancel, &StepRoute::default())
+            .await
+    }
+
+    async fn stream_attempt(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+        route: &StepRoute,
+    ) -> CoreResult<ModelStepOutput> {
         let view = self
             .scoped(request.messages, request.turn, request.step)
             .await;
         self.inner
-            .stream_step(
+            .stream_attempt(
                 &ModelStepRequest {
                     messages: &view,
                     ..request.clone()
                 },
                 on_frame,
                 cancel,
+                route,
             )
             .await
     }

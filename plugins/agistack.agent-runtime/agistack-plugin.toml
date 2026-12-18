@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
-version = "0.2.6"
+version = "0.2.7"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
 keywords = ["agent", "sessions", "chat", "loop", "approvals"]
@@ -67,6 +67,7 @@ required = [
     "event:request:host.service.agent-runtime",
     "llm:use",
     "route:register:/operations/{id}",
+    "route:register:/operations/{id}/resume",
     "route:register:/operations/{id}/review",
     "route:register:/presets",
     "route:register:/permissions",
@@ -261,6 +262,14 @@ path = "/operations/{id}"
 auth = "required"
 permission = "agistack.agent-runtime:read"
 description = "Read an authenticated operation receipt"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/operations/{id}/resume"
+auth = "required"
+permission = "agistack.agent-runtime:write"
+description = "Continue a fenced model checkpoint"
 
 [[routes]]
 response_mode = "unary"

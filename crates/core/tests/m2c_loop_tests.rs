@@ -1,6 +1,6 @@
 //! Executable tests for M2c Core loop behaviors:
 //! 1. Mid-stream cancellation persists `AssistantMessage { interrupted: true }` with coalesced
-//!    Thinking + Text blocks (and skips empty AssistantMessage when zero deltas arrived).
+//!    visible Text blocks (and skips empty AssistantMessage when zero deltas arrived).
 //! 2. Rolling parallel tool pool via `buffer_unordered` completes fast tool #4 before slow tool #1
 //!    while emitting `ToolResult`s in deterministic original index order.
 //! 3. Per-step `ToolStepProvider` refreshes tool catalog on step 2 & emits `RequestHeader { Change }`.
@@ -168,7 +168,12 @@ fn mid_stream_abort_persists_interrupted_assistant_message_and_skips_when_empty(
     let (content, tool_calls, usage) = interrupted_msg.expect("interrupted AssistantMessage");
     assert!(tool_calls.is_empty());
     assert!(usage.is_none());
-    assert_eq!(content.len(), 2);
+    assert_eq!(
+        content,
+        vec![ContentBlock::Text {
+            text: "partial answer".into()
+        }]
+    );
 
     // Case 2: zero deltas arrived -> NO empty AssistantMessage appended.
     let mut s2 = SessionLog::new("s-abort-empty");

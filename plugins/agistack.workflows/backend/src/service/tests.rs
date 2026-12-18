@@ -10,6 +10,18 @@ impl WorkflowExecutorPort for Recorder {
     async fn run_agent_prompt(&self, _: &str, prompt: &str, _: Option<&str>) -> CoreResult<String> {
         self.0.lock().unwrap().push(prompt.into());
         match prompt {
+            "retry"
+                if self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|x| *x == "retry")
+                    .count()
+                    == 1 =>
+            {
+                Err(CoreError::ToolRejected("no dispatch".into()))
+            }
             "cancel" => Err(CoreError::Cancelled("stopped".into())),
             "fail" => Err(CoreError::Tool("failed".into())),
             _ => Ok(prompt.to_string()),
@@ -74,4 +86,34 @@ async fn failed_or_cancelled_parallel_branches_never_unlock_following_steps() {
         assert_eq!(run.steps.last().unwrap().status, expected);
         assert_eq!(*exec.0.lock().unwrap(), [prompt]);
     }
+}
+
+#[tokio::test]
+async fn retry_only_the_rejected_branch_and_preserve_its_completed_sibling() {
+    let svc = WorkflowService::new();
+    svc.register(
+        serde_json::from_value(json!({
+            "id":"two","name":"Two","steps":[
+                {"kind":"parallel","id":"batch","branches":[
+                    {"kind":"agent_prompt","id":"a","prompt":"write"},
+                    {"kind":"agent_prompt","id":"b","prompt":"retry"}
+                ]}
+            ]
+        }))
+        .unwrap(),
+    );
+    let exec = Recorder::default();
+    let first = svc
+        .run_as("two", "s", &[], ("t", "a"), None, &exec)
+        .await
+        .unwrap();
+    assert_eq!(first.status, "resumable");
+    let resume = |user| svc.resume_as("two", "s", &[], ("t", user), &first.run_id, &exec);
+    assert!(resume("b").await.is_err());
+    let (a, b) = tokio::join!(resume("a"), resume("a"));
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let last = a.or(b).unwrap();
+    assert_eq!(last.status, "completed");
+    assert_eq!(last.run_id, first.run_id);
+    assert_eq!(*exec.0.lock().unwrap(), ["write", "retry", "retry"]);
 }

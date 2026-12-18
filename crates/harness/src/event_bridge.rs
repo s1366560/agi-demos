@@ -220,6 +220,22 @@ impl ToolHost for EventBusToolHost {
         self.tools.get(name).map(|t| t.definition.clone())
     }
 
+    fn dispatch_provider(&self, name: &str) -> String {
+        let Some(tool) = self.tools.get(name) else {
+            return String::new();
+        };
+        // The binding can name a tenant resource. Compare its digest without
+        // publishing the raw binding to subscribers of the session log.
+        match &tool.binding {
+            None => tool.plugin_id.clone(),
+            Some(binding) => agistack_core::tool_permission::permission_input_digest(
+                &Value::String(binding.clone()).to_string(),
+            )
+            .map(|digest| format!("{}@{digest}", tool.plugin_id))
+            .unwrap_or_default(),
+        }
+    }
+
     // An untrusted catalog or an MCP readOnlyHint cannot establish this.
     // Only local reads routed to the specified provider qualify.
     fn guarantees_read_only(&self, name: &str) -> bool {

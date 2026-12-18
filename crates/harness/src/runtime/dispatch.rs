@@ -291,6 +291,7 @@ impl HarnessRuntime {
                 expected_tenant,
                 prompt: &continuation,
                 operation: None,
+                resume: None,
                 enqueue_user_prompt: true,
                 preset_id: None,
                 attachment_ids: &[],
@@ -317,6 +318,7 @@ impl HarnessRuntime {
             expected_tenant: None,
             prompt,
             operation: None,
+            resume: None,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids: &[],
@@ -340,6 +342,7 @@ impl HarnessRuntime {
             expected_tenant: None,
             prompt,
             operation: None,
+            resume: None,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids,
@@ -384,9 +387,35 @@ impl HarnessRuntime {
             expected_tenant: Some(expected_tenant),
             prompt,
             operation,
+            resume: None,
             enqueue_user_prompt: true,
             preset_id,
             attachment_ids,
+            depth: 0,
+            source: MessageSource::User,
+            allowed_tools_override: None,
+            max_steps_override: None,
+        })
+        .await
+    }
+
+    pub async fn resume_operation_for_tenant(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        preset_id: Option<&str>,
+        operation: super::InputFence<'_>,
+        checkpoint: super::ResumeCheckpoint<'_>,
+    ) -> CoreResult<LoopTurnResult> {
+        self.send_message_at_depth(TurnInput {
+            session_id,
+            expected_tenant: Some(expected_tenant),
+            prompt: "",
+            operation: Some(operation),
+            resume: Some(checkpoint),
+            enqueue_user_prompt: false,
+            preset_id,
+            attachment_ids: &[],
             depth: 0,
             source: MessageSource::User,
             allowed_tools_override: None,
@@ -676,14 +705,22 @@ impl HarnessRuntime {
         } else {
             None
         };
-        self.subagents
-            .wait_subagent_for_tenant(
-                caller_session_id,
-                target,
-                cancel.or(active_cancel.as_ref()),
-                expected_tenant,
-            )
-            .await
+        let token = cancel.or(active_cancel.as_ref());
+        let result = self
+            .subagents
+            .wait_subagent_for_tenant(caller_session_id, target, token, expected_tenant)
+            .await;
+        if matches!(result, Err(CoreError::Plan(_)))
+            && !token.is_some_and(LoopCancellation::is_cancelled)
+        {
+            if let Some(receipt) = self
+                .stored_child_receipt(caller_session_id, target, expected_tenant)
+                .await?
+            {
+                return Ok(receipt);
+            }
+        }
+        result
     }
 
     pub async fn cancel_subagent(

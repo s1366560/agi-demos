@@ -33,6 +33,9 @@ fn response(result: RuntimeResult<OperationReceipt>, operation_id: Option<&str>)
                 RuntimeError::PermissionDenied { .. } => {
                     (403, "PERMISSION_DENIED", FailureDomain::Permission)
                 }
+                RuntimeError::Other(s) if s == "PLUGIN_UPDATING" => {
+                    (503, "PLUGIN_UPDATING", FailureDomain::Plugin)
+                }
                 RuntimeError::Other(s) if s == "OPERATION_CONFLICT" => {
                     (409, "OPERATION_CONFLICT", FailureDomain::Client)
                 }
@@ -118,6 +121,45 @@ impl Operations {
                 response(ops.query(&store, sid, id).await, Some(id))
             }
         })?;
+        // Legacy signed guests retain precisely their original route grants.
+        if host
+            .manifest()
+            .routes
+            .iter()
+            .any(|route| route.path == "/operations/{id}/resume")
+        {
+            let ops = self.clone();
+            host.routes_register_with_journal(
+                "POST",
+                "/operations/{id}/resume",
+                move |req, journal| {
+                    let ops = ops.clone();
+                    async move {
+                        let id = req.param("id").unwrap_or_default();
+                        response(
+                            async {
+                                if req.body.len() > 4096 {
+                                    return Err(error("INVALID_OPERATION"));
+                                }
+                                let store = Store {
+                                    project: ops.rt.session_project_id().to_owned(),
+                                    principal: req.principal.clone(),
+                                    journal: journal?,
+                                };
+                                ops.resume(
+                                    &store,
+                                    id,
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?,
+                                )
+                                .await
+                            }
+                            .await,
+                            Some(id),
+                        )
+                    }
+                },
+            )?;
+        }
         let ops = self.clone();
         host.routes_register_with_journal("POST", "/operations/{id}/review", move |req, journal| {
             let ops = ops.clone();

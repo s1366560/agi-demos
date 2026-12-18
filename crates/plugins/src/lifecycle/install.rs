@@ -496,7 +496,11 @@ impl PluginManager {
             "compatibility",
             Some("Evaluating SemVer & platform compatibility".into()),
         );
+        let mut quiescence =
+            super::replacement::Quiescence::acquire(&self.kernel, &manifest.id, ctx).await?;
         let serial = self.lock_profile().await?;
+        ctx.check_cancelled()?;
+        quiescence.revalidate()?;
         if options.only_missing {
             if self.external_plugins_disabled()
                 || !self
@@ -625,6 +629,7 @@ impl PluginManager {
                 // Keep the complete previous package until the new instance, its
                 // dependents and the profile patch are committed. On a failed restore
                 // the backup must remain on disk for recovery.
+                quiescence.start_swap();
                 if had_previous {
                     ctx.report(
                         55,
@@ -633,6 +638,7 @@ impl PluginManager {
                     );
                     if let Err(error) = std::fs::rename(&target_dir, &backup_dir) {
                         change.rollback().await;
+                        quiescence.restored();
                         return Err(format!("stage previous package: {error}"));
                     }
                 }
@@ -732,6 +738,9 @@ impl PluginManager {
                                 .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
                         }
                         change.rollback().await;
+                        if error != crate::config::commit::RECOVERY_PENDING {
+                            quiescence.restored();
+                        }
                         return Err(format!("mount failed (rolled back cleanly): {error}"));
                     }
                 };
@@ -782,6 +791,7 @@ impl PluginManager {
                 ))
             })
             .await?;
+        quiescence.published();
         drop(serial);
         notify.await;
         Ok(result)

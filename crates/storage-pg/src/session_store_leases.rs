@@ -121,6 +121,15 @@ pub(crate) fn header_from_row(r: &sqlx::postgres::PgRow) -> CoreResult<SessionHe
     })
 }
 
+/// Sample the shared clock *after* lock acquisition. Neither a fast contender
+/// nor a request delayed in the pool may override the current writer's fence.
+pub(crate) async fn lease_clock_ms(tx: &mut Transaction<'_, Postgres>) -> CoreResult<i64> {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg lease clock: {e}")))
+}
+
 pub(crate) async fn acquire_lease_tx(
     scope: PgScope<'_>,
     session_id: &str,
@@ -150,7 +159,10 @@ pub(crate) async fn acquire_lease_tx(
                     )));
                 }
             }
-            if !row.lease.can_acquire(owner, now_ms) {
+            if !row
+                .lease
+                .can_acquire(owner, now_ms.min(lease_clock_ms(&mut tx).await?))
+            {
                 tx.commit()
                     .await
                     .map_err(|e| CoreError::Storage(format!("pg lease tx commit: {e}")))?;
@@ -260,7 +272,8 @@ pub(crate) async fn renew_lease_tx(
          SET lease_expires_at_ms = $6
          WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3
            AND lease_owner = $4 AND lease_epoch = $5
-           AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms >= $7)
+           AND lease_expires_at_ms >= $7
+           AND lease_expires_at_ms >= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
          RETURNING lease_owner, lease_epoch, lease_expires_at_ms",
     )
     .bind(&row.raw_tenant_id)

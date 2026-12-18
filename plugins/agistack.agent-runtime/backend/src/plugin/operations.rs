@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::parse_approval_decision;
 mod endpoints;
+mod resume;
 mod review;
 mod store;
 use store::{Record, Store};
@@ -104,9 +105,26 @@ impl Operations {
             .ok_or_else(|| error("INVALID_OPERATION"))?;
         let sid = cmd.session_id();
         let send = matches!(&cmd, Command::SendMessage { .. });
-        let (owner, created) = self.session(&store, sid, send).await?;
         let input = serde_json::to_string(&cmd).map_err(|_| error("INVALID_OPERATION"))?;
         let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
+        let admission = if send || matches!(&cmd, Command::Steer { .. }) {
+            match self.rt.reserve_plugin_input() {
+                Ok(ticket) => ticket,
+                Err(_) => {
+                    let old = store
+                        .lookup(id)
+                        .await?
+                        .ok_or_else(|| error("PLUGIN_UPDATING"))?;
+                    if old.digest != digest {
+                        return Err(error("OPERATION_CONFLICT"));
+                    }
+                    return self.query(&store, sid, id).await;
+                }
+            }
+        } else {
+            None
+        };
+        let (owner, created) = self.session(&store, sid, send).await?;
         let mut receipt = OperationReceipt::new(id, Status::Accepted);
         receipt.session_id = Some(sid.into());
         if send || matches!(&cmd, Command::Steer { .. }) {
@@ -119,6 +137,11 @@ impl Operations {
             .map_err(|_| error("OPERATION_STORAGE"))?;
         let mut record = Record {
             receipt,
+            parent: None,
+            preset: match &cmd {
+                Command::SendMessage { preset_id, .. } => preset_id.clone(),
+                _ => None,
+            },
             digest,
             session_owner: owner,
             session_created: created,
@@ -139,13 +162,17 @@ impl Operations {
             return self.reconcile(&store, old).await;
         }
         let mut outcome = if store.authorized() {
-            self.run(&store, &cmd, &record).await
+            self.run(&store, &cmd, &record, admission).await
         } else {
             Status::Rejected
         };
         if matches!(
             outcome,
-            Status::Unknown | Status::Failed | Status::Cancelling | Status::Cancelled
+            Status::Unknown
+                | Status::Failed
+                | Status::Cancelling
+                | Status::Cancelled
+                | Status::AwaitingUser
         ) {
             let durable = self.reconcile(&store, record.clone()).await?;
             if durable
@@ -187,11 +214,18 @@ impl Operations {
         Ok(record.receipt)
     }
 
-    async fn run(&self, store: &Store, cmd: &Command, record: &Record) -> Status {
+    async fn run(
+        &self,
+        store: &Store,
+        cmd: &Command,
+        record: &Record,
+        admission: Option<agistack_harness::runtime::AgentAdmission>,
+    ) -> Status {
         let sid = cmd.session_id();
         let owner = &record.session_owner;
         let authorized = || store.authorized();
         let fence = InputFence {
+            admission,
             message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
             session_created_at_ms: record.session_created,
             authorized: &authorized,
@@ -306,7 +340,25 @@ impl Operations {
             receipt.session_id = Some(sid.into());
             return Ok(receipt);
         };
-        let result = self.reconcile(store, record).await?;
+        let mut result = self.reconcile(store, record).await?;
+        if result.status == Status::Failed && resume::retryable(&result) {
+            let child = resume::successor(&result)?;
+            let next = store.lookup(&child).await?;
+            let reserved = next
+                .as_ref()
+                .is_some_and(|n| n.parent.as_deref() == Some(id));
+            if reserved {
+                result.successor_id = Some(child);
+            }
+            let unstarted = next.is_none()
+                || (reserved && next.is_some_and(|n| n.receipt.status == Status::Accepted));
+            if unstarted && self.checkpoint(&result).await.is_ok() {
+                if let Some(f) = result.failure.as_mut() {
+                    f.actions
+                        .push(agistack_contracts::recovery::RecoveryAction::Resume);
+                }
+            }
+        }
         if !store.authorized() {
             return Err(error("OPERATION_STORAGE"));
         }
@@ -339,8 +391,40 @@ impl Operations {
         let mut current = None;
         let mut target = None;
         let mut cause = None;
+        let mut pause = None;
         for event in rows {
             match event.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if record.parent.is_some()
+                    && plugin_id == "agistack.agent-runtime"
+                    && event_type == "operation.bound.v1"
+                    && payload["message"].as_str() == r.message_id.as_deref() =>
+                {
+                    target = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+                }
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "supervisor.review.v1"
+                    && target.is_some_and(|turn| payload["turn"] == turn) =>
+                {
+                    let code = match payload["decision"].as_str() {
+                        Some("paused") => "LOOP_PAUSED",
+                        Some("unavailable") => "SUPERVISOR_UNAVAILABLE",
+                        _ => continue,
+                    };
+                    // Reconcile only the machine reason. The audit rationale
+                    // stays inside the originating session.
+                    let mut info = FailureInfo::new(FailureDomain::Coordination, code)
+                        .operation(&r.operation_id);
+                    info.diagnostic_id = record.attempt.clone();
+                    pause = Some(info);
+                }
                 Event::TurnStart { turn } => current = Some(turn),
                 Event::UserMessage { message_id, .. }
                     if Some(&message_id) == r.message_id.as_ref() =>
@@ -396,10 +480,10 @@ impl Operations {
                 }
                 Event::TurnEnd { turn, reason } if target == Some(turn) => {
                     r.status = status(reason);
-                    r.failure = if r.status == Status::Failed {
-                        cause
-                    } else {
-                        None
+                    r.failure = match r.status {
+                        Status::Failed => cause,
+                        Status::AwaitingUser => pause,
+                        _ => None,
                     };
                     return Ok(r);
                 }

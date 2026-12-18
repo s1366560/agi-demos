@@ -42,8 +42,7 @@ pub(crate) struct CloudEdgeClient {
     tunnel_state: RwLock<String>,
     last_error: RwLock<Option<String>>,
     tunnel_task: RwLock<Option<tokio::task::JoinHandle<()>>>,
-    session_targets: RwLock<BTreeMap<String, ExecutionTarget>>,
-    paired_cloud_sessions: RwLock<BTreeMap<String, String>>,
+    paired_cloud_sessions: RwLock<BTreeMap<(String, String), String>>,
     dispatched_task_sessions: RwLock<BTreeMap<String, String>>,
 }
 
@@ -70,7 +69,6 @@ impl CloudEdgeClient {
             tunnel_state: RwLock::new("disconnected".into()),
             last_error: RwLock::new(None),
             tunnel_task: RwLock::new(None),
-            session_targets: RwLock::new(BTreeMap::new()),
             paired_cloud_sessions: RwLock::new(BTreeMap::new()),
             dispatched_task_sessions: RwLock::new(BTreeMap::new()),
         }
@@ -144,25 +142,17 @@ impl CloudEdgeClient {
         }
     }
 
-    pub async fn get_session_target(&self, tenant_id: &str, session_id: &str) -> ExecutionTarget {
-        if let Some(target) = self
-            .session_targets
-            .read()
-            .ok()
-            .and_then(|g| g.get(session_id).cloned())
-        {
-            return target;
-        }
+    pub async fn get_session_target(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+    ) -> RuntimeResult<ExecutionTarget> {
         let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
-        if let Ok(Some(val)) = self.host.storage_get(tenant_id, &key).await {
-            if let Ok(target) = serde_json::from_value::<ExecutionTarget>(val) {
-                if let Ok(mut g) = self.session_targets.write() {
-                    g.insert(session_id.to_string(), target.clone());
-                }
-                return target;
-            }
+        match self.host.storage_get(tenant_id, &key).await? {
+            Some(value) => serde_json::from_value(value)
+                .map_err(|_| RuntimeError::Other("invalid execution target".into())),
+            None => Ok(ExecutionTarget::Local),
         }
-        ExecutionTarget::Local
     }
 
     pub async fn set_session_target(
@@ -171,13 +161,10 @@ impl CloudEdgeClient {
         session_id: &str,
         target: ExecutionTarget,
     ) -> RuntimeResult<ExecutionTarget> {
-        if let Ok(mut g) = self.session_targets.write() {
-            g.insert(session_id.to_string(), target.clone());
-        }
         let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
-        if let Ok(val) = serde_json::to_value(&target) {
-            let _ = self.host.storage_set(tenant_id, &key, val).await;
-        }
+        self.host
+            .storage_set(tenant_id, &key, serde_json::json!(target))
+            .await?;
         Ok(target)
     }
 
@@ -513,7 +500,11 @@ impl CloudEdgeClient {
                         g.remove(&task_id);
                     }
                     match res {
-                        Ok(val) => {
+                        Ok(val)
+                            if val["session_id"] == remote_session_id
+                                && val["reason"] == "completed"
+                                && val["turn"].as_u64().is_some() =>
+                        {
                             let final_text = val
                                 .get("final_text")
                                 .and_then(Value::as_str)
@@ -526,11 +517,21 @@ impl CloudEdgeClient {
                                 })
                                 .await;
                         }
-                        Err(e) => {
+                        other => {
+                            let code = match other {
+                                Ok(val)
+                                    if val["session_id"] == remote_session_id
+                                        && val["reason"] == "aborted"
+                                        && val["turn"].as_u64().is_some() =>
+                                {
+                                    "AGENT_ABORTED"
+                                }
+                                _ => "AGENT_COMPLETION_UNCONFIRMED",
+                            };
                             let _ = out_tx
                                 .send(DeviceTunnelFrame::TaskFailed {
                                     task_id,
-                                    error: e.to_string(),
+                                    error: code.into(),
                                 })
                                 .await;
                         }

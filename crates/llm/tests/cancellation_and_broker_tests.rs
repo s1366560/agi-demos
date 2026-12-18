@@ -360,4 +360,22 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     assert!(err.is_cancelled());
     assert!(started.elapsed() < Duration::from_millis(500));
     assert_eq!(target_b_calls.load(Ordering::SeqCst), 1);
+
+    // A target retry on one logical step must not purchase a second router decision.
+    let audited = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::clone(&audited);
+    let broker = broker.with_audit_hook(Arc::new(move |_| {
+        audit.fetch_add(1, Ordering::SeqCst);
+    }));
+    let route = agistack_core::agent::loop_driver::StepRoute::default();
+    for _ in 0..2 {
+        broker
+            .stream_attempt(&req, &|_| {}, None, &route)
+            .await
+            .unwrap();
+    }
+    assert_eq!(audited.load(Ordering::SeqCst), 1);
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 3);
+    broker.stream_step(&req, &|_| {}, None).await.unwrap();
+    assert_eq!(audited.load(Ordering::SeqCst), 2);
 }

@@ -100,6 +100,7 @@ impl PluginManager {
                 ))
             })
             .await?;
+        self.kernel.events().revoke_executions(plugin_id);
         drop(serial);
         notify.await;
         Ok(result)

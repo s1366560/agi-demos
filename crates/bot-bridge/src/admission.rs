@@ -147,6 +147,7 @@ async fn fast_completions_do_not_exhaust_admission() {
             index.to_string(),
             Job {
                 digest: String::new(),
+                run_id: None,
                 progress: watch::channel(update("completed", "done")).0,
                 controls: mpsc::channel(1).0,
                 stop: watch::channel(false).0,
@@ -180,6 +181,7 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
         "job".into(),
         Job {
             digest: String::new(),
+            run_id: Some("original".into()),
             progress,
             controls,
             stop,
@@ -191,6 +193,10 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
     );
     jobs.prune(Instant::now() + Duration::from_secs(3600));
     let job = jobs.entries.get_mut("job").unwrap();
+    let stale: Request =
+        serde_json::from_value(json!({"action":"cancel","run_id":"stale"})).unwrap();
+    assert!(job.respond(stale, "").is_err());
+    assert!(!*job.stop.borrow());
     job.stop.send_replace(true);
     (&mut job.handle).await.unwrap();
     let expiry = *job.expires.get().unwrap();

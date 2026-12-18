@@ -197,3 +197,65 @@ for (const during of [false,true]) {
     expect(Boolean(stop())).toBe(false);
   });
 }
+
+test('Agent repeats only the original rejected command after a verified update, and stops on forget', async () => {
+  const {wrapper,store} = await recovery(agent);
+  const {useAgentDelivery,useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+  useSessionStore.setState({activeSessionId:sid});
+  const ws = {send:vi.fn(() => true)};
+  const socket = {current:ws};
+  const hook = renderHook(() => useAgentDelivery({},{},socket,sid,true),{wrapper});
+  await act(async () => { await store.load(); });
+  vi.useFakeTimers();
+  const op = {id:'upgrade-retry',kind:'send',text,attachmentIds:['original-file'],preset:'dev'};
+  const updating = {wire:'error',session_id:sid,operation_id:op.id,message:'Busy',
+    failure:{domain:'plugin',code:'PLUGIN_UPDATING',operation_id:op.id,actions:['retry_safe'],
+      effect:'none',retry_after_ms:1000,diagnostic_id:'blocked-a'}};
+  await act(async () => {await hook.result.current.send(sid,op);});
+  await store.saveDraft('separate draft');
+  act(() => {
+    hook.result.current.ingest(updating);
+    hook.result.current.ingest(updating);
+    vi.advanceTimersByTime(999);
+  });
+  expect(ws.send).toHaveBeenCalledTimes(1);
+  await act(async () => {await vi.advanceTimersByTimeAsync(1);});
+  expect(ws.send).toHaveBeenCalledTimes(2);
+  expect(ws.send.mock.calls[1]).toEqual(ws.send.mock.calls[0]);
+  expect((await store.load()).draft).toBe('separate draft');
+  act(() => hook.result.current.ingest({...updating,failure:{...updating.failure,diagnostic_id:'blocked-b'}}));
+  await act(async () => {await store.forget(op.id);});
+  await act(async () => {await vi.advanceTimersByTimeAsync(40000);});
+  expect(ws.send).toHaveBeenCalledTimes(2);
+  hook.unmount();
+});
+
+test('Agent upgrade retry is disarmed by unknown effects, cancellation or disconnect', async () => {
+  const {wrapper,store} = await recovery(agent);
+  const {useAgentDelivery,useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+  useSessionStore.setState({activeSessionId:sid});
+  const ws = {send:vi.fn(() => true)};
+  const socket = {current:ws};
+  const hook = renderHook(online => useAgentDelivery({},{},socket,sid,online), {wrapper,initialProps:true});
+  await act(async () => { await store.load(); });
+  vi.useFakeTimers();
+  async function sendDuringUpdate(id) {
+    await act(async () => {await hook.result.current.send(sid,{id,kind:'send',text});});
+    const frame = {wire:'error',session_id:sid,operation_id:id,message:'Busy',
+      failure:{domain:'plugin',code:'PLUGIN_UPDATING',operation_id:id,actions:['retry_safe'],
+        effect:'none',retry_after_ms:1000,diagnostic_id:id}};
+    act(() => hook.result.current.ingest(frame));
+    return frame;
+  }
+  const frame = await sendDuringUpdate('effect');
+  act(() => hook.result.current.ingest({...frame,failure:{...frame.failure,effect:'unknown'}}));
+  await act(async () => {await vi.advanceTimersByTimeAsync(1100);});
+  await sendDuringUpdate('stop');
+  await act(async () => {await hook.result.current.send(sid,{kind:'cancel',id:'cancel',turn:1});});
+  await act(async () => {await vi.advanceTimersByTimeAsync(1100);});
+  await sendDuringUpdate('disconnect');
+  hook.rerender(false);
+  await act(async () => {await vi.advanceTimersByTimeAsync(1100);});
+  expect(ws.send.mock.calls.map(args => args[0].operation_id)).toEqual(['effect','stop','cancel','disconnect']);
+  hook.unmount();
+});

@@ -7,6 +7,7 @@ pub(crate) async fn handle_list_schedules(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     let caller = &req.principal;
     if req.query_param("unconfirmed") == Some("1") {
@@ -79,6 +80,12 @@ pub(crate) async fn handle_list_schedules(
             }
         }
         result.push(item);
+    }
+    if let Some(j) = journal {
+        match shared::list(&host, &j, caller, scoped).await {
+            Ok(rows) => result.extend(rows),
+            Err(_) => return PluginHttpResponse::error(503, "shared schedules unavailable"),
+        }
     }
     PluginHttpResponse::ok_json(&result)
 }

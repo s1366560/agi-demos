@@ -60,6 +60,20 @@ impl AgentRuntimePlugin {
                             .map_err(|e| e.into_runtime_error())?
                         };
                         let mut answer = json!({ "session_id":sid,"tenant_id":owner });
+                        if matches!(
+                            env.source_plugin.as_str(),
+                            "agistack.workflows" | "agistack.orchestration"
+                        ) {
+                            if let Ok(Some(header)) = rt.read_session_header(sid).await {
+                                if header.tenant_id == owner {
+                                    answer["session_identity"] = json!(format!(
+                                        "{}:{}",
+                                        rt.session_project_id(),
+                                        header.created_at_ms
+                                    ));
+                                }
+                            }
+                        }
                         if req.include_workspace {
                             let (pinned, binding) = rt
                                 .pinned_workspace(sid, &owner)
@@ -174,7 +188,7 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                         {
-                            if let Ok(Some(delegated)) = super::execution_router::bail_dispatch(
+                            if let Some(mut delegated) = super::execution_router::bail_dispatch(
                                 &scoped,
                                 &env.to_principal(),
                                 sid,
@@ -183,8 +197,12 @@ impl AgentRuntimePlugin {
                                 preset,
                                 &attachments,
                             )
-                            .await
+                            .await?
                             {
+                                if let Some(map) = delegated.as_object_mut() {
+                                    map.remove("retry_without_effect");
+                                    map.remove("effect_unconfirmed");
+                                }
                                 return Ok(delegated);
                             }
                         }
@@ -209,13 +227,23 @@ impl AgentRuntimePlugin {
                             )
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        Ok(json!({
+                        let mut reply = json!({
                             "session_id": sid,
                             "turn": res.turn,
                             "steps_executed": res.steps_executed,
                             "reason": format_turn_end_reason(res.reason),
                             "final_text": res.final_text,
-                        }))
+                        });
+                        if matches!(
+                            env.source_plugin.as_str(),
+                            "agistack.workflows" | "agistack.orchestration"
+                        ) && reply["reason"] != "completed"
+                        {
+                            if let Ok(events) = rt.load_events_range(sid, 0, None).await {
+                                record_turn_effects(&mut reply, res.turn, &events);
+                            }
+                        }
+                        Ok(reply)
                     })
                 }),
             )?;
@@ -254,7 +282,7 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                         {
-                            if let Ok(Some(delegated)) = super::execution_router::bail_control(
+                            if let Some(delegated) = super::execution_router::bail_control(
                                 &scoped,
                                 &env.to_principal(),
                                 "steer",
@@ -262,7 +290,7 @@ impl AgentRuntimePlugin {
                                 &owner_tenant,
                                 Some(msg),
                             )
-                            .await
+                            .await?
                             {
                                 return Ok(delegated);
                             }
@@ -304,7 +332,7 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                         {
-                            if let Ok(Some(delegated)) = super::execution_router::bail_control(
+                            if let Some(delegated) = super::execution_router::bail_control(
                                 &scoped,
                                 &env.to_principal(),
                                 "cancel",
@@ -312,7 +340,7 @@ impl AgentRuntimePlugin {
                                 &owner_tenant,
                                 None,
                             )
-                            .await
+                            .await?
                             {
                                 return Ok(delegated);
                             }
@@ -730,3 +758,7 @@ impl AgentRuntimePlugin {
 
 #[path = "commands_session.rs"]
 mod session_cmds;
+
+#[path = "commands_effects.rs"]
+mod effects;
+use effects::record_turn_effects;

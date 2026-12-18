@@ -14,6 +14,11 @@ const CONTROL: &str = "event:request:agent.execution.control";
 
 pub(super) fn local_agent_manifest() -> PluginManifestV2 {
     let mut agent = agistack_agent_runtime::manifest();
+    agent.routes.retain(|r| r.path != "/operations/{id}/resume");
+    agent
+        .permissions
+        .required
+        .retain(|c| c != "route:register:/operations/{id}/resume");
     agent.version = "0.2.5".into();
     agent
         .permissions
@@ -53,6 +58,16 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     assert!(kernel.preflight_guest_service(&agent).is_err());
     let mut agent = local_agent_manifest();
     kernel.preflight_guest_service(&agent).unwrap();
+    let mut previous = agistack_agent_runtime::manifest();
+    previous.version = "0.2.6".into();
+    previous
+        .routes
+        .retain(|r| r.path != "/operations/{id}/resume");
+    previous
+        .permissions
+        .required
+        .retain(|c| c != "route:register:/operations/{id}/resume");
+    kernel.preflight_guest_service(&previous).unwrap();
     let mut invalid = agent.clone();
     invalid.routes[0].permission = None;
     assert!(kernel.preflight_guest_service(&invalid).is_err());
@@ -114,4 +129,27 @@ async fn desktop_upgrade_accepts_only_the_old_empty_workspace_schema() {
         Some(json!({"type":"object","properties":{"path":{"type":"string"}}}));
     assert!(kernel.preflight_guest_service(&workspace).is_err());
     kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn pre_journal_workflow_and_orchestration_contracts_do_not_gain_new_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
+    let kernel = manager.kernel();
+    for mut manifest in [
+        agistack_workflows_plugin::manifest(),
+        agistack_orchestration_plugin::manifest(),
+    ] {
+        manifest.version = "0.2.2".into();
+        manifest
+            .permissions
+            .required
+            .retain(|cap| cap != "storage:journal:self");
+        kernel.preflight_guest_service(&manifest).unwrap();
+        manifest.version = "0.2.3".into();
+        assert!(kernel.preflight_guest_service(&manifest).is_err());
+        manifest.version = "0.2.2".into();
+        manifest.permissions.required.push("sandbox:exec".into());
+        assert!(kernel.preflight_guest_service(&manifest).is_err());
+    }
 }

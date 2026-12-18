@@ -50,6 +50,20 @@ sequenceDiagram
 
 用 `GET /api/v1/p/agistack.agent-runtime/operations/{id}?session_id={sid}` 查询。用户消息 ID 为 `op-{id}`。恢复过程只用匹配的消息、回合和终止证据。流或连接结束不足以证明工作完成。WS 重新订阅使用连续序号，发现缺口会读取会话事件和快照。详见[操作实现](../plugins/agistack.agent-runtime/backend/src/plugin/operations.rs)。
 
+#### 从模型断点继续
+
+原操作回执的 `failure.actions` 含 `resume` 时，在原会话点击「继续」。只收到部分输出时需要点击「确认重新生成」。重新生成可能产生费用。请求送到 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/resume`，正文只包含会话、请求编号和原回执版本。
+
+```json
+{"session_id":"demo","request_id":"resume_001","expected_revision":27}
+```
+
+第一步先核对当前登录身份、会话归属和创建时间。服务端按原操作及版本派生唯一后继编号。请求丢失时重新查询原回执，按 `successor_id` 查询后继。后继已预约但会话没有相应事件时，沿用原请求再次核对。Harness 在取得执行权后复核会话尾序号、权限、工作区、预设、文件版本与剩余步骤。已终止的原轮次留在历史中。后继使用已保存的上下文，不再次添加用户消息。
+
+同一步首次生成最多 300 秒，未收到内容的临时网络错误最多再试五次，后续尝试和等待共享另外 300 秒。收到推理或工具参数片段也会停止自动重发。会话事件 `model.retry.v1` 记录等待及下次尝试序号。正在等待时可请求停止。重启不能仅凭超时推断一次外部写入没有发生。
+
+升级等待受影响的运行抵达安全步骤边界。等待超过 30 秒会保留原包。升级或回滚后无法确认契约、授权或工作区时，先核对当前记录。主动撤权和停止不触发自动恢复。
+
 只有包含 `tool_review` 的未知结果支持 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/review`。从原回执读取版本与调用 ID。每次新核实使用独立 `review_id`，网络失败后同一份提交沿用原编号。
 
 ```json

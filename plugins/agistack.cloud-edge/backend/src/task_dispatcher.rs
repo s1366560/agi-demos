@@ -18,6 +18,7 @@ pub const TOPIC_TASK_UPDATED: &str = "cloud_edge.task.updated";
 pub(crate) struct TaskDispatcher {
     host: ScopedHostApi,
     devices: SharedDeviceRegistry,
+    reservation: tokio::sync::Mutex<()>,
     tasks: RwLock<BTreeMap<String, DispatchedTaskDto>>,
 }
 
@@ -26,6 +27,7 @@ impl TaskDispatcher {
         Self {
             host,
             devices,
+            reservation: Default::default(),
             tasks: RwLock::new(BTreeMap::new()),
         }
     }
@@ -43,10 +45,17 @@ impl TaskDispatcher {
         {
             return explicit.to_string();
         }
-        let seed = format!(
-            "{}:{}:{}:{}",
-            principal.tenant_id, principal.user_id, req.device_id, req.prompt
-        );
+        let seed = json!([
+            principal.tenant_id,
+            principal.user_id,
+            req.device_id,
+            req.source_session_id,
+            req.prompt,
+            req.preset_id,
+            req.workspace_hint,
+            req.timeout_ms
+        ])
+        .to_string();
         format!(
             "edge-task-v1-{}",
             Uuid::new_v5(&Uuid::NAMESPACE_OID, seed.as_bytes())
@@ -66,7 +75,51 @@ impl TaskDispatcher {
         }
 
         let idempotency_key = Self::compute_idempotency_key(principal, &req);
-        let task_id = format!("ctask-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let identity = json!([principal.tenant_id, principal.user_id, idempotency_key]).to_string();
+        let task_id = format!(
+            "ctask-{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_OID, identity.as_bytes()).simple()
+        );
+        let key = Self::task_storage_key(&principal.user_id, &task_id);
+        let lock = self.reservation.lock().await;
+        let fingerprint = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            json!([
+                req.device_id,
+                req.source_session_id,
+                req.prompt,
+                req.preset_id,
+                req.workspace_hint,
+                req.timeout_ms
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+        .to_string();
+        let fingerprint_key = format!("{key}/request");
+        if let Some(old) = self.host.storage_get(&principal.tenant_id, &key).await? {
+            if self
+                .host
+                .storage_get(&principal.tenant_id, &fingerprint_key)
+                .await?
+                != Some(json!(fingerprint))
+            {
+                return Err(RuntimeError::Other("dispatch request conflict".into()));
+            }
+            let saved: DispatchedTaskDto = serde_json::from_value(old)
+                .map_err(|_| RuntimeError::Other("dispatch receipt invalid".into()))?;
+            if saved.tenant_id != principal.tenant_id
+                || saved.user_id != principal.user_id
+                || saved.task_id != task_id
+            {
+                return Err(RuntimeError::Other("dispatch receipt conflict".into()));
+            }
+            let mut guard = self
+                .tasks
+                .write()
+                .map_err(|_| RuntimeError::Other("tasks lock poisoned".into()))?;
+            return Ok(guard.entry(task_id).or_insert(saved).clone());
+        }
         let now = now_ms();
 
         let dto = DispatchedTaskDto {
@@ -85,6 +138,20 @@ impl TaskDispatcher {
             updated_at_ms: now,
         };
 
+        // Persist intent before the tunnel can observe a dispatch. A queued
+        // receipt without an acknowledgement is never a replay permit.
+        let mut pending = dto.clone();
+        pending.status = DispatchedTaskStatus::Queued;
+        self.host
+            .storage_set(&principal.tenant_id, &fingerprint_key, json!(fingerprint))
+            .await?;
+        self.host
+            .storage_set(&principal.tenant_id, &key, json!(&pending))
+            .await?;
+        self.tasks
+            .write()
+            .map_err(|_| RuntimeError::Other("tasks lock poisoned".into()))?
+            .insert(task_id.clone(), pending);
         self.devices.send_to_device(
             principal,
             &req.device_id,
@@ -98,10 +165,12 @@ impl TaskDispatcher {
             },
         )?;
 
-        if let Ok(mut guard) = self.tasks.write() {
-            guard.insert(task_id, dto.clone());
-        }
+        self.tasks
+            .write()
+            .map_err(|_| RuntimeError::Other("tasks lock poisoned".into()))?
+            .insert(task_id, dto.clone());
         self.persist_task(&dto).await;
+        drop(lock);
         self.publish_task_updated(principal, &dto).await;
         Ok(dto)
     }
@@ -112,9 +181,18 @@ impl TaskDispatcher {
         task_id: &str,
         remote_session_id: String,
     ) {
+        let lock = self.reservation.lock().await;
         let updated = if let Ok(mut guard) = self.tasks.write() {
             guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
+                if t.tenant_id == principal.tenant_id
+                    && t.user_id == principal.user_id
+                    && !matches!(
+                        t.status,
+                        DispatchedTaskStatus::Completed
+                            | DispatchedTaskStatus::Failed
+                            | DispatchedTaskStatus::Cancelled
+                    )
+                {
                     t.remote_session_id = Some(remote_session_id);
                     t.status = DispatchedTaskStatus::Running;
                     t.updated_at_ms = now_ms();
@@ -128,6 +206,7 @@ impl TaskDispatcher {
         };
         if let Some(dto) = updated {
             self.persist_task(&dto).await;
+            drop(lock);
             self.publish_task_updated(principal, &dto).await;
         }
     }
@@ -138,9 +217,18 @@ impl TaskDispatcher {
         task_id: &str,
         final_text: String,
     ) {
+        let lock = self.reservation.lock().await;
         let updated = if let Ok(mut guard) = self.tasks.write() {
             guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
+                if t.tenant_id == principal.tenant_id
+                    && t.user_id == principal.user_id
+                    && !matches!(
+                        t.status,
+                        DispatchedTaskStatus::Completed
+                            | DispatchedTaskStatus::Failed
+                            | DispatchedTaskStatus::Cancelled
+                    )
+                {
                     t.status = DispatchedTaskStatus::Completed;
                     t.final_text = Some(final_text);
                     t.updated_at_ms = now_ms();
@@ -154,6 +242,7 @@ impl TaskDispatcher {
         };
         if let Some(dto) = updated {
             self.persist_task(&dto).await;
+            drop(lock);
             self.publish_task_updated(principal, &dto).await;
         }
     }
@@ -164,10 +253,23 @@ impl TaskDispatcher {
         task_id: &str,
         error: String,
     ) {
+        let lock = self.reservation.lock().await;
         let updated = if let Ok(mut guard) = self.tasks.write() {
             guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
-                    t.status = DispatchedTaskStatus::Failed;
+                if t.tenant_id == principal.tenant_id
+                    && t.user_id == principal.user_id
+                    && !matches!(
+                        t.status,
+                        DispatchedTaskStatus::Completed
+                            | DispatchedTaskStatus::Failed
+                            | DispatchedTaskStatus::Cancelled
+                    )
+                {
+                    t.status = if error == "AGENT_ABORTED" {
+                        DispatchedTaskStatus::Cancelled
+                    } else {
+                        DispatchedTaskStatus::Failed
+                    };
                     t.error = Some(error);
                     t.updated_at_ms = now_ms();
                     Some(t.clone())
@@ -180,6 +282,7 @@ impl TaskDispatcher {
         };
         if let Some(dto) = updated {
             self.persist_task(&dto).await;
+            drop(lock);
             self.publish_task_updated(principal, &dto).await;
         }
     }
@@ -189,29 +292,26 @@ impl TaskDispatcher {
         principal: &PrincipalContext,
         task_id: &str,
     ) -> RuntimeResult<DispatchedTaskDto> {
+        let _lock = self.reservation.lock().await;
         let target = self
             .get_task(principal, task_id)?
             .ok_or_else(|| RuntimeError::Other(format!("dispatched task '{task_id}' not found")))?;
-        let _ = self.devices.send_to_device(
-            principal,
-            &target.target_device_id,
-            DeviceTunnelFrame::TaskCancel {
-                task_id: task_id.to_string(),
-            },
-        );
-        let updated = if let Ok(mut guard) = self.tasks.write() {
-            guard.get_mut(task_id).map(|t| {
-                t.status = DispatchedTaskStatus::Cancelled;
-                t.updated_at_ms = now_ms();
-                t.clone()
-            })
-        } else {
-            None
+        if !matches!(
+            target.status,
+            DispatchedTaskStatus::Completed
+                | DispatchedTaskStatus::Cancelled
+                | DispatchedTaskStatus::Failed
+        ) {
+            self.devices.send_to_device(
+                principal,
+                &target.target_device_id,
+                DeviceTunnelFrame::TaskCancel {
+                    task_id: task_id.to_string(),
+                },
+            )?;
         }
-        .unwrap_or(target);
-        self.persist_task(&updated).await;
-        self.publish_task_updated(principal, &updated).await;
-        Ok(updated)
+        // The remote terminal frame, not a successful enqueue, confirms cancellation.
+        Ok(target)
     }
 
     pub async fn resolve_approval(

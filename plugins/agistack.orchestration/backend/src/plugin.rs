@@ -389,13 +389,22 @@ impl OrchestrationPlugin {
                 Arc::clone(&self.schedule_owners),
                 host.clone(),
             );
-            host.routes_register(
-                "GET",
-                "/schedules",
-                route_handler(move |r| {
-                    handle_list_schedules(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
+            let shared = host
+                .journal("agistack.orchestration:write")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal("GET", "/schedules", move |r, j| {
+                let (sc, ow, h) = (sc.clone(), ow.clone(), h.clone());
+                async move {
+                    let journal = match j {
+                        Ok(j) if j.shared_scheduling() => Some(j),
+                        Err(_) if shared => {
+                            return PluginHttpResponse::error(403, "schedule journal denied")
+                        }
+                        _ => None,
+                    };
+                    handle_list_schedules(sc, ow, h, r, journal).await
+                }
+            })?;
         }
         {
             let (sc, ow, h) = (
@@ -403,13 +412,22 @@ impl OrchestrationPlugin {
                 Arc::clone(&self.schedule_owners),
                 host.clone(),
             );
-            host.routes_register(
-                "POST",
-                "/schedules",
-                route_handler(move |r| {
-                    handle_create_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
+            let shared = host
+                .journal("agistack.orchestration:write")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal("POST", "/schedules", move |r, j| {
+                let (sc, ow, h) = (sc.clone(), ow.clone(), h.clone());
+                async move {
+                    let journal = match j {
+                        Ok(j) if j.shared_scheduling() => Some(j),
+                        Err(_) if shared => {
+                            return PluginHttpResponse::error(403, "schedule journal denied")
+                        }
+                        _ => None,
+                    };
+                    handle_create_schedule(sc, ow, h, r, journal).await
+                }
+            })?;
         }
         {
             let (sc, ow, h) = (
@@ -417,13 +435,22 @@ impl OrchestrationPlugin {
                 Arc::clone(&self.schedule_owners),
                 host.clone(),
             );
-            host.routes_register(
-                "DELETE",
-                "/schedules/{id}",
-                route_handler(move |r| {
-                    handle_delete_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
+            let shared = host
+                .journal("agistack.orchestration:write")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal("DELETE", "/schedules/{id}", move |r, j| {
+                let (sc, ow, h) = (sc.clone(), ow.clone(), h.clone());
+                async move {
+                    let journal = match j {
+                        Ok(j) if j.shared_scheduling() => Some(j),
+                        Err(_) if shared => {
+                            return PluginHttpResponse::error(403, "schedule journal denied")
+                        }
+                        _ => None,
+                    };
+                    handle_delete_schedule(sc, ow, h, r, journal).await
+                }
+            })?;
         }
         {
             let (pl, h) = (self.clone(), host.clone());
@@ -471,6 +498,20 @@ impl OrchestrationFactory {
 impl PluginFactory for OrchestrationFactory {
     fn manifest(&self) -> PluginManifestV2 {
         OrchestrationPlugin::build_manifest()
+    }
+    fn legacy_guest_contract(
+        &self,
+        _profile: &str,
+        base_version: &str,
+    ) -> Option<PluginManifestV2> {
+        if !matches!(base_version, "0.2.1" | "0.2.2") {
+            return None;
+        }
+        let mut old = self.guest_contract();
+        old.permissions
+            .required
+            .retain(|cap| cap != "storage:journal:self");
+        Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         let mut plugin =

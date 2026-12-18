@@ -99,6 +99,11 @@ impl WsConnCtx {
                         "PERMISSION_DENIED",
                         "permission denied",
                     ),
+                    RuntimeError::Other(m) if m == "PLUGIN_UPDATING" => (
+                        FailureDomain::Plugin,
+                        "PLUGIN_UPDATING",
+                        "Agent update in progress. Please retry shortly.",
+                    ),
                     RuntimeError::Other(m) if m == "OPERATION_CONFLICT" => (
                         FailureDomain::Client,
                         "OPERATION_CONFLICT",

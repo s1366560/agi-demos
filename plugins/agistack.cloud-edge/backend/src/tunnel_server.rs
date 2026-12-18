@@ -44,6 +44,17 @@ pub(crate) async fn handle_device_tunnel(
                         let Ok(frame) = serde_json::from_str::<DeviceTunnelFrame>(&text) else {
                             continue;
                         };
+                        if let DeviceTunnelFrame::TaskAck { task_id, .. }
+                            | DeviceTunnelFrame::TaskCompleted { task_id, .. }
+                            | DeviceTunnelFrame::TaskFailed { task_id, .. } = &frame
+                        {
+                            let Ok(Some(task)) = tasks.get_task(&principal, task_id) else {
+                                continue;
+                            };
+                            if registered_device_id.as_deref() != Some(task.target_device_id.as_str()) {
+                                continue;
+                            }
+                        }
                         match frame {
                             DeviceTunnelFrame::DeviceHello {
                                 device_id,

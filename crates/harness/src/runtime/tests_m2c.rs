@@ -355,7 +355,7 @@ async fn subagent_coordinator_supports_non_blocking_wait_external_and_parent_rec
             max_subagent_depth: 2,
             ..HarnessConfig::default()
         },
-        store,
+        store.clone(),
         Arc::new(SimpleModel),
     )
     .into_arc();
@@ -390,6 +390,23 @@ async fn subagent_coordinator_supports_non_blocking_wait_external_and_parent_rec
         )
     });
     assert!(has_settled_receipt);
+
+    // Another harness has neither the provider nor a live tree. Waiting
+    // must only read the original receipt, including a path lookup.
+    drop(rt);
+    let restarted =
+        HarnessRuntime::new(HarnessConfig::default(), store, Arc::new(SimpleModel)).into_arc();
+    for key in [&launched.child_session_id, &launched.path] {
+        assert_eq!(
+            restarted.wait_subagent("lead-1", key, None).await.unwrap(),
+            settled
+        );
+    }
+    assert!(restarted
+        .wait_subagent_for_tenant("lead-1", &launched.path, None, Some("other"))
+        .await
+        .is_err());
+    assert!(restarted.list_subagents("lead-1").is_empty());
 }
 
 #[tokio::test]
