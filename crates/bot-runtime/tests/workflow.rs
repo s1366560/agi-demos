@@ -466,7 +466,11 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
         gate: tokio::sync::Semaphore::new(0),
     });
     let rt = Runtime::new(sqlite::open(":memory:".as_ref()).unwrap(), ports.clone());
-    for i in 0..73 {
+    // All first model calls are interactive. Fill both the 64 execution
+    // slots and the 16 interactive slots before releasing one worker.
+    const CAPACITY: usize = 64 + 16;
+    let last = format!("user-{CAPACITY:02}");
+    for i in 0..=CAPACITY {
         let mut c = user();
         c.owner.user = format!("user-{i:02}");
         let b = define(&rt, &c, "Worker").await;
@@ -477,11 +481,15 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
     }
     let worker = serve(&rt);
     timeout(Duration::from_secs(8), async {
-        for _ in 0..72 {
-            assert_ne!(rx.recv().await.unwrap(), "user-72");
+        let mut started = std::collections::BTreeSet::new();
+        for _ in 0..CAPACITY {
+            let owner = rx.recv().await.unwrap();
+            assert_ne!(owner, last);
+            assert!(started.insert(owner), "a queued owner was skipped");
         }
+        assert!(rx.is_empty());
         ports.gate.add_permits(1);
-        assert_eq!(rx.recv().await.unwrap(), "user-72");
+        assert_eq!(rx.recv().await.unwrap(), last);
     })
     .await
     .unwrap();
