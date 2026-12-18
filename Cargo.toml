@@ -41,6 +41,7 @@ members = [
     "plugins/agistack.subagent-team/backend",
     "plugins/agistack.subagent-team/contracts",
     "plugins/agistack.tools-workspace/backend",
+    "plugins/agistack.tools-workspace/contracts",
     "plugins/agistack.workflows/backend",
     "plugins/agistack.workflows/contracts",
     "crates/bot-protocol",
@@ -78,6 +79,7 @@ members = [
     "apps/cua-mcp",
     "apps/lsp-mcp",
     "apps/host",
+    "apps/guest-adapters",
     "tests/snapshots",
     "tests/bench",
     "tests/bench/guest/backend",
@@ -105,6 +107,22 @@ tokio-util = "0.7"
 [profile.dev]
 debug = 1
 incremental = false
+
+# A debug Cranelift can spend the entire guest deadline compiling a
+# replacement module on a two-core machine. Keep the actual runtime limits.
+[profile.dev.package.cranelift-codegen]
+opt-level = 1
+
+[profile.dev.package.regalloc2]
+opt-level = 1
+
+# The CLI packages its sibling programs in development too. Keep DWARF and
+# symbol tables out of signed MCP payloads without changing the archive limits.
+[profile.dev.package.agistack-browser-mcp]
+strip = "symbols"
+
+[profile.dev.package.agistack-lsp-mcp]
+strip = "symbols"
 
 [profile.test]
 debug = 1

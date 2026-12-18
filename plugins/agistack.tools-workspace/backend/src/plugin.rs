@@ -26,6 +26,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 mod bot_ports;
+mod policy;
 mod scoped_sandbox_fs;
 mod scoped_subprocess;
 use agistack_dev_workspace_contracts::WorkspaceAccess;
@@ -101,6 +102,7 @@ impl WorkspaceToolsPlugin {
         enforce_docker: bool,
     ) -> PluginManifestV2 {
         let mut m = crate::manifest();
+        m.runtime.parallel = false;
         let default_backend = if enforce_docker { "docker" } else { backend };
         if enforce_docker {
             if let Some(schema) = m.settings.schema.as_mut() {
@@ -221,7 +223,15 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             );
             if normalized != initial_settings {
                 initial_settings = normalized;
-                let _ = host.settings_update(initial_settings.clone());
+                if host.has_stream_policy() {
+                    let normalized = initial_settings.clone();
+                    let api = host.clone();
+                    host.on_published(move || async move {
+                        let _ = api.settings_update(normalized);
+                    })?;
+                } else {
+                    let _ = host.settings_update(initial_settings.clone());
+                }
             }
         }
         apply_workspace_tools_settings(&self.tools, &initial_settings, self.enforce_docker);
@@ -230,10 +240,15 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             .and_then(Value::as_u64)
             .filter(|&ms| ms != self.initial_timeout_ms);
 
-        bot_ports::register_workspace(host, self.startup_root.clone(), self.tools.clone())?;
+        let defs = policy::catalog(host, &self.tools).await?;
+        bot_ports::register_workspace(
+            host,
+            self.startup_root.clone(),
+            self.tools.clone(),
+            defs.clone().into(),
+        )?;
         bot_ports::register_reference(host)?;
 
-        let defs = self.tools.tool_definitions().unwrap_or_default();
         let catalog_items: Vec<Value> = defs
             .iter()
             .map(|d| {
@@ -281,14 +296,11 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                     let host_inner = host_c.clone();
                     let name = tname.clone();
                     Box::pin(async move {
-                        let args = env
+                        let mut args = env
                             .payload
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| env.payload.clone());
-                        let raw = serde_json::to_string(&args)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-
                         let session_id = env
                             .payload
                             .get("session_id")
@@ -322,6 +334,29 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             _ => None,
                         };
 
+                        let selected =
+                            policy::plan(&host_inner, &env.to_principal(), &name, &mut args)
+                                .await?;
+                        host_inner.require_capability(
+                            &env.tenant_id,
+                            &format!("event:handle:{}", env.topic),
+                        )?;
+                        let raw = serde_json::to_string(&args)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let guarded = matches!(
+                            fs_intent,
+                            Some(
+                                FsWriteIntent::ReplaceIfVersion { .. }
+                                    | FsWriteIntent::CreateIfAbsent
+                            )
+                        );
+                        let tools_c = policy::guarded(
+                            &host_inner,
+                            &tools_c,
+                            &env.tenant_id,
+                            &env.topic,
+                            guarded,
+                        );
                         let scoped_subproc = ScopedHostSubprocessAdapter::new(
                             host_inner,
                             env.to_principal(),
@@ -343,7 +378,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                             )
                             .await
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "output": output }))
+                        Ok(json!({ "output": selected.present(output)? }))
                     })
                 }),
             )?;
@@ -354,11 +389,17 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
             let h = host.clone();
             let enforce_docker = self.enforce_docker;
             host.on_settings_change(move |val| {
+                if !h.is_current() {
+                    return;
+                }
                 apply_workspace_tools_settings(&bt, val, enforce_docker);
                 let timeout = val.get("timeout_ms").and_then(Value::as_u64);
                 let h_bg = h.clone();
                 let payload = json!({ "timeout_ms": timeout });
                 tokio::spawn(async move {
+                    if !h_bg.is_current() {
+                        return;
+                    }
                     let _ = h_bg
                         .events_publish(
                             &PrincipalContext::system(),
@@ -411,13 +452,21 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
         }
 
         if let Some(timeout) = initial_timeout_ms {
-            let _ = host
-                .events_publish(
-                    &PrincipalContext::system(),
-                    TOPIC_SANDBOX_CONFIG_UPDATED,
-                    json!({ "timeout_ms": timeout }),
-                )
-                .await;
+            let api = host.clone();
+            let announce = move || async move {
+                let _ = api
+                    .events_publish(
+                        &PrincipalContext::system(),
+                        TOPIC_SANDBOX_CONFIG_UPDATED,
+                        json!({ "timeout_ms": timeout }),
+                    )
+                    .await;
+            };
+            if host.has_stream_policy() {
+                host.on_published(announce)?;
+            } else {
+                announce().await;
+            }
         }
 
         Ok(())
@@ -425,6 +474,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
 }
 
 pub struct WorkspaceToolsFactory {
+    locks: agistack_tools_builtin::FsLockStripes,
     access: Arc<dyn WorkspaceAccess>,
     startup_root: PathBuf,
     initial_backend: String,
@@ -453,6 +503,7 @@ impl WorkspaceToolsFactory {
             initial_docker_image
         };
         Self {
+            locks: Default::default(),
             access,
             startup_root: workspace_root,
             initial_backend,
@@ -496,7 +547,7 @@ impl PluginFactory for WorkspaceToolsFactory {
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        let plugin = WorkspaceToolsPlugin::from_config(
+        let mut plugin = WorkspaceToolsPlugin::from_config(
             self.access.clone(),
             self.startup_root.clone(),
             self.initial_backend.clone(),
@@ -507,6 +558,13 @@ impl PluginFactory for WorkspaceToolsFactory {
         )
         .with_enforce_docker(self.enforce_docker)
         .with_docker_hardening(self.docker_hardening.clone());
+        plugin.tools = Arc::new(
+            plugin
+                .tools
+                .as_ref()
+                .clone()
+                .with_file_locks(self.locks.clone()),
+        );
         Arc::new(plugin)
     }
 }

@@ -25,7 +25,7 @@ export function launchDesktop(kit) {
       AGISTACK_ALLOWED_WORKSPACE_ROOTS: workspaceDir,
       AGISTACK_DATA_DIR: dataDir,
       AGISTACK_HOST_BIN: assertBinaryExists('host'),
-      AGISTACK_WEB_DIST: join(REPO_ROOT, 'apps/web/dist'),
+      AGISTACK_WEB_DIST: process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist'),
       AGISTACK_MODELS_DEV_OFFLINE: '1',
     },
   });

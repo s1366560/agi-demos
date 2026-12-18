@@ -1,8 +1,8 @@
 //! HTTP and WebSocket commands share one canonical input and CAS namespace.
 //! Legacy requests omit operation_id and retain their original response shape.
-use super::super::events;
+use super::super::{events, policy};
 use super::{error, Command, Operations, Status, Store};
-use agistack_contracts::recovery::{FailureDomain, FailureInfo, OperationReceipt};
+use agistack_contracts::recovery::{EffectStatus, FailureDomain, FailureInfo, OperationReceipt};
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_STEER,
 };
@@ -57,6 +57,23 @@ fn response(result: RuntimeResult<OperationReceipt>, operation_id: Option<&str>)
     resp.with_header("Cache-Control", "no-store")
 }
 
+fn write_response(result: RuntimeResult<OperationReceipt>, operation_id: Option<&str>) -> Response {
+    if let Ok(receipt) = &result {
+        if receipt.status == Status::Failed
+            && receipt.failure.as_ref().is_some_and(|f| {
+                f.code == "MODEL_UNAVAILABLE"
+                    && f.domain == FailureDomain::Model
+                    && f.effect == EffectStatus::None
+            })
+        {
+            let mut body = json!(receipt);
+            body["error"] = json!("MODEL_UNAVAILABLE");
+            return Response::json(503, &body).with_header("Cache-Control", "no-store");
+        }
+    }
+    response(result, operation_id)
+}
+
 impl Operations {
     pub(crate) fn register_event(
         &self,
@@ -67,18 +84,24 @@ impl Operations {
         if topic == agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE {
             let ops = self.clone();
             let check = events::checked(host, next);
+            let provider = host.clone();
             return host.events_handle_with_journal(
                 topic,
                 "agistack.agent-runtime:read",
                 move |env, journal| {
                     let ops = ops.clone();
                     let check = check.clone();
+                    let provider = provider.clone();
                     async move {
                         if env.payload["legacy_schedule_id"].is_null() {
                             return check(env).await;
                         }
                         let mut answer = check(env.clone()).await?;
-                        if ops.schedule_origin(&env, &answer, journal?).await == Some(true) {
+                        if ops
+                            .schedule_origin(&provider, &env, &answer, journal?)
+                            .await
+                            == Some(true)
+                        {
                             answer["legacy_schedule_owned"] = json!(true);
                         }
                         Ok(answer)
@@ -95,24 +118,36 @@ impl Operations {
         };
         let ops = self.clone();
         let legacy = events::checked(host, next);
-        host.events_handle_with_journal(
+        let provider = host.clone();
+        host.events_handle_with_service_journal(
             topic,
             "agistack.agent-runtime:write",
-            move |env, journal| {
+            super::schedule::trusted,
+            move |mut env, journal| {
                 let ops = ops.clone();
                 let legacy = legacy.clone();
+                let provider = provider.clone();
                 async move {
                     if env.payload["operation_id"].is_null() {
+                        policy::command(&provider, &env.to_principal(), kind, &mut env.payload)
+                            .await?;
                         return legacy(env).await;
                     }
-                    if env.source_plugin != "host.ws" {
-                        return Err(error("INVALID_OPERATION"));
-                    }
                     let store = Store {
+                        host: provider.clone(),
                         project: ops.rt.session_project_id().to_owned(),
                         principal: env.to_principal(),
                         journal: journal?,
                     };
+                    if super::schedule::trusted(&env) {
+                        return ops.schedule_message(&env, store).await;
+                    }
+                    if env.source_plugin != "host.ws" {
+                        if kind != "send_message" {
+                            return Err(error("INVALID_OPERATION"));
+                        }
+                        return ops.session_message(&provider, &env, store).await;
+                    }
                     let input = command(kind, env.payload)?;
                     let receipt = ops.submit(store, input).await?;
                     if receipt.status == Status::Rejected {
@@ -126,8 +161,10 @@ impl Operations {
 
     pub(crate) fn register_query(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let ops = self.clone();
+        let provider = host.clone();
         host.routes_register_with_journal("GET", "/operations/{id}", move |req, journal| {
             let ops = ops.clone();
+            let provider = provider.clone();
             async move {
                 let (Some(id), Some(sid)) = (req.param("id"), req.query_param("session_id")) else {
                     return Response::error(400, "operation_id and session_id required");
@@ -136,6 +173,7 @@ impl Operations {
                     return Response::error(403, "journal access denied");
                 };
                 let store = Store {
+                    host: provider,
                     project: ops.rt.session_project_id().to_owned(),
                     principal: req.principal.clone(),
                     journal,
@@ -152,11 +190,13 @@ impl Operations {
         {
             self.listen_replacements(host)?;
             let ops = self.clone();
+            let provider = host.clone();
             host.routes_register_with_journal(
                 "POST",
                 "/operations/{id}/resume",
                 move |req, journal| {
                     let ops = ops.clone();
+                    let provider = provider.clone();
                     async move {
                         let id = req.param("id").unwrap_or_default();
                         response(
@@ -165,6 +205,7 @@ impl Operations {
                                     return Err(error("INVALID_OPERATION"));
                                 }
                                 let store = Store {
+                                    host: provider,
                                     project: ops.rt.session_project_id().to_owned(),
                                     principal: req.principal.clone(),
                                     journal: journal?,
@@ -184,13 +225,16 @@ impl Operations {
             )?;
         }
         let ops = self.clone();
+        let provider = host.clone();
         host.routes_register_with_journal("POST", "/operations/{id}/review", move |req, journal| {
             let ops = ops.clone();
+            let provider = provider.clone();
             async move {
                 let id = req.param("id").unwrap_or_default();
                 response(
                     async {
                         let store = Store {
+                            host: provider,
                             project: ops.rt.session_project_id().to_owned(),
                             principal: req.principal.clone(),
                             journal: journal?,
@@ -216,14 +260,25 @@ impl Operations {
         legacy: PluginRouteHandler,
     ) -> RuntimeResult<()> {
         let ops = self.clone();
-        host.routes_register_with_journal("POST", path, move |req, journal| {
+        let provider = host.clone();
+        host.routes_register_with_journal("POST", path, move |mut req, journal| {
             let ops = ops.clone();
+            let provider = provider.clone();
             let legacy = legacy.clone();
             async move {
                 let Ok(mut payload) = req.json_value() else {
                     return Response::error(400, "invalid command");
                 };
                 if payload["operation_id"].is_null() {
+                    if kind == "cancel" && payload.is_null() {
+                        payload = json!({});
+                    }
+                    if let Err(error) =
+                        policy::command(&provider, &req.principal, kind, &mut payload).await
+                    {
+                        return response(Err(error), None);
+                    }
+                    req.body = serde_json::to_vec(&payload).expect("JSON value");
                     return legacy(req).await;
                 }
                 let operation_id = payload["operation_id"].as_str().map(str::to_owned);
@@ -231,14 +286,24 @@ impl Operations {
                 if let Some(call_id) = req.param("call_id") {
                     payload["call_id"] = json!(call_id);
                 }
-                response(
+                write_response(
                     async {
                         let store = Store {
+                            host: provider,
                             project: ops.rt.session_project_id().to_owned(),
                             principal: req.principal,
                             journal: journal?,
                         };
-                        ops.submit(store, command(kind, payload)?).await
+                        let cmd = command(kind, payload)?;
+                        if !matches!(cmd, Command::SendMessage { .. }) {
+                            return ops.submit(store, cmd).await;
+                        }
+                        // An HTTP disconnect is not a stop request. Like host.ws,
+                        // keep the original admission through durable settlement.
+                        let binding = store.host.bind_execution(&store.principal)?;
+                        tokio::spawn(async move { binding.run(ops.submit(store, cmd)).await })
+                            .await
+                            .map_err(|_| error("OPERATION_UNCONFIRMED"))?
                     }
                     .await,
                     operation_id.as_deref(),

@@ -7,20 +7,43 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod signed;
 const RESUME: &str = "resumable";
+
 const WAIT: &str = "awaiting_approval";
 
+#[derive(Clone, Copy)]
+pub(crate) struct RunIdentity<'a> {
+    pub caller: (&'a str, &'a str),
+    // Tenant owning the session, host project, persistent session generation.
+    pub instance: Option<(&'a str, &'a str, i64)>,
+}
+
+impl<'a> From<(&'a str, &'a str)> for RunIdentity<'a> {
+    fn from(caller: (&'a str, &'a str)) -> Self {
+        Self {
+            caller,
+            instance: None,
+        }
+    }
+}
+
+enum Settlement {
+    Replay(WorkflowRunResult),
+    Applied(WorkflowRunResult, Option<usize>),
+}
+
 impl WorkflowService {
-    pub(crate) async fn run_as(
+    pub(crate) async fn run_as<'a>(
         &self,
         workflow_id: &str,
         sid: &str,
         roots: &[std::path::PathBuf],
-        owner: (&str, &str),
+        identity: impl Into<RunIdentity<'a>>,
         decision: Option<&WorkflowDecision>,
         executor: &dyn WorkflowExecutorPort,
     ) -> CoreResult<WorkflowRunResult> {
-        let (def, binding) = self.bound_definition(workflow_id, sid, roots, owner)?;
+        let (def, binding) = self.bound_definition(workflow_id, sid, roots, identity.into())?;
         self.run_definition(&def, sid, executor, &binding, decision)
             .await
     }
@@ -30,71 +53,57 @@ impl WorkflowService {
         workflow_id: &str,
         sid: &str,
         roots: &[std::path::PathBuf],
-        owner: (&str, &str),
+        identity: RunIdentity<'_>,
     ) -> CoreResult<(WorkflowDefinition, String)> {
+        let owner = identity.caller;
+        if [owner.0, owner.1, sid].iter().any(|s| s.trim().is_empty()) {
+            return Err(stale());
+        }
         let def = self
             .scoped_definitions(roots)
             .into_iter()
             .find(|d| d.id == workflow_id)
             .ok_or_else(|| CoreError::Plan("workflow unavailable".into()))?;
-        let scope = if let Some(writer) = &self.writer {
-            serde_json::to_vec(&(owner, sid, roots, &def, &writer.session_identity))
-        } else {
-            serde_json::to_vec(&(owner, sid, roots, &def))
+        // Preserve the original SQLite binding byte-for-byte. PostgreSQL
+        // decisions and receipts require a proven project and session instance.
+        let scope = match identity.instance {
+            Some((tenant, project, generation)) => {
+                if tenant.trim().is_empty() || project.trim().is_empty() || generation <= 0 {
+                    return Err(stale());
+                }
+                serde_json::to_vec(&("pg", tenant, project, generation, owner, sid, roots, &def))
+            }
+            None => match &self.writer {
+                Some(writer) => {
+                    serde_json::to_vec(&(owner, sid, roots, &def, &writer.session_identity))
+                }
+                None => serde_json::to_vec(&(owner, sid, roots, &def)),
+            },
         }
         .map_err(|_| CoreError::Plan("invalid workflow context".into()))?;
         let binding = format!("{:x}", Sha256::digest(scope));
         Ok((def, binding))
     }
 
-    pub(crate) async fn resume_as(
+    pub(crate) async fn resume_as<'a>(
         &self,
         workflow_id: &str,
         sid: &str,
         roots: &[std::path::PathBuf],
-        owner: (&str, &str),
+        identity: impl Into<RunIdentity<'a>>,
         run_id: &str,
         executor: &dyn WorkflowExecutorPort,
     ) -> CoreResult<WorkflowRunResult> {
-        let (def, binding) = self.bound_definition(workflow_id, sid, roots, owner)?;
-        let (mut run, start) = {
-            let mut state = self.inner.write().map_err(|_| stale())?;
-            let mut run = state
-                .runs
-                .iter()
-                .find(|r| {
-                    r.run_id == run_id
-                        && r.workflow_id == workflow_id
-                        && r.session_id == sid
-                        && r.status == RESUME
-                })
-                .cloned()
-                .ok_or_else(stale)?;
-            let marker = run
-                .steps
-                .iter()
-                .find(|s| s.status == RESUME && s.kind == "agent_prompt")
-                .ok_or_else(stale)?;
-            let data: Value = serde_json::from_str(&marker.output).map_err(|_| stale())?;
-            if data["binding"] != binding {
-                return Err(stale());
-            }
-            let index = data["index"]
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|i| *i < def.steps.len())
-                .ok_or_else(stale)?;
-            run.status = "running".into();
-            persist(&mut state, &run)?;
-            (run, index)
-        };
-        let first = run
-            .steps
-            .len()
-            .checked_sub(width(&def.steps[start]))
-            .ok_or_else(stale)?;
-        let prior = run.steps.split_off(first);
-        self.advance(&def, executor, &binding, run, start, &prior)
+        let (def, binding) = self.bound_definition(workflow_id, sid, roots, identity.into())?;
+        let run = self.read_run(run_id, None)?;
+        if run.session_id != sid || run.checkpoint.is_some() {
+            return Err(stale());
+        }
+        let start = retry_index(&run, &def, &binding)?;
+        let mut claimed = run.clone();
+        claimed.status = "running".into();
+        self.advance_once(&run, &claimed, None).await?;
+        self.advance_legacy(&def, executor, &binding, claimed, start, None)
             .await
     }
 
@@ -106,52 +115,54 @@ impl WorkflowService {
         binding: &str,
         decision: Option<&WorkflowDecision>,
     ) -> CoreResult<WorkflowRunResult> {
-        let (result, start) = if let Some(decision) = decision {
-            let (res, start) = self.settle(def, sid, binding, decision)?;
-            if res.status != "running" {
-                if let Some(writer) = &self.writer {
-                    writer.write(&res).await?;
-                }
-                return Ok(res);
+        let (result, start, call) = if let Some(decision) = decision {
+            let (res, start) = match self.settle(def, sid, binding, decision)? {
+                // A receipt for an earlier gate is immutable. Publishing it again
+                // would replace the latest shared checkpoint with stale progress.
+                Settlement::Replay(receipt) => return Ok(receipt),
+                Settlement::Applied(run, start) => (run, start),
+            };
+            let call = Some(decision.approval_call_id.as_str());
+            if let Some(writer) = &self.writer {
+                writer.write(&res, call).await?;
             }
-            (res, start)
+            let Some(start) = start else { return Ok(res) };
+            (res, start, call)
         } else {
-            (
-                WorkflowRunResult {
-                    run_id: format!("wf-{}", Uuid::new_v4().simple()),
-                    workflow_id: def.id.clone(),
-                    session_id: sid.into(),
-                    status: "running".into(),
-                    steps: vec![],
-                },
-                0,
-            )
+            let first = WorkflowRunResult {
+                run_id: format!("wf-{}", Uuid::new_v4().simple()),
+                workflow_id: def.id.clone(),
+                session_id: sid.into(),
+                status: if def.steps.is_empty() {
+                    "completed"
+                } else {
+                    "running"
+                }
+                .into(),
+                steps: vec![],
+                checkpoint: None,
+            };
+            self.record(&first).await?;
+            (first, 0, None)
         };
-        self.advance(def, executor, binding, result, start, &[])
+        self.advance_legacy(def, executor, binding, result, start, call)
             .await
     }
 
-    async fn advance(
+    async fn advance_legacy(
         &self,
         def: &WorkflowDefinition,
         executor: &dyn WorkflowExecutorPort,
         binding: &str,
-        mut result: WorkflowRunResult,
+        mut current: WorkflowRunResult,
         start: usize,
-        prior: &[WorkflowStepOutcome],
+        call: Option<&str>,
     ) -> CoreResult<WorkflowRunResult> {
+        let mut offset: usize = def.steps[..start].iter().map(width).sum();
         for (index, step) in def.steps.iter().enumerate().skip(start) {
-            let saved = if index == start { prior } else { &[] };
-            result.steps.extend_from_slice(saved);
-            self.record(&result).await?;
-            result.steps.truncate(result.steps.len() - saved.len());
-            let mut batch = execute_step(step, &result.session_id, executor, saved).await;
-            for leaf in batch
-                .iter_mut()
-                .filter(|s| s.kind == "agent_prompt" && s.status == RESUME)
-            {
-                leaf.output = json!({"index":index,"binding":binding}).to_string();
-            }
+            let saved = current.steps.get(offset..).ok_or_else(stale)?;
+            let mut batch = execute_step(step, &current.session_id, executor, saved).await;
+            mark_retry(&mut batch, index, binding);
             let status = aggregate(&batch);
             if status == WAIT || status == RESUME {
                 for gate in batch.iter_mut().filter(|s| s.kind == "approval_gate") {
@@ -162,24 +173,37 @@ impl WorkflowService {
                     gate.output = payload.to_string();
                 }
             }
-            result.steps.extend(batch);
-            if status != "completed" {
-                result.status = status.into();
-                self.record(&result).await?;
-                return Ok(result);
+            let mut next = current.clone();
+            next.steps.truncate(offset);
+            next.steps.extend(batch);
+            offset = next.steps.len();
+            next.status = if status == "completed" && index + 1 < def.steps.len() {
+                "running"
+            } else {
+                status
+            }
+            .into();
+            self.advance_once(&current, &next, call).await?;
+            current = next;
+            if current.status != "running" {
+                break;
             }
         }
-        result.status = "completed".into();
-        self.record(&result).await?;
-        Ok(result)
+        Ok(current)
     }
 
     async fn record(&self, run: &WorkflowRunResult) -> CoreResult<()> {
         if let Some(writer) = &self.writer {
-            writer.write(run).await?;
+            writer.write(run, None).await?;
         }
         let mut guard = self.inner.write().map_err(|_| stale())?;
-        persist(&mut guard, run)
+        if let Some(store) = &guard.persistence {
+            store.save_workflow_run(run, Utc::now().timestamp_millis())?;
+        } else {
+            guard.checkpoints.insert(run.run_id.clone(), run.clone());
+        }
+        remember(&mut guard, run);
+        Ok(())
     }
 
     fn settle(
@@ -188,81 +212,182 @@ impl WorkflowService {
         sid: &str,
         binding: &str,
         decision: &WorkflowDecision,
-    ) -> CoreResult<(WorkflowRunResult, usize)> {
+    ) -> CoreResult<Settlement> {
+        if decision.run_id.trim().is_empty() || decision.approval_call_id.trim().is_empty() {
+            return Err(stale());
+        }
         let mut guard = self.inner.write().map_err(|_| stale())?;
-        let mut run = guard
-            .runs
-            .iter()
-            .find(|r| {
-                r.run_id == decision.run_id
-                    && r.session_id == sid
-                    && r.workflow_id == def.id
-                    && r.status == WAIT
-            })
-            .cloned()
-            .ok_or_else(stale)?;
-        let mut next = None;
-        for gate in run
-            .steps
-            .iter_mut()
-            .filter(|s| s.kind == "approval_gate" && s.status == WAIT)
-        {
-            let data: Value = serde_json::from_str(&gate.output).map_err(|_| stale())?;
-            if data["binding"] != binding || data["approval_call_id"] != decision.approval_call_id {
-                continue;
+        let call_id = decision.approval_call_id.as_str();
+        let verdict = if decision.approve {
+            "completed"
+        } else {
+            "rejected"
+        };
+        // A different service instance may have claimed this gate since our read.
+        // On conflict revalidate the committed checkpoint before returning a receipt.
+        for _ in 0..2 {
+            let current = load(&guard, &decision.run_id, None)?;
+            let (gate, next) = validate(&current, def, sid, binding, decision)?;
+            if current.steps[gate].status == verdict {
+                let receipt = load(&guard, &decision.run_id, Some(call_id))?;
+                let (index, _) = validate(&receipt, def, sid, binding, decision)?;
+                if receipt.status == "running" || receipt.steps[index].status != verdict {
+                    return Err(stale());
+                }
+                return Ok(Settlement::Replay(receipt));
             }
-            next = data["next"]
-                .as_u64()
-                .and_then(|i| usize::try_from(i).ok())
-                .filter(|&i| i > 0 && i <= def.steps.len());
-            gate.status = if decision.approve {
+            if current.status != WAIT || current.steps[gate].status != WAIT {
+                return Err(stale());
+            }
+            let mut run = current.clone();
+            run.steps[gate].status = verdict.into();
+            update_summaries(&mut run)?;
+            run.status = if !decision.approve {
+                "rejected"
+            } else if run.steps.iter().any(|s| s.status == WAIT) {
+                WAIT
+            } else if next == def.steps.len() {
                 "completed"
             } else {
-                "rejected"
+                "running"
             }
             .into();
-            break;
-        }
-        let next = next.ok_or_else(stale)?;
-        let mut summary = Vec::new();
-        for step in &mut run.steps {
-            if step.kind == "parallel" && step.status == WAIT {
-                let mut data: Value = serde_json::from_str(&step.output).map_err(|_| stale())?;
-                let count = data["branches"].as_array().ok_or_else(stale)?.len();
-                let start = summary.len().checked_sub(count).ok_or_else(stale)?;
-                let branches = &summary[start..];
-                step.status = aggregate(branches).into();
-                data["branches"] = summary_json(branches);
-                step.output = data.to_string();
+            if transition(&mut guard, &current, &run, call_id)? {
+                let start = (run.status == "running").then_some(next);
+                return Ok(Settlement::Applied(run, start));
             }
-            summary.push(step.clone());
         }
-        run.status = if !decision.approve {
-            "rejected"
-        } else if run.steps.iter().any(|s| s.status == WAIT) {
-            WAIT
-        } else {
-            "running"
-        }
-        .into();
-        // Persist consumption before running dependent work, also on restart.
-        persist(&mut guard, &run)?;
-        Ok((run, next))
+        Err(stale())
     }
+}
+
+fn validate(
+    run: &WorkflowRunResult,
+    def: &WorkflowDefinition,
+    sid: &str,
+    binding: &str,
+    decision: &WorkflowDecision,
+) -> CoreResult<(usize, usize)> {
+    if run.run_id != decision.run_id || run.session_id != sid || run.workflow_id != def.id {
+        return Err(stale());
+    }
+    let mut found = None;
+    for (index, gate) in run
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == "approval_gate")
+    {
+        let data: Value = serde_json::from_str(&gate.output).map_err(|_| stale())?;
+        if data["approval_call_id"] != decision.approval_call_id {
+            continue;
+        }
+        if found.is_some() || data["binding"] != binding {
+            return Err(stale());
+        }
+        let next = data["next"]
+            .as_u64()
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|&i| i > 0 && i <= def.steps.len())
+            .ok_or_else(stale)?;
+        let mut prefix = Vec::new();
+        for (top, step) in def.steps[..next].iter().enumerate() {
+            flatten_step(step, top + 1, &mut prefix);
+        }
+        let Some((position, WorkflowStep::ApprovalGate { id, prompt })) = prefix.get(index) else {
+            return Err(stale());
+        };
+        if *position != next
+            || id != &gate.step_id
+            // A signed run binds the rendered prompt in the verified prefix.
+            || (run.checkpoint.is_none() && data["prompt"] != *prompt)
+            || prefix.len() > run.steps.len()
+            || (gate.status == WAIT && prefix.len() != run.steps.len())
+        {
+            return Err(stale());
+        }
+        found = Some((index, next));
+    }
+    found.ok_or_else(stale)
+}
+
+// execute_step emits the children first, followed by their parallel summary.
+fn flatten_step<'a>(
+    step: &'a WorkflowStep,
+    next: usize,
+    prefix: &mut Vec<(usize, &'a WorkflowStep)>,
+) {
+    if let WorkflowStep::Parallel { branches, .. } = step {
+        for branch in branches {
+            flatten_step(branch, next, prefix);
+        }
+    }
+    prefix.push((next, step));
+}
+
+fn update_summaries(run: &mut WorkflowRunResult) -> CoreResult<()> {
+    for index in 0..run.steps.len() {
+        let (prefix, rest) = run.steps.split_at_mut(index);
+        let step = &mut rest[0];
+        if step.kind == "parallel" && step.status == WAIT {
+            let mut data: Value = serde_json::from_str(&step.output).map_err(|_| stale())?;
+            let count = data["branches"].as_array().ok_or_else(stale)?.len();
+            let start = prefix.len().checked_sub(count).ok_or_else(stale)?;
+            let branches = &prefix[start..];
+            step.status = aggregate(branches).into();
+            data["branches"] = summary_json(branches);
+            step.output = data.to_string();
+        }
+    }
+    Ok(())
 }
 
 fn stale() -> CoreError {
     CoreError::Plan("approval unavailable or stale".into())
 }
 
-fn persist(state: &mut WorkflowState, result: &WorkflowRunResult) -> CoreResult<()> {
+fn load(state: &WorkflowState, id: &str, call: Option<&str>) -> CoreResult<WorkflowRunResult> {
     if let Some(store) = &state.persistence {
-        store.save_workflow_run(result, Utc::now().timestamp_millis())?;
+        return store.load_workflow_run(id, call)?.ok_or_else(stale);
+    }
+    match call {
+        None => state.checkpoints.get(id),
+        Some(call) => state.receipts.get(&(id.into(), call.into())),
+    }
+    .cloned()
+    .ok_or_else(stale)
+}
+
+fn transition(
+    state: &mut WorkflowState,
+    expected: &WorkflowRunResult,
+    next: &WorkflowRunResult,
+    call_id: &str,
+) -> CoreResult<bool> {
+    if let Some(store) = &state.persistence {
+        if !store.compare_and_set_workflow_run(expected, next, call_id)? {
+            return Ok(false);
+        }
+    } else {
+        if state.checkpoints.get(&expected.run_id) != Some(expected) {
+            return Ok(false);
+        }
+        state.checkpoints.insert(next.run_id.clone(), next.clone());
+        state
+            .receipts
+            .insert((next.run_id.clone(), call_id.into()), next.clone());
+    }
+    remember(state, next);
+    Ok(true)
+}
+
+fn remember(state: &mut WorkflowState, result: &WorkflowRunResult) {
+    if state.persistence.is_some() {
+        return;
     }
     state.runs.retain(|r| r.run_id != result.run_id);
     state.runs.insert(0, result.clone());
     state.runs.truncate(100);
-    Ok(())
 }
 
 fn aggregate(outcomes: &[WorkflowStepOutcome]) -> &'static str {
@@ -294,6 +419,78 @@ fn leaf(id: &str, kind: &str, output: CoreResult<String>) -> WorkflowStepOutcome
         status: status.into(),
         output,
     }
+}
+
+fn mark_retry(batch: &mut [WorkflowStepOutcome], index: usize, binding: &str) {
+    for leaf in batch
+        .iter_mut()
+        .filter(|s| s.kind == "agent_prompt" && s.status == RESUME)
+    {
+        leaf.output = json!({"index":index,"binding":binding}).to_string();
+    }
+}
+
+fn verify_batch(step: &WorkflowStep, batch: &[WorkflowStepOutcome]) -> CoreResult<()> {
+    let (result, children) = batch.split_last().ok_or_else(stale)?;
+    let (id, kind, allowed) = match step {
+        WorkflowStep::AgentPrompt { id, .. } => (id, "agent_prompt", result.status == RESUME),
+        WorkflowStep::PtcScript { id, .. } => (id, "ptc_script", false),
+        WorkflowStep::ApprovalGate { id, .. } => (id, "approval_gate", result.status == WAIT),
+        WorkflowStep::Parallel { id, branches } => {
+            let mut offset = 0;
+            for branch in branches {
+                let end = offset + width(branch);
+                verify_batch(branch, children.get(offset..end).ok_or_else(stale)?)?;
+                offset = end;
+            }
+            if result.status != aggregate(children) {
+                return Err(stale());
+            }
+            (id, "parallel", true)
+        }
+    };
+    if &result.step_id != id || result.kind != kind || (!allowed && result.status != "completed") {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+// Only a complete, matching prefix may be used to skip prior side effects.
+fn retry_index(
+    run: &WorkflowRunResult,
+    def: &WorkflowDefinition,
+    binding: &str,
+) -> CoreResult<usize> {
+    if run.status != RESUME || run.workflow_id != def.id || aggregate(&run.steps) != RESUME {
+        return Err(stale());
+    }
+    let mut offset = 0;
+    for (index, step) in def.steps.iter().enumerate() {
+        let end = offset + width(step);
+        let batch = run.steps.get(offset..end).ok_or_else(stale)?;
+        verify_batch(step, batch)?;
+        if end == run.steps.len() {
+            let mut markers = batch
+                .iter()
+                .filter(|s| s.status == RESUME && s.kind == "agent_prompt")
+                .peekable();
+            if markers.peek().is_none() {
+                return Err(stale());
+            }
+            for leaf in markers {
+                let data: Value = serde_json::from_str(&leaf.output).map_err(|_| stale())?;
+                if data["index"] != index || data["binding"] != binding {
+                    return Err(stale());
+                }
+            }
+            return Ok(index);
+        }
+        if batch.iter().any(|s| s.status != "completed") {
+            return Err(stale());
+        }
+        offset = end;
+    }
+    Err(stale())
 }
 
 fn width(step: &WorkflowStep) -> usize {

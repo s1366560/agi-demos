@@ -455,7 +455,7 @@ async fn acp_set_mode(
     if let Some(bus) = harness.event_bus() {
         return bus_set_mode(
             bus,
-            "agistack.agent-runtime",
+            agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
             &PrincipalContext::system(),
             session_id,
             mode,
@@ -479,7 +479,7 @@ async fn acp_get_mode(
         if let Ok(resp) = bus
             .request(EventEnvelope::new(
                 TOPIC_PLAN_MODE_GET,
-                "agistack.agent-runtime",
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
                 &principal,
                 json!({ "session_id": session_id }),
             ))
@@ -506,7 +506,7 @@ async fn acp_get_plan(harness: &HarnessRuntime, session_id: &str) -> Option<Plan
         if let Ok(resp) = bus
             .request(EventEnvelope::new(
                 TOPIC_PLAN_GET,
-                "agistack.agent-runtime",
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
                 &principal,
                 json!({ "session_id": session_id }),
             ))

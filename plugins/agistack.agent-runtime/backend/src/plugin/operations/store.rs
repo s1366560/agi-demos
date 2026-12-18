@@ -13,7 +13,11 @@ const INPUT: &str = "operation.input.v1";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Record {
+    #[serde(default)]
+    pub remote: bool,
     pub receipt: OperationReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
     pub digest: String,
     pub floor: u64,
     pub attempt: String,
@@ -28,6 +32,7 @@ pub(super) struct Record {
 
 #[derive(Clone)]
 pub(super) struct Store {
+    pub host: agistack_plugin_sdk::native::ScopedHostApi,
     pub project: String,
     pub principal: PrincipalContext,
     pub journal: ScopedJournal,
@@ -96,13 +101,28 @@ impl Store {
             let id = &record.receipt.operation_id;
             match (self.lookup(id).await?, input) {
                 (Some(old), Some(_)) => {
-                    if old.digest != record.digest
+                    if old.sender != record.sender
+                        || old.digest != record.digest
                         || old.session_created != record.session_created
                         || old.session_owner != record.session_owner
                     {
                         return Err(RuntimeError::Other("OPERATION_CONFLICT".into()));
                     }
                     return Ok(Some(old));
+                }
+                (Some(old), None)
+                    if old.remote
+                        && record.remote
+                        && old.attempt == record.attempt
+                        && old.receipt.task_id == record.receipt.task_id =>
+                {
+                    // Concurrent read-only reconciliation cannot overwrite the first terminal receipt.
+                    if !matches!(
+                        old.receipt.status,
+                        OperationStatus::Accepted | OperationStatus::Unknown
+                    ) {
+                        return Ok(Some(old));
+                    }
                 }
                 (Some(old), None)
                     if old.attempt == record.attempt
@@ -138,7 +158,10 @@ impl Store {
                     self.channel(&record.receipt.operation_id),
                     rev,
                 ));
-                if record.receipt.status != OperationStatus::Unknown {
+                if !matches!(
+                    record.receipt.status,
+                    OperationStatus::Unknown | OperationStatus::Accepted
+                ) {
                     batch.trim.push((
                         INPUT.into(),
                         self.channel(&record.receipt.operation_id),

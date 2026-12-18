@@ -50,3 +50,92 @@ it('decides on the returned workflow gate once and clears it on session change',
   await act(async () => { scope.setScope({ sessionId: 'next' }); });
   expect(screen.queryByText(/Last run/)).toBeNull();
 });
+
+it('loads the original gate by run ID after remount without resubmitting new inputs', async () => {
+  const responses = {
+    workflow_id: 'same', run_id: 'wf-one', session_id: 'session-a', status:'awaiting_approval',
+    steps:[{ step_id:'first', kind:'agent_prompt', status:'completed', output:'Executed once' },
+      {step_id:'approval', kind:'approval_gate',status:'awaiting_approval',
+        output:JSON.stringify({approval_call_id:'original-call',prompt:'Original approval'})}],
+  };
+  const sent: unknown[] = [];
+  const fetch = vi.fn(async (path:string, init?:RequestInit) => {
+    if (path.includes('run_id=')) return responses;
+    if (path.endsWith('/run')) {
+      sent.push(JSON.parse(String(init?.body)));
+      return sent.length===1 ? responses : {...responses, status:'completed',steps:[]};
+    }
+    return [{id:'same',name:'New definition',step_count:1}];
+  });
+  const scope = createTestUiSdk('agistack.workflows', {fetch,scope:{sessionId:'session-a'}});
+  const mount = () => render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  const first=mount();
+  await screen.findByText('New definition');
+  const input=screen.getByLabelText('Workflow input (JSON)');
+  fireEvent.change(input,{target:{value:'[]'}});
+  fireEvent.click(screen.getByRole('button',{name:'Run'}));
+  expect(await screen.findByText('Enter a JSON object for the workflow input.')).toBeInTheDocument();
+  expect(sent).toHaveLength(0);
+  fireEvent.change(input,{target:{value:'{"code":"A"}'}});
+  fireEvent.click(screen.getByRole('button',{name:'Run'}));
+  expect(await screen.findByText('Original approval')).toBeInTheDocument();
+  expect(sent).toEqual([{session_id:'session-a',input:{code:'A'}}]);
+  first.unmount();
+  mount();
+  await screen.findByText('New definition');
+  fireEvent.change(screen.getByLabelText('Workflow run ID'),{target:{value:'wf-one'}});
+  fireEvent.click(screen.getByRole('button',{name:'Load run'}));
+  expect(await screen.findByText('Executed once')).toBeInTheDocument();
+  expect(fetch.mock.calls.map(([path])=>path)).toContain('/workflows?session_id=session-a&run_id=wf-one');
+  expect(sent).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Workflow input (JSON)'),{target:{value:'{"code":"B"}'}});
+  fireEvent.click(screen.getByRole('button',{name:'Approve'}));
+  expect(sent[1]).toEqual({session_id:'session-a',decision:{run_id:'wf-one',approval_call_id:'original-call',approve:true}});
+  await act(async()=>scope.setScope({sessionId:'session-b'}));
+  expect(screen.getByLabelText('Workflow input (JSON)')).toHaveValue('');
+  expect(screen.getByLabelText('Workflow run ID')).toHaveValue('');
+});
+
+it('drops a delayed restore and refuses a different session or run returned by the backend', async () => {
+  const pending = {
+    workflow_id:'old', run_id:'wf-1', session_id:'a', status:'awaiting_approval',
+    steps:[{step_id:'gate',kind:'approval_gate',status:'awaiting_approval',
+      output:JSON.stringify({approval_call_id:'private',prompt:'Hidden prompt'})}],
+  };
+  let release!: (value:unknown)=>void;
+  const fetch=vi.fn(async (path:string)=>{
+    if (!path.includes('run_id=')) return [];
+    if (path.includes('session_id=a')) return new Promise(done=>{release=done;});
+    return pending;
+  });
+  const scope=createTestUiSdk('agistack.workflows',{fetch,scope:{sessionId:'a'}});
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  const restore=()=>{
+    fireEvent.change(screen.getByLabelText('Workflow run ID'),{target:{value:'wf-1'}});
+    fireEvent.click(screen.getByRole('button',{name:'Load run'}));
+  };
+  restore();
+  await act(async()=>scope.setScope({sessionId:'b'}));
+  await act(async()=>release(pending));
+  expect(screen.queryByText('Hidden prompt')).toBeNull();
+  restore();
+  expect(await screen.findByText('Could not load this run in the selected session.')).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
+});
+
+it('resumes only the returned run without submitting a new input', async () => {
+  const requests: unknown[] = [];
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (!path.endsWith('/run')) return [{ id: 'wf', name: 'Workflow', step_count: 2 }];
+    requests.push(JSON.parse(String(init?.body)));
+    const status = requests.length === 1 ? 'resumable' : 'completed';
+    return { run_id: 'wf-1', workflow_id: 'wf', session_id: 'sid', status,
+      steps: [{step_id: 'b', kind: 'agent_prompt', status, output: ''}] };
+  });
+  const scope = createTestUiSdk('agistack.workflows', { fetch, scope: { sessionId: 'sid' } });
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+  expect(await screen.findByText('[completed]')).toBeInTheDocument();
+  expect(requests[1]).toEqual({ session_id: 'sid', resume_run_id: 'wf-1' });
+});

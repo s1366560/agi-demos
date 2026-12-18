@@ -22,6 +22,8 @@ use super::auth::{
 };
 use super::{events, parse_approval_decision, AgentRuntimePlugin};
 
+mod authorize;
+
 impl AgentRuntimePlugin {
     pub(super) fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.register_targets(host)?;
@@ -33,92 +35,7 @@ impl AgentRuntimePlugin {
                 TOPIC_AGENT_CMD_AUTHORIZE,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
-                    Box::pin(async move {
-                        let req = agistack_agent_runtime_contracts::AuthorizeSession::from_payload(
-                            &env.payload,
-                        );
-                        let sid = req.session_id;
-                        let owner = if req.create_if_missing {
-                            ensure_or_authorize_session(
-                                &rt,
-                                sid,
-                                &env.tenant_id,
-                                env.caller_superadmin,
-                                events::private_caller(&env),
-                            )
-                            .await
-                            .map_err(|e| e.into_runtime_error())?
-                        } else {
-                            authorize_existing_session(
-                                &rt,
-                                sid,
-                                &env.tenant_id,
-                                env.caller_superadmin,
-                                events::private_caller(&env),
-                            )
-                            .await
-                            .map_err(|e| e.into_runtime_error())?
-                        };
-                        let mut answer = json!({ "session_id":sid,"tenant_id":owner });
-                        if matches!(
-                            env.source_plugin.as_str(),
-                            "agistack.workflows" | "agistack.orchestration"
-                        ) {
-                            if let Ok(Some(header)) = rt.read_session_header(sid).await {
-                                if header.tenant_id == owner {
-                                    answer["session_identity"] = json!(format!(
-                                        "{}:{}",
-                                        rt.session_project_id(),
-                                        header.created_at_ms
-                                    ));
-                                }
-                            }
-                        }
-                        if env.source_plugin == "agistack.orchestration"
-                            && !req.create_if_missing
-                            && answer["session_identity"].is_string()
-                            && answer["session_identity"]
-                                == env.payload["expected_session_identity"]
-                        {
-                            if let Some(id) = env.payload["occurrence_id"]
-                                .as_str()
-                                .filter(|v| v.starts_with("schedule:shared-") && v.len() < 128)
-                            {
-                                let events =
-                                    rt.load_events_range(sid, 0, None).await.map_err(|_| {
-                                        RuntimeError::Other("occurrence unavailable".into())
-                                    })?;
-                                if let Ok(Some(header)) = rt.read_session_header(sid).await {
-                                    if header.tenant_id == owner
-                                        && header.visibility.is_public()
-                                        && answer["session_identity"]
-                                            == format!(
-                                                "{}:{}",
-                                                rt.session_project_id(),
-                                                header.created_at_ms
-                                            )
-                                    {
-                                        answer["receipt"] =
-                                            effects::occurrence_receipt(sid, id, &events)
-                                                .unwrap_or(Value::Null);
-                                    }
-                                }
-                            }
-                        }
-                        if req.include_workspace {
-                            let (pinned, binding) = rt
-                                .pinned_workspace(sid, &owner)
-                                .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                            answer["workspace_root"] = json!(pinned);
-                            if let Some(binding) = binding {
-                                answer["workspace_binding"] = json!(
-                                    agistack_contracts::SessionWorkspaceBindingDto::from(binding)
-                                );
-                            }
-                        }
-                        Ok(answer)
-                    })
+                    Box::pin(authorize::authorize(rt, env))
                 }),
             )?;
         }
@@ -213,6 +130,7 @@ impl AgentRuntimePlugin {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        scoped.require_capability(&owner_tenant, "llm:use")?;
                         if !env
                             .payload
                             .get("bypass_execution_router")
@@ -238,15 +156,17 @@ impl AgentRuntimePlugin {
                             }
                         }
                         let authorized = || {
-                            scoped
-                                .check_principal_permission(
-                                    &env.to_principal(),
-                                    "agistack.agent-runtime:write",
-                                )
-                                .is_ok()
+                            scoped.require_capability(&owner_tenant, "llm:use").is_ok()
+                                && scoped
+                                    .check_principal_permission(
+                                        &env.to_principal(),
+                                        "agistack.agent-runtime:write",
+                                    )
+                                    .is_ok()
                         };
                         let fence =
                             super::live_input::run_fence(&rt, &env, sid, &authorized).await?;
+                        scoped.require_capability(&owner_tenant, "llm:use")?;
                         let res = rt
                             .send_operation_for_tenant(
                                 sid,
@@ -465,9 +385,11 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let provider = host.clone();
             register(
                 TOPIC_AGENT_SUBAGENT_SPAWN,
                 Arc::new(move |env| {
+                    let provider = provider.clone();
                     let rt = Arc::clone(&h);
                     Box::pin(async move {
                         let parent = env
@@ -566,6 +488,7 @@ impl AgentRuntimePlugin {
                             next_depth: parent_depth.saturating_add(1),
                             parent_cancel,
                         };
+                        provider.require_capability(&parent_tenant, "llm:use")?;
                         let outcome = rt
                             .spawn_subagent_managed(req, Some(&parent_tenant))
                             .await

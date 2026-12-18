@@ -1,7 +1,6 @@
-//! Persist a minimal notice before the irreversible SQLite claim. Never replay
-//! an uncertain send: the public Agent command has no idempotent receipt key.
+//! Administrator recovery view. Legacy notices have no operation ID and
+//! must remain read-only. Journaled operations reconcile in the worker.
 use super::*;
-use crate::ManagedSchedule;
 
 const PREFIX: &str = "schedule_unconfirmed:";
 
@@ -12,7 +11,27 @@ struct Notice {
     due_ms: i64,
 }
 
+/// Pre-ledger SQLite deliveries have no Agent operation key to query.
+/// Never advance their schedule while a possible write is unresolved.
+pub(super) async fn unresolved_legacy(
+    host: &ScopedHostApi,
+    tenant: &str,
+    id: &str,
+) -> RuntimeResult<bool> {
+    for key in host.storage_list(tenant, PREFIX).await? {
+        if let Some(raw) = host.storage_get(tenant, &key).await? {
+            let row: Notice = serde_json::from_value(raw)
+                .map_err(|_| RuntimeError::Other("invalid schedule delivery notice".into()))?;
+            if row.schedule_id == id {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(super) async fn unconfirmed(
+    schedules: &ScheduleService,
     host: &ScopedHostApi,
     principal: &PrincipalContext,
     journal: Option<&ScopedJournal>,
@@ -45,94 +64,23 @@ pub(super) async fn unconfirmed(
             Err(_) => return unavailable(),
         }
     }
+    if let Some(revision) = &schedules.revision {
+        rows.extend(
+            revision
+                .pending
+                .values()
+                .filter(|d| d.tenant == *tenant)
+                .map(|d| {
+                    json!(Notice {
+                        schedule_id: d.schedule_id.clone(),
+                        session_id: d.session_id.clone(),
+                        due_ms: d.due_ms,
+                    })
+                }),
+        );
+    }
     PluginHttpResponse::ok_json(&rows).with_header("Cache-Control", "no-store")
 }
-
-pub(super) async fn send(
-    host: &ScopedHostApi,
-    schedules: &ScheduleService,
-    principal: &PrincipalContext,
-    tenant_wide: bool,
-    item: ManagedSchedule,
-    now_ms: i64,
-) {
-    let Some(due_ms) = item.next_fire_at_ms else {
-        return;
-    };
-    let sid = if tenant_wide {
-        format!("sched-{}", item.id)
-    } else {
-        item.scope_id.clone()
-    };
-    let tenant = &principal.tenant_id;
-    // Keep the original occurrence blocked across scheduler restarts when the
-    // previous send vanished after a possible write. Include legacy notices.
-    let Ok(keys) = host.storage_list(tenant, PREFIX).await else {
-        return;
-    };
-    for key in keys {
-        match host.storage_get(tenant, &key).await {
-            Ok(Some(row)) if row["schedule_id"] == item.id => return,
-            Ok(Some(_)) | Ok(None) => (),
-            Err(_) => return,
-        }
-    }
-    // Separate speculative claims: the losing worker must never delete the
-    // winner's pending notice.
-    let key = format!("{PREFIX}{}:{due_ms}:{}", item.id, uuid::Uuid::new_v4());
-    let notice = Notice {
-        schedule_id: item.id.clone(),
-        session_id: sid.clone(),
-        due_ms,
-    };
-    if host.storage_set(tenant, &key, json!(notice)).await.is_err() {
-        return;
-    }
-    if schedules
-        .claim_occurrence(&item.id, due_ms, now_ms)
-        .is_none()
-    {
-        let _ = host.storage_delete(tenant, &key).await;
-        return;
-    }
-    // No notification or other await between the claim and dispatch.
-    let (confirmed, settled) = if item.prompt.trim().is_empty() {
-        (true, true)
-    } else {
-        let prompt = format!(
-            "[Scheduled Trigger: {}]\n[Occurrence {}@{}]\n{}",
-            item.title, item.id, due_ms, item.prompt
-        );
-        let response = host
-            .events_request(
-                principal,
-                TOPIC_AGENT_CMD_SEND,
-                json!({
-                    "session_id":sid, "message":prompt, "require_existing":!tenant_wide,
-                }),
-            )
-            .await;
-        match response {
-            Ok(reply) if confirmed_reply(&reply, &sid) => (true, true),
-            Ok(reply) if conclusive_failure(&reply, &sid) => (false, true),
-            _ => (false, false),
-        }
-    };
-    if settled {
-        let _ = host.storage_delete(tenant, &key).await;
-    }
-    let _ = host
-        .events_publish(
-            principal,
-            TOPIC_SCHEDULE_FIRED,
-            json!({
-                "schedule_id":item.id, "session_id":item.scope_id,
-                "title":item.title, "due_ms":due_ms, "confirmed":confirmed,
-            }),
-        )
-        .await;
-}
-
 pub(super) fn conclusive_failure(reply: &Value, sid: &str) -> bool {
     reply["session_id"] == sid
         && reply["turn"].as_u64().is_some()

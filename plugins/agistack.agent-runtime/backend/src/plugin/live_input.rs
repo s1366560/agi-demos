@@ -40,6 +40,7 @@ pub(crate) async fn run_fence<'a>(
             .ok_or_else(invalid)?;
         return Ok(Some(InputFence {
             admission: None,
+            sender: None,
             message_id,
             session_created_at_ms: header.created_at_ms,
             authorized,
@@ -64,6 +65,7 @@ pub(crate) async fn run_fence<'a>(
         admission: None,
         message_id: run,
         session_created_at_ms: header.created_at_ms,
+        sender: None,
         authorized,
     }))
 }

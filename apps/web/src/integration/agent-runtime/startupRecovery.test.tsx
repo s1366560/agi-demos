@@ -1,4 +1,4 @@
-import { AgentBindings } from '@/plugins/packages/AgentProvider';
+import { AgentBindings } from '@/integration/packages';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostRuntimeBridgeApi, PluginUiSdk } from '../../host/PluginUiSdk';

@@ -2,6 +2,13 @@
 use super::*;
 use crate::{RuntimeError, RuntimeResult, ScopePath};
 
+impl SettingsEntry {
+    pub(crate) fn resolve(&self, ctx: &SettingsLookupContext) -> Option<Value> {
+        let overrides = self.scoped_overrides.read().ok()?;
+        Some(apply_scoped_layers(&self.cell.get(), &overrides, ctx))
+    }
+}
+
 impl SettingsRegistry {
     /// Reserve a unique child scope until all of its fibers have been disposed.
     pub(crate) fn fork(&self, scope: ScopePath, effects: &EffectStack) -> RuntimeResult<Self> {
@@ -47,8 +54,7 @@ impl SettingsRegistry {
         if !Arc::ptr_eq(&entry.cell, owner) {
             return None;
         }
-        let overrides = entry.scoped_overrides.read().ok()?;
-        Some(apply_scoped_layers(&owner.get(), &overrides, ctx))
+        entry.resolve(ctx)
     }
 
     /// Host-only lookup. A more specific live namespace shadows the entire

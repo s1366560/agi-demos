@@ -138,6 +138,7 @@ mod tests {
             admission: None,
             message_id: "run",
             session_created_at_ms: 1,
+            sender: None,
             authorized: &|| true,
         };
         queue.open(Some(&request), &cancel);
@@ -158,6 +159,7 @@ mod tests {
             admission: None,
             message_id: "run-1",
             session_created_at_ms: 1,
+            sender: None,
             authorized: &|| true,
         };
         queue.open(Some(&fence), &cancel);
@@ -166,6 +168,7 @@ mod tests {
                 admission: None,
                 message_id: run,
                 session_created_at_ms: 1,
+                sender: None,
                 authorized: &|| true,
             };
             queue.request(&request, "one", proof, Some("More"))

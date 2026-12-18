@@ -33,7 +33,10 @@ mod execution_router;
 mod live_input;
 mod operations;
 mod plugin_event;
+mod policy;
+mod preset_routes;
 mod routes;
+mod wire;
 mod workspace;
 
 pub const RECENT_WIRE_SESSIONS_CAP: usize = 64;
@@ -48,49 +51,50 @@ pub fn record_recent_wire_session(recent_sessions: &mut VecDeque<String>, sessio
     }
 }
 
-pub async fn collect_lagged_wire_projections(
-    rt_bg: &HarnessRuntime,
-    recent_sessions: &VecDeque<String>,
-) -> Vec<(String, ServerWireFrame)> {
-    let mut candidates: BTreeSet<String> = recent_sessions.iter().cloned().collect();
-    for sid in rt_bg.active_session_ids().await {
-        candidates.insert(sid);
+async fn lagged_sessions(rt: &HarnessRuntime, recent: &VecDeque<String>) -> BTreeSet<String> {
+    let mut ids: BTreeSet<_> = recent.iter().cloned().collect();
+    ids.extend(rt.active_session_ids().await);
+    ids
+}
+
+async fn lagged_projection(rt: &HarnessRuntime, sid: String) -> Option<(String, ServerWireFrame)> {
+    let before = rt.read_session_header(&sid).await.ok()??;
+    if !before.visibility.is_public() {
+        return None;
     }
+    let tenant = normalize_tenant_id(&before.tenant_id);
+    let snapshot = rt.snapshot(&sid).await.ok()?;
+    let after = rt.read_session_header(&sid).await.ok()??;
+    if !after.visibility.is_public()
+        || normalize_tenant_id(&after.tenant_id) != tenant
+        || after.created_at_ms != before.created_at_ms
+    {
+        tracing::warn!("skipping projection after session identity changed mid-snapshot");
+        return None;
+    }
+    Some((
+        tenant,
+        ServerWireFrame::Projection {
+            session_id: sid,
+            snapshot: SessionSnapshotDto::from(&snapshot),
+        },
+    ))
+}
+
+pub async fn collect_lagged_wire_projections(
+    rt: &HarnessRuntime,
+    recent: &VecDeque<String>,
+) -> Vec<(String, ServerWireFrame)> {
     let mut out = Vec::new();
-    for sid in candidates {
-        let Ok(Some(hdr_before)) = rt_bg.read_session_header(&sid).await else {
-            continue;
-        };
-        if !hdr_before.visibility.is_public() {
-            continue;
-        }
-        let tenant_before = normalize_tenant_id(&hdr_before.tenant_id);
-        let Ok(snap) = rt_bg.snapshot(&sid).await else {
-            continue;
-        };
-        let Ok(Some(hdr_after)) = rt_bg.read_session_header(&sid).await else {
-            continue;
-        };
-        let tenant_after = normalize_tenant_id(&hdr_after.tenant_id);
-        if !hdr_after.visibility.is_public() || tenant_after != tenant_before {
-            tracing::warn!(
-                session_id = %sid,
-                "skipping lagged projection resync after session tenant changed mid-snapshot"
-            );
-            continue;
-        }
-        out.push((
-            tenant_after,
-            ServerWireFrame::Projection {
-                session_id: sid,
-                snapshot: SessionSnapshotDto::from(&snap),
-            },
-        ));
+    for sid in lagged_sessions(rt, recent).await {
+        out.extend(lagged_projection(rt, sid).await);
     }
     out
 }
 
+#[derive(Clone)]
 pub struct AgentRuntimePlugin {
+    wire: Arc<wire::WireDispatcher>,
     harness: Arc<HarnessRuntime>,
     operations: operations::Operations,
     initial_permission_preset: String,
@@ -104,22 +108,9 @@ impl AgentRuntimePlugin {
         initial_permission_preset: String,
         workspace: Arc<dyn WorkspaceAccess>,
     ) -> Self {
-        Self::with_recovery(
-            harness,
-            initial_permission_preset,
-            workspace,
-            Default::default(),
-        )
-    }
-
-    fn with_recovery(
-        harness: Arc<HarnessRuntime>,
-        initial_permission_preset: String,
-        workspace: Arc<dyn WorkspaceAccess>,
-        recovery: Arc<tokio::sync::OnceCell<()>>,
-    ) -> Self {
         Self {
-            recovery,
+            recovery: Default::default(),
+            wire: Default::default(),
             operations: operations::Operations::new(harness.clone()),
             harness,
             initial_permission_preset,
@@ -129,6 +120,8 @@ impl AgentRuntimePlugin {
 
     pub fn build_manifest(initial_preset: &str) -> PluginManifestV2 {
         let mut m = crate::manifest();
+        // Only a signed guest has an independently versioned stream policy.
+        m.runtime.parallel = false;
         m.settings.defaults["preset"] = json!(initial_preset);
         m
     }
@@ -155,134 +148,42 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        // 1. Hydrate persisted permission preset and register live settings listener.
-        {
-            let initial_settings = host.settings_get();
-            if let Some(raw) = initial_settings.get("preset").and_then(Value::as_str) {
-                if let Some(parsed) = PermissionPreset::parse(raw) {
-                    self.harness.set_permission_preset(parsed);
+        // A candidate can register effects, but it cannot update shared state.
+        host.require_execution_capability("llm:use")?;
+        let harness = self.harness.clone();
+        let current = host.clone();
+        self.workspace
+            .subscribe_with_optional_reload(
+                host,
+                Arc::new(move |roots, revision| {
+                    if !current.is_current() {
+                        return;
+                    }
+                    if let Some((primary, extra)) = roots.split_first() {
+                        harness.apply_workspace_snapshot(primary, extra, revision);
+                    } else {
+                        harness.clear_workspace_roots();
+                    }
+                }),
+            )
+            .await?;
+        self.wire.attach(host);
+        let publisher = host.clone();
+        let shared = self.clone();
+        host.on_published(move || async move { shared.start(&publisher).await })?;
+        let settings_host = host.clone();
+        let h = self.harness.clone();
+        host.on_settings_change(move |val| {
+            if settings_host.is_current() {
+                if let Some(parsed) = val
+                    .get("preset")
+                    .and_then(Value::as_str)
+                    .and_then(PermissionPreset::parse)
+                {
+                    h.set_permission_preset(parsed);
                 }
             }
-            let h = Arc::clone(&self.harness);
-            host.on_settings_change(move |val| {
-                if let Some(raw) = val.get("preset").and_then(Value::as_str) {
-                    if let Some(parsed) = PermissionPreset::parse(raw) {
-                        h.set_permission_preset(parsed);
-                    }
-                }
-            });
-        }
-
-        // 2. Bridge HarnessEvent broadcast -> HostEventBus canonical 3-frame `wire.*` topics.
-        {
-            let mut rx = self.harness.subscribe();
-            let host_bg = host.clone();
-            let rt_bg = Arc::clone(&self.harness);
-            let handle = tokio::spawn(async move {
-                let mut recent_sessions: VecDeque<String> =
-                    VecDeque::with_capacity(RECENT_WIRE_SESSIONS_CAP);
-                loop {
-                    match rx.recv().await {
-                        Ok(ev) => {
-                            let (sid_for_tenant, embedded_tenant, topic, frame) = match ev {
-                                HarnessEvent::SessionEvent {
-                                    session_id,
-                                    tenant_id,
-                                    event,
-                                } => (
-                                    session_id.clone(),
-                                    tenant_id,
-                                    TOPIC_WIRE_SESSION_EVENT,
-                                    ServerWireFrame::SessionEvent {
-                                        session_id,
-                                        event: SessionEventDto::from(&event),
-                                    },
-                                ),
-                                HarnessEvent::StreamFrame {
-                                    session_id,
-                                    tenant_id,
-                                    frame,
-                                } => (
-                                    session_id.clone(),
-                                    tenant_id,
-                                    TOPIC_WIRE_STREAM_FRAME,
-                                    ServerWireFrame::StreamFrame {
-                                        session_id,
-                                        frame: StreamFrameDto::from(&frame),
-                                    },
-                                ),
-                                HarnessEvent::Projection {
-                                    session_id,
-                                    tenant_id,
-                                    snapshot,
-                                } => (
-                                    session_id.clone(),
-                                    tenant_id,
-                                    TOPIC_WIRE_PROJECTION,
-                                    ServerWireFrame::Projection {
-                                        session_id,
-                                        snapshot: SessionSnapshotDto::from(&snapshot),
-                                    },
-                                ),
-                            };
-                            let Ok(Some(header)) = rt_bg.read_session_header(&sid_for_tenant).await
-                            else {
-                                continue;
-                            };
-                            let tenant_id = normalize_tenant_id(&header.tenant_id);
-                            if !header.visibility.is_public()
-                                || embedded_tenant.as_deref().is_some_and(|t| {
-                                    !t.trim().is_empty() && normalize_tenant_id(t) != tenant_id
-                                })
-                            {
-                                continue;
-                            }
-                            record_recent_wire_session(&mut recent_sessions, &sid_for_tenant);
-                            let mut pub_principal = PrincipalContext::system();
-                            pub_principal.tenant_id = tenant_id;
-                            if let Ok(payload) = serde_json::to_value(&frame) {
-                                let _ =
-                                    host_bg.events_publish(&pub_principal, topic, payload).await;
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                            tracing::warn!(
-                                skipped = skipped,
-                                "agent_runtime wire bridge lagged behind HarnessEvent broadcast; resyncing active and recent session projections"
-                            );
-                            for (tenant_id, frame) in
-                                collect_lagged_wire_projections(&rt_bg, &recent_sessions).await
-                            {
-                                let mut pub_principal = PrincipalContext::system();
-                                pub_principal.tenant_id = tenant_id;
-                                if let Ok(payload) = serde_json::to_value(&frame) {
-                                    let _ = host_bg
-                                        .events_publish(
-                                            &pub_principal,
-                                            TOPIC_WIRE_PROJECTION,
-                                            payload,
-                                        )
-                                        .await;
-                                }
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            });
-            host.on_dispose_sync(move || handle.abort());
-        }
-
-        // 3. Bind active zero-copy model from Host kernel (`llm:use`) and subscribe to updates.
-        if let Some((meta, bound)) = host.model_current::<BoundModelHandle>()? {
-            self.harness.rebind_model_with_context_limit(
-                meta.provider,
-                meta.model,
-                Arc::clone(&bound.0),
-                meta.llm_intelligence,
-                meta.context_limit.map(|n| n as u64),
-            );
-        }
+        });
         {
             let harness = Arc::clone(&self.harness);
             let host_c = host.clone();
@@ -293,7 +194,7 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                     let h = Arc::clone(&harness);
                     let host_inner = host_c.clone();
                     Box::pin(async move {
-                        if !env.caller_superadmin {
+                        if !env.caller_superadmin || !host_inner.is_current() {
                             return;
                         }
                         if let Ok(Some((meta, bound))) =
@@ -319,13 +220,15 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
         }
         {
             let harness = Arc::clone(&self.harness);
+            let host_c = host.clone();
             host.events_subscribe(
                 TOPIC_SANDBOX_CONFIG_UPDATED,
                 "*",
                 Arc::new(move |env| {
                     let h = Arc::clone(&harness);
+                    let host_inner = host_c.clone();
                     Box::pin(async move {
-                        if !env.caller_superadmin {
+                        if !env.caller_superadmin || !host_inner.is_current() {
                             return;
                         }
                         if let Some(ms) = env.payload.get("timeout_ms").and_then(Value::as_u64) {
@@ -335,26 +238,34 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                 }),
             )?;
         }
-        let harness = Arc::clone(&self.harness);
-        self.workspace
-            .subscribe_with_optional_reload(
-                host,
-                Arc::new(move |roots, revision| {
-                    if let Some((primary, extra)) = roots.split_first() {
-                        harness.apply_workspace_snapshot(primary, extra, revision);
-                    } else {
-                        harness.clear_workspace_roots();
-                    }
-                }),
-            )
-            .await?;
-
-        // 4. Register EventBus Request/Reply handlers (`agent.*`).
         self.register_event_handlers(host)?;
+        self.register_http_routes(host)
+    }
+}
 
-        // 5. Register isolated HTTP routes under `/api/v1/p/agistack.agent-runtime/*`.
-        self.register_http_routes(host)?;
-
+impl AgentRuntimePlugin {
+    async fn start(&self, host: &ScopedHostApi) {
+        // New generations inherit a live permission selection. Applying defaults
+        // again here could silently undo a user's downgrade to read-only.
+        if self.wire.start(self.harness.clone()) {
+            if let Some(parsed) = host
+                .settings_get()
+                .get("preset")
+                .and_then(Value::as_str)
+                .and_then(PermissionPreset::parse)
+            {
+                self.harness.set_permission_preset(parsed);
+            }
+        }
+        if let Ok(Some((meta, bound))) = host.model_current::<BoundModelHandle>() {
+            self.harness.rebind_model_with_context_limit(
+                meta.provider,
+                meta.model,
+                Arc::clone(&bound.0),
+                meta.llm_intelligence,
+                meta.context_limit.map(|n| n as u64),
+            );
+        }
         // The first activation can be a manual enable long after boot. A
         // remount must never consume a live turn's pending input as recovery.
         self.recovery.get_or_init(|| async {
@@ -367,17 +278,12 @@ impl ZeroPrivilegePlugin for AgentRuntimePlugin {
                 Err(error) => tracing::warn!(%error, "failed to recover pending durable steers on activation"),
             }
         }).await;
-
-        Ok(())
     }
 }
 
-pub struct AgentRuntimeFactory {
-    harness: Arc<HarnessRuntime>,
-    initial_permission_preset: String,
-    workspace: Arc<dyn WorkspaceAccess>,
-    recovery: Arc<tokio::sync::OnceCell<()>>,
-}
+// All generations of this factory share the runtime's operation reservations,
+// recovery fence and sole broadcast receiver. Per-package policy stays scoped.
+pub struct AgentRuntimeFactory(AgentRuntimePlugin);
 
 impl AgentRuntimeFactory {
     pub fn new(
@@ -385,21 +291,25 @@ impl AgentRuntimeFactory {
         initial_permission_preset: String,
         workspace: Arc<dyn WorkspaceAccess>,
     ) -> Self {
-        Self {
+        Self(AgentRuntimePlugin::new(
             harness,
             initial_permission_preset,
             workspace,
-            recovery: Default::default(),
-        }
+        ))
     }
 }
 
 impl PluginFactory for AgentRuntimeFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
     fn manifest(&self) -> PluginManifestV2 {
-        AgentRuntimePlugin::build_manifest(&self.initial_permission_preset)
+        self.0.manifest()
     }
     fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
         let mut contract = self.guest_contract();
+        contract.version = base_version.into();
+        contract.runtime.parallel = base_version == "0.3.0";
         match (profile, base_version) {
             ("desktop", "0.2.1" | "0.2.2" | "0.2.3" | "0.2.4" | "0.2.5") => {
                 contract
@@ -407,7 +317,8 @@ impl PluginFactory for AgentRuntimeFactory {
                     .required
                     .retain(|cap| !execution_router::ROUTING_CAPABILITIES.contains(&cap.as_str()));
             }
-            (_, "0.2.6") => {}
+            (_, "0.2.6" | "0.3.0") => {}
+            (_, "0.2.7") => return Some(contract),
             _ => return None,
         }
         contract
@@ -420,11 +331,6 @@ impl PluginFactory for AgentRuntimeFactory {
         Some(contract)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(AgentRuntimePlugin::with_recovery(
-            Arc::clone(&self.harness),
-            self.initial_permission_preset.clone(),
-            self.workspace.clone(),
-            self.recovery.clone(),
-        ))
+        Arc::new(self.0.clone())
     }
 }

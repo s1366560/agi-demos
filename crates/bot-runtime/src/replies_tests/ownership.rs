@@ -50,6 +50,7 @@ fn takeover_only_reconciles_and_fences_late_results() {
 struct Bridge {
     key: Owner,
     live: AtomicBool,
+    online: AtomicBool,
     calls: std::sync::Mutex<Vec<String>>,
 }
 impl Bridge {
@@ -57,6 +58,7 @@ impl Bridge {
         Arc::new(Self {
             key: key.clone(),
             live: AtomicBool::new(true),
+            online: AtomicBool::new(true),
             calls: Default::default(),
         })
     }
@@ -64,6 +66,10 @@ impl Bridge {
 
 #[async_trait]
 impl Ports for Bridge {
+    fn ready(&self, _: &Caller, _: &str) -> bool {
+        self.online.load(Ordering::SeqCst)
+    }
+
     fn authorized(&self, c: &Caller, _: &str) -> bool {
         c.owner == self.key && self.live.load(Ordering::SeqCst)
     }
@@ -93,9 +99,10 @@ async fn approval_requires_supported_operation_and_nonempty_answer() {
         owner: key.clone(),
         auth: Value::Null,
     };
+    let bridge = Bridge::new(&key);
     let rt = Runtime::new(
         store::sqlite::open(std::path::Path::new(":memory:")).unwrap(),
-        Bridge::new(&key),
+        bridge.clone(),
     );
     for kind in ["question", "unrecognized", "peer"] {
         let (child, revision) = rt
@@ -135,7 +142,23 @@ async fn approval_requires_supported_operation_and_nonempty_answer() {
             assert!(rt.control(&c, cmd.clone()).await.is_err());
             cmd.action = "deny".into();
         }
-        rt.control(&c, cmd.clone()).await.unwrap();
+        cmd.operation_id = Some(id());
+        for flag in [&bridge.online, &bridge.live] {
+            flag.store(false, Ordering::SeqCst);
+            assert!(rt.control(&c, cmd.clone()).await.is_err());
+            assert_eq!(
+                rt.store.read(&key).await.unwrap().jobs[&child]
+                    .task
+                    .revision,
+                revision
+            );
+            flag.store(true, Ordering::SeqCst);
+        }
+        let saved = rt.submit_control(&c, cmd.clone()).await.unwrap();
+        bridge.online.store(false, Ordering::SeqCst);
+        assert_eq!(rt.submit_control(&c, cmd.clone()).await.unwrap(), saved);
+        bridge.online.store(true, Ordering::SeqCst);
+        cmd.operation_id = None;
         assert!(rt.control(&c, cmd).await.is_err());
     }
 }

@@ -182,9 +182,10 @@ export const hostApiClient = {
   listEventAudit: (limit = 100): Promise<EventAuditDto[]> =>
     requestJson<EventAuditDto[]>(`${API_BASE}/events/log?limit=${limit}`),
 
-  publishPluginEvent: (id: string, generation: string, req: PublishEventRequest, signal: AbortSignal) =>
+  publishPluginEvent: (id: string, generation: string, req: PublishEventRequest, signal: AbortSignal, lease?: string) =>
     requestJson<{ topic: string; delivered: number }>(`${API_BASE}/ui/plugins/${encodeURIComponent(id)}/events`, {
-      method: 'POST', signal, headers: { 'x-agistack-plugin-generation': generation }, body: JSON.stringify(req),
+      method: 'POST', signal, headers: { 'x-agistack-plugin-generation': generation,
+        ...(lease ? { 'x-agistack-ui-lease': lease } : {}) }, body: JSON.stringify(req),
     }),
 
   publishEvent: (req: PublishEventRequest): Promise<{ topic: string; delivered: number }> =>
@@ -279,6 +280,12 @@ export const hostApiClient = {
         method: 'PUT',
         body: JSON.stringify(req),
       },
+    ),
+
+  rollbackPlugin: (pluginId: string, revision: string): Promise<PluginTaskDto> =>
+    requestJson<PluginTaskDto>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/rollback/${encodeURIComponent(revision)}`,
+      { method: 'POST' },
     ),
 
   updatePlugin: (pluginId: string, req?: PluginUpdateRequestDto): Promise<PluginTaskDto> =>

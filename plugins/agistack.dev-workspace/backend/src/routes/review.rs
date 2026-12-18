@@ -105,8 +105,10 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
             "agistack.dev-workspace:read"
         };
         WorkspaceChangesService::from_snapshot(current).review(request.file.as_ref(), || {
-            host.require_capability(&principal.tenant_id, &capability)
-                .is_ok()
+            (request.file.is_none() || host.is_current())
+                && host
+                    .require_capability(&principal.tenant_id, &capability)
+                    .is_ok()
                 && host
                     .check_principal_permission(principal, permission)
                     .is_ok()

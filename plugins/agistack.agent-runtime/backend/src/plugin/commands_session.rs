@@ -101,9 +101,11 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let provider = host.clone();
             register(
                 TOPIC_AGENT_SESSION_DISTILL,
                 Arc::new(move |env| {
+                    let provider = provider.clone();
                     let rt = Arc::clone(&h);
                     Box::pin(async move {
                         let sid = env
@@ -120,8 +122,18 @@ impl AgentRuntimePlugin {
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
+                        provider.require_capability(&owner_tenant, "llm:use")?;
+                        let plan = env
+                            .payload
+                            .get("distill_plan")
+                            .filter(|_| env.source_plugin == "agistack.memory-graph")
+                            .cloned()
+                            .map(serde_json::from_value)
+                            .transpose()
+                            .map_err(|_| RuntimeError::Other("invalid distillation policy".into()))?
+                            .unwrap_or_default();
                         let outcome = rt
-                            .distill_session_memory_for_tenant(sid, &owner_tenant)
+                            .distill_session_memory_with_plan(sid, &owner_tenant, plan)
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
                         serde_json::to_value(&outcome)

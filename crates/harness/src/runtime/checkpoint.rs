@@ -8,6 +8,7 @@ use agistack_core::{
 
 /// Request identity and authority rechecked after acquiring a session actor.
 pub struct InputFence<'a> {
+    pub sender: Option<&'a agistack_runtime::SessionSender>,
     pub admission: Option<super::AgentAdmission>,
     pub message_id: &'a str,
     pub session_created_at_ms: u64,
@@ -86,5 +87,62 @@ impl ResumeCheckpoint<'_> {
             .and_then(|n| n.checked_sub(self.step - 1))
             .filter(|n| *n > 0)
             .ok_or_else(stale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{
+        approval_broker::PendingApproval,
+        tests_m2c_iter5_support::{mk_reclaim_cfg, GatedStepModel},
+        HarnessRuntime,
+    };
+    use agistack_adapters_mem::InMemorySessionPersistence;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn stale_resume_preserves_other_pending_approval() {
+        let rt = HarnessRuntime::new(
+            mk_reclaim_cfg(),
+            Arc::new(InMemorySessionPersistence::new()),
+            Arc::new(GatedStepModel::new(None, None)),
+        )
+        .into_arc();
+        rt.create_session_header("s", None, None, None)
+            .await
+            .unwrap();
+        let header = rt.verify_session_tenant("s", "default").await.unwrap();
+        let pending = PendingApproval {
+            session_id: "s".into(),
+            call_id: "id".into(),
+            tool_name: "write".into(),
+            kind: "tool_approval".into(),
+            reason: String::new(),
+            raw_arguments: "{}".into(),
+            options: vec![],
+            created_at_ms: 91,
+        };
+        rt.approvals.record_pending(pending.clone());
+        let fence = InputFence {
+            sender: None,
+            admission: None,
+            message_id: "op-resume",
+            session_created_at_ms: header.created_at_ms,
+            authorized: &|| true,
+        };
+        let checkpoint = ResumeCheckpoint {
+            parent_message: "op-parent",
+            tail: 1,
+            turn: 1,
+            step: 1,
+            revision: 1,
+            upgrade: None,
+        };
+        assert!(rt
+            .resume_operation_for_tenant("s", "default", None, fence, checkpoint)
+            .await
+            .is_err());
+        assert_eq!(rt.list_pending_approvals("s"), vec![pending]);
     }
 }

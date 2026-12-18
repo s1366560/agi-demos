@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.deliverables"
 name = "Changes & Deliverables"
-version = "0.2.4"
+version = "0.3.0"
 description = "Git workspace diff/revert inspector and structured agent deliverable cards."
 category = "developer-tools"
 keywords = ["git", "diff", "deliverables", "changes", "review"]
@@ -12,6 +12,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 

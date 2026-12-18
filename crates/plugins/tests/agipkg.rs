@@ -95,6 +95,235 @@ async fn install(pm: &Arc<PluginManager>, file: &Path, risk: bool) -> PluginTask
     pm.tasks().wait_for(&task.id, 10000).await.unwrap()
 }
 
+async fn trusted_installation(root: &Path) -> (Arc<PluginManager>, PluginManifestV2) {
+    let pm = manager(root, "cloud");
+    let key = root.join("publisher.key");
+    keygen(&key).unwrap();
+    fs::write(
+        root.join("profiles/cloud/trusted_publishers.json"),
+        json!([fs::read_to_string(key.with_extension("pub"))
+            .unwrap()
+            .trim()])
+        .to_string(),
+    )
+    .unwrap();
+    let mut manifest = PluginManifestV2::new(ID, "Signed", "1.0.0", PluginRuntimeKind::Declarative);
+    manifest.permissions.required = vec!["event:publish:demo.*".into()];
+    let archive = publish(root, &manifest);
+    let done = install(&pm, &archive, false).await;
+    assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+    (pm, manifest)
+}
+
+fn publish(root: &Path, manifest: &PluginManifestV2) -> PathBuf {
+    let stage = root.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(
+        stage.join("agistack-plugin.json"),
+        serde_json::to_vec(manifest).unwrap(),
+    )
+    .unwrap();
+    let archive = root.join("current.agipkg");
+    pack(&stage, &archive).unwrap();
+    sign(&archive, &root.join("publisher.key")).unwrap();
+    archive
+}
+
+#[tokio::test]
+async fn replacement_intersects_previous_grants_with_new_declarations_even_after_reboot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (pm, mut next) = trusted_installation(root).await;
+    next.version = "2.0.0".into();
+    next.permissions.required = vec![
+        "event:publish:demo.changed".into(),
+        "storage:journal:self".into(),
+    ];
+    publish(root, &next);
+    let task = pm.enqueue_update(ID).unwrap();
+    let result = pm.tasks().wait_for(&task.id, 10000).await.unwrap();
+    assert_eq!(result.status, PluginTaskStatus::Done, "{result:?}");
+    let expected = ["event:publish:demo.changed"];
+    assert_eq!(pm.kernel().permissions().plugin_grants(ID), expected);
+    pm.kernel().dispose().await;
+    let restarted = manager(root, "cloud");
+    restarted.bootstrap_all(&[]).await;
+    assert!(restarted.runtime().plugin_registry().is_active(ID));
+    assert_eq!(restarted.kernel().permissions().plugin_grants(ID), expected);
+}
+
+#[tokio::test]
+async fn repairing_an_unreadable_install_does_not_inherit_new_default_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (pm, mut next) = trusted_installation(root).await;
+    pm.kernel().dispose().await;
+    let installed = root.join("profiles/cloud/installed").join(ID);
+    fs::write(installed.join("agistack-plugin.json"), b"invalid").unwrap();
+    let restarted = manager(root, "cloud");
+    restarted.bootstrap_all(&[]).await;
+    assert!(!restarted.runtime().plugin_registry().is_active(ID));
+    next.version = "2.0.0".into();
+    next.permissions.required = vec!["storage:journal:self".into()];
+    let result = install(&restarted, &publish(root, &next), false).await;
+    assert_eq!(result.status, PluginTaskStatus::Done, "{result:?}");
+    assert!(restarted
+        .kernel()
+        .permissions()
+        .plugin_grants(ID)
+        .is_empty());
+}
+
+#[tokio::test]
+async fn replacement_preserves_disabled_row_and_revocations_even_via_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (pm, mut next) = trusted_installation(root).await;
+    pm.toggle_plugin(ID, false, false).await.unwrap();
+    pm.update_plugin_permissions(ID, vec![]).await.unwrap();
+    next.permissions
+        .required
+        .push("storage:journal:self".into());
+    let file = publish(root, &next);
+    let done = install(&pm, &file, false).await;
+    assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+    let row = pm.list_plugins().await.pop().unwrap();
+    assert!(!row.enabled);
+    assert_eq!(row.permissions_required, next.permissions.required);
+    assert!(row.permissions_granted.is_empty());
+    pm.toggle_plugin(ID, true, false).await.unwrap();
+    assert!(pm.kernel().permissions().plugin_grants(ID).is_empty());
+}
+
+#[tokio::test]
+async fn queued_update_keeps_a_later_disable_revocation_and_config_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (pm, mut next) = trusted_installation(root).await;
+    next.version = "2.0.0".into();
+    publish(root, &next);
+
+    // Block the FIFO ahead of this update without depending on download speed.
+    let (release, ready) = tokio::sync::oneshot::channel();
+    pm.tasks()
+        .enqueue(
+            agistack_plugins::PluginTaskKind::Install,
+            "demo.other",
+            "test",
+            move |_| async {
+                ready.await.unwrap();
+                Ok(agistack_plugins::TaskCompletion::default())
+            },
+        )
+        .unwrap();
+    let queued = pm.enqueue_update(ID).unwrap();
+    pm.toggle_plugin(ID, false, false).await.unwrap();
+    pm.update_plugin_permissions(ID, vec![]).await.unwrap();
+    let edited = json!({"limit": 7});
+    pm.update_plugin_config(ID, edited.clone()).await.unwrap();
+    release.send(()).unwrap();
+    let done = pm.tasks().wait_for(&queued.id, 10000).await.unwrap();
+    assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+    assert!(!done.needs_reload && !done.needs_restart);
+    assert!(!pm.runtime().plugin_registry().is_active(ID));
+    pm.kernel().dispose().await;
+    let rebooted = manager(root, "cloud");
+    rebooted.bootstrap_all(&[]).await;
+    let row = rebooted.list_plugins().await.pop().unwrap();
+    assert_eq!(row.version, "2.0.0");
+    assert!(!row.enabled);
+    assert!(row.permissions_granted.is_empty());
+    assert_eq!(rebooted.get_plugin_config(ID).await.unwrap(), edited);
+}
+
+#[tokio::test]
+async fn replacement_rejects_new_unsatisfied_dependencies_without_mounting_disabled_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (pm, mut next) = trusted_installation(root).await;
+    pm.toggle_plugin(ID, false, false).await.unwrap();
+    next.version = "2.0.0".into();
+    next.dependencies
+        .push(agistack_runtime::PluginDependencySpec {
+            target: "demo.unavailable".into(),
+            optional: false,
+            version_range: None,
+        });
+    let file = publish(root, &next);
+    assert_eq!(
+        install(&pm, &file, false).await.status,
+        PluginTaskStatus::Failed
+    );
+    let row = pm.list_plugins().await.pop().unwrap();
+    assert!(!row.enabled);
+    assert_eq!(row.version, "1.0.0");
+}
+
+#[tokio::test]
+async fn replacement_rejects_incompatible_settings_before_switching_any_row() {
+    for enabled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (pm, mut next) = trusted_installation(root).await;
+        let settings = json!({"limit": 654321});
+        pm.update_plugin_config(ID, settings.clone()).await.unwrap();
+        if !enabled {
+            pm.toggle_plugin(ID, false, false).await.unwrap();
+        }
+        next.version = "2.0.0".into();
+        next.settings.defaults = json!({"limit": 1});
+        next.settings.schema = Some(json!({
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "maximum": 10}}
+        }));
+        let file = publish(root, &next);
+        let result = install(&pm, &file, false).await;
+        assert_eq!(result.status, PluginTaskStatus::Failed);
+        assert_eq!(
+            result.error.as_deref(),
+            Some("saved settings incompatible with replacement package")
+        );
+        let row = pm.list_plugins().await.pop().unwrap();
+        assert_eq!(row.version, "1.0.0");
+        assert_eq!(row.enabled, enabled);
+        assert_eq!(pm.runtime().plugin_registry().is_active(ID), enabled);
+        assert_eq!(pm.get_plugin_config(ID).await.unwrap(), settings);
+    }
+}
+
+#[tokio::test]
+async fn replacement_in_safe_mode_cannot_bypass_the_boot_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (original, mut next) = trusted_installation(root).await;
+    original.kernel().dispose().await;
+    let pm = manager(root, "cloud");
+    pm.bootstrap_with_options(
+        &[],
+        agistack_plugins::PluginBootstrapOptions {
+            disable_external_plugins: true,
+        },
+    )
+    .await;
+    next.version = "2.0.0".into();
+    let file = publish(root, &next);
+    assert!(pm
+        .enqueue_install(PluginInstallRequest {
+            spec: file.display().to_string(),
+            allow_incompatible: false,
+            accept_risk: false,
+            risk_reason: None,
+        })
+        .is_err());
+    assert!(pm.enqueue_update(ID).is_err());
+    assert!(!pm.runtime().plugin_registry().is_active(ID));
+    let restarted = manager(root, "cloud");
+    restarted.bootstrap_all(&[]).await;
+    let row = restarted.list_plugins().await.pop().unwrap();
+    assert!(row.enabled);
+    assert_eq!(row.version, "1.0.0");
+}
+
 #[tokio::test]
 async fn cloud_refuses_implicit_trust_and_keeps_verified_install_on_downgrade() {
     let tmp = tempfile::tempdir().unwrap();
@@ -305,3 +534,6 @@ async fn new_raw_production_install_is_refused_but_existing_legacy_bytes_can_mig
     pm.bootstrap_all(&[]).await;
     assert!(!pm.runtime().plugin_registry().is_active(ID));
 }
+
+#[path = "agipkg/parallel.rs"]
+mod parallel;

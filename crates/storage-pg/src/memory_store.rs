@@ -136,105 +136,11 @@ impl MemoryRepository for PgMemoryStore {
     async fn close_write_admission(&self) {}
 
     async fn save(&self, memory: Memory) -> CoreResult<Memory> {
-        let tenant_id = self.effective_write_tenant().to_string();
-        let payload = serde_json::to_value(&memory)
-            .map_err(|e| CoreError::Storage(format!("serialize memory: {e}")))?;
-        let now_ms = now_epoch_ms();
-        let updated_at_ms = memory.created_at_ms.max(now_ms);
-        let plan = classify_save_embedding(memory.embedding.as_deref());
-        let clear_embedding = matches!(plan, SaveEmbeddingPlan::Clear);
-        let embedding_bind: Option<&[f32]> = match plan {
-            SaveEmbeddingPlan::Set(emb) => Some(emb),
-            SaveEmbeddingPlan::Clear | SaveEmbeddingPlan::Preserve => None,
-        };
+        self.persist(memory, None).await
+    }
 
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| CoreError::Storage(format!("pg save memory tx begin: {e}")))?;
-
-        sqlx::query(SAVE_MEMORY_UPSERT_SQL)
-            .bind(&memory.id)
-            .bind(&tenant_id)
-            .bind(&memory.project_id)
-            .bind(&memory.title)
-            .bind(&memory.content)
-            .bind(payload)
-            .bind(embedding_bind)
-            .bind(memory.created_at_ms)
-            .bind(updated_at_ms)
-            .bind(clear_embedding)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| CoreError::Storage(format!("pg save memory: {e}")))?;
-
-        match plan {
-            SaveEmbeddingPlan::Clear => {
-                sqlx::query(CLEAR_MEMORY_VECTOR_SQL)
-                    .bind(&tenant_id)
-                    .bind(&memory.id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| CoreError::Storage(format!("pg clear memory vector: {e}")))?;
-            }
-            SaveEmbeddingPlan::Set(emb) => {
-                sqlx::query(DELETE_STALE_PROJECT_VECTOR_SQL)
-                    .bind(&tenant_id)
-                    .bind(&memory.id)
-                    .bind(&memory.project_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| {
-                        CoreError::Storage(format!("pg prune stale memory vector: {e}"))
-                    })?;
-
-                let dims = i32::try_from(emb.len()).unwrap_or(0);
-                sqlx::query(
-                    "INSERT INTO memory_vectors
-                     (tenant_id, project_id, item_id, dimensions, embedding, updated_at_ms)
-                     VALUES ($1, $2, $3, $4, $5, $6)
-                     ON CONFLICT (tenant_id, project_id, item_id) DO UPDATE SET
-                       dimensions = EXCLUDED.dimensions,
-                       embedding = EXCLUDED.embedding,
-                       updated_at_ms = EXCLUDED.updated_at_ms",
-                )
-                .bind(&tenant_id)
-                .bind(&memory.project_id)
-                .bind(&memory.id)
-                .bind(dims)
-                .bind(emb)
-                .bind(updated_at_ms)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| CoreError::Storage(format!("pg sync memory vector: {e}")))?;
-            }
-            SaveEmbeddingPlan::Preserve => {
-                sqlx::query(MOVE_MEMORY_VECTOR_PROJECT_SQL)
-                    .bind(&tenant_id)
-                    .bind(&memory.project_id)
-                    .bind(updated_at_ms)
-                    .bind(&memory.id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| CoreError::Storage(format!("pg move memory vector: {e}")))?;
-
-                sqlx::query(DELETE_STALE_PROJECT_VECTOR_SQL)
-                    .bind(&tenant_id)
-                    .bind(&memory.id)
-                    .bind(&memory.project_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| {
-                        CoreError::Storage(format!("pg prune moved memory vector: {e}"))
-                    })?;
-            }
-        }
-
-        tx.commit()
-            .await
-            .map_err(|e| CoreError::Storage(format!("pg save memory commit: {e}")))?;
-        Ok(memory)
+    async fn save_for_index(&self, memory: Memory, revision: &str) -> CoreResult<Memory> {
+        self.persist(memory, Some(revision)).await
     }
 
     async fn find_by_id(&self, id: &str) -> CoreResult<Option<Memory>> {
@@ -427,31 +333,22 @@ impl MemoryRepository for PgMemoryStore {
             .await
             .map_err(|e| CoreError::Storage(format!("pg delete memory tx begin: {e}")))?;
 
-        let deleted = if let Some(ref scope) = self.tenant_scope {
-            sqlx::query("DELETE FROM memory_vectors WHERE tenant_id = $1 AND item_id = $2")
-                .bind(scope)
+        // Take the body lock before its vector, matching the index writer.
+        let deleted =
+            sqlx::query("DELETE FROM memories WHERE ($1::text IS NULL OR tenant_id=$1) AND id=$2")
+                .bind(self.tenant_scope.as_deref())
                 .bind(id)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| CoreError::Storage(format!("pg delete memory vector: {e}")))?;
-            sqlx::query("DELETE FROM memories WHERE tenant_id = $1 AND id = $2")
-                .bind(scope)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| CoreError::Storage(format!("pg delete memory: {e}")))?
-        } else {
-            sqlx::query("DELETE FROM memory_vectors WHERE item_id = $1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| CoreError::Storage(format!("pg delete memory vector: {e}")))?;
-            sqlx::query("DELETE FROM memories WHERE id = $1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| CoreError::Storage(format!("pg delete memory: {e}")))?
-        };
+                .map_err(|e| CoreError::Storage(format!("pg delete memory: {e}")))?;
+        sqlx::query(
+            "DELETE FROM memory_vectors WHERE ($1::text IS NULL OR tenant_id=$1) AND item_id=$2",
+        )
+        .bind(self.tenant_scope.as_deref())
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg delete memory vector: {e}")))?;
 
         tx.commit()
             .await
@@ -462,6 +359,34 @@ impl MemoryRepository for PgMemoryStore {
 
 #[async_trait]
 impl VectorIndexPort for PgMemoryStore {
+    async fn upsert_if_current(
+        &self,
+        project_id: &str,
+        id: &str,
+        revision: &str,
+        vector: &[f32],
+    ) -> CoreResult<bool> {
+        let dims = i32::try_from(vector.len())
+            .map_err(|_| CoreError::Vector("invalid dimensions".into()))?;
+        let result=sqlx::query(
+            "WITH current_body AS (
+                UPDATE memories SET embedding=$5
+                WHERE tenant_id=$1 AND project_id=$2 AND id=$3
+                 AND payload_json->>'_memory_revision'=$4
+                 AND payload_json->>'status'='active'
+                RETURNING tenant_id, project_id, id
+             )
+             INSERT INTO memory_vectors(tenant_id,project_id,item_id,dimensions,embedding,updated_at_ms)
+             SELECT tenant_id,project_id,id,$6,$5,$7 FROM current_body
+             ON CONFLICT(tenant_id,project_id,item_id) DO UPDATE SET
+                dimensions=EXCLUDED.dimensions, embedding=EXCLUDED.embedding,
+                updated_at_ms=EXCLUDED.updated_at_ms")
+            .bind(self.effective_write_tenant()).bind(project_id).bind(id).bind(revision)
+            .bind(vector).bind(dims).bind(now_epoch_ms()).execute(&self.pool).await
+            .map_err(|e|CoreError::Vector(format!("pg conditional vector: {e}")))?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn upsert(&self, project_id: &str, id: &str, vector: &[f32]) -> CoreResult<()> {
         let tenant_id = self.effective_write_tenant();
         let dims = i32::try_from(vector.len())
@@ -595,5 +520,134 @@ impl VectorIndexPort for PgMemoryStore {
             .await;
         }
         Ok(())
+    }
+}
+
+impl PgMemoryStore {
+    async fn persist(&self, memory: Memory, revision: Option<&str>) -> CoreResult<Memory> {
+        let tenant_id = self.effective_write_tenant().to_string();
+        let mut payload = serde_json::to_value(&memory)
+            .map_err(|e| CoreError::Storage(format!("serialize memory: {e}")))?;
+        if let Some(token) = revision {
+            payload["_memory_revision"] = serde_json::Value::String(token.into());
+        }
+        let now_ms = now_epoch_ms();
+        let updated_at_ms = memory.created_at_ms.max(now_ms);
+        let mut plan = classify_save_embedding(memory.embedding.as_deref());
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg save memory tx begin: {e}")))?;
+
+        // A preserve-only move retains its vector. Replacing a stamped
+        // body or changing indexed text invalidates the previous vector.
+        if plan == SaveEmbeddingPlan::Preserve {
+            let prior: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT payload_json FROM memories WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+            )
+            .bind(&tenant_id)
+            .bind(&memory.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg verify memory revision: {e}")))?;
+            if revision.is_some()
+                || prior.is_some_and(|v| {
+                    v.get("_memory_revision").is_some()
+                        || ["title", "content", "status", "version"]
+                            .iter()
+                            .any(|k| v[*k] != payload[*k])
+                })
+            {
+                plan = SaveEmbeddingPlan::Clear;
+            }
+        }
+        let clear_embedding = matches!(plan, SaveEmbeddingPlan::Clear);
+        let embedding_bind: Option<&[f32]> = match plan {
+            SaveEmbeddingPlan::Set(emb) => Some(emb),
+            SaveEmbeddingPlan::Clear | SaveEmbeddingPlan::Preserve => None,
+        };
+
+        sqlx::query(SAVE_MEMORY_UPSERT_SQL)
+            .bind(&memory.id)
+            .bind(&tenant_id)
+            .bind(&memory.project_id)
+            .bind(&memory.title)
+            .bind(&memory.content)
+            .bind(payload)
+            .bind(embedding_bind)
+            .bind(memory.created_at_ms)
+            .bind(updated_at_ms)
+            .bind(clear_embedding)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg save memory: {e}")))?;
+
+        match plan {
+            SaveEmbeddingPlan::Clear => {
+                sqlx::query(CLEAR_MEMORY_VECTOR_SQL)
+                    .bind(&tenant_id)
+                    .bind(&memory.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| CoreError::Storage(format!("pg clear memory vector: {e}")))?;
+            }
+            SaveEmbeddingPlan::Set(emb) => {
+                sqlx::query(DELETE_STALE_PROJECT_VECTOR_SQL)
+                    .bind(&tenant_id)
+                    .bind(&memory.id)
+                    .bind(&memory.project_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| {
+                        CoreError::Storage(format!("pg prune stale memory vector: {e}"))
+                    })?;
+
+                let dims = i32::try_from(emb.len()).unwrap_or(0);
+                sqlx::query(
+                    "INSERT INTO memory_vectors
+                     (tenant_id, project_id, item_id, dimensions, embedding, updated_at_ms)
+                     VALUES ($1, $2, $3, $4, $5, $6)
+                     ON CONFLICT (tenant_id, project_id, item_id) DO UPDATE SET
+                       dimensions = EXCLUDED.dimensions,
+                       embedding = EXCLUDED.embedding,
+                       updated_at_ms = EXCLUDED.updated_at_ms",
+                )
+                .bind(&tenant_id)
+                .bind(&memory.project_id)
+                .bind(&memory.id)
+                .bind(dims)
+                .bind(emb)
+                .bind(updated_at_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg sync memory vector: {e}")))?;
+            }
+            SaveEmbeddingPlan::Preserve => {
+                sqlx::query(MOVE_MEMORY_VECTOR_PROJECT_SQL)
+                    .bind(&tenant_id)
+                    .bind(&memory.project_id)
+                    .bind(updated_at_ms)
+                    .bind(&memory.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| CoreError::Storage(format!("pg move memory vector: {e}")))?;
+
+                sqlx::query(DELETE_STALE_PROJECT_VECTOR_SQL)
+                    .bind(&tenant_id)
+                    .bind(&memory.id)
+                    .bind(&memory.project_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| {
+                        CoreError::Storage(format!("pg prune moved memory vector: {e}"))
+                    })?;
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg save memory commit: {e}")))?;
+        Ok(memory)
     }
 }

@@ -18,6 +18,10 @@ pub const TOPIC: &str = "bot.agent.v1";
 #[derive(Clone, Copy)]
 pub struct AgentBridge;
 
+pub fn shared_factory() -> impl PluginFactory {
+    agistack_bot_bridge::shared_factory(AgentBridge)
+}
+
 impl PluginFactory for AgentBridge {
     fn manifest(&self) -> PluginManifestV2 {
         crate::manifest()
@@ -44,6 +48,24 @@ impl Transport for AgentBridge {
     }
     fn permission(&self) -> &'static str {
         "agistack.agent-runtime:write"
+    }
+
+    fn check_permission(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<()> {
+        if host.has_stream_policy() || host.has_published_replacement() {
+            return host.check_provider_permission(
+                p,
+                internal::PROVIDER,
+                self.permission(),
+                "agent.command.send_message",
+            );
+        }
+        host.check_principal_permission(p, self.permission())
+    }
+
+    fn authorize(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<()> {
+        // The bridge must remain capable of forwarding an explicit outcome.
+        // Losing this grant while a turn is paused invalidates that channel.
+        host.require_capability(&p.tenant_id, "event:request:agent.command.resolve_approval")
     }
 
     fn dependency(&self) -> Option<&'static str> {

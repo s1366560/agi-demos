@@ -36,6 +36,8 @@ pub(super) struct ScheduleOwnerMeta {
     pub(super) tenant_wide: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_id: Option<String>,
+    #[serde(default)]
+    session_created_at_ms: Option<u64>,
 }
 
 impl ScheduleOwnerMeta {
@@ -145,9 +147,18 @@ fn principal_from_envelope(env: &EventEnvelope) -> PrincipalContext {
 }
 
 pub(super) async fn save_schedule_owners(
+    schedules: &ScheduleService,
     host: &ScopedHostApi,
     map: &BTreeMap<String, ScheduleOwnerMeta>,
+    tenant: &str,
 ) -> RuntimeResult<()> {
+    if schedules.ledger.is_some() {
+        return if schedules.persist(map, host, tenant, None).await? {
+            Ok(())
+        } else {
+            Err(authority::conflict())
+        };
+    }
     let val = serde_json::to_value(map).map_err(|error| RuntimeError::Other(error.to_string()))?;
     host.storage_set("default", SCHEDULE_OWNERS_KEY, val).await
 }
@@ -157,6 +168,16 @@ pub(super) async fn hydrate_schedule_owners(
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
 ) -> RuntimeResult<()> {
+    if let Some(ledger) = &schedules.ledger {
+        host.require_capability(ledger::system_scope(host), "storage:kv:self")?;
+        if let Some((_, raw)) = ledger.load().await? {
+            ledger::State::decode(&raw)?;
+            return Ok(());
+        }
+        if ledger.shared() {
+            return Ok(());
+        }
+    }
     if let Some(val) = host.storage_get("default", SCHEDULE_OWNERS_KEY).await? {
         let loaded: BTreeMap<String, ScheduleOwnerMeta> = serde_json::from_value(val)
             .map_err(|_| RuntimeError::Other("invalid schedule owners".into()))?;
@@ -192,6 +213,14 @@ pub(super) async fn purge_session_schedules(
     sid: &str,
     deleted_tenant: &str,
 ) {
+    if schedules.ledger.is_some() {
+        schedules
+            .tombstone(owners, host, deleted_tenant, |_, meta| {
+                should_purge_session_schedule(meta, sid, deleted_tenant)
+            })
+            .await;
+        return;
+    }
     let mut guard = owners.lock().await;
     let mut to_purge = Vec::new();
     for (id, meta) in guard.iter_mut() {
@@ -204,7 +233,7 @@ pub(super) async fn purge_session_schedules(
         let _ = schedules.purge_schedule(sid, id);
     }
     if !to_purge.is_empty() {
-        let _ = save_schedule_owners(host, &guard).await;
+        let _ = save_schedule_owners(schedules, host, &guard, deleted_tenant).await;
     }
 }
 
@@ -219,6 +248,14 @@ pub(super) async fn rollback_schedule(
     schedule_id: &str,
     owner_tenant: &str,
 ) {
+    if schedules.ledger.is_some() {
+        schedules
+            .tombstone(owners, host, owner_tenant, |id, meta| {
+                id == schedule_id && should_purge_session_schedule(meta, scope_id, owner_tenant)
+            })
+            .await;
+        return;
+    }
     let mut guard = owners.lock().await;
     if let Some(meta) = guard.get_mut(schedule_id) {
         meta.purged = true;
@@ -231,11 +268,12 @@ pub(super) async fn rollback_schedule(
                 purged: true,
                 tenant_wide: Some(false),
                 legacy_id: None,
+                session_created_at_ms: None,
             },
         );
     }
     let _ = schedules.purge_schedule(scope_id, schedule_id);
-    let _ = save_schedule_owners(host, &guard).await;
+    let _ = save_schedule_owners(schedules, host, &guard, owner_tenant).await;
 }
 
 async fn create_and_record_schedule(
@@ -257,6 +295,7 @@ async fn create_and_record_schedule(
             purged: false,
             tenant_wide: Some(tenant_wide),
             legacy_id: None,
+            session_created_at_ms: None,
         },
         payload,
     )
@@ -267,7 +306,7 @@ async fn insert_owned(
     schedules: &ScheduleService,
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
-    meta: ScheduleOwnerMeta,
+    mut meta: ScheduleOwnerMeta,
     payload: Value,
 ) -> Result<agistack_core::ports::ScheduledTriggerInfo, String> {
     let mut guard = owners.lock().await;
@@ -289,12 +328,31 @@ async fn insert_owned(
         }
     }
     let scope = meta.scope_id.clone();
+    if schedules.ledger.is_some() && !meta.is_tenant_wide() {
+        meta.session_created_at_ms = Some(
+            worker::session_stamp(host, &worker::principal(&meta.owner_tenant_id), &scope)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let payload = crate::policy::evaluate(
+        host,
+        &worker::principal(&meta.owner_tenant_id),
+        "schedule.create",
+        crate::policy::schedule_input(payload),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !payload["spec"].is_object() {
+        return Err("invalid schedule policy response".into());
+    }
     let info = schedules
         .create_schedule(&scope, payload)
         .await
         .map_err(|e| e.to_string())?;
+    let target = meta.owner_tenant_id.clone();
     guard.insert(info.id.clone(), meta);
-    if let Err(error) = save_schedule_owners(host, &guard).await {
+    if let Err(error) = save_schedule_owners(schedules, host, &guard, &target).await {
         guard.remove(&info.id);
         let _ = schedules.purge_schedule(&scope, &info.id);
         return Err(error.to_string());
@@ -339,6 +397,8 @@ pub(super) async fn handle_schedule_tool(
     sid: &str,
     args: Value,
 ) -> RuntimeResult<String> {
+    let (mut snapshot, local_owners) = schedules.view(owners, host, &env.tenant_id).await?;
+    let (schedules, owners) = (&mut snapshot, &local_owners);
     let caller_tenant = normalize_tenant_id(&env.tenant_id);
     match name {
         "schedule_list" => {
@@ -377,10 +437,7 @@ pub(super) async fn handle_schedule_tool(
                     "cross-tenant or unowned cancel denied for schedule '{schedule_id}'"
                 )));
             }
-            let cancelled = schedules
-                .cancel_schedule(sid, schedule_id)
-                .await
-                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+            let cancelled = schedules.cancel(&guard, host, sid, schedule_id).await?;
             Ok(json!({ "cancelled": cancelled }).to_string())
         }
         "schedule_create" => {
@@ -514,9 +571,11 @@ fn superadmin_schedule_visible(
     }
 }
 
+pub(crate) mod authority;
 mod delivery;
 pub(super) mod shared;
 use agistack_plugin_sdk::native::journal::ScopedJournal;
+pub(crate) mod ledger;
 pub(super) mod legacy;
 mod list;
 pub(super) use list::handle_list_schedules;
@@ -562,6 +621,19 @@ pub(super) async fn handle_create_schedule(
             Err(_) => PluginHttpResponse::error(503, "schedule unavailable"),
         };
     }
+    let (schedules, owners) = match schedules
+        .http_view(&owners, &host, &req.principal.tenant_id)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if host
+        .require_capability(&owner_tenant, "storage:kv:self")
+        .is_err()
+    {
+        return PluginHttpResponse::error(403, "schedule access denied");
+    }
     let created = match create_and_record_schedule(
         &schedules,
         &owners,
@@ -574,6 +646,9 @@ pub(super) async fn handle_create_schedule(
     .await
     {
         Ok(c) => c,
+        Err(e) if e == authority::conflict().to_string() => {
+            return PluginHttpResponse::error(409, e)
+        }
         Err(e) => return PluginHttpResponse::error(400, e),
     };
     if is_session_scoped {
@@ -619,8 +694,21 @@ pub(super) async fn handle_delete_schedule(
         }
     }
     let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
+    let (mut schedules, owners) = match schedules
+        .http_view(&owners, &host, &req.principal.tenant_id)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let meta = owners.lock().await.get(id).cloned();
     let scope = if let Some(m) = meta {
+        if host
+            .require_capability(&m.owner_tenant_id, "storage:kv:self")
+            .is_err()
+        {
+            return PluginHttpResponse::error(403, "schedule access denied");
+        }
         if !req.principal.is_platform_superadmin()
             && normalize_tenant_id(&m.owner_tenant_id) != caller_tenant
         {
@@ -677,99 +765,18 @@ pub(super) async fn handle_delete_schedule(
         }
         return PluginHttpResponse::ok_json(&json!({ "id": id, "cancelled": false }));
     };
-    match schedules.cancel_schedule(&scope, id).await {
+    let guard = owners.lock().await;
+    match schedules.cancel(&guard, &host, &scope, id).await {
         Ok(cancelled) => PluginHttpResponse::ok_json(&json!({ "id": id, "cancelled": cancelled })),
-        Err(e) => PluginHttpResponse::error(400, e.to_string()),
+        Err(e) if e.to_string() == authority::conflict().to_string() => {
+            PluginHttpResponse::error(409, e.to_string())
+        }
+        Err(e) => PluginHttpResponse::error(503, e.to_string()),
     }
 }
 
-pub(super) fn spawn_scheduler_loop(
-    schedules: ScheduleService,
-    owners: ScheduleOwnersMap,
-    host: &ScopedHostApi,
-) {
-    let host_bg = host.clone();
-    let interval_secs = host
-        .settings_get()
-        .get("poll_interval_secs")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .clamp(1, 300);
-    if host
-        .journal("agistack.orchestration:write")
-        .is_ok_and(|j| j.shared_scheduling())
-    {
-        shared::spawn(host, interval_secs);
-        // Never race a stale SQLite snapshot against a shared owner.
-        return;
-    }
-    let handle = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-        let mut workers = tokio::task::JoinSet::new();
-        let mut active = std::collections::HashMap::new();
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            while let Some(result) = workers.try_join_next_with_id() {
-                let task_id = match result {
-                    Ok((id, ())) => id,
-                    Err(err) => err.id(),
-                };
-                active.remove(&task_id);
-            }
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            for item in schedules.due_schedules(now_ms) {
-                if active.len() >= 32 {
-                    break;
-                }
-                if active.values().any(|id| id == &item.id) {
-                    continue;
-                }
-                let (owner_tenant, tenant_wide) = {
-                    let guard = owners.lock().await;
-                    match guard.get(&item.id) {
-                        Some(m)
-                            if !m.purged
-                                && !m.owner_tenant_id.trim().is_empty()
-                                && m.scope_id == item.scope_id =>
-                        {
-                            (normalize_tenant_id(&m.owner_tenant_id), m.is_tenant_wide())
-                        }
-                        // Legacy or partially committed schedules remain quarantined.
-                        _ => continue,
-                    }
-                };
-                let principal = PrincipalContext {
-                    tenant_id: owner_tenant,
-                    user_id: "scheduler".into(),
-                    email: String::new(),
-                    role: "member".into(),
-                    permissions: BTreeSet::from([
-                        "agistack.agent-runtime:read".into(),
-                        "agistack.agent-runtime:write".into(),
-                    ]),
-                    auth_method: "schedule".into(),
-                };
-                let schedules = schedules.clone();
-                let host_bg = host_bg.clone();
-                let schedule_id = item.id.clone();
-                let worker = workers.spawn(async move {
-                    if !tenant_wide
-                        && !authorize_session_via_bus(&host_bg, &principal, &item.scope_id)
-                            .await
-                            .is_ok_and(|owner| owner == principal.tenant_id)
-                    {
-                        return;
-                    }
-                    delivery::send(&host_bg, &schedules, &principal, tenant_wide, item, now_ms)
-                        .await;
-                });
-                active.insert(worker.id(), schedule_id);
-            }
-        }
-    });
-    host.on_dispose_sync(move || handle.abort());
-}
+mod worker;
+pub(super) use worker::spawn_scheduler_loop;
 
 #[cfg(test)]
 mod tests;

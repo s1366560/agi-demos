@@ -614,3 +614,164 @@ fn model_bind_fails_closed_after_plugin_dispose() {
         );
     });
 }
+
+#[test]
+fn admission_pins_model_and_publication_never_activates_discarded_effects() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Owner(&'static str, Arc<AtomicUsize>);
+    #[async_trait]
+    impl ZeroPrivilegePlugin for Owner {
+        fn manifest(&self) -> PluginManifestV2 {
+            ModelBinderPlugin { grant_bind: true }.manifest()
+        }
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            let count = self.1.clone();
+            let live = host.clone();
+            host.on_published(move || async move {
+                assert!(live.is_current());
+                count.fetch_add(1, Ordering::SeqCst);
+            })?;
+            host.model_bind(
+                "demo",
+                self.0,
+                true,
+                None,
+                Arc::new(DummyModelHandle(self.0)),
+            )
+        }
+    }
+    futures::executor::block_on(async {
+        let host = HostKernel::new("test");
+        let count = Arc::new(AtomicUsize::new(0));
+        let mount = |name| host.mount_plugin(Arc::new(Owner(name, count.clone())), None, None);
+        mount("one").await.unwrap();
+        let p = PrincipalContext::local_desktop();
+        let first = host.events().bind_execution(host.scope(), &p).unwrap();
+        let selected = || {
+            host.execution_model_handle::<DummyModelHandle>()
+                .unwrap()
+                .1
+                 .0
+        };
+        for version in ["invalid", "two"] {
+            let batch = host.defer_lifecycle(["demo.binder"].into_iter()).unwrap();
+            batch.preserve_executions("demo.binder").unwrap();
+            batch
+                .view()
+                .run(async {
+                    host.unload_plugin("demo.binder", false).await.unwrap();
+                    mount(version).await.unwrap();
+                })
+                .await;
+            assert_eq!(selected(), "one");
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            if version == "invalid" {
+                batch.rollback().await;
+            } else {
+                batch.commit().await;
+            }
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(selected(), "two");
+        assert_eq!(first.run(async { selected() }).await, "one");
+        host.unload_plugin("demo.binder", false).await.unwrap();
+        assert!(first
+            .run(async { host.execution_model_handle::<DummyModelHandle>() })
+            .await
+            .is_none());
+    });
+}
+
+#[test]
+fn stream_guest_memory_requires_the_same_execution_even_for_system_calls() {
+    let host = HostKernel::new("test");
+    let bus = host.events();
+    let bind = || {
+        bus.bind_execution(host.scope(), &PrincipalContext::system())
+            .unwrap()
+    };
+    let first = bind();
+    let owner = first.select(|| bus.execution_identity().unwrap());
+    assert!(first.select(|| owner.matches(bus)));
+    assert!(!owner.matches(bus));
+    assert!(!bind().select(|| owner.matches(bus)));
+    drop(first);
+    assert!(!bind().select(|| owner.matches(bus)));
+}
+
+#[test]
+fn activation_selection_is_pinned_even_after_a_discarded_draft() {
+    use std::sync::Mutex;
+    struct Owner(Arc<Mutex<Vec<ScopedHostApi>>>);
+    #[async_trait]
+    impl ZeroPrivilegePlugin for Owner {
+        fn manifest(&self) -> PluginManifestV2 {
+            ModelBinderPlugin { grant_bind: true }.manifest()
+        }
+        async fn activate(&self, api: &ScopedHostApi) -> RuntimeResult<()> {
+            assert!(api.execution_activation("demo.binder").is_some());
+            self.0.lock().unwrap().push(api.clone());
+            Ok(())
+        }
+    }
+    futures::executor::block_on(async {
+        let kernel = HostKernel::new("test");
+        let loaded = Arc::new(Mutex::new(Vec::new()));
+        let mount = || kernel.mount_plugin(Arc::new(Owner(loaded.clone())), None, None);
+        let selected = || loaded.lock().unwrap()[0].execution_activation("demo.binder");
+        mount().await.unwrap();
+        let before = selected().unwrap();
+        let task = kernel
+            .events()
+            .bind_execution(kernel.scope(), &PrincipalContext::local_desktop())
+            .unwrap();
+        let mut prior = before;
+        for commit in [false, true] {
+            let draft = kernel.defer_lifecycle(["demo.binder"].into_iter()).unwrap();
+            draft.preserve_executions("demo.binder").unwrap();
+            let next = draft
+                .view()
+                .run(async {
+                    kernel.unload_plugin("demo.binder", false).await.unwrap();
+                    mount().await.unwrap();
+                    selected().unwrap()
+                })
+                .await;
+            assert_ne!(next, prior);
+            assert_eq!(selected(), Some(before));
+            prior = next;
+            if commit {
+                draft.commit().await;
+            } else {
+                draft.rollback().await;
+            }
+        }
+        assert_eq!(selected(), Some(prior));
+        assert_eq!(task.select(selected), Some(before));
+        let prior_api = loaded.lock().unwrap()[0].clone();
+        assert!(task.select(|| prior_api.has_published_replacement()));
+        assert!(!loaded
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .has_published_replacement());
+        assert!(!kernel
+            .events()
+            .recent_events(None, 100)
+            .iter()
+            .any(|e| e.topic == "host.plugin.deactivated"));
+        kernel.unload_plugin("demo.binder", false).await.unwrap();
+        assert_eq!(task.select(selected), None);
+        assert!(!prior_api.has_published_replacement());
+        assert!(kernel
+            .events()
+            .recent_events(None, 100)
+            .iter()
+            .any(|e| e.topic == "host.plugin.deactivated"));
+        loaded.lock().unwrap().clear();
+    });
+}
+
+#[path = "provider_tests.rs"]
+mod provider_tests;

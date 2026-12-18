@@ -42,7 +42,7 @@ struct State<T: TerminalPort> {
     roots: Vec<PathBuf>,
     groups: HashMap<Owner, Group<T>>,
     generation: u64,
-    disposed: bool,
+    publisher: Option<Arc<()>>,
 }
 
 #[derive(Clone)]
@@ -59,13 +59,16 @@ impl<P: DesktopPort> TerminalPool<P> {
                 roots,
                 groups: HashMap::new(),
                 generation: 0,
-                disposed: false,
+                publisher: None,
             })),
         }
     }
 
     pub(crate) fn set_workspace_roots(&self, roots: Vec<PathBuf>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.roots != roots {
+            state.generation = state.generation.wrapping_add(1);
+        }
         state.groups.retain(|_, group| {
             if !group.pinned {
                 group.terminals.set_workspace_roots(roots.clone());
@@ -75,10 +78,33 @@ impl<P: DesktopPort> TerminalPool<P> {
         state.roots = roots;
     }
 
-    fn dispose(&self) {
+    pub(crate) fn published(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .publisher
+            .is_some()
+    }
+
+    fn publish(&self, token: Arc<()>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .publisher = Some(token);
+    }
+
+    fn dispose(&self, token: &Arc<()>) {
         let groups = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.disposed = true;
+            if !state
+                .publisher
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, token))
+            {
+                return;
+            }
+            state.publisher = None;
+            state.generation = state.generation.wrapping_add(1);
             std::mem::take(&mut state.groups)
         };
         drop(groups);
@@ -129,7 +155,19 @@ impl<P: DesktopPort> TerminalPool<P> {
         }
         crate::terminal_ws::register_terminal_ws_route(host, self.clone())?;
         let pool = self.clone();
-        host.on_dispose_sync(move || pool.dispose());
+        // A rejected draft never takes ownership. Publishing a replacement
+        // transfers cleanup responsibility before the previous disposer runs.
+        let token = Arc::new(());
+        let publisher = token.clone();
+        if let Err(err) = host.on_published(move || async move { pool.publish(publisher) }) {
+            // Direct (unbatched) native mounts have no publication callback.
+            if host.has_stream_policy() || !host.is_current() {
+                return Err(err);
+            }
+            self.publish(token.clone());
+        }
+        let pool = self.clone();
+        host.on_dispose_sync(move || pool.dispose(&token));
         Ok(())
     }
 
@@ -154,7 +192,15 @@ impl<P: DesktopPort> TerminalPool<P> {
             }
         }
         let sid = query.or(body.session_id.as_deref());
+        let size = if req.method == "POST" {
+            Some(crate::adapter::terminal_size(host, &req.principal, body.cols, body.rows).await?)
+        } else {
+            None
+        };
         self.with_group(host, &req.principal, sid, |tm, _| {
+            if req.method != "GET" && !host.is_current() {
+                return PluginHttpResponse::error(409, "workspace replaced");
+            }
             match req.method.as_str() {
                 "GET" => {
                     let mut list = tm.list();
@@ -171,11 +217,10 @@ impl<P: DesktopPort> TerminalPool<P> {
                         Ok(cwd) => cwd,
                         Err((status, msg)) => return PluginHttpResponse::error(status, msg),
                     };
-                    match tm.spawn(
-                        &cwd.to_string_lossy(),
-                        body.cols.unwrap_or(100),
-                        body.rows.unwrap_or(28),
-                    ) {
+                    let Some((cols, rows)) = size else {
+                        return PluginHttpResponse::error(503, "terminal policy unavailable");
+                    };
+                    match tm.spawn(&cwd.to_string_lossy(), cols, rows) {
                         Ok(mut info) => {
                             info.session_id = sid.map(str::to_owned);
                             PluginHttpResponse::ok_json(&info)
@@ -240,7 +285,7 @@ impl<P: DesktopPort> TerminalPool<P> {
             P::mounted(root).map_err(|e| PluginHttpResponse::error(403, e))?;
         }
         let mut state = self.state.lock().map_err(|_| unavailable())?;
-        if state.disposed || current != state.roots || generation != state.generation {
+        if state.publisher.is_none() || current != state.roots || generation != state.generation {
             return Err(unavailable());
         }
         let owner = Owner {

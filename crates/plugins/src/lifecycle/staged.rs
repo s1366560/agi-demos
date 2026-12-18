@@ -53,6 +53,21 @@ impl PluginManager {
 }
 
 impl StagedLifecycle<'_> {
+    pub(super) fn preserve_executions(&self, row: &str) -> Result<(), String> {
+        self.notifications
+            .preserve_executions(row)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn retire_provider(
+        &self,
+        next: &agistack_runtime::PluginManifestV2,
+    ) -> Result<(), String> {
+        self.notifications
+            .retire_provider(next)
+            .map_err(|e| e.to_string())
+    }
+
     pub(super) fn view(&self) -> LifecycleView {
         self.notifications.view()
     }

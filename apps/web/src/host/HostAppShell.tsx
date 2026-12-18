@@ -1,4 +1,7 @@
-import { PackageBindings, resolveProvider, usePackageComposition } from '@/plugins/packages/composition';
+import { PluginSurface } from './PluginSurface';
+import { activePackageProviders, activePackageWidgets } from '@/plugins/packages';
+import { PackageBindings, usePackageComposition } from '@/plugins/packages/composition';
+import { SessionPackage } from './SessionPackage';
 import { useAssemblyRecovery } from './useAssemblyRecovery';
 import { RecoveryBanner } from './RecoveryBanner';
 import { useHostPluginSdk } from './useHostPluginSdk';
@@ -12,6 +15,7 @@ import {
   PanelLeft,
   PanelRight,
   PanelBottom,
+  LogOut,
   Settings,
 } from 'lucide-react';
 
@@ -32,11 +36,11 @@ import {
   SIDEBAR_DEFAULT,
 } from '@/host/layout/columns';
 import {
-  clientPluginRegistry,
   type HostRuntimeBridgeApi,
   type HostViewContext,
   type PluginSettingsTarget,
 } from '@/host/PluginUiSdk';
+import { releaseDisabledLayouts, signOut } from './rightbar/panelLeases';
 import { useRightbar } from './rightbar/useRightbar';
 import { changesTab, fileResource } from '@/plugins/packages/navigation';
 import { SettingsModal } from '@/host/SettingsModal';
@@ -74,7 +78,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [pluginTab, setPluginTab] = useState<PluginNavigation['tab']>('installed');
   const [overlayId, setOverlayId] = useState<string>();
   const assemblyRef = useRef(assembly);
-  const overlay = assembly.views.find((v) => v.full_view_id === overlayId && isStandalone(v));
   const closeOverlay = useCallback(() => setOverlayId(undefined), []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [moreViewsOpen, setMoreViewsOpen] = useState(false);
@@ -166,6 +169,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     try {
       const next = await hostApiClient.getUiAssembly();
       if (version !== generation.current) return;
+      releaseDisabledLayouts(assemblyRef.current, next.active_plugins);
       applyAssembly(next);
       setStale(false);
     } catch {
@@ -205,6 +209,12 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       if (frame.topic === 'host.plugin.deactivated' && frame.source_plugin === 'host') {
         const id = frame.payload.plugin_id;
         const prev = assemblyRef.current;
+        // Retiring an old generation does not unmount its leased panels.
+        // The authorized assembly still removes genuinely disabled packages.
+        if (typeof id === 'string' && prev.parallel_plugins?.includes(id)) {
+          void refreshAssembly();
+          return;
+        }
         const keep = (item: {plugin_id:string}) => item.plugin_id !== id;
         applyAssembly({...prev,active_plugins:prev.active_plugins.filter(p => p !== id),
           views:prev.views.filter(keep),slots:prev.slots.filter(keep),
@@ -214,16 +224,21 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     });
   }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, principal?.tenant_id, refreshAssembly]);
 
+  const principalKey = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, grants]);
+  const composition = usePackageComposition(assembly, activeScopeKey, principalKey);
+  // A header action can be ready before its page module. Keep the selection
+  // pending until the view and its SDK can share the authorized page lease.
+  const overlay = assembly.views.find(v => v.full_view_id === overlayId && isStandalone(v)
+    && !composition.unavailable.some(item => item.id === v.plugin_id));
   const showPalette = useCallback(() => setPaletteOpen(true), []);
   const showSettings = useCallback(() => openSettings('general'), [openSettings]);
   const { register, isViewActive } = useViewCommands(
     assembly.views.find(v => v.full_view_id === activeViewId), overlay, showPalette, showSettings, settingsOpen,
   );
 
-  const composition = usePackageComposition(assembly);
   const activeProviders = useMemo(
-    () => clientPluginRegistry.getActiveProviders(composition.visible),
-    [composition.visible],
+    () => activePackageProviders(composition.visible, composition.bindings),
+    [composition.visible, composition.bindings],
   );
 
   useEffect(() => {
@@ -248,10 +263,12 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   })), [activeProviders, register, isViewActive, setActiveViewId, showNotice]);
 
   const compact = needsPanelOverlay(viewportWidth, sidebarOpen, leftWidth);
-  const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact);
+  const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact,
+    composition.bindings.messages);
   const { read, toggle: handleToggleRightbar, state: rightbarDock, available, toggleBottom } = dock;
   const handleOpenFile = useCallback((path: string, line?: number) => {
-    if (!read()?.nav.openResource(fileResource(composition.sources.workspace, path, line, undefined, composition.sources.session))) showNotice(t('shell.panelUnavailable'));
+    const spec = fileResource(composition.sources.workspace, path, line, undefined, composition.sources.session);
+    if (!spec || !read()?.nav.openResource(spec)) showNotice(t('shell.panelUnavailable'));
   }, [read, composition.sources.workspace, composition.sources.session, showNotice, t]);
   const handleOpenChanges = useCallback((path?: string) => {
     if (!read()?.nav.openTab(changesTab(path))) showNotice(t('shell.panelUnavailable'));
@@ -323,7 +340,11 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
-    refreshAssembly, assembly.plugin_generations, composition.sources, read);
+    refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages);
+  const {bindings,embedded} = composition;
+  const ports = useMemo(() => ({ ...bindings, runtimes,
+    embedded: embedded ? {sdk:makeSdk(embedded),hostRuntime:runtimes.get(embedded)!} : undefined,
+  }),[bindings,embedded,makeSdk,runtimes]);
   const paletteActions = useMemo<CommandAction[]>(() => {
     const items: CommandAction[] = assembly.commands.map((c) => ({
       id: `plugin:${c.plugin_id}:${c.command.id}`,
@@ -370,7 +391,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const sidebarWidgets = useMemo(
-    () => clientPluginRegistry.getActiveSidebarWidgets(composition.visible),
+    () => activePackageWidgets(composition.visible),
     [composition.visible],
   );
 
@@ -379,9 +400,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       slotRegistry,
       assembly.slots.filter(s => assembly.active_plugins.includes(s.plugin_id)),
       (targetView) => setActiveViewId(targetView ?? 'host:plugins'),
-      makeSdk, undefined, assembly.plugin_generations,
+      makeSdk, undefined, assembly.plugin_generations, assembly.parallel_plugins, assembly.session_plugins,
     );
-  }, [assembly.slots, assembly.active_plugins, assembly.plugin_generations, slotRegistry, setActiveViewId, makeSdk]);
+  }, [assembly.slots, assembly.active_plugins, assembly.plugin_generations, assembly.parallel_plugins, assembly.session_plugins, slotRegistry, setActiveViewId, makeSdk]);
   useLayoutEffect(() => () => clearPluginUiSlots(slotRegistry), [slotRegistry]);
 
   const columns = useMemo(
@@ -553,6 +574,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
               </button>
             </div>
             <div className="sidebar-footer-meta">
+              {health?.profile === 'cloud' && <button className="btn ghost icon-only" type="button"
+                data-testid="host-sign-out" aria-label={t('auth.signOut')} title={t('auth.signOut')}
+                onClick={() => void signOut().catch(() => {})}><LogOut size={14}/></button>}
               <span className="sidebar-status-inline">
                 <span className={`status-dot ${isOnline ? 'ok' : 'warn'}`} />
                 <span>
@@ -694,8 +718,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         access={assembly.host_access}
         initialCategory={settingsCategory}
         initialTarget={settingsTarget}
-        sections={assembly.settings_sections}
-        generations={assembly.plugin_generations}
+        sections={composition.sections}
+        generations={composition.generations}
         principal={principal}
         profile={health?.profile ?? 'local'}
         onClose={() => {
@@ -711,12 +735,17 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   return (
-    <PackageBindings value={composition.bindings}><SlotSessionProvider value={activeScopeKey}>
+    <PackageBindings value={ports}><PluginSurface><SlotSessionProvider value={activeScopeKey}>
       {activeProviders.reduceRight<React.ReactNode>((acc, entry) => {
-        const Provider = resolveProvider(entry, composition.bindings);
+        if (entry.pluginId === embedded) return acc;
+        const session = composition.sessionEntries.find(row => row.id === entry.pluginId);
+        if (session) return <SessionPackage key={entry.pluginId} item={session}
+          makeSdk={makeSdk} session={activeScopeKey} runtime={runtimes.get(entry.pluginId)!}>{acc}</SessionPackage>;
+        const Provider = entry.provider;
+        if (!Provider) return acc;
         return (
           <SlotEntryBoundary
-            key={`provider:${entry.pluginId}:${assembly.plugin_generations?.[entry.pluginId] ?? ''}`}
+            key={`provider:${entry.pluginId}:${composition.generations?.[entry.pluginId] ?? ''}`}
             entryId={`provider:${entry.pluginId}`}
             onAbdicate={() => showNotice(`Plugin provider '${entry.pluginId}' was isolated.`)}
             fallback={acc}
@@ -729,7 +758,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       }, content)}
       {overlay && (
         <StandaloneView
-          key={overlay.full_view_id + ':' + assembly.plugin_generations?.[overlay.plugin_id]}
+          key={overlay.full_view_id + ':' + (composition.pages.get(overlay.plugin_id)?.lease_id
+            ?? composition.generations?.[overlay.plugin_id])}
           activeViewId={overlay.full_view_id}
           activePluginView={overlay}
           assembly={assembly}
@@ -741,6 +771,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           onRefreshAssembly={refreshAssembly}
         />
       )}
-    </SlotSessionProvider></PackageBindings>
+    </SlotSessionProvider></PluginSurface></PackageBindings>
   );
 }

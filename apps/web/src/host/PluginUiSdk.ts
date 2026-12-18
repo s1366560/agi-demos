@@ -7,7 +7,8 @@ import { createUiServices } from '@/plugins/packages/uiServices';
 import { pluginRouteEventSource, pluginRouteStream } from '@/services/pluginRouteStream';
 import { subscribePluginEvents, validateEventTopicPattern } from '@/services/hostEventStream';
 import { hostApiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl, pluginWsUrl, subscribeHostEvents } from '@/services/hostApiClient';
-import { pluginFetchWithHeaders } from '@/services/httpBase';
+import { pluginFetchWithHeaders, requestBlob } from '@/services/httpBase';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 
 export type * from '@agistack/plugin-ui-sdk';
@@ -33,7 +34,10 @@ export function createPluginUiSdk(
     readNavigation?: NavigationReader;
     getPrincipal: () => PrincipalDto | null;
     getActivePlugins?: () => readonly string[];
+    getMessages?: () => import('@/plugins/packages/translations').PackageMessages | undefined;
     generation?: string;
+    lease?: UiLeaseDto;
+    pageLease?: boolean;
     sources?: import('@/plugins/packages/uiServices').ScopeSources;
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
@@ -41,6 +45,11 @@ export function createPluginUiSdk(
   },
 ): PluginUiSdk {
   const lifetime = new AbortController();
+  const lease = opts.lease;
+  const bound = lease?.graph.plugins.find(row => row.plugin_id === pluginId);
+  if (lease && (lease.plugin_id !== pluginId || lease.generation !== opts.generation || !bound)) {
+    throw Error('UI execution mismatch');
+  }
   const bind = (signal?: AbortSignal | null) =>
     signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
   const track = (dispose: () => void) => {
@@ -108,29 +117,39 @@ export function createPluginUiSdk(
   const scopedUrl = (url: string) => {
     lifetime.signal.throwIfAborted();
     if (!opts.generation) return url;
-    return url + (url.includes('?') ? '&' : '?') + '__agistack_generation=' + encodeURIComponent(opts.generation);
+    const target = new URL(url,location.origin);
+    target.searchParams.set('__agistack_generation', opts.generation);
+    // Only page providers support direct media and WS lease preconditions.
+    if (lease && opts.pageLease) target.searchParams.set('__agistack_lease',lease.lease_id);
+    else target.searchParams.delete('__agistack_lease');
+    return target.pathname + target.search;
   };
   const request = (init?: RequestInit) => {
     const signal = bind(init?.signal);
     if (!opts.generation) return { ...init, signal };
     const headers = new Headers(init?.headers);
     headers.set('x-agistack-plugin-generation', opts.generation);
+    if (lease) headers.set('x-agistack-ui-lease', lease.lease_id);
+    else headers.delete('x-agistack-ui-lease');
     return { ...init, signal, headers };
   };
   const sdk: PluginUiSdk = {
     pluginId, scope, commands,
+    execution: lease && Object.freeze({id: lease.lease_id, generation: lease.generation}),
     rightbar: opts.readNavigation && scopedNavigation(pluginId, () => scope.getSnapshot().sessionId,
       lifetime.signal, opts.readNavigation),
     routes: {
-      stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal), opts.generation),
+      stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal), opts.generation, lease?.lease_id),
       eventSource: (path, options) =>
         pluginRouteEventSource(
           pluginId,
           path,
           { signal: bind(options?.signal), lastEventId: options?.lastEventId },
           opts.generation,
+          lease?.lease_id,
         ),
       url: (relativePath) => scopedUrl(pluginRouteUrl(pluginId, relativePath)),
+      fetchBlob: async (relativePath, signal) => requestBlob(scopedUrl(pluginRouteUrl(pluginId, relativePath)),bind(signal)),
       wsUrl: (relativePath) => scopedUrl(pluginWsUrl(pluginId, relativePath)),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
         pluginFetch<T>(pluginId, relativePath, request(init)),
@@ -138,7 +157,11 @@ export function createPluginUiSdk(
         pluginFetchWithHeaders<T>(pluginId, relativePath, request(init)),
     },
     assets: {
-      url: (assetPath) => pluginAssetUrl(pluginId, assetPath),
+      url: (assetPath) => {
+        lifetime.signal.throwIfAborted();
+        const url = pluginAssetUrl(pluginId, assetPath);
+        return lease && bound ? url.replace('/assets/', '/leases/' + lease.lease_id + '/modules/' + bound.rev + '/') : url;
+      },
     },
     events: {
       publish: async (topic, payload) => {
@@ -149,7 +172,7 @@ export function createPluginUiSdk(
         }
         if (!opts.generation) throw new Error('Plugin activation is unavailable');
         const res = await hostApiClient.publishPluginEvent(pluginId, opts.generation,
-          { topic: validTopic, payload }, lifetime.signal);
+          { topic: validTopic, payload }, lifetime.signal, ...(lease ? [lease.lease_id] as const : []));
         lifetime.signal.throwIfAborted();
         return { delivered: res.delivered };
       },

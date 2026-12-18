@@ -16,7 +16,7 @@ const session = runtime + '/sessions/' + sid;
 const parent = runtime + '/operations/build-request';
 const lookup = parent + '?session_id=' + sid;
 
-export async function compete(kit, next) {
+export async function compete(kit, next, mode) {
   const { workspaceDir } = kit.options;
   const file = (name) => join(workspaceDir, name);
   const read = (name) => readFileSync(file(name), 'utf8');
@@ -183,7 +183,11 @@ export async function compete(kit, next) {
       accept_risk: false,
     });
     const status = () => api('/api/v1/plugins/tasks/' + task.id);
-    await waitUntil(async () => (await status()).stage === 'waiting_for_checkpoint', { timeoutMs: 20000 });
+    if (mode === 'parallel') {
+      await waitUntil(async () => (await status()).status === 'done', { timeoutMs: 60000, label: 'publish while old lease is pinned' });
+    } else {
+      await waitUntil(async () => (await status()).stage === 'waiting_for_checkpoint', { timeoutMs: 20000 });
+    }
     pending.resolve();
 
     assert.notEqual(bodies[0].request_id, bodies[1].request_id);
@@ -206,7 +210,7 @@ export async function compete(kit, next) {
     assert.equal(audit.filter((e) => e.event_type === 'tool.prepared.v1').length, 1);
     assert.deepEqual(
       audit.filter((e) => e.event_type === 'upgrade.checkpoint.v1').map((e) => e.payload.state),
-      ['paused', 'resumed'],
+      mode === 'parallel' ? [] : ['paused', 'resumed'],
     );
     const reports = findToolResults(history, 'report');
     assert.equal(reports.length, 1);

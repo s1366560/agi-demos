@@ -660,7 +660,9 @@ impl From<UiAssemblyCommand> for UiAssemblyCommandDto {
 }
 
 mod assembly;
-pub use assembly::{UiAssemblyDto, UiAssemblySettingsSectionDto, UiHostAccessDto};
+pub use assembly::{
+    UiAssemblyDto, UiAssemblySettingsSectionDto, UiHostAccessDto, UiLeaseDto, UiLeaseRequestDto,
+};
 
 pub fn format_topic_kind(k: TopicKind) -> &'static str {
     match k {
@@ -714,6 +716,9 @@ pub fn format_ui_slot(s: PluginUiSlotSpec) -> crate::contracts_plugins::UiSlotCo
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct ClientBootPluginDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
     pub plugin_id: String,
     pub rev: String,
     #[ts(type = "Record<string, unknown>")]

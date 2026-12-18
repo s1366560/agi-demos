@@ -619,3 +619,132 @@ async fn a_tool_reply_cannot_bypass_session_board_validation() {
     assert_eq!(tools.call("external", "{}").await.unwrap(), "ok");
     assert!(tools.drain_session_events().is_empty());
 }
+
+#[tokio::test]
+async fn parallel_turn_discovery_and_concurrent_batch_keep_the_original_instance() {
+    struct Provider(&'static str);
+    const ID: &str = "test.parallel";
+    #[async_trait]
+    impl ZeroPrivilegePlugin for Provider {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut spec =
+                PluginManifestV2::new(ID, self.0, "1.0.0", PluginRuntimeKind::NativeModule);
+            spec.permissions.required.push("event:*".into());
+            if self.0 == "old" {
+                spec.provides.push("capability:workspace-tools".into());
+            }
+            spec.events.handles.push(agistack_runtime::EventHandleSpec {
+                topic: tool_invoke_topic("read"),
+                description: String::new(),
+                input_schema: None,
+                output_schema: None,
+            });
+            spec
+        }
+
+        async fn activate(&self, api: &ScopedHostApi) -> RuntimeResult<()> {
+            let tag = self.0;
+            api.events_intercept(
+                TOPIC_TOOLS_CATALOG,
+                10,
+                Arc::new(move |mut env, next| {
+                    Box::pin(async move {
+                        env.payload["tools"].as_array_mut().unwrap().push(json!({
+                            "plugin_id": ID, "name": "read", "description": tag,
+                            "read_only": true, "mutating": false, "elevated": false
+                        }));
+                        next(env).await
+                    })
+                }),
+            )?;
+            api.events_handle(
+                tool_invoke_topic("read"),
+                Arc::new(move |_| {
+                    Box::pin(async move {
+                        tokio::task::yield_now().await;
+                        Ok(json!({ "output": tag }))
+                    })
+                }),
+            )
+        }
+    }
+    let kernel = HostKernel::new("test");
+    kernel
+        .mount_plugin(Arc::new(Provider("old")), None, None)
+        .await
+        .unwrap();
+    let principal = session_tool_principal("tenant", "session");
+    let scope = agistack_runtime::ScopePath::for_session("tenant", "session");
+    let turn = kernel.events().bind_execution(&scope, &principal).unwrap();
+    let discover =
+        || EventBusToolHost::discover("session", kernel.events().clone(), principal.clone());
+    let batch = turn.run(discover()).await;
+    assert!(batch.guarantees_read_only("read"));
+    let wrong_session =
+        EventBusToolHost::discover("other", kernel.events().clone(), principal.clone()).await;
+    assert!(wrong_session.list_tools().is_empty());
+    let change = kernel.defer_lifecycle([ID].into_iter()).unwrap();
+    change.preserve_executions(ID).unwrap();
+    change
+        .view()
+        .run(async {
+            kernel.unload_plugin(ID, false).await.unwrap();
+            kernel
+                .mount_plugin(Arc::new(Provider("new")), None, None)
+                .await
+                .unwrap();
+        })
+        .await;
+    change.commit().await;
+
+    let next_step = turn.run(discover()).await;
+    let independent = discover().await;
+    assert!(batch.guarantees_read_only("read"));
+    assert!(next_step.guarantees_read_only("read"));
+    assert!(!independent.guarantees_read_only("read"));
+    assert_eq!(
+        next_step
+            .tool_definition("read")
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        independent
+            .tool_definition("read")
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("new")
+    );
+    let (a, b, c, d) = tokio::join!(
+        batch.call("read", "{}"),
+        batch.call("read", "{}"),
+        next_step.call("read", "{}"),
+        independent.call("read", "{}"),
+    );
+    assert_eq!(
+        [a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap()],
+        ["old", "old", "old", "new"]
+    );
+    let cancelled = LoopCancellation::default();
+    cancelled.cancel();
+    assert!(matches!(
+        batch
+            .call_with_cancel("c", "read", "{}", Some(&cancelled))
+            .await,
+        Err(CoreError::Cancelled(_))
+    ));
+    kernel.unload_plugin(ID, false).await.unwrap();
+    kernel
+        .mount_plugin(Arc::new(Provider("next")), None, None)
+        .await
+        .unwrap();
+    assert!(batch.call("read", "{}").await.is_err());
+    assert!(!batch.guarantees_read_only("read"));
+    assert_eq!(discover().await.call("read", "{}").await.unwrap(), "next");
+    drop((turn, batch, next_step));
+    assert!(!kernel.has_retired_executions(ID));
+    kernel.dispose().await;
+}

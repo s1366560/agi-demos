@@ -140,7 +140,6 @@ pub(crate) async fn acquire_lease_tx(
 ) -> CoreResult<Option<SessionLeaseToken>> {
     let expected_norm =
         check_scope_against_expected(scope.tenant_scope, expected_tenant, session_id)?;
-    let expires = now_ms.saturating_add(ttl_ms.max(1000));
 
     let mut tx = scope
         .pool
@@ -150,6 +149,10 @@ pub(crate) async fn acquire_lease_tx(
     acquire_advisory_lock(&mut tx, advisory_lock_key(scope.project_id, session_id)).await?;
 
     let locked = lock_header_for_update(&mut tx, scope, session_id).await?;
+    // Compute the entire lease window on the storage clock, after waiting for
+    // both locks. A slow pool or skewed host must not shorten or extend it.
+    let admitted = lease_clock_ms(&mut tx).await?;
+    let expires = admitted.saturating_add(ttl_ms.max(1000));
     let token = match locked {
         Some(row) => {
             if let Some(exp) = expected_norm.as_deref() {
@@ -159,10 +162,7 @@ pub(crate) async fn acquire_lease_tx(
                     )));
                 }
             }
-            if !row
-                .lease
-                .can_acquire(owner, now_ms.min(lease_clock_ms(&mut tx).await?))
-            {
+            if !row.lease.can_acquire(owner, now_ms.min(admitted)) {
                 tx.commit()
                     .await
                     .map_err(|e| CoreError::Storage(format!("pg lease tx commit: {e}")))?;
@@ -244,7 +244,6 @@ pub(crate) async fn renew_lease_tx(
 ) -> CoreResult<Option<SessionLeaseToken>> {
     let expected_norm =
         check_scope_against_expected(scope.tenant_scope, expected_tenant, session_id)?;
-    let expires = now_ms.saturating_add(ttl_ms.max(1000));
 
     let mut tx = scope
         .pool
@@ -267,6 +266,9 @@ pub(crate) async fn renew_lease_tx(
         }
     }
 
+    let expires = lease_clock_ms(&mut tx)
+        .await?
+        .saturating_add(ttl_ms.max(1000));
     let renewed = sqlx::query(
         "UPDATE session_headers
          SET lease_expires_at_ms = $6

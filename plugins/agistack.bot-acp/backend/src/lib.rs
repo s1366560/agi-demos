@@ -11,6 +11,12 @@ pub use plugin::*;
 #[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
 mod guest;
 
+#[cfg(any(feature = "in-host", target_arch = "wasm32", test))]
+mod policy;
+
+#[cfg(all(test, feature = "in-host"))]
+mod upgrade_tests;
+
 #[test]
 fn manifest_matches_package_directory() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

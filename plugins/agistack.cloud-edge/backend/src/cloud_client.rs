@@ -63,15 +63,21 @@ pub(crate) struct CloudEdgeClient {
 }
 
 impl CloudEdgeClient {
-    pub fn new(host: ScopedHostApi, runtime_profile: String) -> Self {
-        let http = reqwest::Client::builder()
+    fn http_builder() -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(60))
+    }
+
+    pub fn new(host: ScopedHostApi, runtime_profile: String) -> RuntimeResult<Self> {
+        let http = Self::http_builder()
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|_| RuntimeError::Other("cloud client unavailable".into()))?;
         let default_name = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| format!("agistack-{runtime_profile}"));
-        Self {
+        Ok(Self {
             shared_targets: host
                 .journal("agistack.cloud-edge:read")
                 .is_ok_and(|j| j.shared_scheduling()),
@@ -92,7 +98,7 @@ impl CloudEdgeClient {
             paired_cloud_sessions: RwLock::new(BTreeMap::new()),
             dispatched_task_sessions: RwLock::new(BTreeMap::new()),
             receipt_lock: Default::default(),
-        }
+        })
     }
 
     pub async fn init_identity(&self) {
@@ -653,6 +659,19 @@ impl CloudEdgeClient {
             _ => {}
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RemoteTurn<'a> {
+    Dispatch {
+        message: &'a str,
+        preset_id: Option<&'a str>,
+        operation_id: Option<&'a str>,
+    },
+    Query {
+        operation_id: &'a str,
+        task_id: &'a str,
+    },
 }
 
 #[path = "cloud_proxy.rs"]

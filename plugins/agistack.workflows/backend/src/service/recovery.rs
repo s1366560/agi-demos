@@ -6,6 +6,7 @@ use agistack_plugin_sdk::native::journal::{
 };
 use std::sync::atomic::{AtomicI64, Ordering};
 
+const RECEIPT: &str = "workflow.decision.v1";
 const CATEGORY: &str = "workflow.run.v1";
 pub(super) struct Writer {
     journal: ScopedJournal,
@@ -20,12 +21,17 @@ fn unavailable() -> CoreError {
 }
 
 impl Writer {
-    async fn read(&self, id: &str) -> CoreResult<Option<(i64, WorkflowRunResult)>> {
+    async fn read(
+        &self,
+        id: &str,
+        call: Option<&str>,
+    ) -> CoreResult<Option<(i64, WorkflowRunResult)>> {
         if id.is_empty() {
             return Err(unavailable());
         }
         let query = JournalQuery {
-            category: CATEGORY.into(),
+            category: if call.is_some() { RECEIPT } else { CATEGORY }.into(),
+            item: call.unwrap_or_default().into(),
             channel: id.to_owned(),
             through: i64::MAX,
             reverse: true,
@@ -39,8 +45,13 @@ impl Writer {
             .map_err(|_| unavailable())?;
         rows.first()
             .map(|row| {
-                let run: WorkflowRunResult =
+                let mut body: serde_json::Value =
                     serde_json::from_str(&row.body).map_err(|_| unavailable())?;
+                let checkpoint =
+                    serde_json::from_value(body["checkpoint"].take()).map_err(|_| unavailable())?;
+                let mut run: WorkflowRunResult =
+                    serde_json::from_value(body).map_err(|_| unavailable())?;
+                run.checkpoint = checkpoint;
                 if run.run_id != id {
                     return Err(unavailable());
                 }
@@ -49,7 +60,11 @@ impl Writer {
             .transpose()
     }
 
-    pub(super) async fn write(&self, run: &WorkflowRunResult) -> CoreResult<()> {
+    pub(super) async fn write(
+        &self,
+        run: &WorkflowRunResult,
+        call: Option<&str>,
+    ) -> CoreResult<()> {
         let expected = self.seq.load(Ordering::Acquire);
         for _ in 0..16 {
             let (rev, body) = self
@@ -58,11 +73,16 @@ impl Writer {
                 .await
                 .map_err(|_| unavailable())?
                 .unwrap_or((0, "{}".into()));
-            if self.read(&run.run_id).await?.map_or(0, |r| r.0) != expected {
-                return Err(unavailable());
+            if self.read(&run.run_id, None).await?.map_or(0, |r| r.0) != expected {
+                return Err(CoreError::Plan("stale workflow claim".into()));
             }
             let seq = rev.checked_add(1).ok_or_else(unavailable)?;
-            let batch = JournalBatch {
+            // WorkflowRunResult intentionally hides the pinned policy from HTTP.
+            // Only the private journal stores its verified definition and inputs.
+            let mut private = serde_json::to_value(run).map_err(|_| unavailable())?;
+            private["checkpoint"] =
+                serde_json::to_value(&run.checkpoint).map_err(|_| unavailable())?;
+            let mut batch = JournalBatch {
                 expected_revision: rev,
                 body,
                 append: vec![JournalEntry {
@@ -70,10 +90,19 @@ impl Writer {
                     channel: run.run_id.clone(),
                     item: run.session_id.clone(),
                     seq,
-                    body: serde_json::to_string(run).map_err(|_| unavailable())?,
+                    body: private.to_string(),
                 }],
                 ..Default::default()
             };
+            if let Some(call) = call {
+                batch.append.push(JournalEntry {
+                    category: RECEIPT.into(),
+                    seq,
+                    channel: run.run_id.clone(),
+                    item: call.into(),
+                    body: private.to_string(),
+                });
+            }
             if self
                 .journal
                 .compare_and_append(&self.tenant, &self.user, batch)
@@ -95,6 +124,7 @@ impl WorkflowService {
         owner: (&str, &str),
         session_identity: String,
         run_id: Option<&str>,
+        call: Option<&str>,
     ) -> CoreResult<Self> {
         let writer = Writer {
             journal,
@@ -105,10 +135,18 @@ impl WorkflowService {
         };
         let mut state = self.inner.read().map_err(|_| unavailable())?.clone();
         state.runs.clear();
+        state.checkpoints.clear();
+        state.receipts.clear();
         state.persistence = None;
         if let Some(id) = run_id {
-            let (seq, run) = writer.read(id).await?.ok_or_else(unavailable)?;
+            let (seq, run) = writer.read(id, None).await?.ok_or_else(unavailable)?;
             writer.seq.store(seq, Ordering::Release);
+            if let Some(call) = call {
+                if let Some((_, receipt)) = writer.read(id, Some(call)).await? {
+                    state.receipts.insert((id.into(), call.into()), receipt);
+                }
+            }
+            state.checkpoints.insert(id.into(), run.clone());
             state.runs.push(run);
         }
         Ok(Self {

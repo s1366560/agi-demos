@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LlmModelsSettingsPanel } from '@agistack/llm-router-ui';
 import { SettingsModal } from '../../host/SettingsModal';
 import { localeRuntime } from '../../i18n/localeRuntime';
-import { registerPackagedClientPlugins } from '@/plugins/packages';
+import * as graph from '@/host/clientBootGraph';
 import type { PluginUiSdk } from '../../host/PluginUiSdk';
 
 import type { ConfigureLlmProviderResponse } from '@agistack/llm-router-contracts/generated/ConfigureLlmProviderResponse';
@@ -716,8 +716,11 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     expect(writes).toBe(2);
   });
 
-  it('mounts registered agistack.llm-router:models-config settings_view inside SettingsModal', async () => {
-    registerPackagedClientPlugins();
+  it('mounts authorized agistack.llm-router:models-config settings_view inside SettingsModal', async () => {
+    const moduleUrl = '/api/v1/plugins/agistack.llm-router/assets/ui/client.mjs';
+    const entry = vi.spyOn(graph, 'loadClientEntry').mockResolvedValue({
+      exports: await import('@agistack/llm-router-ui'), config: {}, moduleUrl, version: '0.3.0',
+    });
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -737,7 +740,8 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       <SettingsModal
         open
         initialCategory="models"
-        sections={[llmSettingsSection]}
+        sections={[{ ...llmSettingsSection, settings_module_url: moduleUrl,
+          settings_view: { ...llmSettingsSection.settings_view!, entry: 'ui/client.mjs' } }]}
         principal={null}
         profile="desktop"
         onClose={vi.fn()}
@@ -748,5 +752,6 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     );
 
     expect(await screen.findByTestId('llm-models-settings-panel')).toBeInTheDocument();
+    expect(entry.mock.calls[0].slice(0, 2)).toEqual(['agistack.llm-router', moduleUrl]);
   });
 });

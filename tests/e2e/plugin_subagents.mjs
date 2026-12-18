@@ -4,13 +4,14 @@ import test from 'node:test';
 import { signedPackages } from './lib/signed_packages.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
-import { extractToolResultText, findToolResults, findEventsByType, getEventData } from './lib/scenario_helpers.mjs';
+import { release } from './lib/stream_upgrade.mjs';
+import { installLocalPluginAndWait, extractToolResultText, findToolResults, findEventsByType, getEventData } from './lib/scenario_helpers.mjs';
 import { waitUntil } from './lib/env.mjs';
 
 const agent = '/api/v1/p/agistack.agent-runtime';
 const sessions = agent + '/sessions/';
 const team = '/api/v1/p/agistack.subagent-team';
-const packages = ['llm-router', 'agent-runtime', 'subagent-team'];
+const packages = ['llm-router', 'agent-runtime'];
 
 test('signed subagent tools create, wait for and cancel children within the parent tree', async t => {
   const kit = signedPackages();
@@ -23,6 +24,21 @@ test('signed subagent tools create, wait for and cancel children within the pare
   });
   host = await startHost(kit.options);
   await kit.install(host, packages);
+  const [firstTeam, nextTeam] = release(kit, 'subagent-team', [
+    ['backend/src/team_tasks.rs', 'if let Some(view) = reply.get_mut("view") {',
+      `$&
+        let active = view["tasks"].as_array().unwrap().iter()
+            .filter(|task| task["status"] == "in_progress").count();
+        view["active_count"] = json!(active);`],
+  ], false);
+  const pid = host.child.pid;
+  const install = async pkg => {
+    const task = await installLocalPluginAndWait(host,pkg,{acceptRisk:false});
+    assert.equal(task.status,'done',task.error);
+    assert.equal(task.needs_restart,false);
+    assert.equal(host.child.pid,pid);
+  };
+  await install(firstTeam);
   assert.equal((await host.configureMockLlm(mock)).ok, true);
   const get = path => host.json('GET', path);
   assert.equal((await get(team + '/status')).active, true);
@@ -49,7 +65,8 @@ test('signed subagent tools create, wait for and cancel children within the pare
       assert.ok(text, 'denial includes an error');
       return { error: text };
     }
-    return JSON.parse(text);
+    // A repeated call may have a separate loop advisory after the tool output.
+    return JSON.parse(result.content[0].text);
   }
   const {session_id: other} = await host.createSession({ title: 'Independent parent' });
   const catalog = async () => findEventsByType(await events(parent), 'subagent_catalog_added')
@@ -84,10 +101,19 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.ok((await invoke('unknown', 'wait_subagent', { target: 'no-such-child' })).error);
     assert.ok((await invoke('foreign-wait', 'wait_subagent', { target }, other)).error);
 
+    const task = await invoke('task', 'team_task_create', { id: 'review', subject: 'Review report' });
+    assert.equal(task.revision, 1);
+    const initialBoard = await invoke('board-v1', 'team_task_list');
+    assert.equal(initialBoard.provider_version, '0.3.1');
+    assert.ok(!Object.hasOwn(initialBoard, 'active_count'));
     const second = await invoke('create-running', 'spawn_subagent', { mode: 'spawn', prompt: 'blocked-child', wait: false });
     assert.equal(second.status, 'active');
     assert.notEqual(second.child_session_id, target);
     await waitUntil(() => started, {timeoutMs:5000, label:'blocked child model request'});
+    await install(nextTeam);
+    const pendingBoard = await invoke('board-pending', 'team_task_list');
+    assert.deepEqual(pendingBoard.tasks, initialBoard.tasks);
+    assert.equal(pendingBoard.active_count, 0);
     assert.ok((await invoke('foreign-cancel', 'cancel_subagent', { target: second.child_session_id }, other)).error);
     assert.deepEqual((await invoke('foreign-list', 'list_subagents', {}, other)).subagents, []);
     const live = await invoke('live', 'list_subagents');
@@ -105,15 +131,30 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.deepEqual(entries.map(item => item.child_session_id), [target, second.child_session_id]);
     assert.ok(entries.every(item => item.parent_session_id === parent));
 
-    const task = await invoke('task', 'team_task_create', { id: 'review', subject: 'Review report' });
-    assert.equal(task.revision, 1);
     const edit = { id: task.id, expected_revision: 1, status: 'in_progress', owner_id: target };
     const changed = await invoke('change', 'team_task_update', edit);
     assert.equal(changed.revision, 2);
     assert.ok((await invoke('stale', 'team_task_update', { ...edit, status: 'completed' })).error);
     const board = await invoke('board', 'team_task_list');
+    assert.equal(board.provider_version, '0.3.2');
+    assert.equal(board.active_count, 1);
     assert.equal(board.tasks[0].revision, 2);
     assert.equal(board.tasks[0].status, 'in_progress');
-    assert.deepEqual((await invoke('foreign-board', 'team_task_list', {}, other)).tasks, []);
+    const foreign = await invoke('foreign-board', 'team_task_list', {}, other);
+    assert.deepEqual(foreign.tasks, []);
+    assert.equal(foreign.active_count, 0);
+    const control = '/api/v1/plugins/agistack.subagent-team';
+    const current = await get(control + '/release');
+    const rollback = await host.json('POST', control + '/rollback/' + current.revision, {json:{}});
+    const rolled = await host.pollPluginTask(rollback.id);
+    assert.equal(rolled.status, 'done', rolled.error);
+    assert.equal(rolled.needs_restart, false);
+    const restored = await invoke('board-restored', 'team_task_list');
+    assert.equal(restored.provider_version, '0.3.1');
+    assert.ok(!Object.hasOwn(restored, 'active_count'));
+    assert.deepEqual(restored.tasks, board.tasks);
+    assert.deepEqual(findEventsByType(await events(parent), 'team_task_updated')
+      .map(event => getEventData(event).snapshot.revision), [1, 2]);
+    assert.equal(host.child.pid, pid);
   } finally { blocked.resolve(); }
 });

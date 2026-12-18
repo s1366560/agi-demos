@@ -1,4 +1,5 @@
 //! No Agent imports. Only the public, owner-bound command/event protocol crosses here.
+mod approvals;
 use super::*;
 
 pub(super) const PROVIDER: &str = "agistack.agent-runtime";
@@ -24,11 +25,26 @@ pub(super) async fn targets(
         .unwrap_or_default()
 }
 
-fn result(reason: &str, text: &str) -> Value {
-    match reason {
-        "completed" if !text.trim().is_empty() => update("completed", text),
-        "aborted" => update("cancelled", text),
-        "error" | "refusal" | "max_steps" => {
+async fn policy(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    op: &str,
+    input: Value,
+) -> RuntimeResult<Value> {
+    if host.has_stream_policy() {
+        host.stream_policy(p, op, input).await
+    } else {
+        crate::policy::process(op, input).map_err(error)
+    }
+}
+
+fn result(status: &str, reason: &str, text: &str) -> Value {
+    match status {
+        "completed" if reason == "completed" && !text.trim().is_empty() => {
+            update("completed", text)
+        }
+        "cancelled" if reason == "aborted" => update("cancelled", text),
+        "failed" if reason != "completed" => {
             update("failed", if text.is_empty() { reason } else { text })
         }
         _ => update(
@@ -38,6 +54,8 @@ fn result(reason: &str, text: &str) -> Value {
     }
 }
 
+// A terminal event belongs to the original private session. An incomplete
+// history is never a reason to send a replacement turn.
 fn replay(events: &[Value]) -> Value {
     let mut answer = String::new();
     let mut end = "";
@@ -71,7 +89,12 @@ fn replay(events: &[Value]) -> Value {
             "The Agent response was interrupted. Verify the outcome.",
         );
     }
-    result(end, &answer)
+    let status = crate::policy::process(
+        "bridge.finish",
+        json!({"reason":end,"has_text":!answer.trim().is_empty()}),
+    )
+    .unwrap_or(Value::Null);
+    result(status.as_str().unwrap_or_default(), end, &answer)
 }
 
 // A private session is stable across adapter restarts. A terminal answer
@@ -244,70 +267,72 @@ async fn run_turn(
         .target
         .strip_prefix("agent:")
         .filter(|p| *p != "default");
-    let mut payload = json!({"private":true,"session_id":sid,"message":req.message,"preset_id":preset,
+    let Ok(command) = policy(
+        host,
+        p,
+        "bridge.prepare",
+        json!({"target":req.target,"message":req.message}),
+    )
+    .await
+    else {
+        return update("failed", "Agent delegation policy unavailable");
+    };
+    let Some(message) = command["message"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty() && m.len() <= MAX_BYTES)
+    else {
+        return update("failed", "Agent delegation message unavailable");
+    };
+    if command["preset_id"] != json!(preset) {
+        return update("failed", "Agent delegation target mismatch");
+    }
+    let mut payload = json!({"private":true,"session_id":sid,"message":message,"preset_id":preset,
             "run_id":req.run_id});
     let mut topic = SEND;
-    let mut reviewed = std::collections::BTreeSet::new();
+    let mut pump = approvals::Pump::new(host, p, sid, &mut worker);
     loop {
-        let reply = host.events_request_to(p, PROVIDER, topic, payload).await;
+        if !pump.authorized() {
+            return update("unknown", "Agent delegation unavailable");
+        }
+        // Modern Harness turns wait inside the send call until an inline
+        // approval is resolved. Preserve that future as the sole result.
+        let dispatch = host.events_request_to(p, PROVIDER, topic, payload);
+        let reply = tokio::select! {
+            biased;
+            result = dispatch => result,
+            error = pump.watch_inline() => {
+                let cancel = host.events_request_to(
+                    p, PROVIDER, CANCEL, json!({"private":true,"session_id":sid})
+                );
+                let _ = tokio::time::timeout(Duration::from_millis(500), cancel).await;
+                return error;
+            }
+        };
         let Ok(reply) = reply else {
             return recover(host, p, sid, req.run_id.as_deref()).await;
         };
         let reason = reply["reason"].as_str().unwrap_or("");
         if reason != "awaiting_human" {
-            return result(reason, reply["final_text"].as_str().unwrap_or(""));
-        }
-        let Ok(snapshot) = host
-            .events_request_to(
+            let text = reply["final_text"].as_str().unwrap_or_default();
+            let status = policy(
+                host,
                 p,
-                PROVIDER,
-                EVENTS,
-                json!({"private":true,"session_id":sid}),
+                "bridge.finish",
+                json!({
+                    "reason":reason,"has_text":!text.trim().is_empty()
+                }),
             )
             .await
-        else {
-            return update("unknown", "Agent approval unavailable");
-        };
-        let pending = &snapshot["pending_approvals"][0];
-        let Some(question) = question(&pending["kind"], &pending["tool_name"]) else {
-            return update("unknown", "Agent approval type unavailable");
-        };
-        let Some(call_id) = pending["call_id"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-        else {
-            return update("unknown", "Agent approval has expired");
-        };
-        if !reviewed.insert(Sha256::digest(call_id)) {
-            return update("unknown", "Agent repeated a resolved approval");
+            .unwrap_or(Value::Null);
+            return result(status.as_str().unwrap_or_default(), reason, text);
         }
-        let id = Uuid::new_v4().to_string();
-        let details = format!(
-            "{}\n{}\n{}",
-            pending["tool_name"].as_str().unwrap_or_default(),
-            pending["reason"].as_str().unwrap_or_default(),
-            pending["raw_arguments"].as_str().unwrap_or_default()
-        );
-        if details.len() > MAX_BYTES {
-            return update("failed", "Approval details exceed limit");
-        }
-        worker
-            .progress
-            .send_replace(approval(&id, &details, question));
-        let Some(Control::Approve {
-            id: actual,
-            approved,
-            text,
-        }) = worker.commands.recv().await
-        else {
-            return update("unknown", "No approval received");
-        };
-        if actual != id {
-            return update("unknown", "Approval ID mismatch");
-        }
-        let decision = approval_action(approved, question, &text);
+        // Older providers instead end the turn and require a second request
+        // to resume it. Do not send a new user message for either protocol.
         topic = APPROVE;
-        payload = json!({"private":true,"session_id":sid,"call_id":call_id,"decision":decision,"text":text});
+        payload = match pump.detached().await {
+            Ok(payload) => payload,
+            Err(error) => return error,
+        };
     }
 }
 

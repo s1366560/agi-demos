@@ -254,8 +254,18 @@ async fn internal_command_waits_for_approval_without_replaying() {
     let mut mistaken = approve.clone();
     mistaken.payload["answer"] = json!("A reply is not permission");
     assert!(k.events().request(mistaken).await.is_err());
-    k.events().request(approve).await.unwrap();
-    assert_eq!(poll(&k, AGENT, target, "completed").await["text"], "done");
+    let mut other = approve.clone();
+    other.payload["task_id"] = json!("another");
+    assert_ne!(
+        k.events().request(other).await.unwrap()["status"],
+        "completed"
+    );
+    k.events().request(approve.clone()).await.unwrap();
+    let done = poll(&k, AGENT, target, "completed").await;
+    assert_eq!(done["text"], "done");
+    assert_eq!(k.events().request(approve.clone()).await.unwrap(), done);
+    approve.payload["approved"] = json!(false);
+    assert!(k.events().request(approve).await.is_err());
     assert_eq!(
         k.events().request(start).await.unwrap()["status"],
         "completed"
@@ -694,6 +704,9 @@ async fn cloud_docker_acp_verified_stream_cancel_disconnect_and_unload() {
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
+    // The endpoint clock includes launching Python and the ACP handshake.
+    // Give the real subprocess time to reach its permission prompt on busy CI.
+    const ENDPOINT_MS: u64 = 6_000;
     struct Removed;
     impl agistack_runtime::ScopedIdentityPort for Removed {
         fn principal_for(&self, _tenant: &str, _user: &str) -> Option<PrincipalContext> {
@@ -705,7 +718,7 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
         let config = json!([{
             "name":"fixture","command":"/usr/bin/python3","args":["-u","-c",include_str!("../../../../../tests/bot_acp_fixture.py")],
             "tenant_id":"default","user_id":"local-owner","cwd":"/tmp",
-            "timeout_ms":if scenario=="timeout" {1100} else {10000}
+            "timeout_ms":if scenario=="timeout" {ENDPOINT_MS} else {10000}
         }]);
         let k = acp_kernel("desktop", &config);
         k.mount_plugin(Arc::new(AcpBridge), None, None)
@@ -715,12 +728,34 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
         if scenario == "timeout" {
             start.payload.as_object_mut().unwrap().remove("timeout_ms");
         }
+        let deadline = Instant::now() + Duration::from_millis(ENDPOINT_MS);
         k.events().request(start).await.unwrap();
         let previous = poll(&k, ACP, target, "waiting_approval").await;
-        let mut decision = request(ACP, "approve", target);
-        decision.payload["approved"] = json!(true);
-        decision.payload["approval_id"] = previous["approval_id"].clone();
-        if scenario != "timeout" {
+        let last = if scenario == "timeout" {
+            // An early disconnect also produces "unknown". Verify that this
+            // specific prompt remains pending until the endpoint expires.
+            tokio::time::timeout_at(deadline + Duration::from_secs(3), async {
+                loop {
+                    let next = k
+                        .events()
+                        .request(request(ACP, "poll", target))
+                        .await
+                        .unwrap();
+                    if next["status"] == "unknown" {
+                        assert!(Instant::now() >= deadline, "early termination: {next}");
+                        break next;
+                    }
+                    assert_eq!(next["status"], "waiting_approval");
+                    assert_eq!(next["approval_id"], previous["approval_id"]);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("pending approval outlived its endpoint timeout")
+        } else {
+            let mut decision = request(ACP, "approve", target);
+            decision.payload["approved"] = json!(true);
+            decision.payload["approval_id"] = previous["approval_id"].clone();
             let grants = k.permissions().plugin_grants(ACP_PLUGIN);
             if scenario == "identity" {
                 k.attach_identity_port(Arc::new(Removed));
@@ -737,10 +772,13 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
             tokio::time::sleep(Duration::from_millis(550)).await;
             k.permissions().set_plugin_grants(ACP_PLUGIN, grants);
             k.attach_identity_port(Arc::new(Identity));
-        }
-        let last = poll(&k, ACP, target, "unknown").await;
+            poll(&k, ACP, target, "unknown").await
+        };
         assert!(last.get("changes").is_none());
         assert!(last.get("approval_id").is_none());
         k.dispose().await;
     }
 }
+
+#[path = "tests_parallel.rs"]
+mod parallel;

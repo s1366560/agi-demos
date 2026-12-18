@@ -181,10 +181,27 @@ pub(super) async fn session_missing_or_reclaimed_http(
     }
 }
 
+pub(super) fn model_unavailable(error: &agistack_core::ports::CoreError) -> bool {
+    // Only the pre-turn resolver produces this code. A provider error after
+    // dispatch must retain the ordinary uncertain-outcome semantics.
+    matches!(error, agistack_core::ports::CoreError::Tool(message)
+        if message == "MODEL_UNAVAILABLE: no authorized model provider")
+}
+
 pub(super) fn map_tenant_write_http_error(
     err: &agistack_core::ports::CoreError,
     default_status: u16,
 ) -> PluginHttpResponse {
+    if model_unavailable(err) {
+        let failure = agistack_contracts::recovery::FailureInfo::model_unavailable();
+        return PluginHttpResponse::json(
+            503,
+            &serde_json::json!({
+                "error":failure.code,"failure":failure,
+            }),
+        )
+        .with_header("Cache-Control", "no-store");
+    }
     let msg = err.to_string();
     if msg.contains("tenant ownership changed") || msg.contains("reassigned") {
         PluginHttpResponse::error(403, msg)
@@ -206,6 +223,9 @@ pub(super) fn map_tenant_write_http_error(
 pub(super) fn map_tenant_write_runtime_error(
     err: &agistack_core::ports::CoreError,
 ) -> RuntimeError {
+    if model_unavailable(err) {
+        return RuntimeError::Other("MODEL_UNAVAILABLE".into());
+    }
     let msg = err.to_string();
     if msg.contains("tenant ownership changed") || msg.contains("reassigned") {
         RuntimeError::PermissionDenied {

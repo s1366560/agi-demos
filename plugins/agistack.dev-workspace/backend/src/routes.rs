@@ -50,7 +50,22 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
     }
 
     pub async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        self.restore(host).await?;
+        let initial = self
+            .state
+            .read()
+            .map_err(|_| {
+                agistack_plugin_sdk::native::RuntimeError::Other("workspace lock poisoned".into())
+            })?
+            .clone();
+        self.activate_with_state(host, Some(initial)).await
+    }
+
+    pub(crate) async fn activate_with_state(
+        &self,
+        host: &ScopedHostApi,
+        initial: Option<WorkspaceRegistryState<P>>,
+    ) -> RuntimeResult<()> {
+        self.restore(host, initial).await?;
         self.bind_review(host)?;
         self.register(host)
     }
@@ -89,11 +104,18 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        let folders = if let Some(input) = &body.folders {
+                            match crate::adapter::select(&host_c, &req.principal, input).await {
+                                Ok(folders) => Some(folders),
+                                Err(error) => return error,
+                            }
+                        } else {
+                            None
+                        };
                         plugin
                             .update_workspace(&host_c, &req.principal, body.revision, |g| {
                                 let canon = g.resolve_folder(&body.path)?;
-                                let explicit_folders = body
-                                    .folders
+                                let explicit_folders = folders
                                     .as_deref()
                                     .map(|folders| g.resolve_folders(folders))
                                     .transpose()?;
@@ -176,10 +198,17 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        let folders =
+                            match crate::adapter::select(&host_c, &req.principal, &body.folders)
+                                .await
+                            {
+                                Ok(folders) => folders,
+                                Err(error) => return error,
+                            };
                         let target_ws = body.workspace_root.as_deref();
                         plugin
                             .update_workspace(&host_c, &req.principal, body.revision, |g| {
-                                let validated = g.resolve_folders(&body.folders)?;
+                                let validated = g.resolve_folders(&folders)?;
                                 g.edit_folders(target_ws, validated, body.name.as_deref())
                                     .map_err(registry_error)
                             })

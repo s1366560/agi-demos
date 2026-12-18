@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
-version = "0.2.7"
+version = "0.3.1"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
 keywords = ["agent", "sessions", "chat", "loop", "approvals"]
@@ -15,6 +15,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []

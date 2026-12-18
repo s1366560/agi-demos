@@ -18,6 +18,7 @@ fn defect16_schedule_scope_purge_and_superadmin_filter_defense_in_depth() {
         purged: false,
         tenant_wide: wide,
         legacy_id: None,
+        session_created_at_ms: None,
     };
     let spoof = mk("tenant-b", "tenant:default", Some(false));
     let legit = mk("tenant-a", "tenant:tenant-a", Some(true));

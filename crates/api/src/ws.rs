@@ -120,7 +120,13 @@ enum SubState {
         frames: Vec<ServerWireFrame>,
         overflowed: bool,
     },
-    Live,
+    // The journal can be ahead of its asynchronous live publisher. Keep
+    // the replay boundary for this subscription, including after the flush.
+    Live(Option<u64>),
+}
+
+fn already_replayed(through: Option<u64>, frame: &ServerWireFrame) -> bool {
+    matches!((through, frame), (Some(last), ServerWireFrame::SessionEvent { event, .. }) if event.seq <= last)
 }
 
 type SubMap = Arc<Mutex<BTreeMap<String, SubState>>>;
@@ -170,9 +176,13 @@ fn mark_lagged(lagged_sessions: &LaggedSet, resync_notify: &Notify, session_id: 
     resync_notify.notify_one();
 }
 
-fn restore_previous_sub(map: &mut BTreeMap<String, SubState>, session_id: &str, was_live: bool) {
-    if was_live {
-        map.insert(session_id.to_string(), SubState::Live);
+fn restore_previous_sub(
+    map: &mut BTreeMap<String, SubState>,
+    session_id: &str,
+    previous: Option<SubState>,
+) {
+    if let Some(sub) = previous {
+        map.insert(session_id.to_string(), sub);
     } else {
         map.remove(session_id);
     }
@@ -259,18 +269,13 @@ impl WsConnCtx {
             return;
         }
 
-        let was_live = {
-            let mut guard = self.subscribed.lock().await;
-            let prev = matches!(guard.get(&session_id), Some(SubState::Live));
-            guard.insert(
-                session_id.clone(),
-                SubState::Buffering {
-                    frames: Vec::new(),
-                    overflowed: false,
-                },
-            );
-            prev
-        };
+        let previous = self.subscribed.lock().await.insert(
+            session_id.clone(),
+            SubState::Buffering {
+                frames: Vec::new(),
+                overflowed: false,
+            },
+        );
 
         let mut max_replayed_seq: Option<u64> = None;
         if let Some(after) = after_seq {
@@ -295,7 +300,7 @@ impl WsConnCtx {
                         serde_json::from_value::<Vec<SessionEventDto>>(val["events"].clone())
                     else {
                         let mut guard = self.subscribed.lock().await;
-                        restore_previous_sub(&mut guard, &session_id, was_live);
+                        restore_previous_sub(&mut guard, &session_id, previous);
                         return self.send_error(
                             Some(&session_id),
                             "REPLAY_INVALID",
@@ -319,14 +324,14 @@ impl WsConnCtx {
                         .await
                         {
                             let mut guard = self.subscribed.lock().await;
-                            restore_previous_sub(&mut guard, &session_id, was_live);
+                            restore_previous_sub(&mut guard, &session_id, previous);
                             return;
                         }
                     }
                 }
                 Err(_) => {
                     let mut guard = self.subscribed.lock().await;
-                    restore_previous_sub(&mut guard, &session_id, was_live);
+                    restore_previous_sub(&mut guard, &session_id, previous);
                     self.send_error(
                         Some(&session_id),
                         "REPLAY_FAILED",
@@ -353,7 +358,7 @@ impl WsConnCtx {
                 Ok(frame) => frame,
                 Err(_) => {
                     let mut guard = self.subscribed.lock().await;
-                    restore_previous_sub(&mut guard, &session_id, was_live);
+                    restore_previous_sub(&mut guard, &session_id, previous);
                     self.send_error(
                         Some(&session_id),
                         "SNAPSHOT_INVALID",
@@ -364,7 +369,7 @@ impl WsConnCtx {
             },
             Err(_) => {
                 let mut guard = self.subscribed.lock().await;
-                restore_previous_sub(&mut guard, &session_id, was_live);
+                restore_previous_sub(&mut guard, &session_id, previous);
                 self.send_error(
                     Some(&session_id),
                     "SNAPSHOT_FAILED",
@@ -382,7 +387,7 @@ impl WsConnCtx {
         .await
         {
             let mut guard = self.subscribed.lock().await;
-            restore_previous_sub(&mut guard, &session_id, was_live);
+            restore_previous_sub(&mut guard, &session_id, previous);
             return;
         }
 
@@ -393,20 +398,17 @@ impl WsConnCtx {
         let mut needs_resync = false;
         {
             let mut guard = self.subscribed.lock().await;
-            let (buffered, overflowed) = match guard.insert(session_id.clone(), SubState::Live) {
-                Some(SubState::Buffering { frames, overflowed }) => (frames, overflowed),
-                _ => (Vec::new(), false),
-            };
+            let (buffered, overflowed) =
+                match guard.insert(session_id.clone(), SubState::Live(dedup_watermark)) {
+                    Some(SubState::Buffering { frames, overflowed }) => (frames, overflowed),
+                    _ => (Vec::new(), false),
+                };
             if overflowed {
                 needs_resync = true;
             }
             for frame in buffered {
-                if let (Some(wm), ServerWireFrame::SessionEvent { event, .. }) =
-                    (dedup_watermark, &frame)
-                {
-                    if event.seq <= wm {
-                        continue;
-                    }
+                if already_replayed(dedup_watermark, &frame) {
+                    continue;
                 }
                 if let Err(mpsc::error::TrySendError::Full(_)) =
                     self.out_tx.try_send(OutboundWsMsg::Frame(frame))
@@ -519,7 +521,7 @@ pub(crate) async fn handle_socket_with_ping_interval(
                     }
                     for sid in pending {
                         let is_live =
-                            matches!(sub_for_task.lock().await.get(&sid), Some(SubState::Live));
+                            matches!(sub_for_task.lock().await.get(&sid), Some(SubState::Live(_)));
                         if !is_live {
                             continue;
                         }
@@ -532,8 +534,10 @@ pub(crate) async fn handle_socket_with_ping_interval(
                             ))
                             .await
                         {
-                            let still_live =
-                                matches!(sub_for_task.lock().await.get(&sid), Some(SubState::Live));
+                            let still_live = matches!(
+                                sub_for_task.lock().await.get(&sid),
+                                Some(SubState::Live(_))
+                            );
                             if !still_live {
                                 continue;
                             }
@@ -593,7 +597,10 @@ pub(crate) async fn handle_socket_with_ping_interval(
                         Some(id) => {
                             let mut guard = sub.lock().await;
                             match guard.get_mut(&id) {
-                                Some(SubState::Live) => {
+                                Some(SubState::Live(through)) => {
+                                    if already_replayed(*through, &frame) {
+                                        return;
+                                    }
                                     let is_full = matches!(
                                         tx.try_send(OutboundWsMsg::Frame(frame)),
                                         Err(mpsc::error::TrySendError::Full(_))

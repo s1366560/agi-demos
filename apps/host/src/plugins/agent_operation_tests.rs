@@ -388,6 +388,23 @@ async fn manual_tool_review_is_scoped_idempotent_and_never_resumes_execution() {
         assert_eq!(a.1["tool_review"]["outcome"], "verified");
         assert_eq!(a.1["tool_review"]["evidence_chars"], 18);
         assert!(!a.1.to_string().contains("signed receipt"));
+        // Upgrade admission failures must not bypass the original sender binding.
+        let swap = kernel
+            .events()
+            .begin_replacement(&[AGENT_RUNTIME_PLUGIN_ID.into()])
+            .unwrap();
+        let replay = kernel.events().request(EventEnvelope::new(
+            TOPIC_AGENT_CMD_SEND,
+            &other.plugin,
+            &p,
+            input.clone(),
+        ));
+        assert!(other.run(replay).await.is_err());
+        assert_eq!(
+            binding.run(request(input.clone())).await.unwrap()["status"],
+            "completed"
+        );
+        swap.finish(true);
         let mut conflict = input.clone();
         conflict["outcome"] = json!("not_executed");
         assert_eq!(review(&kernel, &p, conflict.clone()).await.0, 409);
@@ -613,3 +630,124 @@ async fn upgrading_before_admission_does_not_consume_the_request_id() {
     kernel.dispose().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+struct LiveSession;
+
+#[async_trait::async_trait]
+impl agistack_runtime::SessionArtifactPort for LiveSession {
+    async fn pinned(
+        &self,
+        _: &str,
+        _: &PrincipalContext,
+        _: &str,
+    ) -> agistack_runtime::RuntimeResult<(String, Option<String>)> {
+        Ok(("first".into(), None))
+    }
+
+    async fn in_use(&self, _: &str, _: &str) -> agistack_runtime::RuntimeResult<bool> {
+        Ok(false)
+    }
+}
+#[tokio::test]
+async fn signed_session_operation_reconciles_after_restart_without_recreating_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("op.db");
+    let p = make_principal("tenant-a", "member");
+    for pass in 0..2 {
+        let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+        kernel.attach_journal_port(Arc::new(sqlite.journal()));
+        kernel.attach_identity_port(Arc::new(Members));
+        if pass == 0 {
+            assert_eq!(submit(&kernel, &p, "initial").await.0, 200);
+        }
+        let created = rt
+            .read_session_header("demo")
+            .await
+            .unwrap()
+            .unwrap()
+            .created_at_ms;
+        let request = |input| {
+            kernel.events().request(EventEnvelope::new(
+                TOPIC_AGENT_CMD_SEND,
+                "test.sender",
+                &p,
+                input,
+            ))
+        };
+        let binding = agistack_runtime::SessionInvocation {
+            plugin: "test.sender".into(),
+            session_id: "demo".into(),
+            incarnation: "first".into(),
+            artifact: "a".repeat(64),
+        };
+        kernel.set_session_artifacts(Arc::new(LiveSession)).unwrap();
+        let lookup = json!({"operation_id":"resume_uuid","session_id":"demo","query_only":true,"session_created_at_ms":created});
+        let input = json!({"operation_id":"resume_uuid","session_id":"demo","message":"approved","require_existing":true,"session_created_at_ms":created});
+        assert!(request(input.clone()).await.is_err());
+        let mut stale = input.clone();
+        stale["session_created_at_ms"] = json!(created + 1);
+        assert!(binding.run(request(stale)).await.is_err());
+        let mut wrong = input.clone();
+        wrong["session_id"] = json!("other");
+        assert!(binding.run(request(wrong)).await.is_err());
+        assert!(rt.read_session_header("other").await.unwrap().is_none());
+        let mut obsolete = binding.clone();
+        obsolete.incarnation = "recreated".into();
+        assert!(obsolete.run(request(lookup.clone())).await.is_err());
+        let state = binding.run(request(lookup.clone())).await.unwrap();
+        assert_eq!(
+            state["status"],
+            if pass == 0 { "not_found" } else { "completed" }
+        );
+        let (first, duplicate) = tokio::join!(
+            binding.run(request(input.clone())),
+            binding.run(request(input.clone()))
+        );
+        for r in [first, duplicate] {
+            assert_eq!(r.unwrap()["operation_id"], "resume_uuid");
+        }
+        let other = agistack_runtime::SessionInvocation {
+            plugin: "another.sender".into(),
+            ..binding.clone()
+        };
+        for body in [lookup.clone(), input.clone()] {
+            let replay = kernel.events().request(EventEnvelope::new(
+                TOPIC_AGENT_CMD_SEND,
+                &other.plugin,
+                &p,
+                body,
+            ));
+            assert!(other.run(replay).await.is_err());
+        }
+        // Upgrade admission failures must not bypass the original sender binding.
+        let swap = kernel
+            .events()
+            .begin_replacement(&[AGENT_RUNTIME_PLUGIN_ID.into()])
+            .unwrap();
+        let replay = kernel.events().request(EventEnvelope::new(
+            TOPIC_AGENT_CMD_SEND,
+            &other.plugin,
+            &p,
+            input.clone(),
+        ));
+        assert!(other.run(replay).await.is_err());
+        assert_eq!(
+            binding.run(request(input.clone())).await.unwrap()["status"],
+            "completed"
+        );
+        swap.finish(true);
+        let mut conflict = input.clone();
+        conflict["message"] = json!("different");
+        assert!(binding.run(request(conflict)).await.is_err());
+        assert_eq!(
+            binding.run(request(lookup)).await.unwrap()["status"],
+            "completed"
+        );
+        let events = rt.load_session("demo").await.unwrap();
+        assert_eq!(events.iter_events().filter(|e| matches!(&e.payload,SessionEventPayload::UserMessage{message_id,..} if message_id=="op-resume_uuid")).count(),1);
+        kernel.dispose().await;
+    }
+}
+
+#[path = "agent_operation_remote_tests.rs"]
+mod remote;

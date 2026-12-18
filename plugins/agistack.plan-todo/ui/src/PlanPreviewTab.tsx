@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { usePluginScope, type HostViewContext, type PluginUiSdk, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
+import { PlanDecision } from './Decision';
 import { usePlan } from './provider';
 
 function PlanHeading({ sdk }: { sdk: PluginUiSdk }) {
-  const { plan, approve } = usePlan();
-  const [busy, setBusy] = useState(false);
+  const { plan, approve, deciding } = usePlan();
+  const [submitting, setBusy] = useState(false);
+  const busy = submitting || !!deciding;
   if (!plan) return null;
   const t = sdk.ui.translate;
   const title = t('hitl.planReview', { version: plan.version, title: plan.title });
@@ -56,6 +58,7 @@ export function PlanPreviewTab({ host, sdk }: { host: Pick<HostViewContext, 'onO
   return (
     <div className="plan-preview-tab" data-testid="rightbar-plan-tab">
       {plan && <PlanHeading sdk={sdk} key={JSON.stringify([sessionId, plan.version])} />}
+      <PlanDecision />
       <div className="plan-preview-scroll">
         {plan ? (
           <Markdown text={plan.content_markdown}

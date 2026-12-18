@@ -640,3 +640,110 @@ async fn revoked_secret_self_fails_closed_and_mcp_loopback_blocked_in_desktop_an
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     srv.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_published_mcp_activation_can_write_or_rehydrate_an_endpoint() {
+    use agistack_runtime::PluginFactory;
+    let dir = TestTempDir::new("agistack-mcp-writer");
+    let path = dir.path().join("mcp_servers.json");
+    let script = write_mock_stdio_mcp_script(dir.path());
+    let factory = McpClientFactory::new(path.clone());
+    let kernel = HostKernel::new("desktop");
+    let vault = Arc::new(ApplicationCredentialVault::open(dir.path()).unwrap());
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(vault.clone())));
+    kernel
+        .mount_plugin(factory.build(), None, None)
+        .await
+        .unwrap();
+    let owner = PrincipalContext::local_desktop();
+    let configure = |key: &str| {
+        Box::pin(call_mcp(
+            &kernel,
+            "POST",
+            "/servers",
+            &owner,
+            Some(json!({
+                "name":"probe","transport":"stdio","command":"/bin/sh",
+                "args":[script],"env":{"SECRET_API_KEY":key},
+            })),
+        ))
+    };
+    assert_eq!(configure("first").await.0, 200);
+    let good = std::fs::read(&path).unwrap();
+    let mut other: Value = serde_json::from_slice(&good).unwrap();
+    other[0]["transport"]["args"] = json!(["-c", "exit 0"]);
+    // An appended name must not rehydrate another endpoint's vault references.
+    let mut alias: Value = serde_json::from_slice(&good).unwrap();
+    let mut added = alias[0].clone();
+    added["name"] = json!("another-server");
+    alias.as_array_mut().unwrap().push(added);
+    for other in [other, alias] {
+        std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+        let batch = kernel.defer_lifecycle([MCP_PLUGIN_ID].into_iter()).unwrap();
+        let view = batch.view();
+        view.run(kernel.unload_plugin(MCP_PLUGIN_ID, false))
+            .await
+            .unwrap();
+        assert!(view
+            .run(kernel.mount_plugin(factory.build(), None, None))
+            .await
+            .is_err());
+        batch.rollback().await;
+        assert_eq!(
+            invoke_inspect_env(&kernel, "probe").await["secret"],
+            "first"
+        );
+    }
+    std::fs::write(&path, &good).unwrap();
+
+    let batch = kernel.defer_lifecycle([MCP_PLUGIN_ID].into_iter()).unwrap();
+    let view = batch.view();
+    view.run(kernel.unload_plugin(MCP_PLUGIN_ID, false))
+        .await
+        .unwrap();
+    view.run(kernel.mount_plugin(factory.build(), None, None))
+        .await
+        .unwrap();
+    let mut stale = configure("obsolete");
+    assert!(futures::poll!(&mut stale).is_pending());
+    batch.commit().await;
+    assert_eq!(stale.await.0, 409);
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+    assert_eq!(
+        invoke_inspect_env(&kernel, "probe").await["secret"],
+        "first"
+    );
+    assert_eq!(configure("second").await.0, 200);
+    assert_eq!(
+        invoke_inspect_env(&kernel, "probe").await["secret"],
+        "second"
+    );
+    // A failed durable commit must also leave the prior vault and active
+    // connection unchanged. A directory prevents the final atomic rename.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_ne!(configure("unsaved").await.0, 200);
+    assert_eq!(
+        invoke_inspect_env(&kernel, "probe").await["secret"],
+        "second"
+    );
+    let deleted = call_mcp(&kernel, "DELETE", "/servers/probe", &owner, None).await;
+    assert_eq!(deleted.0, 503);
+    assert_eq!(
+        vault
+            .get_scoped(
+                "default",
+                MCP_PLUGIN_ID,
+                &env_key("probe", "SECRET_API_KEY")
+            )
+            .unwrap()
+            .as_deref(),
+        Some("second")
+    );
+    assert_eq!(
+        invoke_inspect_env(&kernel, "probe").await["secret"],
+        "second"
+    );
+    kernel.dispose().await;
+}

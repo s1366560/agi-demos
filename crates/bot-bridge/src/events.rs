@@ -69,6 +69,41 @@ impl EventContext {
         }
     }
 
+    pub async fn track(&self, mut watch_rx: tokio::sync::watch::Receiver<Value>) {
+        use super::{HEARTBEAT_INTERVAL, HEARTBEAT_LEASE_MS};
+        let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                changed = watch_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let val = watch_rx.borrow_and_update().clone();
+                    self.emit_progress_value(&val).await;
+                }
+                _ = ticker.tick() => {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as i64;
+                    let summary = watch_rx
+                        .borrow()
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(240)
+                        .collect::<String>();
+                    self
+                        .emit_heartbeat(now_ms + HEARTBEAT_LEASE_MS, summary)
+                        .await;
+                }
+            }
+        }
+    }
+
     pub async fn emit_accepted(&self) {
         self.emit(
             "accepted",

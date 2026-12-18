@@ -15,17 +15,40 @@ use crate::event_contracts::{
     TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
 
-struct MockAgentRuntimePlugin;
+fn declare_agent_topics(manifest: &mut PluginManifestV2) {
+    for grant in &manifest.permissions.required {
+        if let Some(topic) = grant.strip_prefix("event:handle:") {
+            manifest
+                .events
+                .handles
+                .push(agistack_runtime::EventHandleSpec {
+                    topic: topic.into(),
+                    description: String::new(),
+                    input_schema: None,
+                    output_schema: None,
+                });
+        }
+    }
+}
+
+struct MockAgentRuntimePlugin(bool);
 
 #[async_trait]
 impl ZeroPrivilegePlugin for MockAgentRuntimePlugin {
     fn manifest(&self) -> PluginManifestV2 {
         let mut m = PluginManifestV2::new(
-            "agistack.agent-runtime",
+            if self.0 {
+                "test.alternate-agent"
+            } else {
+                "agistack.agent-runtime"
+            },
             "Mock Agent Runtime",
             "1.0.0",
             PluginRuntimeKind::NativeModule,
         );
+        if self.0 {
+            m.provides.push("capability:agent-runtime".into());
+        }
         m.permissions.required = vec![
             format!("event:handle:{TOPIC_AGENT_CMD_AUTHORIZE}"),
             format!("event:handle:{TOPIC_AGENT_CMD_SEND}"),
@@ -37,6 +60,7 @@ impl ZeroPrivilegePlugin for MockAgentRuntimePlugin {
             format!("event:handle:{TOPIC_PLAN_MODE_GET}"),
             "event:publish:wire.*".into(),
         ];
+        declare_agent_topics(&mut m);
         m
     }
 
@@ -151,6 +175,16 @@ impl ZeroPrivilegePlugin for MockAgentRuntimePlugin {
 }
 
 #[tokio::test]
+async fn provider_identity_cannot_be_forged_by_agent_name() {
+    let kernel = HostKernel::new("acp");
+    kernel
+        .mount_plugin(Arc::new(MockAgentRuntimePlugin(false)), None, None)
+        .await
+        .unwrap();
+    assert!(ensure_agent_runtime_active(&kernel).is_err());
+}
+
+#[tokio::test]
 async fn acp_via_kernel_fails_cleanly_when_agent_runtime_plugin_is_inactive() {
     let kernel = HostKernel::new("acp");
     assert!(ensure_agent_runtime_active(&kernel).is_err());
@@ -159,14 +193,14 @@ async fn acp_via_kernel_fails_cleanly_when_agent_runtime_plugin_is_inactive() {
     let err = run_acp_io_via_kernel(&kernel, &input[..], Vec::<u8>::new())
         .await
         .expect_err("ACP must reject inactive agent-runtime");
-    assert!(err.to_string().contains("agistack.agent-runtime"));
+    assert!(err.to_string().contains("capability:agent-runtime"));
 }
 
 #[tokio::test]
 async fn acp_via_kernel_routes_all_seven_methods_and_wire_updates_over_event_bus() {
     let kernel = HostKernel::new("acp");
     kernel
-        .mount_plugin(Arc::new(MockAgentRuntimePlugin), None, None)
+        .mount_plugin(Arc::new(MockAgentRuntimePlugin(true)), None, None)
         .await
         .unwrap();
     assert!(ensure_agent_runtime_active(&kernel).is_ok());
@@ -254,6 +288,8 @@ async fn acp_via_kernel_emits_projection_resync_when_session_event_seq_gaps() {
                 format!("event:handle:{TOPIC_AGENT_CMD_SNAPSHOT}"),
                 "event:publish:wire.*".into(),
             ];
+            m.provides.push("capability:agent-runtime".into());
+            declare_agent_topics(&mut m);
             m
         }
 
@@ -379,4 +415,49 @@ async fn acp_via_kernel_emits_projection_resync_when_session_event_seq_gaps() {
         }),
         "expected projection_resync update with skipped=3, got: {lines:?}"
     );
+}
+
+#[tokio::test]
+async fn acp_commands_and_frames_stay_bound_to_the_same_authorized_session() {
+    let kernel = HostKernel::new("acp");
+    let fiber = kernel
+        .mount_plugin(Arc::new(MockAgentRuntimePlugin(true)), None, None)
+        .await
+        .unwrap();
+    let principal = PrincipalContext::local_desktop();
+    let agent = super::provider::Agent::bind(kernel.events(), &principal, "s").unwrap();
+    let mut frame = agistack_runtime::EventEnvelope::new(
+        TOPIC_WIRE_STREAM_FRAME,
+        "test.alternate-agent",
+        &principal,
+        json!({"session_id":"s"}),
+    );
+    assert!(agent.accepts(&frame));
+    frame.source_plugin = "agistack.agent-runtime".into();
+    assert!(!agent.accepts(&frame));
+    frame.source_plugin = "test.alternate-agent".into();
+    frame.tenant_id = "foreign".into();
+    assert!(!agent.accepts(&frame));
+    frame.tenant_id = principal.tenant_id;
+    frame.payload["session_id"] = json!("other");
+    assert!(!agent.accepts(&frame));
+    assert!(agent
+        .request(TOPIC_AGENT_CMD_CANCEL, frame.payload.clone())
+        .await
+        .is_err());
+    frame.payload["session_id"] = json!("s");
+    assert!(agent
+        .request(TOPIC_AGENT_CMD_CANCEL, frame.payload.clone())
+        .await
+        .is_ok());
+    kernel
+        .permissions()
+        .revoke_plugin_grants("test.alternate-agent");
+    assert!(!agent.accepts(&frame));
+    assert!(agent
+        .request(TOPIC_AGENT_CMD_CANCEL, frame.payload)
+        .await
+        .is_err());
+    assert!(ensure_agent_runtime_active(&kernel).is_err());
+    fiber.dispose().await;
 }

@@ -102,7 +102,7 @@ pub(crate) async fn restore_local(
         if let Some(meta) = guard.get_mut(&old) {
             meta.purged = true;
         }
-        save_schedule_owners(host, &guard).await?;
+        save_schedule_owners(schedules, host, &guard, tenant).await?;
         schedules.evict_ids(&[old]);
     }
     Ok(())

@@ -194,7 +194,7 @@ function looksLikeWorkspacePath(token: string): boolean {
 function renderInline(
   text: string,
   renderMath: (value: string) => React.ReactNode,
-  attachmentUrl?: (id: string) => string,
+  attachmentUrl?: ReturnType<typeof useAttachmentUrl>,
   onOpenImage?: (src: string, alt: string) => void,
   onOpenFile?: (path: string, line?: number) => void,
 ): React.ReactNode[] {
@@ -221,19 +221,22 @@ function renderInline(
     if (onOpenImage && attachmentUrl && match[2]) {
       // [image:att-...] local attachment reference
       const attId = match[2];
-      const src = attachmentUrl(attId);
-      out.push(
+      const Preview = attachmentUrl.Preview;
+      const childKey = 'img-'+key++;
+      const thumbnail = (src?:string) => (
         <button
-          key={`img-${key++}`}
+          key={childKey}
           type="button"
           className="md-img-thumb"
-          onClick={() => onOpenImage(src, attId)}
+          disabled={!src}
+          onClick={() => src && onOpenImage(src, attId)}
           title={`Preview local image ${attId}`}
         >
           <img src={src} alt={attId} />
           <span className="mono">{attId}</span>
-        </button>,
+        </button>
       );
+      out.push(Preview ? <Preview key={childKey} id={attId}>{thumbnail}</Preview> : thumbnail(attachmentUrl(attId)));
     } else if (onOpenImage && match[4] && isSafeHref(match[4])) {
       const alt = match[3] || 'image';
       const src = match[4].trim();

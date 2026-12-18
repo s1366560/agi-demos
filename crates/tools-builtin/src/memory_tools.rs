@@ -92,22 +92,9 @@ pub async fn tool_memory_save(
 ) -> CoreResult<String> {
     let args: MemorySaveArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid memory_save args: {e}")))?;
-    let now_ms = now_millis();
-    let id = format!(
-        "mem-{now_ms}-{:x}",
-        fnv1a_32(format!("{}:{}", args.title, args.content).as_bytes())
-    );
-
-    let embedding = match embedder {
-        Some(emb) => emb
-            .embed(&format!("{}\n{}", args.title, args.content))
-            .await
-            .ok(),
-        None => None,
-    };
-
+    let text = format!("{}\n{}", args.title, args.content);
     let memory = Memory {
-        id: id.clone(),
+        id: format!("mem-{}", uuid::Uuid::new_v4()),
         project_id: project_id.to_string(),
         title: args.title,
         content: args.content,
@@ -117,23 +104,55 @@ pub async fn tool_memory_save(
         entities: Vec::new(),
         version: 1,
         status: "active".into(),
-        created_at_ms: now_ms,
-        embedding: embedding.clone(),
+        created_at_ms: now_millis(),
+        embedding: None,
     };
-    let saved = repo.save(memory).await?;
-    let mut indexed_vector = false;
-    if let (Some(vec_index), Some(vec)) = (vectors, embedding.as_deref()) {
-        if vec_index.upsert(project_id, &saved.id, vec).await.is_ok() {
-            indexed_vector = true;
-        }
-    }
+    let (saved, status) =
+        save_prepared(memory, repo, vectors, embedder, Some(&text), || true).await?;
     Ok(json!({
-        "id": saved.id,
-        "title": saved.title,
-        "project_id": saved.project_id,
-        "indexed_vector": indexed_vector,
+        "id": saved.id, "title":saved.title, "project_id":saved.project_id,
+        "indexed_vector":status=="indexed","index_status":status,
     })
     .to_string())
+}
+
+/// Save a prepared body before awaiting a remote embedding. A failed index
+/// never rolls the body back or causes a second write to an edited record.
+pub async fn save_prepared(
+    memory: Memory,
+    repo: &Arc<dyn MemoryRepository>,
+    vectors: Option<&Arc<dyn VectorIndexPort>>,
+    embedder: Option<&Arc<dyn EmbeddingPort>>,
+    text: Option<&str>,
+    authorized: impl Fn() -> bool + Send + Sync,
+) -> CoreResult<(Memory, &'static str)> {
+    if !authorized() {
+        return Err(CoreError::Tool("memory write denied".into()));
+    }
+    let revision = uuid::Uuid::new_v4().to_string();
+    let saved = repo.save_for_index(memory, &revision).await?;
+    let (Some(index), Some(embedder), Some(text)) = (vectors, embedder, text) else {
+        return Ok((saved, "disabled"));
+    };
+    if !authorized() {
+        return Ok((saved, "index_failed"));
+    }
+    let vector = match embedder.embed(text).await {
+        Ok(v) if !v.is_empty() && v.iter().all(|n| n.is_finite()) => v,
+        _ => return Ok((saved, "embedding_failed")),
+    };
+    if !authorized() {
+        return Ok((saved, "index_failed"));
+    }
+    let status = match index
+        .upsert_if_current(&saved.project_id, &saved.id, &revision, &vector)
+        .await
+    {
+        Ok(true) => "indexed",
+        Ok(false) => "superseded",
+        Err(_) => "index_failed",
+    };
+    Ok((saved, status))
 }
 
 pub async fn tool_memory_search(

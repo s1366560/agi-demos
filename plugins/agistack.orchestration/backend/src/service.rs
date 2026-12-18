@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use agistack_core::ports::session_document::{SessionDocumentError, SessionDocumentPort};
 use agistack_core::ports::{CoreError, CoreResult, SchedulePort, ScheduledTriggerInfo, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
 use agistack_schedule::ScheduleSpec;
@@ -26,6 +27,7 @@ struct GoalState {
 
 #[derive(Default, Clone)]
 pub struct GoalService {
+    pub(crate) documents: Option<Arc<dyn SessionDocumentPort>>,
     inner: Arc<RwLock<GoalState>>,
 }
 
@@ -43,6 +45,33 @@ impl GoalService {
             guard.persistence = Some(store);
         }
         Ok(())
+    }
+
+    pub(crate) async fn read_goal(
+        &self,
+        sid: &str,
+        tenant: &str,
+    ) -> Result<Option<SessionGoal>, SessionDocumentError> {
+        match &self.documents {
+            Some(store) => Ok(store.read_as(tenant, sid).await?.1),
+            None => Ok(self.get_goal(sid)),
+        }
+    }
+
+    pub(crate) async fn write_goal(
+        &self,
+        sid: &str,
+        tenant: &str,
+        goal: &SessionGoal,
+    ) -> Result<bool, SessionDocumentError> {
+        let Some(store) = &self.documents else {
+            return self
+                .set_goal_for_tenant(sid, tenant, goal.clone())
+                .map_err(|_| SessionDocumentError::Unavailable);
+        };
+        let (revision, _) = store.read_as::<SessionGoal>(tenant, sid).await?;
+        store.write(tenant, sid, revision, goal).await?;
+        Ok(true)
     }
 
     pub fn set_goal(&self, session_id: &str, goal: SessionGoal) {
@@ -187,8 +216,11 @@ impl JobsService {
 
 #[derive(Default, Clone)]
 pub struct ScheduleService {
-    records: Arc<RwLock<BTreeMap<String, ManagedSchedule>>>,
-    store: Option<Arc<dyn SchedulePersistencePort>>,
+    pub(crate) records: Arc<RwLock<BTreeMap<String, ManagedSchedule>>>,
+    pub(crate) store: Option<Arc<dyn SchedulePersistencePort>>,
+    pub(crate) ledger: Option<Arc<dyn crate::ScheduleLedger>>,
+    pub(crate) authority: crate::schedules::authority::Authority,
+    pub(crate) revision: Option<crate::schedules::ledger::Revision>,
 }
 
 impl ScheduleService {
@@ -204,6 +236,7 @@ impl ScheduleService {
         Ok(Self {
             records: Arc::new(RwLock::new(map)),
             store: Some(store),
+            ..Self::default()
         })
     }
 
@@ -365,93 +398,16 @@ pub(crate) fn parse_schedule_create_payload(
         spec: ScheduleSpec,
     }
 
-    if payload.get("spec").is_some() {
-        let args: CanonicalArgs = serde_json::from_value(payload)
-            .map_err(|e| CoreError::Plan(format!("invalid schedule payload: {e}")))?;
-        let prompt = args.prompt.unwrap_or_else(|| args.title.clone());
-        return Ok((args.title, prompt, args.spec));
-    }
-
-    // UI shorthand support: { title, prompt?, kind: "every"|"daily"|"cron"|"after", ... }
-    let title = payload
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| CoreError::Plan("schedule title is required".into()))?
-        .to_string();
-    let prompt = payload
-        .get("prompt")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| title.clone());
-    let kind = payload
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("every");
-    let tz = payload
-        .get("timezone")
-        .and_then(Value::as_str)
-        .unwrap_or("UTC")
-        .to_string();
-
-    let now = Utc::now();
-    let spec = match kind {
-        "every" => {
-            let every_seconds = payload
-                .get("interval_secs")
-                .or_else(|| payload.get("every_seconds"))
-                .or_else(|| payload.get("interval_seconds"))
-                .and_then(Value::as_u64)
-                .unwrap_or(300)
-                .max(agistack_schedule::MIN_EVERY_SECONDS);
-            ScheduleSpec::Every {
-                every_seconds,
-                anchor_utc: now,
-            }
-        }
-        "after" => {
-            let after_seconds = payload
-                .get("after_seconds")
-                .or_else(|| payload.get("delay_seconds"))
-                .or_else(|| payload.get("delay_secs"))
-                .and_then(Value::as_u64)
-                .unwrap_or(60)
-                .max(1);
-            ScheduleSpec::After {
-                after_seconds,
-                created_at_utc: now,
-            }
-        }
-        "daily" => {
-            let time = payload
-                .get("time")
-                .and_then(Value::as_str)
-                .unwrap_or("09:00")
-                .to_string();
-            ScheduleSpec::Daily {
-                time,
-                time_zone: tz,
-            }
-        }
-        "cron" => {
-            let expression = payload
-                .get("expression")
-                .and_then(Value::as_str)
-                .unwrap_or("0 9 * * 1-5")
-                .to_string();
-            ScheduleSpec::Cron {
-                expression,
-                time_zone: tz,
-            }
-        }
-        other => {
-            return Err(CoreError::Plan(format!(
-                "unsupported shorthand schedule kind: {other}"
-            )));
-        }
+    let value = if payload.get("spec").is_none() {
+        crate::policy::process("schedule.create", crate::policy::schedule_input(payload))
+            .map_err(|e| CoreError::Plan(e.into()))?
+    } else {
+        payload
     };
-    Ok((title, prompt, spec))
+    let args: CanonicalArgs = serde_json::from_value(value)
+        .map_err(|e| CoreError::Plan(format!("invalid schedule payload: {e}")))?;
+    let prompt = args.prompt.unwrap_or_else(|| args.title.clone());
+    Ok((args.title, prompt, args.spec))
 }
 
 #[async_trait]

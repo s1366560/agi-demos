@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::{error, mcp_enabled, text, FILE_GRANT, MCP, ROOT, WORKSPACE};
-use super::{MCP_PLUGIN_ID, TOOLS_PLUGIN_ID};
+use super::{permission, provider, request};
 use agistack_bot_protocol::WORKSPACE_TOOLS as NAMES;
 
 pub async fn directories(
@@ -25,9 +25,7 @@ pub async fn directories(
     path: &str,
 ) -> RuntimeResult<Vec<String>> {
     let path = if path.is_empty() { "." } else { path };
-    let response = host
-        .events_request_to(principal, TOOLS_PLUGIN_ID, ROOT, json!({"directory":path}))
-        .await?;
+    let response = request(host, principal, ROOT, json!({"directory":path})).await?;
     serde_json::from_value(response["directories"].clone())
         .map_err(|_| error("Workspace provider returned invalid directories"))
 }
@@ -38,14 +36,13 @@ pub async fn system_folder(
     path: &str,
     resolve_only: bool,
 ) -> RuntimeResult<agistack_bot_protocol::BotFolder> {
-    let response = host
-        .events_request_to(
-            principal,
-            TOOLS_PLUGIN_ID,
-            ROOT,
-            json!({"directory":path,"system":true,"resolve":resolve_only}),
-        )
-        .await?;
+    let response = request(
+        host,
+        principal,
+        ROOT,
+        json!({"directory":path,"system":true,"resolve":resolve_only}),
+    )
+    .await?;
     serde_json::from_value(response)
         .map_err(|_| error("Workspace provider returned invalid folder"))
 }
@@ -68,16 +65,18 @@ pub async fn checked_catalog(
     folder: &str,
     check_terminal: bool,
 ) -> RuntimeResult<Value> {
-    let workspace = host
-        .events_request_to(
-            principal,
-            TOOLS_PLUGIN_ID,
-            ROOT,
-            json!({"workspace":folder,"check_terminal":check_terminal}),
-        )
-        .await
-        .unwrap_or(Value::Null);
-    let mcp = mcp_enabled(host, principal);
+    let workspace = request(
+        host,
+        principal,
+        ROOT,
+        json!({"workspace":folder,"check_terminal":check_terminal}),
+    )
+    .await
+    .unwrap_or(Value::Null);
+    let files = provider(host, &principal.tenant_id, WORKSPACE).ok();
+    let mcp = provider(host, &principal.tenant_id, MCP)
+        .ok()
+        .filter(|_| mcp_enabled(host, principal));
     let catalog = host
         .events_run_intercept(
             principal,
@@ -92,8 +91,12 @@ pub async fn checked_catalog(
             continue;
         };
         let binding = match entry["plugin_id"].as_str() {
-            Some(TOOLS_PLUGIN_ID) if NAMES.contains(&name) => &workspace["bindings"][name],
-            Some(MCP_PLUGIN_ID) if mcp && name.starts_with("mcp__") => &entry["binding"],
+            Some(id) if Some(id) == files.as_deref() && NAMES.contains(&name) => {
+                &workspace["bindings"][name]
+            }
+            Some(id) if Some(id) == mcp.as_deref() && name.starts_with("mcp__") => {
+                &entry["binding"]
+            }
             _ => continue,
         };
         if binding.as_str().is_none_or(|b| b.len() != 64) {
@@ -132,10 +135,7 @@ impl Dispatch {
             mcp_enabled(&self.host, &self.principal)
         } else {
             NAMES.contains(&self.name.as_str())
-                && self
-                    .host
-                    .check_principal_permission(&self.principal, FILE_GRANT)
-                    .is_ok()
+                && permission(&self.host, &self.principal, WORKSPACE, FILE_GRANT).is_ok()
         }
     }
 }
@@ -195,10 +195,10 @@ impl ToolHost for Dispatch {
         if tool != self.name || self.host.effects().state() != EffectState::Active {
             return Err(CoreError::Tool("Bot tool unavailable".into()));
         }
-        let (owner, topic) = if tool.starts_with("mcp__") {
-            (MCP_PLUGIN_ID, MCP)
+        let topic = if tool.starts_with("mcp__") {
+            MCP
         } else {
-            (TOOLS_PLUGIN_ID, WORKSPACE)
+            WORKSPACE
         };
         let mut input = self.payload.clone();
         input["arguments"] = serde_json::from_str(input_json)
@@ -209,10 +209,13 @@ impl ToolHost for Dispatch {
         if let Some(endpoint) = input.get("endpoint") {
             if tool != "write"
                 || endpoint["workspace"] != "changes"
-                || self
-                    .host
-                    .check_principal_permission(&self.principal, "agistack.bot-acp:use")
-                    .is_err()
+                || permission(
+                    &self.host,
+                    &self.principal,
+                    "bot.acp.v1",
+                    "agistack.bot-acp:use",
+                )
+                .is_err()
                 || !matches!(
                     tokio::time::timeout(
                         self.limit,
@@ -228,9 +231,7 @@ impl ToolHost for Dispatch {
         if !self.authorized() || self.host.effects().state() != EffectState::Active {
             return Err(CoreError::Tool("Bot tool grant revoked".into()));
         }
-        let invocation = self
-            .host
-            .events_request_to(&self.principal, owner, topic, input);
+        let invocation = request(&self.host, &self.principal, topic, input);
         let reply = match tokio::time::timeout(self.limit, invocation).await {
             Ok(Ok(v)) if v["outcome_unknown"] != true => v,
             Ok(Err(e)) => return Err(CoreError::Tool(e.to_string())),
@@ -241,7 +242,7 @@ impl ToolHost for Dispatch {
                 ));
             }
         };
-        if reply["observation"].is_object() && owner == TOOLS_PLUGIN_ID {
+        if reply["observation"].is_object() && topic == WORKSPACE {
             let _ = self.observation.set(reply["observation"].clone());
             if tool == "read" {
                 return super::read_receipt::bound(&reply, &self.payload);

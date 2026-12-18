@@ -10,12 +10,13 @@ use agistack_harness::event_contracts::TOPIC_LLM_REBIND;
 use agistack_llm::{models_dev::current_time_ms, ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugin_sdk::native::PluginFactory;
 use agistack_plugin_sdk::native::{
-    PluginManifestV2, PrincipalContext, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    PluginManifestV2, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
+    ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::bot_ports;
+use super::{binding::active_binding, bot_ports};
 use crate::plugin::llm_allow_loopback_for_profile;
 use crate::plugin::llm_catalog_routes::{
     register_llm_routes, LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY,
@@ -28,7 +29,11 @@ use agistack_llm_router_contracts::BoundModelHandle;
 
 pub const LLM_PLUGIN_ID: &str = "agistack.llm-router";
 
+#[derive(Clone)]
 pub struct LlmRouterPlugin {
+    // Shared by every activation built by this service factory. Publication
+    // and mutation must serialize even while the outgoing guest is draining.
+    write_gate: Arc<tokio::sync::Mutex<()>>,
     models_registry: Arc<ModelsDevRegistry>,
     image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     default_provider: String,
@@ -45,6 +50,7 @@ impl LlmRouterPlugin {
         default_base_url: String,
     ) -> Self {
         Self {
+            write_gate: Arc::new(tokio::sync::Mutex::new(())),
             models_registry,
             image_resolver,
             default_provider,
@@ -55,6 +61,9 @@ impl LlmRouterPlugin {
 
     pub fn build_manifest(provider: &str, model: &str, base_url: &str) -> PluginManifestV2 {
         let mut m = crate::manifest();
+        // A direct native mount has no Wasm policy to pin. Only the signed
+        // package opts in to parallel operation through guest_contract().
+        m.runtime.parallel = false;
         m.settings.defaults["provider"] = json!(provider);
         m.settings.defaults["base_url"] = json!(base_url);
         m.settings.defaults["model"] = json!(model);
@@ -83,6 +92,10 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let rebind_gen = Arc::new(AtomicU64::new(1));
         let committed_gen = Arc::new(AtomicU64::new(1));
         let rebind_commit_lock = Arc::new(Mutex::new(()));
+        let write_gate = self.write_gate.clone();
+        // Wait for earlier writes before taking this draft's snapshot. The
+        // publication hook owns the guard so aborting a draft releases it too.
+        let preparing = write_gate.clone().lock_owned().await;
 
         let initial_settings = host.settings_get();
         let validation_registry = Arc::clone(&self.models_registry);
@@ -94,18 +107,11 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             }
             Ok(())
         })?;
-        if let Some(url) = initial_settings.get("catalog_url").and_then(Value::as_str) {
-            if self.models_registry.try_set_base_url(url).is_err() {
-                tracing::warn!("ignoring blocked catalog_url in plugin settings");
-            }
-        }
-
         // Restore active binding from KV storage or settings and bind via `host.model_bind`.
         let stored_binding = host
             .storage_get("default", ACTIVE_BINDING_STORAGE_KEY)
-            .await
-            .ok()
-            .flatten();
+            .await?;
+        let restoring = host.has_stream_policy() && stored_binding.is_some();
         let boot_cfg = stored_binding.as_ref().unwrap_or(&initial_settings);
         let boot_provider = boot_cfg
             .get("provider")
@@ -122,13 +128,15 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or(&self.default_base_url);
-        let boot_api_key = boot_cfg.get("api_key").and_then(Value::as_str);
+        // The persisted selection has no authority to supply credentials.
+        let boot_api_key = if stored_binding.is_some() {
+            None
+        } else {
+            initial_settings.get("api_key").and_then(Value::as_str)
+        };
 
         let catalog = self.models_registry.snapshot();
-        let RouterModel {
-            selection: (p, m, port, intel),
-            endpoint,
-        } = build_model_from_settings_via_host(
+        let model = build_model_from_settings_via_host(
             boot_provider,
             boot_model,
             Some(boot_base),
@@ -140,16 +148,29 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 allow_loopback,
             },
         )
-        .await
-        .unwrap_or_else(|_| RouterModel {
-            selection: (
-                "local".into(),
-                "echo".into(),
-                Arc::new(LocalEchoModel),
-                false,
-            ),
-            endpoint: String::new(),
-        });
+        .await;
+        let restore_error = || RuntimeError::Other("cannot restore active model selection".into());
+        let RouterModel {
+            selection: (p, m, port, intel),
+            endpoint,
+        } = match model {
+            Ok(model) => model,
+            Err(_) if restoring => return Err(restore_error()),
+            Err(_) => RouterModel {
+                selection: (
+                    "local".into(),
+                    "echo".into(),
+                    Arc::new(LocalEchoModel),
+                    false,
+                ),
+                endpoint: String::new(),
+            },
+        };
+        // A candidate must restore the exact persisted selection. Defaults
+        // are for a first boot, never a substitute for malformed saved data.
+        if restoring && stored_binding.as_ref() != Some(&active_binding(&p, &m, boot_base)) {
+            return Err(restore_error());
+        }
         let bound_endpoint = Arc::new(RwLock::new(endpoint));
 
         let context_limit = catalog
@@ -174,48 +195,60 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 boot_base.to_string()
             };
         }
-        let _ = host
-            .events_publish(
-                &PrincipalContext::system(),
-                TOPIC_LLM_REBIND,
-                json!({
-                    "provider": p,
-                    "model": m,
-                    "llm_intelligence": intel,
-                    "context_limit": context_limit,
-                }),
-            )
-            .await;
-
-        // Background non-blocking refresh from models.dev when stale and online.
-        let auto_sync = initial_settings
-            .get("auto_sync_catalog")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let offline = std::env::var("AGISTACK_MODELS_DEV_OFFLINE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        if auto_sync && !offline && self.models_registry.needs_refresh(current_time_ms()) {
-            let reg_bg = Arc::clone(&self.models_registry);
-            let handle = tokio::spawn(async move {
-                match reg_bg.refresh().await {
-                    Ok(st) => {
-                        tracing::info!(
-                            providers = st.provider_count,
-                            models = st.model_count,
-                            source = %st.source,
-                            "synced models.dev catalog in background"
-                        );
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            error = %err,
-                            "models.dev background sync unavailable; continuing with local catalog"
-                        );
-                    }
+        let published_host = host.clone();
+        let published_registry = Arc::clone(&self.models_registry);
+        let published_settings = initial_settings.clone();
+        host.on_published(move || async move {
+            drop(preparing);
+            if let Some(url) = published_settings.get("catalog_url").and_then(Value::as_str) {
+                if published_registry.try_set_base_url(url).is_err() {
+                    tracing::warn!("ignoring blocked catalog_url in plugin settings");
                 }
-            });
-            host.on_dispose_sync(move || handle.abort());
-        }
+            }
+
+            let _ = published_host
+                .events_publish(
+                    &PrincipalContext::system(),
+                    TOPIC_LLM_REBIND,
+                    json!({
+                        "provider": p,
+                        "model": m,
+                        "llm_intelligence": intel,
+                        "context_limit": context_limit,
+                    }),
+                )
+                .await;
+
+            // Background non-blocking refresh from models.dev when stale and online.
+            let auto_sync = published_settings
+                .get("auto_sync_catalog")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let offline = std::env::var("AGISTACK_MODELS_DEV_OFFLINE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            if published_host.is_current() && auto_sync && !offline && published_registry.needs_refresh(current_time_ms()) {
+                let reg_bg = Arc::clone(&published_registry);
+                let handle = tokio::spawn(async move {
+                    match reg_bg.refresh().await {
+                        Ok(st) => {
+                            tracing::info!(
+                                providers = st.provider_count,
+                                models = st.model_count,
+                                source = %st.source,
+                                "synced models.dev catalog in background"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::debug!(
+                                error = %err,
+                                "models.dev background sync unavailable; continuing with local catalog"
+                            );
+                        }
+                    }
+                });
+                published_host.on_dispose_sync(move || handle.abort());
+            }
+        })?;
 
         let dispose_gen = Arc::clone(&rebind_gen);
         let dispose_lock = Arc::clone(&rebind_commit_lock);
@@ -234,7 +267,11 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         let host_for_cb = host.clone();
 
         let bound_cb = bound_endpoint.clone();
+        let write_gate_cb = write_gate.clone();
         host.on_settings_update(move |previous, val| {
+            if !host_for_cb.is_current() {
+                return;
+            }
             if previous.get("catalog_url") != val.get("catalog_url") {
                 if let Some(url) = val.get("catalog_url").and_then(Value::as_str) {
                     registry_cb.set_base_url(url);
@@ -297,8 +334,10 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let rebind_gen_async = Arc::clone(&rebind_gen_cb);
             let committed_gen_async = Arc::clone(&committed_gen_cb);
             let commit_lock_async = Arc::clone(&commit_lock_cb);
+            let gate = write_gate_cb.clone();
             tokio::spawn(async move {
-                if rebind_gen_async.load(Ordering::Acquire) != my_gen {
+                let writer = gate.lock().await;
+                if !h.is_current() || rebind_gen_async.load(Ordering::Acquire) != my_gen {
                     return;
                 }
                 let catalog = reg.snapshot();
@@ -333,12 +372,12 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                             &model,
                             base_url.as_deref(),
                         );
-                        if let Err(err) = target.save(&h, key).await {
+                        if target.save(&h, key).await.is_err() {
                             tracing::warn!(
                                 provider = %provider_norm,
-                                error = %err,
                                 "failed to persist provider API key from llm-router settings update"
                             );
+                            return;
                         }
                     }
                 }
@@ -374,6 +413,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                         false
                     }
                 };
+                drop(writer);
                 if committed && rebind_gen_async.load(Ordering::Acquire) == my_gen {
                     let _ = h
                         .events_publish(
@@ -399,6 +439,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             rebind_gen,
             committed_gen,
             rebind_commit_lock,
+            write_gate,
             registry: Arc::clone(&self.models_registry),
             image_resolver: self.image_resolver.clone(),
             allow_loopback,
@@ -410,13 +451,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
     }
 }
 
-pub struct LlmRouterFactory {
-    models_registry: Arc<ModelsDevRegistry>,
-    image_resolver: Option<Arc<dyn ImageBlobResolver>>,
-    default_provider: String,
-    default_model: String,
-    default_base_url: String,
-}
+pub struct LlmRouterFactory(LlmRouterPlugin);
 
 impl LlmRouterFactory {
     pub fn new(
@@ -426,32 +461,26 @@ impl LlmRouterFactory {
         default_model: String,
         default_base_url: String,
     ) -> Self {
-        Self {
+        Self(LlmRouterPlugin::new(
             models_registry,
             image_resolver,
             default_provider,
             default_model,
             default_base_url,
-        }
+        ))
     }
 }
 
 impl PluginFactory for LlmRouterFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+
     fn manifest(&self) -> PluginManifestV2 {
-        LlmRouterPlugin::build_manifest(
-            &self.default_provider,
-            &self.default_model,
-            &self.default_base_url,
-        )
+        self.0.manifest()
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(LlmRouterPlugin::new(
-            Arc::clone(&self.models_registry),
-            self.image_resolver.clone(),
-            self.default_provider.clone(),
-            self.default_model.clone(),
-            self.default_base_url.clone(),
-        ))
+        Arc::new(self.0.clone())
     }
 }

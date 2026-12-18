@@ -20,6 +20,7 @@ pub use checkpoint::{InputFence, ResumeCheckpoint};
 pub mod durable_inbox;
 pub mod lease_fence;
 pub mod live_input;
+mod model;
 mod plugin_projections;
 pub mod prompt_assembler;
 mod session_delete;
@@ -81,6 +82,7 @@ pub struct HarnessRuntime {
     pub(crate) projection_checkpoints: Option<Arc<dyn ProjectionCheckpointPort>>,
     pub(crate) durable_inbox: Option<Arc<dyn durable_inbox::DurableInboxPort>>,
     model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
+    stream_resolver: Option<Arc<model::Resolver>>,
     provider_model: Arc<Volatile<(String, String)>>,
     base_compaction: CompactionPolicy,
     pub(crate) compaction_policy: Arc<Volatile<CompactionPolicy>>,
@@ -168,6 +170,7 @@ impl HarnessRuntime {
             projection_checkpoints: None,
             durable_inbox: None,
             model: Arc::new(Volatile::new(model)),
+            stream_resolver: None,
             provider_model,
             base_compaction,
             compaction_policy,
@@ -411,87 +414,6 @@ impl HarnessRuntime {
 
     pub fn audit(&self) -> &AuditLogService {
         &self.audit
-    }
-
-    pub fn rebind_model(
-        &self,
-        provider: impl Into<String>,
-        model_name: impl Into<String>,
-        model: Arc<dyn SurfaceModelPort>,
-        enable_llm_intelligence: bool,
-    ) {
-        self.rebind_model_with_context_limit(
-            provider,
-            model_name,
-            model,
-            enable_llm_intelligence,
-            None,
-        );
-    }
-
-    pub fn rebind_model_with_context_limit(
-        &self,
-        provider: impl Into<String>,
-        model_name: impl Into<String>,
-        model: Arc<dyn SurfaceModelPort>,
-        enable_llm_intelligence: bool,
-        context_limit: Option<u64>,
-    ) {
-        let provider = provider.into();
-        let model_name = model_name.into();
-        self.model.set(Arc::clone(&model));
-        self.provider_model
-            .set((provider.clone(), model_name.clone()));
-        self.use_llm_compaction.set(enable_llm_intelligence);
-        let sanitized_limit = context_limit.filter(|&n| n > 0);
-        self.model_context_window.set(sanitized_limit);
-        let next_policy = match sanitized_limit {
-            Some(limit) => self.base_compaction.with_context_limit(limit),
-            None => self.base_compaction.clone(),
-        };
-        self.compaction_policy.set(next_policy);
-
-        if enable_llm_intelligence {
-            let header = EpochHeader {
-                provider,
-                model: model_name,
-                reasoning_effort: None,
-                max_tokens: Some(512),
-                tool_names: vec!["submit_supervisor_verdict".into()],
-            };
-            let audit = self.audit.clone();
-            let supervisor = LlmSupervisor::new("runtime-supervisor", model, header)
-                .with_audit_hook(Arc::new(move |rec| {
-                    audit.record(AuditRecordInput {
-                        kind: "supervisor_verdict".into(),
-                        session_id: None,
-                        agent_id: rec.agent_id.clone(),
-                        tool_name: "submit_supervisor_verdict".into(),
-                        verdict: format!("{:?}:{:?}", rec.health, rec.next),
-                        rationale: rec.rationale.clone(),
-                        latency_ms: rec.latency_ms,
-                        payload: serde_json::json!({
-                            "trigger": rec.trigger_reason,
-                            "round": rec.round,
-                        }),
-                    });
-                }));
-            self.supervisor.set(Some(Arc::new(supervisor)));
-        } else {
-            self.supervisor.set(None);
-        }
-    }
-
-    pub fn current_provider_model(&self) -> (String, String) {
-        self.provider_model.get().as_ref().clone()
-    }
-
-    pub fn compaction_policy(&self) -> CompactionPolicy {
-        self.compaction_policy.get().as_ref().clone()
-    }
-
-    pub fn model_context_window(&self) -> Option<u64> {
-        *self.model_context_window.get()
     }
 
     pub fn permission_preset(&self) -> PermissionPreset {

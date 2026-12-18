@@ -26,6 +26,7 @@ pub use agistack_dev_workspace_contracts::DEV_WORKSPACE_PLUGIN_ID;
 
 #[derive(Clone)]
 pub struct DevWorkspacePlugin<P: DesktopPort> {
+    initial: Arc<WorkspaceRegistryState<P>>,
     mutations: Arc<tokio::sync::Mutex<()>>,
     state: Arc<RwLock<WorkspaceRegistryState<P>>>,
     terminals: TerminalPool<P>,
@@ -37,6 +38,7 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
         let mutations = Arc::new(tokio::sync::Mutex::new(()));
         let terminals = TerminalPool::new(registry.active_roots(), mutations.clone());
         Self {
+            initial: Arc::new(registry.clone()),
             mutations,
             state: Arc::new(RwLock::new(registry)),
             terminals,
@@ -44,7 +46,9 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::build_manifest()
+        let mut manifest = crate::build_manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -68,7 +72,8 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
             Arc::clone(&self.mutations),
             move |roots| terminals.set_workspace_roots(roots),
         );
-        workspace.activate(host).await?;
+        let cold_start = (!self.terminals.published()).then(|| self.initial.as_ref().clone());
+        workspace.activate_with_state(host, cold_start).await?;
         {
             let st = Arc::clone(&self.state);
             let api = host.clone();
@@ -80,10 +85,10 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
                     let api = api.clone();
                     async move {
                         let query = req.query_param("q").unwrap_or("");
-                        let limit = req
-                            .query_param("limit")
-                            .and_then(|v| v.parse::<usize>().ok())
-                            .unwrap_or(200);
+                        let (limit, _) = match crate::adapter::query(&api, &req).await {
+                            Ok(value) => value,
+                            Err(error) => return error,
+                        };
                         let roots = match scoped_roots::<P>(&s, &api, &req).await {
                             Ok(roots) => roots,
                             Err(resp) => return resp,
@@ -132,21 +137,20 @@ impl<P: DesktopPort> ZeroPrivilegePlugin for DevWorkspacePlugin<P> {
     }
 }
 
-pub struct DevWorkspaceFactory<P: DesktopPort> {
-    port: std::marker::PhantomData<P>,
-    workspace_root: PathBuf,
-}
+/// The factory owns desktop resources across generations. Each activation
+/// installs its own scoped handlers and holds no independent writer.
+pub struct DevWorkspaceFactory<P: DesktopPort>(DevWorkspacePlugin<P>);
 
 impl<P: DesktopPort> DevWorkspaceFactory<P> {
     pub fn new(workspace_root: PathBuf) -> Self {
-        Self {
-            port: std::marker::PhantomData,
-            workspace_root: P::canonicalize_or_keep(&workspace_root),
-        }
+        Self(DevWorkspacePlugin::new(workspace_root))
     }
 }
 
 impl<P: DesktopPort> PluginFactory for DevWorkspaceFactory<P> {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::build_manifest()
+    }
     fn manifest(&self) -> PluginManifestV2 {
         DevWorkspacePlugin::<P>::build_manifest()
     }
@@ -160,7 +164,7 @@ impl<P: DesktopPort> PluginFactory for DevWorkspaceFactory<P> {
         Some(contract)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(DevWorkspacePlugin::<P>::new(self.workspace_root.clone()))
+        Arc::new(self.0.clone())
     }
 }
 

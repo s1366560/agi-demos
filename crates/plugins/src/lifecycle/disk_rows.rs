@@ -5,9 +5,71 @@ use crate::execution::PackageZeroPrivilegePlugin;
 use crate::fiber_bridge::InstalledPackageState;
 use crate::manager::PluginManager;
 use agistack_runtime::{PluginManifestV2, PluginRuntimeKind, ZeroPrivilegePlugin};
+use std::path::Path;
 use std::sync::Arc;
 
+pub(super) fn guest_bytes(dir: &Path, manifest: &PluginManifestV2) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    manifest.validate()?;
+    let entry = manifest
+        .runtime
+        .entry
+        .as_deref()
+        .ok_or("missing module entry")?;
+    let root = dir.canonicalize().map_err(|_| "invalid plugin directory")?;
+    let path = crate::manifest::safe_join(&root, entry, "runtime.entry")?;
+    let metadata = path.metadata().map_err(|_| "cannot inspect wasm entry")?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return Err("invalid wasm module size or file".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| "cannot read wasm entry")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("oversized wasm module".into());
+    }
+    Ok(bytes)
+}
+
 impl PluginManager {
+    pub(crate) async fn validate_package_runtime(
+        &self,
+        package_dir: &Path,
+        manifest: &PluginManifestV2,
+    ) -> Result<(), String> {
+        if manifest.runtime.kind == PluginRuntimeKind::WasmModule {
+            return self.compile_guest(package_dir, manifest).await.map(drop);
+        }
+        if manifest.runtime.kind != PluginRuntimeKind::WasmJs {
+            return Ok(());
+        }
+        let entry = manifest
+            .runtime
+            .entry
+            .as_deref()
+            .ok_or_else(|| format!("wasm_js plugin '{}' missing runtime.entry", manifest.id))?;
+        let entry_path = package_dir.join(entry);
+        let source = std::fs::read_to_string(&entry_path)
+            .map_err(|e| format!("read plugin entry '{}': {e}", entry_path.display()))?;
+        let ptc = Arc::clone(&self.ptc);
+        let cache = self.profile_dir.join("cache/quickjs");
+        tokio::task::spawn_blocking(move || {
+            ptc.validate_js_syntax(&source)?;
+            crate::wasm_host::prepare_plugin(
+                ptc.as_ref(),
+                &source,
+                &agistack_runtime::JsExecQuota::default(),
+                Some(&cache),
+            )
+            .map(|_| ())
+        })
+        .await
+        .map_err(|e| format!("JS syntax validation task failed: {e}"))?
+        .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn instance_source(&self, package: &str) -> Option<String> {
         self.packages
             .read()
@@ -45,27 +107,7 @@ impl PluginManager {
         let manifest = manifest.clone();
         let dir = dir.to_owned();
         tokio::task::spawn_blocking(move || {
-            use std::io::Read;
-            const MAX_BYTES: u64 = 32 * 1024 * 1024;
-            manifest.validate()?;
-            let entry = manifest
-                .runtime
-                .entry
-                .as_deref()
-                .ok_or("missing module entry")?;
-            let root = dir.canonicalize().map_err(|_| "invalid plugin directory")?;
-            let path = crate::manifest::safe_join(&root, entry, "runtime.entry")?;
-            let metadata = path.metadata().map_err(|_| "cannot inspect wasm entry")?;
-            if !metadata.is_file() || metadata.len() > MAX_BYTES {
-                return Err("invalid wasm module size or file".into());
-            }
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-                .map_err(|_| "cannot read wasm entry")?;
-            if bytes.len() as u64 > MAX_BYTES {
-                return Err("oversized wasm module".into());
-            }
+            let bytes = guest_bytes(&dir, &manifest)?;
             ptc.compile_wasm_module(&bytes, manifest)
                 .map_err(|e| e.to_string())
         })
@@ -76,12 +118,23 @@ impl PluginManager {
     pub(crate) async fn disk_implementation(
         &self,
         pkg: &InstalledPackageState,
+        replacing: bool,
     ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
         self.revalidate_mount(pkg)?;
+        if pkg.manifest.runtime.parallel {
+            self.validate_parallel_candidate(&pkg.manifest)?;
+        }
         if pkg.manifest.runtime.kind == PluginRuntimeKind::NativeModule {
             return Err("disk package cannot load a native factory".into());
         }
-        let compiled = if pkg.manifest.runtime.kind == PluginRuntimeKind::WasmModule {
+        let compiled = if agistack_runtime::session_module(&pkg.manifest)
+            || self
+                .kernel
+                .retains_policy(&pkg.manifest)
+                .map_err(|e| e.to_string())?
+        {
+            Some(self.compile_session_pair(pkg).await?)
+        } else if pkg.manifest.runtime.kind == PluginRuntimeKind::WasmModule {
             Some(self.compile_guest(&pkg.dir, &pkg.manifest).await?)
         } else {
             None
@@ -96,6 +149,7 @@ impl PluginManager {
             None
         };
         Ok(Arc::new(PackageZeroPrivilegePlugin {
+            replacing,
             compiled,
             signed_js,
             package_dir: pkg.dir.clone(),
@@ -124,7 +178,7 @@ impl PluginManager {
             .get(package)
             .cloned();
         let plugin = match disk {
-            Some(pkg) => self.disk_implementation(&pkg).await?,
+            Some(pkg) => self.disk_implementation(&pkg, false).await?,
             None => self
                 .native_factories
                 .read()

@@ -102,7 +102,7 @@ async fn boot_packaged_profile_inner(
 
     use crate::adapters::SqliteScopedStorageAdapter;
     use crate::mock_model::LocalEchoModel;
-    use crate::plugins::{register_all_packaged_plugins, PackagedPluginsInput};
+
     use crate::wiring::{load_runtime_profile, SqliteScheduleAdapter, SqliteStateAdapter};
 
     let ws = dir.join("workspace");
@@ -127,41 +127,54 @@ async fn boot_packaged_profile_inner(
 
     let ptc = Arc::new(WasmtimePtcRuntime::new());
     let pm = PluginManager::new(profile.as_str(), dir, kernel.clone(), ptc.clone());
-    register_all_packaged_plugins(
-        &pm,
-        PackagedPluginsInput {
-            runtime_profile: profile.as_str().to_string(),
-            workspace_root: ws,
-            data_dir: dir.to_path_buf(),
-            harness: Arc::clone(&harness),
-            models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
-            ptc_runtime: ptc,
-            memories: Arc::new(sqlite.memories()),
-            memory_resolver: None,
-            graph: Arc::new(sqlite.graph()),
-            vectors: None,
-            embedder: None,
-            image_resolver: None,
-            state_persistence: Arc::new(SqliteStateAdapter(sqlite.state())),
-            schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
-            default_provider: "local".to_string(),
-            default_model: "echo".to_string(),
-            default_base_url: String::new(),
-            default_permission_preset: "full_access".to_string(),
-            default_sandbox_backend: if profile == HostProfile::Cloud {
-                "docker"
-            } else {
-                "local"
-            }
-            .to_string(),
-            default_sandbox_mode: SandboxMode::WorkspaceWrite,
-            default_allow_network: false,
-            default_timeout_ms: 30_000,
-            default_docker_image: "agistack/execd:latest".to_string(),
-            enforce_docker_sandbox: profile == HostProfile::Cloud,
-            docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
-        },
-    );
+    crate::session_document::register(&pm, Arc::new(sqlite.plugin_documents()), None).unwrap();
+    agistack_guest_adapters::Resources {
+        runtime_profile: profile.as_str().to_string(),
+        workspace_root: ws,
+        data_dir: dir.to_path_buf(),
+        harness: Arc::clone(&harness),
+        models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
+        ptc_runtime: ptc,
+        memories: Arc::new(sqlite.memories()),
+        memory_resolver: None,
+        graph: Arc::new(sqlite.graph()),
+        vectors: None,
+        embedder: None,
+        image_resolver: None,
+        legacy_plans: crate::session_document::legacy_document(
+            Arc::new(sqlite.plugin_documents()),
+            "plans",
+        ),
+        legacy_todos: crate::session_document::legacy_document(
+            Arc::new(sqlite.plugin_documents()),
+            "todos",
+        ),
+        session_documents: None,
+        state_persistence: Arc::new(SqliteStateAdapter(sqlite.state())),
+        schedule_ledger: Arc::new(crate::wiring::schedule::ScheduleJournal::new(
+            Arc::new(sqlite.journal()),
+            harness.session_project_id().to_owned(),
+        )),
+        schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+        default_provider: "local".to_string(),
+        default_model: "echo".to_string(),
+        default_base_url: String::new(),
+        default_permission_preset: "full_access".to_string(),
+        default_sandbox_backend: if profile == HostProfile::Cloud {
+            "docker"
+        } else {
+            "local"
+        }
+        .to_string(),
+        default_sandbox_mode: SandboxMode::WorkspaceWrite,
+        default_allow_network: false,
+        default_timeout_ms: 30_000,
+        default_docker_image: "agistack/execd:latest".to_string(),
+        enforce_docker_sandbox: profile == HostProfile::Cloud,
+        docker_hardening: agistack_sandbox_docker::DockerHardeningPolicy::default(),
+    }
+    .bind(pm.kernel())
+    .unwrap();
 
     if let Ok(mut config) = pm.get_plugin_config(LLM_PLUGIN_ID).await {
         if config["auto_sync_catalog"] != false {

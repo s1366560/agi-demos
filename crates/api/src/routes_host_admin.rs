@@ -508,6 +508,20 @@ async fn get_ui_assembly(
         can_manage_network_policy: can_manage_network_policy(&state, &principal),
     };
     let mut dto = UiAssemblyDto::from(state.plugin_manager.ui_assembly().await);
+    dto.session_plugins = Some(
+        dto.active_plugins
+            .iter()
+            .filter(|id| state.plugin_manager.session_ui(id))
+            .cloned()
+            .collect(),
+    );
+    dto.parallel_plugins = Some(
+        dto.active_plugins
+            .iter()
+            .filter(|id| state.plugin_manager.allows_parallel_ui(id))
+            .cloned()
+            .collect(),
+    );
     if !actions.can_inspect_plugins {
         // Custom panels can still use their own authorized read routes.
         dto.settings_sections.retain_mut(|section| {

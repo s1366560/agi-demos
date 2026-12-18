@@ -108,10 +108,13 @@ Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `agistack-h
 ## Plugin development
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
-boundaries, and DTO generation. The [architecture audit](docs/plugin-architecture-audit.md)
-reviews all 21 first-party packages, the Web registry, and the migration from
-native factories to 18 Wasm modules and 3 MCP packages. The
-[architecture design](docs/plugin-architecture-design.md) records the earlier design and migration phases.
+boundaries, and DTO generation. The [upgrade guide](docs/plugin-upgrade/phase-5.md)
+covers all 22 first-party packages, including 18 Wasm modules, 3 MCP programs
+and the declarative workspace layout. It explains which changes require a new
+platform build and how to test a signed upgrade and rollback with work in flight.
+See the [migration plan](docs/plugin-upgrade/migration.md) for the rollout sequence,
+the [original audit](docs/plugin-architecture-audit.md) for the first 21 packages
+and the [architecture design](docs/plugin-architecture-design.md) for the earlier design.
 The [developer CLI guide](docs/plugin-cli.md) walks through all five project
 templates, reproducible builds, signing and local installation. Use the
 [market guide](docs/plugin-market.md) to generate a static package index.
@@ -132,6 +135,8 @@ make test-quickjs # Build and install the TypeScript SDK example in a temporary 
 make test-plugin-cli # Build, sign and install out-of-tree sample plugins
 make test-plugin-packages # Exercise signed packages on all four profiles
 make test-plugin-clients # Exercise the built SPA with real Chrome and Electron
+make test-plugin-delivery # Run standalone, CLI, package, native, client and soak tests
+make test-plugin-history # Check historical signed releases from the public index
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets
 make ci          # Full CI gate including <500 KB gzipped JS bundle check

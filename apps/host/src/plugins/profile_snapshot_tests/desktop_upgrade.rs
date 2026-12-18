@@ -20,6 +20,7 @@ pub(super) fn local_agent_manifest() -> PluginManifestV2 {
         .required
         .retain(|c| c != "route:register:/operations/{id}/resume");
     agent.version = "0.2.5".into();
+    agent.runtime.parallel = false;
     agent
         .permissions
         .required
@@ -60,6 +61,7 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     kernel.preflight_guest_service(&agent).unwrap();
     let mut previous = agistack_agent_runtime::manifest();
     previous.version = "0.2.6".into();
+    previous.runtime.parallel = false;
     previous
         .routes
         .retain(|r| r.path != "/operations/{id}/resume");
@@ -68,7 +70,15 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
         .required
         .retain(|c| c != "route:register:/operations/{id}/resume");
     kernel.preflight_guest_service(&previous).unwrap();
+    previous.version = "0.3.0".into();
+    previous.runtime.parallel = true;
+    kernel.preflight_guest_service(&previous).unwrap();
+    previous.permissions.required.push("sandbox:exec".into());
+    assert!(kernel.preflight_guest_service(&previous).is_err());
     let mut invalid = agent.clone();
+    invalid.runtime.parallel = true;
+    assert!(kernel.preflight_guest_service(&invalid).is_err());
+    invalid = agent.clone();
     invalid.routes[0].permission = None;
     assert!(kernel.preflight_guest_service(&invalid).is_err());
     invalid = agent.clone();
@@ -124,6 +134,8 @@ async fn desktop_upgrade_accepts_only_the_old_empty_workspace_schema() {
     let mut workspace = agistack_dev_workspace::build_manifest();
     workspace.version = "0.2.3-local.1".into();
     workspace.settings.schema = Some(json!({"type":"object","properties":{}}));
+    assert!(kernel.preflight_guest_service(&workspace).is_err());
+    workspace.runtime.parallel = false;
     kernel.preflight_guest_service(&workspace).unwrap();
     workspace.settings.schema =
         Some(json!({"type":"object","properties":{"path":{"type":"string"}}}));
@@ -140,15 +152,14 @@ async fn pre_journal_workflow_and_orchestration_contracts_do_not_gain_new_grants
         agistack_workflows_plugin::manifest(),
         agistack_orchestration_plugin::manifest(),
     ] {
-        manifest.version = "0.2.2".into();
+        // Removing a capability is compatible only with the exact old contract.
         manifest
             .permissions
             .required
             .retain(|cap| cap != "storage:journal:self");
-        kernel.preflight_guest_service(&manifest).unwrap();
-        manifest.version = "0.2.3".into();
         assert!(kernel.preflight_guest_service(&manifest).is_err());
-        manifest.version = "0.2.2".into();
+        manifest.version = "0.3.0".into();
+        kernel.preflight_guest_service(&manifest).unwrap();
         manifest.permissions.required.push("sandbox:exec".into());
         assert!(kernel.preflight_guest_service(&manifest).is_err());
     }
@@ -169,8 +180,11 @@ async fn pre_journal_edge_keeps_its_original_capabilities_only() {
         .required
         .retain(|p| p != "storage:journal:self");
     assert!(kernel.preflight_guest_service(&old).is_err());
-    old.version = "0.2.0".into();
-    kernel.preflight_guest_service(&old).unwrap();
-    old.permissions.required.push("sandbox:exec".into());
-    assert!(kernel.preflight_guest_service(&old).is_err());
+    for version in ["0.2.0", "0.2.1"] {
+        let mut previous = old.clone();
+        previous.version = version.into();
+        kernel.preflight_guest_service(&previous).unwrap();
+        previous.permissions.required.push("sandbox:exec".into());
+        assert!(kernel.preflight_guest_service(&previous).is_err());
+    }
 }

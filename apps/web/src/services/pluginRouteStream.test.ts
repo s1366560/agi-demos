@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import { setHostAuthToken } from './httpBase';
 import { createPluginUiSdk, disposePluginUiSdk } from '@/host/PluginUiSdk';
 
@@ -29,6 +30,37 @@ describe('plugin route streaming', () => {
       method: 'POST', body: '{"topic":"demo"}', headers: expect.objectContaining({ Authorization: 'Bearer test-token' }),
     }));
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['GET', 'POST'])('pins %s streams to the page lease through a concurrent release', async method => {
+    const open = (generation: string) => {
+      const id = 'agistack.bot';
+      const lease = {
+        plugin_id: id, generation, lease_id: 'lease-' + generation,
+        graph: { plugins: [{ plugin_id: id, rev: 'a'.repeat(64) }] },
+      } as UiLeaseDto;
+      return createPluginUiSdk(id, { generation, lease, pageLease: true,
+        navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null });
+    };
+    const fetch = vi.fn().mockImplementation(async () => new Response('data: 1\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const instances = [open('old'), open('new')];
+    const streams = instances.map(sdk => method === 'GET'
+      ? sdk.routes.eventSource!('/stream', { lastEventId: '42' })
+      : sdk.routes.stream('/updates', {}));
+    for (const stream of streams.reverse()) {
+      for await (const item of stream) expect(item).toBe(1);
+    }
+    ['new', 'old'].forEach((generation, index) => {
+      expect(fetch.mock.calls[index][1]).toMatchObject({ method, redirect: 'error', headers: {
+        'x-agistack-plugin-generation': generation,
+        'x-agistack-ui-lease': 'lease-' + generation,
+        ...(method === 'GET' && { 'Last-Event-ID': '42' }),
+      } });
+    });
+    instances.forEach(disposePluginUiSdk);
   });
 
   it('stops in-flight readers and prevents resubscription when the plugin unloads', async () => {

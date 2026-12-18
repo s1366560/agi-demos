@@ -91,6 +91,12 @@ impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
 pub struct UiAssemblyDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub parallel_plugins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_plugins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub host_access: Option<UiHostAccessDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string>")]
@@ -106,6 +112,8 @@ impl From<UiAssemblySnapshot> for UiAssemblyDto {
     fn from(s: UiAssemblySnapshot) -> Self {
         Self {
             host_access: None,
+            parallel_plugins: None,
+            session_plugins: None,
             plugin_generations: None,
             active_plugins: s.active_plugins,
             views: s.views.into_iter().map(Into::into).collect(),
@@ -114,4 +122,39 @@ impl From<UiAssemblySnapshot> for UiAssemblyDto {
             settings_sections: s.settings_sections.into_iter().map(Into::into).collect(),
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiLeaseRequestDto {
+    pub plugin_id: String,
+    pub scope: String,
+    pub entry: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub expected_lease_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiLeaseDto {
+    pub lease_id: String,
+    pub plugin_id: String,
+    pub scope: String,
+    pub entry: String,
+    pub generation: String,
+    #[ts(type = "number")]
+    pub expires_at_ms: u64,
+    pub graph: super::ClientBootGraphDto,
+    pub assembly: UiAssemblyDto,
 }

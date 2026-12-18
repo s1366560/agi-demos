@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.orchestration"
 name = "Goals, Jobs & Schedules"
-version = "0.2.3"
+version = "0.3.1"
 description = "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
 category = "automation"
 keywords = ["goals", "jobs", "schedules", "cron", "orchestration"]
@@ -22,6 +22,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []

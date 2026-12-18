@@ -47,7 +47,8 @@ function useShortcuts(model: DockModel, mobile: boolean) {
       const key = event.altKey && event.code
         ? event.code.replace(/^Key/, '').toLowerCase()
         : event.key.toLowerCase();
-      if (!panel || target?.closest('textarea,input,[contenteditable="true"],[role="textbox"]')) return;
+      if (!panel || event.composedPath().some(node => node instanceof Element &&
+        node.matches('textarea,input,[contenteditable="true"],[role="textbox"]'))) return;
       if (event.shiftKey && key === 't') model.reopen();
       else if (event.altKey && key === 't') model.guide(region);
       else if (event.altKey && key === 'w') model.closeTab(current[region].active);
@@ -112,6 +113,12 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
     return () => window.removeEventListener('resize', resize);
   }, []);
   useShortcuts(model, mobile);
+  const known = useRef(layout.tabs);
+  useLayoutEffect(() => {
+    const alive = new Set(layout.tabs.map(tab => tab.id));
+    for (const tab of known.current) if (!alive.has(tab.id)) port.onTabClosed?.(tab.entryId, tab.id);
+    known.current = layout.tabs;
+  }, [layout.tabs, port.onTabClosed]);
   const previous = useRef({ layout, prefs });
   useEffect(() => {
     if (previous.current.layout !== layout) storeLayout(storageKey, sessionId, layout, persisted?.saveLayout);

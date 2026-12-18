@@ -9,6 +9,7 @@ use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use crate::service::scoped::runtime_error;
 use crate::{
     ExecutionMode, PlanTodoPlugin, PlanTodoTools, TodoItem, TodoStatus, PLUGIN_ID,
     SUBMIT_PLAN_TOOL, TODO_READ_TOOL, TODO_WRITE_TOOL,
@@ -79,12 +80,15 @@ impl PlanTodoPlugin {
                             .unwrap_or_else(|| json!({}));
                         // Guard reads even when the profile has no persistence adapter.
                         // Writes also fence ownership in the storage transaction.
-                        let caller_tenant = if env.caller_superadmin {
-                            normalize_tenant_id(&env.tenant_id)
-                        } else {
-                            crate::events::authorize_event_session(&caller_host, &env, sid).await?
-                        };
-                        let out = if !env.caller_superadmin && name == SUBMIT_PLAN_TOOL {
+                        let caller_tenant = crate::events::authorize_event_session(
+                            &caller_host,
+                            &env,
+                            sid,
+                            &plans_c,
+                        )
+                        .await?;
+                        let scoped = !env.caller_superadmin || plans_c.documents.is_some();
+                        let out = if scoped && name == SUBMIT_PLAN_TOOL {
                             let title = args
                                 .get("title")
                                 .and_then(Value::as_str)
@@ -106,13 +110,9 @@ impl PlanTodoPlugin {
                                 })?
                                 .to_string();
                             let doc = plans_c
-                                .submit_plan_for_tenant(
-                                    sid,
-                                    &caller_tenant,
-                                    title,
-                                    content_markdown,
-                                )
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                                .submit(sid, &caller_tenant, title, content_markdown)
+                                .await
+                                .map_err(runtime_error)?
                                 .ok_or_else(|| RuntimeError::PermissionDenied {
                                     plugin: PLUGIN_ID.to_string(),
                                     capability: format!("{PLUGIN_ID}:write"),
@@ -121,7 +121,13 @@ impl PlanTodoPlugin {
                                     ),
                                 })?;
                             serde_json::to_string(&doc).unwrap_or_default()
-                        } else if !env.caller_superadmin && name == TODO_WRITE_TOOL {
+                        } else if name == TODO_READ_TOOL {
+                            let items = todos_c
+                                .read_items(sid, &caller_tenant)
+                                .await
+                                .map_err(runtime_error)?;
+                            json!({ "items": items }).to_string()
+                        } else if scoped && name == TODO_WRITE_TOOL {
                             let items: Vec<TodoItem> = serde_json::from_value(
                                 args.get("items").cloned().unwrap_or(Value::Null),
                             )
@@ -129,8 +135,9 @@ impl PlanTodoPlugin {
                                 RuntimeError::Other(format!("invalid todo_write args: {e}"))
                             })?;
                             let written = todos_c
-                                .replace_for_tenant(sid, &caller_tenant, items.clone())
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                                .write_items(sid, &caller_tenant, &items)
+                                .await
+                                .map_err(runtime_error)?;
                             if !written {
                                 return Err(RuntimeError::PermissionDenied {
                                     plugin: PLUGIN_ID.to_string(),
@@ -190,7 +197,7 @@ impl PlanTodoPlugin {
                             .to_string();
                         // Fail closed for omitted risk metadata.
                         if crate::policies::blocks_tool(
-                            plans_c.mode(sid), &tool,
+                            plans_c.read_mode(sid, &normalize_tenant_id(&env.tenant_id)).await.map_err(runtime_error)?, &tool,
                             env.payload["mutating"].as_bool().unwrap_or(true),
                             env.payload["elevated"].as_bool().unwrap_or(true),
                         ) {
@@ -230,7 +237,7 @@ impl PlanTodoPlugin {
                                 .get("session_id")
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
-                            if plans_c.mode(sid) == ExecutionMode::Plan {
+                            if plans_c.read_mode(sid, &normalize_tenant_id(&env.tenant_id)).await.map_err(runtime_error)? == ExecutionMode::Plan {
                                 let mut sections = env
                                     .payload
                                     .get("sections")

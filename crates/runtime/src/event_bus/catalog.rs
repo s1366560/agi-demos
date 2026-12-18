@@ -120,7 +120,7 @@ impl HostEventBus {
         self.inner
             .read()
             .map(|guard| {
-                guard
+                self.execution_view(&guard)
                     .layers
                     .get(&ScopePath::Global)
                     .into_iter()

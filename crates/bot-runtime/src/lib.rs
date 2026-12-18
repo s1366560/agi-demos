@@ -15,6 +15,9 @@ mod metering;
 mod mission;
 mod onboarding;
 mod permissions;
+mod publication;
+pub use agistack_runtime::ExecutionBinding;
+pub use publication::Publication;
 mod questions;
 mod reasoning;
 mod recovery;
@@ -64,12 +67,48 @@ pub struct MeteringBinding {
 
 #[async_trait]
 pub trait Ports: Send + Sync {
+    /// Admission only. Do not confuse replacement with a revoked user grant.
+    fn is_current(&self) -> bool {
+        true
+    }
+    fn bind_work(&self, _caller: &Caller, _task_id: &str) -> Result<Option<ExecutionBinding>> {
+        Ok(None)
+    }
+
+    async fn decision_policy(
+        &self,
+        _caller: &Caller,
+        observe: bool,
+        direct: bool,
+        report: bool,
+    ) -> Result<(String, Value)> {
+        Ok((
+            agistack_bot_contracts::decisions::instruction(observe, direct || report).into(),
+            reasoning::contract(observe, direct),
+        ))
+    }
+    async fn delegation_topic(&self, _caller: &Caller, target: &str) -> Result<String> {
+        Ok(if target.starts_with("acp:") {
+            "bot.acp.v1"
+        } else {
+            "bot.agent.v1"
+        }
+        .into())
+    }
+
+    async fn route(&self, _caller: &Caller, conversation_id: &str) -> Result<(String, String)> {
+        let (kind, id) = conversation_id
+            .split_once(':')
+            .ok_or("invalid conversation")?;
+        Ok((kind.into(), id.into()))
+    }
+
     /// Host implementations consult live membership and capability grants.
     fn authorized(&self, _caller: &Caller, _topic: &str) -> bool {
         true
     }
 
-    fn ready(&self, _topic: &str) -> bool {
+    fn ready(&self, _caller: &Caller, _topic: &str) -> bool {
         true
     }
 
@@ -102,6 +141,7 @@ pub trait Ports: Send + Sync {
 #[derive(Clone)]
 pub struct Runtime {
     store: Store,
+    release: publication::Release,
     ports: Arc<dyn Ports>,
     notify: Arc<Notify>,
 }
@@ -145,6 +185,10 @@ struct Job {
     auth: Value,
     phase: Phase,
     due: i64,
+    // Only the local in-flight call sees a renewable deadline. The stored
+    // account uses due and the unguessable fence as its authority.
+    #[serde(skip)]
+    lease: Option<Arc<std::sync::atomic::AtomicI64>>,
     // Legacy task deadlines apply only to an outstanding cancellation.
     deadline: i64,
     fence: String,
@@ -250,6 +294,7 @@ impl Runtime {
         Self {
             store,
             ports,
+            release: publication::Release::new(&Publication::default(), "embedded"),
             notify: Arc::new(Notify::new()),
         }
     }
@@ -525,6 +570,7 @@ impl Job {
             auth,
             phase: Phase::Decide,
             due: t,
+            lease: None,
             fence: String::new(),
             bridge_owner: None,
             seq: 0,

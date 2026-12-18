@@ -209,6 +209,16 @@ impl TestRig {
     }
 }
 
+async fn wait_for_wire(frames: &Mutex<Vec<String>>, marker: &str) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !frames.lock().unwrap().iter().any(|p| p.contains(marker)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("subscriber did not receive {marker}"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim() {
     let rig = TestRig::new("agistack-wire-iso").await;
@@ -242,6 +252,22 @@ async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim(
         let sid = format!("wire-r{round}");
         rig.seed_tenant_a(&sid, &format!("WireA-{round}")).await;
         let canary = format!("WIRE_CANARY_A_R{round}");
+        // Deletes may legitimately win every race. Put a known A frame in a
+        // session that will be reclaimed, then keep all concurrent writers.
+        if round == 0 {
+            let (status, _) = send_http(
+                &rig.kernel,
+                "POST",
+                &format!("/sessions/{sid}/messages"),
+                &rig.tenant_a,
+                Some(json!({"message": "WIRE_CANARY_A_BEFORE_DELETE"})),
+            )
+            .await;
+            assert_eq!(status, 200);
+            // WireDispatcher rechecks session ownership after the HTTP reply.
+            // A delete before delivery correctly suppresses a queued frame.
+            wait_for_wire(&frames_a, "WIRE_CANARY_A_BEFORE_DELETE").await;
+        }
 
         let barrier = Arc::new(Barrier::new(8));
         let mut handles = Vec::with_capacity(8);
@@ -326,18 +352,17 @@ async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim(
     .await;
     assert_eq!(st_msg_b, 200);
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_for_wire(&frames_b, "LEGIT_B_FRAME").await;
 
-    let got_a = frames_a.lock().unwrap().clone();
     let got_b = frames_b.lock().unwrap().clone();
     let got_def = frames_def.lock().unwrap().clone();
     assert!(
-        got_a.iter().any(|p| p.contains("WIRE_CANARY_A_")),
-        "tenant-a must receive its own wire frames"
-    );
-    assert!(
-        got_b.iter().any(|p| p.contains("LEGIT_B_FRAME")),
-        "tenant-b must receive its own wire frames"
+        !frames_a
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("LEGIT_B_FRAME")),
+        "tenant-a live subscriber received Tenant B plaintext wire frames"
     );
     assert!(
         !got_b.iter().any(|p| p.contains("WIRE_CANARY_A_")),

@@ -1,6 +1,7 @@
 //! Compiled wasm32 guest adapter. The host supplies a trusted manifest and
 //! caller. Guest bytes can neither select a grant set nor invent a caller.
 mod instance;
+mod session;
 #[cfg(test)]
 mod tests;
 
@@ -15,11 +16,22 @@ use agistack_runtime::{
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use wasmtime::{Error, ExternType, Module, Result};
 
 use crate::ptc::shared_engine;
 use instance::Guest;
+
+// Propagate a fixed protocol error without exposing arbitrary guest messages.
+#[derive(Debug)]
+struct GuestConflict;
+impl std::fmt::Display for GuestConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("guest operation conflict")
+    }
+}
+impl std::error::Error for GuestConflict {}
 
 const MIB: usize = 1024 * 1024;
 const IMPORT: &str = "__agistack_host_call";
@@ -52,6 +64,9 @@ impl WasmModuleLimits {
 /// on a Tokio runtime with a timer. Each mount owns a separate warm instance.
 #[derive(Clone)]
 pub struct WasmModuleHost {
+    artifact: Option<String>,
+    module_digest: String,
+    previous: Option<Arc<Self>>,
     module: Module,
     manifest: PluginManifestV2,
     limits: WasmModuleLimits,
@@ -92,6 +107,14 @@ impl WasmModuleHost {
         let service =
             agistack_runtime::scoped_api::service::service_name(&expected).map_err(Error::msg)?;
         if let Some(name) = service {
+            if expected.runtime.parallel
+                && !matches!(
+                    module.get_export(&format!("__agistack_stream_v1_{name}")),
+                    Some(ExternType::Func(_))
+                )
+            {
+                return Err(Error::msg("stream policy export missing"));
+            }
             if !matches!(
                 module.get_export(&format!("__agistack_service_v1_{name}")),
                 Some(ExternType::Func(_))
@@ -120,6 +143,9 @@ impl WasmModuleHost {
         }
         Ok(Self {
             module,
+            artifact: None,
+            module_digest: format!("{:x}", Sha256::digest(bytes)),
+            previous: None,
             manifest: expected,
             limits,
         })
@@ -147,6 +173,7 @@ struct Mount {
     code: WasmModuleHost,
     host: ScopedHostApi,
     slot: Mutex<Option<Guest>>,
+    session_slots: tokio::sync::Semaphore,
 }
 
 impl Mount {
@@ -165,7 +192,7 @@ impl Mount {
             // Never reuse another principal's linear memory. Take ownership
             // before awaiting so a trap or cancellation evicts the store.
             let mut guest = match slot.take() {
-                Some(guest) if guest.reusable(&principal, &settings) => guest,
+                Some(guest) if guest.reusable(&self.host, &principal, &settings) => guest,
                 previous => {
                     if let Some(guest) = previous {
                         guest.dispose().await;
@@ -198,10 +225,18 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
             .start(self.guest_config(host))
             .await
             .map_err(|e| RuntimeError::Other(format!("wasm guest activation failed: {e}")))?;
+        if let Some(old) = &self.previous {
+            old.start(old.guest_config(host))
+                .await
+                .map_err(|_| RuntimeError::Other("previous guest unavailable".into()))?
+                .dispose()
+                .await;
+        }
         let mount = Arc::new(Mount {
             code: self.clone(),
             host: host.clone(),
             slot: Mutex::new(Some(guest)),
+            session_slots: tokio::sync::Semaphore::new(16),
         });
         let retired = mount.clone();
         host.on_dispose_async(move || async move {
@@ -242,6 +277,9 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
                     let instance = instance.clone();
                     async move {
                         let request = abi::PluginHttpRequest::from(&req);
+                        if instance.code.artifact.is_some() {
+                            return instance.session_route(req.principal, &request).await;
+                        }
                         match instance
                             .invoke::<_, abi::PluginHttpResponse>(req.principal, 2, &request)
                             .await
@@ -259,6 +297,60 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
 
 #[async_trait]
 impl agistack_runtime::scoped_api::service::GuestServiceGate for Mount {
+    fn artifact(&self) -> Option<&str> {
+        Some(
+            self.code
+                .artifact
+                .as_deref()
+                .unwrap_or(&self.code.module_digest),
+        )
+    }
+
+    async fn pinned_policy(
+        &self,
+        principal: PrincipalContext,
+        artifact: &str,
+        op: &str,
+        input: Value,
+    ) -> RuntimeResult<Value> {
+        if self.artifact() == Some(artifact) {
+            return self.policy(principal, op, input).await;
+        }
+        let code = self
+            .code
+            .previous
+            .as_ref()
+            .filter(|code| code.artifact.as_deref() == Some(artifact))
+            .ok_or_else(|| RuntimeError::Other("bound policy unavailable".into()))?;
+        let _permit = self
+            .session_slots
+            .try_acquire()
+            .map_err(|_| RuntimeError::Other("policy busy".into()))?;
+        let event = agistack_runtime::EventEnvelope::new(op, "host", &principal, input);
+        let request = abi::EventEnvelope::from(event);
+        let invoke = async {
+            let mut guest = code.start(code.guest_config(&self.host)).await?;
+            let output: Value = guest.invoke(&self.host, principal, 3, &request).await?;
+            guest.dispose().await;
+            Result::<Value>::Ok(output)
+        };
+        tokio::time::timeout(code.limits.wall(), invoke)
+            .await
+            .map_err(|_| RuntimeError::Other("bound policy timed out".into()))?
+            .map_err(|_| RuntimeError::Other("bound policy failed".into()))
+    }
+    async fn policy(
+        &self,
+        principal: PrincipalContext,
+        op: &str,
+        input: Value,
+    ) -> RuntimeResult<Value> {
+        let event = agistack_runtime::EventEnvelope::new(op, "host", &principal, input);
+        self.invoke(principal, 3, &abi::EventEnvelope::from(event))
+            .await
+            .map_err(|_| RuntimeError::Other("stream policy invocation failed".into()))
+    }
+
     async fn select(&self, principal: PrincipalContext, op: &str) -> RuntimeResult<String> {
         self.invoke(principal, 5, &op)
             .await
@@ -285,9 +377,39 @@ impl GuestCallbacks for Mount {
         _: GuestEventKind,
         env: agistack_runtime::EventEnvelope,
     ) -> RuntimeResult<Value> {
-        let principal = agistack_runtime::scoped_api::guest::guest_principal(&self.host, &env);
+        let mut principal = agistack_runtime::scoped_api::guest::guest_principal(&self.host, &env);
+        if self.code.artifact.is_some() {
+            let session_tool = !env.caller_superadmin && env.caller_auth_method == "session_tool";
+            let sid = env.payload["session_id"].as_str().or_else(|| {
+                if session_tool {
+                    env.user_id.strip_prefix("session:")
+                } else {
+                    None
+                }
+            });
+            if let Some(sid) = sid.map(str::to_owned) {
+                if session_tool {
+                    if env.user_id != format!("session:{sid}") {
+                        return Err(RuntimeError::Other("session tool mismatch".into()));
+                    }
+                    principal.auth_method = "session_tool".into();
+                }
+                return self
+                    .session_call(principal, &sid, 3, &abi::EventEnvelope::from(env))
+                    .await;
+            }
+        }
         self.invoke(principal, 3, &abi::EventEnvelope::from(env))
             .await
-            .map_err(|_| RuntimeError::Other("wasm guest event failed".into()))
+            .map_err(|e| {
+                RuntimeError::Other(
+                    if e.downcast_ref::<GuestConflict>().is_some() {
+                        "conflict: operation identifier reused with different arguments"
+                    } else {
+                        "wasm guest event failed"
+                    }
+                    .into(),
+                )
+            })
     }
 }

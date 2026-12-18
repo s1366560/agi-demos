@@ -30,6 +30,8 @@ export interface PluginChildSlots {
 }
 
 export interface PluginSlotProps<P = Record<string, unknown>> {
+  /** Mount popovers inside this contribution's isolated styles. */
+  portalTarget?: HTMLElement;
   inject: (setup: (slots: PluginChildSlots) => void | (() => void)) => () => void;
   outlet: <T>(name: string, props: T, matchKey?: string) => React.ReactNode;
   sdk: PluginUiSdk;
@@ -53,6 +55,8 @@ export interface PluginSlotProps<P = Record<string, unknown>> {
  * strictly through the Host Event Bus.
  */
 export interface PluginUiSdk {
+  /** Opaque execution identity for local state. Never a credential. */
+  readonly execution?: Readonly<{ id: string; generation: string }>;
   readonly rightbar?: import('./rightbar').RightbarNavigation;
   readonly pluginId: string;
   readonly routes: {
@@ -63,6 +67,8 @@ export interface PluginUiSdk {
     ) => AsyncIterable<T>;
     url: (relativePath: string) => string;
     wsUrl?: (relativePath: string) => string;
+    /** Authenticated media or export. Credentials never enter the URL. */
+    fetchBlob?: (relativePath:string, signal?:AbortSignal) => Promise<Blob>;
     fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;
     fetchWithHeaders?: <T = unknown>(
       relativePath: string,
@@ -195,6 +201,16 @@ export type PluginSettingsViewComponent = React.ComponentType<PluginSettingsView
 /** Named surfaces in a single ESM entry. Keys are local manifest view IDs. */
 export interface ClientUiContributions {
   readonly sdkVersion: 1;
+  readonly provider?: React.ComponentType<React.PropsWithChildren>;
+  /** An independently mounted provider sharing private state with its session's slots. */
+  readonly sessionProvider?: React.ComponentType<ClientPluginProviderProps>;
+  /** Public integrations owned by this package. Resolve only on the authorized
+   * entry for this page. Top-level module exports are not part of this API. */
+  readonly ports?: {
+    readonly version: 1;
+    readonly bindings: Readonly<Record<string, unknown>>;
+  };
+  readonly translations?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly views?: Readonly<Record<string, ClientPluginViewComponent>>;
   readonly settings?: Readonly<Record<string, PluginSettingsViewComponent>>;
 }

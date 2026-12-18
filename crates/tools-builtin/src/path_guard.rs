@@ -335,15 +335,16 @@ pub fn atomic_write_verified_path(
     raw_display: &str,
     content: &[u8],
 ) -> FsResult<PathBuf> {
-    atomic_write_with_receipt(None, ws_canon, final_dest, raw_display, content)
+    atomic_write_checked(None, ws_canon, final_dest, raw_display, content, || Ok(()))
 }
 
-pub(crate) fn atomic_write_with_receipt(
+pub(crate) fn atomic_write_checked(
     commit: Option<crate::file_commit::Slot>,
     ws_canon: &Path,
     final_dest: &Path,
     raw_display: &str,
     content: &[u8],
+    before_commit: impl FnOnce() -> FsResult<()>,
 ) -> FsResult<PathBuf> {
     let norm_dest = lexical_normalize(final_dest);
     if !norm_dest.starts_with(ws_canon) {
@@ -439,6 +440,10 @@ pub(crate) fn atomic_write_with_receipt(
         }
     }
 
+    if let Err(error) = before_commit() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
     fs::rename(&tmp_path, &verified_dest).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         FsError::Io {

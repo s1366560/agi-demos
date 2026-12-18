@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.2.3"
+version = "0.3.1"
 description = "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]
@@ -15,6 +15,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
@@ -36,6 +37,8 @@ optional = true
 
 [permissions]
 required = [
+    "ui:client_module",
+    "ui:slot:orchestration.workflows",
     "event:request:host.service.workflows",
     "event:handle:workflows.mount_dir",
     "event:handle:workflows.unmount_dir",
@@ -135,8 +138,16 @@ secret_fields = []
 
 [ui]
 views = []
-slots = []
 commands = []
 external_imports = []
 
+[[ui.slots]]
+slot = "orchestration.workflows"
+id = "workflows"
+title = "Workflows"
+renderer = "client_module"
+entry = "ui/client.mjs"
+export_name = "WorkflowPanel"
+
 [assets]
+ui_dir = "ui"

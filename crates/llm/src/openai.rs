@@ -12,15 +12,18 @@ use std::sync::Arc;
 use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
+#[cfg(test)]
+use agistack_core::agent::session::DerivedRole;
 use agistack_core::agent::session::{
-    CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
-    TokenUsage, ToolCallSpec,
+    CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader, StopReason, TokenUsage,
+    ToolCallSpec,
 };
 use agistack_core::ports::{CoreError, CoreResult};
-use agistack_core::tool_definition::ToolDefinition;
 use agistack_net_guard::read_response_json_strict;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 use crate::config::{ImageBlobResolver, LlmProviderConfig, ProviderKind};
 use crate::error::{aborted_error, classify_http_error, empty_response_error};
@@ -60,43 +63,9 @@ impl OpenAiCompatibleClient {
 
     /// Encode `DerivedModelMessage`s and `ToolDefinition`s into the Chat Completions wire body.
     pub fn build_chat_request_body(&self, req: &ModelStepRequest<'_>) -> Value {
-        let model = if req.header.model.trim().is_empty() {
-            self.config.default_model.clone()
-        } else {
-            req.header.model.clone()
-        };
-
-        let resolver = self.image_resolver.as_deref();
-        let messages: Vec<Value> = req
-            .messages
-            .iter()
-            .map(|m| encode_openai_message(m, resolver))
-            .collect();
-
-        let mut body = json!({
-            "model": model,
-            "messages": messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-        });
-
-        if let Some(max_tokens) = req.header.max_tokens.or(self.config.default_max_tokens) {
-            body["max_tokens"] = json!(max_tokens);
-        }
-        if let Some(temp) = self.config.default_temperature {
-            body["temperature"] = json!(temp);
-        }
-        if let Some(effort) = &req.header.reasoning_effort {
-            if req.header.provider == "deepseek" && effort == "none" {
-                body["thinking"] = json!({"type":"disabled"});
-            } else if !effort.trim().is_empty() {
-                body["reasoning_effort"] = json!(effort);
-            }
-        }
-        if !req.tools.is_empty() {
-            body["tools"] = json!(req.tools.iter().map(encode_openai_tool).collect::<Vec<_>>());
-            body["parallel_tool_calls"] = json!(!req.tools.iter().any(|t| t.exclusive));
-        }
+        let mut body =
+            crate::wire::Codec::new(&self.config, self.image_resolver.as_deref()).chat(req);
+        body["stream_options"] = serde_json::json!({"include_usage":true});
         body
     }
 
@@ -162,150 +131,6 @@ pub(crate) async fn list_openai_models(config: &LlmProviderConfig) -> CoreResult
     models.sort();
     models.dedup();
     Ok(models)
-}
-
-pub(crate) fn resolve_openai_image_url(
-    media_id: &str,
-    mime_type: &str,
-    image_resolver: Option<&dyn ImageBlobResolver>,
-) -> String {
-    if media_id.starts_with("http://")
-        || media_id.starts_with("https://")
-        || media_id.starts_with("data:")
-    {
-        media_id.to_string()
-    } else if let Some((resolved_mime, b64)) =
-        image_resolver.and_then(|r| r.resolve_image_base64(media_id).ok().flatten())
-    {
-        format!("data:{resolved_mime};base64,{b64}")
-    } else {
-        format!("data:{mime_type};base64,{media_id}")
-    }
-}
-
-fn encode_openai_tool(tool: &ToolDefinition) -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": tool.name,
-            "description": tool.description,
-            "parameters": tool.input_schema,
-        }
-    })
-}
-
-fn encode_openai_message(
-    msg: &DerivedModelMessage,
-    image_resolver: Option<&dyn ImageBlobResolver>,
-) -> Value {
-    let role = match msg.role {
-        DerivedRole::System => "system",
-        DerivedRole::User => "user",
-        DerivedRole::Assistant => "assistant",
-        DerivedRole::Tool => "tool",
-    };
-
-    let has_images = msg.content.iter().any(|b| {
-        matches!(
-            b,
-            ContentBlock::ImageRef {
-                offloaded: false,
-                ..
-            }
-        )
-    });
-
-    let content_val = if has_images {
-        let parts: Vec<Value> = msg
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
-                ContentBlock::SpillPreview {
-                    spill_id, preview, ..
-                } => Some(json!({
-                    "type": "text",
-                    "text": format!("[spill:{spill_id}]\n{preview}")
-                })),
-                ContentBlock::ImageRef {
-                    media_id,
-                    mime_type,
-                    offloaded,
-                } => {
-                    if *offloaded {
-                        Some(json!({ "type": "text", "text": "[Earlier image omitted]" }))
-                    } else {
-                        let url = resolve_openai_image_url(media_id, mime_type, image_resolver);
-                        Some(json!({ "type": "image_url", "image_url": { "url": url } }))
-                    }
-                }
-                ContentBlock::Thinking { .. } => None,
-            })
-            .collect();
-        Value::Array(parts)
-    } else {
-        let joined = msg
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.clone()),
-                ContentBlock::SpillPreview {
-                    spill_id, preview, ..
-                } => Some(format!("[spill:{spill_id}]\n{preview}")),
-                ContentBlock::ImageRef { .. } => Some("[Earlier image omitted]".to_string()),
-                ContentBlock::Thinking { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        Value::String(joined)
-    };
-
-    let mut obj = json!({
-        "role": role,
-        "content": content_val,
-    });
-
-    if msg.role == DerivedRole::Assistant {
-        let reasoning = msg
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Thinking {
-                    text,
-                    redacted: false,
-                    ..
-                } if !text.is_empty() => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !reasoning.is_empty() {
-            obj["reasoning_content"] = json!(reasoning);
-        }
-    }
-
-    if let Some(call_id) = &msg.call_id {
-        obj["tool_call_id"] = json!(call_id);
-    }
-
-    if !msg.tool_calls.is_empty() {
-        obj["tool_calls"] = json!(msg
-            .tool_calls
-            .iter()
-            .map(|tc| {
-                json!({
-                    "id": tc.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.name,
-                        "arguments": tc.raw_arguments,
-                    }
-                })
-            })
-            .collect::<Vec<_>>());
-    }
-
-    obj
 }
 
 #[derive(Default)]
@@ -574,7 +399,14 @@ impl SurfaceModelPort for OpenAiCompatibleClient {
         }
 
         let url = self.endpoint_url();
-        let body = self.build_chat_request_body(request);
+        let body = crate::policy::body(
+            &self.config,
+            self.image_resolver.as_deref(),
+            request,
+            &bridged.token,
+            || self.build_chat_request_body(request),
+        )
+        .await?;
 
         let mut acc = OpenAiStreamAccumulator::default();
         crate::stream::consume(

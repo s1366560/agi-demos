@@ -28,17 +28,16 @@ pub(super) async fn read(
     {
         return Err(rejected());
     }
-    let mut data = host
-        .events_request_to(
-            p,
-            "agistack.tools-workspace",
-            ROOT,
-            json!({
-                "snapshot":true,"workspace":text(input,"directory")?,"selected":request,
-                "changes":changes,"metadata_only":preview
-            }),
-        )
-        .await?;
+    let mut data = super::request(
+        host,
+        p,
+        ROOT,
+        json!({
+            "snapshot":true,"workspace":text(input,"directory")?,"selected":request,
+            "changes":changes,"metadata_only":preview
+        }),
+    )
+    .await?;
     if data["selected_files_v1"] != true {
         return Err(rejected());
     }

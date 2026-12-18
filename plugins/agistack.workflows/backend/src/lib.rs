@@ -21,3 +21,6 @@ pub use service::WorkflowService;
 
 #[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
 mod guest;
+
+#[cfg(any(test, all(target_arch = "wasm32", not(feature = "in-host"))))]
+mod policy;

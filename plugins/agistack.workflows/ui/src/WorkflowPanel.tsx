@@ -35,8 +35,19 @@ function GateOutput({ step, busy, decide }: {
   }
 }
 
+function readInput(raw: string): RunWorkflowRequest['input'] {
+  if (!raw.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch { /* invalid JSON is handled like a non-object input */ }
+  throw new Error('Enter a JSON object for the workflow input.');
+}
+
 function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
-  const { sessionId: activeSessionId, workspaceRevision: revision } = usePluginScope(sdk);
+  const { sessionId: activeSessionId, workspaceRevision: revision, workspaceGeneration } = usePluginScope(sdk);
   const workflowRoutes = sdk.routes;
   const generation = useRef(0);
   const [workflows, setWorkflows] = useState<WorkflowSummaryDto[]>([]);
@@ -44,11 +55,15 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
   const [wfName, setWfName] = useState('');
   const [wfPrompt, setWfPrompt] = useState('');
   const [wfGate, setWfGate] = useState(false);
+  const [input, setInput] = useState('');
+  const [runId, setRunId] = useState('');
+  const [restoring, setRestoring] = useState(false);
   const [lastRun, setLastRun] = useState<WorkflowRunDto | null>(null);
   const [recentRuns, setRecentRuns] = useState<WorkflowRunDto[]>([]);
   const [runningWfId, setRunningWfId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const busy = runningWfId !== null || restoring;
   const load = useCallback(async () => {
     const ticket = ++generation.current;
     const query = activeSessionId ? '?' + new URLSearchParams({ session_id: activeSessionId }) : '';
@@ -64,15 +79,23 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
 
   useEffect(() => {
     setWorkflows([]);
+    setInput('');
+    setRunId('');
+    setRestoring(false);
+    setWfId('');
+    setWfName('');
+    setWfPrompt('');
+    setWfGate(false);
     setLastRun(null);
     setRecentRuns([]);
     setRunningWfId(null);
     void load();
     return () => { generation.current++; };
-  }, [load, revision]);
+  }, [load, revision, workspaceGeneration]);
   const handleRegisterWorkflow = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!workflowRoutes || !wfId.trim() || !wfName.trim() || !wfPrompt.trim()) return;
+    const ticket = generation.current;
+    if (busy || !workflowRoutes || !wfId.trim() || !wfName.trim() || !wfPrompt.trim()) return;
     try {
       setError(null);
       const steps: Array<Record<string, unknown>> = [
@@ -99,18 +122,49 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
         method: 'POST',
         body: JSON.stringify(req),
       });
+      if (ticket !== generation.current) return;
       setWfId('');
       setWfName('');
       setWfPrompt('');
       setWfGate(false);
       await load();
     } catch (err) {
-      setError(String(err));
+      if (ticket === generation.current) setError(String(err));
+    }
+  };
+
+  const showRun = (result: WorkflowRunDto) => {
+    setRunId(result.run_id);
+    setLastRun(result);
+    setRecentRuns(prev => [result, ...prev.filter(r => r.run_id !== result.run_id)].slice(0, 20));
+  };
+
+  // Persist no inputs or approvals in browser storage. The authorized
+  // session and run ID suffice even when the old definition no longer exists.
+  const restore = async (id: string) => {
+    if (busy || !activeSessionId || !id.trim()) return;
+    const ticket = generation.current;
+    const expected = id.trim();
+    const query = new URLSearchParams({ session_id: activeSessionId, run_id: expected });
+    setRestoring(true);
+    setLastRun(null);
+    setError(null);
+    try {
+      const result = await workflowRoutes.fetch<WorkflowRunDto>('/workflows?' + query);
+      if (ticket !== generation.current) return;
+      if (result.session_id !== activeSessionId || result.run_id !== expected) {
+        throw new Error('Workflow run unavailable.');
+      }
+      showRun(result);
+    } catch {
+      if (ticket === generation.current) setError('Could not load this run in the selected session.');
+    } finally {
+      if (ticket === generation.current) setRestoring(false);
     }
   };
 
   const handleRunWorkflow = async (id: string, request?: RunWorkflowRequest): Promise<void> => {
-    if (!workflowRoutes || runningWfId) return;
+    if (!workflowRoutes || busy) return;
     const ticket = generation.current;
     const sid = activeSessionId ?? undefined;
     setRunningWfId(id);
@@ -120,14 +174,25 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
         `/workflows/${encodeURIComponent(id)}/run`,
         {
           method: 'POST',
-          body: JSON.stringify(request ?? { session_id: sid } satisfies RunWorkflowRequest),
+          body: JSON.stringify(request ?? { session_id: sid, input: readInput(input) } satisfies RunWorkflowRequest),
         },
       );
       if (ticket !== generation.current) return;
-      setLastRun(res);
-      setRecentRuns((prev) => [res, ...prev.filter((r) => r.run_id !== res.run_id)].slice(0, 20));
+      if ((sid && res.session_id !== sid) || res.workflow_id !== id ||
+          (request?.resume_run_id && res.run_id !== request.resume_run_id) ||
+          (request?.decision && res.run_id !== request.decision.run_id)) {
+        throw new Error('Workflow run unavailable.');
+      }
+      showRun(res);
     } catch (err) {
-      if (ticket === generation.current) setError(String(err));
+      if (ticket === generation.current) {
+        if (request?.decision || request?.resume_run_id) {
+          setLastRun(null);
+          setError(request.resume_run_id ? 'Resume was not confirmed. Load the run to check its status.' : 'The decision was not confirmed. Load the run to check its status.');
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
     } finally {
       if (ticket === generation.current) setRunningWfId(null);
     }
@@ -189,11 +254,32 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
             </span>
             <span>Add HITL Approval Gate</span>
           </label>
-          <button type="submit" className="btn primary">
+          <button type="submit" className="btn primary" disabled={busy}>
             <Plus size={14} />
             Register Workflow
           </button>
         </form>
+
+        {activeSessionId && (
+          <form className="plugin-form-grid" onSubmit={event => {
+            event.preventDefault();
+            void restore(runId);
+          }}>
+            <input className="text-input mono" aria-label="Workflow run ID" placeholder="Run ID"
+              disabled={busy} value={runId} onChange={event => setRunId(event.target.value)} />
+            <button type="submit" className="btn sm" disabled={busy || !runId.trim()}>
+              {restoring ? 'Loading…' : 'Load run'}
+            </button>
+          </form>
+        )}
+        {workflows.length > 0 && (
+          <label className="form-label">
+            Workflow input (JSON)
+            <input className="text-input mono" aria-label="Workflow input (JSON)"
+              placeholder='Optional, e.g. {"code":"A"}' value={input} disabled={busy}
+              onChange={event => setInput(event.target.value)} />
+          </label>
+        )}
 
         {workflows.length === 0 ? (
           <div className="empty-state">
@@ -233,7 +319,7 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                   <button
                     type="button"
                     className="btn sm primary"
-                    disabled={runningWfId !== null}
+                    disabled={busy}
                     onClick={() => void handleRunWorkflow(wf.id)}
                   >
                     <Play size={11} />
@@ -264,6 +350,14 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 {lastRun.status}
               </span>
             </div>
+            {lastRun.status === 'resumable' && (
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void handleRunWorkflow(lastRun.workflow_id, {
+                session_id: lastRun.session_id, resume_run_id: lastRun.run_id,
+              })}>Resume</button>
+            )}
+            {lastRun.status === 'interrupted' && (
+              <p role="status">The run stopped before the last step was confirmed. Check its effects before starting another run.</p>
+            )}
             {lastRun.steps.map((st, idx) => (
               <div key={`${st.step_id}-${idx}`} className="mono" style={{ fontSize: 12 }}>
                 <span
@@ -279,7 +373,7 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 <span style={{ color: 'var(--text-primary)' }}>{st.step_id}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>({st.kind}):</span>{' '}
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  <GateOutput step={st} busy={runningWfId !== null}
+                  <GateOutput step={st} busy={busy}
                     decide={lastRun.status === 'awaiting_approval' ? (call, approve) => {
                       void handleRunWorkflow(lastRun.workflow_id, {
                         session_id: lastRun.session_id,
@@ -299,10 +393,10 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
             {recentRuns.slice(0, 8).map((run) => (
               <div key={run.run_id} className="worktree-row">
                 <span className="mono">
-                  {run.workflow_id} · {run.session_id} · {run.steps.length} steps
+                  {run.workflow_id} · {run.run_id} · {run.session_id} · {run.steps.length} steps
                 </span>
-                {run.status === 'awaiting_approval' && run.run_id !== lastRun?.run_id && (
-                  <button type="button" className="btn sm" disabled={runningWfId !== null} onClick={() => setLastRun(run)}>Review</button>
+                {(run.status === 'awaiting_approval' || run.status === 'resumable') && run.run_id !== lastRun?.run_id && (
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => activeSessionId ? void restore(run.run_id) : showRun(run)}>Review</button>
                 )}
                 <span className={run.status === 'completed' ? 'pill ok' : 'pill warn'}>
                   {run.status}

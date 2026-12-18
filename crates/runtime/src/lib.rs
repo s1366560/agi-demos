@@ -25,7 +25,12 @@ pub mod routes;
 pub mod sandbox_duplex;
 pub mod scoped_api;
 pub mod security;
+mod session_artifact;
 pub mod upgrade;
+pub use session_artifact::{
+    current_session_artifact, current_session_invocation, resume_operation_id, session_module,
+    SessionArtifactPort, SessionInvocation, SessionModule, SessionSender, SESSION_DOCUMENT,
+};
 pub mod volatile;
 pub mod waterfall;
 pub mod ws_routes;
@@ -34,8 +39,8 @@ pub use context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
 pub use effect::{EffectHandle, EffectStack, EffectState};
 pub use event_bus::{
     redact_event_payload, topic_matches, EventAuditEntry, EventEnvelope, EventInterceptor,
-    EventRequestHandler, EventSubscriber, HostEventBus, RegisteredProjection, TopicCatalogEntry,
-    TopicKind,
+    EventRequestHandler, EventSubscriber, ExecutionBinding, HostEventBus, RegisteredProjection,
+    TopicCatalogEntry, TopicKind,
 };
 pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
 pub use host_ports::{

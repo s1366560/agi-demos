@@ -575,8 +575,95 @@ fn github_token_is_strictly_scoped_to_api_github_com() {
     );
 }
 
+const RELEASES: &str = "https://api.github.com/repos/acme/starred/releases?per_page=100";
+
+fn full_release_page() -> Vec<u8> {
+    // Page boundaries count GitHub releases, including drafts and unrelated tags.
+    serde_json::to_vec(&vec![json!({"tag_name":"nightly","draft":true}); 100]).unwrap()
+}
+
+async fn git_candidates(url: &str, mock: &Fixture) -> Result<Vec<sources::Candidate>, String> {
+    sources::Source::Git { url: url.into() }
+        .resolve(Path::new("."), mock)
+        .await
+}
+
 #[tokio::test]
-async fn github_source_enriches_stars_forks_and_repo_url_when_available() {
+async fn github_pagination_does_not_expand_other_metadata_sources() {
+    for url in [
+        "https://api.github.com.example/repos/acme/starred/releases?per_page=100",
+        "https://api.github.com/repos/acme/starred/releases/latest?per_page=100",
+        "https://api.github.com/repos/acme/starred/releases?per_page=50",
+        "https://api.github.com/repos/acme/starred/releases?per_page=100&page=2",
+        "https://api.github.com/repos/acme/starred/releases",
+    ] {
+        let mut mock = Fixture::default();
+        mock.0.insert(url.into(), full_release_page());
+        assert!(
+            git_candidates(url, &mock).await.unwrap().is_empty(),
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn github_pagination_keeps_both_current_and_previous_releases() {
+    let release = |version: &str| {
+        json!({
+            "tag_name": format!("acme.starred@{version}"),
+            "assets": [{"browser_download_url": format!("https://github.com/acme/starred/releases/download/acme.starred@{version}/acme.starred-{version}.agipkg")}]
+        })
+    };
+    let mut first: Vec<Value> = serde_json::from_slice(&full_release_page()).unwrap();
+    first[0] = release("2.0.0");
+    let mut mock = Fixture::default();
+    mock.0
+        .insert(RELEASES.into(), serde_json::to_vec(&first).unwrap());
+    mock.0.insert(
+        format!("{RELEASES}&page=2"),
+        serde_json::to_vec(&[release("1.0.0")]).unwrap(),
+    );
+    let entries = git_candidates(RELEASES, &mock).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].version.as_deref(), Some("2.0.0"));
+    assert_eq!(entries[1].version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn github_pagination_fails_closed_on_missing_or_invalid_next_page() {
+    let mut mock = Fixture::default();
+    mock.0.insert(RELEASES.into(), full_release_page());
+    let next = format!("{RELEASES}&page=2");
+    let err = git_candidates(RELEASES, &mock).await.err().unwrap();
+    assert!(err.contains(&next));
+    for invalid in [
+        b"{}".to_vec(),
+        b"[null]".to_vec(),
+        b"[".to_vec(),
+        br#"[{"tag_name":"v1.0.0","assets":{}}]"#.to_vec(),
+        serde_json::to_vec(&vec![json!({"tag_name":"nightly","assets":[]}); 101]).unwrap(),
+    ] {
+        mock.0.insert(next.clone(), invalid);
+        assert!(git_candidates(RELEASES, &mock).await.is_err());
+    }
+    mock.0.insert(next, b"[]".to_vec());
+    assert!(git_candidates(RELEASES, &mock).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn github_pagination_rejects_an_unbounded_list() {
+    let mut mock = Fixture::default();
+    mock.0.insert(RELEASES.into(), full_release_page());
+    for page in 2..=10 {
+        mock.0
+            .insert(format!("{RELEASES}&page={page}"), full_release_page());
+    }
+    let err = git_candidates(RELEASES, &mock).await.err().unwrap();
+    assert!(err.contains("page limit"));
+}
+
+#[tokio::test]
+async fn github_source_enriches_signed_assets_from_later_pages() {
     let root = tempfile::tempdir().unwrap();
     let stage = root.path().join("plugin");
     fs::create_dir_all(&stage).unwrap();
@@ -597,15 +684,16 @@ async fn github_source_enriches_stars_forks_and_repo_url_when_available() {
     crate::agipkg::pack(&stage, &pkg).unwrap();
     crate::agipkg::sign(&pkg, &key).unwrap();
 
-    let releases_url = "https://api.github.com/repos/acme/starred/releases?per_page=100";
+    let releases_url = RELEASES;
     let repo_url = "https://api.github.com/repos/acme/starred";
     let asset_url =
         "https://github.com/acme/starred/releases/download/v1.0.0/acme.starred-1.0.0.agipkg";
 
     let mut mock = Fixture::default();
     mock.0.insert(asset_url.into(), fs::read(&pkg).unwrap());
+    mock.0.insert(releases_url.into(), full_release_page());
     mock.0.insert(
-        releases_url.into(),
+        format!("{releases_url}&page=2"),
         json!([{
             "tag_name": "v1.0.0",
             "published_at": "2026-06-01T00:00:00Z",

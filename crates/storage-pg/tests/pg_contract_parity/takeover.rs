@@ -14,11 +14,26 @@ async fn expired_writer_cannot_renew_or_commit_with_stale_time_and_one_successor
     a.write_header(&make_header(sid, "one", now as u64))
         .await
         .unwrap();
+    // A caller can wait longer than the TTL for the pool or row lock. The
+    // returned token must still have a usable deadline on the database clock.
+    let delayed = now - 60_000;
     let original = a
-        .acquire_session_lease(sid, tenant, "a", now, 10_000)
+        .acquire_session_lease(sid, tenant, "a", delayed, 10_000)
         .await
         .unwrap()
         .unwrap();
+    assert!(original.expires_at_ms > now);
+    let original = a
+        .renew_session_lease(sid, tenant, "a", original.epoch, delayed, 10_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(original.expires_at_ms > now);
+    assert!(b
+        .acquire_session_lease(sid, tenant, "fast", now + 60_000, 10_000)
+        .await
+        .unwrap()
+        .is_none());
     let claim = [make_user_event(sid, 0, "claim", now as u64)];
 
     // Model a request timestamp sampled before a long row-lock wait. The lease

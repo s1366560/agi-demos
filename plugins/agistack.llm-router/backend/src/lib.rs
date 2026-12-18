@@ -19,3 +19,8 @@ fn manifest_matches_package_directory() {
         manifest().id.as_str()
     );
 }
+
+#[cfg(any(test, all(target_arch = "wasm32", not(feature = "in-host"))))]
+mod protocol;
+#[cfg(test)]
+mod protocol_tests;

@@ -8,6 +8,7 @@ import {
 import { ClientView } from '@/plugins/packages/ClientView';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { useClientModule } from './useClientModule';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 export { isAllowedPluginModuleUrl } from './clientBootGraph';
 
 export interface LoadedExternalModule {
@@ -24,6 +25,7 @@ export interface ExternalClientModuleHostProps {
   sdk: PluginUiSdk;
   host: HostViewContext;
   moduleLoader?: ExternalModuleLoader;
+  lease?: UiLeaseDto;
 }
 
 /** Scoped native ESM imports preserve browser MIME checks and relative chunk resolution. */
@@ -34,9 +36,10 @@ export function ExternalClientModuleHost({
   sdk,
   host,
   moduleLoader,
+  lease,
 }: ExternalClientModuleHostProps): React.JSX.Element {
   const localId = fullViewId.slice(sdk.pluginId.length + 1);
-  const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views');
+  const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views',lease?.generation,lease);
   const Component = loaded?.component as ClientPluginViewComponent | undefined;
   const error = loaded?.error?.message;
 
@@ -81,7 +84,7 @@ export function ExternalClientModuleHost({
       <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
         <PluginSdkProvider sdk={sdk}>
           <ClientView Component={Component} id={fullViewId} sdk={sdk} host={host}
-            module={loaded?.exports} config={loaded?.config} />
+            config={loaded?.config} />
         </PluginSdkProvider>
       </div>
     </Suspense>

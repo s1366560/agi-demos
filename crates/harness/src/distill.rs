@@ -15,6 +15,7 @@ use agistack_core::agent::session::{
 };
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_memory_graph_contracts::DistillPlan;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -26,6 +27,8 @@ use crate::session_ops::normalize_tenant_id;
 pub struct DistillOutcome {
     pub session_id: String,
     pub memories_saved: usize,
+    #[serde(default)]
+    pub index_failures: usize,
     pub graph_edges_upserted: usize,
     pub skipped: bool,
     pub rationale: String,
@@ -45,10 +48,10 @@ pub struct TelemetrySummary {
     pub dynamic_providers: Vec<String>,
 }
 
-fn skip_distillation_tool() -> ToolDefinition {
+fn skip_distillation_tool(description: &str) -> ToolDefinition {
     ToolDefinition::new(
         "skip_distillation",
-        "Explicitly declare that this transcript contains no durable facts worth saving to long-term memory.",
+        description,
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -65,7 +68,8 @@ impl HarnessRuntime {
     /// `skip_distillation` tools to distill durable facts from `session_id` into
     /// project memory & knowledge graph, recording an Agent-First audit entry.
     pub async fn distill_session_memory(&self, session_id: &str) -> CoreResult<DistillOutcome> {
-        self.distill_session_memory_inner(session_id, None).await
+        self.distill_session_memory_inner(session_id, None, DistillPlan::default())
+            .await
     }
 
     /// Tenant-fenced variant of [`Self::distill_session_memory`] rejecting concurrent
@@ -76,7 +80,20 @@ impl HarnessRuntime {
         session_id: &str,
         expected_tenant: &str,
     ) -> CoreResult<DistillOutcome> {
-        self.distill_session_memory_inner(session_id, Some(expected_tenant))
+        self.distill_session_memory_with_plan(session_id, expected_tenant, DistillPlan::default())
+            .await
+    }
+
+    pub async fn distill_session_memory_with_plan(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        plan: DistillPlan,
+    ) -> CoreResult<DistillOutcome> {
+        if !plan.valid() {
+            return Err(CoreError::Tool("invalid memory distillation policy".into()));
+        }
+        self.distill_session_memory_inner(session_id, Some(expected_tenant), plan)
             .await
     }
 
@@ -84,17 +101,18 @@ impl HarnessRuntime {
         &self,
         session_id: &str,
         expected_tenant: Option<&str>,
+        plan: DistillPlan,
     ) -> CoreResult<DistillOutcome> {
         let started = Instant::now();
 
         // Snapshot phase: hold the per-session turn slot ONLY while verifying
         // ownership and reading the transcript so slow LLM calls never block
         // turns or deletes.
-        let (session_tenant, lines) = {
+        let (session_tenant, lines, source_slot, created_at) = {
             let (slot, _turn_guard) = self.acquire_live_slot(session_id).await;
-            let session_tenant = match expected_tenant {
+            let (session_tenant, created_at) = match expected_tenant {
                 Some(exp) => {
-                    let _hdr = match self.verify_session_tenant(session_id, exp).await {
+                    let hdr = match self.verify_session_tenant(session_id, exp).await {
                         Ok(h) => h,
                         Err(e) => {
                             if self.persistence.read_header(session_id).await?.is_none() {
@@ -103,7 +121,7 @@ impl HarnessRuntime {
                             return Err(e);
                         }
                     };
-                    normalize_tenant_id(exp)
+                    (normalize_tenant_id(exp), hdr.created_at_ms)
                 }
                 None => {
                     let Some(hdr) = self.persistence.read_header(session_id).await? else {
@@ -112,7 +130,7 @@ impl HarnessRuntime {
                             "session '{session_id}' was deleted"
                         )));
                     };
-                    normalize_tenant_id(&hdr.tenant_id)
+                    (normalize_tenant_id(&hdr.tenant_id), hdr.created_at_ms)
                 }
             };
             let log = self.load_session(session_id).await?;
@@ -135,14 +153,15 @@ impl HarnessRuntime {
                     _ => {}
                 }
             }
-            if lines.len() > 24 {
-                let start = lines.len() - 24;
+            if lines.len() > plan.message_window {
+                let start = lines.len() - plan.message_window;
                 lines = lines.split_off(start);
             }
             if lines.is_empty() {
                 let outcome = DistillOutcome {
                     session_id: session_id.to_string(),
                     memories_saved: 0,
+                    index_failures: 0,
                     graph_edges_upserted: 0,
                     skipped: true,
                     rationale: "Session transcript has no user/assistant messages to distill."
@@ -161,16 +180,17 @@ impl HarnessRuntime {
                 });
                 return Ok(outcome);
             }
-            (session_tenant, lines)
+            (session_tenant, lines, slot, created_at)
         };
 
         // Gather real `memory_save` and `graph_upsert` definitions from mounted providers
         // and active EventBus plugins strictly under the pinned `session_tenant`.
         let mut providers = self.all_tool_providers();
         if let Some(bus) = &self.event_bus {
-            let mut distill_principal =
+            // Discovery and invocation must share the exact session principal.
+            // The memory provider authorizes the originating session again.
+            let distill_principal =
                 crate::event_bridge::session_tool_principal(&session_tenant, session_id);
-            distill_principal.user_id = "session-distill".to_string();
             let eb_host = crate::event_bridge::EventBusToolHost::discover(
                 session_id,
                 bus.clone(),
@@ -197,15 +217,15 @@ impl HarnessRuntime {
                 }
             }
         }
-        tools.push(skip_distillation_tool());
+        tools.push(skip_distillation_tool(&plan.skip_description));
 
-        let (provider, model_name) = self.current_provider_model();
-        let model = self.active_model();
+        let selected = self.turn_model()?;
+        let (provider, model_name, model) = (selected.provider, selected.name, selected.port);
         let header = EpochHeader {
             provider,
             model: model_name,
             reasoning_effort: None,
-            max_tokens: Some(1024),
+            max_tokens: Some(plan.max_tokens),
             tool_names: tools.iter().map(|t| t.name.clone()).collect(),
         };
 
@@ -214,7 +234,7 @@ impl HarnessRuntime {
                 seq: 0,
                 role: DerivedRole::System,
                 content: vec![ContentBlock::Text {
-                    text: "You are an Agent-First memory distiller. Inspect the session transcript and call `memory_save` for durable architectural decisions, preferences, or facts, and `graph_upsert` for structured entity relationships. If nothing merits long-term storage, call `skip_distillation` with your rationale.".into(),
+                    text: plan.instruction,
                 }],
                 tool_calls: vec![],
                 call_id: None,
@@ -245,16 +265,25 @@ impl HarnessRuntime {
         // Commit phase: serialize briefly against concurrent session deletion or
         // cross-tenant reclaim before persisting memories, graph edges, or audit rows.
         let (slot, _commit_guard) = self.acquire_live_slot(session_id).await;
-        if let Err(e) = self
+        let current = match self
             .verify_session_tenant(session_id, &session_tenant)
             .await
         {
-            if self.persistence.read_header(session_id).await?.is_none() {
-                self.evict_slot_if_current(session_id, &slot).await;
+            Ok(header) => header,
+            Err(e) => {
+                if self.persistence.read_header(session_id).await?.is_none() {
+                    self.evict_slot_if_current(session_id, &slot).await;
+                }
+                return Err(e);
             }
-            return Err(e);
+        };
+        if current.created_at_ms != created_at || !Arc::ptr_eq(&slot, &source_slot) {
+            return Err(CoreError::Storage(format!(
+                "session '{session_id}' was deleted or replaced"
+            )));
         }
 
+        let mut index_failures = 0usize;
         let mut memories_saved = 0usize;
         let mut graph_edges_upserted = 0usize;
         let mut skipped = false;
@@ -264,8 +293,16 @@ impl HarnessRuntime {
             match call.name.as_str() {
                 "memory_save" => {
                     if let Some(host) = &mem_provider {
-                        if host.call("memory_save", &call.raw_arguments).await.is_ok() {
+                        if let Ok(output) = host.call("memory_save", &call.raw_arguments).await {
                             memories_saved += 1;
+                            if serde_json::from_str::<Value>(&output).is_ok_and(|v| {
+                                matches!(
+                                    v["index_status"].as_str(),
+                                    Some("embedding_failed" | "index_failed")
+                                )
+                            }) {
+                                index_failures += 1;
+                            }
                         }
                     }
                 }
@@ -322,6 +359,7 @@ impl HarnessRuntime {
             latency_ms,
             payload: json!({
                 "memories_saved": memories_saved,
+                "index_failures":index_failures,
                 "graph_edges_upserted": graph_edges_upserted,
                 "skipped": skipped,
             }),
@@ -330,6 +368,7 @@ impl HarnessRuntime {
         Ok(DistillOutcome {
             session_id: session_id.to_string(),
             memories_saved,
+            index_failures,
             graph_edges_upserted,
             skipped,
             rationale,

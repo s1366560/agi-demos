@@ -103,13 +103,28 @@ impl AgentRuntimePlugin {
             }),
         )?;
         let harness = Arc::clone(&self.harness);
+        let provider = host.clone();
         register(
             host,
             TARGETS,
             Arc::new(move |env| {
                 let rt = Arc::clone(&harness);
+                let provider = provider.clone();
                 Box::pin(async move {
-                    let targets = preset_targets(rt.presets(), env.payload["resolve"].as_str());
+                    let resolve = env.payload["resolve"].as_str();
+                    let ids = super::policy::presets(
+                        &provider,
+                        &env.to_principal(),
+                        rt.presets(),
+                        resolve.and_then(|s| s.strip_prefix("agent:")),
+                    )
+                    .await?;
+                    let mut targets = preset_targets(rt.presets(), resolve);
+                    targets.retain(|t| {
+                        t == "agent:default"
+                            || t.strip_prefix("agent:")
+                                .is_some_and(|id| ids.iter().any(|v| v == id))
+                    });
                     Ok(json!({"targets":targets}))
                 })
             }),

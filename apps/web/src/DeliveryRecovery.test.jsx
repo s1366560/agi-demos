@@ -43,7 +43,7 @@ afterEach(async () => {
 });
 
 async function recovery(plugin) {
-  const {RecoveryProvider} = await import('./plugins/packages/RecoveryProvider');
+  const {RecoveryProvider} = await import('./integration/RecoveryProvider');
   const {recoveryStore} = await import('./host/useRecoveryStore');
   const wrapper = ({children}) => <RecoveryProvider owner={owner}>{children}</RecoveryProvider>;
   return {wrapper, store: recoveryStore(owner, plugin, sid)};

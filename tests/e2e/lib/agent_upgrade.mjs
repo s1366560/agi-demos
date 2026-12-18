@@ -12,9 +12,9 @@ import { findEventsByType, findToolResults, installLocalPluginAndWait } from './
 const plugin = 'agistack.agent-runtime';
 const api = '/api/v1/p/' + plugin;
 
-export function agentRevision(kit, broken = false) {
+export function agentRevision(kit, version, { broken = false, parallel = false } = {}) {
   const source = join(REPO_ROOT, 'plugins', plugin);
-  const copy = join(kit.stage, broken ? 'incompatible-agent' : 'next-agent');
+  const copy = join(kit.stage, 'agent-' + version);
   cpSync(source, copy, {
     recursive: true,
     filter: file => !['node_modules', 'target', 'dist'].includes(basename(file)),
@@ -25,31 +25,40 @@ export function agentRevision(kit, broken = false) {
   writeFileSync(cargo, readFileSync(cargo, 'utf8').replace(/path = "([^"]+)"/g,
     (_, path) => 'path = ' + JSON.stringify(resolve(source, 'backend', path))));
   const file = join(copy, 'agistack-plugin.toml');
-  const toml = readFileSync(file, 'utf8').replace(/^version = ".*"$/m,
-    broken ? 'version = "0.2.902"' : 'version = "0.2.901"');
-  // Changing the manifest fails preflight before a swap. Keep the exact
-  // contract and fail in the signed guest after the old fiber is unloaded.
-  if (broken) writeFileSync(join(copy, 'backend/src/guest.rs'), `
-use agistack_plugin_sdk::{agistack_plugin, async_trait, AgiStackPlugin, GuestHostApi, PluginError, PluginManifestV2};
-
-#[agistack_plugin(FailingFactory)]
-#[derive(Default)]
-pub struct FailingGuest;
-
-#[async_trait(?Send)]
-impl AgiStackPlugin for FailingGuest {
-    fn manifest() -> PluginManifestV2 { Self::build_manifest() }
-    async fn activate(&mut self, _: &GuestHostApi) -> Result<(), PluginError> {
-        Err(PluginError::new("activation_failed", "injected activation fault"))
-    }
-    fn service(&self, _: &str) -> Option<&'static str> { Some("agent-runtime") }
-}
-
-#[unsafe(export_name = "__agistack_service_v1_agent-runtime")]
-pub extern "C" fn service_marker() {}
-`);
+  const toml = readFileSync(file, 'utf8')
+    .replace(/^version = ".*"$/m, 'version = "' + version + '"')
+    .replace(/^parallel = true$/m, 'parallel = ' + parallel);
+  if (broken) {
+    // Preserve the real service ABI and manifest. Inject only an activation fault.
+    const guest = join(copy, 'backend/src/guest.rs');
+    const original = readFileSync(guest, 'utf8');
+    const failing = original.replace('Ok(())', 'Err(PluginError::new("activation_failed", "injected activation fault"))');
+    assert.notEqual(original, failing);
+    writeFileSync(guest, failing);
+  }
   writeFileSync(file, toml);
   return kit.pack(plugin, copy);
+}
+
+// Serial packages need durable checkpoints. Parallel packages retain their
+// leased generation until the request finishes, including after UI replacement.
+export function serialReleases(kit) {
+  const first = agentRevision(kit, '0.2.7-local.1');
+  const serial = {
+    ...kit,
+    async install(host, ids, auth) {
+      kit.trust(host.dataDir, host.profile);
+      for (const id of ids) {
+        if (id !== 'agent-runtime') await kit.install(host, [id], auth);
+        else {
+          const task = await installLocalPluginAndWait(host, first, { auth, acceptRisk: false });
+          assert.equal(task.status, 'done', task.error);
+        }
+      }
+    },
+  };
+  return { serial, second: agentRevision(kit, '0.2.7-local.2'),
+    incompatible: agentRevision(kit, '0.2.7-local.3', { broken: true }) };
 }
 
 export async function verifyAgentReplacement(kit, next, incompatible) {

@@ -18,6 +18,9 @@ impl AgentRuntimeFactory {
 }
 
 impl PluginFactory for AgentRuntimeFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        self.0.guest_contract()
+    }
     fn manifest(&self) -> PluginManifestV2 {
         self.0.manifest()
     }

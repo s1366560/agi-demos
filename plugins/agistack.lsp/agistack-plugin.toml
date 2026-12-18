@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.lsp"
 name = "LSP Code Intelligence (MCP Sidecar)"
-version = "0.2.1"
+version = "0.3.0"
 description = "On-demand stdio Language Server MCP sidecar (`agistack-lsp-mcp`) for goToDefinition, findReferences, goToImplementation, and hover."
 category = "developer-tools"
 keywords = ["lsp", "code-intelligence", "mcp", "rust-analyzer", "typescript"]
@@ -15,12 +15,14 @@ platforms = ["*"]
 
 [runtime]
 kind = "mcp"
+parallel = true
 tools = []
 allowed_host_tools = []
 
 [[runtime.mcp_servers]]
 name = "agistack_lsp"
 transport = "stdio"
+program = "agistack-lsp-mcp"
 sidecar_bin = "agistack-lsp-mcp"
 sidecar_setting = "sidecar_bin"
 enabled = true
@@ -101,7 +103,7 @@ title = "Language ID (Optional)"
 type = "string"
 
 [settings.schema.properties.sidecar_bin]
-title = "agistack-lsp-mcp Binary Path (Optional)"
+title = "agistack-lsp-mcp Binary Path (legacy, clear to use the signed program)"
 type = "string"
 
 [settings.defaults]

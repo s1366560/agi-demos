@@ -357,10 +357,11 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-export function requestPluginStream(pluginId: string, path: string, body: unknown, signal: AbortSignal, generation?: string) {
+export function requestPluginStream(pluginId: string, path: string, body: unknown, signal: AbortSignal, generation?: string, lease?: string) {
   return request(pluginRouteUrl(pluginId, path), {
     method: 'POST', headers: {
       Accept: 'text/event-stream',
+      ...(lease ? { 'x-agistack-ui-lease': lease } : {}),
       ...(generation ? { 'x-agistack-plugin-generation': generation } : {}),
     }, body: JSON.stringify(body),
     cache: 'no-store', redirect: 'error', signal,
@@ -373,12 +374,14 @@ export function requestPluginEventSource(
   signal: AbortSignal,
   generation?: string,
   lastEventId?: string,
+  lease?: string,
 ) {
   return request(pluginRouteUrl(pluginId, path), {
     method: 'GET',
     headers: {
       Accept: 'text/event-stream',
       ...(generation ? { 'x-agistack-plugin-generation': generation } : {}),
+      ...(lease ? { 'x-agistack-ui-lease': lease } : {}),
       ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
     },
     cache: 'no-store',
@@ -400,6 +403,14 @@ async function parseResponseBody<T>(res: Response): Promise<T> {
     return (await res.text()) as T;
   }
   return (await res.json()) as T;
+}
+
+export async function requestBlob(url:string, signal:AbortSignal): Promise<Blob> {
+  signal.throwIfAborted();
+  const res = await request(url, {signal, cache:'no-store', redirect:'error'});
+  const blob = await res.blob();
+  signal.throwIfAborted();
+  return blob;
 }
 
 export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {

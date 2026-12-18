@@ -25,6 +25,13 @@ impl WorkflowsFactory {
 }
 
 impl PluginFactory for WorkflowsFactory {
+    fn retains_policy(&self) -> bool {
+        self.0.retains_policy()
+    }
+    fn policy_in_use(&self, artifact: &str) -> agistack_runtime::RuntimeResult<bool> {
+        self.0.policy_in_use(artifact)
+    }
+
     fn manifest(&self) -> PluginManifestV2 {
         self.0.manifest()
     }

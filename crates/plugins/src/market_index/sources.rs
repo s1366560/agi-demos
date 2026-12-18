@@ -96,6 +96,48 @@ async fn metadata(fetch: &impl Fetch, url: &str) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid release metadata: {e}"))
 }
 
+async fn git_releases(
+    fetch: &impl Fetch,
+    url: &str,
+    repo_api: Option<&str>,
+) -> Result<Vec<Candidate>, String> {
+    const PAGE_SIZE: usize = 100;
+    const MAX_PAGES: usize = 10;
+
+    // Only expand the canonical GitHub list. Explicit pages, release details
+    // and other providers retain their configured single-request semantics.
+    if repo_api.is_none_or(|api| url != format!("{api}/releases?per_page={PAGE_SIZE}")) {
+        return releases(&metadata(fetch, url).await?);
+    }
+
+    let mut candidates = Vec::new();
+    for page in 1..=MAX_PAGES {
+        // Keep the original origin, path, URL validation and credential scope.
+        // Never forward the API token to a server-supplied pagination link.
+        let endpoint = if page == 1 {
+            url.to_owned()
+        } else {
+            format!("{url}&page={page}")
+        };
+        let body = metadata(fetch, &endpoint).await?;
+        let items = body
+            .as_array()
+            .filter(|rows| {
+                rows.len() <= PAGE_SIZE
+                    && rows.iter().all(|row| {
+                        row["tag_name"].is_string()
+                            && (row["draft"] == true || row["assets"].is_array())
+                    })
+            })
+            .ok_or_else(|| format!("invalid GitHub releases page {page}"))?;
+        candidates.extend(releases(&body)?);
+        if items.len() < PAGE_SIZE {
+            return Ok(candidates);
+        }
+    }
+    Err("GitHub release page limit reached before the end of the list".into())
+}
+
 impl Source {
     pub async fn resolve(self, root: &Path, fetch: &impl Fetch) -> Result<Vec<Candidate>, String> {
         match self {
@@ -143,8 +185,9 @@ impl Source {
                     .collect())
             }
             Self::Git { url } => {
-                let mut list = releases(&metadata(fetch, &url).await?)?;
-                if let Some(repo_api) = github_repo_metadata_url(&url) {
+                let repo_api = github_repo_metadata_url(&url);
+                let mut list = git_releases(fetch, &url, repo_api.as_deref()).await?;
+                if let Some(repo_api) = repo_api {
                     if let Ok(repo) = metadata(fetch, &repo_api).await {
                         let stars = repo["stargazers_count"].as_u64();
                         let forks = repo["forks_count"].as_u64();

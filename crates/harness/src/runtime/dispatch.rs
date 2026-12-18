@@ -451,6 +451,12 @@ impl HarnessRuntime {
             let header = self
                 .verify_session_tenant(req.session_id, req.expected_tenant.unwrap_or_default())
                 .await?;
+            if let Some(sender) = fence.sender {
+                sender
+                    .verify(req.session_id)
+                    .await
+                    .map_err(|_| CoreError::Storage("stale session sender".into()))?;
+            }
             if header.created_at_ms != fence.session_created_at_ms || !(fence.authorized)() {
                 return Err(CoreError::Storage("stale agent operation".into()));
             }
@@ -543,7 +549,11 @@ impl HarnessRuntime {
             &req.source,
             MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
         );
-        if !is_hitl_resolution {
+        if req.resume.is_some() {
+            if !self.approvals.allows_resume(session_id) {
+                return Err(CoreError::Storage("approval pending at checkpoint".into()));
+            }
+        } else if !is_hitl_resolution {
             self.approvals.clear_pending(session_id);
         }
 
@@ -562,7 +572,18 @@ impl HarnessRuntime {
                 "session '{session_id}' was deleted"
             )));
         }
-        let turn_out = self.run_locked_turn(req, &slot, &cancel).await;
+        let turn = self.run_locked_turn(req, &slot, &cancel);
+        let turn_out = if let Some(bus) = self.event_bus() {
+            let scope = agistack_runtime::ScopePath::for_session(&resolved_tenant, session_id);
+            let principal =
+                crate::event_bridge::session_tool_principal(&resolved_tenant, session_id);
+            match bus.bind_session_turn(&scope, &principal) {
+                Ok(execution) => execution.run(Box::pin(turn)).await,
+                Err(err) => Err(CoreError::Tool(err.to_string())),
+            }
+        } else {
+            turn.await
+        };
         let was_cancelled = cancel.is_cancelled();
         active_guard.finish().await;
         std::sync::atomic::fence(Ordering::SeqCst);

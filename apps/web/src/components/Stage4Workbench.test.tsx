@@ -2,7 +2,7 @@ import { render } from '@/integration/render';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { createPluginUiSdk } from '@/integration/packages';
 import { WorkspaceProvider } from '../plugins/packages/WorkspaceProvider';
 import { ChatWorkbench } from '@/integration/views';
 import { CommandPalette } from '@/components/CommandPalette';

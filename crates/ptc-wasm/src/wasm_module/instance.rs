@@ -126,12 +126,19 @@ async fn dispatch_host_op(
                 .await
                 .map_err(|e| map_host_err("event_request", e)))
         }
-        b"events_request_to" => {
+        b"events_request_to" | b"events_request_bound" => {
             let req: EventTargetReq =
                 serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
             validate_topic(&req.topic)?;
             if req.target_plugin_id.is_empty() || req.target_plugin_id.len() > 128 {
                 return Err(Error::msg("invalid guest target plugin"));
+            }
+            if op == b"events_request_bound" {
+                return Ok(host
+                    .events_request_bound(principal, &req.target_plugin_id, &req.topic, req.payload)
+                    .await
+                    .map(|v| json!(v))
+                    .map_err(|e| map_host_err("event_request_bound", e)));
             }
             Ok(host
                 .events_request_to(principal, &req.target_plugin_id, req.topic, req.payload)
@@ -157,6 +164,21 @@ async fn dispatch_host_op(
                 .await
                 .map(|opt| json!({"found": opt.is_some(), "value": opt}))
                 .map_err(|e| map_host_err("storage_get", e)))
+        }
+        b"storage_append_once" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Append {
+                prefix: String,
+                item: String,
+                value: Value,
+            }
+            let req: Append =
+                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid append request"))?;
+            Ok(host
+                .storage_append_once(&principal.tenant_id, &req.prefix, &req.item, req.value)
+                .await
+                .map_err(|e| map_host_err("storage_append_once", e)))
         }
         b"storage_set" => {
             let req: SetReq =
@@ -270,6 +292,7 @@ pub(super) struct Guest {
     limits: WasmModuleLimits,
     config: Value,
     previous: Option<PrincipalContext>,
+    execution: Option<agistack_runtime::event_bus::ExecutionIdentity>,
 }
 
 impl Guest {
@@ -316,6 +339,7 @@ impl Guest {
             limits: code.limits,
             config,
             previous: None,
+            execution: None,
         };
         let packed = manifest.call_async(&mut guest.store, ()).await?;
         if guest.read::<PluginManifestV2>(packed, None).await? != code.manifest {
@@ -330,8 +354,22 @@ impl Guest {
         Ok(guest)
     }
 
-    pub(super) fn reusable(&self, principal: &PrincipalContext, config: &Value) -> bool {
-        self.previous.as_ref().is_none_or(|last| last == principal) && self.config == *config
+    pub(super) fn reusable(
+        &self,
+        host: &ScopedHostApi,
+        principal: &PrincipalContext,
+        config: &Value,
+    ) -> bool {
+        // Multiple users share the model adapter's system principal. Never let
+        // its linear memory carry dialog content between distinct admissions.
+        self.previous.as_ref().is_none_or(|last| {
+            last == principal
+                && (!host.has_stream_policy()
+                    || self
+                        .execution
+                        .as_ref()
+                        .is_some_and(|owner| host.same_execution(owner)))
+        }) && self.config == *config
     }
 
     async fn write(&mut self, bytes: Vec<u8>) -> Result<(u32, u32)> {
@@ -389,9 +427,12 @@ impl Guest {
         reset(&mut self.store, self.limits)?;
         let (ptr, len) = self.write(encode(request)?).await?;
         self.previous = Some(principal.clone());
-        // A service continuation selects an operation only. It never receives
-        // host imports, credentials, request bodies or a privileged actor.
-        if kind != 5 {
+        if host.has_stream_policy() {
+            self.execution = host.execution_identity();
+        }
+        // Policy calls operate only on adapter-supplied data. No service
+        // guest receives a host import, even if it exports a normal event ABI.
+        if kind != 5 && !agistack_runtime::scoped_api::service::stream_service(host.manifest()) {
             self.store.data_mut().caller = Some((host.clone(), principal));
         }
         let result = self
@@ -401,7 +442,13 @@ impl Guest {
         self.store.data_mut().caller = None;
         self.read::<std::result::Result<R, abi::PluginError>>(result?, Some((ptr, len)))
             .await?
-            .map_err(|_| Error::msg("guest invocation failed"))
+            .map_err(|err| {
+                if err.code == "conflict" {
+                    Error::new(super::GuestConflict)
+                } else {
+                    Error::msg("guest invocation failed")
+                }
+            })
     }
 
     pub(super) async fn dispose(mut self) {

@@ -210,7 +210,9 @@ export function PluginTasksTab({
               {!task.needs_restart && task.status === 'done' && <> · {t('plugin.ops.applied')}</>}
               {task.needs_reload && <> · {t('plugin.ops.reloaded')}</>}
             </div>
-            {task.error && <div className="pill err">{task.error}</div>}
+            {task.error?.startsWith('plugin_manager/parallel_slots_busy:') ? (
+              <div role="status">{t('plugin.releaseBusy')}</div>
+            ) : task.error && <div className="pill err">{task.error}</div>}
             {task.lines.length > 0 && (
               <pre
                 className="mono"

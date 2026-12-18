@@ -182,6 +182,47 @@ it('streams incremental snapshots via routes.eventSource without polling /events
   view.unmount();
 });
 
+it('keeps one Bot stream across tabs, polls without waiting and takes over at its own cursor', async () => {
+  let busy = false;
+  const request = vi.fn(async (_name: string, options: LockOptions, run: LockGrantedCallback<void>) => {
+    expect(options.ifAvailable).toBe(true);
+    if (busy) return run(null);
+    busy = true;
+    try {
+      return await run({} as Lock);
+    } finally {
+      busy = false;
+    }
+  });
+  const fetch = vi.fn(async (path: string) =>
+    path === '/snapshot' ? snapshot : {...snapshot, revision: 2});
+  const eventSource = vi.fn((_path: string, {signal}: {signal: AbortSignal}) => ({
+    async *[Symbol.asyncIterator]() {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once: true}));
+    },
+  }));
+  const sdk = {routes: {fetch, eventSource}} as unknown as Parameters<typeof useBotClient>[0];
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator', {locks: {request}});
+  const first = renderHook(() => useBotClient(sdk));
+  const other = renderHook(() => useBotClient(sdk));
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(eventSource).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('/events?after=1&page=1&wait_ms=0');
+    expect(other.result.current.data?.revision).toBe(2);
+    first.unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(eventSource).toHaveBeenCalledTimes(2);
+    expect(eventSource.mock.calls[1][0]).toBe('/stream?after=2');
+  } finally {
+    first.unmount();
+    other.unmount();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it('falls back to /events long-polling when /stream returns 404', async () => {
   const fetch = vi.fn(async (path: string) => {
     if (path === '/snapshot') {

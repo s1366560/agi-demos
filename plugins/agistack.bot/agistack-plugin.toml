@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
-version = "0.2.4"
+version = "0.3.0"
 description = "Independent personal Bots, conversations and delegated tasks"
 category = "productivity"
 keywords = ["bot", "assistant", "chat", "delegation"]
@@ -14,6 +14,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []

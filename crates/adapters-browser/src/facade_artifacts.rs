@@ -288,6 +288,7 @@ fn new_handle(prefix: &str) -> String {
 fn download_directory(root: &Path, handle: &str) -> CoreResult<PathBuf> {
     let directory = root.join(handle);
     let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

@@ -123,6 +123,7 @@ impl HarnessRuntime {
         let header_workspace_root = header.as_ref().and_then(|h| h.workspace_root.as_deref());
         let workspace_binding = header.as_ref().and_then(|h| h.workspace_binding.as_ref());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
+        let selected = self.turn_model()?;
         let (turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
             .await?;
@@ -324,27 +325,25 @@ impl HarnessRuntime {
         let initial_step = tool_step_provider
             .discover_with_cancel(&session, turn, 1, Some(cancel)).await?.unwrap_or_default();
 
-        let current_model = super::workspace_model::WorkspaceModel::for_turn(self.active_model(), &tool_step_provider, &session);
-        let (current_provider, current_default_model) = self.current_provider_model();
-        let current_supervisor = self.supervisor.get().as_ref().clone();
-        let current_use_llm_compaction = *self.use_llm_compaction.get();
-        let current_context_window = self.model_context_window();
+        let current_model = super::workspace_model::WorkspaceModel::for_turn(
+            selected.port, &tool_step_provider, &session,
+        );
 
         let model_name = if preset.model == "inherit" || preset.model.trim().is_empty() {
-            current_default_model
+            selected.name
         } else {
             preset.model.clone()
         };
 
         let header = EpochHeader {
-            provider: current_provider,
+            provider: selected.provider,
             model: model_name,
             reasoning_effort: None,
             max_tokens: preset.max_tokens,
             tool_names: initial_step.tool_names(),
         };
 
-        let summarizer: Arc<dyn CompactionSummarizerPort> = if current_use_llm_compaction {
+        let summarizer: Arc<dyn CompactionSummarizerPort> = if selected.intelligent {
             Arc::new(TurnSummarizer {
                 inner: PrefixReusingLlmSummarizer {
                     model: Arc::clone(&current_model),
@@ -363,7 +362,7 @@ impl HarnessRuntime {
         });
 
         let compaction_seam = Arc::new(CompactionSeam {
-            policy: self.compaction_policy(),
+            policy: selected.compaction,
             meter: Arc::clone(&slot.token_meter)
                 as Arc<dyn agistack_core::agent::compaction_seam::TokenMeterPort>,
             summarizer,
@@ -396,14 +395,18 @@ impl HarnessRuntime {
             host_slot: Arc::clone(&host_slot),
             coordination: Arc::clone(&coordination),
         };
-        let policy_cell = Arc::clone(&self.compaction_policy);
         let hook = CompactionLoopHook::new(
             broadcast_hook,
             compaction_seam,
             journal.clone(),
             Arc::new(SystemClock),
-        )
-        .with_live_policy(Arc::new(move || policy_cell.get().as_ref().clone()));
+        );
+        let hook = if self.stream_resolver.is_some() {
+            hook
+        } else {
+            let policy = Arc::clone(&self.compaction_policy);
+            hook.with_live_policy(Arc::new(move || policy.get().as_ref().clone()))
+        };
 
         if let Some(message)=identity {
             let parent=resume.as_ref().map(|cp|serde_json::json!({
@@ -422,7 +425,7 @@ impl HarnessRuntime {
             spill: turn_spill.as_deref(),
             hooks: &hook,
             clock: &SystemClock,
-            supervisor: current_supervisor.as_deref(),
+            supervisor: selected.supervisor.as_deref(),
             max_steps_per_turn: max_steps,
         };
 
@@ -438,7 +441,7 @@ impl HarnessRuntime {
                     cancel: Some(cancel),
                     max_parallel_tool_calls: self.config.max_parallel_tool_calls,
                     generation_digest: "harness-v2",
-                    context_window: current_context_window,
+                    context_window: selected.limit,
                 }, resume.is_some(),
             )
             .await;

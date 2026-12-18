@@ -126,6 +126,17 @@ pub struct FailureInfo {
 }
 
 impl FailureInfo {
+    /// Only for pre-turn admission failures, before any model or tool ran.
+    /// Reusing an operation ID still returns its original receipt.
+    pub fn model_unavailable() -> Self {
+        use RecoveryAction::*;
+        Self {
+            effect: EffectStatus::None,
+            actions: vec![OpenSettings, RetrySafe, CopyDiagnostic],
+            ..Self::new(FailureDomain::Model, "MODEL_UNAVAILABLE")
+        }
+    }
+
     /// Accept machine codes only. Raw provider responses and errors must never
     /// become the diagnostic payload, including on an unclassified failure.
     pub fn new(domain: FailureDomain, code: &str) -> Self {

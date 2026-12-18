@@ -11,7 +11,6 @@ use agistack_plugin_sdk::native::{
 use super::*;
 
 mod agi;
-mod cursor;
 
 pub(super) fn authorize(host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<()> {
     if host.effects().state() != EffectState::Active {
@@ -90,12 +89,19 @@ pub(super) async fn drive(
     if *worker.stop.borrow() {
         return update("cancelled", "Cancelled before launch");
     }
+    let Some(receipts) = worker.receipts.clone() else {
+        return update("failed", "ACP receipt service unavailable");
+    };
     let mut stop = worker.stop.clone();
     let Some(until) = worker.until else {
         return update("failed", "ACP endpoint timeout unavailable");
     };
     let launch = SandboxOpen {
-        name: req.target.trim_start_matches("acp:").to_string(),
+        name: req
+            .target
+            .strip_prefix("acp:")
+            .unwrap_or_default()
+            .to_string(),
         binding: req.binding,
         workspace: req.workspace,
         files: req.files,
@@ -114,6 +120,10 @@ pub(super) async fn drive(
     };
     let cwd = PathBuf::from(io.cwd());
     let mut client = Client {
+        host: host.clone(),
+        principal: p.clone(),
+        receipts,
+        requests: Default::default(),
         io,
         buffer: vec![],
         session: String::new(),
@@ -162,6 +172,10 @@ pub(super) async fn drive(
 }
 
 struct Client {
+    host: ScopedHostApi,
+    principal: PrincipalContext,
+    receipts: Receipts,
+    requests: std::collections::BTreeSet<String>,
     io: ScopedSandboxHandle,
     buffer: Vec<u8>,
     session: String,
@@ -178,7 +192,37 @@ fn invalid() -> io::Error {
 }
 
 impl Client {
+    async fn policy(&mut self, operation: &str, input: Value) -> io::Result<Value> {
+        require_authority(&self.host, &self.principal, &AcpBridge).map_err(|_| invalid())?;
+        if self.host.has_stream_policy() {
+            self.host
+                .stream_policy(&self.principal, operation, input)
+                .await
+                .map_err(|_| invalid())
+        } else {
+            crate::policy::dispatch(operation, input).ok_or_else(invalid)
+        }
+    }
+
+    async fn dispatch(&mut self, frame: Value, decision: Option<&str>) -> io::Result<()> {
+        self.receipts
+            .begin_dispatch(decision)
+            .await
+            .map_err(|_| invalid())?;
+        // A concurrent cancellation after this point may only cancel the
+        // prompt. Never answer the same permission again on a partial write.
+        if decision.is_some() {
+            self.pending = None;
+        }
+        self.write(frame).await?;
+        self.receipts
+            .dispatched(decision)
+            .await
+            .map_err(|_| invalid())
+    }
+
     async fn write(&mut self, mut frame: Value) -> io::Result<()> {
+        require_authority(&self.host, &self.principal, &AcpBridge).map_err(|_| invalid())?;
         frame["jsonrpc"] = json!("2.0");
         let mut buf = serde_json::to_vec(&frame)?;
         buf.push(b'\n');
@@ -215,23 +259,23 @@ impl Client {
         }
     }
 
-    fn prompt_receipt(&self, result: &Value) -> Value {
+    async fn prompt_receipt(&mut self, result: &Value) -> io::Result<Value> {
         let text = result["text"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.answer);
-        if self.cursor {
-            if let Some(receipt) = cursor::diagnostic(text) {
-                return receipt;
-            }
+        let input = json!({"text":text,"cursor":self.cursor});
+        let receipt = self.policy("acp.result", input).await?;
+        let status = receipt["status"].as_str().ok_or_else(invalid)?;
+        let text = receipt["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_BYTES)
+            .ok_or_else(invalid)?;
+        if !matches!(status, "completed" | "failed" | "unknown") {
+            return Err(invalid());
         }
-        if text.trim().is_empty() {
-            return update(
-                "unknown",
-                "ACP ended without a result. Verify the outcome before retrying.",
-            );
-        }
-        update("completed", text)
+        // A pure policy cannot provide file changes or additional permissions.
+        Ok(update(status, text))
     }
 
     async fn cancel(&mut self) -> Value {
@@ -275,7 +319,7 @@ impl Client {
                     Some("cancelled" | "aborted") => {
                         Ok(update("cancelled", "Agent confirmed cancellation"))
                     }
-                    Some("end_turn" | "completed") => Ok(self.prompt_receipt(result)),
+                    Some("end_turn" | "completed") => self.prompt_receipt(result).await,
                     _ => Err(invalid()),
                 };
             }
@@ -317,22 +361,27 @@ impl Client {
             .filter(|s| !s.is_empty() && s.len() <= 1024)
             .ok_or_else(invalid)?
             .to_string();
-        worker
-            .receipts
-            .as_ref()
-            .ok_or_else(invalid)?
+        self.receipts
             .session(&self.session)
             .await
             .map_err(|_| invalid())?;
+        let prompt = self.policy("acp.prompt", json!(message)).await?;
+        let text = prompt
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_BYTES)
+            .ok_or_else(invalid)?;
         let id: u32 = 3;
         self.prompt_id = Some(id);
-        self.write(json!({"id":id,"method":"session/prompt","params":{
-            "sessionId":self.session, "prompt":[{"type":"text","text":message}]
-        }}))
+        self.dispatch(
+            json!({"id":id,"method":"session/prompt","params":{
+                "sessionId":self.session, "prompt":[{"type":"text","text":text}]
+            }}),
+            None,
+        )
         .await?;
         let result = self.response(id, worker).await?;
         match result["stopReason"].as_str() {
-            Some("end_turn" | "completed") => Ok(self.prompt_receipt(&result)),
+            Some("end_turn" | "completed") => self.prompt_receipt(&result).await,
             Some("cancelled" | "aborted") => Ok(update("cancelled", "Agent cancelled the turn")),
             Some("max_tokens" | "max_turn_requests" | "refusal" | "error" | "maxsteps") => Ok(
                 update("failed", "ACP agent stopped without completing the request"),
@@ -356,7 +405,15 @@ impl Client {
                                 return Err(invalid());
                             }
                             self.answer.push_str(delta);
-                            if !self.cursor || !cursor::pending_diagnostic(&self.answer) {
+                            if !self.cursor
+                                || self
+                                    .policy(
+                                        "acp.progress",
+                                        json!({"text":self.answer,"cursor":true}),
+                                    )
+                                    .await?
+                                    == true
+                            {
                                 worker
                                     .progress
                                     .send_replace(update("running", &self.answer));
@@ -374,6 +431,15 @@ impl Client {
                     }
                 }
                 Some("session/request_permission") if session_ok && !frame["id"].is_null() => {
+                    if !(frame["id"].is_number()
+                        || frame["id"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && s.len() <= 1024))
+                        || self.requests.len() >= 253
+                        || !self.requests.insert(frame["id"].to_string())
+                    {
+                        return Err(invalid());
+                    }
                     self.pending = Some(frame["id"].clone());
                     let tool = &params["toolCall"];
                     let title = tool["title"].as_str().unwrap_or("Agent permission");
@@ -382,25 +448,38 @@ impl Client {
                     } else {
                         format!("{title}\n{}", tool["rawInput"])
                     };
-                    let (approved, _) = decision(self, worker, &details, false).await?;
-                    let wanted = if approved {
-                        "allow_once"
-                    } else {
-                        "reject_once"
-                    };
-                    let choice = params["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|o| o["kind"] == wanted)
-                        .and_then(|o| o["optionId"].as_str());
-                    let outcome = match choice {
-                        Some(option) => json!({"outcome":"selected","optionId":option}),
-                        None => json!({"outcome":"cancelled"}),
-                    };
-                    self.write(json!({"id":frame["id"],"result":{"outcome":outcome}}))
+                    let (approved, _, digest) = decision(self, worker, &details, false).await?;
+                    let options = params["options"].as_array().ok_or_else(invalid)?;
+                    let selected = self
+                        .policy(
+                            "acp.permission",
+                            json!({"approved":approved,"options":options}),
+                        )
                         .await?;
-                    self.pending = None;
+                    let outcome = if let Some(option) = selected.as_str() {
+                        // Never accept a persistent or ambiguous grant from
+                        // a guest, even if the remote peer reuses option IDs.
+                        let kind = if approved {
+                            "allow_once"
+                        } else {
+                            "reject_once"
+                        };
+                        let mut found = options.iter().filter(|o| o["optionId"] == option);
+                        if option.is_empty()
+                            || found.next().is_none_or(|o| o["kind"] != kind)
+                            || found.next().is_some()
+                        {
+                            return Err(invalid());
+                        }
+                        json!({"outcome":"selected","optionId":option})
+                    } else {
+                        json!({"outcome":"cancelled"})
+                    };
+                    self.dispatch(
+                        json!({"id":frame["id"],"result":{"outcome":outcome}}),
+                        Some(&digest),
+                    )
+                    .await?;
                 }
                 Some(_) if !frame["id"].is_null() => {
                     self.write(json!({"id":frame["id"],"error":{"code":-32601,"message":"Unsupported client method"}})).await?;
@@ -437,7 +516,7 @@ async fn decision(
     worker: &mut Worker,
     details: &str,
     question: bool,
-) -> io::Result<(bool, String)> {
+) -> io::Result<(bool, String, String)> {
     if details.len() > MAX_BYTES {
         return Err(invalid());
     }
@@ -480,7 +559,10 @@ async fn decision(
             id: actual,
             approved,
             text,
-        }) if actual == id => Ok((approved, text)),
+        }) if actual == id => {
+            let digest = client.receipts.approval_digest(&id, approved, &text);
+            Ok((approved, text, digest))
+        }
         _ => Err(invalid()),
     }
 }

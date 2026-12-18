@@ -32,6 +32,7 @@ import {
 } from './inputTrigger';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { SlotHost } from '@agistack/plugin-ui-sdk';
+import { useAttachmentUrl } from '@agistack/ui-primitives';
 
 import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
 import type { PresetSummaryDto } from '@agistack/plugin-contracts/generated/PresetSummaryDto';
@@ -66,6 +67,15 @@ export interface ComposerDockProps {
   onSubmit: () => void;
   onCancel: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+}
+
+export function StagedImage({file}:{file:Pick<AttachmentMetaDto,'id'|'filename'|'url'>}) {
+  const source=useAttachmentUrl();
+  const Preview=source?.Preview;
+  const thumbnail=(src?:string) => <img src={src} alt={file.filename}
+    style={{width:16,height:16,borderRadius:4,objectFit:'cover'}}/>;
+  if (!source || file.id.startsWith('local-')) return thumbnail(file.url);
+  return Preview ? <Preview id={file.id}>{thumbnail}</Preview> : thumbnail(source(file.id));
 }
 
 function TriggerIcon({ icon }: { icon: TriggerItem['icon'] }): React.JSX.Element {
@@ -491,13 +501,7 @@ export function ComposerDock({
             <div className="composer-attachments">
               {stagedAttachments.map((att) => (
                 <span key={att.id} className="pill neutral">
-                  {att.mime_type.startsWith('image/') && (
-                    <img
-                      src={att.url}
-                      alt={att.filename}
-                      style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover' }}
-                    />
-                  )}
+                  {att.mime_type.startsWith('image/') && <StagedImage file={att}/>}
                   <span>{att.filename}</span>
                   <button
                     type="button"

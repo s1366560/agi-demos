@@ -70,17 +70,27 @@ impl PluginManager {
         let notify = change
             .view()
             .run(async {
+                let mut leases = None;
                 let result = async {
                     Box::pin(self.mount_batch(&mut change, &tx.next, &plan, prepared.mounts))
                         .await?;
                     self.stage_profile_secrets(&tx.next, &prepared.secrets)
                         .await?;
+                    let affected = changes.iter().filter(|row| {
+                        row.enabled == Some(false)
+                            || row.granted_permissions.is_some()
+                            || plan.removed.contains(&row.row_id)
+                    });
+                    leases = self.stage_ui_revocation(affected.map(|row| row.row_id.as_str()))?;
                     self.publish_patch(tx)
                 }
                 .await;
                 if let Err(error) = result {
                     change.rollback().await;
                     self.recover_row_removal().await?;
+                    if changes.iter().all(|row| row.granted_permissions.is_none()) {
+                        self.restore_ui_revocation(leases, &error)?;
+                    }
                     return Err(error);
                 }
                 Ok::<_, String>(change.commit())

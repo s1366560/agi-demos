@@ -9,7 +9,8 @@ import { defaults } from './storage';
 import { EntryIcon, suffix, Tool, useSize, useWorkspace } from './ui';
 
 function Settings({ items, done }: { items: RightbarEntry[]; done: () => void }) {
-  const { t, prefs, setPrefs, port } = useWorkspace();
+  const { t, prefs, setPrefs, port, layout } = useWorkspace();
+  const [switching, setSwitching] = useState<'pending' | 'error'>();
   const drag = useRef<string | null>(null);
   const move = (index: number, step: number) => {
     const local = items.map(item => item.id);
@@ -68,6 +69,16 @@ function Settings({ items, done }: { items: RightbarEntry[]; done: () => void })
     <button type="button" className="rb-link rb-reset" onClick={() => setPrefs(defaults)}>
       <RotateCcw size={13} /> {t.reset}
     </button>
+    {port.usePublishedLayout && <>
+      <button type="button" className="rb-link" data-testid="rightbar-use-published"
+        disabled={layout.tabs.length > 0 || switching === 'pending'}
+        onClick={() => {
+          setSwitching('pending');
+          void port.usePublishedLayout?.().then(() => setSwitching(undefined), () => setSwitching('error'));
+        }}>{t.published}</button>
+      {layout.tabs.length > 0 && <small>{t.busy}</small>}
+      {switching === 'error' && <small role="alert">{t.failed}</small>}
+    </>}
   </div>;
 }
 

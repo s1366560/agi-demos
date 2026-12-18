@@ -15,7 +15,7 @@ use agistack_plugin_sdk::native::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::cloud_client::{CloudEdgeClient, SharedCloudEdgeClient};
+use crate::cloud_client::{CloudEdgeClient, RemoteTurn, SharedCloudEdgeClient};
 use crate::device_registry::{DeviceRegistry, SharedDeviceRegistry};
 use crate::task_dispatcher::{SharedTaskDispatcher, TaskDispatcher};
 use crate::tunnel_server::handle_device_tunnel;
@@ -47,7 +47,7 @@ impl PluginFactory for CloudEdgeFactory {
         _profile: &str,
         base_version: &str,
     ) -> Option<PluginManifestV2> {
-        if base_version != "0.2.0" {
+        if !matches!(base_version, "0.2.0" | "0.2.1") {
             return None;
         }
         let mut previous = self.guest_contract();
@@ -86,7 +86,7 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         let client: SharedCloudEdgeClient = Arc::new(CloudEdgeClient::new(
             host.clone(),
             self.runtime_profile.clone(),
-        ));
+        )?);
         client.init_identity().await;
 
         let initial_settings = host.settings_get();
@@ -147,6 +147,11 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .get("tenant_id")
                             .and_then(Value::as_str)
                             .unwrap_or(&env.tenant_id);
+                        if sid.is_empty() || tenant_id != env.tenant_id {
+                            return Err(RuntimeError::Other(
+                                "execution target scope mismatch".into(),
+                            ));
+                        }
                         let target = c.get_session_target(tenant_id, sid, journal).await?;
                         if target == ExecutionTarget::Local {
                             return Ok(None);
@@ -157,8 +162,28 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let preset = env.payload.get("preset_id").and_then(Value::as_str);
+                        let operation = env.payload["operation_id"].as_str();
+                        if !env.payload["operation_id"].is_null() && operation.is_none() {
+                            return Err(RuntimeError::Other("invalid operation id".into()));
+                        }
+                        if env.payload["query_only"] == true
+                            || env.payload["attachment_ids"]
+                                .as_array()
+                                .is_some_and(|ids| !ids.is_empty())
+                        {
+                            return Err(RuntimeError::Other("unsupported remote request".into()));
+                        }
                         let delegated = c
-                            .proxy_turn_to_cloud(&env.to_principal(), sid, &target, msg, preset)
+                            .proxy_turn_to_cloud(
+                                &env.to_principal(),
+                                sid,
+                                &target,
+                                RemoteTurn::Dispatch {
+                                    message: msg,
+                                    preset_id: preset,
+                                    operation_id: operation,
+                                },
+                            )
                             .await?;
                         Ok(Some(delegated))
                     }
@@ -184,9 +209,43 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .get("tenant_id")
                             .and_then(Value::as_str)
                             .unwrap_or(&env.tenant_id);
+                        if sid.is_empty() || tenant_id != env.tenant_id {
+                            return Err(RuntimeError::Other(
+                                "execution target scope mismatch".into(),
+                            ));
+                        }
                         let target = c.get_session_target(tenant_id, sid, journal).await?;
                         if target == ExecutionTarget::Local {
                             return Ok(None);
+                        }
+                        if env.payload["action"] == "query_operation" {
+                            let (Some(operation_id), Some(task_id)) = (
+                                env.payload["operation_id"].as_str(),
+                                env.payload["task_id"].as_str(),
+                            ) else {
+                                return Err(RuntimeError::Other(
+                                    "remote receipt identity missing".into(),
+                                ));
+                            };
+                            return c
+                                .proxy_turn_to_cloud(
+                                    &env.to_principal(),
+                                    sid,
+                                    &target,
+                                    RemoteTurn::Query {
+                                        operation_id,
+                                        task_id,
+                                    },
+                                )
+                                .await
+                                .map(Some);
+                        }
+                        if !env.payload["expected_turn"].is_null()
+                            || !env.payload["operation_id"].is_null()
+                        {
+                            return Err(RuntimeError::Other(
+                                "remote control task unconfirmed".into(),
+                            ));
                         }
                         let action = env
                             .payload

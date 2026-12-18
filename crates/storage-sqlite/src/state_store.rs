@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::pool::SqliteDb;
 
+mod workflows;
+
 fn normalize_state_tenant(raw: Option<String>) -> String {
     match raw {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
@@ -129,6 +131,35 @@ impl SqliteStateStore {
 
     pub fn save_plan(&self, row: &StoredPlanRow) -> CoreResult<()> {
         self.db.write_sync(|conn| Self::upsert_plan_on(conn, row))
+    }
+
+    /// Legacy Cloud writes have neither a project nor an authoritative owner.
+    /// Only identify restrictions here. No plan payload may be exported by ID.
+    /// Prefer the current document, since an imported row can later be resolved.
+    pub fn restricted_plan_sessions(&self) -> CoreResult<Vec<String>> {
+        self.db.read_sync(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "WITH current_plans AS (
+                        SELECT i.session_id,d.payload FROM session_documents d
+                        JOIN session_document_instances i USING(generation) WHERE d.purpose='plans'
+                     )
+                     SELECT session_id FROM current_plans
+                     WHERE json_extract(payload,'$.mode') IS NOT 'execute'
+                        OR json_extract(payload,'$.plan.status') = 'pending_approval'
+                        OR json_extract(payload,'$.outbox.status') IN ('pending','unknown')
+                     UNION ALL
+                     SELECT session_id FROM session_plans p
+                     WHERE (mode <> 'execute' OR status = 'pending_approval')
+                       AND NOT EXISTS (SELECT 1 FROM current_plans c WHERE c.session_id=p.session_id)",
+                )
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| r.get(0))
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| CoreError::Storage(e.to_string()))
+        })
     }
 
     pub fn save_plan_for_tenant(
@@ -491,61 +522,6 @@ impl SqliteStateStore {
                         description: r.get(2)?,
                         steps_json: r.get(3)?,
                         updated_at_ms: r.get(4)?,
-                    })
-                })
-                .map_err(|e| CoreError::Storage(e.to_string()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            Ok(rows)
-        })
-    }
-
-    pub fn insert_workflow_run(&self, row: &StoredWorkflowRunRow) -> CoreResult<()> {
-        self.db.write_sync(|conn| {
-            // REPLACE deletes the parent row and cascades to its decision receipts.
-            conn.execute(
-                "INSERT INTO workflow_runs
-                 (run_id, workflow_id, session_id, status, steps_json, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(run_id) DO UPDATE SET
-                   workflow_id = excluded.workflow_id,
-                   session_id = excluded.session_id,
-                   status = excluded.status,
-                   steps_json = excluded.steps_json,
-                   created_at_ms = excluded.created_at_ms",
-                params![
-                    row.run_id,
-                    row.workflow_id,
-                    row.session_id,
-                    row.status,
-                    row.steps_json,
-                    row.created_at_ms,
-                ],
-            )
-            .map_err(|e| CoreError::Storage(format!("insert workflow run: {e}")))?;
-            Ok(())
-        })
-    }
-
-    pub fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<StoredWorkflowRunRow>> {
-        self.db.read_sync(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT run_id, workflow_id, session_id, status, steps_json, created_at_ms
-                     FROM workflow_runs
-                     ORDER BY created_at_ms DESC
-                     LIMIT ?1",
-                )
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-            let rows = stmt
-                .query_map(params![limit.clamp(1, 200) as i64], |r| {
-                    Ok(StoredWorkflowRunRow {
-                        run_id: r.get(0)?,
-                        workflow_id: r.get(1)?,
-                        session_id: r.get(2)?,
-                        status: r.get(3)?,
-                        steps_json: r.get(4)?,
-                        created_at_ms: r.get(5)?,
                     })
                 })
                 .map_err(|e| CoreError::Storage(e.to_string()))?

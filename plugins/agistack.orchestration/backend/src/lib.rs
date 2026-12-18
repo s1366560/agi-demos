@@ -11,6 +11,8 @@ pub use plugin::*;
 
 #[cfg(feature = "in-host")]
 mod schedules;
+#[cfg(feature = "in-host")]
+pub use schedules::ledger::ScheduleLedger;
 
 #[cfg(feature = "in-host")]
 mod service;
@@ -25,3 +27,4 @@ pub use service::{
 
 #[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
 mod guest;
+mod policy;

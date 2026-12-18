@@ -55,11 +55,17 @@ export function PluginInstallReview({
   const local = profile === 'desktop' || profile === 'headless';
   const [acceptCompatibility, setAcceptCompatibility] = useState(false);
   const [acceptDevelopment, setAcceptDevelopment] = useState(false);
+  const [approvedMigration, setApprovedMigration] = useState<string | null>(null);
+  const moduleMigration = report.ui_module_migration;
+  const migration = moduleMigration ?? report.session_document_migration;
+  const validMigration = !(moduleMigration && report.session_document_migration) && report.installed && verified(report) &&
+    /^[a-f0-9]{64}$/.test(report.package_sha256 ?? '') && /^[a-f0-9]{64}$/.test(migration ?? '');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const blocked =
     busy ||
     missingDigest ||
+    (migration !== undefined && (!validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
     (incompatible && !acceptCompatibility) ||
     (needsTrust && (!local || !acceptDevelopment));
@@ -71,8 +77,12 @@ export function PluginInstallReview({
     if (blocked) return;
     setBusy(true);
     try {
+      const approval = migration && approvedMigration === migration
+        ? moduleMigration ? { ui_module_migration: migration } : { session_document_migration: migration }
+        : {};
       if (mode !== 'install' && onUpdate) {
         await onUpdate(report.id, {
+          ...approval,
           target_version: report.version,
           ...(localMarket ? { local_spec: spec } : {}),
           allow_incompatible: acceptCompatibility,
@@ -84,6 +94,7 @@ export function PluginInstallReview({
         });
       } else {
         await onInstall({
+          ...approval,
           spec,
           allow_incompatible: acceptCompatibility,
           accept_risk: acceptCompatibility || acceptDevelopment,
@@ -133,6 +144,18 @@ export function PluginInstallReview({
         <code style={{ overflowWrap: 'anywhere', fontSize: 12 }}>
           {t('plugin.inspectionDigest')} {report.package_sha256}
         </code>
+      )}
+      {migration && validMigration && (
+        <label>
+          <input
+            type="checkbox"
+            checked={approvedMigration === migration}
+            onChange={(event) => setApprovedMigration(event.target.checked ? migration : null)}
+          />
+          {moduleMigration ? <>
+            {t('plugin.allowWorkspaceModule')} <code>ui:client_module</code> <code>{addedPerms.find(p => p.startsWith('ui:slot:'))}</code>
+          </> : <>{t('plugin.allowSessionDocuments')} <code>event:request:host.session.document</code></>}
+        </label>
       )}
       {incompatible && (
         <label>

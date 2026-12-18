@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.tools-workspace"
 name = "Workspace & Sandbox Tools"
-version = "0.2.2"
+version = "0.3.0"
 description = "Confined read/write/edit/list/glob/grep/patch/bash/worktree/web_fetch tools."
 category = "developer-tools"
 keywords = ["workspace", "sandbox", "tools", "bash", "files"]
@@ -15,6 +15,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []

@@ -31,6 +31,8 @@ use crate::framing::{read_message, write_message, FramingError};
 pub enum LspError {
     #[error("path '{0}' escapes workspace root")]
     PathOutsideWorkspace(String),
+    #[error("workspace changed since LSP activation")]
+    WorkspaceChanged,
     #[error("LSP request timed out after {0}ms")]
     TimedOut(u64),
     #[error("LSP protocol error: {0}")]
@@ -87,6 +89,8 @@ struct RunningServer {
 pub struct LspHost {
     config: LspServerConfig,
     workspace_canon: PathBuf,
+    #[cfg(unix)]
+    workspace_handle: std::fs::File,
     next_id: AtomicI64,
     state: Mutex<Option<RunningServer>>,
 }
@@ -94,8 +98,13 @@ pub struct LspHost {
 impl LspHost {
     pub fn new(config: LspServerConfig) -> Result<Self, LspError> {
         let workspace_canon = std::fs::canonicalize(&config.workspace_root)?;
+        if !workspace_canon.is_dir() {
+            return Err(LspError::WorkspaceChanged);
+        }
         Ok(Self {
             config,
+            #[cfg(unix)]
+            workspace_handle: std::fs::File::open(&workspace_canon)?,
             workspace_canon,
             next_id: AtomicI64::new(1),
             state: Mutex::new(None),
@@ -103,6 +112,7 @@ impl LspHost {
     }
 
     pub fn resolve_workspace_file(&self, file_path: &str) -> Result<PathBuf, LspError> {
+        self.check_workspace()?;
         let candidate = Path::new(file_path);
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
@@ -114,6 +124,22 @@ impl LspHost {
             return Err(LspError::PathOutsideWorkspace(file_path.to_string()));
         }
         Ok(canon)
+    }
+
+    fn check_workspace(&self) -> Result<(), LspError> {
+        if std::fs::canonicalize(&self.config.workspace_root)? != self.workspace_canon {
+            return Err(LspError::WorkspaceChanged);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let current = std::fs::metadata(&self.workspace_canon)?;
+            let pinned = self.workspace_handle.metadata()?;
+            if (current.dev(), current.ino()) != (pinned.dev(), pinned.ino()) {
+                return Err(LspError::WorkspaceChanged);
+            }
+        }
+        Ok(())
     }
 
     async fn ensure_started<'a>(
@@ -209,7 +235,10 @@ impl LspHost {
                     if let Some(err) = msg.get("error") {
                         return Err(LspError::Protocol(err.to_string()));
                     }
-                    return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                    return msg
+                        .get("result")
+                        .cloned()
+                        .ok_or_else(|| LspError::Protocol("response missing result".into()));
                 }
             }
         })
@@ -225,16 +254,19 @@ impl LspHost {
         line_1based: u32,
         character_1based: u32,
     ) -> Result<Value, LspError> {
+        let mut guard = self.state.lock().await;
         let canon = self.resolve_workspace_file(file_path)?;
         let uri = Url::from_file_path(&canon)
             .map_err(|_| LspError::Protocol("cannot convert path to file URI".into()))?
             .to_string();
 
-        let mut guard = self.state.lock().await;
         let srv = self.ensure_started(&mut guard).await?;
 
         if !srv.opened_uris.contains(&uri) {
             let text = tokio::fs::read_to_string(&canon).await?;
+            if self.resolve_workspace_file(file_path)? != canon {
+                return Err(LspError::WorkspaceChanged);
+            }
             let did_open = json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/didOpen",
@@ -276,7 +308,10 @@ impl LspHost {
         }
 
         match self.read_response(srv, req_id).await {
-            Ok(result) => Ok(result),
+            Ok(result) => {
+                self.check_workspace()?;
+                Ok(result)
+            }
             Err(err) => {
                 *guard = None;
                 Err(err)
@@ -371,5 +406,29 @@ mod tests {
             .resolve_workspace_file(&outside_file.to_string_lossy())
             .unwrap_err();
         assert!(matches!(err, LspError::PathOutsideWorkspace(_)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn same_path_recreated_is_not_the_authorized_root() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let host = LspHost::new(LspServerConfig {
+            language_id: "c".into(),
+            command: "/bin/true".into(),
+            args: vec![],
+            workspace_root: root.clone(),
+            request_timeout_ms: 1000,
+        })
+        .unwrap();
+        std::fs::rename(&root, parent.path().join("original")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("main.c"), "replacement").unwrap();
+        assert!(host.resolve_workspace_file("main.c").is_err());
     }
 }

@@ -1,16 +1,26 @@
 import { createContext, useContext, useMemo } from 'react';
+import type { PackageMessages } from './translations';
 import { settingsModuleUrl } from '@/host/settings/catalog';
+import { useSessionLease } from '@/host/sessionLease';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
-import type { ClientPluginProviderEntry } from '@agistack/plugin-ui-sdk';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
+import type { ClientPluginProviderProps, ClientUiContributions } from '@agistack/plugin-ui-sdk';
 
-type Bindings = {
-  agent?: typeof import('@agistack/agent-runtime-ui');
-  plan?: typeof import('@agistack/plan-todo-ui');
-  workspace?: typeof import('@agistack/dev-workspace-ui');
-  llm?: typeof import('@agistack/llm-router-ui');
-  deliverables?: typeof import('@agistack/deliverables-ui');
-  mcp?: typeof import('@agistack/mcp-ui');
+export type Bindings = {
+  messages?: PackageMessages;
+  runtimes?: ReadonlyMap<string,ClientPluginProviderProps['hostRuntime']>;
+  pages?: ReadonlyMap<string,UiLeaseDto>;
+  embedded?: Omit<ClientPluginProviderProps,'children'>;
+  agent?: typeof import('@agistack/agent-runtime-ui').agistackUi.ports.bindings;
+  plan?: typeof import('@agistack/plan-todo-ui').agistackUi.ports.bindings;
+  workspace?: typeof import('@agistack/dev-workspace-ui').agistackUi.ports.bindings;
+  llm?: typeof import('@agistack/llm-router-ui').agistackUi.ports.bindings;
+  deliverables?: typeof import('@agistack/deliverables-ui').agistackUi.ports.bindings;
+  bot?: typeof import('@agistack/bot-ui').agistackUi.ports.bindings;
+  workflows?: typeof import('@agistack/workflows-ui').agistackUi.ports.bindings;
+  skills?: typeof import('@agistack/skills-rules-ui').agistackUi.ports.bindings;
+  mcp?: typeof import('@agistack/mcp-ui').agistackUi.ports.bindings;
 };
 
 const Context = createContext<Bindings>({});
@@ -19,23 +29,44 @@ export const usePackageBindings = () => useContext(Context);
 
 // Provider adapters consume the same ESM namespace as the view. A second copy
 // would create unrelated React contexts, Zustand stores and recovery channels.
-function useEntry(assembly: UiAssemblyDto, name: string, key: string, settings = false) {
+function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string|undefined, name: string, key: string,
+  options?:{settings?:boolean; page?:boolean; slot?:string; viewOnly?:boolean}) {
   const id = 'agistack.' + name;
-  const view = settings ? undefined : assembly.views.find(row => row.full_view_id === id + ':' + key);
+  const settings = options?.settings;
+  const view = settings ? undefined : assembly.views.find(row => row.plugin_id === id && row.full_view_id === id + ':' + key);
   const section = settings ? assembly.settings_sections.find(row =>
     row.plugin_id === id && row.settings_view?.id === key) : undefined;
   const slot = !view && !settings && assembly.slots.find(row =>
-    row.plugin_id === id && row.slot === 'rightbar.tab.body' && row.tab && row.id === key);
+    row.plugin_id === id && row.slot === (options?.slot ?? 'rightbar.tab.body') && (options?.slot || row.tab) && row.id === key);
   const url = view?.module_url ?? settingsModuleUrl(section) ?? (slot ? slot.module_url ?? undefined : undefined);
   const entry = view?.view.entry ?? section?.settings_view?.entry ?? (slot ? slot.entry : url);
-  const loaded = useClientModule(id, entry && assembly.active_plugins.includes(id) ? url : undefined,
-    undefined, undefined, 'adapter', assembly.plugin_generations?.[id]);
-  return { id, entry, loaded, denied: !!entry && !url };
+  // A non-parallel view has no provider to preload. Let its own view host
+  // resolve the public export and own errors, retries and style lifetime.
+  const viewOnly = options?.viewOnly;
+  const active = assembly.active_plugins.includes(id) && (!viewOnly || !!assembly.parallel_plugins?.includes(id));
+  const current = entry && active ? url : undefined;
+  const scoped = !!assembly.session_plugins?.includes(id);
+  const page = !scoped && !!options?.page && !!assembly.parallel_plugins?.includes(id) && assembly.active_plugins.includes(id);
+  const ticket = useSessionLease(id,scoped || page ? current : undefined,session,authority,page);
+  const lease = ticket.lease;
+  const loaded = useClientModule(id, page || (scoped && session) ? lease?.entry : current,
+    viewOnly ? key : undefined, undefined, viewOnly ? 'views' : 'adapter', lease?.generation ?? assembly.plugin_generations?.[id],lease,false);
+  return { id, active, entry, scoped, page, lease, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
+    denied: active && !current };
 }
 
-function compatible<T extends object>(entry: ReturnType<typeof useEntry>, fields: (keyof T)[]): T | undefined {
-  const exports = entry.loaded?.exports;
-  if (!exports) return undefined;
+type Entry = { scoped: boolean; loaded?: { exports?:object; version?:string } };
+function compatible<T extends object>(entry: Entry, fields: (keyof T)[]): T | undefined {
+  const module = entry.loaded?.exports as {agistackUi?: ClientUiContributions} | undefined;
+  if (!module || (entry.scoped && !module.agistackUi?.sessionProvider)) return undefined;
+  const ports = module.agistackUi?.ports;
+  const version = entry.loaded?.version;
+  // Only pre-contract packages or a pre-version Host can use the signed
+  // module namespace. Never downgrade a malformed or newer port descriptor.
+  const exports = ports === undefined
+    ? (version === undefined || version.startsWith('0.2.') ? module : undefined)
+    : ports?.version === 1 ? ports.bindings : undefined;
+  if (!exports || typeof exports !== 'object') return undefined;
   const complete = fields.every(key => {
     if (!Object.hasOwn(exports, key)) return false;
     const value: unknown = (exports as T)[key];
@@ -50,51 +81,100 @@ function compatible<T extends object>(entry: ReturnType<typeof useEntry>, fields
   return complete ? exports as T : undefined;
 }
 
-export function usePackageComposition(assembly: UiAssemblyDto) {
-  const a = useEntry(assembly, 'agent-runtime', 'chat');
-  const w = useEntry(assembly, 'dev-workspace', 'terminal');
-  const l = useEntry(assembly, 'llm-router', 'models-config', true);
-  const d = useEntry(assembly, 'deliverables', 'changes');
-  const m = useEntry(assembly, 'mcp', 'mcp');
-  const p = useEntry(assembly, 'plan-todo', 'plan');
-  const plan = compatible<NonNullable<Bindings['plan']>>(p, [
-    'PlanProvider', 'usePlan', 'usePlanHydration', 'PlanReviewCard', 'ModeToggle', 'TodoDock',
-  ]);
-  const agent = compatible<NonNullable<Bindings['agent']>>(a, [
-    'AgentPortsProvider', 'AgentRuntimeProvider', 'SessionNavigator', 'useSessionNavigation',
-    'activeSession', 'TimelineSettings', 'RecoveryProvider',
-  ]);
-  const workspace = compatible<NonNullable<Bindings['workspace']>>(w, [
+export function workspacePorts(entry: Entry) {
+  return compatible<NonNullable<Bindings['workspace']>>(entry, [
     'WorkspacePortsProvider', 'MountedWorkspaceProvider', 'workspaceScope', 'createFileClient',
     'useWorkspaceRuntime', 'useAgentWorkspace', 'useWorkspaceRescan', 'WorkspaceTreeSidebar',
   ]);
+}
+
+export function deliverablesPorts(entry: Entry) {
+  return compatible<NonNullable<Bindings['deliverables']>>(entry, ['DeliverablesProvider', 'useDeliverablesHydration']);
+}
+
+export function usePackageComposition(assembly: UiAssemblyDto, session:string|null = null, authority?:string) {
+  const a = useEntry(assembly, session, authority, 'agent-runtime', 'chat', {page:true});
+  const w = useEntry(assembly, session, authority, 'dev-workspace', 'terminal', {page:true});
+  const l = useEntry(assembly, session, authority, 'llm-router', 'models-config', {settings:true,page:true});
+  const d = useEntry(assembly, session, authority, 'deliverables', 'changes', {page:true});
+  const m = useEntry(assembly, session, authority, 'mcp', 'mcp', {page:true});
+  const s = useEntry(assembly, session, authority, 'skills-rules', 'skills', {page:true,slot:'workspace.resources'});
+  const flow = useEntry(assembly, session, authority, 'workflows', 'workflows', {page:true, slot:'orchestration.workflows'});
+  const schedule = useEntry(assembly, session, authority, 'orchestration', 'schedules', {page:true,viewOnly:true});
+  const graph = useEntry(assembly, session, authority, 'memory-graph', 'memory', {page:true,viewOnly:true});
+  const cua = useEntry(assembly, session, authority, 'cua', 'computer-use', {page:true,viewOnly:true});
+  const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {page:true,viewOnly:true});
+  const assistant = useEntry(assembly, session, authority, 'bot', 'workspace', {page:true});
+  const bot = compatible<NonNullable<Bindings['bot']>>(assistant, ['RecoveryProvider']);
+  const audit = useEntry(assembly, session, authority, 'observability', 'observability', {page:true,viewOnly:true});
+  const workflows = compatible<NonNullable<Bindings['workflows']>>(flow, [
+    'WorkflowPanel', 'WorkflowProvider', 'useWorkflowCount',
+  ]);
+  const p = useEntry(assembly, session, authority, 'plan-todo', 'plan');
+  const plan = compatible<NonNullable<Bindings['plan']>>(p, [
+    'PlanProvider', 'usePlan', 'usePlanHydration', 'PlanReviewCard', 'ModeToggle', 'TodoDock',
+  ]);
+  const agentModule = compatible<NonNullable<Bindings['agent']>>(a, [
+    'AgentPortsProvider', 'AgentRuntimeProvider', 'SessionNavigator', 'useSessionNavigation',
+    'activeSession', 'TimelineSettings', 'RecoveryProvider',
+  ]);
+  const workspace = workspacePorts(w);
+  // Agent boot creates a session immediately when it has no workspace port.
+  // A pending authorized workspace owns the unsent draft, so wait for that
+  // module before mounting Agent. Profiles without a workspace boot normally.
+  const waitingForWorkspace = w.active && !w.denied && !workspace;
+  const agent = waitingForWorkspace ? undefined : agentModule;
+  const agentEntry = waitingForWorkspace && agentModule ? { ...a, loaded: undefined } : a;
   const llm = compatible<NonNullable<Bindings['llm']>>(l, ['LlmProvider', 'ActiveModelSelector']);
-  const deliverables = compatible<NonNullable<Bindings['deliverables']>>(d,
-    ['DeliverablesProvider', 'useDeliverablesHydration']);
+  const deliverables = deliverablesPorts(d);
+  const skills = compatible<NonNullable<Bindings['skills']>>(s, ['SkillsProvider','SkillsPanel','useListSkills']);
   const mcp = compatible<NonNullable<Bindings['mcp']>>(m, ['McpProvider', 'useMcpCommands']);
-  const bindings = useMemo(() => ({ agent, workspace, llm, deliverables, mcp, plan }),
-    [agent, workspace, llm, deliverables, mcp, plan]);
   const sources = useMemo(() => ({ session: agent?.activeSession, workspace: workspace?.workspaceScope }),
     [agent, workspace]);
-  const status = [a, w, l, d, m, p].map((entry, index) => ({
-    ...entry, bound: [agent, workspace, llm, deliverables, mcp, plan][index] !== undefined,
-  }));
-  const unavailable = status.filter(({ entry, bound }) => entry && !bound);
-  const blocked = unavailable.map(item => item.id).join(',');
+  const status = ([
+    [agentEntry,agent], [w,workspace], [l,llm], [d,deliverables], [m,mcp], [p,plan], [s,skills],
+    [flow,workflows], [schedule,schedule.loaded?.component], [graph,graph.loaded?.component],
+    [cua,cua.loaded?.component], [team,team.loaded?.component], [audit,audit.loaded?.component], [assistant,bot],
+  ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
+  const unavailable = status.filter(({ active, bound }) => active && !bound);
+  const pages = useMemo(() => {
+    const live = new Map<string,UiLeaseDto>();
+    for (const { page, bound, id, lease } of status) {
+      if (page && bound && lease) live.set(id,lease);
+    }
+    return live;
+  }, [a.page,a.lease,agent,l.page,l.lease,llm,w.page,w.lease,workspace,d.page,d.lease,deliverables,
+    m.page,m.lease,mcp,s.page,s.lease,skills,flow.page,flow.lease,workflows,schedule.page,schedule.lease,schedule.loaded?.component,
+    graph.page,graph.lease,graph.loaded?.component,team.page,team.lease,team.loaded?.component,
+    cua.page,cua.lease,cua.loaded?.component,audit.page,audit.lease,audit.loaded?.component,assistant.page,assistant.lease,bot]);
+  const generations = useMemo(() => {
+    if (!pages.size) return assembly.plugin_generations;
+    const values = {...assembly.plugin_generations};
+    pages.forEach((lease,id)=>{ values[id]=lease.generation; });
+    return values;
+  },[pages,assembly.plugin_generations]);
+  const bindings = useMemo(() => ({
+    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+    messages: {
+      [a.id]: agent && a.loaded?.messages, [w.id]: workspace && w.loaded?.messages, [l.id]: llm && l.loaded?.messages,
+      [d.id]: deliverables && d.loaded?.messages, [p.id]: plan && p.loaded?.messages,
+    },
+  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+    a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
+  const sections = assembly.settings_sections.filter(section => {
+    const owner = status.find(row => row.id === section.plugin_id && row.page);
+    return !owner || (pages.has(owner.id) && section.settings_view?.entry === owner.entry && !!settingsModuleUrl(section));
+  });
+  // A session module can load, fail or change without rebuilding the shell's
+  // provider tree. Its ports remain empty until the module is authorized.
+  const blocked = unavailable.filter(item => !item.scoped).map(item => item.id).join(',');
   const visible = useMemo(() => {
     const hidden = new Set(blocked.split(','));
     return assembly.active_plugins.filter(id => !hidden.has(id));
   }, [assembly.active_plugins, blocked]);
-  return { bindings, visible, sources, unavailable };
-}
-
-export function resolveProvider(entry: ClientPluginProviderEntry, bindings: Bindings) {
-  switch (entry.pluginId) {
-    case 'agistack.plan-todo': return bindings.plan?.PlanProvider ?? entry.provider;
-    case 'agistack.mcp': return bindings.mcp?.McpProvider ?? entry.provider;
-    case 'agistack.llm-router': return bindings.llm?.LlmProvider ?? entry.provider;
-    case 'agistack.deliverables': return bindings.deliverables?.DeliverablesProvider ?? entry.provider;
-    // Workspace and Agent need the transport adapters in their registered wrappers.
-    default: return entry.provider;
-  }
+  // This optional provider wraps only its selector. Adding or losing the model
+  // capability must not tear down the agent transport and the rest of the UI.
+  const embedded = pages.has(l.id) ? l.id : undefined;
+  return { bindings, visible, pages, embedded, generations, sections, sources, unavailable,
+    sessionEntries:status.filter(item => item.scoped) };
 }

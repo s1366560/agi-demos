@@ -30,6 +30,8 @@ use crate::{DispatchMode, ScopePath, ScopedLayers};
 
 mod bail;
 mod catalog;
+pub(crate) mod execution;
+pub use execution::{ExecutionBinding, ExecutionIdentity};
 mod intercept;
 mod projections;
 mod publish;
@@ -229,10 +231,24 @@ pub(crate) struct SubscriptionEntry {
     handler: EventSubscriber,
 }
 
+/// Task handles retain an opaque token, never the callback itself. Numeric
+/// sequences may repeat across activations and cannot authorize a request.
+#[derive(Clone, Default)]
+pub(crate) struct Registration(Arc<()>);
+
+impl PartialEq for Registration {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone)]
 struct HandlerEntry {
-    id: u64,
+    id: Registration,
     owner_plugin: String,
+    // The scoped handler closure owns this API. A request snapshot may
+    // inspect its authority but must never retain the plugin through it.
+    authority: std::sync::Weak<crate::ScopedHostApi>,
     handler: EventRequestHandler,
 }
 
@@ -254,13 +270,19 @@ pub fn topic_matches(pattern: &str, topic: &str) -> bool {
     false
 }
 
+#[derive(Clone)]
+struct InterceptorEntry {
+    owner: Option<Arc<str>>,
+    handler: EventInterceptor,
+}
+
 #[derive(Default, Clone)]
 struct EventLayer {
     catalog: BTreeMap<u64, TopicCatalogEntry>,
     policies: BTreeMap<u64, (String, Vec<String>)>,
     subscriptions: BTreeMap<u64, SubscriptionEntry>,
     handlers: BTreeMap<String, HandlerEntry>,
-    waterfalls: BTreeMap<String, BTreeMap<(i32, u64), EventInterceptor>>,
+    waterfalls: BTreeMap<String, BTreeMap<(i32, u64), InterceptorEntry>>,
     bail: BTreeMap<String, BTreeMap<(i32, u64), bail::BailEntry>>,
 }
 
@@ -297,7 +319,9 @@ struct AuditScope {
 #[derive(Clone, Default)]
 pub struct HostEventBus {
     pub(crate) execution_grants: Arc<std::sync::OnceLock<crate::PermissionGrantTable>>,
-    pub(crate) executions: Arc<std::sync::Mutex<crate::upgrade::Executions>>,
+    pub(crate) upgrade_slots: Arc<std::sync::Mutex<crate::upgrade::Executions>>,
+    executions: execution::Executions,
+    pub(crate) model_source: std::sync::Weak<Registry<Option<crate::HostModelBinding>>>,
     next_id: Arc<AtomicU64>,
     emit_spawner: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
     pub(crate) inner: Arc<Registry<EventBusInner>>,

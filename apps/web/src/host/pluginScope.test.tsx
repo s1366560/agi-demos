@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { PluginSdkProvider, usePluginProjection, usePluginScope } from '@agistack/plugin-ui-sdk';
+import { activeSession } from '@agistack/agent-runtime-ui/scope';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 import { createPluginUiSdk } from './PluginUiSdk';
 
@@ -11,7 +12,7 @@ function Probe() {
 }
 
 it('detaches projections, strips sibling namespaces and respects session guard on switch', () => {
-  const sdk = createPluginUiSdk('demo.ui', { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
+  const sdk = createPluginUiSdk('demo.ui', { sources: { session: activeSession }, getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
   const store = useSessionStore.getState();
   store.setActiveSession('one');
   const state = { count: 2 };

@@ -18,6 +18,7 @@
         "properties": {
           "kind": { "not": { "const": "wasm_module" } },
           "bytecode_entry": { "type": "null" },
+          "parallel": { "const": false },
           "limits": { "properties": { "max_memory_bytes": { "type": "null" } } }
         }
       }
@@ -107,6 +108,11 @@
       },
       "additionalProperties": false,
       "properties": {
+        "parallel": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt in to parallel activation of signed compatible releases. Requires Schema 2.1."
+        },
         "kind": {
           "type": "string",
           "enum": ["native_module", "wasm_js", "wasm_module", "mcp", "declarative"],
@@ -143,7 +149,23 @@
         },
         "mcp_servers": {
           "type": "array",
-          "items": { "type": "object" },
+          "items": {
+            "type": "object",
+            "properties": {
+              "enabled": { "type": "boolean", "default": true },
+              "workspace_snapshot": { "type": "boolean", "default": false },
+              "program": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                "description": "Signed stdio program for a parallel MCP server. Supply executable variants in programs/<os>-<arch> prior to packaging."
+              },
+              "required": {
+                "type": "boolean",
+                "default": false,
+                "description": "Require this enabled server to connect and expose tools at activation. Live package replacements require readiness for every enabled server."
+              }
+            }
+          },
           "default": []
         },
         "limits": {

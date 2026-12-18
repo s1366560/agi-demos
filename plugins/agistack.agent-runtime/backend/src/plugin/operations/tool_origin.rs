@@ -69,6 +69,7 @@ fn find_origin<'a>(events: &'a [SessionEventEnvelope], id: &str) -> Option<(&'a 
 impl Operations {
     pub(super) async fn schedule_origin(
         &self,
+        host: &agistack_plugin_sdk::native::ScopedHostApi,
         env: &EventEnvelope,
         answer: &Value,
         journal: ScopedJournal,
@@ -90,6 +91,7 @@ impl Operations {
             return None;
         }
         let store = Store {
+            host: host.clone(),
             principal,
             journal,
             project: self.rt.session_project_id().to_owned(),

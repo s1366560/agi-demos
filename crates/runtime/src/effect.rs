@@ -117,6 +117,7 @@ impl EffectHandle {
 /// Thread-safe, reversible LIFO disposal stack.
 #[derive(Clone, Default)]
 pub struct EffectStack {
+    pub(crate) owner: Option<Arc<str>>,
     inner: Arc<Mutex<EffectStackInner>>,
 }
 
@@ -184,6 +185,13 @@ impl EffectStack {
             .unwrap_or_else(|e| e.into_inner())
             .entries
             .retain(|entry| !matches!(entry.disposer, Disposer::Registration(_)));
+    }
+
+    pub(crate) fn for_plugin(row: &str) -> Self {
+        Self {
+            owner: Some(Arc::from(row)),
+            ..Self::default()
+        }
     }
 
     pub fn new() -> Self {

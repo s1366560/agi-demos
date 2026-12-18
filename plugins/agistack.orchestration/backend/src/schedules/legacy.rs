@@ -38,6 +38,20 @@ async fn response(
             "legacy schedule review requires platform administrator",
         );
     }
+    // The old Cloud SQLite file has no trustworthy project binding. Do
+    // not enqueue or import these rows. Only an operator may export them.
+    if req.method == "GET" && req.query_param("export") == Some("local") {
+        if host
+            .require_capability(&p.tenant_id, "storage:kv:self")
+            .is_err()
+        {
+            return PluginHttpResponse::error(403, "legacy schedule export denied");
+        }
+        return match schedules.store.as_ref().map(|s| s.load_schedules()) {
+            Some(Ok(rows)) => PluginHttpResponse::ok_json(&rows),
+            _ => PluginHttpResponse::error(503, "legacy schedule data unavailable"),
+        };
+    }
     let rows = match host.storage_get(&p.tenant_id, "schedules:v1").await {
         Ok(Some(Value::Array(rows))) => rows,
         Ok(None) => Vec::new(),
@@ -76,6 +90,13 @@ async fn response(
     {
         return PluginHttpResponse::error(403, "session unavailable for this legacy schedule");
     }
+    let (schedules, owners) = match schedules
+        .http_view(&owners, &host, &req.principal.tenant_id)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let payload = match legacy_payload(row) {
         Some(payload) => payload,
         None => {
@@ -86,7 +107,11 @@ async fn response(
         }
     };
     if let Some(j) = journal {
-        return match shared::claim_reviewed(&host, &j, &owners, scope, &claim.id, payload).await {
+        return match shared::claim_reviewed(
+            &schedules, &host, &j, &owners, scope, &claim.id, payload,
+        )
+        .await
+        {
             Ok(item) => PluginHttpResponse::ok_json(&item),
             Err(_) => {
                 PluginHttpResponse::error(409, "legacy schedule unavailable or already assigned")
@@ -94,6 +119,7 @@ async fn response(
         };
     }
     let meta = ScheduleOwnerMeta {
+        session_created_at_ms: None,
         owner_tenant_id: p.tenant_id.clone(),
         scope_id: scope.into(),
         tenant_wide: Some(false),

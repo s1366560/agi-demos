@@ -440,6 +440,7 @@ pub(super) fn spawn(host: &ScopedHostApi, interval: u64) {
 /// session generation are part of the reservation, so another owner cannot
 /// acquire a second copy of a previously reviewed local source.
 pub(super) async fn claim_reviewed(
+    schedules: &ScheduleService,
     host: &ScopedHostApi,
     j: &ScopedJournal,
     owners: &ScheduleOwnersMap,
@@ -485,9 +486,10 @@ pub(super) async fn claim_reviewed(
                 purged: false,
                 tenant_wide: Some(false),
                 legacy_id: Some(source.into()),
+                session_created_at_ms: None,
             },
         );
-        if let Err(e) = save_schedule_owners(host, &guard).await {
+        if let Err(e) = save_schedule_owners(schedules, host, &guard, &p.tenant_id).await {
             guard.remove(&id);
             return Err(e);
         }

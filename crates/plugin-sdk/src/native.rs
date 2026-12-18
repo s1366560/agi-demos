@@ -13,12 +13,12 @@ pub use agistack_runtime::{
     journal, route_handler, validate_json_schema, EventEnvelope, EventRequestHandler,
     PluginHttpBody, PluginHttpRequest, PluginHttpResponse, PluginManifestV2, PluginRouteHandler,
     PluginWsSession, PrincipalContext, RouteAuthMode, RuntimeError, RuntimeResult, ScopedHostApi,
-    WsFrame,
+    SessionSender, WsFrame,
 };
 pub use agistack_runtime::{
-    sandbox_duplex, EffectState, HostSandboxProviderMetadata, PluginFactory, PluginToolSpec,
-    SandboxExecRequest, SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult,
-    ZeroPrivilegePlugin,
+    sandbox_duplex, EffectState, ExecutionBinding, HostSandboxProviderMetadata, PluginFactory,
+    PluginToolSpec, SandboxExecRequest, SandboxFsEntry, SandboxFsOp, SandboxFsRequest,
+    SandboxFsResult, ZeroPrivilegePlugin,
 };
 use serde_json::Value;
 
@@ -49,6 +49,18 @@ impl GuestHostApi {
             .map_err(|error| PluginError::new("event_request", error.to_string()))
     }
 
+    pub async fn events_request_bound(
+        &self,
+        target: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<(String, Value), PluginError> {
+        self.scoped
+            .events_request_bound(self.require_principal()?, target, topic, payload)
+            .await
+            .map_err(|e| PluginError::new("event_request_bound", e.to_string()))
+    }
+
     pub async fn events_request_to(
         &self,
         target_plugin_id: &str,
@@ -77,6 +89,19 @@ impl GuestHostApi {
             .storage_get(&principal.tenant_id, key)
             .await
             .map_err(|error| PluginError::new("storage_get", error.to_string()))
+    }
+
+    pub async fn storage_append_once(
+        &self,
+        prefix: &str,
+        item: &str,
+        value: Value,
+    ) -> Result<Value, PluginError> {
+        let principal = self.require_principal()?;
+        self.scoped
+            .storage_append_once(&principal.tenant_id, prefix, item, value)
+            .await
+            .map_err(|e| PluginError::new("storage_append_once", e.to_string()))
     }
 
     pub async fn storage_set(&self, key: &str, value: Value) -> Result<(), PluginError> {

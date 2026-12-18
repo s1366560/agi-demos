@@ -14,21 +14,23 @@ use agistack_plugin_sdk::native::{
 };
 use serde_json::json;
 
-use crate::plugin::llm_catalog_dto::{LlmRouteDeps, ACTIVE_BINDING_STORAGE_KEY};
 use crate::plugin::llm_catalog_routes::require_cloud_superadmin;
 use crate::plugin::llm_secrets::{
     build_model_from_settings_via_host, provider_secret_slots, resolve_provider_api_key_via_host,
     EndpointKey, HostModelBuildContext, LLM_SECRET_TENANT,
+};
+use crate::plugin::{
+    binding::{active_binding, PreviousBinding},
+    llm_catalog_dto::LlmRouteDeps,
 };
 use agistack_llm_router_contracts::BoundModelHandle;
 
 fn map_runtime_error(context: &str, err: RuntimeError) -> PluginHttpResponse {
     let status = match &err {
         RuntimeError::PermissionDenied { .. } => 403,
-        RuntimeError::Other(msg) if msg.contains("is disposing or disposed") => 503,
-        _ => 500,
+        _ => 503,
     };
-    PluginHttpResponse::error(status, format!("{context}: {err}"))
+    PluginHttpResponse::error(status, context)
 }
 
 pub fn register_llm_config_routes(
@@ -54,6 +56,10 @@ pub fn register_llm_config_routes(
                         Ok(v) => v,
                         Err(e) => return PluginHttpResponse::error(400, e),
                     };
+                    let writer = d_c.write_gate.lock().await;
+                    if !h.is_current() {
+                        return PluginHttpResponse::error(409, "model configuration changed owner");
+                    }
                     let provider_raw = body.provider_id.trim();
                     if provider_raw.is_empty() {
                         return PluginHttpResponse::error(400, "provider_id must not be empty");
@@ -77,34 +83,31 @@ pub fn register_llm_config_routes(
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
 
-                    let super::llm_secrets::RouterModel { selection:(resolved_provider, resolved_model, port, intel), endpoint } =
-                        match build_model_from_settings_via_host(
-                            &canonical,
-                            model_override,
-                            base_override,
-                            fresh_key,
-                            HostModelBuildContext {
-                                host: &h,
-                                image_resolver: d_c.image_resolver.clone(),
-                                catalog: &catalog,
-                                allow_loopback: d_c.allow_loopback,
-                            },
-                        )
-                        .await
-                        {
-                            Ok(sel) => sel,
-                            Err(err) => return PluginHttpResponse::error(400, err),
-                        };
+                    let super::llm_secrets::RouterModel {
+                        selection: (resolved_provider, resolved_model, port, intel),
+                        endpoint,
+                    } = match build_model_from_settings_via_host(
+                        &canonical,
+                        model_override,
+                        base_override,
+                        fresh_key,
+                        HostModelBuildContext {
+                            host: &h,
+                            image_resolver: d_c.image_resolver.clone(),
+                            catalog: &catalog,
+                            allow_loopback: d_c.allow_loopback,
+                        },
+                    )
+                    .await
+                    {
+                        Ok(sel) => sel,
+                        Err(err) => return PluginHttpResponse::error(400, err),
+                    };
 
-                    let target = EndpointKey::for_model(&catalog, &canonical, model_override, base_override);
-                    let mut key_saved = false;
-                    if let (true, Some(key)) = (needs_vault_save, fresh_key) {
-                        if let Err(err) = target.save(&h, key).await
-                        {
-                            return map_runtime_error("failed to persist API key to vault", err);
-                        }
-                        key_saved = true;
-                    }
+                    let target =
+                        EndpointKey::for_model(&catalog, &canonical, model_override, base_override);
+                    let key = fresh_key.filter(|_| needs_vault_save);
+                    let key_saved = key.is_some();
 
                     let is_responses = resolved_provider == "openai_responses";
                     let prov_meta = catalog.provider(if is_responses {
@@ -142,71 +145,79 @@ pub fn register_llm_config_routes(
                             .and_then(|prov| prov.models.get(&resolved_model))
                             .map(|m| m.context_limit())
                             .filter(|&n| n > 0);
-                        let my_gen = {
+                        let binding = active_binding(
+                            &resolved_provider,
+                            &resolved_model,
+                            base_override.unwrap_or(""),
+                        );
+                        let undo = match PreviousBinding::persist(&h, binding, &target, key).await {
+                            Ok(undo) => undo,
+                            Err(err) => {
+                                return map_runtime_error(
+                                    "failed to persist active model configuration",
+                                    err,
+                                )
+                            }
+                        };
+                        let commit = {
                             let _guard = d_c
                                 .rebind_commit_lock
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
                             if h.effects().state() != EffectState::Active {
-                                return PluginHttpResponse::error(
-                                    503,
-                                    "agistack.llm-router is disposing or disposed; cannot bind active model",
-                                );
+                                Err(RuntimeError::Other("service inactive".into()))
+                            } else {
+                                h.model_bind(
+                                    resolved_provider.clone(),
+                                    resolved_model.clone(),
+                                    intel,
+                                    context_limit.map(|n| n as usize),
+                                    Arc::new(BoundModelHandle(port)),
+                                )
+                                .map(|()| {
+                                    let next_gen =
+                                        d_c.rebind_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                    *d_c.active_meta.write().unwrap_or_else(|e| e.into_inner()) =
+                                        (resolved_provider.clone(), resolved_model.clone(), intel);
+                                    *d_c.active_base_url
+                                        .write()
+                                        .unwrap_or_else(|e| e.into_inner()) =
+                                        base_override.unwrap_or("").to_string();
+                                    *d_c.bound_endpoint
+                                        .write()
+                                        .unwrap_or_else(|e| e.into_inner()) = endpoint;
+                                    d_c.committed_gen.store(next_gen, Ordering::Release);
+                                    next_gen
+                                })
                             }
-                            if let Err(err) = h.model_bind(
-                                resolved_provider.clone(),
-                                resolved_model.clone(),
-                                intel,
-                                context_limit.map(|n| n as usize),
-                                Arc::new(BoundModelHandle(port)),
-                            ) {
+                        };
+                        let my_gen = match commit {
+                            Ok(generation) => generation,
+                            Err(err) => {
+                                if undo.rollback(&h).await.is_err() {
+                                    return PluginHttpResponse::error(
+                                        503,
+                                        "previous configuration could not be restored",
+                                    );
+                                }
                                 return map_runtime_error("failed to bind active model", err);
                             }
-                            let next_gen = d_c.rebind_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                            if let Ok(mut g) = d_c.active_meta.write() {
-                                *g = (resolved_provider.clone(), resolved_model.clone(), intel);
-                            }
-                            if let Ok(mut g) = d_c.active_base_url.write() {
-                                *g = base_override.unwrap_or("").to_string();
-                            }
-                            *d_c.bound_endpoint.write().unwrap_or_else(|e|e.into_inner())=endpoint;
-                            d_c.committed_gen.store(next_gen, Ordering::Release);
-                            next_gen
                         };
-
-                        if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
-                            if let Err(err) = h
-                                .storage_set(
-                                    "default",
-                                    ACTIVE_BINDING_STORAGE_KEY,
-                                    json!({
-                                        "provider": resolved_provider,
-                                        "model": resolved_model,
-                                        "base_url": base_override.unwrap_or(""),
-                                    }),
-                                )
-                                .await
-                            {
-                                tracing::warn!(
-                                    provider = %resolved_provider,
-                                    model = %resolved_model,
-                                    error = %err,
-                                    "failed to persist active LLM binding to plugin storage"
-                                );
-                            }
-                        }
-
                         if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
                             let _ = h.settings_edit(|next_settings| {
                                 if let Some(obj) = next_settings.as_object_mut() {
                                     obj.insert("provider".into(), json!(resolved_provider));
                                     obj.insert("model".into(), json!(resolved_model));
-                                    obj.insert("base_url".into(), json!(base_override.unwrap_or("")));
+                                    obj.insert(
+                                        "base_url".into(),
+                                        json!(base_override.unwrap_or("")),
+                                    );
                                     obj.insert("api_key".into(), json!(""));
                                 }
                             });
                         }
 
+                        drop(writer);
                         if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
                             let _ = h
                                 .events_publish(
@@ -221,14 +232,19 @@ pub fn register_llm_config_routes(
                                 )
                                 .await;
                         }
+                    } else if let Some(key) = key {
+                        if let Err(err) = target.save(&h, key).await {
+                            return map_runtime_error(
+                                "failed to persist provider credentials",
+                                err,
+                            );
+                        }
                     }
 
-                    let key_source =
-                        match target.resolve(&h, &catalog).await
-                        {
-                            Some((_, src, _)) => src.to_string(),
-                            None => "none".to_string(),
-                        };
+                    let key_source = match target.resolve(&h, &catalog).await {
+                        Some((_, src, _)) => src.to_string(),
+                        None => "none".to_string(),
+                    };
 
                     PluginHttpResponse::ok_json(&ConfigureLlmProviderResponse {
                         ok: true,
@@ -268,6 +284,10 @@ pub fn register_llm_config_routes(
                     let Some(raw_id) = req.param("provider_id") else {
                         return PluginHttpResponse::error(400, "missing provider_id path param");
                     };
+                    let _writer = d_c.write_gate.lock().await;
+                    if !h.is_current() {
+                        return PluginHttpResponse::error(409, "model configuration changed owner");
+                    }
                     let canonical = ModelsDevCatalog::canonical_provider_id(raw_id);
                     for slot in provider_secret_slots(&canonical) {
                         if let Err(err) = h.secret_delete(LLM_SECRET_TENANT, &slot).await {

@@ -38,6 +38,19 @@ pub trait ScopedSecretPort: Send + Sync {
 /// Host-provided tenant-and-plugin-isolated KV storage port.
 #[async_trait]
 pub trait ScopedStoragePort: Send + Sync {
+    /// Under the same write lock, assign the next sequence or return the
+    /// first value committed for this identity. A caller compares the payload.
+    async fn append_once(
+        &self,
+        _tenant: &str,
+        _plugin: &str,
+        _prefix: &str,
+        _item: &str,
+        _value: Value,
+        _check: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> RuntimeResult<Value> {
+        Err(RuntimeError::Other("atomic append unavailable".into()))
+    }
     async fn get_value(
         &self,
         tenant_id: &str,
@@ -374,6 +387,54 @@ impl InMemoryScopedStorage {
 
 #[async_trait]
 impl ScopedStoragePort for InMemoryScopedStorage {
+    async fn append_once(
+        &self,
+        tenant: &str,
+        plugin: &str,
+        prefix: &str,
+        item: &str,
+        value: Value,
+        check: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> RuntimeResult<Value> {
+        let mut data = self
+            .data
+            .write()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        if !check() {
+            return Err(RuntimeError::Other("storage authority expired".into()));
+        }
+        let mut next = 0;
+        for ((t, p, key), stored) in data.iter() {
+            if t != tenant || p != plugin {
+                continue;
+            }
+            let Some(suffix) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            let (index, id) = suffix
+                .split_once(':')
+                .filter(|(i, _)| i.len() == 16)
+                .ok_or_else(|| RuntimeError::Other("invalid sequence".into()))?;
+            if id == item {
+                return Ok(stored.clone());
+            }
+            let seq = index
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n < 9_999_999_999_999_999)
+                .ok_or_else(|| RuntimeError::Other("invalid sequence".into()))?;
+            next = next.max(seq + 1);
+        }
+        data.insert(
+            (
+                tenant.into(),
+                plugin.into(),
+                format!("{prefix}{next:016}:{item}"),
+            ),
+            value.clone(),
+        );
+        Ok(value)
+    }
     async fn get_value(
         &self,
         tenant_id: &str,
@@ -575,6 +636,16 @@ pub trait WasmJsExecutorPort: Send + Sync {
         _verified: &[u8],
     ) -> RuntimeResult<Option<Arc<dyn PreparedJsPlugin>>> {
         self.prepare_js_plugin(source, wrapped_source, quota, None)
+    }
+
+    fn compile_session_module(
+        &self,
+        _selected: crate::SessionModule,
+        _previous: Option<crate::SessionModule>,
+    ) -> RuntimeResult<Arc<dyn crate::ZeroPrivilegePlugin>> {
+        Err(RuntimeError::Other(
+            "session Wasm modules are unavailable".into(),
+        ))
     }
 
     /// Compiled guests are opt-in. A JS-only host cannot silently activate one.

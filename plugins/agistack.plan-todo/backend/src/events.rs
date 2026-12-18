@@ -15,6 +15,7 @@ use agistack_plugin_sdk::native::{
 };
 use serde_json::{json, Value};
 
+use crate::service::scoped::runtime_error;
 use crate::{ExecutionMode, PlanService, PLUGIN_ID};
 
 fn non_superadmin_event_principal(env: &EventEnvelope) -> PrincipalContext {
@@ -28,12 +29,35 @@ fn non_superadmin_event_principal(env: &EventEnvelope) -> PrincipalContext {
     }
 }
 
+/// An administrator may write another tenant's document. That authorization
+/// never extends the current execution or its client-visible event stream.
+pub(crate) async fn notify_owner(
+    host: &ScopedHostApi,
+    caller: &PrincipalContext,
+    owner: &str,
+    topic: &str,
+    payload: Value,
+) -> RuntimeResult<()> {
+    if caller.tenant_id == owner && owner != "*" {
+        host.events_publish(caller, topic, payload).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn authorize_event_session(
     host: &ScopedHostApi,
     env: &EventEnvelope,
     sid: &str,
+    plans: &PlanService,
 ) -> RuntimeResult<String> {
-    let caller = non_superadmin_event_principal(env);
+    let caller = if env.caller_superadmin {
+        if plans.documents.is_none() {
+            return Ok(normalize_tenant_id(&env.tenant_id));
+        }
+        env.to_principal()
+    } else {
+        non_superadmin_event_principal(env)
+    };
     request_session_owner(host, &caller, sid).await
 }
 
@@ -62,12 +86,10 @@ pub(super) fn register_plan_event_handlers(
                 let h = host_c.clone();
                 Box::pin(async move {
                     let sid = extract_validated_sid(&env)?;
-                    if !env.caller_superadmin {
-                        let _ = authorize_event_session(&h, &env, &sid).await?;
-                    }
+                    let owner = authorize_event_session(&h, &env, &sid, &plans_c).await?;
                     Ok(json!({
                         "session_id": sid,
-                        "mode": plans_c.mode(&sid).as_str(),
+                        "mode": plans_c.read_mode(&sid, &owner).await.map_err(runtime_error)?.as_str(),
                     }))
                 })
             }),
@@ -93,43 +115,40 @@ pub(super) fn register_plan_event_handlers(
                             "invalid mode '{mode_raw}' (expected execute or plan)"
                         )));
                     };
-                    if env.caller_superadmin {
-                        if !plans_c.set_mode(&sid, parsed) {
+                    let owner = authorize_event_session(&h, &env, &sid, &plans_c).await?;
+                    let updated = if env.caller_superadmin && plans_c.documents.is_none() {
+                        plans_c.set_mode(&sid, parsed)
+                    } else {
+                        plans_c
+                            .change_mode(&sid, &owner, parsed)
+                            .await
+                            .map_err(runtime_error)?
+                    };
+                    if !updated {
+                        if env.caller_superadmin || plans_c.documents.is_some() {
                             return Err(RuntimeError::Other(
                                 "resolve the pending plan first".into(),
                             ));
                         }
-                        let mut sys = PrincipalContext::system();
-                        sys.tenant_id = normalize_tenant_id(&env.tenant_id);
-                        h.events_publish(
-                            &sys,
-                            TOPIC_PLAN_UPDATED,
-                            json!({ "session_id": sid, "mode": parsed.as_str() }),
-                        )
-                        .await?;
-                    } else {
-                        let owner_tenant = authorize_event_session(&h, &env, &sid).await?;
-                        let updated = plans_c
-                            .set_mode_for_tenant(&sid, &owner_tenant, parsed)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        if !updated {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: PLUGIN_ID.to_string(),
-                                capability: "session:tenant_isolation".to_string(),
-                                reason: format!(
-                                    "session '{sid}' tenant ownership changed or missing"
-                                ),
-                            });
-                        }
-                        let mut p = non_superadmin_event_principal(&env);
-                        p.tenant_id = owner_tenant;
-                        h.events_publish(
-                            &p,
-                            TOPIC_PLAN_UPDATED,
-                            json!({ "session_id": sid, "mode": parsed.as_str() }),
-                        )
-                        .await?;
+                        return Err(RuntimeError::PermissionDenied {
+                            plugin: PLUGIN_ID.to_string(),
+                            capability: "session:tenant_isolation".to_string(),
+                            reason: format!("session '{sid}' tenant ownership changed or missing"),
+                        });
                     }
+                    let caller = if env.caller_superadmin {
+                        env.to_principal()
+                    } else {
+                        non_superadmin_event_principal(&env)
+                    };
+                    notify_owner(
+                        &h,
+                        &caller,
+                        &owner,
+                        TOPIC_PLAN_UPDATED,
+                        json!({ "session_id": sid, "mode": parsed.as_str() }),
+                    )
+                    .await?;
                     Ok(json!({
                         "session_id": sid,
                         "mode": parsed.as_str(),
@@ -148,12 +167,10 @@ pub(super) fn register_plan_event_handlers(
                 let h = host_c.clone();
                 Box::pin(async move {
                     let sid = extract_validated_sid(&env)?;
-                    if !env.caller_superadmin {
-                        let _ = authorize_event_session(&h, &env, &sid).await?;
-                    }
+                    let owner = authorize_event_session(&h, &env, &sid, &plans_c).await?;
                     Ok(json!({
                         "session_id": sid,
-                        "plan": plans_c.get_plan(&sid),
+                        "plan": plans_c.read_plan(&sid, &owner).await.map_err(runtime_error)?,
                     }))
                 })
             }),

@@ -52,7 +52,7 @@ impl crate::ScopedHostApi {
         F: Fn(Vec<String>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let registry = self.kernel.events().executions.clone();
+        let registry = self.kernel.events().upgrade_slots.clone();
         let id = self.resource_id.clone();
         let mut state = registry.lock().map_err(|_| unavailable())?;
         if self.effects().state() != crate::EffectState::Active {
@@ -100,7 +100,7 @@ fn unavailable() -> RuntimeError {
 
 impl HostEventBus {
     pub fn enter_execution(&self, plugin: &str) -> RuntimeResult<Execution> {
-        let mut state = self.executions.lock().map_err(|_| unavailable())?;
+        let mut state = self.upgrade_slots.lock().map_err(|_| unavailable())?;
         if state.replacing.contains(plugin) {
             return Err(unavailable());
         }
@@ -115,7 +115,7 @@ impl HostEventBus {
             )
         });
         Ok(Execution {
-            registry: self.executions.clone(),
+            registry: self.upgrade_slots.clone(),
             key,
             grants,
         })
@@ -124,7 +124,7 @@ impl HostEventBus {
     /// Invalidate tickets before notifying any callback. A later re-enable
     /// must not make stale tickets valid even if grants are identical.
     pub fn revoke_executions(&self, plugin: &str) {
-        let mut state = self.executions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.upgrade_slots.lock().unwrap_or_else(|e| e.into_inner());
         let keys: Vec<_> = state
             .active
             .iter()
@@ -153,7 +153,7 @@ impl HostEventBus {
 
     pub async fn restore_replacements(&self, plugin: &str, ids: Vec<String>) {
         let handler = self
-            .executions
+            .upgrade_slots
             .lock()
             .ok()
             .and_then(|s| s.handlers.get(plugin).map(|(_, h)| h.clone()));
@@ -168,7 +168,7 @@ impl HostEventBus {
         factory: Option<RestartFactory>,
     ) -> RuntimeResult<Replacement> {
         let rows: BTreeSet<_> = affected.iter().cloned().collect();
-        let mut state = self.executions.lock().map_err(|_| unavailable())?;
+        let mut state = self.upgrade_slots.lock().map_err(|_| unavailable())?;
         if !state.replacing.is_disjoint(&rows) {
             return Err(unavailable());
         }
@@ -179,7 +179,7 @@ impl HostEventBus {
         }
         state.replacing.extend(rows.iter().cloned());
         Ok(Replacement {
-            registry: self.executions.clone(),
+            registry: self.upgrade_slots.clone(),
             rows,
         })
     }

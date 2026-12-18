@@ -33,8 +33,8 @@ export function signedPackages() {
     return file;
   }
 
-  function pack(id, source = resolve('plugins', 'agistack.' + id), { prebuilt = false } = {}) {
-    if (packs.has(source)) return packs.get(source);
+  function pack(id, source = resolve('plugins', 'agistack.' + id), { prebuilt = false, cacheKey = source } = {}) {
+    if (packs.has(cacheKey)) return packs.get(cacheKey);
     const out = mkdtempSync(join(stage,'build-'));
     if (!prebuilt) cli('check',source,'--strict');
     cli('pack',source,...(prebuilt ? ['--prebuilt'] : []),'--out-dir',out);
@@ -43,7 +43,7 @@ export function signedPackages() {
     const pkg = join(out,archives[0]);
     cli('sign',pkg,'--key',key);
     cli('verify',pkg,'--trusted-keys',trusted);
-    packs.set(source,pkg);
+    packs.set(cacheKey,pkg);
     return pkg;
   }
 

@@ -8,6 +8,7 @@ use agistack_runtime::{
 };
 use async_trait::async_trait;
 
+mod artifacts;
 mod batch;
 pub(crate) mod bootstrap;
 mod disk_rows;
@@ -18,6 +19,7 @@ mod permissions;
 mod provision;
 mod replacement;
 mod restart;
+mod session_modules;
 mod staged;
 mod toggle;
 mod uninstall;

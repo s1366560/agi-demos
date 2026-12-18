@@ -69,13 +69,102 @@ impl EventLayer {
 /// Capture only registration identities before asynchronous tool discovery.
 /// Keeping handlers here would retain plugin instances after unload.
 pub struct RequestSnapshot {
+    binding: Option<ExecutionBinding>,
     bus: HostEventBus,
-    tenant_id: String,
+    principal: PrincipalContext,
     scope: ScopePath,
-    layers: Vec<BTreeMap<String, (String, u64)>>,
+    layers: Vec<BTreeMap<String, (String, Registration)>>,
 }
 
 impl RequestSnapshot {
+    /// Resolve an exact declared handler, respecting the original scope and
+    /// registration. A shadowing wildcard or an unscoped host callback cannot
+    /// assert a plugin capability, even with a matching owner string.
+    pub fn provider_for(&self, topic: &str, capability: &str) -> Option<String> {
+        self.provider_at(topic, capability).map(|(id, _)| id)
+    }
+
+    /// A response subscription must also pin the layer that owns the command.
+    pub fn provider_at(&self, topic: &str, capability: &str) -> Option<(String, ScopePath)> {
+        self.authorized_provider(topic, capability, None)
+    }
+
+    /// Recheck the same provider's authority to make an additional request
+    /// (for example a private reply) inside the original execution.
+    pub fn provider_for_callback(
+        &self,
+        topic: &str,
+        capability: &str,
+        callback: &str,
+    ) -> Option<String> {
+        self.authorized_provider(topic, capability, Some(callback))
+            .map(|(id, _)| id)
+    }
+
+    /// The dispatcher, not the caller, stamps the scope. A same-named row
+    /// in another layer must not be able to use a leaked reply address.
+    pub fn accepts_callback(&self, topic: &str, capability: &str, env: &EventEnvelope) -> bool {
+        env.tenant_id == self.principal.tenant_id
+            && env.user_id == self.principal.user_id
+            && env.caller_role == self.principal.role
+            && env.caller_superadmin == self.principal.is_platform_superadmin()
+            && self
+                .authorized_provider(topic, capability, Some(&env.topic))
+                .is_some_and(|(owner, scope)| {
+                    owner == env.source_plugin && env.request_scope.as_ref() == Some(&scope)
+                })
+    }
+
+    fn authorized_provider(
+        &self,
+        topic: &str,
+        capability: &str,
+        callback: Option<&str>,
+    ) -> Option<(String, ScopePath)> {
+        let layer = self
+            .layers
+            .iter()
+            .find(|layer| resolve_topic(layer, topic).is_some())?;
+        let (_, expected) = layer.get(topic)?;
+        self.binding().ok()?.select(|| {
+            let authority = {
+                let guard = self.bus.inner.read().ok()?;
+                let view = self.bus.execution_view(&guard);
+                let handler = view.resolve_handler(&self.scope.ancestors(), topic)?;
+                if &handler.id != expected {
+                    return None;
+                }
+                handler.authority.upgrade()?
+            };
+            let manifest = authority.manifest();
+            if !manifest.provides.iter().any(|item| item == capability)
+                || !manifest
+                    .events
+                    .handles
+                    .iter()
+                    .any(|item| item.topic == topic)
+            {
+                return None;
+            }
+            let tenant = &self.principal.tenant_id;
+            authority
+                .require_capability(tenant, &format!("event:handle:{topic}"))
+                .ok()?;
+            if let Some(reply) = callback {
+                authority
+                    .require_capability(tenant, &format!("event:request:{reply}"))
+                    .ok()?;
+            }
+            Some((authority.plugin_id().to_owned(), authority.scope().clone()))
+        })
+    }
+
+    pub fn binding(&self) -> RuntimeResult<&ExecutionBinding> {
+        self.binding
+            .as_ref()
+            .ok_or_else(|| RuntimeError::Other("invalid discovery scope".into()))
+    }
+
     pub async fn request_to(&self, owner: &str, env: EventEnvelope) -> RuntimeResult<Value> {
         self.request_to_with_journal(owner, env, None).await
     }
@@ -88,37 +177,57 @@ impl RequestSnapshot {
         env: EventEnvelope,
         source: Option<&crate::journal::ScopedJournal>,
     ) -> RuntimeResult<Value> {
-        let journal_principal = source
-            .map(|j| j.tool_principal(&env, &self.scope, &self.bus))
-            .transpose()?
-            .map(Arc::new);
+        let binding = self.binding()?;
+        let journal_principal = match source {
+            Some(j) => binding
+                .select(|| j.tool_principal(&env, &self.scope, &self.bus))?
+                .map(Arc::new),
+            None => None,
+        };
+        if let ScopePath::Session { session_id, .. } = &self.scope {
+            if self.principal.auth_method == "session_tool"
+                && env
+                    .payload
+                    .get("session_id")
+                    .is_some_and(|id| id.as_str() != Some(session_id.as_str()))
+            {
+                return Err(RuntimeError::Other(
+                    "event session does not match discovery".into(),
+                ));
+            }
+        }
         let registration = self
             .layers
             .iter()
             .find_map(|layer| resolve_topic(layer, &env.topic))
-            .filter(|(provider, _)| provider == owner && env.tenant_id == self.tenant_id)
+            .filter(|(provider, _)| {
+                provider == owner
+                    && env.tenant_id == self.principal.tenant_id
+                    && env.user_id == self.principal.user_id
+                    && env.caller_role == self.principal.role
+                    && env.caller_auth_method == self.principal.auth_method
+                    && env.caller_superadmin == self.principal.is_platform_superadmin()
+            })
             .ok_or_else(|| {
                 RuntimeError::Other(format!(
                     "no matching provider at discovery for '{}'",
                     env.topic
                 ))
             })?;
-        // One opaque receipt per invocation. A handler cannot relay another
-        // tool's rejection to certify its own effects, even across buses.
+        // The receipt belongs to this invocation in the original execution binding.
         let identity = Arc::new(());
-        match self
-            .bus
-            .dispatch_request(
+        match binding
+            .run(self.bus.dispatch_request(
                 &self.scope,
                 env,
                 None,
-                Some(registration.1),
+                Some(registration.1.clone()),
                 Some(ToolRequest {
                     identity: identity.clone(),
                     native_service: false,
                     journal_principal,
                 }),
-            )
+            ))
             .await
         {
             Err(RuntimeError::ToolRejected(rejection))
@@ -156,25 +265,33 @@ impl EventBusInner {
 }
 
 /// A caller-specific handle to the exact registration resolved at discovery.
-/// Never retain a handler itself: a retired generation must stay unreachable.
+/// Ordinary replacement invalidates the registration. A parallel replacement
+/// may keep it reachable inside its original execution only.
 #[derive(Clone)]
 pub struct BoundRequest {
+    binding: ExecutionBinding,
     bus: HostEventBus,
     principal: PrincipalContext,
     topic: String,
-    registration: u64,
+    registration: Registration,
 }
 
 impl BoundRequest {
     pub fn is_current(&self) -> bool {
-        self.bus.exact_registration(&self.topic, &self.principal) == Some(self.registration)
+        self.binding.select(|| {
+            self.bus.exact_registration(&self.topic, &self.principal)
+                == Some(self.registration.clone())
+        })
     }
 
     pub async fn request(&self, source: &str, payload: Value) -> RuntimeResult<Value> {
         let env = EventEnvelope::new(&self.topic, source, &self.principal, payload);
         let reply = self
-            .bus
-            .request_bound(&ScopePath::Global, env, self.registration)
+            .binding
+            .run(
+                self.bus
+                    .request_bound(&ScopePath::Global, env, self.registration.clone()),
+            )
             .await?;
         if !self.is_current() {
             return Err(RuntimeError::Other(
@@ -202,36 +319,56 @@ impl HostEventBus {
         scope: &ScopePath,
         principal: &PrincipalContext,
     ) -> RequestSnapshot {
+        let mismatched = matches!(scope, ScopePath::Session {session_id,..} if principal.auth_method == "session_tool"
+            && (principal.user_id != format!("session:{session_id}") || principal.role != "member" || !principal.permissions.is_empty()));
+        let binding = if mismatched {
+            None
+        } else {
+            self.bind_execution(scope, principal).ok()
+        };
         let mut layers = Vec::new();
-        if let (Ok(()), Ok(guard)) = (scope.validate(), self.inner.read()) {
-            for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
-                layers.push(
-                    layer
-                        .handlers
-                        .iter()
-                        .map(|(topic, entry)| {
-                            (topic.clone(), (entry.owner_plugin.clone(), entry.id))
-                        })
-                        .collect(),
-                );
-            }
+        if let Some(lease) = &binding {
+            lease.select(|| {
+                let Ok(guard) = self.inner.read() else { return };
+                let guard = self.execution_view(&guard);
+                for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
+                    layers.push(
+                        layer
+                            .handlers
+                            .iter()
+                            .map(|(topic, entry)| {
+                                (
+                                    topic.clone(),
+                                    (entry.owner_plugin.clone(), entry.id.clone()),
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            });
         }
         RequestSnapshot {
+            binding,
             bus: self.clone(),
-            tenant_id: principal.tenant_id.clone(),
+            principal: principal.clone(),
             scope: scope.clone(),
             layers,
         }
     }
 
-    fn exact_registration(&self, topic: &str, principal: &PrincipalContext) -> Option<u64> {
+    fn exact_registration(
+        &self,
+        topic: &str,
+        principal: &PrincipalContext,
+    ) -> Option<Registration> {
         let scope = ScopePath::for_tenant(&principal.tenant_id);
         scope.validate().ok()?;
         let guard = self.inner.read().ok()?;
+        let guard = self.execution_view(&guard);
         for layer in scope.ancestors().iter().filter_map(|s| guard.layers.get(s)) {
             if layer.handler(topic).is_some() {
                 // A wildcard shadows its parent but cannot claim a named capability.
-                return layer.handlers.get(topic).map(|entry| entry.id);
+                return layer.handlers.get(topic).map(|entry| entry.id.clone());
             }
         }
         None
@@ -243,8 +380,10 @@ impl HostEventBus {
         topic: &str,
         principal: &PrincipalContext,
     ) -> Option<BoundRequest> {
-        let registration = self.exact_registration(topic, principal)?;
+        let binding = self.bind_execution(&ScopePath::Global, principal).ok()?;
+        let registration = binding.select(|| self.exact_registration(topic, principal))?;
         Some(BoundRequest {
+            binding,
             bus: self.clone(),
             principal: principal.clone(),
             topic: topic.into(),
@@ -271,10 +410,47 @@ impl HostEventBus {
         handler: EventRequestHandler,
         effects: &EffectStack,
     ) -> RuntimeResult<()> {
+        self.register_handler(
+            scope,
+            topic.into(),
+            HandlerEntry {
+                id: Registration::default(),
+                owner_plugin: owner_plugin.into(),
+                authority: std::sync::Weak::new(),
+                handler,
+            },
+            effects,
+        )
+    }
+
+    pub(crate) fn handle_scoped(
+        &self,
+        owner: &Arc<crate::ScopedHostApi>,
+        topic: String,
+        handler: EventRequestHandler,
+    ) -> RuntimeResult<()> {
+        self.register_handler(
+            owner.scope(),
+            topic,
+            HandlerEntry {
+                id: Registration::default(),
+                owner_plugin: owner.plugin_id().to_owned(),
+                authority: Arc::downgrade(owner),
+                handler,
+            },
+            owner.effects(),
+        )
+    }
+
+    fn register_handler(
+        &self,
+        scope: &ScopePath,
+        topic: String,
+        entry: HandlerEntry,
+        effects: &EffectStack,
+    ) -> RuntimeResult<()> {
         scope.validate().map_err(RuntimeError::Other)?;
-        let owner_plugin = owner_plugin.into();
-        let topic = topic.into();
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = entry.id.clone();
         {
             let mut guard = self.inner.write().map_err(bus_poisoned)?;
             let layer = guard.layers.get_or_default(scope);
@@ -284,14 +460,7 @@ impl HostEventBus {
                     topic, existing.owner_plugin
                 )));
             }
-            layer.handlers.insert(
-                topic.clone(),
-                HandlerEntry {
-                    id,
-                    owner_plugin,
-                    handler,
-                },
-            );
+            layer.handlers.insert(topic.clone(), entry);
         }
         let inner = Arc::clone(&self.inner);
         let scope = scope.clone();
@@ -358,14 +527,15 @@ impl HostEventBus {
         scope: &ScopePath,
         request: &EventEnvelope,
         cleanup_topic: &str,
-    ) -> RuntimeResult<(u64, u64)> {
+    ) -> RuntimeResult<(Registration, Registration)> {
         let path = Self::lineage(scope, request)?;
         let guard = self.inner.read().map_err(bus_poisoned)?;
+        let guard = self.execution_view(&guard);
         for layer in path.iter().filter_map(|s| guard.layers.get(s)) {
             match (layer.handler(&request.topic), layer.handler(cleanup_topic)) {
                 (None, None) => continue,
                 (Some(open), Some(close)) if open.owner_plugin == close.owner_plugin => {
-                    return Ok((open.id, close.id));
+                    return Ok((open.id.clone(), close.id.clone()));
                 }
                 _ => break,
             }
@@ -380,7 +550,7 @@ impl HostEventBus {
         &self,
         scope: &ScopePath,
         envelope: EventEnvelope,
-        registration: u64,
+        registration: Registration,
     ) -> RuntimeResult<Value> {
         self.dispatch_request(scope, envelope, None, Some(registration), None)
             .await
@@ -391,42 +561,63 @@ impl HostEventBus {
         scope: &ScopePath,
         envelope: EventEnvelope,
         expected_owner: Option<&str>,
-        registration: Option<u64>,
+        registration: Option<Registration>,
         tool_request: Option<ToolRequest>,
     ) -> RuntimeResult<Value> {
-        let mut env = self.stamp_envelope(envelope);
-        env.request_scope = Some(scope.clone());
-        // Never inherit an outer invocation's receipt through a forwarded envelope.
-        env.tool_request = tool_request;
-        let mut audit = self.audit_scope();
-        let handler = Self::lineage(scope, &env).and_then(|path| {
-            let g = self.inner.read().map_err(bus_poisoned)?;
-            audit.private = g.protect(&path, &env, expected_owner);
-            // Resolve once, then pin under the same lock. A mismatched nearest owner
-            // must never receive the data or trigger a walk to another provider.
-            g.resolve_handler(&path, &env.topic)
-                .filter(|entry| expected_owner.is_none_or(|owner| entry.owner_plugin == owner))
-                .filter(|entry| registration.is_none_or(|id| entry.id == id))
-                .map(|entry| {
-                    audit.private |= g.protect(&path, &env, Some(&entry.owner_plugin));
-                    Arc::clone(&entry.handler)
-                })
-                .ok_or_else(|| {
-                    // A retired provider's privacy policy may have gone away.
-                    audit.private |= registration.is_some();
-                    RuntimeError::Other(format!(
-                        "no active plugin handles event topic '{}'",
-                        env.topic
-                    ))
-                })
-        });
-        let count = usize::from(handler.is_ok());
-        let result = match handler {
-            Ok(handler) => handler(env.clone()).await,
-            Err(err) => Err(err),
-        };
-        self.record_result(audit, &env, TopicKind::RequestReply, count, &result);
-        result
+        let binding =
+            self.bind_origin(scope, &envelope.tenant_id, envelope.caller_superadmin, None)?;
+        binding
+            .run(async {
+                let mut env = self.stamp_envelope(envelope);
+                env.request_scope = Some(scope.clone());
+                // Never inherit a previous tool's receipt through a forwarded envelope.
+                env.tool_request = tool_request;
+                let mut audit = self.audit_scope();
+                let handler = Self::lineage(scope, &env).and_then(|path| {
+                    let g = self.inner.read().map_err(bus_poisoned)?;
+                    let g = self.execution_view(&g);
+                    audit.private = g.protect(&path, &env, expected_owner);
+                    // Resolve once, then pin under the same lock. A mismatched nearest owner
+                    // must never receive the data or trigger a walk to another provider.
+                    let callback = binding.callback(&env.topic);
+                    audit.private |= callback.is_some();
+                    callback
+                        .as_ref()
+                        .or_else(|| g.resolve_handler(&path, &env.topic))
+                        .filter(|entry| {
+                            expected_owner.is_none_or(|owner| entry.owner_plugin == owner)
+                        })
+                        .filter(|entry| registration.as_ref().is_none_or(|id| &entry.id == id))
+                        .map(|entry| {
+                            audit.private |= g.protect(&path, &env, Some(&entry.owner_plugin));
+                            Arc::clone(&entry.handler)
+                        })
+                        .ok_or_else(|| {
+                            // A retired provider's privacy policy may have gone away.
+                            audit.private |= registration.is_some();
+                            RuntimeError::Other(format!(
+                                "no active plugin handles event topic '{}'",
+                                env.topic
+                            ))
+                        })
+                });
+                let count = usize::from(handler.is_ok());
+                let result = match handler {
+                    Ok(handler) => handler(env.clone()).await,
+                    Err(err) => Err(err),
+                };
+                self.record_result(audit, &env, TopicKind::RequestReply, count, &result);
+                result
+            })
+            .await
+    }
+
+    pub(crate) fn handler_owner(&self, scope: &ScopePath, topic: &str) -> Option<String> {
+        scope.validate().ok()?;
+        let g = self.inner.read().ok()?;
+        self.execution_view(&g)
+            .resolve_handler(&scope.ancestors(), topic)
+            .map(|entry| entry.owner_plugin.clone())
     }
 
     pub fn has_handler(&self, topic: &str) -> bool {
@@ -435,10 +626,11 @@ impl HostEventBus {
 
     pub fn has_handler_in(&self, scope: &ScopePath, topic: &str) -> bool {
         scope.validate().is_ok()
-            && self
-                .inner
-                .read()
-                .is_ok_and(|g| g.resolve_handler(&scope.ancestors(), topic).is_some())
+            && self.inner.read().is_ok_and(|g| {
+                self.execution_view(&g)
+                    .resolve_handler(&scope.ancestors(), topic)
+                    .is_some()
+            })
     }
 
     pub fn handled_topics(&self) -> Vec<(String, String)> {
@@ -453,6 +645,7 @@ impl HostEventBus {
             return Vec::new();
         }
         let path = scope.ancestors();
+        let g = self.execution_view(&g);
         let mut visible = BTreeMap::new();
         for layer in path.iter().filter_map(|s| g.layers.get(s)) {
             for topic in layer.handlers.keys() {

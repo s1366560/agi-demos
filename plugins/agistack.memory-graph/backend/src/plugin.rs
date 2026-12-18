@@ -7,10 +7,10 @@ use agistack_plugin_sdk::native::{
 };
 use std::sync::Arc;
 
+use crate::adapter;
 use agistack_agent_runtime_contracts::{
     tool_invoke_topic, AGENT_RUNTIME_PLUGIN_ID, TOPIC_AGENT_CMD_AUTHORIZE, TOPIC_TOOLS_CATALOG,
 };
-use agistack_core::model::Memory;
 use agistack_core::ports::{
     EmbeddingPort, GraphStore, MemoryRepository, ToolHost, VectorIndexPort,
 };
@@ -48,7 +48,9 @@ impl MemoryGraphPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -158,6 +160,16 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| env.payload.clone());
+                        if name == "memory_save" {
+                            let writer = adapter::Writer {
+                                project: project_id,
+                                repo: res.memories_for_tenant(&tenant_id),
+                                vectors: res.vectors_for_tenant(&tenant_id),
+                                embedder: emb,
+                            };
+                            let saved = writer.save(&h, &env.to_principal(), args, true).await?;
+                            return Ok(json!({"output":saved.to_string()}));
+                        }
                         let raw = serde_json::to_string(&args)
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
                         let th = MemoryGraphToolHost {
@@ -179,11 +191,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
 
         {
             let resolver = Arc::clone(&self.memory_resolver);
+            let api = host.clone();
             host.routes_register(
                 "GET",
                 "/memories",
                 route_handler(move |req| {
                     let res = Arc::clone(&resolver);
+                    let api = api.clone();
                     async move {
                         let project_id = match resolve_authorized_project_id(
                             &req.principal,
@@ -196,9 +210,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                         let repo = res.memories_for_tenant(&tenant_id);
                         let limit = req
                             .query_param("limit")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(50)
-                            .clamp(1, 500);
+                            .and_then(|s| s.parse::<usize>().ok());
+                        let limit = match adapter::limit(&api, &req.principal, limit).await {
+                            Ok(n) => n,
+                            Err(_) => {
+                                return PluginHttpResponse::error(503, "memory policy unavailable")
+                            }
+                        };
                         let query_res = if let Some(q) =
                             req.query_param("q").filter(|s| !s.trim().is_empty())
                         {
@@ -217,12 +235,14 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
         {
             let resolver = Arc::clone(&self.memory_resolver);
             let emb = self.embedder.clone();
+            let api = host.clone();
             host.routes_register(
                 "POST",
                 "/memories",
                 route_handler(move |req| {
                     let res = Arc::clone(&resolver);
                     let embedder = emb.clone();
+                    let api = api.clone();
                     async move {
                         let body: CreateMemoryRequest = match req.json_body() {
                             Ok(v) => v,
@@ -246,31 +266,16 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                         let tenant_id = resolve_memory_tenant_id(&req.principal, &project_id);
                         let repo = res.memories_for_tenant(&tenant_id);
                         let vectors = res.vectors_for_tenant(&tenant_id);
-                        let memory = Memory {
-                            id: format!("mem-{}", uuid::Uuid::new_v4()),
-                            project_id: project_id.clone(),
-                            title: title.to_string(),
-                            content: content.to_string(),
-                            author_id: req.principal.user_id.clone(),
-                            content_type: "text".into(),
-                            tags: body.tags,
-                            entities: Vec::new(),
-                            version: 1,
-                            status: "active".into(),
-                            created_at_ms: chrono::Utc::now().timestamp_millis(),
-                            embedding: None,
+                        let writer = adapter::Writer {
+                            project: project_id,
+                            repo,
+                            vectors,
+                            embedder,
                         };
-                        match repo.save(memory).await {
-                            Ok(created) => {
-                                if let (Some(vi), Some(em)) = (&vectors, &embedder) {
-                                    let text = format!("{}\n{}", created.title, created.content);
-                                    if let Ok(vec) = em.embed(&text).await {
-                                        let _ = vi.upsert(&project_id, &created.id, &vec).await;
-                                    }
-                                }
-                                PluginHttpResponse::ok_json(&created)
-                            }
-                            Err(e) => PluginHttpResponse::error(500, e.to_string()),
+                        let input = json!({"title":title,"content":content,"tags":body.tags});
+                        match writer.save(&api, &req.principal, input, false).await {
+                            Ok(saved) => PluginHttpResponse::ok_json(&saved),
+                            Err(_) => PluginHttpResponse::error(503, "memory write unavailable"),
                         }
                     }
                 }),
@@ -278,11 +283,13 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
         }
         {
             let resolver = Arc::clone(&self.memory_resolver);
+            let api = host.clone();
             host.routes_register(
                 "DELETE",
                 "/memories/{id}",
                 route_handler(move |req| {
                     let res = Arc::clone(&resolver);
+                    let api = api.clone();
                     async move {
                         let id = req.param("id").unwrap_or("").trim();
                         if id.is_empty() {
@@ -313,15 +320,27 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                         let target_tenant =
                             resolve_memory_tenant_id(&req.principal, &existing.project_id);
                         let delete_repo = res.memories_for_tenant(&target_tenant);
-                        match delete_repo.delete(id).await {
-                            Ok(deleted) => {
-                                if let Some(vi) = res.vectors_for_tenant(&target_tenant) {
-                                    let _ = vi.remove(&existing.project_id, id).await;
-                                }
-                                PluginHttpResponse::ok_json(
-                                    &json!({ "id": id, "deleted": deleted }),
+                        if api
+                            .require_capability(
+                                &req.principal.tenant_id,
+                                "route:register:/memories/{id}",
+                            )
+                            .is_err()
+                            || api
+                                .check_principal_permission(
+                                    &req.principal,
+                                    "agistack.memory-graph:write",
                                 )
-                            }
+                                .is_err()
+                        {
+                            return PluginHttpResponse::error(403, "memory delete denied");
+                        }
+                        // Coupled stores invalidate the revision and vector in the
+                        // same transaction. A delayed remove could delete a new row.
+                        match delete_repo.delete(id).await {
+                            Ok(deleted) => PluginHttpResponse::ok_json(
+                                &json!({ "id": id, "deleted": deleted }),
+                            ),
                             Err(e) => PluginHttpResponse::error(500, e.to_string()),
                         }
                     }
@@ -367,12 +386,16 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             Ok(v) => v.to_string(),
                             Err(e) => return e.into_http_response(),
                         };
+                        let plan=match adapter::distill(&h,&req.principal).await{
+                            Ok(plan)=>plan,
+                            Err(_)=>return PluginHttpResponse::error(503,"memory policy unavailable"),
+                        };
                         match h
                             .events_request_to(
                                 &req.principal,
                                 AGENT_RUNTIME_PLUGIN_ID,
                                 TOPIC_AGENT_SESSION_DISTILL,
-                                json!({ "session_id": sid }),
+                                json!({ "session_id": sid,"distill_plan":plan }),
                             )
                             .await
                         {
@@ -435,6 +458,9 @@ impl MemoryGraphFactory {
 }
 
 impl PluginFactory for MemoryGraphFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
     fn manifest(&self) -> PluginManifestV2 {
         MemoryGraphPlugin::build_manifest()
     }

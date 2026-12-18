@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts" }
 agistack-contracts = { path = "../contracts" }
 agistack-runtime = { path = "../runtime" }
 agistack-bot-protocol = { path = "../bot-protocol" }

@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-packages test-plugin-clients lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -17,8 +17,13 @@ help:
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
+	@echo "  make test-plugin-process-native - Swap signed debug and release programs on Unix"
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
+	@echo "  make test-plugin-standalone - Check standalone Wasm without native continuations"
+	@echo "  make test-plugin-history - Verify signed historical GitHub releases and their UI"
+	@echo "  make test-plugin-soak - Run repeated signed upgrades and rollbacks in Chrome"
+	@echo "  make test-plugin-delivery - Run the standalone, CLI, package, native, client and soak tests"
 	@echo "  make lint         - Run rustfmt --check, strict clippy -D warnings, TS typecheck, and arch guards"
 	@echo "  make wasm         - Build the wasm32 core and run the SDK guest through Node and Wasmtime"
 	@echo "  make export-ts    - Regenerate platform and plugin DTOs from Rust"
@@ -39,7 +44,7 @@ build: check-workspace
 
 dev:
 ifeq ($(LOCAL_MARKET),1)
-	cargo build --locked -p agistack-host
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	node scripts/plugin-local.mjs cloud $(DEV_HOST_ARGS)
 else
 	cargo run -p agistack-host -- --profile cloud --bind 127.0.0.1:8000 $(DEV_HOST_ARGS)
@@ -54,7 +59,7 @@ dev-desktop: export AGISTACK_CUA_HELPER_BIN := $(abspath $(or $(CARGO_TARGET_DIR
 endif
 
 dev-desktop:
-	cargo build -p agistack-host
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	pnpm --filter @agistack/web build
 ifeq ($(LOCAL_MARKET),1)
 	node scripts/plugin-local.mjs desktop $(DEV_DESKTOP_ARGS)
@@ -63,15 +68,15 @@ else
 endif
 
 plugin-local:
-	cargo build --locked -p agistack-host
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	node scripts/plugin-local.mjs publish
 
 plugin-seeds:
-	cargo build --locked -p agistack-host
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	node scripts/plugin-seeds.mjs
 
 headless:
-	cargo build --locked -p agistack-host
+	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
 	node scripts/headless.mjs
 
 export-ts:
@@ -97,21 +102,61 @@ test-rust: check-workspace check-export-ts
 test-web:
 	pnpm --filter @agistack/web test
 
-test-plugin-cli:
-	cargo build --locked -p agistack-host
-	cargo test --locked -p agistack-host --test plugin_cli
-	node --test tests/e2e/plugin_cli.mjs scripts/lib/plugin-local.test.mjs
-
-test-plugin-packages:
+.PHONY: plugin-test-host plugin-test-web
+plugin-test-host:
 	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
-	node --test --test-concurrency=2 tests/e2e/plugin_profiles.mjs tests/e2e/plugin_workspace.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_deliverables.mjs tests/e2e/plugin_first_boot.mjs
+
+plugin-test-web:
+	pnpm --filter @agistack/web build
+
+test-plugin-cli: plugin-test-host
+	cargo test --locked -p agistack-host --test plugin_cli
+	node --test tests/e2e/plugin_cli.mjs scripts/lib/plugin-local.test.mjs scripts/lib/plugin-programs.test.mjs
+
+test-plugin-process-native: plugin-test-host
+	cargo build --locked --release -p agistack-browser-mcp -p agistack-lsp-mcp
+	AGISTACK_TEST_NATIVE_PROGRAM_DIR="$${CARGO_TARGET_DIR:-target}/release" node --test tests/e2e/plugin_process_upgrade.mjs
+
+.PHONY: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+
+test-plugin-catalog: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
 
-test-plugin-clients:
-	cargo build --locked -p agistack-host
-	pnpm --filter @agistack/web build
+test-plugin-tools: plugin-test-host
+	cargo test --locked -p agistack-plugins --test parallel_tools -- --ignored
+	cargo test --locked -p agistack-host --bin agistack-host guest_idle_timeout_does_not_stall_a_second_call_or_fall_back -- --ignored
+	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs
+
+test-plugin-sessions: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_stream_upgrade.mjs tests/e2e/plugin_plan_upgrade.mjs tests/e2e/plugin_workflow_upgrade.mjs tests/e2e/plugin_cloud_state.mjs tests/e2e/plugin_memory_upgrade.mjs tests/e2e/plugin_deliverables.mjs
+
+test-plugin-automation: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
+
+test-plugin-clients: plugin-test-host plugin-test-web
 	pnpm --filter @agistack/desktop build
-	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_local_market_ui.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs
+	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_local_market_ui.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs tests/e2e/plugin_parallel_ui.mjs tests/e2e/plugin_plan_upgrade_ui.mjs tests/e2e/plugin_stream_upgrade_ui.mjs tests/e2e/plugin_workspace_upgrade_ui.mjs tests/e2e/plugin_records_upgrade_ui.mjs tests/e2e/plugin_bot_upgrade_ui.mjs tests/e2e/plugin_bot_desktop_upgrade.mjs tests/e2e/plugin_signed_ui.mjs
+
+test-plugin-standalone:
+	@set -eu; deps="$$(cargo tree --locked -p agistack-host --no-default-features -e normal --prefix none)"; \
+	if printf '%s\n' "$$deps" | grep -E '/plugins/[^/]+/backend\)'; then echo "Unexpected plugin backend in standalone Host"; exit 1; fi
+	@set -eu; trap 'cargo build --locked -p agistack-host' EXIT; \
+	cargo build --locked -p agistack-host --no-default-features; \
+	AGISTACK_HOST_BIN="$${CARGO_TARGET_DIR:-target}/debug/agistack-host" node --test tests/e2e/plugin_standalone.mjs
+
+test-plugin-history: plugin-test-host plugin-test-web
+	node --test tests/e2e/plugin_history.mjs
+
+test-plugin-soak: plugin-test-host plugin-test-web
+	node --test tests/e2e/plugin_soak.mjs
+
+# One prebuilt release for all signed package trials. Keep the standalone
+# build separate, and run the browser benchmark after other clients exit.
+test-plugin-delivery:
+	$(MAKE) test-plugin-standalone
+	$(MAKE) -j1 test-plugin-cli test-plugin-packages test-plugin-process-native test-plugin-clients test-plugin-soak
 
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs
@@ -121,9 +166,10 @@ test: test-rust test-web test-quickjs
 wasm:
 	cargo build -p agistack-observability --features in-host
 	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi --target wasm32-unknown-unknown
-	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
+	AGISTACK_TEST_RECORDS="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_deliverables.wasm" cargo test -p agistack-plugins --test parallel_records -- --ignored
 
 fmt:
 	cargo fmt --all

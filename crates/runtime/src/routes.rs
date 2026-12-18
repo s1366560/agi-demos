@@ -342,7 +342,7 @@ pub(crate) enum Segment {
 
 #[derive(Clone)]
 pub(crate) struct RouteEntry {
-    info: RegisteredRouteInfo,
+    pub(crate) info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: PluginRouteHandler,
 }
@@ -457,7 +457,9 @@ impl HostRouteRegistry {
         let method_upper = method.to_ascii_uppercase();
         let req_parts = split_request_path(relative_path);
         let guard = self.entries.read().ok()?;
-        for entry in guard.iter() {
+        let previous = crate::event_bus::execution::routes(&self.entries, plugin_id);
+        let entries = previous.as_deref().unwrap_or(&guard);
+        for entry in entries {
             if entry.info.plugin_id != plugin_id || entry.info.method != method_upper {
                 continue;
             }

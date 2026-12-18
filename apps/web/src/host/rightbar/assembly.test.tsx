@@ -1,3 +1,4 @@
+import { workspaceScope } from '@agistack/dev-workspace-ui/runtime';
 import { createPluginUiSdk } from '../PluginUiSdk';
 import { SlotHost as PluginOutlet, PluginSdkProvider, usePluginSdk, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { PluginSurface } from '../PluginSurface';
@@ -81,7 +82,7 @@ it('revokes navigation from retired slot callbacks even if the user returns to t
   const sdk = createPluginUiSdk('agistack.dev-workspace', {
     getPrincipal: () => null, getActivePlugins: () => ['agistack.dev-workspace'],
     navigate() {}, notify() {},
-    sources: { session: {
+    sources: { workspace: workspaceScope, session: {
       subscribe: () => () => {},
       getWorkspaceSummary: () => undefined,
       getSnapshot: () => ({ sessionId, projections: {}, teamTasks: [] }),
@@ -113,4 +114,17 @@ it('revokes navigation from retired slot callbacks even if the user returns to t
   await expect(retired.commands.execute('workspace.openFile', { path: 'old' })).rejects.toThrow();
   await mounted.commands.execute('workspace.openFile', { path: 'current' });
   expect(calls).toEqual(['a', 'b', 'a']);
+});
+
+it('resolves a tab title and description from its owner without letting other packages rename it', () => {
+  const key = 'rightbar.tab.plan';
+  const slots = ['one','two'].map(id => ({ ...tab(id), title:key, description:'rightbar.description.plan' }));
+  const messages = {
+    one: { en: { [key]:'Plan', 'rightbar.description.plan':'Review' }, 'zh-CN': { [key]:'计划' } },
+    two: { en: { [key]:'Other' } },
+  };
+  const entries = catalog(slots,['one','two'],'s',k => k, messages, 'zh-CN').entries;
+  expect(entries[0]).toMatchObject({title:'计划',description:'Review'});
+  expect(entries[1]).toMatchObject({title:'Other',description:'rightbar.description.plan'});
+  expect(catalog(slots,['one'],'s',k => k, {}, 'en').entries[0].title).toBe(key);
 });

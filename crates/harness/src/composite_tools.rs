@@ -17,7 +17,8 @@ use agistack_core::agent::spill_tools::{SessionSpillTools, SpillReadAuthority};
 use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolRiskMetadata, ToolStep};
 use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
-use agistack_runtime::{EffectStack, EventEnvelope, HostEventBus, PrincipalContext, RuntimeError};
+use agistack_runtime::event_bus::RequestSnapshot;
+use agistack_runtime::{EventEnvelope, HostEventBus, PrincipalContext, RuntimeError, ScopePath};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -43,14 +44,14 @@ impl SpillReadAuthority for OwnedSessionSpillAuthority {
 type PtcAuditLog = Arc<Mutex<Vec<(String, Vec<PtcToolCallRecord>)>>>;
 
 /// Composes multiple `ToolHost` providers with exact `spill_read`/`spill_grep`
-/// schemas and `run_code` WASM PTC dispatch (direct or via `agistack.ptc-wasm` EventBus).
+/// schemas and `run_code` WASM PTC dispatch (direct or via a bound provider).
 #[derive(Clone)]
 pub struct CompositeToolHost {
     session_id: String,
     providers: Vec<Arc<dyn ToolHost>>,
     spill_store: Option<Arc<dyn SpillStorePort>>,
     ptc_runtime: Option<Arc<dyn PtcRuntimePort>>,
-    event_bus: Option<(HostEventBus, PrincipalContext)>,
+    event_bus: Option<(Arc<RequestSnapshot>, PrincipalContext)>,
     /// Immutable snapshot of the durable session log for spill authorization.
     session_snapshot: Arc<Mutex<SessionLog>>,
     /// Collected PTC inner dispatch records for the active step so the host
@@ -96,8 +97,20 @@ impl CompositeToolHost {
         self
     }
 
-    pub fn with_event_bus(mut self, bus: HostEventBus, principal: PrincipalContext) -> Self {
-        self.event_bus = Some((bus, principal));
+    pub fn with_event_bus(self, bus: HostEventBus, principal: PrincipalContext) -> Self {
+        let scope = ScopePath::for_session(&principal.tenant_id, &self.session_id);
+        self.with_event_snapshot(
+            Arc::new(bus.request_snapshot_in(&scope, &principal)),
+            principal,
+        )
+    }
+
+    pub(crate) fn with_event_snapshot(
+        mut self,
+        requests: Arc<RequestSnapshot>,
+        principal: PrincipalContext,
+    ) -> Self {
+        self.event_bus = Some((requests, principal));
         self
     }
 
@@ -303,7 +316,7 @@ impl CompositeToolHost {
         serde_json::to_string(&outcome).map_err(|e| CoreError::Tool(e.to_string()))
     }
 
-    /// Dispatch `run_code` through the zero-privilege `agistack.ptc-wasm` plugin
+    /// Dispatch `run_code` through the PTC provider selected at discovery
     /// over `HostEventBus` while enforcing the full `ToolExecutionPipeline`
     /// (approval, Plan Mode, `FsObservationPolicy`, `SpillPolicy`) on every
     /// nested tool call via an ephemeral `ptc.callback.<uuid>` handler.
@@ -312,7 +325,7 @@ impl CompositeToolHost {
         parent_call_id: &str,
         input_json: &str,
         cancel: Option<&LoopCancellation>,
-        bus: &HostEventBus,
+        requests: &Arc<RequestSnapshot>,
         principal: &PrincipalContext,
     ) -> CoreResult<String> {
         #[derive(Deserialize)]
@@ -383,90 +396,101 @@ impl CompositeToolHost {
         };
 
         let callback_topic = ptc_callback_topic(&uuid::Uuid::new_v4().simple().to_string());
-        let callback_effects = EffectStack::new();
+        let binding = requests
+            .binding()
+            .map_err(|e| CoreError::Tool(e.to_string()))?;
+        let topic = tool_invoke_topic(RUN_CODE_TOOL);
+        let provider = requests
+            .provider_for_callback(&topic, "capability:ptc-wasm", &callback_topic)
+            .ok_or_else(|| CoreError::Tool("no authorized PTC provider at discovery".into()))?;
+        let callback_requests = requests.clone();
         let callback_host = Arc::new(self.clone());
         let callback_step = Arc::clone(&inner_step);
         let callback_allowed = Arc::new(effective_allowed.clone());
         let callback_cancel = cancel.cloned();
         let call_budget = Arc::new(AtomicUsize::new(0));
         let effects = PtcEffects::default();
+        let _effects_guard = PtcEffectsGuard(effects.clone());
         let callback_tracker = effects.clone();
 
-        bus.handle(
-            "agistack.agent-runtime",
-            callback_topic.clone(),
-            Arc::new(move |env| {
-                let host = Arc::clone(&callback_host);
-                let step = Arc::clone(&callback_step);
-                let allowed = Arc::clone(&callback_allowed);
-                let cancel_owned = callback_cancel.clone();
-                let budget = Arc::clone(&call_budget);
-                let tracker = callback_tracker.clone();
-                Box::pin(async move {
-                    if env.source_plugin != "agistack.ptc-wasm" {
-                        return Err(RuntimeError::PermissionDenied {
-                            plugin: env.source_plugin.clone(),
-                            capability: format!("event:request:{}", env.topic),
-                            reason: "only agistack.ptc-wasm may invoke ephemeral PTC callbacks"
-                                .into(),
-                        });
-                    }
-                    let used = budget.fetch_add(1, Ordering::AcqRel) + 1;
-                    if used > max_tool_calls {
-                        return Err(RuntimeError::Other(format!(
-                            "PTC_QUOTA: exceeded max_tool_calls ({max_tool_calls})"
-                        )));
-                    }
-                    let nested_call_id = env
+        let callback_guard = binding
+            .register_callback(
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                &callback_topic,
+                Arc::new(move |env| {
+                    let host = Arc::clone(&callback_host);
+                    let step = Arc::clone(&callback_step);
+                    let allowed = Arc::clone(&callback_allowed);
+                    let cancel_owned = callback_cancel.clone();
+                    let budget = Arc::clone(&call_budget);
+                    let tracker = callback_tracker.clone();
+                    let authorized = env
                         .payload
-                        .get("call_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("ptc-nested")
-                        .to_string();
-                    let nested_tool = env
-                        .payload
-                        .get("tool")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| RuntimeError::Other("missing nested tool name".into()))?
-                        .to_string();
-                    if nested_tool == RUN_CODE_TOOL {
-                        return Err(RuntimeError::Other(
-                            "recursive run_code invocation is prohibited".into(),
-                        ));
-                    }
-                    let nested_args = env
-                        .payload
-                        .get("arguments")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let dispatch = ToolPtcDispatch::new(
-                        &host.session_id,
-                        host.inner_pipeline.as_ref(),
-                        step.as_ref(),
-                        host.as_ref(),
-                        host.spill_store.as_deref(),
-                        allowed.as_slice(),
-                        max_tool_calls,
-                    )
-                    .with_cancel(cancel_owned.as_ref())
-                    .with_effects(&tracker);
-                    let record = dispatch
-                        .invoke_tool(&nested_call_id, &nested_tool, nested_args)
-                        .await
-                        .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                    serde_json::to_value(&record).map_err(|e| RuntimeError::Other(e.to_string()))
-                })
-            }),
-            &callback_effects,
-        )
-        .map_err(|e| CoreError::Tool(format!("register PTC callback handler: {e}")))?;
-
-        let _callback_guard = PtcCallbackGuard {
-            bus: bus.clone(),
-            owner_plugin: "agistack.agent-runtime",
-            topic: callback_topic.clone(),
-            effects: effects.clone(),
-        };
+                        .get("session_id")
+                        .is_none_or(|sid| sid.as_str() == Some(host.session_id.as_str()))
+                        && callback_requests.accepts_callback(
+                            &tool_invoke_topic(RUN_CODE_TOOL),
+                            "capability:ptc-wasm",
+                            &env,
+                        );
+                    Box::pin(async move {
+                        if !authorized {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: env.source_plugin.clone(),
+                                capability: format!("event:request:{}", env.topic),
+                                reason: "PTC callback does not match the bound provider or caller"
+                                    .into(),
+                            });
+                        }
+                        let used = budget.fetch_add(1, Ordering::AcqRel) + 1;
+                        if used > max_tool_calls {
+                            return Err(RuntimeError::Other(format!(
+                                "PTC_QUOTA: exceeded max_tool_calls ({max_tool_calls})"
+                            )));
+                        }
+                        let nested_call_id = env
+                            .payload
+                            .get("call_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ptc-nested")
+                            .to_string();
+                        let nested_tool = env
+                            .payload
+                            .get("tool")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| RuntimeError::Other("missing nested tool name".into()))?
+                            .to_string();
+                        if nested_tool == RUN_CODE_TOOL {
+                            return Err(RuntimeError::Other(
+                                "recursive run_code invocation is prohibited".into(),
+                            ));
+                        }
+                        let nested_args = env
+                            .payload
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let dispatch = ToolPtcDispatch::new(
+                            &host.session_id,
+                            host.inner_pipeline.as_ref(),
+                            step.as_ref(),
+                            host.as_ref(),
+                            host.spill_store.as_deref(),
+                            allowed.as_slice(),
+                            max_tool_calls,
+                        )
+                        .with_cancel(cancel_owned.as_ref())
+                        .with_effects(&tracker);
+                        let record = dispatch
+                            .invoke_tool(&nested_call_id, &nested_tool, nested_args)
+                            .await
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        serde_json::to_value(&record)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))
+                    })
+                }),
+            )
+            .map_err(|e| CoreError::Tool(format!("register PTC callback handler: {e}")))?;
 
         let invoke_payload = json!({
             "session_id": self.session_id,
@@ -490,12 +514,15 @@ impl CompositeToolHost {
             c.on_cancel_guard(move || t.cancel())
         });
 
-        let req_fut = bus.request(EventEnvelope::new(
-            tool_invoke_topic(RUN_CODE_TOOL),
-            "agistack.agent-runtime",
-            principal,
-            invoke_payload,
-        ));
+        let req_fut = requests.request_to(
+            &provider,
+            EventEnvelope::new(
+                topic,
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                principal,
+                invoke_payload,
+            ),
+        );
 
         let resp_res: CoreResult<Value> = if cancel.is_some() {
             tokio::select! {
@@ -510,7 +537,7 @@ impl CompositeToolHost {
         };
 
         // ALWAYS dispose the ephemeral callback topic before returning.
-        callback_effects.dispose().await;
+        drop(callback_guard);
         let resp = resp_res?;
 
         if let Some(err_msg) = resp.get("error").and_then(Value::as_str) {
@@ -704,17 +731,12 @@ impl ToolHost for CompositeToolHost {
     }
 }
 
-struct PtcCallbackGuard {
-    bus: HostEventBus,
-    owner_plugin: &'static str,
-    topic: String,
-    effects: PtcEffects,
-}
-
-impl Drop for PtcCallbackGuard {
+// Closing the execution-scoped callback prevents new requests. Also finish
+// the effects tracker when cancellation drops an in-flight request.
+struct PtcEffectsGuard(PtcEffects);
+impl Drop for PtcEffectsGuard {
     fn drop(&mut self) {
-        let _ = self.effects.finish();
-        self.bus.unregister_handler(self.owner_plugin, &self.topic);
+        let _ = self.0.finish();
     }
 }
 

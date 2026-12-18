@@ -1,10 +1,15 @@
 //! Serialized FIFO install, update, uninstall, staging, and atomic rollback
 //! routines for [`PluginManager`].
 
+mod intent;
+mod missing;
+mod parallel;
+mod session_approval;
+
 use std::path::Path;
 use std::sync::Arc;
 
-use agistack_runtime::{is_valid_plugin_id, PluginManifestV2, PluginRuntimeKind};
+use agistack_runtime::is_valid_plugin_id;
 use chrono::Utc;
 use serde_json::json;
 
@@ -25,6 +30,9 @@ use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, Task
 
 #[derive(Default)]
 struct UpdateExecutionOptions {
+    expected_release: Option<u64>,
+    session_document_migration: Option<String>,
+    ui_module_migration: Option<String>,
     only_missing: bool,
     pinned_remote: Option<crate::ResolvedRemotePackage>,
     preferred_index_id: Option<String>,
@@ -56,45 +64,13 @@ impl PluginManager {
         self.enqueue_install_with_options(req, expected_sha256, UpdateExecutionOptions::default())
     }
 
-    pub(crate) fn enqueue_missing_at_digest(
-        self: &Arc<Self>,
-        req: PluginInstallRequest,
-        expected_sha256: Option<String>,
-    ) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_install_with_options(
-            req,
-            expected_sha256,
-            UpdateExecutionOptions {
-                only_missing: true,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub(crate) fn enqueue_default_remote(
-        self: &Arc<Self>,
-        req: PluginInstallRequest,
-        remote: crate::ResolvedRemotePackage,
-        expected_sha256: Option<String>,
-    ) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_install_with_options(
-            req,
-            expected_sha256,
-            UpdateExecutionOptions {
-                only_missing: true,
-                pinned_remote: Some(remote),
-                ..Default::default()
-            },
-        )
-    }
-
     fn enqueue_install_with_options(
         self: &Arc<Self>,
         req: PluginInstallRequest,
         expected_sha256: Option<String>,
         options: UpdateExecutionOptions,
     ) -> Result<PluginTaskSnapshot, String> {
-        if options.only_missing && self.external_plugins_disabled() {
+        if self.external_plugins_disabled() {
             return Err("external plugins disabled".into());
         }
         let spec = req.spec.trim().to_string();
@@ -146,6 +122,24 @@ impl PluginManager {
         plugin_id: &str,
         update_req: PluginUpdateRequest,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_reviewed_update(plugin_id, update_req, None)
+    }
+
+    pub fn enqueue_update_with_review(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        update_req: PluginUpdateRequest,
+        session_document_migration: Option<String>,
+        ui_module_migration: Option<String>,
+    ) -> Result<PluginTaskSnapshot, String> {
+        session_approval::validate(
+            &session_document_migration,
+            &ui_module_migration,
+            &update_req.expected_sha256,
+        )?;
+        if self.external_plugins_disabled() {
+            return Err("external plugins disabled".into());
+        }
         let pid = plugin_id.trim().to_string();
         if !self
             .packages
@@ -195,6 +189,8 @@ impl PluginManager {
             risk_reason: update_req.risk_reason,
         };
         let options = UpdateExecutionOptions {
+            session_document_migration,
+            ui_module_migration,
             preferred_index_id,
             allow_downgrade: update_req.allow_downgrade,
             force: update_req.force,
@@ -282,42 +278,6 @@ impl PluginManager {
             pid,
             move |ctx| async move { mgr.execute_uninstall_task(ctx, &pid_clone).await },
         )
-    }
-
-    pub(crate) async fn validate_package_runtime(
-        &self,
-        package_dir: &Path,
-        manifest: &PluginManifestV2,
-    ) -> Result<(), String> {
-        if manifest.runtime.kind == PluginRuntimeKind::WasmModule {
-            return self.compile_guest(package_dir, manifest).await.map(drop);
-        }
-        if manifest.runtime.kind != PluginRuntimeKind::WasmJs {
-            return Ok(());
-        }
-        let entry = manifest
-            .runtime
-            .entry
-            .as_deref()
-            .ok_or_else(|| format!("wasm_js plugin '{}' missing runtime.entry", manifest.id))?;
-        let entry_path = package_dir.join(entry);
-        let source = std::fs::read_to_string(&entry_path)
-            .map_err(|e| format!("read plugin entry '{}': {e}", entry_path.display()))?;
-        let ptc = Arc::clone(&self.ptc);
-        let cache = self.profile_dir.join("cache/quickjs");
-        tokio::task::spawn_blocking(move || {
-            ptc.validate_js_syntax(&source)?;
-            crate::wasm_host::prepare_plugin(
-                ptc.as_ref(),
-                &source,
-                &agistack_runtime::JsExecQuota::default(),
-                Some(&cache),
-            )
-            .map(|_| ())
-        })
-        .await
-        .map_err(|e| format!("JS syntax validation task failed: {e}"))?
-        .map_err(|e| e.to_string())
     }
 
     async fn execute_install_task(
@@ -497,18 +457,27 @@ impl PluginManager {
             Some("Evaluating SemVer & platform compatibility".into()),
         );
         let sha256 = compute_dir_sha256(staging_dir)?;
-        let mut quiescence =
-            super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?;
+        // Parallel releases use their signed execution lease and drain in place.
+        // A serial install must first park its users outside the profile lock.
+        let guard = if manifest.runtime.parallel {
+            None
+        } else {
+            Some(super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?)
+        };
         let serial = self.lock_profile().await?;
         ctx.check_cancelled()?;
-        quiescence.revalidate()?;
+        if let Some(state) = &guard {
+            state.revalidate()?;
+        }
+        if self.external_plugins_disabled() {
+            return Err("external plugins disabled".into());
+        }
         if options.only_missing {
-            if self.external_plugins_disabled()
-                || !self
-                    .patch
-                    .read()
-                    .map_err(|_| "profile patch unavailable")?
-                    .is_enabled(&manifest.id, true)
+            if !self
+                .patch
+                .read()
+                .map_err(|_| "profile patch unavailable")?
+                .is_enabled(&manifest.id, true)
             {
                 return Err(format!("{} is disabled", manifest.id));
             }
@@ -519,17 +488,24 @@ impl PluginManager {
                     needs_reload: false,
                 });
             }
-            if self
-                .installed_dir
-                .join(&manifest.id)
-                .try_exists()
-                .map_err(|e| e.to_string())?
+            if self.parallel_entry(&manifest.id).is_some()
+                || self
+                    .installed_dir
+                    .join(&manifest.id)
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
             {
                 return Err(format!("{} requires explicit repair", manifest.id));
             }
         }
         self.prevent_downgrade(&manifest.id, &trust)?;
 
+        self.check_release_transition(&manifest, options.expected_release)?;
+        let approved =
+            self.verify_migrations(&manifest, &trust, binding.expected_sha256, options)?;
+        if compute_dir_sha256(staging_dir)? != sha256 {
+            return Err("package changed while awaiting checkpoint".into());
+        }
         if binding.update_id.is_some() {
             let current_record = self
                 .ledger
@@ -571,14 +547,9 @@ impl PluginManager {
         }
 
         let mut tx = self.begin_patch(None)?;
-        if tx
-            .next
-            .instances()
-            .any(|(id, package)| id == manifest.id || package == manifest.id)
-        {
-            return Err("plugin_manager/row_conflict".into());
-        }
-        tx.next.set_enabled(&manifest.id, true, true);
+        let intent = self
+            .install_intent(&manifest, &mut tx.next, &approved)
+            .await?;
         let mut compat = self.evaluate_manifest_compat(&manifest);
         if compat.state == CompatibilityState::Incompatible {
             if req.allow_incompatible && req.accept_risk {
@@ -602,6 +573,22 @@ impl PluginManager {
         }
         ctx.check_cancelled()?;
 
+        if manifest.runtime.parallel {
+            let pending = parallel::Candidate {
+                manifest,
+                trust,
+                source: source_label,
+                sha256,
+                staging_dir,
+                intent,
+                package_binding,
+            };
+            let (notify, result) = Box::pin(self.install_parallel(ctx, tx, pending)).await?;
+            drop(serial);
+            notify.await;
+            return Ok(result);
+        }
+        let mut quiescence = guard.ok_or("missing serial upgrade barrier")?;
         let client_assets = crate::ui::ClientAssetIndex::build(staging_dir, &manifest)?;
         let target_dir = self.installed_dir.join(&manifest.id);
         let backup_dir = self.profile_dir.join("staging").join(format!(
@@ -664,23 +651,23 @@ impl PluginManager {
                         source: source_label.to_string(),
                         readme: read_package_readme(&target_dir),
                     };
-                    ctx.report(
-                        85,
-                        "mounting",
-                        Some(format!(
-                            "Hot-mounting zero-privilege plugin '{}'",
-                            manifest.id
-                        )),
-                    );
-                    self.mount_installed_package(&candidate, None).await?;
-                    // Only unchanged dependents inherit their previous live settings.
-                    // The replacement package always starts with its own validated config.
-                    let dependents: Vec<_> = unloaded
-                        .iter()
-                        .filter(|id| **id != manifest.id)
-                        .cloned()
-                        .collect();
-                    change.remount(&dependents).await?;
+                    if intent.enabled {
+                        ctx.report(
+                            85,
+                            "mounting",
+                            Some(format!("Hot-mounting plugin '{}'", manifest.id)),
+                        );
+                        self.mount_installed_package(&candidate, Some(intent.grants), was_active)
+                            .await?;
+                        // Only unchanged dependents inherit their previous live settings.
+                        let dependents: Vec<_> = unloaded
+                            .into_iter()
+                            .filter(|id| *id != manifest.id)
+                            .collect();
+                        change.remount(&dependents).await?;
+                    } else {
+                        self.kernel.permissions().revoke_plugin_grants(&manifest.id);
+                    }
                     let mut ledger = self
                         .ledger
                         .write()
@@ -709,8 +696,7 @@ impl PluginManager {
                             package_trust: Some(trust),
                         },
                     );
-                    if let Err(error) = self.publish_patch_with(tx, || next.save(&self.ledger_path))
-                    {
+                    if let Err(error) = self.publish_install_patch(tx, &next) {
                         if error == crate::config::commit::RECOVERY_PENDING {
                             ledger.save(&self.ledger_path)?;
                         }
@@ -751,7 +737,7 @@ impl PluginManager {
                 if let Ok(mut guard) = self.packages.write() {
                     guard.insert(manifest.id.clone(), pkg_state);
                 }
-                let needs_restart = manifest.assets.patch_file.is_some();
+                let needs_restart = intent.enabled && manifest.assets.patch_file.is_some();
                 if needs_restart {
                     self.record_pending_restart(
                         &manifest.id,
@@ -759,15 +745,18 @@ impl PluginManager {
                     );
                 }
 
+                let summary = format!(
+                    "Installed '{}' v{} ({})",
+                    manifest.id,
+                    manifest.version,
+                    if intent.enabled { "active" } else { "disabled" }
+                );
                 self.logs.record(
                     "info",
                     "install",
                     Some(&manifest.id),
                     Some(ctx.task_id()),
-                    format!(
-                        "Installed & hot-mounted '{}' v{}",
-                        manifest.id, manifest.version
-                    ),
+                    summary.clone(),
                     json!({
                         "version": manifest.version,
                         "kind": manifest.runtime.kind,
@@ -780,13 +769,10 @@ impl PluginManager {
                 Ok::<_, String>((
                     change.commit(),
                     TaskCompletion {
-                        summary_line: Some(format!(
-                            "Installed '{}' v{}",
-                            manifest.id, manifest.version
-                        )),
+                        summary_line: Some(summary),
                         needs_restart,
-                        needs_reload: !manifest.ui.views.is_empty()
-                            || !manifest.ui.slots.is_empty(),
+                        needs_reload: intent.enabled
+                            && (!manifest.ui.views.is_empty() || !manifest.ui.slots.is_empty()),
                     },
                 ))
             })

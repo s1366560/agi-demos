@@ -176,32 +176,84 @@ impl StatePersistencePort for SqliteStateBridge {
         Ok(out)
     }
 
+    fn running_workflow_ids(&self) -> CoreResult<Vec<String>> {
+        self.0.running_workflow_ids()
+    }
+    fn claim_workflow_run(&self, id: &str) -> CoreResult<Option<Box<dyn Send + Sync>>> {
+        self.0.claim_workflow_run(id)
+    }
+    fn workflow_policy_in_use(&self, artifact: &str) -> CoreResult<bool> {
+        self.0.workflow_policy_in_use(artifact)
+    }
+    fn advance_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+    ) -> CoreResult<bool> {
+        self.0
+            .advance_workflow_run(&workflow_row(expected, 0)?, &workflow_row(next, 0)?)
+    }
     fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()> {
-        let steps_json = serde_json::to_string(&run.steps)
-            .map_err(|e| CoreError::Storage(format!("serialize run: {e}")))?;
-        self.0.insert_workflow_run(&StoredWorkflowRunRow {
-            run_id: run.run_id.clone(),
-            workflow_id: run.workflow_id.clone(),
-            session_id: run.session_id.clone(),
-            status: run.status.clone(),
-            steps_json,
-            created_at_ms,
-        })
+        self.0
+            .insert_workflow_run(&workflow_row(run, created_at_ms)?)
+    }
+
+    fn load_workflow_run(
+        &self,
+        run_id: &str,
+        approval_call_id: Option<&str>,
+    ) -> CoreResult<Option<WorkflowRunResult>> {
+        self.0
+            .load_workflow_run(run_id, approval_call_id)?
+            .map(workflow_result)
+            .transpose()
+    }
+
+    fn compare_and_set_workflow_run(
+        &self,
+        expected: &WorkflowRunResult,
+        next: &WorkflowRunResult,
+        approval_call_id: &str,
+    ) -> CoreResult<bool> {
+        // Updates preserve the original creation time.
+        self.0.compare_and_set_workflow_run(
+            &workflow_row(expected, 0)?,
+            &workflow_row(next, 0)?,
+            approval_call_id,
+        )
     }
 
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>> {
-        let mut out = Vec::new();
-        for row in self.0.load_workflow_runs(limit)? {
-            if let Ok(steps) = serde_json::from_str(&row.steps_json) {
-                out.push(WorkflowRunResult {
-                    run_id: row.run_id,
-                    workflow_id: row.workflow_id,
-                    session_id: row.session_id,
-                    status: row.status,
-                    steps,
-                });
-            }
-        }
-        Ok(out)
+        self.0
+            .load_workflow_runs(limit)?
+            .into_iter()
+            .map(workflow_result)
+            .collect()
     }
+}
+
+fn workflow_row(run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<StoredWorkflowRunRow> {
+    Ok(StoredWorkflowRunRow {
+        run_id: run.run_id.clone(),
+        workflow_id: run.workflow_id.clone(),
+        session_id: run.session_id.clone(),
+        status: run.status.clone(),
+        steps_json: run
+            .encode_steps()
+            .map_err(|e| CoreError::Storage(format!("serialize workflow run: {e}")))?,
+        created_at_ms,
+    })
+}
+
+fn workflow_result(row: StoredWorkflowRunRow) -> CoreResult<WorkflowRunResult> {
+    let (steps, checkpoint) = WorkflowRunResult::decode_steps(&row.steps_json)
+        .map_err(|e| CoreError::Storage(format!("deserialize workflow run: {e}")))?;
+    Ok(WorkflowRunResult {
+        run_id: row.run_id,
+        workflow_id: row.workflow_id,
+        session_id: row.session_id,
+        status: row.status,
+        steps,
+        checkpoint,
+    })
 }

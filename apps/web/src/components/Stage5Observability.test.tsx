@@ -1,5 +1,5 @@
 import { render } from '@/integration/render';
-import { createPluginUiSdk } from '@/host/PluginUiSdk';
+import { createPluginUiSdk } from '@/integration/packages';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,19 +40,6 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/v1/p/agistack.observability/summary') {
-        return jsonRes({
-          total_sessions: 3,
-          total_turns: 11,
-          prompt_tokens: 4000,
-          completion_tokens: 900,
-          cached_tokens: 3000,
-          cache_write_tokens: 500,
-          kv_cache_hit_rate: 0.75,
-          audit_events_count: 2,
-          dynamic_providers: ['lsp'],
-        });
-      }
       if (url === '/api/v1/p/agistack.lsp/status') {
         return jsonRes({
           active: true,
@@ -70,9 +57,20 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
       if (url === '/api/v1/p/agistack.cua/status') {
         return jsonRes({ mounted: false });
       }
-      if (url.startsWith('/api/v1/p/agistack.observability/audit')) {
+      if (url.startsWith('/api/v1/p/agistack.observability/summary?include_audit=true')) {
         auditUrls.push(url);
-        return jsonRes([
+        return jsonRes({ source_instance:'7', version:'0.3.0', failed_stage:null,
+          summary: {
+          total_sessions: 3,
+          total_turns: 11,
+          prompt_tokens: 4000,
+          completion_tokens: 900,
+          cached_tokens: 3000,
+          cache_write_tokens: 500,
+          kv_cache_hit_rate: 0.75,
+          audit_events_count: 2,
+          dynamic_providers: ['lsp'],
+        }, audit:[
           {
             id: 'aud-1',
             kind: 'model_route',
@@ -85,7 +83,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
             payload: {},
             created_at_ms: 1700000000000,
           },
-        ]);
+        ] });
       }
       if (url === '/api/v1/p/agistack.memory-graph/distill/sess-obs-1' && method === 'POST') {
         distillUrls.push(url);
@@ -120,7 +118,7 @@ describe('Stage 5 Ecosystem, Multi-Workspace & Observability', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Model Route' }));
     await waitFor(() => {
-      expect(auditUrls).toContain('/api/v1/p/agistack.observability/audit?limit=100&kind=model_route');
+      expect(auditUrls).toContain('/api/v1/p/agistack.observability/summary?include_audit=true&limit=100&kind=model_route');
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Distill Active Session/i }));

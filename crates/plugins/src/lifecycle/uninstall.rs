@@ -34,6 +34,38 @@ impl PluginManager {
             .ok()
             .and_then(|packages| packages.get(plugin_id).map(|pkg| pkg.manifest.clone()))
             .ok_or_else(|| format!("plugin '{plugin_id}' is not installed"))?;
+        let durable = self
+            .kernel
+            .retains_policy(&manifest)
+            .map_err(|e| e.to_string())?;
+        let _admission = durable
+            .then(|| self.kernel.freeze_policy_runs(plugin_id))
+            .transpose()
+            .map_err(|_| "plugin_manager/parallel_slots_busy: policy run in progress")?;
+        if agistack_runtime::session_module(&manifest) || durable {
+            let release = self
+                .release_view(plugin_id)
+                .ok_or("missing session release")?;
+            for digest in std::iter::once(release.artifact).chain(release.previous_artifact) {
+                let in_use = if durable {
+                    self.kernel
+                        .policy_in_use(&manifest, &digest)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    self.kernel
+                        .session_artifacts()
+                        .map_err(|e| e.to_string())?
+                        .in_use(plugin_id, &digest)
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
+                if in_use {
+                    return Err(
+                        "plugin_manager/parallel_slots_busy: session has unfinished work".into(),
+                    );
+                }
+            }
+        }
         self.recover_config(&manifest).await?;
 
         let change = self.stage_lifecycle(std::iter::once(plugin_id))?;
@@ -58,24 +90,38 @@ impl PluginManager {
                         return Err(format!("stage uninstall: {error}"));
                     }
                 }
-                if let Err(error) = self.publish_patch(tx) {
+                let mut leases = None;
+                let commit = (|| {
+                    leases = self.stage_ui_revocation([plugin_id])?;
+                    let mut ledger = self
+                        .ledger
+                        .write()
+                        .map_err(|_| "package ledger unavailable")?;
+                    let mut next = ledger.clone();
+                    next.packages.remove(plugin_id);
+                    next.parallel.remove(plugin_id);
+                    self.publish_install_patch(tx, &next)?;
+                    *ledger = next;
+                    Ok::<_, String>(())
+                })();
+                if let Err(error) = commit {
                     if staged {
                         std::fs::rename(&backup, &target_dir)
                             .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
                     }
                     change.rollback().await;
+                    self.restore_ui_revocation(leases, &error)?;
                     return Err(error);
                 }
                 let _backup = TempDirCleanup::new(backup);
+                if manifest.runtime.parallel && !self.kernel.has_retired_executions(plugin_id) {
+                    self.collect_unselected(plugin_id, None);
+                }
                 self.kernel.permissions().revoke_plugin_grants(plugin_id);
                 self.purge_config_secrets(plugin_id, &manifest).await;
 
                 if let Ok(mut guard) = self.packages.write() {
                     guard.remove(plugin_id);
-                }
-                if let Ok(mut ledger) = self.ledger.write() {
-                    ledger.packages.remove(plugin_id);
-                    let _ = ledger.save(&self.ledger_path);
                 }
                 if let Ok(mut pr) = self.pending_restarts.write() {
                     pr.retain(|item| item.plugin_id != plugin_id);

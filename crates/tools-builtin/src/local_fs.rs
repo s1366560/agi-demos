@@ -18,7 +18,7 @@ use walkdir::WalkDir;
 
 use crate::fs_tools::{apply_unified_hunks, MAX_READ_BYTES, MAX_SEARCH_HITS, SKIP_DIRS};
 use crate::path_guard::{
-    atomic_write_with_receipt, reject_symlink_write, resolve_canonical_target_in_workspace,
+    atomic_write_checked, reject_symlink_write, resolve_canonical_target_in_workspace,
     verify_target_in_workspace,
 };
 
@@ -32,6 +32,7 @@ pub const MAX_IN_MEMORY_FILE_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone)]
 pub struct FsLockStripes {
     stripes: Arc<Vec<Mutex<()>>>,
+    check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Default for FsLockStripes {
@@ -42,13 +43,43 @@ impl Default for FsLockStripes {
 
 impl FsLockStripes {
     pub fn new() -> Self {
-        let mut stripes = Vec::with_capacity(LOCK_STRIPE_COUNT);
-        for _ in 0..LOCK_STRIPE_COUNT {
-            stripes.push(Mutex::new(()));
-        }
+        let stripes = (0..LOCK_STRIPE_COUNT).map(|_| Mutex::new(())).collect();
         Self {
             stripes: Arc::new(stripes),
+            check: None,
         }
+    }
+
+    pub(crate) fn with_write_check(mut self, check: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.check = Some(check);
+        self
+    }
+
+    fn authorize(&self, path: &str) -> FsResult<()> {
+        if self.check.as_ref().is_some_and(|check| !check()) {
+            return Err(FsError::PermissionDenied {
+                path: path.into(),
+                message: "workspace write authorization expired".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn before_commit(
+        &self,
+        path: &Path,
+        display: &str,
+        version: Option<&FsVersion>,
+    ) -> FsResult<()> {
+        if let Some(version) = version {
+            if !stat_and_hash_file(path, display).is_ok_and(|(_, actual)| &actual == version) {
+                return Err(FsError::StaleVersion {
+                    path: display.into(),
+                    message: "file changed during write".into(),
+                });
+            }
+        }
+        self.authorize(display)
     }
 
     pub(crate) fn lock(&self, target_key: &str) -> MutexGuard<'_, ()> {
@@ -328,6 +359,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
+            locks.authorize(&target.display_path)?;
             let (ws_canon, target_path) =
                 verify_target_in_workspace(&ws, &target.target_key, &target.display_path, true)?;
             reject_symlink_write(&ws_canon, &target.display_path, &target_path)?;
@@ -338,7 +370,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 Err(e) => return Err(map_io_err(e, &target.display_path)),
             };
 
-            let created = match intent {
+            let created = match &intent {
                 FsWriteIntent::Unconditional => !exists,
                 FsWriteIntent::CreateIfAbsent => {
                     if exists {
@@ -361,7 +393,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
                     }
                     let (_len, current_version) =
                         stat_and_hash_file(&target_path, &target.display_path)?;
-                    if current_version != version {
+                    if &current_version != version {
                         return Err(FsError::StaleVersion {
                             path: target.display_path.clone(),
                             message: format!(
@@ -374,12 +406,27 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 }
             };
 
-            let dest = atomic_write_with_receipt(
+            let dest = atomic_write_checked(
                 commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,
                 &data,
+                || {
+                    let version = match &intent {
+                        FsWriteIntent::ReplaceIfVersion { version } => Some(version),
+                        FsWriteIntent::CreateIfAbsent
+                            if target_path.try_exists().unwrap_or(true) =>
+                        {
+                            return Err(FsError::AlreadyExists {
+                                path: target.display_path.clone(),
+                                message: "file appeared during write".into(),
+                            });
+                        }
+                        _ => None,
+                    };
+                    locks.before_commit(&target_path, &target.display_path, version)
+                },
             )?;
             let post_meta = fs::metadata(&dest).map_err(|e| map_io_err(e, &target.display_path))?;
             let (dev, ino, secs, nanos) = extract_file_meta_tuple(&post_meta);
@@ -422,6 +469,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
+            locks.authorize(&target.display_path)?;
             let (ws_canon, target_path) =
                 verify_target_in_workspace(&ws, &target.target_key, &target.display_path, true)?;
             reject_symlink_write(&ws_canon, &target.display_path, &target_path)?;
@@ -464,11 +512,12 @@ impl FileSystemPort for LocalFileSystemAdapter {
             } else {
                 original.replacen(&req.old_text, &req.new_text, 1)
             };
-            let dest = atomic_write_with_receipt(commit,
+            let dest = atomic_write_checked(commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,
                 updated.as_bytes(),
+                || locks.before_commit(&target_path,&target.display_path,Some(&current_version)),
             )?;
             let post_meta = fs::metadata(&dest).map_err(|e| map_io_err(e, &target.display_path))?;
             let (dev, ino, secs, nanos) = extract_file_meta_tuple(&post_meta);
@@ -505,6 +554,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
+            locks.authorize(&target.display_path)?;
             let (ws_canon, target_path) =
                 verify_target_in_workspace(&ws, &target.target_key, &target.display_path, true)?;
             reject_symlink_write(&ws_canon, &target.display_path, &target_path)?;
@@ -538,12 +588,13 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 rendered.push('\n');
             }
 
-            let dest = atomic_write_with_receipt(
+            let dest = atomic_write_checked(
                 commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,
                 rendered.as_bytes(),
+                || locks.before_commit(&target_path, &target.display_path, Some(&current_version)),
             )?;
             let post_meta = fs::metadata(&dest).map_err(|e| map_io_err(e, &target.display_path))?;
             let (dev, ino, secs, nanos) = extract_file_meta_tuple(&post_meta);

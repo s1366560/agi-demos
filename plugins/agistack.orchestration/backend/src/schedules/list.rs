@@ -9,9 +9,16 @@ pub(crate) async fn handle_list_schedules(
     req: PluginHttpRequest,
     journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
+    let (schedules, owners) = match schedules
+        .http_view(&owners, &host, &req.principal.tenant_id)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let caller = &req.principal;
     if req.query_param("unconfirmed") == Some("1") {
-        return super::delivery::unconfirmed(&host, caller, journal.as_ref()).await;
+        return super::delivery::unconfirmed(&schedules, &host, caller, journal.as_ref()).await;
     }
     let admin = caller.is_platform_superadmin();
     let tenant = normalize_tenant_id(&caller.tenant_id);
@@ -71,6 +78,12 @@ pub(crate) async fn handle_list_schedules(
     };
     let mut result = Vec::new();
     for (sc, item, meta) in candidates {
+        if meta.as_ref().is_some_and(|m| {
+            host.require_capability(&m.owner_tenant_id, "storage:kv:self")
+                .is_err()
+        }) {
+            continue;
+        }
         let wide = meta.as_ref().map_or_else(
             || is_tenant_schedule_scope(&sc) || sc == tenant,
             ScheduleOwnerMeta::is_tenant_wide,

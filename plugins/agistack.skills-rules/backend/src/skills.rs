@@ -45,11 +45,14 @@ struct SkillFrontmatter {
     resources: Vec<String>,
 }
 
+pub(super) type Toggles = Arc<RwLock<BTreeMap<String, bool>>>;
+
 #[derive(Clone, Default)]
 pub struct SkillCatalog {
     roots: Arc<RwLock<Vec<(PathBuf, String)>>>,
     skills: Arc<RwLock<BTreeMap<String, LoadedSkill>>>,
     scan: Arc<RwLock<ScanReport>>,
+    pub(super) toggles: Toggles,
 }
 
 impl SkillCatalog {
@@ -77,9 +80,18 @@ impl SkillCatalog {
     /// Resolve name collisions *after* restricting discovery to the session.
     /// Copy enabled flags without sharing mutable indexes with concurrent sessions.
     pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
+        self.with_mounts(roots, vec![])
+    }
+
+    pub(super) fn with_mounts(&self, roots: &[PathBuf], mounts: Vec<(String, PathBuf)>) -> Self {
         let snapshot = Self::new();
         if let (Ok(src), Ok(mut dest)) = (self.roots.read(), snapshot.roots.write()) {
             *dest = src.clone();
+            dest.extend(
+                mounts
+                    .into_iter()
+                    .map(|(id, path)| (path, format!("plugin:{id}"))),
+            );
         }
         snapshot.set_workspace_roots(roots);
         if let (Ok(src), Ok(mut dest)) = (self.skills.read(), snapshot.skills.write()) {
@@ -89,7 +101,25 @@ impl SkillCatalog {
                 }
             }
         }
+        let flags = self.toggles.read().unwrap_or_else(|e| e.into_inner());
+        for (name, enabled) in flags.iter() {
+            snapshot.set_enabled(name, *enabled);
+        }
         snapshot
+    }
+
+    pub(super) fn set_override(
+        &self,
+        name: &str,
+        enabled: bool,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut flags = self.toggles.write().unwrap_or_else(|e| e.into_inner());
+        if !current() {
+            return false;
+        }
+        flags.insert(name.into(), enabled);
+        true
     }
 
     /// Rebind the workspace skills root and immediately rescan skills live.
@@ -414,40 +444,20 @@ impl ToolHost for SkillTools {
     }
 
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        match name {
-            LOAD_SKILL_TOOL => Some(ToolDefinition::new(
-                LOAD_SKILL_TOOL,
-                "Load the full SKILL.md instructions and resource manifest for an enabled skill.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["name"],
-                    "properties": { "name": { "type": "string", "minLength": 1 } }
-                }),
-            )),
-            READ_SKILL_RESOURCE_TOOL => Some(ToolDefinition::new(
-                READ_SKILL_RESOURCE_TOOL,
-                "Read a bundled reference file or script inside an enabled skill directory.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["name", "path"],
-                    "properties": {
-                        "name": { "type": "string", "minLength": 1 },
-                        "path": { "type": "string", "minLength": 1 }
-                    }
-                }),
-            )),
-            _ => None,
-        }
+        let mut def = crate::policy::catalog().get_mut(name)?.take();
+        Some(ToolDefinition::new(
+            name,
+            def["description"].as_str()?.to_owned(),
+            def["input_schema"].take(),
+        ))
     }
 
     fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {
-        match name {
-            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => {
-                agistack_core::agent::tool_pipeline::ToolRiskMetadata::read_only()
-            }
-            _ => agistack_core::agent::tool_pipeline::ToolRiskMetadata::fail_closed(),
+        use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+        if self.guarantees_read_only(name) {
+            ToolRiskMetadata::read_only()
+        } else {
+            ToolRiskMetadata::fail_closed()
         }
     }
 
@@ -484,6 +494,18 @@ impl ToolHost for SkillTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_catalog_cannot_reenable_a_disabled_skill() {
+        let previous = SkillCatalog::new();
+        let current = SkillCatalog {
+            toggles: previous.toggles.clone(),
+            ..SkillCatalog::new()
+        };
+        assert!(current.set_override("review", false, || true));
+        assert!(!previous.set_override("review", true, || false));
+        assert_eq!(current.toggles.read().unwrap().get("review"), Some(&false));
+    }
 
     #[test]
     fn discovers_skill_md_loads_body_and_blocks_path_traversal() {

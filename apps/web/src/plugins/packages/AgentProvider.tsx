@@ -1,51 +1,65 @@
-import { usePackageBindings } from './composition';
-import { PackageRecovery } from './RecoveryProvider';
-import { GeneralSettingsContribution } from '@/host/settings/GeneralSettingsContributions';
-import { TimelineSettings } from '@agistack/agent-runtime-ui/preferences';
-import type { ReactNode } from 'react';
+import { Suspense, useState, type ReactNode } from 'react';
 import type { ClientPluginProviderProps } from '@agistack/plugin-ui-sdk';
+import type { AgentPorts } from '@agistack/agent-runtime-ui/ports';
 import { AttachmentUrlProvider } from '@agistack/ui-primitives';
-import { AgentPortsProvider, type AgentPorts } from '@agistack/agent-runtime-ui/ports';
-import { AgentRuntimeProvider } from '@agistack/agent-runtime-ui/provider';
-import { useAgentWorkspace } from '@agistack/dev-workspace-ui/runtime';
-import { useListSkills } from '@agistack/skills-rules-ui/provider';
-import { ActiveModelSelector } from '@agistack/llm-router-ui/provider';
-import { PlanReviewCard, ModeToggle, TodoDock, usePlan } from '@agistack/plan-todo-ui';
+import { GeneralSettingsContribution } from '@/host/settings/GeneralSettingsContributions';
+import { SlotEntryBoundary } from '@/slots/SlotRegistry';
 import { restoreStage } from '@/host/restoreStage';
 import { AgiStackWsClient } from '@/services/httpBase';
-import { useSessionExtensions } from './sessionExtensions';
+import { usePackageBindings } from './composition';
+import { PackageRecovery } from './RecoveryProvider';
+import { PlanBridge, type PlanPorts, useSessionExtensions } from './sessionExtensions';
 
 const createSocket: AgentPorts['createSocket'] = (frame, status) => new AgiStackWsClient(frame, status);
+const noSkills = async () => [];
+const noResume = () => () => {};
+const Hidden = () => null;
+
+const ModelSelector: AgentPorts['ModelSelector'] = props => {
+  const { llm, embedded } = usePackageBindings();
+  if (!llm) return null;
+  const { ActiveModelSelector: Selector, LlmProvider: Provider } = llm;
+  if (!embedded) return <Selector {...props} />;
+  return <SlotEntryBoundary key={embedded.sdk.execution?.id} entryId={embedded.sdk.pluginId}
+    onAbdicate={() => embedded.hostRuntime.notify('Model UI unavailable')} fallback={null}>
+    <Suspense fallback={null}>
+      <Provider {...embedded}><Selector {...props} /></Provider>
+    </Suspense>
+  </SlotEntryBoundary>;
+};
 
 export function AgentBindings({ children }: { children: ReactNode }) {
-  const bindings = usePackageBindings();
-  const useBoundPlan = bindings.plan?.usePlan ?? usePlan;
-  const { plan, mode, todos, sdk, changeMode, applyDraftMode } = useBoundPlan();
-  const Ports = bindings.agent?.AgentPortsProvider ?? AgentPortsProvider;
-  const useWorkspace = bindings.workspace?.useAgentWorkspace ?? useAgentWorkspace;
+  const { agent, plan, skills, workspace, deliverables } = usePackageBindings();
+  const [state, publish] = useState<PlanPorts>();
+  const current = state?.module === plan ? state : undefined;
+  const refreshByTool = useSessionExtensions(current, deliverables);
+  const listSkills = skills?.useListSkills() ?? noSkills;
+  const selection = workspace?.useAgentWorkspace();
+  if (!agent) return children;
   const ports: AgentPorts = {
-    ...useSessionExtensions(),
-    ...useWorkspace(),
-    createSocket, restoreStage, listSkills: useListSkills(),
-    mode, pendingApproval: plan?.status === 'pending_approval', todoCount: todos.length,
-    applyDraftMode: sdk ? applyDraftMode : undefined,
-    changeMode: sdk ? changeMode : undefined,
-    PlanReviewCard: bindings.plan?.PlanReviewCard ?? PlanReviewCard,
-    ModeToggle: bindings.plan?.ModeToggle ?? ModeToggle,
-    TodoDock: bindings.plan?.TodoDock ?? TodoDock,
-    ModelSelector: bindings.llm?.ActiveModelSelector ?? ActiveModelSelector,
+    defaultWorkspaceRoot: null, ...selection, refreshByTool, listSkills,
+    createSocket, restoreStage, onResume: current?.onResume ?? noResume,
+    mode: current?.mode ?? 'unknown', pendingApproval: !!current?.pendingApproval,
+    todoCount: current?.todoCount ?? 0,
+    applyDraftMode: current?.applyDraftMode, changeMode: current?.changeMode,
+    PlanReviewCard: plan?.PlanReviewCard ?? Hidden,
+    ModeToggle: plan?.ModeToggle ?? Hidden,
+    TodoDock: plan?.TodoDock ?? Hidden,
+    ModelSelector,
   };
-  return <Ports value={ports}>{children}</Ports>;
+  return <>
+    {plan && <PlanBridge module={plan} publish={publish} />}
+    <agent.AgentPortsProvider value={ports}>{children}</agent.AgentPortsProvider>
+  </>;
 }
 
 export function AgentProvider(props: ClientPluginProviderProps) {
   const { agent } = usePackageBindings();
-  const Timeline = agent?.TimelineSettings ?? TimelineSettings;
-  const Runtime = agent?.AgentRuntimeProvider ?? AgentRuntimeProvider;
-  return <PackageRecovery sdk={props.sdk} Provider={agent?.RecoveryProvider}><AgentBindings>
+  if (!agent) return props.children;
+  return <PackageRecovery sdk={props.sdk} Provider={agent.RecoveryProvider}><AgentBindings>
     <AttachmentUrlProvider value={id => props.sdk.routes.url('/attachments/' + encodeURIComponent(id))}>
-      <GeneralSettingsContribution section={<div data-plugin={props.sdk.pluginId} style={{ display: 'contents' }}><Timeline /></div>}>
-        <Runtime {...props} />
+      <GeneralSettingsContribution section={<div data-plugin={props.sdk.pluginId} style={{ display: 'contents' }}><agent.TimelineSettings /></div>}>
+        <agent.AgentRuntimeProvider {...props} />
       </GeneralSettingsContribution>
     </AttachmentUrlProvider>
   </AgentBindings></PackageRecovery>;

@@ -4,14 +4,35 @@
 use super::*;
 use crate::PluginFactory;
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 
 const PREFIX: &str = "event:request:host.service.";
-pub(crate) type Services = Arc<RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>>;
+pub(crate) type Services = Arc<RwLock<BTreeMap<String, Arc<ServiceBinding>>>>;
+type LoadAdapter = Box<dyn FnOnce() -> Arc<dyn PluginFactory> + Send + Sync>;
+
+pub(crate) struct ServiceBinding {
+    contract: PluginManifestV2,
+    factory: LazyLock<Arc<dyn PluginFactory>, LoadAdapter>,
+}
 
 #[async_trait::async_trait]
 pub trait GuestServiceGate: Send + Sync {
     async fn select(&self, principal: PrincipalContext, op: &str) -> RuntimeResult<String>;
+    fn artifact(&self) -> Option<&str> {
+        None
+    }
+    async fn pinned_policy(
+        &self,
+        _principal: PrincipalContext,
+        _artifact: &str,
+        _op: &str,
+        _input: Value,
+    ) -> RuntimeResult<Value> {
+        Err(RuntimeError::Other("bound policy unavailable".into()))
+    }
+    async fn policy(&self, _: PrincipalContext, _: &str, _: Value) -> RuntimeResult<Value> {
+        Err(RuntimeError::Other("stream policy unavailable".into()))
+    }
 }
 
 #[derive(Clone)]
@@ -19,6 +40,10 @@ pub(crate) struct Service {
     name: String,
     capability: String,
     gate: Arc<dyn GuestServiceGate>,
+}
+
+pub fn stream_service(m: &PluginManifestV2) -> bool {
+    m.runtime.parallel && matches!(service_name(m), Ok(Some(_)))
 }
 
 pub fn service_name(manifest: &PluginManifestV2) -> RuntimeResult<Option<&str>> {
@@ -36,30 +61,107 @@ pub fn service_name(manifest: &PluginManifestV2) -> RuntimeResult<Option<&str>> 
     Ok(name)
 }
 
+/// A pre-parallel service without UI can keep serving existing tasks when
+/// its successor adds its first client slot. This checks compatibility only.
+/// The installer still has to authorize the new grants before publishing.
+pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) -> bool {
+    let [slot] = after.ui.slots.as_slice() else {
+        return false;
+    };
+    if before.runtime.parallel
+        || !after.runtime.parallel
+        || before.assets.ui_dir.is_some()
+        || before.ui != Default::default()
+        || after.assets.ui_dir.is_none()
+        || !after.ui.views.is_empty()
+        || !after.ui.commands.is_empty()
+        || after.ui.settings_view.is_some()
+        || before
+            .permissions
+            .required
+            .iter()
+            .chain(&before.permissions.optional)
+            .any(|p| p.starts_with("ui:"))
+    {
+        return false;
+    }
+    let slot = format!("ui:slot:{}", slot.slot);
+    let mut expected = after.permissions.clone();
+    if !["ui:client_module", slot.as_str()]
+        .iter()
+        .all(|cap| expected.required.iter().any(|p| p == cap))
+    {
+        return false;
+    }
+    expected
+        .required
+        .retain(|p| p != "ui:client_module" && p != &slot);
+    before.permissions == expected
+}
+
 impl HostKernel {
     pub fn guest_service_contracts(&self) -> Vec<PluginManifestV2> {
-        let factories: Vec<_> = self
-            .services
+        self.services
             .read()
             .expect("guest services")
             .values()
-            .cloned()
-            .collect();
-        factories.iter().map(|f| f.guest_contract()).collect()
+            .map(|binding| binding.contract.clone())
+            .collect()
     }
 
-    pub fn register_guest_service(&self, name: &str, factory: Arc<dyn PluginFactory>) {
-        self.services
-            .write()
-            .expect("guest services")
-            .insert(name.into(), factory);
+    /// Declare a platform continuation. Discovery and rejected packages must
+    /// never touch the native resources. First use is shared by all revisions.
+    pub fn register_guest_adapter(
+        &self,
+        contract: PluginManifestV2,
+        load: impl FnOnce() -> Arc<dyn PluginFactory> + Send + Sync + 'static,
+    ) -> RuntimeResult<()> {
+        let name = service_name(&contract)?
+            .filter(|_| {
+                !contract.id.is_empty()
+                    && contract.runtime.kind == crate::PluginRuntimeKind::WasmModule
+            })
+            .ok_or_else(|| RuntimeError::Other("invalid guest adapter contract".into()))?
+            .to_owned();
+        let mut services = self.services.write().expect("guest services");
+        if services.contains_key(&name) {
+            return Err(RuntimeError::Other(format!(
+                "duplicate guest adapter: {name}"
+            )));
+        }
+        services.insert(
+            name,
+            Arc::new(ServiceBinding {
+                contract,
+                factory: LazyLock::new(Box::new(load)),
+            }),
+        );
+        Ok(())
     }
 
     pub fn preflight_guest_service(&self, manifest: &PluginManifestV2) -> RuntimeResult<()> {
         if let Some(name) = service_name(manifest)? {
-            self.service_factory(manifest, name)?;
+            self.service_binding(manifest, name)?;
         }
         Ok(())
+    }
+
+    pub fn retains_policy(&self, m: &PluginManifestV2) -> RuntimeResult<bool> {
+        if !stream_service(m) {
+            return Ok(false);
+        }
+        match service_name(m)? {
+            Some(name) => Ok(self.service_factory(m, name)?.retains_policy()),
+            None => Ok(false),
+        }
+    }
+    pub fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
+        if !self.retains_policy(m)? {
+            return Ok(false);
+        }
+        let name =
+            service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
+        self.service_factory(m, name)?.policy_in_use(artifact)
     }
 
     pub fn effective_settings(
@@ -78,25 +180,59 @@ impl HostKernel {
         manifest: &PluginManifestV2,
         name: &str,
     ) -> RuntimeResult<Arc<dyn PluginFactory>> {
-        let factory = self
+        let binding = self.service_binding(manifest, name)?;
+        // Do not call an initializer under the registry lock.
+        let factory = LazyLock::force(&binding.factory);
+        if factory.guest_contract() != binding.contract {
+            return Err(RuntimeError::Other(format!(
+                "adapter contract mismatch: {name}"
+            )));
+        }
+        Ok(factory.clone())
+    }
+
+    fn service_binding(
+        &self,
+        manifest: &PluginManifestV2,
+        name: &str,
+    ) -> RuntimeResult<Arc<ServiceBinding>> {
+        let binding = self
             .services
             .read()
             .ok()
             .and_then(|s| s.get(name).cloned())
             .ok_or_else(|| RuntimeError::Other(format!("unavailable guest service: {name}")))?;
-        if matches_contract(manifest, &factory.guest_contract()) {
-            return Ok(factory);
+        if matches_contract(manifest, &binding.contract) {
+            return Ok(binding);
         }
-        let version = manifest
-            .version
-            .split(['-', '+'])
-            .next()
-            .unwrap_or_default();
-        if factory
-            .legacy_guest_contract(self.context().label(), version)
-            .is_some_and(|expected| matches_contract(manifest, &expected))
+        // Older parallel contracts must be explicitly versioned by their
+        // adapter. Legacy serial factories often derive a profile contract
+        // from today's template, which cannot opt an old package into leases.
+        if manifest.id == binding.contract.id
+            && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
         {
-            return Ok(factory);
+            let version = manifest
+                .version
+                .split(['-', '+'])
+                .next()
+                .unwrap_or_default();
+            if manifest.runtime.parallel && !earlier_release(version, &binding.contract.version) {
+                return Err(RuntimeError::Other(format!(
+                    "incompatible guest service contract: {name}"
+                )));
+            }
+            let factory = LazyLock::force(&binding.factory);
+            if factory.guest_contract() == binding.contract
+                && factory
+                    .legacy_guest_contract(self.context().label(), version)
+                    .is_some_and(|expected| {
+                        (!manifest.runtime.parallel
+                            || (binding.contract.runtime.parallel && expected.version == version))
+                            && matches_contract(manifest, &expected)
+                    })
+            {
+                return Ok(binding);
+            }
         }
         Err(RuntimeError::Other(format!(
             "incompatible guest service contract: {name}"
@@ -104,13 +240,27 @@ impl HostKernel {
     }
 }
 
+fn earlier_release(version: &str, current: &str) -> bool {
+    fn number(v: &str) -> Option<[u64; 3]> {
+        let mut parts = v.split(['-', '+']).next()?.split('.');
+        let fields = [
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ];
+        parts.next().is_none().then_some(fields)
+    }
+    matches!((number(version), number(current)), (Some(v), Some(c)) if v < c)
+}
+
 fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) -> bool {
     // Bind the authorization contract, including route roles and tool risk.
     // UI, localized descriptions, version and profile defaults may change.
     manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
+        && (!manifest.runtime.parallel || expected.runtime.parallel)
         && manifest.id == expected.id
         && manifest.routes == expected.routes
-        && manifest.permissions == expected.permissions
+        && (manifest.permissions == expected.permissions || first_ui_transition(manifest, expected))
         && manifest.events == expected.events
         && manifest.runtime.tools == expected.runtime.tools
         && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools
@@ -133,7 +283,6 @@ impl ScopedHostApi {
             .ok_or_else(|| RuntimeError::Other("missing service".into()))?;
         let factory = self.kernel.service_factory(&self.manifest, name)?;
         let capability = format!("{PREFIX}{name}");
-        self.require_capability(self.mount_tenant(), &capability)?;
         let mut bound = self.clone();
         bound.service = Some(Service {
             name: name.to_owned(),
@@ -141,8 +290,182 @@ impl ScopedHostApi {
             gate,
         });
         let caller = PrincipalContext::anonymous(self.mount_tenant());
-        bound.check_operation(&caller, &capability).await?;
+        bound.require_capability(self.mount_tenant(), &capability)?;
+        if bound.has_stream_policy() {
+            if bound
+                .service
+                .as_ref()
+                .expect("bound")
+                .gate
+                .select(caller, &capability)
+                .await?
+                != name
+            {
+                return Err(RuntimeError::Other("guest rejected stream port".into()));
+            }
+        } else {
+            bound.check_operation(&caller, &capability).await?;
+        }
         factory.build().activate(&bound).await
+    }
+
+    /// Only the registered adapter can supply input. The guest never has host
+    /// imports while evaluating a stream policy, including during preparation.
+    pub fn has_stream_policy(&self) -> bool {
+        self.service.is_some() && self.manifest.runtime.parallel
+    }
+
+    /// Check the committed registry even from a draining execution or a
+    /// cancelled candidate. Does not give access to any replacement resources.
+    pub fn has_published_replacement(&self) -> bool {
+        self.kernel
+            .context()
+            .plugin_registry()
+            .has_replacement(self.plugin_id(), &self.effects)
+    }
+
+    /// Instance selection is local to the registered adapter. It grants no
+    /// privilege and must never be inferred from an event payload.
+    pub fn execution_activation(&self, plugin_id: &str) -> Option<u64> {
+        self.kernel
+            .events()
+            .activation(&self.kernel, plugin_id)
+            .map(|(id, _)| id)
+    }
+
+    pub fn on_activation_dispose(
+        &self,
+        plugin_id: &str,
+        activation: u64,
+        callback: impl FnOnce() + Send + 'static,
+    ) -> RuntimeResult<()> {
+        self.kernel
+            .events()
+            .activation(&self.kernel, plugin_id)
+            .filter(|(id, _)| *id == activation)
+            .and_then(|(_, effects)| effects.try_push_sync(callback))
+            .map(|_| ())
+            .ok_or_else(|| RuntimeError::Other("activation no longer available".into()))
+    }
+
+    pub fn on_execution_end(&self, callback: impl FnOnce() + Send + 'static) -> RuntimeResult<()> {
+        self.kernel.events().on_execution_end(callback)
+    }
+
+    pub fn execution_principal(&self) -> Option<PrincipalContext> {
+        self.kernel.events().execution_principal()
+    }
+
+    pub fn execution_identity(&self) -> Option<crate::event_bus::ExecutionIdentity> {
+        self.kernel.events().execution_identity()
+    }
+
+    pub fn same_execution(&self, owner: &crate::event_bus::ExecutionIdentity) -> bool {
+        owner.matches(self.kernel.events())
+    }
+
+    pub fn require_execution_capability(&self, capability: &str) -> RuntimeResult<()> {
+        let tenant = self.kernel.events().execution_tenant();
+        self.require_capability(
+            tenant.as_deref().unwrap_or_else(|| self.mount_tenant()),
+            capability,
+        )
+    }
+
+    pub fn policy_artifact(&self) -> Option<&str> {
+        self.service.as_ref()?.gate.artifact()
+    }
+
+    /// Only a trusted adapter can supply the artifact from a verified run record.
+    pub async fn pinned_policy(
+        &self,
+        caller: &PrincipalContext,
+        artifact: &str,
+        op: &str,
+        input: Value,
+    ) -> RuntimeResult<Value> {
+        self.evaluate_policy(caller, Some(artifact), op, input)
+            .await
+    }
+
+    pub async fn stream_policy(
+        &self,
+        caller: &PrincipalContext,
+        op: &str,
+        input: Value,
+    ) -> RuntimeResult<Value> {
+        self.evaluate_policy(caller, None, op, input).await
+    }
+    async fn evaluate_policy(
+        &self,
+        caller: &PrincipalContext,
+        artifact: Option<&str>,
+        op: &str,
+        input: Value,
+    ) -> RuntimeResult<Value> {
+        let service = self
+            .service
+            .as_ref()
+            .filter(|_| self.has_stream_policy())
+            .ok_or_else(|| RuntimeError::Other("stream adapter not attached".into()))?;
+        let mut principal = caller.clone();
+        if principal.is_platform_superadmin() {
+            if let Some(tenant) = self.kernel.events().execution_tenant() {
+                principal.tenant_id = tenant;
+            }
+        }
+        let tenant = &principal.tenant_id;
+        self.require_capability(tenant, &service.capability)?;
+        let value = match artifact {
+            Some(digest) => {
+                service
+                    .gate
+                    .pinned_policy(principal.clone(), digest, op, input)
+                    .await?
+            }
+            None => service.gate.policy(principal.clone(), op, input).await?,
+        };
+        self.require_capability(tenant, &service.capability)?;
+        Ok(value)
+    }
+
+    pub(super) fn preparation_read(&self, capability: &str) -> bool {
+        if self.manifest.runtime.kind == crate::PluginRuntimeKind::Declarative
+            && self.manifest.runtime.parallel
+        {
+            return match capability {
+                "event:request:skills.mount_dir" | "event:request:skills.unmount_dir" => {
+                    self.manifest.assets.skills_dir.is_some()
+                }
+                "event:request:rules.mount_dir" | "event:request:rules.unmount_dir" => {
+                    self.manifest.assets.rules_dir.is_some()
+                }
+                _ => false,
+            };
+        }
+        if self.manifest.runtime.kind == crate::PluginRuntimeKind::Mcp
+            && self.manifest.runtime.parallel
+        {
+            return matches!(
+                capability,
+                "event:request:workspace.snapshot"
+                    | "event:request:mcp.server.connect"
+                    | "event:request:mcp.server.disconnect"
+                    | "event:request:mcp.server.status"
+            );
+        }
+        self.has_stream_policy()
+            && (matches!(
+                capability,
+                "secret:self"
+                    | "storage:kv:self"
+                    | "llm:bind"
+                    | "llm:use"
+                    | "event:request:workspace.snapshot"
+            ) || self
+                .service
+                .as_ref()
+                .is_some_and(|s| s.capability == capability))
     }
 
     pub(crate) async fn check_operation(
@@ -150,6 +473,11 @@ impl ScopedHostApi {
         principal: &PrincipalContext,
         op: &str,
     ) -> RuntimeResult<()> {
+        if self.private_candidate() {
+            return Err(RuntimeError::Other(
+                "parallel candidate has not been published".into(),
+            ));
+        }
         let tenant = &principal.tenant_id;
         self.require_capability(tenant, op)?;
         if let Some(service) = &self.service {

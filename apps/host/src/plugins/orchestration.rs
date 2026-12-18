@@ -21,6 +21,10 @@ impl OrchestrationFactory {
             schedule_store,
         ))
     }
+    pub fn with_ledger(self, ledger: Arc<dyn plugin::ScheduleLedger>) -> Self {
+        Self(self.0.with_ledger(ledger))
+    }
+
     #[cfg(test)]
     pub(crate) fn jobs(&self) -> plugin::JobsService {
         self.0.jobs()
@@ -33,6 +37,9 @@ impl PluginFactory for OrchestrationFactory {
     }
     fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
         self.0.legacy_guest_contract(profile, base_version)
+    }
+    fn guest_contract(&self) -> PluginManifestV2 {
+        self.0.guest_contract()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         self.0.build()

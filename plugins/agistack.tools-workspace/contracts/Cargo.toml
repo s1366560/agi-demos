@@ -1,0 +1,10 @@
+[package]
+name = "agistack-tools-workspace-contracts"
+description = "Portable workspace tool schemas shared by signed packages and standalone tools"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"

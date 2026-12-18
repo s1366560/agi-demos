@@ -67,10 +67,12 @@ pub(super) fn track(
     record: &Record,
 ) -> Option<AgentAdmission> {
     // A user membership lookup cannot revalidate a restricted API key.
-    if !matches!(
-        store.principal.auth_method.as_str(),
-        "jwt" | "event_bus" | "local_ipc" | "system"
-    ) {
+    if record.sender.is_some()
+        || !matches!(
+            store.principal.auth_method.as_str(),
+            "jwt" | "event_bus" | "local_ipc" | "system"
+        )
+    {
         return admission;
     }
     let store = store.clone();
@@ -159,11 +161,14 @@ impl Operations {
                                 continue;
                             }
                             let store = Store {
+                                host: api.clone(),
                                 principal: principal.clone(),
                                 project: p.project.clone(),
                                 journal: journal.clone(),
                             };
-                            let _ = ops.restart(&store, &id, p).await;
+                            if let Ok(binding) = api.bind_execution(&principal) {
+                                let _ = binding.run(ops.restart(&store, &id, p)).await;
+                            }
                         }
                     }
                     if next.is_none() {
@@ -186,7 +191,8 @@ impl Operations {
             .lookup(&p.operation)
             .await?
             .filter(|r| {
-                r.receipt.status == Status::Accepted
+                r.sender.is_none()
+                    && r.receipt.status == Status::Accepted
                     && r.attempt == p.attempt
                     && r.receipt.session_id.as_ref() == Some(sid)
                     && r.session_owner == owner
@@ -227,7 +233,10 @@ impl Operations {
             admission: track(Some(admission), store, &record),
             message_id: message,
             session_created_at_ms: created,
-            authorized: &|| store.authorized(),
+            sender: None,
+            authorized: &|| {
+                store.authorized() && store.host.require_capability(&owner, "llm:use").is_ok()
+            },
         };
         agistack_harness::event_bridge::with_tool_owner(
             sid,

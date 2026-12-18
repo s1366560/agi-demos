@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot-agent-bridge"
 name = "Bot · Agent Bridge"
-version = "0.2.3"
+version = "0.3.0"
 description = "Isolated Bot delegation and progress via bot.agent.v1"
 category = "integrations"
 keywords = ["bot", "agent", "bridge", "delegation"]
@@ -15,6 +15,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []

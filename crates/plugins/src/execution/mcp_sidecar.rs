@@ -16,6 +16,7 @@ pub(crate) struct ResolvedMcpServer {
     pub name: String,
     pub command: Option<String>,
     pub config: Value,
+    override_denied: bool,
 }
 
 /// Prefer an explicitly configured sidecar path, then a sibling binary beside
@@ -75,7 +76,21 @@ pub(crate) fn resolve_mcp_server_config(
         .to_string();
     cfg.insert("name".into(), Value::String(name.clone()));
 
-    if let Some(default_bin) = cfg
+    // Only the host can attest a program's bytes and a workspace snapshot.
+    cfg.remove("program_sha256");
+    cfg.remove("workspace_revision");
+    cfg.remove("program_variants");
+    let mut override_denied = false;
+    if cfg.remove("program").is_some() {
+        let setting = cfg.remove("sidecar_setting");
+        let key = setting
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or("sidecar_bin");
+        override_denied = setting_str(settings, key, None).is_some();
+        cfg.remove("command");
+        cfg.remove("sidecar_bin");
+    } else if let Some(default_bin) = cfg
         .remove("sidecar_bin")
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
     {
@@ -148,6 +163,7 @@ pub(crate) fn resolve_mcp_server_config(
     // A package must not select arbitrary environment variables from the host.
     cfg.remove("env_passthrough");
     cfg.remove("workspace_snapshot");
+    cfg.remove("required");
 
     if !env_map.is_empty() {
         cfg.insert("env".into(), Value::Object(env_map));
@@ -162,6 +178,7 @@ pub(crate) fn resolve_mcp_server_config(
         name,
         command,
         config: Value::Object(cfg),
+        override_denied,
     })
 }
 
@@ -169,15 +186,30 @@ pub(crate) async fn activate_mcp_servers(
     manifest: &PluginManifestV2,
     host: &ScopedHostApi,
     plugin_id: &str,
+    replacing: bool,
+    root: &std::path::Path,
 ) -> RuntimeResult<()> {
     let settings = host.settings_get();
     let mut servers = Vec::new();
     for raw in &manifest.runtime.mcp_servers {
-        let Some(resolved) = resolve_mcp_server_config(raw, plugin_id, &settings) else {
+        let Some(mut resolved) = resolve_mcp_server_config(raw, plugin_id, &settings) else {
             continue;
         };
+        if let Some(program) =
+            crate::program::resolve(root, raw).map_err(agistack_runtime::RuntimeError::Other)?
+        {
+            resolved.command = Some(program.path.to_string_lossy().into_owned());
+            resolved.config["command"] = json!(resolved.command);
+            resolved.config["program_sha256"] = json!(program.sha256);
+            // Cleanup follows disconnect, including reconnects after workspace changes.
+            host.on_dispose_sync(move || drop(program));
+        }
         let scoped = raw.get("workspace_snapshot") == Some(&Value::Bool(true));
-        let server = LiveSidecar::mount(host, plugin_id, resolved, scoped).await?;
+        let required = replacing || raw.get("required") == Some(&Value::Bool(true));
+        let server = LiveSidecar::mount(host, plugin_id, resolved, scoped, replacing).await?;
+        if required {
+            server.ensure_ready(replacing).await?;
+        }
         servers.push(server);
     }
 
@@ -219,6 +251,29 @@ pub(crate) async fn activate_mcp_servers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_program_cannot_be_replaced_by_settings_or_assert_its_own_binding() {
+        let raw = json!({
+            "program": "example",
+            "sidecar_bin": "example",
+            "sidecar_setting": "override",
+            "program_sha256": "spoof",
+            "workspace_revision": 41,
+        });
+        let settings = json!({"override":"/tmp/other-program"});
+        let server = resolve_mcp_server_config(&raw, "demo.example", &settings).unwrap();
+        assert!(server.command.is_none());
+        assert!(server.override_denied);
+        assert!(
+            !resolve_mcp_server_config(&raw, "demo.example", &json!({"override":""}))
+                .unwrap()
+                .override_denied
+        );
+        for reserved in ["program", "program_sha256", "workspace_revision", "command"] {
+            assert!(server.config.get(reserved).is_none(), "{reserved}");
+        }
+    }
 
     #[test]
     fn sidecar_manifest_cannot_forward_host_environment() {

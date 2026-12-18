@@ -236,7 +236,15 @@ impl PluginManager {
                 })
                 .collect()
         };
+        let managed = self.scan_parallel_packages(&reserved);
         for dir in dirs {
+            if dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|id| managed.contains(id))
+            {
+                continue;
+            }
             let (manifest, package_binding) = match self.read_installed(&dir) {
                 Ok(m) => m,
                 Err(err) => {
@@ -254,7 +262,7 @@ impl PluginManager {
                     continue;
                 }
             };
-            if reserved.contains(&manifest.id) {
+            if reserved.contains(&manifest.id) || managed.contains(&manifest.id) {
                 self.logs.record(
                     "warn",
                     "lifecycle",

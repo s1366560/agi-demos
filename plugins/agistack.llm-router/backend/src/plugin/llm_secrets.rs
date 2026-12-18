@@ -45,10 +45,58 @@ pub fn provider_secret_key(provider_id: &str) -> String {
 #[async_trait::async_trait]
 pub trait ProviderKeys: Send + Sync {
     async fn provider_key(&self, key: &str) -> Option<String>;
+    fn bind_policy(&self, cfg: LlmProviderConfig) -> LlmProviderConfig {
+        cfg
+    }
+}
+
+// A native bootstrap may construct a port before a package exists. Once a
+// signed policy is installed, every provider and AutoBroker target uses it.
+struct BoundPolicy(ScopedHostApi);
+
+impl std::fmt::Debug for BoundPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundPolicy")
+    }
+}
+
+#[async_trait::async_trait]
+impl agistack_llm::policy::ModelPolicy for BoundPolicy {
+    async fn apply(
+        &self,
+        operation: &str,
+        input: serde_json::Value,
+    ) -> agistack_core::ports::CoreResult<serde_json::Value> {
+        let caller = agistack_plugin_sdk::native::PrincipalContext::system();
+        let denied = || {
+            agistack_core::ports::CoreError::Llm(
+                "MODEL_POLICY_UNAVAILABLE: model policy rejected the operation".into(),
+            )
+        };
+        self.0
+            .require_execution_capability("llm:use")
+            .map_err(|_| denied())?;
+        let response = self
+            .0
+            .stream_policy(&caller, operation, input)
+            .await
+            .map_err(|_| denied())?;
+        self.0
+            .require_execution_capability("llm:use")
+            .map_err(|_| denied())?;
+        Ok(response)
+    }
 }
 
 #[async_trait::async_trait]
 impl ProviderKeys for ScopedHostApi {
+    fn bind_policy(&self, cfg: LlmProviderConfig) -> LlmProviderConfig {
+        if self.has_stream_policy() {
+            cfg.with_policy(Arc::new(BoundPolicy(self.clone())))
+        } else {
+            cfg
+        }
+    }
     async fn provider_key(&self, key: &str) -> Option<String> {
         self.secret_get(LLM_SECRET_TENANT, key).await.ok().flatten()
     }
@@ -228,6 +276,14 @@ impl EndpointKey {
         None
     }
 
+    pub(super) fn slot(&self) -> String {
+        if self.custom.is_some() {
+            custom_secret_key(&self.provider)
+        } else {
+            provider_secret_key(&self.provider)
+        }
+    }
+
     pub(super) async fn save(&self, host: &ScopedHostApi, key: &str) -> RuntimeResult<()> {
         if let Some(endpoint) = &self.custom {
             let value = serde_json::json!([endpoint, key]).to_string();
@@ -355,8 +411,9 @@ pub async fn build_model_from_settings_via_host(
             )
             .await?;
             let endpoint = cfg.base_url.clone();
-            let port = build_surface_model_with_media(cfg, ctx.image_resolver)
-                .map_err(|e| e.to_string())?;
+            let port =
+                build_surface_model_with_media(ctx.host.bind_policy(cfg), ctx.image_resolver)
+                    .map_err(|e| e.to_string())?;
             Ok(RouterModel {
                 selection: (prov_id, model_id, port, true),
                 endpoint,
@@ -493,7 +550,9 @@ async fn build_auto_broker_via_host(
             .and_then(|m| m.description.clone())
             .unwrap_or_else(|| format!("{} {}", resolved.provider_name, resolved.model_name));
         let cfg = resolved.config.with_allow_loopback(allow_loopback);
-        if let Ok(port) = build_surface_model_with_media(cfg, image_resolver.clone()) {
+        if let Ok(port) =
+            build_surface_model_with_media(host.bind_policy(cfg), image_resolver.clone())
+        {
             targets.push(ModelTarget {
                 meta: ModelTargetMeta {
                     id: format!("{}:{}", resolved.provider_id, resolved.model_id),

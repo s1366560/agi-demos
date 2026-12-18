@@ -11,6 +11,7 @@ agistack-storage-migrations = { path = "../storage-migrations" }
 agistack-runtime = { path = "../runtime" }
 agistack-core = { path = "../core" }
 async-trait.workspace = true
+fs2 = "0.4"
 hex = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
@@ -20,6 +21,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 futures.workspace = true

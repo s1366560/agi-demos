@@ -119,12 +119,14 @@ impl Operations {
             .lookup(id)
             .await?
             .filter(|p| {
-                p.session_owner == session_owner
+                p.sender.is_none()
+                    && p.session_owner == session_owner
                     && p.session_created == session_created
                     && p.receipt.session_id.as_deref() == Some(sid)
                     && p.receipt.revision == Some(req.expected_revision)
             })
             .ok_or_else(|| error("STALE_OPERATION"))?;
+        store.host.require_capability(&session_owner, "llm:use")?;
         let preset = parent.preset.clone();
         let r = self.reconcile(store, parent).await?;
         if r.status != Status::Failed || !retryable(&r) || !store.authorized() {
@@ -167,6 +169,8 @@ impl Operations {
         let message = format!("op-{child}");
         receipt.message_id = Some(message.clone());
         let mut record = Record {
+            remote: false,
+            sender: None,
             receipt,
             attempt: Uuid::new_v4().to_string(),
             parent: Some(id.into()),
@@ -187,6 +191,7 @@ impl Operations {
             }
             record = old;
         }
+        let binding = store.host.bind_execution(&store.principal)?;
         let admitted = self
             .live
             .lock()
@@ -208,56 +213,70 @@ impl Operations {
             ..
         } = cp;
         tokio::spawn(async move {
-            let store = &store;
-            let sid = &req.session_id;
-            let cp = ResumeCheckpoint {
-                parent_message: r
-                    .message_id
-                    .as_deref()
-                    .ok_or_else(|| error("STALE_OPERATION"))?,
-                tail,
-                turn,
-                step,
-                revision,
-                upgrade: None,
-            };
-            let _attempt = Attempt(&ops, record.attempt.clone());
-            let fence = InputFence {
-                admission: recovery::track(admission, store, &record),
-                message_id: &message,
-                session_created_at_ms: session_created,
-                authorized: &|| store.authorized(),
-            };
-            let result = agistack_harness::event_bridge::with_tool_owner(
-                sid,
-                &store.journal,
-                ops.rt.resume_operation_for_tenant(
-                    sid,
-                    &record.session_owner,
-                    record.preset.as_deref(),
-                    fence,
-                    cp,
-                ),
-            )
-            .await;
-            record.receipt = ops.reconcile(store, record.clone()).await?;
-            if result.is_err()
-                && matches!(record.receipt.status, Status::Running | Status::Accepted)
-            {
-                // A competing writer can still own this reservation. Never seal
-                // it as unknown and prevent the owner from committing its result.
-                record.receipt.status = Status::Unknown;
-                record.receipt.failure = Some(
-                    FailureInfo::new(FailureDomain::Coordination, "CHECKPOINT_UNCONFIRMED")
-                        .operation(&child),
-                );
-                return Ok(record.receipt);
-            }
-            if matches!(record.receipt.status, Status::Running | Status::Accepted) {
-                record.receipt.status = result.map_or(Status::Unknown, |out| status(out.reason));
-            }
-            store.commit(&mut record, None).await?;
-            Ok(record.receipt)
+            binding
+                .run(async move {
+                    let store = &store;
+                    let sid = &req.session_id;
+                    let cp = ResumeCheckpoint {
+                        parent_message: r
+                            .message_id
+                            .as_deref()
+                            .ok_or_else(|| error("STALE_OPERATION"))?,
+                        tail,
+                        turn,
+                        step,
+                        revision,
+                        upgrade: None,
+                    };
+                    let _attempt = Attempt(&ops, record.attempt.clone());
+                    let fence = InputFence {
+                        admission: recovery::track(admission, store, &record),
+                        message_id: &message,
+                        session_created_at_ms: session_created,
+                        sender: None,
+                        authorized: &|| {
+                            store.authorized()
+                                && store
+                                    .host
+                                    .require_capability(&record.session_owner, "llm:use")
+                                    .is_ok()
+                        },
+                    };
+                    let result = agistack_harness::event_bridge::with_tool_owner(
+                        sid,
+                        &store.journal,
+                        ops.rt.resume_operation_for_tenant(
+                            sid,
+                            &record.session_owner,
+                            record.preset.as_deref(),
+                            fence,
+                            cp,
+                        ),
+                    )
+                    .await;
+                    record.receipt = ops.reconcile(store, record.clone()).await?;
+                    if result.is_err()
+                        && matches!(record.receipt.status, Status::Running | Status::Accepted)
+                    {
+                        // A competing writer can still own this reservation. Never seal
+                        // it as unknown and prevent the owner from committing its result.
+                        record.receipt.status = Status::Unknown;
+                        record.receipt.failure = Some(
+                            FailureInfo::new(FailureDomain::Coordination, "CHECKPOINT_UNCONFIRMED")
+                                .operation(&child),
+                        );
+                        return Ok(record.receipt);
+                    }
+                    if matches!(record.receipt.status, Status::Running | Status::Accepted) {
+                        record.receipt.status = match result {
+                            Ok(out) => status(store, out.reason, false).await?,
+                            Err(_) => Status::Unknown,
+                        };
+                    }
+                    store.commit(&mut record, None).await?;
+                    Ok(record.receipt)
+                })
+                .await
         })
         .await
         .map_err(|_| error("OPERATION_STORAGE"))?

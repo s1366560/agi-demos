@@ -97,8 +97,16 @@ impl PluginManager {
                     tx.next
                         .set_enabled(id, enabled, self.is_default_enabled(id));
                 }
-                if let Err(error) = self.publish_patch(tx) {
+                let mut leases = None;
+                let commit = (|| {
+                    if !enabled {
+                        leases = self.stage_ui_revocation(affected.iter().map(String::as_str))?;
+                    }
+                    self.publish_patch(tx)
+                })();
+                if let Err(error) = commit {
                     change.rollback().await;
+                    self.restore_ui_revocation(leases, &error)?;
                     return Err(error);
                 }
                 if cascade && (enabled || was_active) {

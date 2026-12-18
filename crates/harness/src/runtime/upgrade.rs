@@ -154,7 +154,7 @@ impl TurnUpgrade {
         let roots = rt
             .resolve_turn_workspace(&old.tenant_id, pinned, current.workspace_binding.as_ref())
             .await?;
-        if roots != self.roots {
+        if roots != self.roots || !rt.approvals.allows_resume(session.id()) {
             return Err(denied());
         }
         self.check()

@@ -26,7 +26,7 @@ async fn query_only_returns_saved_result_for_original_binding_and_never_starts_a
         .await
         .unwrap();
     let host = probe.0.get().unwrap();
-    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
     let frame = DeviceTunnelFrame::TaskDispatch {
         task_id: "job".into(),
         idempotency_key: "stable".into(),
@@ -85,7 +85,7 @@ async fn lost_terminal_frame_queries_device_without_repeating_file_write() {
             Ok(json!({"session_id":env.payload["session_id"],"reason":"completed","turn":1,"final_text":"written"}))
         })
     }),&effects).unwrap();
-    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
     let frame = DeviceTunnelFrame::TaskDispatch {
         task_id: "job".into(),
         idempotency_key: "stable".into(),
@@ -111,7 +111,7 @@ async fn lost_terminal_frame_queries_device_without_repeating_file_write() {
     .await
     .unwrap();
     drop(client);
-    let replacement = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()));
+    let replacement = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
     let (tx, mut rx) = mpsc::channel(4);
     replacement
         .handle_incoming_tunnel_frame(
@@ -145,8 +145,8 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
         .await
         .unwrap();
     let host = probe.0.get().unwrap();
-    let mut client = CloudEdgeClient::new(host.clone(), "desktop".into());
-    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut client = CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap();
+    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     *client.binding.write().unwrap() = Some(CloudBinding {
         cloud_url: format!("http://{}", listener.local_addr().unwrap()),
@@ -166,8 +166,11 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
             &ExecutionTarget::Device {
                 device_id: "dev".into()
             },
-            "write",
-            None
+            RemoteTurn::Dispatch {
+                message: "write",
+                preset_id: None,
+                operation_id: Some("op1")
+            }
         )
         .await
         .is_err());
@@ -187,6 +190,10 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
         assert!(text.starts_with("POST /api/v1/p/agistack.cloud-edge/tasks "));
         let req: DispatchTaskRequest =
             serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(req
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("edge-")));
         let (key, id) = crate::task_dispatcher::dispatch_identity("tenant", "alice", &req);
         drop(first);
         let (mut second, _) = listener.accept().await.unwrap();
@@ -214,14 +221,18 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
             &PrincipalContext::local_desktop(),
             "s",
             &target,
-            "write",
-            None,
+            RemoteTurn::Dispatch {
+                message: "write",
+                preset_id: None,
+                operation_id: Some("op1"),
+            },
         ),
     )
     .await
     .unwrap()
     .unwrap();
     server.await.unwrap();
+    assert_eq!(answer["operation_id"], "op1");
     assert_eq!(answer["reason"], "completed");
     assert_eq!(answer["final_text"], "done");
     kernel.dispose().await;
@@ -236,8 +247,9 @@ async fn device_cancel_uses_the_original_task_and_waits_for_terminal_confirmatio
         .mount_plugin(probe.clone(), None, None)
         .await
         .unwrap();
-    let mut client = CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into());
-    client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut client =
+        CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
+    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     *client.binding.write().unwrap() = Some(CloudBinding {
         cloud_url: format!("http://{}", listener.local_addr().unwrap()),
@@ -302,5 +314,138 @@ async fn device_cancel_uses_the_original_task_and_waits_for_terminal_confirmatio
     server.await.unwrap();
     assert_eq!(reply["cancelled"], false);
     assert_eq!(reply["stop_requested"], true);
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn cloud_turn_queries_lost_receipt_without_promoting_acceptance_to_completion() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let mut client =
+        CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
+    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *client.binding.write().unwrap() = Some(CloudBinding {
+        cloud_url: format!("http://{}", listener.local_addr().unwrap()),
+        token: "test-only".into(),
+        scope: "test".into(),
+        user_email: None,
+        tenant_id: Some("tenant".into()),
+        user_id: "alice".into(),
+        owner: ("default".into(), "local-owner".into()),
+    });
+    let server = tokio::spawn(async move {
+        let mut ids = Vec::new();
+        let mut sessions = Vec::new();
+        for first_status in ["accepted", "completed"] {
+            let mut request = Vec::new();
+            let (mut first, _) = listener.accept().await.unwrap();
+            while !request.ends_with(b"}") {
+                assert!(first.read_buf(&mut request).await.unwrap() > 0);
+            }
+            let text = std::str::from_utf8(&request).unwrap();
+            let sid = text
+                .strip_prefix("POST /api/v1/p/agistack.agent-runtime/sessions/")
+                .unwrap()
+                .split_once("/messages ")
+                .unwrap()
+                .0
+                .to_owned();
+            let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let op = body["operation_id"].as_str().unwrap();
+            ids.push(op.to_owned());
+            sessions.push(sid.clone());
+            // A 307 may replay the write at a different endpoint unless
+            // redirect handling is explicitly disabled.
+            if first_status == "completed" {
+                first
+                    .write_all(
+                        b"HTTP/1.1 307 Temporary Redirect
+Location: /second-write
+Content-Length: 0
+Connection: close
+
+",
+                    )
+                    .await
+                    .unwrap();
+            }
+            drop(first);
+            for status in [first_status, "completed"] {
+                let (mut second, _) = listener.accept().await.unwrap();
+                request.clear();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(second.read_buf(&mut request).await.unwrap() > 0);
+                }
+                let text = std::str::from_utf8(&request).unwrap();
+                assert!(text.starts_with(&format!(
+                    "GET /api/v1/p/agistack.agent-runtime/operations/{op}?session_id={sid} "
+                )));
+                let reply = json!({"session_id":sid,"operation_id":op,"status":status}).to_string();
+                second.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).as_bytes()).await.unwrap();
+            }
+        }
+        assert!(sessions.iter().all(|sid| sid == &sessions[0]));
+        assert_ne!(ids[0], ids[1]);
+    });
+    for (op, reason) in [("a", "accepted"), ("b", "completed")] {
+        client.paired_cloud_sessions.write().unwrap().clear();
+        let answer = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.proxy_turn_to_cloud(
+                &PrincipalContext::local_desktop(),
+                "local",
+                &ExecutionTarget::Cloud,
+                RemoteTurn::Dispatch {
+                    message: "same",
+                    preset_id: None,
+                    operation_id: Some(op),
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(answer["reason"], reason);
+        assert_eq!(answer["operation_id"], op);
+        assert_eq!(answer["session_id"], "local");
+        client.paired_cloud_sessions.write().unwrap().clear();
+        let query = RemoteTurn::Query {
+            operation_id: op,
+            task_id: answer["task"]["task_id"].as_str().unwrap(),
+        };
+        client.binding.write().unwrap().as_mut().unwrap().scope = "different".into();
+        assert!(client
+            .proxy_turn_to_cloud(
+                &PrincipalContext::local_desktop(),
+                "local",
+                &ExecutionTarget::Cloud,
+                query
+            )
+            .await
+            .is_err());
+        client.binding.write().unwrap().as_mut().unwrap().scope = "test".into();
+        let confirmed = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.proxy_turn_to_cloud(
+                &PrincipalContext::local_desktop(),
+                "local",
+                &ExecutionTarget::Cloud,
+                query,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(confirmed["reason"], "completed");
+        assert_eq!(confirmed["task"], answer["task"]);
+        assert!(client.paired_cloud_sessions.read().unwrap().is_empty());
+    }
+    server.await.unwrap();
     kernel.dispose().await;
 }

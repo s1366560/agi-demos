@@ -405,7 +405,7 @@ struct Starting {
 }
 #[async_trait]
 impl Ports for Starting {
-    fn ready(&self, topic: &str) -> bool {
+    fn ready(&self, _caller: &Caller, topic: &str) -> bool {
         let stage = self.online.load(Ordering::SeqCst);
         match topic {
             "llm.bot.generate" => stage >= 1,
