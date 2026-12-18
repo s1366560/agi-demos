@@ -491,6 +491,34 @@ impl Account {
             .saturating_sub(meter.ceiling.min(meter.limit / 3));
         let packed = meter.total(overhead, &ctx.to_string());
         let mut measured = packed;
+        for task in tasks {
+            let delta = meter.total(1, &task.to_string());
+            if measured.saturating_add(delta) > optional_limit {
+                break;
+            }
+            ctx["active_tasks"]
+                .as_array_mut()
+                .expect("context array")
+                .push(task);
+            measured += delta;
+        }
+        if !j.coordinator_inbox.is_empty() {
+            let inbox_json = json!(j.coordinator_inbox);
+            let delta = meter.total(1, &inbox_json.to_string());
+            if measured.saturating_add(delta) <= optional_limit {
+                ctx["coordinator_inbox"] = inbox_json;
+                measured += delta;
+            }
+        }
+        if j.depth == 0 {
+            if let Some(ledger) = self.mission_context(&j.task.conversation_id) {
+                let delta = meter.total(1, &ledger.to_string());
+                if measured.saturating_add(delta) <= optional_limit {
+                    ctx["mission_ledger"] = ledger;
+                    measured += delta;
+                }
+            }
+        }
         let mut add = |key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
@@ -508,11 +536,6 @@ impl Account {
             measured += delta;
             true
         };
-        for task in tasks {
-            if !add("active_tasks", task, false) {
-                break;
-            }
-        }
         for entry in optional.into_iter().rev() {
             if !add("updates", entry, true) {
                 break;

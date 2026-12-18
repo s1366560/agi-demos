@@ -49,6 +49,12 @@ impl Transport for AgentBridge {
     fn dependency(&self) -> Option<&'static str> {
         Some(internal::PROVIDER)
     }
+    fn journaled(&self) -> bool {
+        true
+    }
+    fn strict_journal(&self) -> bool {
+        false
+    }
     async fn list(&self, host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<Value> {
         let targets = internal::targets(host, p, None).await;
         Ok(json!({"status":"completed","text":"","targets":targets}))

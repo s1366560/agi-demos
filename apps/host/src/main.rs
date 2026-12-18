@@ -188,8 +188,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. Construct Pure Zero-Privilege HostKernel and attach scoped Host Ports.
     let kernel = HostKernel::new(cli.profile.as_str());
-    kernel.events().set_emit_spawner(|future| {
-        tokio::spawn(future);
+    let emit_permits = Arc::new(tokio::sync::Semaphore::new(256));
+    kernel.events().set_emit_spawner(move |future| {
+        let permits = Arc::clone(&emit_permits);
+        tokio::spawn(async move {
+            let _permit = permits.acquire_owned().await;
+            future.await;
+        });
     });
     let start = std::time::Instant::now();
     kernel

@@ -299,6 +299,12 @@ impl Runtime {
                     a.emit(&mut job, BotKind::Accepted, "")
                 }
                 a.save(job);
+                a.record_mission_requirement(
+                    &m.conversation_id,
+                    Some(m.message_id.clone()),
+                    &m.text,
+                    !followup,
+                );
                 a.receipts
                     .insert(m.message_id.clone(), (digest.clone(), receipt.clone()));
                 Ok(receipt)

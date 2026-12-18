@@ -46,9 +46,11 @@ optional = true
 required = [
     "event:request:host.service.bot",
     "event:publish:bot.v1.changed",
+    "event:publish:bot.v2.changed",
     "storage:journal:self",
     "storage:kv:self",
     "event:subscribe:host.plugin.activated",
+    "event:subscribe:bot.v2.event.bridge",
     "ui:view",
     "ui:client_module",
     "ui:slot:header.actions",
@@ -83,6 +85,7 @@ required = [
     "route:register:/directories",
     "route:register:/snapshot",
     "route:register:/events",
+    "route:register:/stream",
     "route:register:/status",
     "route:register:/capabilities",
     "route:register:/bots",
@@ -111,9 +114,19 @@ client_visible = false
 topic = "bot.v1.changed"
 description = "Notify subscribers after a durable Bot delivery"
 
+[[events.publishes]]
+client_visible = false
+mode = "emit"
+topic = "bot.v2.changed"
+description = "Asynchronous notification after durable Bot state updates"
+
 [[events.subscribes]]
 topic = "host.plugin.activated"
 description = "Wake pending work when a provider starts"
+
+[[events.subscribes]]
+topic = "bot.v2.event.bridge"
+description = "Receive pushed Agent and ACP bridge lifecycle events"
 
 [[routes]]
 response_mode = "unary"
@@ -290,6 +303,14 @@ path = "/events"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /events"
+
+[[routes]]
+response_mode = "sse_stream"
+method = "GET"
+path = "/stream"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /stream realtime SSE push"
 
 [[routes]]
 response_mode = "unary"

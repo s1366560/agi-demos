@@ -61,6 +61,7 @@ pub struct HarnessConfig {
     pub concurrency_safe_tools: Vec<String>,
     pub default_workspace_root: Option<std::path::PathBuf>,
     pub session_lease_ttl_ms: i64,
+    pub auto_wakeup_on_subagent_settle: bool,
 }
 
 impl Default for HarnessConfig {
@@ -103,6 +104,7 @@ impl Default for HarnessConfig {
             ],
             default_workspace_root: None,
             session_lease_ttl_ms: 30_000,
+            auto_wakeup_on_subagent_settle: false,
         }
     }
 }

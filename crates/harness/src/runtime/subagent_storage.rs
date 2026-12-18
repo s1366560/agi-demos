@@ -259,6 +259,25 @@ pub(crate) async fn deliver_parent_receipt(
     expected_tenant: Option<&str>,
     settled: &SubagentSettledEvent,
 ) {
+    deliver_parent_receipt_with_wakeup(
+        runtime,
+        parent_session_id,
+        expected_tenant,
+        settled,
+        runtime.config.auto_wakeup_on_subagent_settle,
+    )
+    .await;
+}
+
+/// Two-phase parent receipt delivery with optional automatic idle-parent wakeup
+/// so background subagent completions/errors proactively notify idle coordinators.
+pub(crate) async fn deliver_parent_receipt_with_wakeup(
+    runtime: &Arc<HarnessRuntime>,
+    parent_session_id: &str,
+    expected_tenant: Option<&str>,
+    settled: &SubagentSettledEvent,
+    auto_wakeup: bool,
+) {
     let resolved_tenant = if let Some(exp) = expected_tenant {
         if runtime
             .verify_session_tenant(parent_session_id, exp)
@@ -310,11 +329,14 @@ pub(crate) async fn deliver_parent_receipt(
         return;
     }
     let state_rx = slot.inbox_state_tx.subscribe();
-    let my_seq = slot.inbox.push(
-        InboxTarget::NextTurn,
-        receipt,
-        Some(resolved_tenant.clone()),
-    );
+    let target = if auto_wakeup {
+        InboxTarget::NextStep
+    } else {
+        InboxTarget::NextTurn
+    };
+    let my_seq = slot
+        .inbox
+        .push(target, receipt, Some(resolved_tenant.clone()));
     std::sync::atomic::fence(Ordering::SeqCst);
 
     let had_next_step = runtime
@@ -323,13 +345,15 @@ pub(crate) async fn deliver_parent_receipt(
             parent_session_id,
             expected_tenant,
             &resolved_tenant,
-            (InboxTarget::NextTurn, my_seq),
+            (target, my_seq),
             state_rx,
         )
         .await
         .unwrap_or(false);
 
-    if had_next_step && !slot.is_deleted() && !slot.has_pending_delete_for_tenant(&resolved_tenant)
+    if (had_next_step || auto_wakeup)
+        && !slot.is_deleted()
+        && !slot.has_pending_delete_for_tenant(&resolved_tenant)
     {
         runtime.schedule_idle_wakeup(
             &slot,

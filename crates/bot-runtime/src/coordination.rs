@@ -108,6 +108,68 @@ impl Account {
                     self.finish(&mut parent, BotState::Cancelled, "");
                 }
             }
+            _ if !parent.task.state.terminal() => {
+                parent.record(
+                    context::Kind::Peer,
+                    Some(child.task.task_id.clone()),
+                    format!(
+                        "{} ({}) {:?}: {}",
+                        child.task.target,
+                        child.task.task_id,
+                        state,
+                        clip(text, 12000)
+                    ),
+                );
+                let payload = match state {
+                    BotState::Completed => BotEventPayload::TaskCompleted {
+                        result: clip(text, 12000),
+                        evidence: child.task.evidence.clone(),
+                        changes: child.task.changes.clone(),
+                        tokens: child.task.tokens,
+                    },
+                    BotState::Failed => BotEventPayload::TaskFailed {
+                        code: String::new(),
+                        message: clip(text, 12000),
+                        retryable: !child.task.side_effects_possible.unwrap_or(false),
+                        side_effects_possible: child.task.side_effects_possible.unwrap_or(false),
+                    },
+                    BotState::Cancelled => BotEventPayload::TaskCancelled {
+                        reason: clip(text, 12000),
+                    },
+                    BotState::WaitingInput => BotEventPayload::TaskInputRequired {
+                        question_id: child.task.task_id.clone(),
+                        prompt: clip(text, 12000),
+                    },
+                    BotState::WaitingApproval => BotEventPayload::TaskApprovalRequired {
+                        approval_id: child.task.approval_id.clone().unwrap_or_default(),
+                        text: clip(text, 12000),
+                        approval: child.task.approval.clone(),
+                        changes: child.task.changes.clone(),
+                    },
+                    _ => BotEventPayload::TaskOrphaned {
+                        reason: clip(text, 12000),
+                        last_heartbeat_ms: child.task.last_heartbeat_ms,
+                        side_effects_possible: child.task.side_effects_possible.unwrap_or(true),
+                    },
+                };
+                parent.enqueue_coordinator_event(BotDomainEvent {
+                    event_id: super::id(),
+                    seq: self.seq,
+                    idempotency_key: format!(
+                        "wake:{}:{:?}:{}",
+                        child.task.task_id, state, child.seq
+                    ),
+                    correlation_id: child.task.root_task_id.clone(),
+                    causation_id: Some(child.task.task_id.clone()),
+                    conversation_id: child.task.conversation_id.clone(),
+                    task_id: child.task.task_id.clone(),
+                    parent_task_id: child.task.parent_task_id.clone(),
+                    target: child.task.target.clone(),
+                    source: child.task.target.clone(),
+                    timestamp_ms: now(),
+                    payload,
+                });
+            }
             _ => {
                 self.jobs.insert(id.clone(), parent);
                 return;
@@ -184,8 +246,165 @@ impl Account {
                     self.save(child);
                 }
             }
+            Some("spawn_child") => {
+                let target = d["target"].as_str().ok_or("missing target")?;
+                let objective = d["objective"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| (!text.trim().is_empty()).then_some(text))
+                    .ok_or("missing objective")?;
+                let mut child = self.prepare_child(j, target, objective.to_string())?;
+                self.emit(&mut child, BotKind::Delegate, objective);
+                j.reviews.insert(
+                    child.task.task_id.clone(),
+                    review::Review::new(&child, true, j.context.revision),
+                );
+                let child_id = child.task.task_id.clone();
+                self.save(child);
+                self.record_mission_decision(
+                    &j.task.conversation_id,
+                    format!("spawn_child {child_id} -> {target}"),
+                );
+                if !text.trim().is_empty() && d["objective"].is_string() {
+                    self.progress(j, text, true);
+                }
+            }
+            Some("cancel_child") => {
+                let id = d["task_id"].as_str().ok_or("missing task")?;
+                let owned = self.jobs.get(id).is_some_and(|x| {
+                    x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                        && !x.task.state.terminal()
+                });
+                if !owned {
+                    return Err("unrelated or already terminal child".into());
+                }
+                self.cancel(id);
+                self.record_mission_decision(&j.task.conversation_id, format!("cancel_child {id}"));
+                if !text.trim().is_empty() {
+                    self.progress(j, text, true);
+                }
+            }
+            Some("cancel_and_redelegate") => {
+                let old_id = d["task_id"].as_str().ok_or("missing task")?;
+                let old = self
+                    .jobs
+                    .get(old_id)
+                    .filter(|x| x.task.parent_task_id.as_ref() == Some(&j.task.task_id))
+                    .ok_or("unrelated child")?
+                    .clone();
+                let target = d["target"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&old.task.target)
+                    .to_string();
+                let objective = d["objective"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&old.task.objective)
+                    .to_string();
+                if !old.task.state.terminal() {
+                    self.cancel(old_id);
+                }
+                let mut replacement = self.prepare_child(j, &target, objective.clone())?;
+                replacement.task.retry_of = Some(old_id.to_string());
+                self.emit(&mut replacement, BotKind::Delegate, &objective);
+                j.reviews.insert(
+                    replacement.task.task_id.clone(),
+                    review::Review::new(&replacement, true, j.context.revision),
+                );
+                let new_id = replacement.task.task_id.clone();
+                self.save(replacement);
+                self.record_mission_decision(
+                    &j.task.conversation_id,
+                    format!("cancel_and_redelegate {old_id} -> {new_id} ({target})"),
+                );
+                if !text.trim().is_empty() {
+                    self.progress(j, text, true);
+                }
+            }
+            Some("retry_child") => {
+                const MAX_AUTO_RETRIES: u32 = 2;
+                let old_id = d["task_id"].as_str().ok_or("missing task")?;
+                let old = self
+                    .jobs
+                    .get(old_id)
+                    .filter(|x| x.task.parent_task_id.as_ref() == Some(&j.task.task_id))
+                    .ok_or("unrelated child")?
+                    .clone();
+                if !matches!(old.task.state, BotState::Failed | BotState::Unknown) {
+                    return Err("child is not in a retryable state".into());
+                }
+                if old.task.side_effects_possible == Some(true) {
+                    return Err("child may have side effects; human confirmation required".into());
+                }
+                let next_retry = old.task.retry_count.unwrap_or(0).saturating_add(1);
+                if next_retry > MAX_AUTO_RETRIES {
+                    return Err("retry budget exhausted".into());
+                }
+                let target = d["target"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&old.task.target)
+                    .to_string();
+                let objective = d["objective"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&old.task.objective)
+                    .to_string();
+                let mut replacement = self.prepare_child(j, &target, objective.clone())?;
+                replacement.task.retry_of = Some(old_id.to_string());
+                replacement.task.retry_count = Some(next_retry);
+                self.emit(&mut replacement, BotKind::Delegate, &objective);
+                j.reviews.insert(
+                    replacement.task.task_id.clone(),
+                    review::Review::new(&replacement, true, j.context.revision),
+                );
+                let new_id = replacement.task.task_id.clone();
+                self.save(replacement);
+                if let Some(prev) = self.jobs.get_mut(old_id) {
+                    prev.task.successor_id = Some(new_id.clone());
+                    if prev.task.state == BotState::Unknown {
+                        prev.task.state = BotState::Failed;
+                    }
+                }
+                self.record_mission_decision(
+                    &j.task.conversation_id,
+                    format!("retry_child {old_id} -> {new_id} (attempt {next_retry})"),
+                );
+                if !text.trim().is_empty() {
+                    self.progress(j, text, true);
+                }
+            }
+            Some("answer_child") if !text.trim().is_empty() && text.len() <= 65536 => {
+                let child_id = d["task_id"].as_str().ok_or("missing task")?;
+                let mut child = self
+                    .jobs
+                    .get(child_id)
+                    .filter(|x| {
+                        x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                            && x.task.target.starts_with("bot:")
+                            && x.task.state == BotState::WaitingInput
+                    })
+                    .ok_or("child is not waiting for input")?
+                    .clone();
+                self.append_from(&mut child, text, None)?;
+                let recipient = child.task.target.clone();
+                self.event(
+                    &mut child,
+                    BotKind::Message,
+                    text,
+                    &j.task.target,
+                    &recipient,
+                );
+                self.save(child);
+                self.record_mission_decision(
+                    &j.task.conversation_id,
+                    format!("answer_child {child_id}"),
+                );
+            }
             _ => return Err("invalid observation".into()),
         }
+        j.coordinator_inbox.clear();
         j.pending_supplement = false;
         j.set(BotState::WaitingChildren, Phase::Idle);
         Ok(())

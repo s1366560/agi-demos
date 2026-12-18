@@ -48,11 +48,33 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
 
 pub(super) fn contract(observe: bool, direct: bool) -> Value {
     if observe {
-        return json!({"name":"bot_decide","description":"Assess this change without ending the request.",
-            "parameters":{"type":"object","required":["action","text"],"properties":{
-                "action":{"type":"string","enum":["wait","update","steer"]},
-                "task_id":{"type":"string"},
-                "text":{"type":"string","description":"For steer, copy an exact relevant substring of requirements[].text with source=user at the current revision. Preserve punctuation and spacing. Do not rephrase or add a prefix."}}}});
+        return json!({
+            "name": "bot_decide",
+            "description": "Coordinate active child tasks and respond to the user without interrupting ongoing work.",
+            "parameters": {
+                "type": "object",
+                "required": ["action", "text"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "wait",
+                            "update",
+                            "steer",
+                            "spawn_child",
+                            "cancel_child",
+                            "cancel_and_redelegate",
+                            "retry_child",
+                            "answer_child"
+                        ]
+                    },
+                    "task_id": {"type": "string"},
+                    "target": {"type": "string", "description": "Required for spawn_child or optional replacement target for retry_child/cancel_and_redelegate."},
+                    "objective": {"type": "string", "description": "Required for spawn_child or cancel_and_redelegate."},
+                    "text": {"type": "string", "description": "For steer, copy an exact relevant substring of requirements[].text with source=user at the current revision. Preserve punctuation and spacing. Do not rephrase or add a prefix. For update/answer_child, provide the message."}
+                }
+            }
+        });
     }
     if direct {
         // Only a final answer needs verification. Let decide() retain an

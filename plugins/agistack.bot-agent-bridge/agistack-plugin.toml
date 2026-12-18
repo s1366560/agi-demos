@@ -39,6 +39,8 @@ required = [
     "event:request:agent.command.steer_private",
     "event:request:agent.command.resolve_approval",
     "event:request:agent.command.cancel",
+    "event:publish:bot.v2.event.bridge",
+    "storage:journal:self",
     "storage:kv:self",
 ]
 optional = []
@@ -46,8 +48,13 @@ declares = []
 
 [events]
 metadata_only_topics = ["*"]
-publishes = []
 intercepts = []
+
+[[events.publishes]]
+client_visible = false
+mode = "emit"
+topic = "bot.v2.event.bridge"
+description = "Push durable delegation lifecycle events to the Bot coordinator"
 
 [[events.subscribes]]
 topic = "host.plugin.deactivated"

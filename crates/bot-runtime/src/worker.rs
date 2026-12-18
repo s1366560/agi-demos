@@ -70,7 +70,7 @@ impl Job {
 
     // A remote peer can disconnect while its card is displayed. A local
     // proposal instead remains suspended until the user approves a specific file.
-    fn awaiting_peer(&self) -> bool {
+    pub(super) fn awaiting_peer(&self) -> bool {
         self.task.state == BotState::WaitingApproval
             && self.external()
             && self.task.changes.is_none()
@@ -81,7 +81,7 @@ impl Job {
         self.awaiting_peer()
             || (self.phase != Phase::Idle && self.task.state != BotState::WaitingApproval)
     }
-    fn stopping(&self) -> bool {
+    pub(super) fn stopping(&self) -> bool {
         self.task.state == BotState::Cancelling
             || matches!(&self.phase,Phase::Bridge(a) if a=="cancel")
     }
@@ -93,6 +93,7 @@ impl Job {
             || self.awaiting_peer()
             || self.phase == Phase::Observe
             || self.can_route_control()
+            || (self.depth == 0 && self.steps == 0 && self.phase == Phase::Decide)
             || matches!(&self.phase,Phase::Bridge(a) if matches!(a.as_str(),"approve"|"deny"|"steer"))
     }
 
@@ -359,7 +360,11 @@ impl Account {
                 self.progress(j, text, false);
                 let next = if j.prepare_steer() { "steer" } else { "poll" };
                 j.set(BotState::Running, Phase::Bridge(next.into()));
-                j.due += 500;
+                j.due += if next == "poll" && j.has_recent_heartbeat(now()) {
+                    5_000
+                } else {
+                    500
+                };
             }
             _ => self.finish(
                 j,
@@ -541,7 +546,8 @@ impl Runtime {
         let instance = self.store.shared_scheduling().then(id);
         let mut workers = JoinSet::new();
         const EXECUTION: usize = 64;
-        const CAPACITY: usize = EXECUTION + 8;
+        const INTERACTIVE_RESERVE: usize = 16;
+        const CAPACITY: usize = EXECUTION + INTERACTIVE_RESERVE;
         let startup = tokio::time::Instant::now();
         let mut cursor = None;
         let mut page = Vec::new().into_iter();
