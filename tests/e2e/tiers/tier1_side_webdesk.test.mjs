@@ -138,7 +138,7 @@ test('T1-SIDE-03: agistack-browser-mcp NDJSON stdio with Mock Bridge WS server v
   }
 });
 
-test('T1-SIDE-04: agistack-cua-mcp NDJSON stdio initialize and 29 annotated tools (8 read-only, 21 mutating)', async (t) => {
+test('T1-SIDE-04: agistack-cua-mcp NDJSON stdio initialize and 3 DSH annotated tools', async (t) => {
   const binPath = assertBinaryExists('cua-mcp');
   const client = new McpStdioClient({ command: binPath, args: [] });
   t.after(() => client.close());
@@ -149,16 +149,15 @@ test('T1-SIDE-04: agistack-cua-mcp NDJSON stdio initialize and 29 annotated tool
 
   const toolsResp = await client.listTools();
   const tools = toolsResp.result.tools;
-  assert.equal(tools.length, 29, `Expected 29 CUA tools, got ${tools.length}`);
+  assert.equal(tools.length, 3, `Expected 3 DSH CUA tools, got ${tools.length}`);
 
-  const readOnlyTools = tools.filter(
-    (tool) => tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false,
-  );
-  const mutatingTools = tools.filter(
-    (tool) => tool.annotations?.readOnlyHint === false && tool.annotations?.destructiveHint === true,
-  );
-  assert.equal(readOnlyTools.length, 8, `Expected 8 read-only CUA tools, got ${readOnlyTools.length}`);
-  assert.equal(mutatingTools.length, 21, `Expected 21 mutating CUA tools, got ${mutatingTools.length}`);
+  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+  assert.equal(byName.cua_get_api_reference?.annotations?.readOnlyHint, true);
+  assert.equal(byName.cua_get_api_reference?.annotations?.destructiveHint, false);
+  assert.equal(byName.cua_run_code?.annotations?.readOnlyHint, false);
+  assert.equal(byName.cua_run_code?.annotations?.destructiveHint, true);
+  assert.equal(byName.cua_reset?.annotations?.readOnlyHint, false);
+  assert.equal(byName.cua_reset?.annotations?.destructiveHint, false);
 
   for (const tool of tools) {
     assert.ok(typeof tool.description === 'string' && tool.description.length > 0);

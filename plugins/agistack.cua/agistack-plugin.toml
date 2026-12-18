@@ -1,12 +1,19 @@
 schema_version = "2.1"
 id = "agistack.cua"
-name = "Desktop Computer-Use Automation (MCP Sidecar)"
-version = "0.2.1"
-description = "Optional out-of-process MCP stdio sidecar (`agistack-cua-mcp`) for native Desktop Computer-Use."
+name = "Desktop Computer Use"
+version = "0.3.0"
+description = "DeepSeek Harness-aligned Desktop Computer Use: object-oriented QuickJS-NG PTC API (`cua_run_code`), durable per-app consent, OS permission controls, and operation event hooks."
 category = "automation"
-keywords = ["cua", "desktop", "automation", "mcp"]
+keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]
 listed_by_default = true
-provides = ["capability:cua"]
+dependencies = []
+provides = [
+    "capability:cua",
+    "tool:cua",
+    "tool:cua_run_code",
+    "tool:cua_reset",
+    "tool:cua_get_api_reference",
+]
 projections = []
 
 [compatibility]
@@ -14,49 +21,158 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
-kind = "mcp"
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []
-
-[[runtime.mcp_servers]]
-name = "agistack_cua"
-transport = "stdio"
-sidecar_bin = "agistack-cua-mcp"
-sidecar_setting = "sidecar_bin"
-enabled = true
-
-[[runtime.mcp_servers.args_from_settings]]
-flag = "--helper-bin"
-setting = "helper_bin"
+mcp_servers = []
 
 [runtime.limits]
 
-[[dependencies]]
-target = "agistack.mcp"
-optional = false
-
 [permissions]
 required = [
-    "event:request:mcp.server.connect",
-    "event:request:mcp.server.status",
-    "event:request:mcp.server.disconnect",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.cua",
+    "event:handle:tools.invoke.cua_run_code",
+    "event:handle:tools.invoke.cua_reset",
+    "event:handle:tools.invoke.cua_get_api_reference",
+    "event:publish:cua.operation.submit",
+    "event:publish:cua.operation.prepare",
+    "event:request:host.service.cua",
     "route:register:/status",
+    "route:register:/access/system",
+    "route:register:/access/applications",
+    "route:register:/access/icons",
+    "route:register:/access/system-input",
+    "route:register:/access/request-permission",
+    "route:register:/access/open-settings",
+    "route:register:/access/revoke",
+    "route:register:/access/retry-approval",
+    "route:register:/reset",
+    "ui:client_module",
+    "ui:view",
 ]
 optional = []
-declares = []
+
+[[permissions.declares]]
+id = "agistack.cua:manage"
+description = "Manage Computer Use system input policy, permissions, and saved application grants"
+default_roles = ["owner", "admin"]
 
 [events]
-publishes = []
 subscribes = []
-handles = []
-intercepts = []
+
+[[events.publishes]]
+topic = "cua.operation.submit"
+description = "Published when a validated CUA operation is submitted after consent"
+
+[[events.publishes]]
+topic = "cua.operation.prepare"
+description = "Published immediately before a CUA operation executes on the native provider"
+
+[[events.handles]]
+topic = "tools.invoke.cua"
+description = "Execute a structured DSH Computer Use operation"
+
+[[events.handles]]
+topic = "tools.invoke.cua_run_code"
+description = "Execute an async JavaScript program with the preinstalled global `cua` object API"
+
+[[events.handles]]
+topic = "tools.invoke.cua_reset"
+description = "Reset retained session handles and release held inputs"
+
+[[events.handles]]
+topic = "tools.invoke.cua_get_api_reference"
+description = "Return the capability-aware Computer Use object API reference"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 26
+description = "Advertise DSH Computer Use tools (cua_run_code, cua, cua_reset, cua_get_api_reference)"
 
 [[routes]]
 response_mode = "unary"
 method = "GET"
 path = "/status"
 auth = "required"
-description = "Inspect desktop CUA MCP sidecar status"
+description = "Inspect desktop Computer Use provider status and policy"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/access/system"
+auth = "required"
+description = "Inspect OS-level Accessibility, Screen Recording, or Windows desktop permissions"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/access/applications"
+auth = "required"
+description = "List saved Always-allow and Always-deny application permissions"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/access/icons"
+auth = "required"
+description = "Load native application icons for saved grants and refusals"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/access/system-input"
+auth = "required"
+description = "Read system mouse/keyboard input policy"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/access/system-input"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Update system mouse/keyboard input policy"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/access/request-permission"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Request an OS-level system permission through the native provider"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/access/open-settings"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Open the OS privacy settings pane for a system permission"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/access/revoke"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Revoke a saved Always-allow application grant"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/access/retry-approval"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Clear a saved Always-deny refusal so future selections prompt again"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/reset"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Reset session handles and release held inputs"
 
 [settings]
 placement = "plugin"
@@ -68,24 +184,40 @@ secret_fields = []
 type = "object"
 
 [settings.schema.properties.helper_bin]
-title = "CUA Helper Binary Path (Optional)"
+title = "Native CUA Helper Binary Path (Optional)"
 type = "string"
 
-[settings.schema.properties.sidecar_bin]
-title = "agistack-cua-mcp Binary Path (Optional)"
-type = "string"
+[settings.schema.properties.system_input_blocked]
+title = "Block System Mouse and Keyboard Input"
+type = "boolean"
+
+[settings.schema.properties.max_click_hold_ms]
+title = "Maximum Click Hold Duration (ms)"
+type = "integer"
 
 [settings.defaults]
 helper_bin = ""
-sidecar_bin = ""
+system_input_blocked = true
+max_click_hold_ms = 5000
 
 [settings.ui_schema]
-search_keywords = "电脑操作 辅助程序"
+search_keywords = "电脑操作 辅助程序 computer use"
 
 [ui]
-views = []
 slots = []
 commands = []
 external_imports = []
 
+[[ui.views]]
+id = "computer-use"
+title = "Computer Use"
+description = "Manage desktop permissions, system input policy, and saved application grants"
+icon = "monitor"
+nav_group = "workspace"
+order = 68
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
 [assets]
+ui_dir = "ui"

@@ -12,6 +12,7 @@ license.workspace = true
 # tool is Mutate and consumes a permission grant like the other mutating hosts.
 [dependencies]
 agistack-core = { path = "../core" }
+agistack-cua-contracts = { path = "../../plugins/agistack.cua/contracts" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

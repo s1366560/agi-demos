@@ -231,8 +231,8 @@ test('T1-MICRO-02: GET /api/v1/plugins exposes explicit dependency_edges across 
     'Expected agistack.browser manifest to declare dependency on agistack.mcp',
   );
   assert.ok(
-    byId['agistack.cua']?.dependencies?.includes('agistack.mcp'),
-    'Expected agistack.cua manifest to declare dependency on agistack.mcp',
+    byId['agistack.cua']?.runtime_kind === 'wasm_module' || byId['agistack.cua']?.provides?.includes('tool:cua_run_code'),
+    'Expected agistack.cua manifest to be a DSH wasm_module plugin providing tool:cua_run_code',
   );
 });
 

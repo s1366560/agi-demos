@@ -1,6 +1,7 @@
 //! Bind platform resources to scoped, separately activated guest services.
 use std::sync::Arc;
 
+use agistack_cua_plugin::CuaFactory;
 use agistack_mcp_plugin::McpClientFactory;
 use agistack_memory_graph_plugin::MemoryGraphFactory;
 use agistack_plugins::PluginManager;
@@ -25,6 +26,13 @@ pub(super) fn register(manager: &Arc<PluginManager>, input: &PackagedPluginsInpu
     kernel.register_guest_service(
         "ptc-wasm",
         Arc::new(PtcWasmFactory::new(input.ptc_runtime.clone())),
+    );
+    kernel.register_guest_service(
+        "cua",
+        Arc::new(CuaFactory::new(
+            input.data_dir.join("cua_permissions.json"),
+            input.ptc_runtime.clone(),
+        )),
     );
     kernel.register_guest_service(
         "mcp",

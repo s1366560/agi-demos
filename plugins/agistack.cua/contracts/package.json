@@ -1,0 +1,14 @@
+{
+  "name": "@agistack/cua-contracts",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    "./*": {
+      "types": "./src/generated/*.ts"
+    },
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
+    }
+  }
+}

@@ -1,7 +1,15 @@
 {
   "meta": {
-    "title": "桌面计算机操控自动化 (MCP Sidecar)",
-    "description": "独立进程 MCP stdio 辅助服务（agistack-cua-mcp），用于原生桌面计算机操控自动化。"
+    "title": "桌面电脑操作 (Computer Use)",
+    "description": "参考 DeepSeek Harness 重构的桌面电脑操作插件：基于 QuickJS-NG 的面向对象 PTC API（cua_run_code）、持久化应用授权、系统权限管理与操作事件钩子。"
   },
-  "ui": {}
+  "settings": {
+    "helper_bin": "原生 CUA Helper 二进制路径（可选）",
+    "system_input_blocked": "禁止使用系统键鼠输入",
+    "max_click_hold_ms": "最大点击按住时长（毫秒）"
+  },
+  "ui": {
+    "title": "电脑操作",
+    "subtitle": "查看操作系统权限、控制系统键鼠输入策略，并管理已保存的应用授权记录。"
+  }
 }

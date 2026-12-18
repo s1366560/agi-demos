@@ -53,21 +53,18 @@ test('T2-SIDE-01: agistack-execd rejects workspace path traversal and symlink es
   );
 });
 
-test('T2-SIDE-02: agistack-cua-mcp rejects forbidden target Keychain Access with cua_target_forbidden', async (t) => {
+test('T2-SIDE-02: agistack-cua-mcp rejects forbidden target Keychain Access with APP_TARGET_FORBIDDEN', async (t) => {
   const binPath = assertBinaryExists('cua-mcp');
   const client = new McpStdioClient({ command: binPath, args: [] });
   t.after(() => client.close());
   await client.initialize();
 
-  const res = await client.callTool('computer_get_app_state', { app: 'Keychain Access' });
+  const res = await client.callTool('cua_run_code', {
+    code: 'return await tools.cua({ method: "getApp", params: { selector: "Keychain Access" } });',
+  });
   assert.equal(res.result.isError, true);
   const text = res.result.content[0].text;
-  assert.match(text, /cua_target_forbidden/i);
-  assert.equal(
-    text.includes('cua_session_required'),
-    false,
-    'CuaCallContext must be initialized (must not fail with cua_session_required)',
-  );
+  assert.match(text, /APP_TARGET_FORBIDDEN/i);
 });
 
 test('T2-SIDE-03: agistack-browser-mcp exits non-zero cleanly when pointed at a closed loopback bridge URL', async (t) => {

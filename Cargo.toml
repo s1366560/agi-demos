@@ -11,6 +11,7 @@ members = [
     "plugins/agistack.bot-agent-bridge/backend",
     "plugins/agistack.browser/backend",
     "plugins/agistack.cua/backend",
+    "plugins/agistack.cua/contracts",
     "plugins/agistack.deliverables/backend",
     "plugins/agistack.deliverables/contracts",
     "plugins/agistack.dev-workspace/backend",
