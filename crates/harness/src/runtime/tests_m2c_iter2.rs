@@ -33,13 +33,8 @@ async fn post_turn_steer_straggler_during_flush_persists_and_triggers_idle_wakeu
         flush_release: Arc<Notify>,
     }
 
-    #[async_trait]
-    impl SessionPersistencePort for DelayedFlushPersistence {
-        async fn append_events(
-            &self,
-            session_id: &str,
-            events: &[SessionEventEnvelope],
-        ) -> CoreResult<()> {
+    impl DelayedFlushPersistence {
+        async fn pause_at_turn_end(&self, events: &[SessionEventEnvelope]) {
             if events
                 .iter()
                 .any(|e| matches!(e.payload, SessionEventPayload::TurnEnd { .. }))
@@ -49,6 +44,17 @@ async fn post_turn_steer_straggler_during_flush_persists_and_triggers_idle_wakeu
                 self.flush_entered.notify_one();
                 resume.await;
             }
+        }
+    }
+
+    #[async_trait]
+    impl SessionPersistencePort for DelayedFlushPersistence {
+        async fn append_events(
+            &self,
+            session_id: &str,
+            events: &[SessionEventEnvelope],
+        ) -> CoreResult<()> {
+            self.pause_at_turn_end(events).await;
             self.inner.append_events(session_id, events).await
         }
 
@@ -58,15 +64,7 @@ async fn post_turn_steer_straggler_during_flush_persists_and_triggers_idle_wakeu
             expected_tenant: &str,
             events: &[SessionEventEnvelope],
         ) -> CoreResult<()> {
-            if events
-                .iter()
-                .any(|e| matches!(e.payload, SessionEventPayload::TurnEnd { .. }))
-                && self.delay_armed.swap(false, Ordering::SeqCst)
-            {
-                let resume = self.flush_release.notified();
-                self.flush_entered.notify_one();
-                resume.await;
-            }
+            self.pause_at_turn_end(events).await;
             self.inner
                 .append_events_for_tenant(session_id, expected_tenant, events)
                 .await
