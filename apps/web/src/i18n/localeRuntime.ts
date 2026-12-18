@@ -222,6 +222,7 @@ export class LocaleRuntime {
   private syncDocumentLanguage(): void {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = this.snapshot.active;
+      document.title = this.translate('shell.windowTitle');
     }
     if (typeof window !== 'undefined' && window.agistackDesktop?.setLocale) {
       void window.agistackDesktop.setLocale(this.snapshot.active).catch(() => {});

@@ -1,0 +1,58 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { PluginInstalledTab } from './PluginInstalledTab';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
+import { localeRuntime } from '@/i18n/localeRuntime';
+
+const plugin: InstalledPluginDto = {
+  id: 'demo.metrics', name: 'Metrics', description: 'Text metrics', version: '1.0.0',
+  kind: 'wasm_module', source: 'local:/tmp/demo.agipkg', state: 'active',
+  enabled: true, listed_by_default: true, can_uninstall: true, last_error: null,
+  provides: [], dependencies: [], dependents: ['demo.client'], tools: [],
+  permissions_required: [], permissions_granted: [], declared_permissions: [],
+  routes: [], ui_views: [], ui_slots: [], ui_commands: [],
+  settings_scope: 'tenant', config_schema: null, ui_schema: {}, secret_fields: [], config: {},
+  compatibility: {
+    state: 'compatible', host_api_version: '0.2.0', required_engine: null,
+    current_platform: 'macos', reason: null,
+  },
+};
+
+afterEach(() => {
+  act(() => localeRuntime.setLocale('en'));
+});
+
+it('translates installed plugin controls without losing a pending permission grant', async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  render(
+    <PluginInstalledTab
+      plugins={[plugin]}
+      access={{ can_manage_plugins: true, can_manage_grants: true }}
+      patchRevision={9}
+      onToggle={vi.fn()}
+      onUpdatePermissions={save}
+      onUpdate={vi.fn()}
+      onCheckUpdates={vi.fn()}
+      onUninstall={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText('Compiled WASM (1)'));
+  fireEvent.click(screen.getByText('Metrics'));
+  fireEvent.click(screen.getByText('Advanced'));
+  fireEvent.click(screen.getByText('Permissions'));
+  const grant = 'events.publish:demo.*';
+  fireEvent.change(screen.getByLabelText('Add capability grant for demo.metrics'), { target: { value: grant } });
+  act(() => localeRuntime.setLocale('zh-CN'));
+
+  expect(screen.getByText('编译型 WASM（1）')).toBeVisible();
+  expect(screen.getByText('检查更新')).toBeVisible();
+  expect(screen.getByText('运行中')).toBeVisible();
+  expect(screen.getByText('级联停用（1）')).toHaveAttribute('title', '停用此插件及依赖它的 1 个插件');
+  expect(screen.getByText(/本地：\/tmp\/demo\.agipkg/)).toBeVisible();
+  expect(screen.getByText('卸载')).toBeVisible();
+  expect(screen.getByLabelText('为 demo.metrics 添加权限')).toHaveValue(grant);
+  fireEvent.click(screen.getByText('添加'));
+  await act(async () => { fireEvent.click(screen.getByText('保存权限')); });
+  expect(save).toHaveBeenCalledWith(plugin.id, [grant], 9);
+});

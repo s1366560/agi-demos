@@ -67,6 +67,23 @@ describe('host-configured local market', () => {
     expect(hostApiClient.listMarketPacks).not.toHaveBeenCalled();
   });
 
+  it('keeps a local filter reset offline and prevents searches during a local rescan', async () => {
+    let reject!: (reason: Error) => void;
+    vi.spyOn(hostApiClient, 'refreshMarketIndexes').mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await openMarket();
+    const input = screen.getByRole('searchbox');
+    fireEvent.change(input, { target: { value: 'local' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset' }));
+    await waitFor(() => expect(screen.getByTestId('local-market-refresh')).toBeEnabled());
+    expect(hostApiClient.searchPluginMarket).toHaveBeenLastCalledWith(expect.objectContaining({ index_id: local.id }));
+    fireEvent.click(screen.getByTestId('local-market-refresh'));
+    expect(input).toBeDisabled();
+    await act(async () => reject(new Error('Rescan failed')));
+    expect(screen.queryByTestId(`market-card-${item.id}`)).toBeNull();
+    expect(input).toBeEnabled();
+    expect(hostApiClient.listMarketPacks).not.toHaveBeenCalled();
+  });
+
   it('removes stale local actions when a rescan fails and allows retry', async () => {
     vi.spyOn(hostApiClient, 'refreshMarketIndexes').mockRejectedValueOnce(new Error('Local rescan failed'))
       .mockResolvedValue([{ id: local.id, name: local.name, item_count: 1, ok: true,

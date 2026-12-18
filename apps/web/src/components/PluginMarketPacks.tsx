@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Download, Layers, Loader2 } from 'lucide-react';
 
+import { pluginKindLabel } from './pluginLabels';
+import { catalogDefault } from '@/i18n/dictionaries/pluginMarket';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
@@ -17,6 +19,7 @@ export function PluginMarketPacks({
   onBatchInstall,
 }: PluginMarketPacksProps): React.JSX.Element | null {
   const { t } = useI18n();
+  const packName = (pack: MarketPackSummaryDto) => catalogDefault(t, `pack.${pack.id}.name`, pack.name);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
   const [preview, setPreviewPack] = useState<{
     pack: MarketPackSummaryDto;
@@ -58,7 +61,7 @@ export function PluginMarketPacks({
   };
 
   return (
-    <div style={{ marginBottom: 16 }} data-testid="market-starter-packs">
+    <div data-testid="market-starter-packs">
       <div
         style={{
           display: 'flex',
@@ -76,8 +79,8 @@ export function PluginMarketPacks({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))',
-          gap: 10,
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(232px, 100%), 1fr))',
+          gap: 12,
         }}
       >
         {packs.map((pack) => {
@@ -106,12 +109,14 @@ export function PluginMarketPacks({
                     marginBottom: 4,
                   }}
                 >
-                  <strong style={{ fontSize: 13 }}>{pack.name}</strong>
+                  <strong style={{ fontSize: 13 }}>{packName(pack)}</strong>
                   <span className="badge" style={{ fontSize: 11 }}>
                     {pack.installed_count}/{pack.total_count}
                   </span>
                 </div>
-                <p style={{ fontSize: 12, opacity: 0.78, margin: 0 }}>{pack.description}</p>
+                <p style={{ fontSize: 12, opacity: 0.78, margin: 0 }}>
+                  {catalogDefault(t, `pack.${pack.id}.description`, pack.description)}
+                </p>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -147,7 +152,7 @@ export function PluginMarketPacks({
           style={{ marginTop: 10, borderColor: 'var(--accent)' }}
         >
           <div style={{ fontWeight: 600, marginBottom: 6 }}>
-            {t('plugin.packReview', { name: previewPack.pack.name, count: previewPack.plan.to_install_count })}
+            {t('plugin.packReview', { name: packName(previewPack.pack), count: previewPack.plan.to_install_count })}
           </div>
           {incomplete && <div role="alert" style={{ overflowWrap: 'anywhere' }}>
             {previewPack.plan.unresolved.length
@@ -157,7 +162,7 @@ export function PluginMarketPacks({
           <ol style={{ paddingLeft: 20, marginBottom: 10, overflowWrap: 'anywhere' }}>
             {previewPack.plan.steps.map(step => (
               <li key={step.plugin_id}>
-                <code>{step.plugin_id}@{step.version}</code> · {step.runtime_kind}
+                <code>{step.plugin_id}@{step.version}</code> · {pluginKindLabel(t, step.runtime_kind)}
                 {step.already_installed && <span className="badge">{t('plugin.installed')}</span>}
                 {!step.official && !step.already_installed && <span className="badge">{t('plugin.packOther')}</span>}
                 {step.required_by.length > 0 && <div>{t('plugin.packRequired', { ids: step.required_by.join(', ') })}</div>}

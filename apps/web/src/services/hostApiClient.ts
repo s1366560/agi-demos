@@ -339,7 +339,7 @@ export const hostApiClient = {
   refreshMarketIndexes: (indexId?: string): Promise<MarketIndexRefreshResultDto[]> =>
     requestJson<MarketIndexRefreshResultDto[]>(`${API_BASE}/plugins/market/indexes/refresh`, {
       method: 'POST',
-      ...(indexId ? { body: JSON.stringify({ index_id: indexId }) } : {}),
+      body: JSON.stringify({ index_id: indexId }),
     }),
 
   searchPluginMarket: (opts?: {
