@@ -59,53 +59,12 @@ while True:
     sys.stdout.buffer.flush()
 `);
   }
-  function helper(version) {
-    return file('recorder-'+version, prelude+String.raw`
-import hmac,hashlib,struct
-version = ${literal(version)}
-reader = sys.stdin.buffer
-while True:
-    header = reader.read(4)
-    if not header: break
-    rpc = json.loads(reader.read(struct.unpack("<I",header)[0]))
-    method = rpc["method"]
-    p = rpc["params"]
-    if method=="initialize":
-        proof=hmac.new(p["secret"].encode(),p["nonce"].encode(),hashlib.sha256).hexdigest()
-        result={"server_api_version":p["client_api_version"],"nonce":p["nonce"],"proof":proof}
-    elif method=="begin_session":
-        assert p["user_id"] and p["tenant_id"] and p["device_id"]=="record-only"
-        assert len(p["session_id"]) == 64
-        result={"session_id":p["session_id"],"input_mode":p["input_mode"],"input_generation":"fixture"}
-    elif method=="list_apps":
-        stamp("start-"+version)
-        gate("cua-"+version)
-        result={"apps":[{"id":"example.local","display_name":"record-only-"+version,"is_running":True}]}
-        stamp("end-"+version)
-    elif method=="get_app_state":
-        result={"app":p["app"],"snapshot_id":"observed-"+version,"window_id":"fake-window",
-            "text":"[0] Fake Button","input_mode":p["input_mode"],"input_generation":p["input_generation"]}
-    elif method=="perform_action":
-        assert p["action"]["kind"]=="click" and p["app"]=="com.example.record-only"
-        stamp("record-click-"+version)
-        gate("click-"+version)
-        result={"ok":True,"session_id":p["session_id"],"input_mode":p["input_mode"],
-            "input_generation":p["input_generation"]}
-    else:
-        raise RuntimeError("unexpected device operation")
-    data=json.dumps({"jsonrpc":"2.0","id":rpc["id"],"result":result}).encode()
-    sys.stdout.buffer.write(struct.pack("<I",len(data))+data)
-    sys.stdout.buffer.flush()
-`);
-  }
   const second = marker('second');
   mkdirSync(second);
   writeFileSync(join(kit.options.workspaceDir,'main.c'),'alpha-root');
   writeFileSync(join(second,'main.c'),'beta-root');
   file('record','');
   Object.assign(kit.options.env,{
-    AGISTACK_DEVICE_ID:'record-only',
-    AGISTACK_CUA_HELPER_BIN:helper('one'),
     AGISTACK_LSP_COMMAND:languageServer('one'),
     AGISTACK_LSP_LANGUAGE:'c',AGISTACK_LSP_ARGS:undefined,
   });
@@ -145,10 +104,9 @@ os.execv(binary, [binary] + ${literal(args)})
     };
   }
   return {
-    marker,second,helper,executable,
+    marker,second,
     history:()=>readFileSync(marker('record'),'utf8').trim().split('\n'),
     lsp:()=>publish('lsp',['--command',languageServer('two'),'--language','c']),
-    cua:()=>publish('cua',['--helper-bin',helper('two')]),
     browser:bridge=>publish('browser',['--bridge-url',bridge.wsUrl]),
   };
 }

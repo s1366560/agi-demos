@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
+import { registerCleanup } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -14,27 +15,34 @@ const web = process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist');
 const plugins = join(REPO_ROOT, 'plugins');
 const agent = 'agistack.agent-runtime';
 const session = 'signed-ui-test';
+const cua = 'agistack.cua';
+const edge = 'agistack.cloud-edge';
+const sandbox = 'agistack.cloud-sandbox';
 
 test('production UI loads all signed packages from their authorized graphs and fails closed on a denied entry',
   { timeout: 900000 }, async t => {
     const kit = signedPackages();
-    t.after(kit.cleanup);
+    const cleanup = registerCleanup(t);
+    cleanup.add(kit.cleanup);
     const ids = readdirSync(plugins).filter(id => id.startsWith('agistack.') &&
       existsSync(join(plugins, id, 'ui', 'src')));
     assert.ok(ids.includes(agent) && ids.includes('agistack.llm-router'));
+    for (const id of [cua, edge, sandbox]) assert.ok(ids.includes(id), id);
+    const leased = ids.filter(id => id !== edge && id !== sandbox);
     const ordered = new Set(['agistack.llm-router', agent, ...ids]);
     const host = await startHost({ ...kit.options, extraArgs: ['--web-dist', web] });
-    t.after(() => host.stop());
+    cleanup.add(() => host.stop());
     await kit.install(host, [...ordered].map(id => id.slice('agistack.'.length)));
     await host.createSession({ session_id: session, title: session });
     const browser = await chromium.launch({ headless: true,
       ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }) });
-    t.after(() => browser.close());
+    cleanup.add(() => browser.close());
     const origin = new URL(host.url).origin;
     const open = async denied => {
       const page = await browser.newPage({ viewport: { width: 1540, height: 1000 }, locale: 'en-US' });
       page.setDefaultTimeout(20000);
       const modules = new Set(), leases = new Map(), calls = new Set(), failures = [];
+      const graphs = new Map();
       let blocked = 0, agentRequests = 0;
       page.on('request', request => {
         const url = new URL(request.url());
@@ -45,6 +53,10 @@ test('production UI loads all signed packages from their authorized graphs and f
       page.on('pageerror', error => failures.push(error.name));
       page.on('response', async res => {
         const path = new URL(res.url()).pathname;
+        if (path === '/api/v1/ui/boot-graph' && res.ok()) {
+          const graph = await res.json().catch(() => null);
+          for (const row of graph?.plugins ?? []) graphs.set(row.plugin_id, row);
+        }
         if (path === '/api/v1/ui/leases' && res.ok()) {
           const lease = await res.json().catch(() => null);
           if (lease) leases.set(lease.lease_id, lease);
@@ -67,10 +79,10 @@ test('production UI loads all signed packages from their authorized graphs and f
         return route.continue({ headers: { ...req.headers(), ...host.authHeaders() } });
       });
       await page.goto(host.url);
-      return { page, leases, modules, calls, failures, blocked: () => blocked, agentRequests: () => agentRequests };
+      return { page, leases, modules, graphs, calls, failures, blocked: () => blocked, agentRequests: () => agentRequests };
     };
 
-    const { page, leases, modules, calls, failures } = await open(false);
+    const { page, leases, modules, graphs, calls, failures } = await open(false);
     await page.getByTestId('nav-view-' + agent + ':chat').click();
     await page.getByTestId('session-item-' + session).locator('.ws-session-main').click();
     await page.locator('[data-session-id="' + session + '"]').first().waitFor();
@@ -79,11 +91,11 @@ test('production UI loads all signed packages from their authorized graphs and f
     await bar.getByTestId('rightbar-add-btn').waitFor();
     const binding = id => [...leases.values()].find(lease => lease.plugin_id === id && modules.has(lease.entry));
     try {
-      await waitUntil(() => ids.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
+      await waitUntil(() => leased.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
     } catch {
-      assert.fail('Missing signed UI modules: ' + ids.filter(id => !binding(id)).join(', '));
+      assert.fail('Missing signed UI modules: ' + leased.filter(id => !binding(id)).join(', '));
     }
-    for (const id of ids) {
+    for (const id of leased) {
       const lease = binding(id);
       const row = lease.graph.plugins.find(item => item.plugin_id === id);
       assert.ok(row.version, id);
@@ -99,6 +111,37 @@ test('production UI loads all signed packages from their authorized graphs and f
     }
     const active = binding(agent);
     assert.ok(calls.has([agent, active.lease_id, active.generation].join(':')));
+    // The CUA page acquires an independent lease. Only read its status.
+    // No system permissions are requested and no desktop inputs are sent.
+    const navigate = async fullViewId => {
+      const nav = page.getByTestId('nav-view-' + fullViewId);
+      const more = page.locator('.more-views-toggle[aria-expanded=false]');
+      if (!await nav.count() && await more.count()) await more.click();
+      await nav.click();
+    };
+    await navigate(cua + ':computer-use');
+    await page.getByTestId('cua-settings-panel').waitFor();
+    const computerUse = binding(cua);
+    await waitUntil(() => calls.has([cua, computerUse.lease_id, computerUse.generation].join(':')),
+      { label: 'CUA requests with the page lease', timeoutMs: 10000 });
+
+    // These cloud plugins still resolve through the authorized boot graph.
+    // Exercise the real lazily loaded view and settings entry.
+    const status = (id, path) => page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
+    await Promise.all([status(edge, '/tasks'), navigate(edge + ':cloud-edge-devices')]);
+    await page.getByRole('heading', { name: 'Logged-In Devices & Remote Tasks' }).waitFor();
+    await page.getByTestId('nav-host:settings').click();
+    await Promise.all([status(sandbox, '/status'), page.getByTestId('settings-cat-section:' + sandbox).click()]);
+    await page.getByRole('heading', { name: /^Active Session Sandboxes/ }).waitFor();
+    for (const id of [edge, sandbox]) {
+      const row = graphs.get(id);
+      assert.ok(row?.version, id);
+      const entry = '/api/v1/plugins/' + id + '/modules/' + row.rev + '/ui/client.mjs';
+      assert.ok(row.entries.includes(entry), id);
+      assert.ok(modules.has(entry), id);
+      assert.equal(binding(id), undefined, id);
+    }
     assert.deepEqual(failures, []);
     t.diagnostic(ids.length + ' signed UI entries loaded in one production document');
     await page.close();

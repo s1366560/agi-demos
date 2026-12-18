@@ -94,6 +94,12 @@ impl Receipts {
             // Legacy ACP launches and workers lost before claiming an
             // approval have no decision to acknowledge or safely retry.
             if row["decision_digest"].is_null() {
+                // Match reservation recovery for interrupted launches. A
+                // terminal receipt without a decision can only confirm the
+                // prompt, never the approval requested here.
+                if row.get("receipt").is_none() {
+                    return Ok(recovered(&row));
+                }
                 let mut result = unknown();
                 if row["dispatch"].is_object() {
                     result["dispatch"] = row["dispatch"].clone();

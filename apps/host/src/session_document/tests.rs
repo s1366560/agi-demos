@@ -152,14 +152,13 @@ async fn document_host_rechecks_authority_before_return_or_mutation() {
 
 #[tokio::test]
 async fn revoked_membership_between_read_and_write_blocks_the_commit() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Identity(PrincipalContext, AtomicUsize);
+    use std::sync::Mutex;
+    struct Identity(PrincipalContext, Mutex<usize>);
     impl ScopedIdentityPort for Identity {
         fn principal_for(&self, _: &str, _: &str) -> Option<PrincipalContext> {
-            let remaining = self
-                .1
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-            remaining.ok().map(|_| self.0.clone())
+            let mut remaining = self.1.lock().unwrap();
+            *remaining = remaining.checked_sub(1)?;
+            Some(self.0.clone())
         }
     }
     let principal = PrincipalContext {
@@ -170,7 +169,7 @@ async fn revoked_membership_between_read_and_write_blocks_the_commit() {
         permissions: Default::default(),
         email: String::new(),
     };
-    let identity = Arc::new(Identity(principal.clone(), AtomicUsize::new(16)));
+    let identity = Arc::new(Identity(principal.clone(), Mutex::new(16)));
     let (db, kernel) = setup(Some(identity.clone()));
     create(&db).await;
     let port = kernel.session_artifacts().unwrap();
@@ -186,19 +185,19 @@ async fn revoked_membership_between_read_and_write_blocks_the_commit() {
     assert_eq!(before["status"], 200);
     let write = json!({"op":"cas","session_id":"same","document":"todos",
         "revision":before["revision"],"retain":true,"value":["should not persist"]});
-    identity.1.store(1, Ordering::SeqCst);
+    *identity.1.lock().unwrap() = 1;
     assert_eq!(
         request(&kernel, &principal, write, &invocation).await["status"],
         403
     );
     assert!(port.pinned(PLUGIN, &principal, "same").await.is_err());
     assert!(!port.in_use(PLUGIN, "red").await.unwrap());
-    identity.1.store(1, Ordering::SeqCst);
+    *identity.1.lock().unwrap() = 1;
     assert_eq!(
         request(&kernel, &principal, read.clone(), &invocation).await,
         json!({"status":403})
     );
-    identity.1.store(2, Ordering::SeqCst);
+    *identity.1.lock().unwrap() = 2;
     let after = request(&kernel, &principal, read, &invocation).await;
     assert_eq!(after["status"], 200);
     assert_eq!(after["revision"], before["revision"]);

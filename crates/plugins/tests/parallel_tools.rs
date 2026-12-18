@@ -68,7 +68,7 @@ fn compile_tools(dir: &Path, compact: bool) -> Vec<u8> {
             "../../../crates/",
             &format!("{}/", root.join("crates").display()),
         );
-    cargo.push_str("\n[workspace]\n[profile.dev]\ndebug = 0\nincremental = false\n");
+    cargo.push_str("\n[workspace]\n[profile.release]\nopt-level = \"s\"\nstrip = true\n");
     fs::write(backend.join("Cargo.toml"), cargo).unwrap();
     fs::copy(
         source.join("backend/src/lib.rs"),
@@ -82,6 +82,7 @@ fn compile_tools(dir: &Path, compact: bool) -> Vec<u8> {
         .current_dir(&backend)
         .args([
             "build",
+            "--release",
             "--offline",
             "-j2",
             "--no-default-features",
@@ -93,7 +94,7 @@ fn compile_tools(dir: &Path, compact: bool) -> Vec<u8> {
         .status()
         .unwrap();
     assert!(status.success());
-    fs::read(out.join("wasm32-unknown-unknown/debug/agistack_plugin_tools.wasm")).unwrap()
+    fs::read(out.join("wasm32-unknown-unknown/release/agistack_plugin_tools.wasm")).unwrap()
 }
 
 fn signed_package(dir: &Path, bytes: &[u8]) -> PathBuf {

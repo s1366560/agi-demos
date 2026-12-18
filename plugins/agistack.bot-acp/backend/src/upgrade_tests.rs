@@ -54,6 +54,8 @@ async fn legacy_launch_after_restart_cannot_be_adopted_or_confirmed_by_a_new_pro
             .unwrap();
     let result = restored.recover_request(&request).await.unwrap();
     assert_eq!(result["status"], "unknown");
+    assert_eq!(result["code"], "orphaned");
+    assert_eq!(result["side_effects_possible"], true);
     assert!(!result.to_string().contains("old-peer"));
     assert_eq!(restored.reserve("same").await.unwrap(), Some(result));
     assert!(restored
@@ -100,6 +102,16 @@ async fn two_connections_share_a_single_launch_and_only_its_worker_can_finish() 
         .unwrap();
     assert!(owner.finish(&json!({"status":"failed"})).await.is_err());
     assert_eq!(after_crash.recover().await.unwrap()["text"], "original");
+    let missing_decision = serde_json::from_value(json!({
+        "action":"approve","approval_id":"never-dispatched","approved":true
+    }))
+    .unwrap();
+    let reply = after_crash
+        .recover_request(&missing_decision)
+        .await
+        .unwrap();
+    assert_eq!(reply["status"], "unknown");
+    assert_eq!(reply["dispatch"]["prompt"], "sent");
 }
 
 #[tokio::test]

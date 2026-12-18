@@ -10,6 +10,8 @@ import {startMockBrowserBridgeServer} from './lib/mcp_stdio.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {processFixtures} from './lib/process_fixtures.mjs';
 import {extractToolResultText, findToolResults, installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
+import {release} from './lib/stream_upgrade.mjs';
+import {recordingDesktop} from './lib/recording_desktop.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 
 const api='/api/v1/p/agistack.';
@@ -17,14 +19,13 @@ const plugins='/api/v1/plugins/agistack.';
 const session=id=>api+'agent-runtime/sessions/'+id;
 const tabs=title=>[{tabId:7, windowId:1, title, url:'http://127.0.0.1/', active:true}];
 const listTabs=['browser__browser_list_tabs',{backend:'chrome'}];
-const listApps=['cua__computer_list_apps',{}];
 const definition=['lsp__lsp',{operation:'goToDefinition',file_path:'main.c',line:1,character:1}];
 function reaped(pid) {
   try { process.kill(pid,0); return false; }
   catch(error) { if(error.code==='ESRCH') return true; throw error; }
 }
 
-test('signed Browser, CUA and LSP keep active calls on their original process and target',
+test('signed Browser and LSP keep active calls on their original process and target',
   {timeout:600000,skip:process.platform==='win32'},async t=>{
     const kit=signedPackages();
     const mock=await startMockLlm();
@@ -43,7 +44,7 @@ test('signed Browser, CUA and LSP keep active calls on their original process an
     let host;
     t.after(async()=>{
       browserGate.resolve();
-      for(const id of ['cua','lsp']) mark(id+'-one-resume');
+      mark('lsp-one-resume');
       await host?.stop();
       await Promise.all([mock.close(),first.close(),second.close()]);
       kit.cleanup();
@@ -137,29 +138,6 @@ test('signed Browser, CUA and LSP keep active calls on their original process an
     assert.ok(second.upgrades.length>=2);
     assert.ok(second.upgrades.every(event=>!event.headers.authorization));
 
-    const cua=target.cua();
-    await install('cua',cua);
-    const ongoing=await pause('cua-one',listApps);
-    await install('cua',cua,true);
-    const count=mock.requests.length;
-    const next=turn('cua-two',listApps);
-    await wait(()=>mock.requests.length>count,'next request admitted');
-    assert.ok(!target.history().includes('start-two'));
-    assert.match(await ongoing.finish(),/record-only-one/);
-    assert.match(await next,/record-only-two/);
-    assert.deepEqual(target.history().filter(x=>/^(start|end)-/.test(x)),
-      ['start-one','end-one','start-two','end-two']);
-    await rollback('cua',cua);
-    assert.match(await turn('cua-restored',listApps),/record-only-one/);
-    const beforeRevoke=target.history();
-    await host.json('PUT',plugins+'cua/permissions',{json:{
-      granted_permissions:['route:register:/status','event:request:mcp.server.status',
-        'event:request:mcp.server.disconnect'],
-    }});
-    assert.equal((await status('cua')).connected,false);
-    await turn('cua-revoked',listApps,true);
-    assert.deepEqual(target.history(),beforeRevoke);
-
     const lsp=target.lsp();
     const missing=await installLocalPluginAndWait(host,lsp.before,{acceptRisk:false});
     assert.equal(missing.status,'done',missing.error);
@@ -195,60 +173,76 @@ test('signed Browser, CUA and LSP keep active calls on their original process an
     assert.equal((await status('lsp')).error,'no_tools');
   });
 
-// Bypass the Host queue intentionally. This also models a cancelled parent
-// request while its sidecar is still inside a native exchange.
-test('a new CUA process cannot dispatch while the previous recording helper is busy',
-  {timeout:30000,skip:process.platform==='win32'},async t=>{
-    const {spawn}=await import('node:child_process');
-    const {createInterface}=await import('node:readline');
+// The current public CUA line uses signed Wasm policies with one host-owned
+// desktop helper. A different release must never acquire a second device.
+test('signed CUA versions share a desktop helper and retain their own app ordering',
+  {timeout:420000,skip:process.platform==='win32'},async t=>{
     const kit=signedPackages();
-    const target=processFixtures(kit);
-    const children=[];
-    const mark=name=>writeFileSync(target.marker(name),'');
+    const desktop=recordingDesktop(kit);
+    const mock=await startMockLlm();
+    mock.setDefaultTurn({text:'done'});
+    let host;
     t.after(async()=>{
-      mark('click-one-resume');
-      for(const child of children) {
-        const exited=new Promise(resolve=>child.once('exit',resolve));
-        child.stdin.end();
-        if(child.exitCode===null && !child.signalCode) await exited;
-      }
+      desktop.resume();
+      await host?.stop();
+      await mock.close();
       kit.cleanup();
     });
-    function recorder(instance) {
-      const helper=instance==='one'?kit.options.env.AGISTACK_CUA_HELPER_BIN:target.helper(instance);
-      // No inherited helper, desktop environment, host credential or real target.
-      const child=spawn(target.executable('cua'),['--helper-bin',helper],{
-        env:{HOME:kit.stage,PATH:'/usr/bin:/bin',AGISTACK_MCP_INSTANCE_ID:instance,
-          AGISTACK_DEVICE_ID:'record-only'},
-      });
-      children.push(child);
-      const stream=createInterface({input:child.stdout})[Symbol.asyncIterator]();
-      const meta={device_id:'record-only',instance_id:instance,user_id:'operator',tenant_id:'local'};
-      let id=0;
-      return async (snapshot,user='operator')=>{
-        const args={app:'com.example.record-only'};
-        if(snapshot) Object.assign(args,{element_index:0,snapshot_id:'observed-'+snapshot});
-        child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method:'tools/call',params:{
-          name:snapshot?'computer_click':'computer_get_app_state',arguments:args,
-          _meta:{agistack:{...meta,user_id:user}},
-        }})+'\n');
-        const row=JSON.parse((await stream.next()).value);
-        assert.equal(row.id,id);
-        return row.result;
-      };
+    const [one,two]=release(kit,'cua',[
+      ['backend/src/policy.rs','const ORDER: &str = "displayName";','const ORDER: &str = "id";'],
+    ]);
+    host=await startHost(kit.options);
+    await kit.install(host,['llm-router','agent-runtime']);
+    const pid=host.child.pid;
+    assert.ok((await host.configureMockLlm(mock)).ok);
+    const get=path=>host.json('GET',path);
+    const post=(path,json)=>host.json('POST',path,{json});
+    const access=api+'cua/access/';
+    const install=async pkg=>{
+      const task=await installLocalPluginAndWait(host,pkg,{acceptRisk:false});
+      assert.equal(task.status,'done',task.error);
+      assert.equal(task.needs_restart,false);
+    };
+    async function list(id,ptc=false) {
+      await host.createSession({session_id:id,title:id});
+      const tool=ptc?{name:'cua_run_code',arguments:{code:'return await cua.listApps()'}}:
+        {name:'cua',arguments:{method:'listApps',params:{}}};
+      mock.enqueueTurn({toolCalls:[{id,...tool}]});
+      await host.json('POST',session(id)+'/messages',{json:{message:'List the fixture apps'},timeoutMs:90000});
+      const calls=findToolResults(await get(session(id)+'/events'),id);
+      assert.equal(calls.length,1,id);
+      const text=extractToolResultText(calls[0]);
+      assert.equal(calls[0].is_error,false,text.slice(0,200));
+      return text;
     }
-    const first=recorder('one');
-    const second=recorder('two');
-    assert.equal((await first()).isError,false);
-    mark('click-one-pause');
-    const pending=first('one');
-    await waitUntil(()=>existsSync(target.marker('click-one-ready')),{label:'recorded first action',timeoutMs:6000});
-    assert.equal((await second('one')).content[0].text,'cua_device_unavailable');
-    mark('click-one-resume');
-    assert.equal((await pending).isError,false);
-    assert.equal((await second('one')).isError,true);
-    assert.equal((await second()).isError,false);
-    assert.equal((await second('two','different-operator')).isError,true);
-    assert.equal((await second('two')).isError,false);
-    assert.deepEqual(target.history(),['record-click-one','record-click-two']);
+    const before=/com\.demo\.Zeta[\s\S]*com\.demo\.Alpha/;
+    const after=/com\.demo\.Alpha[\s\S]*com\.demo\.Zeta/;
+    await install(one);
+    const old=list('cua-old');
+    let completed=false;
+    old.then(()=>{completed=true;},()=>{completed=true;});
+    await Promise.race([
+      waitUntil(desktop.ready,{timeoutMs:15000,label:'first recording helper request'}),
+      old.then(()=>assert.fail('old listing finished early')),
+    ]);
+    await install(two);
+    assert.match(await list('cua-current'),after);
+    assert.equal(completed,false);
+    desktop.resume();
+    assert.match(await old,before);
+    assert.match(await list('cua-nested',true),after);
+    const id='com.demo.Alpha';
+    await post(access+'decision',{id,decision:'always_deny'});
+    const info=await get(plugins+'cua/release');
+    const job=await post(plugins+'cua/rollback/'+info.revision);
+    const task=await host.pollPluginTask(job.id,{timeoutMs:60000});
+    assert.equal(task.status,'done',task.error);
+    assert.equal(task.needs_restart,false);
+    assert.equal((await get(access+'applications')).refusals[0].id,id);
+    assert.match(await list('cua-restored'),before);
+    assert.equal(host.child.pid,pid);
+    const children=desktop.pids();
+    assert.equal(children.length,1);
+    await post(plugins+'cua/toggle',{enabled:false,cascade:false});
+    await waitUntil(()=>reaped(children[0]),{label:'last CUA release retired the helper'});
   });
