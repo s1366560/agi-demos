@@ -141,3 +141,69 @@ it('preserves a visible reader anchor across a long burst of updates', async () 
   expect(view.result.current.messages.at(-1)?.seq).toBe(900);
   view.unmount();
 });
+
+it('streams incremental snapshots via routes.eventSource without polling /events', async () => {
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/snapshot') {
+      return { revision: 1, bots: [], rooms: [], tasks: [], messages: [{ ...message, seq: 1, message_id: 'm1' }] };
+    }
+    throw new Error('Unexpected poll: ' + path);
+  });
+  let pushFrame: ((value: unknown) => void) | undefined;
+  const eventSource = vi.fn(function (path: string, opts?: { signal?: AbortSignal; lastEventId?: string }) {
+    expect(path).toBe('/stream?after=1');
+    expect(opts?.lastEventId).toBe('1');
+    return {
+      async *[Symbol.asyncIterator]() {
+        const frame = await new Promise<unknown>((resolve) => {
+          pushFrame = resolve;
+        });
+        yield frame;
+        await new Promise(() => {});
+      },
+    };
+  });
+  const sdk = { routes: { fetch, eventSource } } as unknown as Parameters<typeof useBotClient>[0];
+  const view = renderHook(() => useBotClient(sdk));
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(1));
+  await waitFor(() => expect(eventSource).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    pushFrame?.({
+      revision: 2,
+      bots: [],
+      rooms: [],
+      tasks: [],
+      messages: [{ ...message, seq: 2, message_id: 'm2' }],
+    });
+  });
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(2));
+  expect(view.result.current.data?.messages.map((m) => m.message_id)).toEqual(['m1', 'm2']);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+
+it('falls back to /events long-polling when /stream returns 404', async () => {
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/snapshot') {
+      return { revision: 1, bots: [], rooms: [], tasks: [], messages: [] };
+    }
+    if (path.startsWith('/events?after=1')) {
+      return { revision: 2, bots: [], rooms: [], tasks: [], messages: [{ ...message, seq: 2, message_id: 'm2' }], has_more: false };
+    }
+    return { revision: 2, bots: [], rooms: [], tasks: [], messages: [], has_more: false };
+  });
+  const eventSource = vi.fn(function () {
+    return {
+      async *[Symbol.asyncIterator]() {
+        throw Object.assign(new Error('Not Found'), { status: 404 });
+      },
+    };
+  });
+  const sdk = { routes: { fetch, eventSource } } as unknown as Parameters<typeof useBotClient>[0];
+  const view = renderHook(() => useBotClient(sdk));
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(2));
+  expect(eventSource).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.some(([p]) => String(p).startsWith('/events?after=1'))).toBe(true);
+  view.unmount();
+});
+

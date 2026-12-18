@@ -367,6 +367,26 @@ export function requestPluginStream(pluginId: string, path: string, body: unknow
   });
 }
 
+export function requestPluginEventSource(
+  pluginId: string,
+  path: string,
+  signal: AbortSignal,
+  generation?: string,
+  lastEventId?: string,
+) {
+  return request(pluginRouteUrl(pluginId, path), {
+    method: 'GET',
+    headers: {
+      Accept: 'text/event-stream',
+      ...(generation ? { 'x-agistack-plugin-generation': generation } : {}),
+      ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+    },
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+  });
+}
+
 async function parseResponseBody<T>(res: Response): Promise<T> {
   if (res.status === 204 || res.status === 205) {
     return undefined as T;

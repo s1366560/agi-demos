@@ -4,7 +4,7 @@ import type {
 } from '@agistack/plugin-ui-sdk';
 import { scopedNavigation, type NavigationReader } from './rightbar/assembly';
 import { createUiServices } from '@/plugins/packages/uiServices';
-import { pluginRouteStream } from '@/services/pluginRouteStream';
+import { pluginRouteEventSource, pluginRouteStream } from '@/services/pluginRouteStream';
 import { subscribePluginEvents, validateEventTopicPattern } from '@/services/hostEventStream';
 import { hostApiClient, pluginAssetUrl, pluginFetch, pluginRouteUrl, pluginWsUrl, subscribeHostEvents } from '@/services/hostApiClient';
 import { pluginFetchWithHeaders } from '@/services/httpBase';
@@ -123,6 +123,13 @@ export function createPluginUiSdk(
       lifetime.signal, opts.readNavigation),
     routes: {
       stream: (path, body, options) => pluginRouteStream(pluginId, path, body, bind(options?.signal), opts.generation),
+      eventSource: (path, options) =>
+        pluginRouteEventSource(
+          pluginId,
+          path,
+          { signal: bind(options?.signal), lastEventId: options?.lastEventId },
+          opts.generation,
+        ),
       url: (relativePath) => scopedUrl(pluginRouteUrl(pluginId, relativePath)),
       wsUrl: (relativePath) => scopedUrl(pluginWsUrl(pluginId, relativePath)),
       fetch: <T = unknown>(relativePath: string, init?: RequestInit) =>
