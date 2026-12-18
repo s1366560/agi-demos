@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
-import { publicReleases } from './lib/public_market.mjs';
+import { onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
 import {createEphemeralDirs, randomSecret, waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
@@ -20,7 +20,7 @@ test('live signed market installs defaults from GitHub Releases', {timeout:60000
         assert.deepEqual(readdirSync(dataDir),[]);
         const opts = {
           profile, dataDir, workspaceDir, skipDefaultPlugins:false,
-          env:{HOME:rootDir,LLM_PROVIDER:'local',LLM_MODEL:'echo'},
+          env:onlineProfileEnv(profile, rootDir),
         };
         let auth;
         if (profile==='cloud') {

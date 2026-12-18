@@ -6,7 +6,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkVersions, officialPlugins } from '../../../scripts/check-market-publication.mjs';
+import { pgFixture } from './plan_pg.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs } from './env.mjs';
+
+export function onlineProfileEnv(profile, rootDir) {
+  const storage = profile === 'cloud' && process.env.AGISTACK_MINIO_FIXTURE_ENDPOINT ? pgFixture() : {};
+  return { ...storage, HOME: rootDir, LLM_PROVIDER: 'local', LLM_MODEL: 'echo', AGISTACK_MODELS_DEV_OFFLINE: '1' };
+}
 
 const market = 'https://s1366560.github.io/agi-demos/index.json';
 const releases = 'https://github.com/s1366560/agi-demos/releases/download/';
