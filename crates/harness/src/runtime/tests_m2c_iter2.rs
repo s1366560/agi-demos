@@ -45,8 +45,9 @@ async fn post_turn_steer_straggler_during_flush_persists_and_triggers_idle_wakeu
                 .any(|e| matches!(e.payload, SessionEventPayload::TurnEnd { .. }))
                 && self.delay_armed.swap(false, Ordering::SeqCst)
             {
+                let resume = self.flush_release.notified();
                 self.flush_entered.notify_one();
-                self.flush_release.notified().await;
+                resume.await;
             }
             self.inner.append_events(session_id, events).await
         }
@@ -62,8 +63,9 @@ async fn post_turn_steer_straggler_during_flush_persists_and_triggers_idle_wakeu
                 .any(|e| matches!(e.payload, SessionEventPayload::TurnEnd { .. }))
                 && self.delay_armed.swap(false, Ordering::SeqCst)
             {
+                let resume = self.flush_release.notified();
                 self.flush_entered.notify_one();
-                self.flush_release.notified().await;
+                resume.await;
             }
             self.inner
                 .append_events_for_tenant(session_id, expected_tenant, events)
@@ -346,8 +348,9 @@ async fn lazy_turn1_normalizes_default_tenant_for_receipts_steers_and_cancel() {
         ) -> CoreResult<ModelStepOutput> {
             let n = self.step.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
+                let resume = self.release.notified();
                 self.entered.notify_waiters();
-                self.release.notified().await;
+                resume.await;
                 Ok(ModelStepOutput {
                     content: vec![ContentBlock::Text {
                         text: "step1".into(),

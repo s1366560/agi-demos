@@ -92,12 +92,34 @@ impl ControllablePersistence {
     }
 }
 
+// Another worker can release the gate as soon as it observes the pause.
+// notify_waiters does not retain a permit for future Notified instances.
+fn signal_pause<'a>(
+    paused: &Notify,
+    release: &'a Notify,
+) -> impl std::future::Future<Output = ()> + 'a {
+    let resume = release.notified();
+    paused.notify_waiters();
+    resume
+}
+
+#[test]
+fn immediate_release_before_first_poll_is_not_lost() {
+    use futures::FutureExt;
+    let paused = Notify::new();
+    let release = Notify::new();
+    let entered = paused.notified();
+    let resume = signal_pause(&paused, &release);
+    assert_eq!(entered.now_or_never(), Some(()));
+    release.notify_waiters();
+    assert_eq!(resume.now_or_never(), Some(()));
+}
+
 #[async_trait]
 impl SessionPersistencePort for ControllablePersistence {
     async fn append_events(&self, sid: &str, events: &[SessionEventEnvelope]) -> CoreResult<()> {
         if sid == self.target_session && Self::take_budget(&self.pause_append_remaining) {
-            self.append_paused.notify_waiters();
-            self.append_release.notified().await;
+            signal_pause(&self.append_paused, &self.append_release).await;
         }
         if sid == self.target_session && Self::take_budget(&self.fail_append_remaining) {
             return Err(CoreError::Storage("injected append_events failure".into()));
@@ -112,8 +134,7 @@ impl SessionPersistencePort for ControllablePersistence {
         events: &[SessionEventEnvelope],
     ) -> CoreResult<()> {
         if sid == self.target_session && Self::take_budget(&self.pause_append_remaining) {
-            self.append_paused.notify_waiters();
-            self.append_release.notified().await;
+            signal_pause(&self.append_paused, &self.append_release).await;
         }
         if sid == self.target_session && Self::take_budget(&self.fail_append_remaining) {
             return Err(CoreError::Storage(
@@ -144,8 +165,7 @@ impl SessionPersistencePort for ControllablePersistence {
     async fn read_header(&self, sid: &str) -> CoreResult<Option<SessionHeader>> {
         if self.should_pause_read(sid) {
             let res = self.inner.read_header(sid).await;
-            self.read_paused.notify_waiters();
-            self.read_release.notified().await;
+            signal_pause(&self.read_paused, &self.read_release).await;
             if self.fail_read_header.load(Ordering::SeqCst) {
                 return Err(CoreError::Storage("injected read_header failure".into()));
             }
