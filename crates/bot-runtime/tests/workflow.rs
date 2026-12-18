@@ -453,9 +453,15 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
     #[async_trait]
     impl Ports for Blocked {
         async fn request(&self, caller: &Caller, topic: &str, data: Value) -> Result<Value> {
-            if topic == "llm.bot.generate" {
+            // Hold the first provider boundary after the durable claim. Waiting
+            // for model generation would also benchmark 80 unrelated context
+            // builds and metering commits before testing the page cursor.
+            if topic == "tools.catalog" {
                 self.calls.send(caller.owner.user.clone()).unwrap();
                 self.gate.acquire().await.unwrap().forget();
+                // Settle exactly one claim without launching more providers.
+                // The next owner must be served even on a failed lookup.
+                return Err("catalog unavailable".into());
             }
             Model::default().request(caller, topic, data).await
         }
@@ -466,7 +472,7 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
         gate: tokio::sync::Semaphore::new(0),
     });
     let rt = Runtime::new(sqlite::open(":memory:".as_ref()).unwrap(), ports.clone());
-    // All first model calls are interactive. Fill both the 64 execution
+    // First decisions are interactive. Fill both the 64 execution
     // slots and the 16 interactive slots before releasing one worker.
     const CAPACITY: usize = 64 + 16;
     let last = format!("user-{CAPACITY:02}");
@@ -480,8 +486,8 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
         }
     }
     let worker = serve(&rt);
+    let mut started = std::collections::BTreeSet::new();
     timeout(Duration::from_secs(8), async {
-        let mut started = std::collections::BTreeSet::new();
         for _ in 0..CAPACITY {
             let owner = rx.recv().await.unwrap();
             assert_ne!(owner, last);
@@ -492,7 +498,7 @@ async fn saturated_pool_resumes_the_remaining_owners_before_restarting_the_page(
         assert_eq!(rx.recv().await.unwrap(), last);
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("fairness stalled after {} distinct owners", started.len()));
     worker.abort();
 }
 
