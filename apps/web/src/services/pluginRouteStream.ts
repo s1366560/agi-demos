@@ -1,8 +1,8 @@
-import { onHostAuthTokenChange, requestPluginStream } from './httpBase';
+import { onHostAuthTokenChange, requestPluginEventSource, requestPluginStream } from './httpBase';
 
-/** Read a scoped SSE response lazily. Do not retry POSTs or replay across accounts. */
-export async function* pluginRouteStream<T>(
-  pluginId: string, path: string, body: unknown, signal?: AbortSignal, generation?: string,
+async function* readSseResponse<T>(
+  open: (signal: AbortSignal) => Promise<Response>,
+  signal?: AbortSignal,
 ): AsyncGenerator<T> {
   const controller = new AbortController();
   signal?.throwIfAborted();
@@ -13,7 +13,7 @@ export async function* pluginRouteStream<T>(
   const cancel = () => { void reader?.cancel().catch(() => {}); };
   controller.signal.addEventListener('abort', cancel);
   try {
-    const response = await requestPluginStream(pluginId, path, body, controller.signal, generation);
+    const response = await open(controller.signal);
     reader = response.body?.getReader();
     if (!reader || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
       throw new Error('Expected an SSE response');
@@ -55,4 +55,27 @@ export async function* pluginRouteStream<T>(
     await reader?.cancel().catch(() => {});
     reader?.releaseLock();
   }
+}
+
+/** Read a scoped POST SSE response lazily. Do not retry POSTs or replay across accounts. */
+export function pluginRouteStream<T>(
+  pluginId: string, path: string, body: unknown, signal?: AbortSignal, generation?: string,
+): AsyncGenerator<T> {
+  return readSseResponse<T>(
+    (innerSignal) => requestPluginStream(pluginId, path, body, innerSignal, generation),
+    signal,
+  );
+}
+
+/** Open an authenticated GET SSE EventSource stream scoped to a plugin route. */
+export function pluginRouteEventSource<T>(
+  pluginId: string,
+  path: string,
+  options?: { signal?: AbortSignal; lastEventId?: string },
+  generation?: string,
+): AsyncGenerator<T> {
+  return readSseResponse<T>(
+    (innerSignal) => requestPluginEventSource(pluginId, path, innerSignal, generation, options?.lastEventId),
+    options?.signal,
+  );
 }

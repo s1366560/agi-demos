@@ -57,6 +57,10 @@ export interface PluginUiSdk {
   readonly pluginId: string;
   readonly routes: {
     stream: <T = unknown>(relativePath: string, body: unknown, options?: { signal?: AbortSignal }) => AsyncIterable<T>;
+    eventSource?: <T = unknown>(
+      relativePath: string,
+      options?: { signal?: AbortSignal; lastEventId?: string },
+    ) => AsyncIterable<T>;
     url: (relativePath: string) => string;
     wsUrl?: (relativePath: string) => string;
     fetch: <T = unknown>(relativePath: string, init?: RequestInit) => Promise<T>;

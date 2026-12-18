@@ -121,7 +121,7 @@ export function errorText(e: unknown) {
   }
 }
 
-/** Poll only one scoped route at a time. Server revisions fence refresh races after a command. */
+/** Subscribe to scoped SSE /stream when available, with automatic /events long-poll fallback. */
 export function useBotClient(sdk: PluginUiSdk) {
   const controlStore = useRecoveryStore('controls');
   const [reconnected, setReconnected] = useState(0);
@@ -133,11 +133,84 @@ export function useBotClient(sdk: PluginUiSdk) {
   const [offline, setOffline] = useState('');
   const [error, setError] = useState('');
   const controller = useRef<AbortController | null>(null);
+  const streamController = useRef<AbortController | null>(null);
+  const sseSupported = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mounted = useRef(false);
+  const refreshRef = useRef<(reset?: boolean, scheduled?: boolean) => Promise<BotSnapshot | null | undefined>>(async () => undefined);
+
+  const startStream = useCallback((revision: number) => {
+    const openEventSource = http.current.eventSource;
+    if (!mounted.current || document.hidden || !sseSupported.current || typeof openEventSource !== 'function') {
+      return false;
+    }
+    streamController.current?.abort();
+    const abort = new AbortController();
+    streamController.current = abort;
+    void (async () => {
+      try {
+        const iterable = openEventSource<BotSnapshot>(
+          '/stream?after=' + revision,
+          { signal: abort.signal, lastEventId: String(revision) },
+        );
+        for await (const next of iterable) {
+          if (abort.signal.aborted || !mounted.current) return;
+          const before = current.current;
+          if (before && next.revision < before.revision) {
+            streamController.current = null;
+            abort.abort();
+            void refreshRef.current(true);
+            return;
+          }
+          setOffline('');
+          if (failures.current) setReconnected(n => n + 1);
+          failures.current = 0;
+          if (before && next.revision === before.revision) {
+            if (before.has_more) {
+              current.current = { ...before, has_more: false };
+              setData(current.current);
+            }
+            continue;
+          }
+          const merged = before ? combine(before, next) : next;
+          current.current = merged;
+          setData(merged);
+        }
+        if (!abort.signal.aborted && mounted.current && streamController.current === abort) {
+          streamController.current = null;
+          timer.current = setTimeout(() => void refreshRef.current(false, true), 250);
+        }
+      } catch (e) {
+        if (abort.signal.aborted || !mounted.current) return;
+        streamController.current = null;
+        const status = statusOf(e);
+        if (status === 404 || status === 405 || status === 501) {
+          sseSupported.current = false;
+          void refreshRef.current(false, true);
+          return;
+        }
+        failures.current++;
+        if (status === 401 || status === 403) {
+          current.current = null;
+          setData(null);
+        }
+        const retry = (!status || [408, 429, 500, 502, 503, 504].includes(status)) && failures.current <= 3;
+        setOffline(status === 401 ? 'auth' : status === 403 ? 'permission' : status === 429 ? 'rate'
+          : status ? 'service' : retry ? 'reconnecting' : 'offline');
+        if (retry && mounted.current) {
+          const delay = 1000 * 2 ** (failures.current - 1) * (1 + Math.random() * 0.2);
+          timer.current = setTimeout(() => void refreshRef.current(false, true), delay);
+        }
+      }
+    })();
+    return true;
+  }, []);
+
   const refresh = useCallback(async (reset = false, scheduled = false) => {
     if (!mounted.current) return;
     clearTimeout(timer.current);
+    streamController.current?.abort();
+    streamController.current = null;
     let retry = true;
     let retryAfter = 0;
     let before = reset ? null : current.current;
@@ -192,16 +265,33 @@ export function useBotClient(sdk: PluginUiSdk) {
     } finally {
       clearTimeout(timeout);
       if (retry && mounted.current && abort === controller.current) {
+        if (
+          !failures.current
+          && current.current
+          && !current.current.has_more
+          && !document.hidden
+          && startStream(current.current.revision)
+        ) {
+          return;
+        }
         const delay = failures.current ? 1000 * 2 ** (failures.current - 1) * (1 + Math.random() * 0.2)
           : current.current?.has_more ? 0 : document.hidden ? 12000
           : negotiated ? 150 : executing(current.current) ? 800 : 3000;
         timer.current = setTimeout(() => void refresh(false,true), Math.max(delay, retryAfter));
       }
     }
-  }, []);
+  }, [startStream]);
+  refreshRef.current = refresh;
   useEffect(() => {
     mounted.current = true;
-    function visible() { if (!document.hidden) void refresh(); }
+    function visible() {
+      if (document.hidden) {
+        streamController.current?.abort();
+        streamController.current = null;
+      } else {
+        void refresh();
+      }
+    }
     void refresh();
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', visible);
@@ -209,6 +299,7 @@ export function useBotClient(sdk: PluginUiSdk) {
       mounted.current = false;
       clearTimeout(timer.current);
       controller.current?.abort();
+      streamController.current?.abort();
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('online', visible);
     };
@@ -221,7 +312,10 @@ export function useBotClient(sdk: PluginUiSdk) {
       method: 'POST', body: JSON.stringify(payload),
       signal: path.endsWith('/messages') || path === '/control' ? AbortSignal.timeout(20000) : undefined,
     });
-    if (!('action' in payload && payload.action === 'read')) void refresh(path.split('?')[0] === '/bots' || path === '/rooms');
+    const needsFullReset = path.split('?')[0] === '/bots' || path === '/rooms';
+    if (!('action' in payload && payload.action === 'read') && (needsFullReset || !streamController.current)) {
+      void refresh(needsFullReset);
+    }
     return result;
   }, [refresh]);
   const operation = useCallback(async (id: string) => {
