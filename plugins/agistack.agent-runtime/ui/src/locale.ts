@@ -52,6 +52,7 @@ export const en = {
   'timeline.welcomeWithoutWorkspace': 'Type / for commands and skills, or press + to attach files',
   'timeline.welcomeHeading': 'What can we build together?',
   'timeline.loadOlderEvents': 'Load earlier messages',
+  'timeline.loadingSession': 'Loading conversation...',
   'timeline.loadingOlderEvents': 'Loading earlier messages...',
   'timeline.loadOlderEventsFailed': 'Failed to load earlier messages',
   'timeline.welcomeSubtitle':
@@ -277,6 +278,7 @@ export const zhCN: Record<I18nKey, string> = {
   'timeline.welcomeWithoutWorkspace': '按 / 查看命令与技能，或点击 + 添加附件',
   'timeline.welcomeHeading': '今天我们一起构建什么？',
   'timeline.loadOlderEvents': '加载更早的消息',
+  'timeline.loadingSession': '正在加载会话...',
   'timeline.loadingOlderEvents': '正在加载更早的消息...',
   'timeline.loadOlderEventsFailed': '加载更早的消息失败',
   'timeline.welcomeSubtitle':
