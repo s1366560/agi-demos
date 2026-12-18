@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentPortsProvider, AgentRuntimeProvider, ChatWorkbench } from '@agistack/agent-runtime-ui';
 import type { AgentPorts } from '@agistack/agent-runtime-ui/ports';
@@ -18,14 +18,15 @@ function gate() {
   return { pending, release };
 }
 
-function start({ workspace = false, empty = false, failure = false } = {}) {
+function start({ workspace = false, empty = false, failFirst = false } = {}) {
   const catalog = gate(), history = gate();
+  let attempts = 0;
   const client = testSdk('agent-runtime');
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/sessions') {
       if (init?.method === 'POST') return { session_id: 'created' };
       await catalog.pending;
-      if (failure) throw new Error('offline');
+      if (failFirst && attempts++ === 0) throw new Error('offline');
       return empty ? [] : [{ session_id: 'saved' }];
     }
     if (path === '/permissions') return { preset: 'read_only' };
@@ -71,7 +72,7 @@ function start({ workspace = false, empty = false, failure = false } = {}) {
   render(<AgentPortsProvider value={ports}>
     <AgentRuntimeProvider sdk={sdk} hostRuntime={host}><Chat /></AgentRuntimeProvider>
   </AgentPortsProvider>);
-  return { catalog, history, send, fetch };
+  return { catalog, history, send };
 }
 
 it.each([false, true])('waits for a session owner before accepting the first input (workspace %s)', async workspace => {
@@ -112,10 +113,22 @@ it('can send without a workspace after the last saved session is removed', async
 });
 
 it('keeps recovery and local draft creation available after a failed listing', async () => {
-  const { catalog } = start({ workspace: true, failure: true });
+  const { catalog } = start({ workspace: true, failFirst: true });
   await act(async () => catalog.release());
   expect(await screen.findByRole('alert')).toBeVisible();
   expect(screen.queryByRole('textbox')).toBeNull();
   fireEvent.click(screen.getByText('New local draft'));
   expect(await screen.findByRole('textbox')).toBeEnabled();
+});
+
+it('never moves unbound input into a conversation discovered on retry', async () => {
+  const { catalog, history, send } = start({ failFirst: true });
+  await act(async () => catalog.release());
+  const alert = await screen.findByRole('alert');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(within(alert).getByRole('button'));
+  await waitFor(() => expect(useSessionStore.getState().activeSessionId).toBe('saved'));
+  await act(async () => history.release());
+  expect(screen.getByRole('textbox')).toHaveValue('');
+  expect(send).not.toHaveBeenCalled();
 });

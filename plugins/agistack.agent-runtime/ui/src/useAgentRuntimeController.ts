@@ -700,7 +700,7 @@ export function useAgentRuntimeController(
     () => ({
       // A selected session can accept input while history loads. Without the
       // workspace plugin a settled, empty catalog also supports first send.
-      waitingForSession: !activeSessionId && (workspace?.draft ? !session : restoring),
+      waitingForSession: !activeSessionId && (workspace?.draft ? !session : restoring || !!restoreIssue),
       localSession: !activeSessionId && workspace?.draft ? session ?? undefined : undefined,
       editDraft: edit,
       copyEnvironment,
