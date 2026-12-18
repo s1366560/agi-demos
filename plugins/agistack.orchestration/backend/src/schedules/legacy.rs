@@ -17,8 +17,9 @@ pub(crate) async fn handle(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
-    response(schedules, owners, host, req)
+    response(schedules, owners, host, req, journal)
         .await
         .with_header("Cache-Control", "no-store")
 }
@@ -28,6 +29,7 @@ async fn response(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     let p = &req.principal;
     if !p.is_platform_superadmin() {
@@ -83,6 +85,14 @@ async fn response(
             )
         }
     };
+    if let Some(j) = journal {
+        return match shared::claim_reviewed(&host, &j, &owners, scope, &claim.id, payload).await {
+            Ok(item) => PluginHttpResponse::ok_json(&item),
+            Err(_) => {
+                PluginHttpResponse::error(409, "legacy schedule unavailable or already assigned")
+            }
+        };
+    }
     let meta = ScheduleOwnerMeta {
         owner_tenant_id: p.tenant_id.clone(),
         scope_id: scope.into(),

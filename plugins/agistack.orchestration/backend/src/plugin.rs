@@ -134,7 +134,19 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
         )?;
 
         // 2. Handle tool invocations via Host Event Bus.
+        let shared = host
+            .journal("agistack.orchestration:write")
+            .is_ok_and(|j| j.shared_scheduling());
         for tool_name in ORCHESTRATION_TOOLS {
+            if shared
+                && matches!(
+                    *tool_name,
+                    "schedule_create" | "schedule_list" | "schedule_cancel"
+                )
+            {
+                crate::schedules::shared::register_tool(host, tool_name)?;
+                continue;
+            }
             let (plugin, host_c, tname) = (self.clone(), host.clone(), tool_name.to_string());
             host.events_handle(
                 tool_invoke_topic(tool_name),
@@ -375,13 +387,22 @@ impl OrchestrationPlugin {
                 Arc::clone(&self.schedule_owners),
                 host.clone(),
             );
-            host.routes_register(
-                method,
-                "/legacy",
-                route_handler(move |req| {
-                    crate::schedules::legacy::handle(sc.clone(), Arc::clone(&ow), h.clone(), req)
-                }),
-            )?;
+            let shared = host
+                .journal("agistack.orchestration:write")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal(method, "/legacy", move |req, journal| {
+                let (sc, ow, h) = (sc.clone(), ow.clone(), h.clone());
+                async move {
+                    let journal = match journal {
+                        Ok(j) if j.shared_scheduling() => Some(j),
+                        Err(_) if shared => {
+                            return PluginHttpResponse::error(403, "schedule journal denied")
+                        }
+                        _ => None,
+                    };
+                    crate::schedules::legacy::handle(sc, ow, h, req, journal).await
+                }
+            })?;
         }
         {
             let (sc, ow, h) = (

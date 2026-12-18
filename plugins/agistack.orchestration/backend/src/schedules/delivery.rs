@@ -15,7 +15,18 @@ struct Notice {
 pub(super) async fn unconfirmed(
     host: &ScopedHostApi,
     principal: &PrincipalContext,
+    journal: Option<&ScopedJournal>,
 ) -> PluginHttpResponse {
+    let mut rows = Vec::new();
+    if let Some(j) = journal {
+        let Ok(shared) = shared::unconfirmed(host, j, principal).await else {
+            return PluginHttpResponse::error(503, "shared schedules unavailable");
+        };
+        rows = shared;
+        if !principal.is_platform_superadmin() {
+            return PluginHttpResponse::ok_json(&rows).with_header("Cache-Control", "no-store");
+        }
+    }
     if !principal.is_platform_superadmin() {
         return PluginHttpResponse::error(403, "schedule recovery requires platform administrator");
     }
@@ -24,11 +35,10 @@ pub(super) async fn unconfirmed(
     let Ok(keys) = host.storage_list(tenant, PREFIX).await else {
         return unavailable();
     };
-    let mut rows = vec![];
     for key in keys {
         match host.storage_get(tenant, &key).await {
             Ok(Some(raw)) => match serde_json::from_value::<Notice>(raw) {
-                Ok(row) => rows.push(row),
+                Ok(row) => rows.push(json!(row)),
                 Err(_) => return unavailable(),
             },
             Ok(None) => continue,

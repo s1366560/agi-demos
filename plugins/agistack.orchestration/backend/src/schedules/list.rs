@@ -11,7 +11,7 @@ pub(crate) async fn handle_list_schedules(
 ) -> PluginHttpResponse {
     let caller = &req.principal;
     if req.query_param("unconfirmed") == Some("1") {
-        return super::delivery::unconfirmed(&host, caller).await;
+        return super::delivery::unconfirmed(&host, caller, journal.as_ref()).await;
     }
     let admin = caller.is_platform_superadmin();
     let tenant = normalize_tenant_id(&caller.tenant_id);
@@ -36,6 +36,14 @@ pub(crate) async fn handle_list_schedules(
                 checked.insert(s.to_owned(), Some(owner));
             }
             Err(resp) => return resp,
+        }
+    }
+    if let Some(j) = journal.as_ref() {
+        if shared::restore_local(&host, j, &schedules, &owners, scoped)
+            .await
+            .is_err()
+        {
+            return PluginHttpResponse::error(503, "schedule recovery unavailable");
         }
     }
     let all = match schedules.list_all_schedules() {
@@ -79,11 +87,24 @@ pub(crate) async fn handle_list_schedules(
                 continue;
             }
         }
+        // Local records without an authenticated creation receipt cannot
+        // acquire a background identity by being listed.
+        let mut item = item;
+        if journal.is_some() {
+            item.active = false;
+        }
         result.push(item);
     }
     if let Some(j) = journal {
         match shared::list(&host, &j, caller, scoped).await {
-            Ok(rows) => result.extend(rows),
+            Ok(rows) => {
+                result.retain(|item| {
+                    !rows
+                        .iter()
+                        .any(|r| r.id.strip_prefix("shared-") == Some(item.id.as_str()))
+                });
+                result.extend(rows);
+            }
             Err(_) => return PluginHttpResponse::error(503, "shared schedules unavailable"),
         }
     }

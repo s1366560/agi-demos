@@ -515,7 +515,7 @@ fn superadmin_schedule_visible(
 }
 
 mod delivery;
-mod shared;
+pub(super) mod shared;
 use agistack_plugin_sdk::native::journal::ScopedJournal;
 pub(super) mod legacy;
 mod list;
@@ -605,11 +605,18 @@ pub(super) async fn handle_delete_schedule(
     if id.is_empty() {
         return PluginHttpResponse::error(400, "schedule id is required");
     }
-    if let Some(j) = journal.filter(|_| id.starts_with("shared-")) {
-        return match shared::cancel(&j, &req.principal, id).await {
-            Ok(cancelled) => PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":cancelled})),
-            Err(_) => PluginHttpResponse::error(503, "schedule unavailable"),
+    if let Some(j) = journal.as_ref() {
+        let target = if id.starts_with("shared-") {
+            id.to_owned()
+        } else {
+            format!("shared-{id}")
         };
+        match shared::cancel(j, &req.principal, &target).await {
+            Ok(true) => return PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":true})),
+            Ok(false) if !id.starts_with("shared-") => (),
+            Ok(false) => return PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":false})),
+            Err(_) => return PluginHttpResponse::error(503, "schedule unavailable"),
+        }
     }
     let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
     let meta = owners.lock().await.get(id).cloned();
@@ -688,7 +695,14 @@ pub(super) fn spawn_scheduler_loop(
         .and_then(Value::as_u64)
         .unwrap_or(1)
         .clamp(1, 300);
-    shared::spawn(host, interval_secs);
+    if host
+        .journal("agistack.orchestration:write")
+        .is_ok_and(|j| j.shared_scheduling())
+    {
+        shared::spawn(host, interval_secs);
+        // Never race a stale SQLite snapshot against a shared owner.
+        return;
+    }
     let handle = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
         let mut workers = tokio::task::JoinSet::new();

@@ -6,6 +6,9 @@ use agistack_agent_runtime_contracts::{AGENT_RUNTIME_PLUGIN_ID, TOPIC_AGENT_CMD_
 use agistack_core::ports::ScheduledTriggerInfo;
 use agistack_plugin_sdk::native::journal::{JournalBatch, ScopedJournal};
 
+mod restore;
+pub(crate) use restore::restore_local;
+
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     entries: BTreeMap<String, Entry>,
@@ -17,15 +20,24 @@ struct Entry {
     session_identity: String,
     session_id: String,
     pending: Option<i64>,
+    #[serde(default)]
+    probe_at: Option<i64>,
+}
+
+impl Entry {
+    fn due(&self) -> Option<i64> {
+        if let Some(occurrence) = self.pending {
+            return Some(self.probe_at.unwrap_or(occurrence));
+        }
+        self.schedule
+            .next_fire_at_ms
+            .filter(|_| self.schedule.active)
+    }
 }
 
 impl State {
     fn due(&self) -> Option<i64> {
-        self.entries
-            .values()
-            .filter(|e| e.pending.is_none() && e.schedule.active)
-            .filter_map(|e| e.schedule.next_fire_at_ms)
-            .min()
+        self.entries.values().filter_map(Entry::due).min()
     }
     fn reserve(&mut self, id: &str, due: i64, now: i64) -> Option<Entry> {
         let entry = self.entries.get_mut(id)?;
@@ -39,9 +51,74 @@ impl State {
         }
         record.next_fire_at_ms = crate::service::next_after_occurrence(&record.spec, now)?;
         entry.pending = Some(due);
+        entry.probe_at = Some(now.saturating_add(30_000));
         record.active = record.next_fire_at_ms.is_some();
         Some(entry.clone())
     }
+}
+
+/// The tool still runs as the synthetic session principal. Only the host
+/// can bind this journal to the verified user behind the operation.
+pub(crate) fn register_tool(host: &ScopedHostApi, name: &'static str) -> RuntimeResult<()> {
+    let h = host.clone();
+    let permission = if name == "schedule_list" {
+        "agistack.orchestration:read"
+    } else {
+        "agistack.orchestration:write"
+    };
+    host.events_handle_with_journal(
+        &agistack_agent_runtime_contracts::tool_invoke_topic(name),
+        permission,
+        move |env, j| {
+            let host = h.clone();
+            async move {
+                if env.source_plugin != AGENT_RUNTIME_PLUGIN_ID
+                    || env.caller_auth_method != "session_tool"
+                {
+                    return Err(
+                        env.reject_tool("schedule creation requires an authenticated operation")
+                    );
+                }
+                let j = j.map_err(|_| env.reject_tool("schedule authorization unavailable"))?;
+                let p = j.bound_principal()?;
+                let sid = env.payload["session_id"]
+                    .as_str()
+                    .filter(|s| validate_session_id(s).is_ok() && !is_tenant_schedule_scope(s))
+                    .ok_or_else(unavailable)?;
+                if env.tenant_id != p.tenant_id
+                    || env.user_id != format!("session:{sid}")
+                    || !j.shared_scheduling()
+                {
+                    return Err(env.reject_tool("invalid schedule scope"));
+                }
+                let args = &env.payload["arguments"];
+                let result = match name {
+                    "schedule_create" => {
+                        json!(create(&host, &j, &p, sid, false, args.clone()).await?)
+                    }
+                    "schedule_list" => json!(list(&host, &j, &p, Some(sid)).await?),
+                    "schedule_cancel" => {
+                        let id = args["schedule_id"].as_str().ok_or_else(unavailable)?;
+                        let entry = read(&j, &p)
+                            .await?
+                            .1
+                            .entries
+                            .remove(id)
+                            .ok_or_else(unavailable)?;
+                        if entry.session_id != sid
+                            || entry.schedule.scope_id != sid
+                            || identity(&host, &p, sid, false).await? != entry.session_identity
+                        {
+                            return Err(env.reject_tool("invalid schedule scope"));
+                        }
+                        json!({"cancelled":cancel(&j,&p,id).await?})
+                    }
+                    _ => return Err(unavailable()),
+                };
+                Ok(json!({"output":result.to_string()}))
+            }
+        },
+    )
 }
 
 fn unavailable() -> RuntimeError {
@@ -126,6 +203,7 @@ pub(super) async fn create(
         session_id: sid,
         session_identity,
         pending: None,
+        probe_at: None,
     };
     change(j, p, |state| {
         state.entries.insert(schedule.id.clone(), entry.clone());
@@ -162,6 +240,48 @@ pub(super) async fn cancel(
     .unwrap_or(false))
 }
 
+// Old pending rows had no due index. On first authenticated inspection,
+// restore a probe only (never the original send).
+async fn inspect(j: &ScopedJournal, p: &PrincipalContext) -> RuntimeResult<State> {
+    let state = read(j, p).await?.1;
+    let missing = |e: &Entry| e.pending.is_some() && e.probe_at.is_none();
+    if state.entries.values().any(missing) {
+        if let Ok(write) = j.with_permission("agistack.orchestration:write") {
+            change(&write, p, |s| {
+                let mut changed = None;
+                for row in s.entries.values_mut().filter(|e| missing(e)) {
+                    row.probe_at = Some(0);
+                    changed = Some(());
+                }
+                changed
+            })
+            .await?;
+        }
+    }
+    Ok(state)
+}
+
+pub(super) async fn unconfirmed(
+    host: &ScopedHostApi,
+    j: &ScopedJournal,
+    p: &PrincipalContext,
+) -> RuntimeResult<Vec<Value>> {
+    let mut result = Vec::new();
+    for e in inspect(j, p).await?.entries.into_values() {
+        if let Some(due) = e.pending {
+            if identity(host, p, &e.session_id, false)
+                .await
+                .is_ok_and(|v| v == e.session_identity)
+            {
+                result.push(
+                    json!({"schedule_id":e.schedule.id,"session_id":e.session_id,"due_ms":due}),
+                );
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(super) async fn list(
     host: &ScopedHostApi,
     j: &ScopedJournal,
@@ -169,7 +289,7 @@ pub(super) async fn list(
     scope: Option<&str>,
 ) -> RuntimeResult<Vec<ScheduledTriggerInfo>> {
     let mut result = Vec::new();
-    for e in read(j, p).await?.1.entries.into_values() {
+    for e in inspect(j, p).await?.entries.into_values() {
         if scope.is_some_and(|s| s != e.schedule.scope_id) {
             continue;
         }
@@ -191,6 +311,33 @@ async fn fire(
     now: i64,
 ) -> RuntimeResult<()> {
     let id = &entry.schedule.id;
+    if let Some(due) = entry.pending {
+        // A lost reply is not permission to redispatch. Elect one observer
+        // each interval, even when multiple hosts see the same pending row.
+        if change(&j, &p, |state| {
+            let row = state.entries.get_mut(id)?;
+            if row.pending != Some(due) || row.due()? > now {
+                return None;
+            }
+            row.probe_at = Some(now.saturating_add(30_000));
+            Some(())
+        })
+        .await?
+        .is_none()
+        {
+            return Ok(());
+        }
+        let response=host.events_request_to(&p,AGENT_RUNTIME_PLUGIN_ID,TOPIC_AGENT_CMD_AUTHORIZE,json!({
+            "session_id":entry.session_id,"expected_session_identity":entry.session_identity,
+            "occurrence_id":format!("schedule:{id}:{due}")
+        })).await?;
+        if response["session_identity"] != entry.session_identity
+            || response["tenant_id"] != p.tenant_id
+        {
+            return Err(unavailable());
+        }
+        return settle(&host, &j, &p, &entry, due, &response["receipt"]).await;
+    }
     let due = entry.schedule.next_fire_at_ms.ok_or_else(unavailable)?;
     if entry.session_identity != identity(&host, &p, &entry.session_id, false).await? {
         return Err(unavailable());
@@ -204,19 +351,39 @@ async fn fire(
         "message":format!("[Scheduled Trigger: {}]\n[Occurrence {}@{}]\n{}",claim.schedule.title,id,due,claim.schedule.prompt),
         "expected_session_identity":claim.session_identity, "occurrence_id":format!("schedule:{id}:{due}"),
     })).await?;
-    let confirmed = delivery::confirmed_reply(&reply, &claim.session_id);
-    if confirmed || delivery::conclusive_failure(&reply, &claim.session_id) {
-        change(&j, &p, |s| {
+    settle(&host, &j, &p, &claim, due, &reply).await
+}
+
+async fn settle(
+    host: &ScopedHostApi,
+    j: &ScopedJournal,
+    p: &PrincipalContext,
+    claim: &Entry,
+    due: i64,
+    reply: &Value,
+) -> RuntimeResult<()> {
+    let id = &claim.schedule.id;
+    let confirmed =
+        delivery::confirmed_reply(reply, &claim.session_id) && reply["effect_unconfirmed"] == false;
+    if confirmed || delivery::conclusive_failure(reply, &claim.session_id) {
+        if change(j, p, |s| {
             let row = s.entries.get_mut(id)?;
             if row.pending != Some(due) {
                 return None;
             }
             row.pending = None;
+            row.probe_at = None;
             Some(())
         })
-        .await?;
+        .await?
+        .is_none()
+        {
+            return Ok(());
+        }
+    } else {
+        return Ok(());
     }
-    host.events_publish(&p,TOPIC_SCHEDULE_FIRED,json!({"schedule_id":id,"session_id":claim.session_id,"title":claim.schedule.title,"due_ms":due,"confirmed":confirmed})).await?;
+    host.events_publish(p,TOPIC_SCHEDULE_FIRED,json!({"schedule_id":id,"session_id":claim.session_id,"title":claim.schedule.title,"due_ms":due,"confirmed":confirmed})).await?;
     Ok(())
 }
 
@@ -248,11 +415,11 @@ pub(super) fn spawn(host: &ScopedHostApi, interval: u64) {
                     let Ok((_, state)) = read(&owner, &p).await else {
                         continue;
                     };
-                    for entry in state.entries.into_values().filter(|e| {
-                        e.pending.is_none()
-                            && e.schedule.active
-                            && e.schedule.next_fire_at_ms.is_some_and(|t| t <= now)
-                    }) {
+                    for entry in state
+                        .entries
+                        .into_values()
+                        .filter(|e| e.due().is_some_and(|t| t <= now))
+                    {
                         if workers.len() >= 32 {
                             break;
                         }
@@ -267,4 +434,81 @@ pub(super) fn spawn(host: &ScopedHostApi, interval: u64) {
         }
     });
     host.on_dispose_sync(move || handle.abort());
+}
+
+/// Preserve /legacy's existing explicit claim protocol. The actor and the
+/// session generation are part of the reservation, so another owner cannot
+/// acquire a second copy of a previously reviewed local source.
+pub(super) async fn claim_reviewed(
+    host: &ScopedHostApi,
+    j: &ScopedJournal,
+    owners: &ScheduleOwnersMap,
+    scope: &str,
+    source: &str,
+    payload: Value,
+) -> RuntimeResult<ScheduledTriggerInfo> {
+    let p = j.bound_principal()?;
+    let session_identity = identity(host, &p, scope, false).await?;
+    let digest = agistack_core::tool_permission::permission_input_digest(
+        &json!([
+            p.tenant_id,
+            p.user_id,
+            source,
+            scope,
+            session_identity,
+            payload
+        ])
+        .to_string(),
+    )
+    .map_err(|_| unavailable())?;
+    let id = format!("shared-legacy-{digest}");
+    let (title, prompt, spec) =
+        crate::service::parse_schedule_create_payload(payload).map_err(|_| unavailable())?;
+    let mut schedule = ScheduleService::new()
+        .create(scope, title, prompt, spec)
+        .map_err(|_| unavailable())?;
+    schedule.id = id.clone();
+    let mut guard = owners.lock().await;
+    if let Some((key, meta)) = guard
+        .iter()
+        .find(|(_, m)| m.owner_tenant_id == p.tenant_id && m.legacy_id.as_deref() == Some(source))
+    {
+        if key != &id || meta.purged {
+            return Err(unavailable());
+        }
+    } else {
+        guard.insert(
+            id.clone(),
+            ScheduleOwnerMeta {
+                owner_tenant_id: p.tenant_id.clone(),
+                scope_id: scope.into(),
+                purged: false,
+                tenant_wide: Some(false),
+                legacy_id: Some(source.into()),
+            },
+        );
+        if let Err(e) = save_schedule_owners(host, &guard).await {
+            guard.remove(&id);
+            return Err(e);
+        }
+    }
+    let entry = Entry {
+        schedule,
+        session_id: scope.into(),
+        session_identity,
+        pending: None,
+        probe_at: None,
+    };
+    let row = change(j, &p, |s| {
+        Some(
+            s.entries
+                .entry(id.clone())
+                .or_insert_with(|| entry.clone())
+                .schedule
+                .clone(),
+        )
+    })
+    .await?
+    .ok_or_else(unavailable)?;
+    Ok(info(row))
 }
