@@ -16,6 +16,7 @@ import type { HostRuntimeBridgeApi, PluginUiSdk } from '@agistack/plugin-ui-sdk'
 type RestoreIssue = 'catalog' | 'history' | 'creation';
 
 export interface AgentRuntimeActions {
+  readonly waitingForSession?: boolean;
   readonly restoreIssue?: RestoreIssue;
   readonly retryRestore?: () => void;
   readonly localSession?: LocalSession;
@@ -68,6 +69,7 @@ export function useAgentRuntimeController(
   const client = useMemo(() => createAgentRuntimeClient(sdk), [sdk]);
 
   const [restoreIssue, setRestoreIssue] = useState<RestoreIssue>();
+  const [restoring, setRestoring] = useState(true);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const creationRequested = useRef(false);
   const selectSeqRef = useRef(0);
@@ -375,6 +377,7 @@ export function useAgentRuntimeController(
     ws.connect();
 
     void (async () => {
+      setRestoring(true);
       setRestoreIssue(undefined);
       let failure: RestoreIssue = 'catalog';
       try {
@@ -425,6 +428,8 @@ export function useAgentRuntimeController(
         }
       } catch {
         if (!cancelled) setRestoreIssue(failure);
+      } finally {
+        if (!cancelled) setRestoring(false);
       }
     })();
 
@@ -693,6 +698,9 @@ export function useAgentRuntimeController(
 
   return useMemo(
     () => ({
+      // A selected session can accept input while history loads. Without the
+      // workspace plugin a settled, empty catalog also supports first send.
+      waitingForSession: !activeSessionId && (workspace?.draft ? !session : restoring || !!restoreIssue),
       localSession: !activeSessionId && workspace?.draft ? session ?? undefined : undefined,
       editDraft: edit,
       copyEnvironment,
@@ -715,7 +723,7 @@ export function useAgentRuntimeController(
     }),
     [
       activeSessionId, workspace, session, edit, copyEnvironment,
-      restoreIssue,
+      restoreIssue, restoring,
       handleCancel,
       handleDeleteSession,
       handleFork,

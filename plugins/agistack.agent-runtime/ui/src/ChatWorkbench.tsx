@@ -99,7 +99,7 @@ export function ChatWorkbench({
   onToggleBottom,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
-  const { restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
+  const { waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
   const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
@@ -636,8 +636,10 @@ export function ChatWorkbench({
               )}
             </div>
           )}
-          {composerElement}
-          {isWelcomeEmpty && (
+          {waitingForSession ? !restoreIssue && (
+            <p className="welcome-subtitle" role="status">{t('timeline.loadingSession')}</p>
+          ) : composerElement}
+          {isWelcomeEmpty && !waitingForSession && (
             <div className="starter-grid">
               {starterPrompts.map((item) => (
                 <button

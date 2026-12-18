@@ -19,29 +19,29 @@ const agent = 'agistack.agent-runtime';
 const tools = 'agistack.tools-workspace';
 const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
-const control = plugins + '/' + router;
 const original = '0.3.0';
 const patched = '0.3.1';
 
-async function releases() {
+async function releases(target) {
   const dir = await createEphemeralDirs('online-release-');
   try {
     const index = await verifiedIndex(dir.rootDir);
     const verify = async (id, version) => {
       const { signer, path } = await verifiedPackage(dir.rootDir, index, id, version);
       const pkg = { id, version, signer, spec: id + '@' + version };
-      if (id === router) {
+      if (id === target) {
         const sums = execFileSync('tar', ['-xzOf', path, 'CHECKSUMS.sha256'], { encoding: 'utf8' });
         const client = sums.match(/^([a-f0-9]{64})  ui\/client\.mjs$/m);
-        assert.ok(client, 'missing signed model settings entry');
+        assert.ok(client, id + ' missing signed UI entry');
         pkg.client = client[1];
       }
       return pkg;
     };
-    const one = await verify(router, original);
-    const two = await verify(router, patched);
-    const unchanged = [await verify(agent, original), await verify(tools, original)];
-    return { one, two, unchanged };
+    const one = await verify(target, original);
+    const two = await verify(target, patched);
+    if (target === agent) assert.notEqual(one.client, two.client, 'the signed Agent UI must change');
+    const other = target === router ? await verify(agent, original) : await verify(router, patched);
+    return { one, two, unchanged: [other, await verify(tools, original)] };
   } finally {
     await dir.cleanup();
   }
@@ -66,6 +66,8 @@ function segmented(gate, first, last) {
 }
 
 async function run(t, profile, { one, two, unchanged }) {
+  const target = one.id;
+  const control = plugins + '/' + target;
   const dirs = await createEphemeralDirs('online-upgrade-' + profile + '-');
   const { rootDir, dataDir, workspaceDir } = dirs;
   const sockets = [], gates = [];
@@ -119,7 +121,10 @@ async function run(t, profile, { one, two, unchanged }) {
       assert.equal(current.artifact, record.sha256);
       return current;
     }
-    for (const pkg of [one, ...unchanged]) {
+    // The Agent needs a model provider before it can activate.
+    const initial = new Map([one, ...unchanged].map(pkg => [pkg.id, pkg]));
+    for (const id of [router, agent, tools]) {
+      const pkg = initial.get(id);
       await apply(plugins + '/install', { spec: pkg.spec, ...await inspect(pkg) });
     }
     const before = await active(one);
@@ -132,7 +137,7 @@ async function run(t, profile, { one, two, unchanged }) {
     }
     const reviewed = await inspect(two);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
-    const leaseVersion = lease => lease.graph.plugins.find(row => row.plugin_id === router)?.version;
+    const leaseVersion = lease => lease.graph.plugins.find(row => row.plugin_id === target)?.version;
     async function verifyEntry(page) {
       const pkg = [one, two].find(item => item.version === leaseVersion(page));
       assert.ok(pkg);
@@ -144,11 +149,11 @@ async function run(t, profile, { one, two, unchanged }) {
     }
     async function acquire(version) {
       const assembly = await get('/api/v1/ui/assembly');
-      assert.ok(assembly.parallel_plugins.includes(router));
-      const entry = assembly.settings_sections.find(row => row.plugin_id === router).settings_module_url;
-      const page = await post(leases, { plugin_id: router, scope: 'page-' + randomUUID(), entry });
+      assert.ok(assembly.parallel_plugins.includes(target));
+      const entry = assembly.settings_sections.find(row => row.plugin_id === target).settings_module_url;
+      const page = await post(leases, { plugin_id: target, scope: 'page-' + randomUUID(), entry });
       assert.equal(leaseVersion(page), version);
-      assert.equal(page.generation, page.assembly.plugin_generations[router]);
+      assert.equal(page.generation, page.assembly.plugin_generations[target]);
       assert.ok(page.entry.startsWith(control + '/leases/' + page.lease_id + '/modules/'));
       await verifyEntry(page);
       return page;
@@ -244,8 +249,8 @@ async function run(t, profile, { one, two, unchanged }) {
     }
     assert.equal(host.child.pid, pid);
     assert.equal(host.child.exitCode, null);
-    t.diagnostic('LLM Router ' + original + ' -> ' + patched + ' -> ' + original +
-      ', 3 complete streams, both UI leases retained, Agent and Workspace unchanged');
+    t.diagnostic(target + ' ' + original + ' -> ' + patched + ' -> ' + original +
+      ', 3 complete streams, both UI leases retained, unchanged ' + unchanged.map(pkg => pkg.id).join(', '));
   } finally {
     for (const gate of gates) gate.resolve();
     for (const ws of sockets) await ws.close();
@@ -255,7 +260,9 @@ async function run(t, profile, { one, two, unchanged }) {
   }
 }
 
-test('live signed LLM Router upgrade keeps streams and UI leases across rollback', { timeout: 900000 }, async t => {
-  const packages = await releases();
-  for (const profile of ['desktop', 'cloud']) await t.test(profile, child => run(child, profile, packages));
-});
+for (const target of [router, agent]) {
+  test('live signed ' + target + ' upgrade keeps streams and UI leases across rollback', { timeout: 900000 }, async t => {
+    const packages = await releases(target);
+    for (const profile of ['desktop', 'cloud']) await t.test(profile, child => run(child, profile, packages));
+  });
+}
