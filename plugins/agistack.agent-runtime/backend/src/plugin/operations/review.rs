@@ -168,6 +168,7 @@ impl Operations {
                 summary,
             };
             let batch = JournalBatch {
+                due: super::recovery::due(&body)?,
                 expected_revision: revision,
                 body,
                 append: vec![JournalEntry {

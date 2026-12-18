@@ -496,8 +496,9 @@ impl PluginManager {
             "compatibility",
             Some("Evaluating SemVer & platform compatibility".into()),
         );
+        let sha256 = compute_dir_sha256(staging_dir)?;
         let mut quiescence =
-            super::replacement::Quiescence::acquire(&self.kernel, &manifest.id, ctx).await?;
+            super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?;
         let serial = self.lock_profile().await?;
         ctx.check_cancelled()?;
         quiescence.revalidate()?;
@@ -529,7 +530,6 @@ impl PluginManager {
         }
         self.prevent_downgrade(&manifest.id, &trust)?;
 
-        let sha256 = compute_dir_sha256(staging_dir)?;
         if binding.update_id.is_some() {
             let current_record = self
                 .ledger

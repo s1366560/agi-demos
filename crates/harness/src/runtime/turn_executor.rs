@@ -102,14 +102,13 @@ impl HarnessRuntime {
             allowed_tools_override,
             max_steps_override,
         } = req;
-        let admission = match operation.as_mut().and_then(|f| f.admission.take()) {
+        let execution = match operation.as_mut().and_then(|f| f.admission.take()) {
             Some(ticket) => Some(ticket),
             None => self.reserve_plugin_input()?,
         };
-        let execution = admission.map(|ticket| ticket.0);
         if let Some(token) = &execution {
             let stopped = cancel.clone();
-            token.on_revoke(move || stopped.cancel());
+            token.0.on_revoke(move || stopped.cancel());
         }
         let header = match expected_tenant {
             Some(tenant) => Some(self.verify_session_tenant(session_id, tenant).await?),
@@ -377,6 +376,7 @@ impl HarnessRuntime {
 
         let broadcasted_len = Arc::new(AtomicUsize::new(persisted_len));
         let broadcast_hook = BroadcastLoopHook {
+            fs_effects: self.fs_observations.clone(),
             session_id: session_id.to_string(),
             tenant_id: broadcast_tenant.clone(),
             tool_principal,

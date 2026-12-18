@@ -145,7 +145,7 @@ impl ScopedHostApi {
         factory.build().activate(&bound).await
     }
 
-    pub(super) async fn check_operation(
+    pub(crate) async fn check_operation(
         &self,
         principal: &PrincipalContext,
         op: &str,

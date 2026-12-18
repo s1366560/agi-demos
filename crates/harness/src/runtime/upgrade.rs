@@ -16,7 +16,20 @@ use super::HarnessRuntime;
 
 /// One-shot ownership reserved before a command is journaled and transferred
 /// into its turn. Nothing about this token grants session or tool permissions.
-pub struct AgentAdmission(pub(super) Execution);
+pub struct AgentAdmission(pub(super) Execution, Option<CheckpointWriter>);
+type CheckpointWriter =
+    Box<dyn Fn(String, u32, u32) -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
+
+impl AgentAdmission {
+    pub fn on_pause<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(String, u32, u32) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        self.1 = Some(Box::new(move |id, t, s| Box::pin(f(id, t, s))));
+        self
+    }
+}
 
 impl HarnessRuntime {
     pub fn reserve_plugin_input(&self) -> CoreResult<Option<AgentAdmission>> {
@@ -24,7 +37,7 @@ impl HarnessRuntime {
             .as_ref()
             .map(|bus| {
                 bus.enter_execution("agistack.agent-runtime")
-                    .map(AgentAdmission)
+                    .map(|e| AgentAdmission(e, None))
             })
             .transpose()
             .map_err(|_| CoreError::Harness("PLUGIN_UPDATING".into()))
@@ -32,7 +45,7 @@ impl HarnessRuntime {
 }
 
 pub(super) struct TurnUpgrade {
-    pub execution: Option<Execution>,
+    pub execution: Option<AgentAdmission>,
     pub cancel: LoopCancellation,
     pub journal: SyncedSessionJournal,
     pub header: Option<SessionHeader>,
@@ -52,7 +65,7 @@ impl TurnUpgrade {
         if self
             .execution
             .as_ref()
-            .is_some_and(|token| !token.authorized())
+            .is_some_and(|token| !token.0.authorized())
         {
             return Err(denied());
         }
@@ -65,13 +78,32 @@ impl TurnUpgrade {
         turn: u32,
         step: u32,
     ) -> CoreResult<bool> {
-        let Some(execution) = self.execution.as_ref().filter(|e| e.requested()) else {
+        let Some(execution) = self.execution.as_ref().filter(|e| e.0.requested()) else {
             return Ok(true);
+        };
+        if self.check().is_err() || !settled(session, turn) {
+            return Ok(false);
+        }
+        let ticket = execution
+            .1
+            .as_ref()
+            .and_then(|_| execution.0.restart_ticket());
+        let _guard = ticket
+            .clone()
+            .map(|ticket| self.cancel.on_cancel_guard(move || ticket.invalidate()));
+        let witness = if let (Some(ticket), Some(index)) = (&ticket, &execution.1) {
+            if !index(ticket.id.clone(), turn, step).await {
+                ticket.invalidate();
+                return Ok(false);
+            }
+            self.check()?;
+            Some(&ticket.id)
+        } else {
+            None
         };
         let mark = |session: &mut SessionLog, state: &str| {
             let tail = session.next_seq();
-            let payload =
-                serde_json::json!({"turn": turn, "step": step, "tail": tail, "state": state});
+            let payload = serde_json::json!({"turn": turn, "step": step, "tail": tail, "state": state, "witness": witness});
             session.append(
                 Event::PluginCustom {
                     plugin_id: "agistack.agent-runtime".into(),
@@ -85,12 +117,9 @@ impl TurnUpgrade {
                 true,
             )
         };
-        if self.check().is_err() || !settled(session, turn) {
-            return Ok(false);
-        }
         mark(session, "paused")?;
         self.journal.flush_pending(session).await?;
-        let waiting = self.cancel.until_cancelled(execution.checkpoint()).await;
+        let waiting = self.cancel.until_cancelled(execution.0.checkpoint()).await;
         let ready = matches!(waiting, Some(Ok(_))) && self.revalidate(session).await.is_ok();
         let state = if self.cancel.is_cancelled() {
             "cancelled"
@@ -101,6 +130,9 @@ impl TurnUpgrade {
         };
         mark(session, state)?;
         self.journal.flush_pending(session).await?;
+        if let Some(ticket) = ticket {
+            ticket.invalidate();
+        }
         Ok(ready)
     }
 

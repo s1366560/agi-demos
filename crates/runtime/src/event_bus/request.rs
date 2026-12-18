@@ -1,9 +1,17 @@
 use super::*;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ToolRequest {
     identity: Arc<()>,
     native_service: bool,
+    // Native, non-serializable proof only. Forwarded envelopes lose this field.
+    journal_principal: Option<Arc<PrincipalContext>>,
+}
+
+impl std::fmt::Debug for ToolRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRequest").finish_non_exhaustive()
+    }
 }
 
 /// Native-only evidence. The guest ABI carries neither this type nor a flag
@@ -16,6 +24,14 @@ pub struct ToolRejection {
 }
 
 impl EventEnvelope {
+    pub(crate) fn journal_principal(&self) -> Option<PrincipalContext> {
+        self.tool_request
+            .as_ref()
+            .and_then(|r| r.journal_principal.as_deref())
+            .cloned()
+            .or_else(|| (self.caller_auth_method != "session_tool").then(|| self.to_principal()))
+    }
+
     pub(crate) fn bind_native_service(&mut self, bound: bool) {
         if let Some(request) = self.tool_request.as_mut() {
             request.native_service = bound;
@@ -61,6 +77,21 @@ pub struct RequestSnapshot {
 
 impl RequestSnapshot {
     pub async fn request_to(&self, owner: &str, env: EventEnvelope) -> RuntimeResult<Value> {
+        self.request_to_with_journal(owner, env, None).await
+    }
+
+    /// An authenticated operation can lend its identity to a provider's
+    /// journal binding. This does not elevate the tool event or its payload.
+    pub async fn request_to_with_journal(
+        &self,
+        owner: &str,
+        env: EventEnvelope,
+        source: Option<&crate::journal::ScopedJournal>,
+    ) -> RuntimeResult<Value> {
+        let journal_principal = source
+            .map(|j| j.tool_principal(&env, &self.scope, &self.bus))
+            .transpose()?
+            .map(Arc::new);
         let registration = self
             .layers
             .iter()
@@ -82,7 +113,11 @@ impl RequestSnapshot {
                 env,
                 None,
                 Some(registration.1),
-                Some(identity.clone()),
+                Some(ToolRequest {
+                    identity: identity.clone(),
+                    native_service: false,
+                    journal_principal,
+                }),
             )
             .await
         {
@@ -151,6 +186,10 @@ impl BoundRequest {
 }
 
 impl HostEventBus {
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Preserve tenant shadowing and wildcard precedence across discovery and dispatch.
     pub fn request_snapshot(&self, principal: &PrincipalContext) -> RequestSnapshot {
         self.request_snapshot_in(&ScopePath::for_tenant(&principal.tenant_id), principal)
@@ -353,15 +392,12 @@ impl HostEventBus {
         envelope: EventEnvelope,
         expected_owner: Option<&str>,
         registration: Option<u64>,
-        tool_identity: Option<Arc<()>>,
+        tool_request: Option<ToolRequest>,
     ) -> RuntimeResult<Value> {
         let mut env = self.stamp_envelope(envelope);
         env.request_scope = Some(scope.clone());
         // Never inherit an outer invocation's receipt through a forwarded envelope.
-        env.tool_request = tool_identity.map(|identity| ToolRequest {
-            identity,
-            native_service: false,
-        });
+        env.tool_request = tool_request;
         let mut audit = self.audit_scope();
         let handler = Self::lineage(scope, &env).and_then(|path| {
             let g = self.inner.read().map_err(bus_poisoned)?;
@@ -426,5 +462,42 @@ impl HostEventBus {
             }
         }
         visible.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[test]
+    fn journal_identity_cannot_be_forwarded_or_serialized() {
+        let mut actor = PrincipalContext::anonymous("t");
+        actor.user_id = "original-actor".into();
+        let mut tool = PrincipalContext::anonymous("t");
+        tool.auth_method = "session_tool".into();
+        tool.user_id = "session:a".into();
+        let mut env = EventEnvelope::new(
+            "tools.invoke.run",
+            "runner",
+            &tool,
+            serde_json::json!({"session_id":"a"}),
+        );
+        env.tool_request = Some(ToolRequest {
+            identity: Arc::new(()),
+            native_service: true,
+            journal_principal: Some(Arc::new(actor.clone())),
+        });
+        assert_eq!(env.journal_principal(), Some(actor));
+        assert!(!format!("{env:?}").contains("original-actor"));
+        let wire = serde_json::to_string(&env).unwrap();
+        assert!(!wire.contains("original-actor"));
+        let guest: EventEnvelope = serde_json::from_str(&wire).unwrap();
+        assert_eq!(guest.journal_principal(), None);
+        let forwarded = HostEventBus::new().stamp_envelope(env);
+        assert_eq!(forwarded.journal_principal(), None);
+        assert!(!matches!(
+            forwarded.reject_tool("no"),
+            RuntimeError::ToolRejected(_)
+        ));
     }
 }

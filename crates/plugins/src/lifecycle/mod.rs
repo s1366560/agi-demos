@@ -17,6 +17,7 @@ mod instances;
 mod permissions;
 mod provision;
 mod replacement;
+mod restart;
 mod staged;
 mod toggle;
 mod uninstall;

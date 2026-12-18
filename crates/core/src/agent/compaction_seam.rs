@@ -462,6 +462,10 @@ impl<H: LoopHookPort> CompactionLoopHook<H> {
 
 #[async_trait]
 impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
+    fn effect_authority(&self) -> Option<&dyn crate::agent::loop_driver::EffectAuthority> {
+        self.inner.effect_authority()
+    }
+
     fn check_model_attempt(&self) -> CoreResult<()> {
         self.inner.check_model_attempt()
     }

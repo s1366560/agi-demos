@@ -27,6 +27,24 @@ use crate::event_contracts::{
 use crate::fs_observation::FsObservationPolicy;
 use crate::subagent_tools::SPAWN_SUBAGENT_TOOL;
 
+use agistack_runtime::journal::ScopedJournal;
+
+tokio::task_local! {
+    static TOOL_OWNER: (String,ScopedJournal);
+}
+
+/// Bind only this operation's session. Other sessions, detached work and
+/// serialized tool arguments cannot acquire the caller's journal authority.
+pub async fn with_tool_owner<T>(
+    sid: &str,
+    journal: &ScopedJournal,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    TOOL_OWNER
+        .scope((sid.to_owned(), journal.clone()), work)
+        .await
+}
+
 #[derive(Debug, Clone)]
 pub struct DiscoveredEventTool {
     pub plugin_id: String,
@@ -341,6 +359,10 @@ impl ToolHost for EventBusToolHost {
 
         let topic = tool_invoke_topic(tool);
         let env = EventEnvelope::new(topic, "agistack.agent-runtime", &self.principal, payload);
+        let owner = TOOL_OWNER
+            .try_with(|(sid, j)| (sid == &self.session_id).then(|| j.clone()))
+            .ok()
+            .flatten();
         let resp = tokio::select! {
             biased;
             _ = token.cancelled() => {
@@ -349,7 +371,7 @@ impl ToolHost for EventBusToolHost {
                 )));
             }
             res = workspace::with_binding(&self.session_id, self.workspace_binding.as_ref(),
-                self.requests.request_to(&self.tools[tool].plugin_id, env)) => res.map_err(|e| match e {
+                self.requests.request_to_with_journal(&self.tools[tool].plugin_id, env, owner.as_ref())) => res.map_err(|e| match e {
                     agistack_runtime::RuntimeError::ToolRejected(_) => CoreError::ToolRejected(e.to_string()),
                     _ => CoreError::Tool(e.to_string()),
                 })?

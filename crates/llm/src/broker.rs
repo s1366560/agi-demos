@@ -23,7 +23,7 @@ use agistack_core::ports::{CoreError, CoreResult};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::error::aborted_error;
 
@@ -51,7 +51,10 @@ pub struct RoutingAuditRecord {
     pub latency_ms: u64,
 }
 
+const MAX_RATIONALE_CHARS: usize = 1024;
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RouteToolArgs {
     target_id: String,
     rationale: String,
@@ -124,6 +127,7 @@ impl AutoBroker {
                     "rationale": {
                         "type": "string",
                         "minLength": 1,
+                        "maxLength": MAX_RATIONALE_CHARS,
                     }
                 }
             }),
@@ -303,25 +307,26 @@ impl AutoBroker {
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
         }
-        let parsed: RouteToolArgs = out
-            .tool_calls
-            .iter()
-            .find(|c| c.name == "route_request")
-            .and_then(|c| serde_json::from_str::<Value>(&c.raw_arguments).ok())
-            .and_then(|v| serde_json::from_value(v).ok())
-            .ok_or_else(|| {
-                CoreError::Llm("router agent did not emit valid route_request tool call".into())
-            })?;
-
+        let invalid =
+            || CoreError::Llm("router agent did not emit a valid route_request tool call".into());
+        let [call] = out.tool_calls.as_slice() else {
+            return Err(invalid());
+        };
+        if call.name != "route_request" || call.call_id.trim().is_empty() {
+            return Err(invalid());
+        }
+        // Decode directly into the strict schema. A Value round-trip would
+        // silently collapse duplicate target_id keys in an ambiguous response.
+        let parsed: RouteToolArgs =
+            serde_json::from_str(&call.raw_arguments).map_err(|_| invalid())?;
+        let rationale_chars = parsed.rationale.chars().count();
+        if parsed.rationale.trim().is_empty() || rationale_chars > MAX_RATIONALE_CHARS {
+            return Err(invalid());
+        }
         let chosen = eligible
             .into_iter()
             .find(|t| t.meta.id == parsed.target_id)
-            .ok_or_else(|| {
-                CoreError::Llm(format!(
-                    "router agent selected non-eligible target '{}'",
-                    parsed.target_id
-                ))
-            })?;
+            .ok_or_else(|| CoreError::Llm("router agent selected a non-eligible target".into()))?;
 
         let latency_ms = started.elapsed().as_millis() as u64;
         tracing::info!(
@@ -329,7 +334,9 @@ impl AutoBroker {
             agent_id = "auto_broker_router",
             tool_name = "route_request",
             chosen_target_id = %chosen.meta.id,
-            rationale = %parsed.rationale,
+            turn = request.turn,
+            step = request.step,
+            rationale_chars,
             latency_ms = latency_ms,
             "model routing judgment recorded"
         );

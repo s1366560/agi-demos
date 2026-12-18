@@ -166,7 +166,7 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
 
     struct RouterModel {
         delay_ms: u64,
-        chosen_id: String,
+        calls: Vec<ToolCallSpec>,
     }
     #[async_trait]
     impl SurfaceModelPort for RouterModel {
@@ -196,15 +196,7 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
             }
             Ok(ModelStepOutput {
                 content: vec![],
-                tool_calls: vec![ToolCallSpec {
-                    call_id: "route-1".into(),
-                    name: "route_request".into(),
-                    raw_arguments: serde_json::json!({
-                        "target_id": self.chosen_id,
-                        "rationale": "best fit"
-                    })
-                    .to_string(),
-                }],
+                tool_calls: self.calls.clone(),
                 stream: vec![],
                 usage: None,
                 stop_reason: Some(StopReason::ToolUse),
@@ -213,6 +205,12 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
         }
     }
 
+    let route_call = |raw: &str| ToolCallSpec {
+        call_id: "route-1".into(),
+        name: "route_request".into(),
+        raw_arguments: raw.into(),
+    };
+    let valid = route_call(r#"{"target_id":"deep","rationale":"best fit"}"#);
     let target_a_calls = Arc::new(AtomicUsize::new(0));
     let target_b_calls = Arc::new(AtomicUsize::new(0));
     let router_header = EpochHeader {
@@ -260,7 +258,7 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     .with_router_agent(
         Arc::new(RouterModel {
             delay_ms: 10,
-            chosen_id: "deep".into(),
+            calls: vec![valid.clone()],
         }),
         router_header.clone(),
     );
@@ -342,9 +340,9 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     .with_router_agent(
         Arc::new(RouterModel {
             delay_ms: 5_000,
-            chosen_id: "deep".into(),
+            calls: vec![valid.clone()],
         }),
-        router_header,
+        router_header.clone(),
     );
     let mid_cancel = LoopCancellation::new();
     let mid_cancel_bg = mid_cancel.clone();
@@ -364,7 +362,8 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     // A target retry on one logical step must not purchase a second router decision.
     let audited = Arc::new(AtomicUsize::new(0));
     let audit = Arc::clone(&audited);
-    let broker = broker.with_audit_hook(Arc::new(move |_| {
+    let broker = broker.with_audit_hook(Arc::new(move |record| {
+        assert_eq!(record.rationale, "best fit");
         audit.fetch_add(1, Ordering::SeqCst);
     }));
     let route = agistack_core::agent::loop_driver::StepRoute::default();
@@ -378,4 +377,37 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     assert_eq!(target_b_calls.load(Ordering::SeqCst), 3);
     broker.stream_step(&req, &|_| {}, None).await.unwrap();
     assert_eq!(audited.load(Ordering::SeqCst), 2);
+
+    // Untrusted model output must supply one unambiguous, bounded decision.
+    let mut broker = broker;
+    for calls in [
+        vec![valid.clone(), valid.clone()],
+        vec![ToolCallSpec {
+            call_id: String::new(),
+            ..valid.clone()
+        }],
+        vec![route_call(
+            r#"{"target_id":"private-data","rationale":"ok"}"#,
+        )],
+        vec![route_call(
+            r#"{"target_id":"deep","rationale":"ok","extra":1}"#,
+        )],
+        vec![route_call(
+            r#"{"target_id":"fast","target_id":"deep","rationale":"ok"}"#,
+        )],
+        vec![route_call(r#"{"target_id":"deep","rationale":"  "}"#)],
+        vec![route_call(
+            &serde_json::json!({"target_id":"deep","rationale":"a".repeat(1025)}).to_string(),
+        )],
+    ] {
+        broker = broker.with_router_agent(
+            Arc::new(RouterModel { delay_ms: 0, calls }),
+            router_header.clone(),
+        );
+        let error = broker.stream_step(&req, &|_| {}, None).await.unwrap_err();
+        assert!(!error.to_string().contains("private-data"));
+    }
+    assert_eq!(audited.load(Ordering::SeqCst), 2);
+    assert_eq!(target_a_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 4);
 }

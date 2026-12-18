@@ -17,6 +17,21 @@ use std::sync::{atomic::Ordering, Mutex};
 
 const WINDOW_MS: u64 = 300_000;
 const MAX_STARTS: u32 = 6;
+const ATTEMPT: &str = "model.attempt.v1";
+const RUNTIME: &str = "agistack.agent-runtime";
+
+pub(super) fn already_started(event: &Event, turn: u32) -> bool {
+    match event {
+        Event::AssistantAttempt { turn: prior, .. }
+        | Event::AssistantMessage { turn: prior, .. } => *prior == turn,
+        Event::PluginCustom {
+            plugin_id,
+            event_type,
+            payload,
+        } => plugin_id == RUNTIME && event_type == ATTEMPT && payload["turn"] == turn,
+        _ => false,
+    }
+}
 
 pub(super) struct ModelStep<'a> {
     pub header: &'a EpochHeader,
@@ -93,6 +108,25 @@ impl AgentLoopDriver<'_> {
         let started = self.now_ms();
         let mut deadline = started.saturating_add(WINDOW_MS);
         let mut attempt = 1;
+        // Commit the first reservation together with the existing pre-model
+        // flush. A hard crash can predate both the first chunk and the error.
+        // Subsequent attempts already have model.retry.v1 reservations.
+        session.append(
+            Event::PluginCustom {
+                plugin_id: RUNTIME.into(),
+                event_type: ATTEMPT.into(),
+                payload: serde_json::json!({
+                    "turn": turn, "step": step, "attempt": attempt,
+                    "deadline_ms": deadline, "limit_ms": deadline.saturating_add(WINDOW_MS),
+                }),
+            },
+            started,
+            None,
+            vec![],
+            digest,
+            true,
+        )?;
+        self.hooks.on_session_progress(session, turn, step).await?;
         loop {
             if cancel.is_some_and(LoopCancellation::is_cancelled) {
                 return Err(CoreError::Cancelled("ABORTED: model cancelled".into()));
@@ -141,6 +175,17 @@ impl AgentLoopDriver<'_> {
             let out = self
                 .generate(&req, &on_frame, cancel, &route, remaining)
                 .await;
+            // Both futures may become ready during a single poll (e.g. a
+            // blocked executor). A late completion is evidence of generation,
+            // even for a non-streaming provider. Never act on its tool calls.
+            let late = out.is_ok() && self.now_ms() >= deadline;
+            let out = if late {
+                Err(CoreError::Llm(
+                    "PARTIAL_RESPONSE: generation deadline".into(),
+                ))
+            } else {
+                out
+            };
             self.hooks.on_stream_frame(&AssistantStreamFrame::End {
                 turn,
                 step,
@@ -155,7 +200,8 @@ impl AgentLoopDriver<'_> {
                 deadline = now.min(deadline).saturating_add(WINDOW_MS);
             }
             let mut frames = captured.into_inner().unwrap_or_default();
-            let partial = !frames.is_empty() || route.partial_decision.load(Ordering::Acquire);
+            let partial =
+                late || !frames.is_empty() || route.partial_decision.load(Ordering::Acquire);
             // Inspect *before* filtering. Reasoning and incomplete tool arguments
             // suppress replay even though they never belong in an error receipt.
             frames.retain(|f| matches!(f, CompactStreamFrame::TextDelta { .. }));
@@ -234,7 +280,7 @@ impl AgentLoopDriver<'_> {
             });
             session.append(
                 Event::PluginCustom {
-                    plugin_id: "agistack.agent-runtime".into(),
+                    plugin_id: RUNTIME.into(),
                     event_type: "model.retry.v1".into(),
                     payload,
                 },

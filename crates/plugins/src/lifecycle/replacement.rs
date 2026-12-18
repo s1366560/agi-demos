@@ -22,10 +22,12 @@ pub(super) struct Quiescence<'a> {
 
 impl<'a> Quiescence<'a> {
     pub(super) async fn acquire(
-        kernel: &'a HostKernel,
+        manager: &'a crate::manager::PluginManager,
         target: &str,
+        sha256: &str,
         ctx: &TaskContext,
     ) -> Result<Self, String> {
+        let kernel = &manager.kernel;
         let affected = kernel.context().plugin_registry().teardown_order(target);
         let previous = affected
             .iter()
@@ -38,7 +40,10 @@ impl<'a> Quiescence<'a> {
             .collect();
         let guard = kernel
             .events()
-            .begin_replacement(&affected)
+            .begin_recoverable_replacement(
+                &affected,
+                super::restart::issuer(manager, target, sha256),
+            )
             .map_err(|e| e.to_string())?;
         let state = Self {
             kernel,

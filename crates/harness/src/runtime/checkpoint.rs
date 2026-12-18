@@ -20,6 +20,7 @@ pub struct ResumeCheckpoint<'a> {
     pub turn: u32,
     pub step: u32,
     pub revision: u64,
+    pub upgrade: Option<&'a str>,
 }
 
 impl ResumeCheckpoint<'_> {
@@ -50,12 +51,26 @@ impl ResumeCheckpoint<'_> {
                 _ => None,
             })
             .ok_or_else(stale)?;
+        let tail = session.events().last().map(|e| &e.payload);
+        let eligible = match self.upgrade {
+            None => {
+                matches!(tail,Some(Event::TurnEnd{turn,reason:TurnEndReason::Error}) if *turn==self.turn)
+            }
+            Some(id) => {
+                operation.is_some_and(|f| f.message_id == self.parent_message)
+                    && matches!(tail,Some(Event::PluginCustom{plugin_id,event_type,payload})
+                    if plugin_id=="agistack.agent-runtime" && event_type=="upgrade.checkpoint.v1"
+                    && payload["state"]=="paused" && payload["witness"]==id
+                    && payload["turn"]==self.turn && payload["step"]==self.step
+                    && payload["tail"].as_u64().and_then(|n|n.checked_add(1))==Some(self.tail))
+            }
+        };
         if session.next_seq() != self.tail
             || previous["message"] != self.parent_message
             || previous["policy"] != policy
             || previous["turn"] != self.turn
             || self.step == 0
-            || !matches!(session.events().last().map(|e|&e.payload),Some(Event::TurnEnd{turn,reason:TurnEndReason::Error}) if *turn==self.turn)
+            || !eligible
             || !current.visibility.is_public()
             || current.archived
             || cancel.is_cancelled()

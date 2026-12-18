@@ -64,6 +64,28 @@ impl Operations {
         topic: &str,
         next: EventRequestHandler,
     ) -> RuntimeResult<()> {
+        if topic == agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE {
+            let ops = self.clone();
+            let check = events::checked(host, next);
+            return host.events_handle_with_journal(
+                topic,
+                "agistack.agent-runtime:read",
+                move |env, journal| {
+                    let ops = ops.clone();
+                    let check = check.clone();
+                    async move {
+                        if env.payload["legacy_schedule_id"].is_null() {
+                            return check(env).await;
+                        }
+                        let mut answer = check(env.clone()).await?;
+                        if ops.schedule_origin(&env, &answer, journal?).await == Some(true) {
+                            answer["legacy_schedule_owned"] = json!(true);
+                        }
+                        Ok(answer)
+                    }
+                },
+            );
+        }
         let kind = match topic {
             TOPIC_AGENT_CMD_SEND => "send_message",
             TOPIC_AGENT_CMD_STEER => "steer",
@@ -128,6 +150,7 @@ impl Operations {
             .iter()
             .any(|route| route.path == "/operations/{id}/resume")
         {
+            self.listen_replacements(host)?;
             let ops = self.clone();
             host.routes_register_with_journal(
                 "POST",

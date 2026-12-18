@@ -287,3 +287,197 @@ async fn file_build_restart_competing_resume_and_hot_swap() {
     drop((rt, _db, _pm, kernel));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn upgrade_restart_recovers_exact_paused_tail_only_once() {
+    const ENV: &str = "AGISTACK_UPGRADE_RESTART_CHILD";
+    let id = std::env::var(ENV)
+        .ok()
+        .map(|v| uuid::Uuid::parse_str(&v).unwrap());
+    let run = id.unwrap_or_else(uuid::Uuid::new_v4);
+    let dir = std::env::temp_dir().join(format!("upgrade-restart-{run}"));
+    let p = make_principal("tenant-a", "member");
+    if id.is_some() {
+        fs::create_dir(&dir).unwrap();
+        let model = Arc::new(BuildModel {
+            resumed: true,
+            ..Default::default()
+        });
+        let (kernel, _pm, _rt, _db) = boot_build(&dir, model.clone()).await;
+        let crash = async {
+            model.reached.notified().await;
+            let guard = kernel
+                .events()
+                .begin_recoverable_replacement(
+                    &[AGENT_RUNTIME_PLUGIN_ID.into()],
+                    Some(Arc::new(move |_| {
+                        Some(agistack_runtime::upgrade::RestartTicket::new(
+                            run.to_string(),
+                            || {},
+                        ))
+                    })),
+                )
+                .unwrap();
+            model.release.notify_one();
+            while !guard.ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // No destructors, release notification, receipt commit or host shutdown.
+            std::process::exit(0);
+        };
+        tokio::select! {
+            _ = crash => unreachable!(),
+            r = submit(&kernel, &p, "build") => panic!("premature return: {r:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(30)) => panic!("no checkpoint"),
+        }
+    }
+    assert!(Command::new(std::env::current_exe().unwrap())
+        .arg("upgrade_restart_recovers_exact")
+        .env(ENV, run.to_string())
+        .status()
+        .unwrap()
+        .success());
+    // A stop accepted while the process was down retires the pending
+    // witness even if the in-memory actor is already gone.
+    let cancelled = dir.with_extension("cancelled");
+    fs::create_dir(&cancelled).unwrap();
+    for f in fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|f| f.path().is_file())
+    {
+        fs::copy(f.path(), cancelled.join(f.file_name())).unwrap();
+    }
+    {
+        let model = Arc::new(BuildModel {
+            resumed: true,
+            calls: AtomicUsize::new(1),
+            ..Default::default()
+        });
+        let (kernel, _pm, rt, _db) = boot_build(&cancelled, model.clone()).await;
+        let log = rt.load_session("demo").await.unwrap();
+        let SessionEventPayload::PluginCustom {
+            event_type,
+            payload,
+            ..
+        } = &log.events().last().unwrap().payload
+        else {
+            panic!("missing checkpoint")
+        };
+        assert_eq!(event_type, "upgrade.checkpoint.v1");
+        assert_eq!(payload["witness"], run.to_string());
+        let result = call_route(
+            &kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "POST",
+            "/sessions/demo/cancel",
+            BTreeMap::new(),
+            p.clone(),
+            Some(json!({"operation_id":"stop","expected_turn":payload["turn"]})),
+        )
+        .await;
+        assert!(matches!(result.0, 200 | 409), "{result:?}");
+        kernel
+            .events()
+            .restore_replacements(AGENT_RUNTIME_PLUGIN_ID, vec![run.to_string()])
+            .await;
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        kernel.dispose().await;
+    }
+    fs::remove_dir_all(&cancelled).unwrap();
+    for first in [true, false] {
+        let model = Arc::new(BuildModel {
+            resumed: true,
+            calls: AtomicUsize::new(1),
+            ..Default::default()
+        });
+        let (kernel, pm, rt, db) = boot_build(&dir, model.clone()).await;
+        // Simulate the installer's verified package decision. A witness for
+        // a different upgrade must never authorize this checkpoint.
+        kernel
+            .events()
+            .restore_replacements(AGENT_RUNTIME_PLUGIN_ID, vec!["other".into()])
+            .await;
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        if first {
+            let (_, pending) = lookup(&kernel, &p).await;
+            assert_eq!(pending["failure"]["code"], "PLUGIN_REVALIDATION_REQUIRED");
+        }
+        kernel
+            .events()
+            .restore_replacements(AGENT_RUNTIME_PLUGIN_ID, vec![run.to_string()])
+            .await;
+        let (_, receipt) = lookup(&kernel, &p).await;
+        assert_eq!(receipt["status"], "completed", "{receipt}");
+        assert_eq!(
+            model.calls.load(Ordering::SeqCst),
+            if first { 3 } else { 1 }
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("builds")).unwrap(),
+            "compiled\n"
+        );
+        assert_eq!(fs::read_to_string(dir.join("report")).unwrap(), "ok\n");
+        kernel.dispose().await;
+        drop((rt, db, pm, kernel));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn dropping_resume_http_future_does_not_abandon_an_admitted_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let p = make_principal("tenant-a", "member");
+    {
+        let (kernel, _pm, _rt, _db) = boot_build(dir, Arc::default()).await;
+        let (_, failed) = submit(&kernel, &p, "build").await;
+        assert_eq!(failed["failure"]["code"], "FIRST_TOKEN_TIMEOUT");
+        kernel.dispose().await;
+    }
+    let model = Arc::new(BuildModel {
+        resumed: true,
+        ..Default::default()
+    });
+    let (kernel, _pm, _rt, _db) = boot_build(dir, model.clone()).await;
+    let (_, parent) = lookup(&kernel, &p).await;
+    let post = || {
+        call_route(
+            &kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "POST",
+            "/operations/op123/resume",
+            BTreeMap::new(),
+            p.clone(),
+            Some(json!({
+                "session_id":"demo", "request_id":"disconnect", "expected_revision":parent["revision"]
+            })),
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            reply = post() => panic!("request returned before model barrier: {reply:?}"),
+            () = model.reached.notified() => (),
+        }
+        // The response consumer has gone away without requesting cancellation.
+        model.release.notify_one();
+        while !dir.join("report").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        loop {
+            let (_, reply) = post().await;
+            if reply["status"] == "completed" {
+                assert_eq!(
+                    reply["operation_id"],
+                    lookup(&kernel, &p).await.1["successor_id"]
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("connection loss stranded the admitted operation");
+    assert_eq!(fs::read_to_string(dir.join("report")).unwrap(), "ok\n");
+    kernel.dispose().await;
+}

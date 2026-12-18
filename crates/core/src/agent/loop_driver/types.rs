@@ -120,6 +120,11 @@ pub struct TurnRunOptions<'a> {
 
 #[async_trait]
 pub trait LoopHookPort: Send + Sync {
+    /// Optional host-only capability for independently verifying effects.
+    fn effect_authority(&self) -> Option<&dyn super::EffectAuthority> {
+        None
+    }
+
     /// Recheck live grants immediately before each attempt, including after backoff.
     fn check_model_attempt(&self) -> CoreResult<()> {
         Ok(())

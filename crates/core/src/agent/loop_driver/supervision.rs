@@ -72,15 +72,15 @@ impl AgentLoopDriver<'_> {
         let turn = options.turn;
         self.hooks.on_session_progress(session, turn, step).await?;
         let transcript = build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
-        let review = supervisor.review(trigger, u64::from(step), &transcript);
         let review = async {
+            self.hooks.check_model_attempt()?;
+            let deadline = self.now_ms().saturating_add(30_000);
+            let review = supervisor.review(trigger, u64::from(step), &transcript);
             if let Some(timer) = self.clock.timer_ms(30_000) {
                 use futures::future::{select, Either};
                 match select(review, timer).await {
-                    Either::Left((out, _)) => out,
-                    Either::Right(_) => {
-                        Err(crate::ports::CoreError::Llm("SUPERVISOR_TIMEOUT".into()))
-                    }
+                    Either::Left((out, _)) if self.now_ms() < deadline => out,
+                    _ => Err(crate::ports::CoreError::Llm("SUPERVISOR_TIMEOUT".into())),
                 }
             } else {
                 review.await
@@ -90,9 +90,14 @@ impl AgentLoopDriver<'_> {
             Some(token) => token.until_cancelled(review).await,
             None => Some(review.await),
         };
+        let cancelled = match &result {
+            None => true,
+            Some(Err(error)) => error.is_cancelled(),
+            Some(Ok(_)) => false,
+        };
         let verdict = result.as_ref().and_then(|r| r.as_ref().ok());
         let (decision, action) = match verdict {
-            None if result.is_none() => ("cancelled", Review::Stop(TurnEndReason::Aborted)),
+            None if cancelled => ("cancelled", Review::Stop(TurnEndReason::Aborted)),
             None => ("unavailable", Review::Stop(TurnEndReason::AwaitingHuman)),
             Some(_) if trigger == TriggerReason::CostCeiling => {
                 ("budget_exhausted", Review::Stop(TurnEndReason::MaxSteps))
@@ -145,11 +150,12 @@ mod tests {
         cancel: LoopCancellation,
         mode: &'static str,
         calls: AtomicUsize,
+        elapsed: AtomicUsize,
     }
 
     impl Clock for Scenario {
         fn now_ms(&self) -> i64 {
-            1
+            self.elapsed.load(Ordering::SeqCst) as i64
         }
         fn timer_ms(&self, ms: u64) -> Option<BoxFuture<'_, ()>> {
             (ms == 30_000).then(|| Box::pin(async {}) as BoxFuture<'_, ()>)
@@ -224,6 +230,16 @@ mod tests {
     }
 
     #[async_trait]
+    impl LoopHookPort for Scenario {
+        fn check_model_attempt(&self) -> CoreResult<()> {
+            if self.mode == "revoked" && self.calls.load(Ordering::SeqCst) > 0 {
+                return Err(CoreError::Harness("PLUGIN_REVALIDATION_REQUIRED".into()));
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait]
     impl SupervisorPort for Scenario {
         async fn review(
             &self,
@@ -241,7 +257,17 @@ mod tests {
                     self.cancel.cancel();
                     pending().await
                 }
+                "revoked" => panic!("supervisor dispatched after revocation"),
+                "provider_cancel" => Err(CoreError::Cancelled("ABORTED".into())),
                 "timeout" => pending().await,
+                "late" => {
+                    self.elapsed.store(30_001, Ordering::SeqCst);
+                    Ok(SupervisorVerdict::new(
+                        Health::Healthy,
+                        NextAction::Continue,
+                        "late untrusted approval",
+                    ))
+                }
                 "restart" => Ok(SupervisorVerdict::new(
                     Health::Looping,
                     NextAction::Reassign,
@@ -263,7 +289,10 @@ mod tests {
             ("discovery", TurnEndReason::Aborted),
             ("cancel", TurnEndReason::Aborted),
             ("unavailable", TurnEndReason::AwaitingHuman),
+            ("provider_cancel", TurnEndReason::Aborted),
+            ("revoked", TurnEndReason::AwaitingHuman),
             ("timeout", TurnEndReason::AwaitingHuman),
+            ("late", TurnEndReason::AwaitingHuman),
             ("poll", TurnEndReason::Completed),
             ("restart", TurnEndReason::AwaitingHuman),
         ] {
@@ -285,13 +314,14 @@ mod tests {
                 mode,
                 cancel: LoopCancellation::new(),
                 calls: AtomicUsize::new(0),
+                elapsed: AtomicUsize::new(1),
             };
             let driver = AgentLoopDriver {
                 model: &scenario,
                 tools: &scenario,
                 pipeline: &ToolExecutionPipeline::default(),
                 spill: None,
-                hooks: &NoopLoopHook,
+                hooks: &scenario,
                 clock: &scenario,
                 supervisor: Some(&scenario),
                 max_steps_per_turn: 5,

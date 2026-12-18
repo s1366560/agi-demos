@@ -12,10 +12,72 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct Executions {
     next: u64,
+    factories: BTreeMap<String, RestartFactory>,
+    handlers: BTreeMap<String, (u64, RestartHandler)>,
     cancel: BTreeMap<u64, Box<dyn FnOnce() + Send>>,
     active: BTreeMap<u64, String>,
     replacing: BTreeSet<String>,
     paused: BTreeMap<u64, oneshot::Sender<bool>>,
+}
+
+/// Host-only producer of opaque, one-time installation witnesses.
+pub type RestartFactory = Arc<dyn Fn(&str) -> Option<RestartTicket> + Send + Sync>;
+type RestartHandler =
+    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct RestartTicket {
+    pub id: String,
+    invalidate: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl RestartTicket {
+    pub fn new(id: String, invalidate: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            id,
+            invalidate: Arc::new(invalidate),
+        }
+    }
+
+    pub fn invalidate(&self) {
+        (self.invalidate)();
+    }
+}
+
+impl crate::ScopedHostApi {
+    /// A plugin can receive only its own opaque tickets. These carry no
+    /// authority: recovery still needs a live, principal-bound journal.
+    pub fn on_recovered_replacements<F, Fut>(&self, f: F) -> RuntimeResult<()>
+    where
+        F: Fn(Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let registry = self.kernel.events().executions.clone();
+        let id = self.resource_id.clone();
+        let mut state = registry.lock().map_err(|_| unavailable())?;
+        if self.effects().state() != crate::EffectState::Active {
+            return Err(unavailable());
+        }
+        state.next = state.next.checked_add(1).ok_or_else(unavailable)?;
+        let generation = state.next;
+        state.handlers.insert(
+            id.clone(),
+            (generation, Arc::new(move |tickets| Box::pin(f(tickets)))),
+        );
+        drop(state);
+        self.on_dispose_sync(move || {
+            if let Ok(mut state) = registry.lock() {
+                if state
+                    .handlers
+                    .get(&id)
+                    .is_some_and(|(n, _)| *n == generation)
+                {
+                    state.handlers.remove(&id);
+                }
+            }
+        });
+        Ok(())
+    }
 }
 
 type Registry = Arc<Mutex<Executions>>;
@@ -86,10 +148,34 @@ impl HostEventBus {
     }
 
     pub fn begin_replacement(&self, affected: &[String]) -> RuntimeResult<Replacement> {
+        self.begin_recoverable_replacement(affected, None)
+    }
+
+    pub async fn restore_replacements(&self, plugin: &str, ids: Vec<String>) {
+        let handler = self
+            .executions
+            .lock()
+            .ok()
+            .and_then(|s| s.handlers.get(plugin).map(|(_, h)| h.clone()));
+        if let Some(handler) = handler {
+            handler(ids).await;
+        }
+    }
+
+    pub fn begin_recoverable_replacement(
+        &self,
+        affected: &[String],
+        factory: Option<RestartFactory>,
+    ) -> RuntimeResult<Replacement> {
         let rows: BTreeSet<_> = affected.iter().cloned().collect();
         let mut state = self.executions.lock().map_err(|_| unavailable())?;
         if !state.replacing.is_disjoint(&rows) {
             return Err(unavailable());
+        }
+        if let Some(factory) = factory {
+            state
+                .factories
+                .extend(rows.iter().map(|id| (id.clone(), factory.clone())));
         }
         state.replacing.extend(rows.iter().cloned());
         Ok(Replacement {
@@ -100,6 +186,14 @@ impl HostEventBus {
 }
 
 impl Execution {
+    pub fn restart_ticket(&self) -> Option<RestartTicket> {
+        let state = self.registry.lock().ok()?;
+        let id = state.active.get(&self.key)?.clone();
+        let factory = state.factories.get(&id)?.clone();
+        drop(state);
+        factory(&id)
+    }
+
     pub fn on_revoke(&self, cancel: impl FnOnce() + Send + 'static) {
         let mut state = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         if state.active.contains_key(&self.key) {
@@ -199,6 +293,7 @@ impl Replacement {
         }
         for row in std::mem::take(&mut self.rows) {
             state.replacing.remove(&row);
+            state.factories.remove(&row);
         }
         drop(state);
         for tx in notify {

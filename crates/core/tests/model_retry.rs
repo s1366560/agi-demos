@@ -77,7 +77,7 @@ fn simulate(model: &Model, clock: &VirtualClock) -> SessionLog {
 }
 
 fn simulate_with_hooks(
-    model: &Model,
+    model: &dyn SurfaceModelPort,
     clock: &VirtualClock,
     hooks: &dyn LoopHookPort,
     mut log: SessionLog,
@@ -272,4 +272,87 @@ fn a_replayed_turn_cannot_buy_another_budget() {
     let replay = SessionLog::from_events("session", original, 0).unwrap();
     simulate_with_hooks(&model, &VirtualClock::default(), &NoopLoopHook, replay);
     assert_eq!(model.calls.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn a_crash_after_intent_cannot_restart_the_same_model_budget() {
+    struct Crash(std::sync::Mutex<Option<SessionLog>>);
+    #[async_trait]
+    impl LoopHookPort for Crash {
+        async fn on_session_progress(&self, log: &SessionLog, _: u32, _: u32) -> CoreResult<()> {
+            if let Some(Event::PluginCustom {
+                event_type,
+                payload,
+                ..
+            }) = log.events().last().map(|e| &e.payload)
+            {
+                if event_type == "model.attempt.v1" {
+                    assert_eq!(payload["attempt"], 1);
+                    assert_eq!(payload["deadline_ms"], 300_000);
+                    assert_eq!(payload["limit_ms"], 600_000);
+                    *self.0.lock().unwrap() = Some(log.clone());
+                    return Err(CoreError::Storage("lost commit acknowledgement".into()));
+                }
+            }
+            Ok(())
+        }
+    }
+    let hook = Crash(std::sync::Mutex::new(None));
+    let model = Model {
+        code: "CONNECT_FAILED",
+        ..Default::default()
+    };
+    simulate_with_hooks(
+        &model,
+        &VirtualClock::default(),
+        &hook,
+        SessionLog::new("session"),
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    let persisted = hook.0.into_inner().unwrap().unwrap();
+    let replay = SessionLog::from_events("session", persisted.events().to_vec(), 0).unwrap();
+    simulate_with_hooks(&model, &VirtualClock::default(), &NoopLoopHook, replay);
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_late_ready_model_cannot_win_the_timer_race_or_dispatch_tools() {
+    struct Late<'a> {
+        clock: &'a VirtualClock,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for Late<'_> {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            self.clock.0.fetch_add(300_000, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ModelStepOutput {
+                content: vec![],
+                stream: vec![],
+                tool_calls: vec![agistack_core::ToolCallSpec {
+                    call_id: "late".into(),
+                    name: "write".into(),
+                    raw_arguments: "{}".into(),
+                }],
+                usage: None,
+                stop_reason: None,
+                resolved_route: None,
+            })
+        }
+    }
+    let clock = VirtualClock::default();
+    let model = Late {
+        clock: &clock,
+        calls: AtomicUsize::new(0),
+    };
+    let log = simulate_with_hooks(&model, &clock, &NoopLoopHook, SessionLog::new("session"));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(!log
+        .iter_events()
+        .any(|e| matches!(e.payload, Event::ToolCall { .. })));
+    assert!(log.iter_events().any(|e| matches!(&e.payload, Event::AssistantAttempt {failure_code:Some(code),..} if code=="PARTIAL_RESPONSE")));
 }

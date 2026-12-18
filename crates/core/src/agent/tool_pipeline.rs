@@ -220,6 +220,17 @@ impl ToolExecutionPipeline {
         call: &ToolCallSpec,
         blocked: Option<&'static str>,
     ) -> ToolPipelineOutcome {
+        self.execute_or_settle(ctx, call, blocked, None, None).await
+    }
+
+    pub(crate) async fn execute_or_settle(
+        &self,
+        ctx: ToolCallContext<'_>,
+        call: &ToolCallSpec,
+        blocked: Option<&'static str>,
+        verified: Option<String>,
+        dispatch: Option<crate::agent::loop_driver::effects::EffectDispatch<'_>>,
+    ) -> ToolPipelineOutcome {
         let risk = ctx.step.risk_for(&call.name);
         let parsed = serde_json::from_str(&call.raw_arguments);
         let parse_error = parsed
@@ -237,6 +248,18 @@ impl ToolExecutionPipeline {
             arguments: Arc::new(parsed.unwrap_or(Value::Null)),
             cancel: ctx.cancel.cloned(),
         };
+
+        if let Some(text) = verified {
+            let outcome = ToolPipelineOutcome {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                is_error: false,
+                content: vec![ContentBlock::Text { text: text.clone() }],
+                error: None,
+                meta: None,
+            };
+            return self.settle_outcome(&view, ctx.step, outcome, &text).await;
+        }
 
         if let Some(code) = blocked {
             let reason = match code {
@@ -344,9 +367,11 @@ impl ToolExecutionPipeline {
             risk == ToolRiskMetadata::read_only() && ctx.host.guarantees_read_only(&call.name);
         let read_provider = verified_read.then(|| ctx.host.dispatch_provider(&call.name));
         let raw_args_str = view.arguments.to_string();
-        let mut result = self
-            .dispatch_with_middlewares(0, &view, ctx.host, &raw_args_str)
-            .await;
+        let work = self.dispatch_with_middlewares(0, &view, ctx.host, &raw_args_str);
+        let mut result = match dispatch {
+            Some(dispatch) => dispatch.run(&ctx, call, work).await,
+            None => work.await,
+        };
         // Remote annotations and timeout strings do not authorize re-dispatch.
         // The invocation remains under the same cancellation and provider fences.
         if verified_read && matches!(result, Err(CoreError::ToolTimeout(_))) {

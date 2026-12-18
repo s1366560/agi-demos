@@ -26,6 +26,7 @@ pub(super) struct Record {
     pub cancel_turn: Option<u32>,
 }
 
+#[derive(Clone)]
 pub(super) struct Store {
     pub project: String,
     pub principal: PrincipalContext,
@@ -118,7 +119,9 @@ impl Store {
                 item: record.receipt.session_id.clone().unwrap_or_default(),
                 body,
             };
+            let (state, due) = super::recovery::retire(&state, record, &self.project)?;
             let mut batch = JournalBatch {
+                due,
                 expected_revision: rev,
                 body: state,
                 append: vec![row(

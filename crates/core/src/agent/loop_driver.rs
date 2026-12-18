@@ -6,6 +6,8 @@
 //! tool execution via `buffer_unordered`.
 
 mod cancel;
+pub(crate) mod effects;
+pub use effects::{EffectAuthority, EffectCapture, EffectReporter, EffectWork};
 mod helpers;
 mod model;
 mod recovery;
@@ -109,11 +111,11 @@ impl<'a> AgentLoopDriver<'a> {
 
         // A replayed turn cannot mint a new model budget on process restart.
         // An explicit user resume is a distinct successor turn in the journal.
-        if session.iter_events().rev().any(|e| {
-            matches!(e.payload,
-                SessionEventPayload::AssistantAttempt{turn:prior,..} if prior==turn
-            )
-        }) {
+        if session
+            .iter_events()
+            .rev()
+            .any(|e| model::already_started(&e.payload, turn))
+        {
             return Err(crate::ports::CoreError::Checkpoint(
                 "model attempt already recorded for this turn".into(),
             ));
@@ -122,6 +124,7 @@ impl<'a> AgentLoopDriver<'a> {
         // Repair any orphaned tool calls left over from an interrupted prior run.
         self.skip_tools(
             session,
+            turn,
             &ToolStep::default(),
             "TOOL_CALL_INTERRUPTED",
             generation_digest,
@@ -286,8 +289,6 @@ impl<'a> AgentLoopDriver<'a> {
                 self.now_ms(),
                 generation_digest,
             )?;
-            self.hooks.on_session_progress(session, turn, step).await?;
-
             let model_out = match self
                 .generate_step(
                     session,
@@ -416,6 +417,7 @@ impl<'a> AgentLoopDriver<'a> {
                 if !matches!(review, Review::Continue) {
                     self.skip_tools(
                         session,
+                        turn,
                         &step_tools,
                         "TOOL_BATCH_SKIPPED",
                         generation_digest,
@@ -467,8 +469,14 @@ impl<'a> AgentLoopDriver<'a> {
                     blocked = outcome;
 
                     if aborted_mid_tools {
-                        self.skip_tools(session, &step_tools, "TOOL_CANCELLED", generation_digest)
-                            .await?;
+                        self.skip_tools(
+                            session,
+                            turn,
+                            &step_tools,
+                            "TOOL_CANCELLED",
+                            generation_digest,
+                        )
+                        .await?;
                         self.hooks.on_after_tool_batch(session, turn, step).await?;
                         session.append(
                             SessionEventPayload::StepEnd { turn, step },

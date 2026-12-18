@@ -18,7 +18,7 @@ use walkdir::WalkDir;
 
 use crate::fs_tools::{apply_unified_hunks, MAX_READ_BYTES, MAX_SEARCH_HITS, SKIP_DIRS};
 use crate::path_guard::{
-    atomic_write_verified_path, reject_symlink_write, resolve_canonical_target_in_workspace,
+    atomic_write_with_receipt, reject_symlink_write, resolve_canonical_target_in_workspace,
     verify_target_in_workspace,
 };
 
@@ -325,6 +325,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let target = target.clone();
         let data = bytes.to_vec();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             let (ws_canon, target_path) =
@@ -373,8 +374,13 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 }
             };
 
-            let dest =
-                atomic_write_verified_path(&ws_canon, &target_path, &target.display_path, &data)?;
+            let dest = atomic_write_with_receipt(
+                commit,
+                &ws_canon,
+                &target_path,
+                &target.display_path,
+                &data,
+            )?;
             let post_meta = fs::metadata(&dest).map_err(|e| map_io_err(e, &target.display_path))?;
             let (dev, ino, secs, nanos) = extract_file_meta_tuple(&post_meta);
             let new_version = compute_fs_version_from_bytes(dev, ino, secs, nanos, &data);
@@ -413,6 +419,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let req = req.clone();
         let expected = expected_version.cloned();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             let (ws_canon, target_path) =
@@ -457,7 +464,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
             } else {
                 original.replacen(&req.old_text, &req.new_text, 1)
             };
-            let dest = atomic_write_verified_path(
+            let dest = atomic_write_with_receipt(commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,
@@ -495,6 +502,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let diff = unified_diff.to_string();
         let expected = expected_version.cloned();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             let (ws_canon, target_path) =
@@ -530,7 +538,8 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 rendered.push('\n');
             }
 
-            let dest = atomic_write_verified_path(
+            let dest = atomic_write_with_receipt(
+                commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,

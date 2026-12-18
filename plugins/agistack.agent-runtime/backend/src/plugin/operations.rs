@@ -17,9 +17,11 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::parse_approval_decision;
 mod endpoints;
+mod recovery;
 mod resume;
 mod review;
 mod store;
+mod tool_origin;
 use store::{Record, Store};
 
 #[derive(Clone)]
@@ -162,7 +164,12 @@ impl Operations {
             return self.reconcile(&store, old).await;
         }
         let mut outcome = if store.authorized() {
-            self.run(&store, &cmd, &record, admission).await
+            agistack_harness::event_bridge::with_tool_owner(
+                sid,
+                &store.journal,
+                self.run(&store, &cmd, &record, admission),
+            )
+            .await
         } else {
             Status::Rejected
         };
@@ -225,7 +232,7 @@ impl Operations {
         let owner = &record.session_owner;
         let authorized = || store.authorized();
         let fence = InputFence {
-            admission,
+            admission: recovery::track(admission, store, record),
             message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
             session_created_at_ms: record.session_created,
             authorized: &authorized,
@@ -392,18 +399,37 @@ impl Operations {
         let mut target = None;
         let mut cause = None;
         let mut pause = None;
+        let mut upgrade_pending = false;
         for event in rows {
             match event.payload {
                 Event::PluginCustom {
                     plugin_id,
                     event_type,
                     payload,
-                } if record.parent.is_some()
+                } if (record.parent.is_some()
+                    || (payload["message"].is_string()
+                        && payload["parent"]["message"] == payload["message"]))
                     && plugin_id == "agistack.agent-runtime"
                     && event_type == "operation.bound.v1"
                     && payload["message"].as_str() == r.message_id.as_deref() =>
                 {
                     target = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+                    upgrade_pending = false;
+                    cause = None;
+                    pause = None;
+                }
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "upgrade.checkpoint.v1"
+                    && target.is_some_and(|t| payload["turn"] == t) =>
+                {
+                    upgrade_pending = matches!(
+                        payload["state"].as_str(),
+                        Some("paused" | "verification_required")
+                    );
                 }
                 Event::PluginCustom {
                     plugin_id,
@@ -511,9 +537,12 @@ impl Operations {
             Status::Unknown
         };
         if r.status == Status::Unknown && r.failure.is_none() {
-            let mut failure =
+            let mut failure = if upgrade_pending {
+                FailureInfo::new(FailureDomain::Plugin, "PLUGIN_REVALIDATION_REQUIRED")
+            } else {
                 FailureInfo::new(FailureDomain::Coordination, "OPERATION_UNCONFIRMED")
-                    .operation(&r.operation_id);
+            }
+            .operation(&r.operation_id);
             failure.diagnostic_id = record.attempt;
             r.failure = Some(failure);
         }

@@ -11,6 +11,14 @@ pub(super) struct ReplayIndex {
     completed: BTreeMap<String, String>,
 }
 
+fn dispatch_key(payload: &serde_json::Value) -> Option<(u64, u64, &str)> {
+    Some((
+        payload["turn"].as_u64()?,
+        payload["step"].as_u64()?,
+        payload["call_id"].as_str()?,
+    ))
+}
+
 impl ReplayIndex {
     pub(super) fn build(session: &SessionLog, turn: u32) -> Self {
         let mut lineage = BTreeSet::new();
@@ -37,21 +45,35 @@ impl ReplayIndex {
         }
         let mut calls = BTreeMap::new();
         let mut providers = BTreeMap::new();
+        let mut verified = BTreeSet::new();
         let mut index = Self::default();
         for event in session.iter_events() {
             match &event.payload {
-                SessionEventPayload::AssistantMessage { tool_calls, .. } => {
+                SessionEventPayload::AssistantMessage {
+                    turn,
+                    step,
+                    tool_calls,
+                    ..
+                } => {
                     for call in tool_calls {
-                        calls.insert(&call.call_id, (&call.name, &call.raw_arguments));
+                        calls.insert(
+                            (u64::from(*turn), u64::from(*step), call.call_id.as_str()),
+                            (&call.name, &call.raw_arguments),
+                        );
                     }
                 }
                 SessionEventPayload::ToolCall {
+                    turn,
+                    step,
                     call_id,
                     name,
                     raw_arguments,
                     ..
                 } => {
-                    calls.insert(call_id, (name, raw_arguments));
+                    calls.insert(
+                        (u64::from(*turn), u64::from(*step), call_id.as_str()),
+                        (name, raw_arguments),
+                    );
                 }
                 SessionEventPayload::PluginCustom {
                     plugin_id,
@@ -59,25 +81,45 @@ impl ReplayIndex {
                     payload,
                 } if plugin_id == "agistack.agent-runtime" && event_type == "tool.dispatch.v1" => {
                     if let (Some(id), Some(provider)) =
-                        (payload["call_id"].as_str(), payload["provider"].as_str())
+                        (dispatch_key(payload), payload["provider"].as_str())
                     {
                         providers.insert(id, provider);
                     }
                 }
+                SessionEventPayload::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "tool.effect.verified.v1" =>
+                {
+                    if payload["recovery_turn"]
+                        .as_u64()
+                        .is_some_and(|t| t == u64::from(turn) || lineage.contains(&t))
+                    {
+                        if let Some(key) = dispatch_key(payload) {
+                            verified.insert(key);
+                        }
+                    }
+                }
                 SessionEventPayload::ToolResult {
                     turn,
+                    step,
                     call_id,
                     error,
                     is_error,
                     ..
                 } => {
-                    let provider = providers.remove(call_id.as_str());
-                    if let Some((name, arguments)) = calls.remove(call_id) {
+                    let key = (u64::from(*turn), u64::from(*step), call_id.as_str());
+                    let provider = providers.remove(&key);
+                    if let Some((name, arguments)) = calls.remove(&key) {
                         if error.as_ref().is_some_and(|e| e.outcome_unknown()) {
                             index
                                 .unknown
                                 .insert(canonical_call_fingerprint(name, arguments));
-                        } else if !is_error && lineage.contains(&u64::from(*turn)) {
+                        } else if (!is_error && lineage.contains(&u64::from(*turn)))
+                            || verified.remove(&key)
+                        {
                             index.completed.insert(
                                 canonical_call_fingerprint(name, arguments),
                                 provider.unwrap_or_default().into(),
@@ -194,14 +236,30 @@ impl AgentLoopDriver<'_> {
     pub(super) async fn skip_tools(
         &self,
         session: &mut SessionLog,
+        active_turn: u32,
         tools: &ToolStep,
         code: &'static str,
         generation_digest: &str,
     ) -> CoreResult<()> {
         for (turn, step, call) in helpers::pending_calls(session) {
+            let verified = if code == "TOOL_CALL_INTERRUPTED" {
+                self.verified_effect(session, turn, step, &call).await
+            } else {
+                None
+            };
+            if verified.is_some() {
+                session.append(
+                    SessionEventPayload::PluginCustom {
+                        plugin_id:"agistack.agent-runtime".into(),
+                        event_type:"tool.effect.verified.v1".into(),
+                        payload:serde_json::json!({"turn":turn,"step":step,"call_id":call.call_id,"recovery_turn":active_turn}),
+                    },
+                    self.now_ms(),None,vec![],generation_digest,true,
+                )?;
+            }
             let result = self
                 .pipeline
-                .execute_with_recovery(
+                .execute_or_settle(
                     ToolCallContext {
                         session_id: session.id(),
                         step: tools,
@@ -212,6 +270,8 @@ impl AgentLoopDriver<'_> {
                     },
                     &call,
                     Some(code),
+                    verified,
+                    None,
                 )
                 .await;
             self.append_tool_outcome(session, turn, step, result, &mut None, generation_digest)?;
@@ -259,9 +319,9 @@ impl AgentLoopDriver<'_> {
             }
             if mode == ToolExecutionMode::Parallel
                 && blocked.is_none()
-                && !group
-                    .iter()
-                    .any(|call| replay.barrier(call, self.tools).is_some())
+                && !group.iter().any(|call| {
+                    self.capture(call).is_some() || replay.barrier(call, self.tools).is_some()
+                })
             {
                 self.persist_dispatch(session, turn, step, &group, generation_digest)
                     .await?;
@@ -317,8 +377,8 @@ impl AgentLoopDriver<'_> {
                             .await?;
                     }
                     let outcome = self
-                        .pipeline
-                        .execute_with_recovery(
+                        .execute_observed(
+                            session,
                             ToolCallContext {
                                 session_id: sid.as_str(),
                                 step: step_tools,
@@ -329,8 +389,9 @@ impl AgentLoopDriver<'_> {
                             },
                             call,
                             barrier,
+                            generation_digest,
                         )
-                        .await;
+                        .await?;
                     self.append_tool_outcome(
                         session,
                         turn,

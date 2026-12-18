@@ -294,12 +294,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let is_cloud_profile = cli.profile == HostProfile::Cloud;
+    let fs_kernel = kernel.clone();
     let mut builder = HarnessRuntime::new(
         harness_cfg,
         Arc::clone(&storage.sessions),
         Arc::clone(&model_port),
     )
     .with_event_bus(kernel.events().clone())
+    .with_file_commit_observer(
+        Arc::new(agistack_tools_builtin::FileCommitObserver),
+        Arc::new(move || {
+            fs_kernel
+                .active_sandbox_provider_metadata()
+                .is_none_or(|m| !m.remote_fs_enabled)
+        }),
+    )
     .with_fs_factory(Arc::new(|ws| {
         Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
     }))

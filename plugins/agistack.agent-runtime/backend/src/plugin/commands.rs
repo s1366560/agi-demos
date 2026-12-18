@@ -74,6 +74,37 @@ impl AgentRuntimePlugin {
                                 }
                             }
                         }
+                        if env.source_plugin == "agistack.orchestration"
+                            && !req.create_if_missing
+                            && answer["session_identity"].is_string()
+                            && answer["session_identity"]
+                                == env.payload["expected_session_identity"]
+                        {
+                            if let Some(id) = env.payload["occurrence_id"]
+                                .as_str()
+                                .filter(|v| v.starts_with("schedule:shared-") && v.len() < 128)
+                            {
+                                let events =
+                                    rt.load_events_range(sid, 0, None).await.map_err(|_| {
+                                        RuntimeError::Other("occurrence unavailable".into())
+                                    })?;
+                                if let Ok(Some(header)) = rt.read_session_header(sid).await {
+                                    if header.tenant_id == owner
+                                        && header.visibility.is_public()
+                                        && answer["session_identity"]
+                                            == format!(
+                                                "{}:{}",
+                                                rt.session_project_id(),
+                                                header.created_at_ms
+                                            )
+                                    {
+                                        answer["receipt"] =
+                                            effects::occurrence_receipt(sid, id, &events)
+                                                .unwrap_or(Value::Null);
+                                    }
+                                }
+                            }
+                        }
                         if req.include_workspace {
                             let (pinned, binding) = rt
                                 .pinned_workspace(sid, &owner)
@@ -237,7 +268,8 @@ impl AgentRuntimePlugin {
                         if matches!(
                             env.source_plugin.as_str(),
                             "agistack.workflows" | "agistack.orchestration"
-                        ) && reply["reason"] != "completed"
+                        ) && (reply["reason"] != "completed"
+                            || env.payload["occurrence_id"].is_string())
                         {
                             if let Ok(events) = rt.load_events_range(sid, 0, None).await {
                                 record_turn_effects(&mut reply, res.turn, &events);

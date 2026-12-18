@@ -53,3 +53,41 @@ pub(super) fn record_turn_effects(
         }
     }
 }
+
+/// Only the owner-checked scheduler may request this projection. Do not
+/// return model output, tools, or details of unrelated turns.
+pub(super) fn occurrence_receipt(
+    sid: &str,
+    id: &str,
+    events: &[agistack_core::agent::session::SessionEventEnvelope],
+) -> Option<Value> {
+    use agistack_core::agent::session::SessionEventPayload as Event;
+    let mut current = None;
+    let mut target = None;
+    let mut terminal = None;
+    for event in events {
+        match &event.payload {
+            Event::TurnStart { turn } => current = Some(*turn),
+            Event::UserMessage { message_id, .. } if message_id == id => {
+                if target.is_some() {
+                    return None;
+                }
+                target = Some(current?);
+            }
+            Event::TurnEnd { turn, reason } => {
+                if target == Some(*turn) {
+                    if terminal.is_some() || current != target {
+                        return None;
+                    }
+                    terminal = Some(*reason);
+                }
+                current = None;
+            }
+            _ => (),
+        }
+    }
+    let turn = target?;
+    let mut reply = json!({"session_id":sid,"turn":turn,"reason":agistack_contracts::format_turn_end_reason(terminal?)});
+    record_turn_effects(&mut reply, turn, events);
+    (reply["effect_unconfirmed"] == false).then_some(reply)
+}

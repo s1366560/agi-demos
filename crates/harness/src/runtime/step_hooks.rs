@@ -299,6 +299,7 @@ impl ToolStepProvider for DynamicEventBusToolStepProvider {
 }
 
 pub(crate) struct BroadcastLoopHook {
+    pub fs_effects: FsObservationPolicy,
     pub session_id: String,
     pub tenant_id: Option<String>,
     pub tool_principal: PrincipalContext,
@@ -379,6 +380,10 @@ impl BroadcastLoopHook {
 
 #[async_trait]
 impl LoopHookPort for BroadcastLoopHook {
+    fn effect_authority(&self) -> Option<&dyn agistack_core::agent::loop_driver::EffectAuthority> {
+        Some(&self.fs_effects)
+    }
+
     fn check_model_attempt(&self) -> CoreResult<()> {
         self.host_slot.upgrade.check()
     }

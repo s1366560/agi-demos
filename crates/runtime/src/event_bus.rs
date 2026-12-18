@@ -340,6 +340,9 @@ impl HostEventBus {
     }
 
     fn stamp_envelope(&self, mut env: EventEnvelope) -> EventEnvelope {
+        // A fresh dispatch (including bail and publish) cannot inherit
+        // another request's journal authority or proof of rejection.
+        env.tool_request = None;
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         // Session ownership accepts whitespace-padded tenant IDs. Normalize
         // the identity before lookup, without creating a broadcast sentinel.
