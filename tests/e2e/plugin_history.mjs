@@ -1,85 +1,26 @@
 // Optional online regression. Keep the current public defaults check separate.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { keys, sha256, verifiedIndex, verifiedPackage } from './lib/public_market.mjs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
-import { REPO_ROOT, assertBinaryExists, createEphemeralDirs } from './lib/env.mjs';
+import { REPO_ROOT, createEphemeralDirs } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { installLocalPluginAndWait } from './lib/scenario_helpers.mjs';
 import { connectRawWs } from './lib/ws_client.mjs';
 
 const { chromium } = createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
-const market = 'https://s1366560.github.io/agi-demos/index.json';
-const releases = 'https://github.com/s1366560/agi-demos/releases/download/';
-const keys = join(REPO_ROOT,'market/trusted-publishers.json');
 const webDist = process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT,'apps/web/dist');
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-
-function verify(command, file) {
-  return execFileSync(assertBinaryExists('host'), ['plugin', command, file, '--trusted-keys', keys],
-    {encoding:'utf8', timeout:30000}).trim();
-}
-
-async function download(url, release = false) {
-  const signal = AbortSignal.timeout(60000);
-  for (let attempt=1; ; attempt++) {
-    try {
-      return await fetchBytes(url,release,signal);
-    } catch (error) {
-      const transient = ['ECONNRESET','ETIMEDOUT','EAI_AGAIN','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'];
-      if (attempt>=3 || signal.aborted || !transient.includes(error.cause?.code)) throw error;
-      await delay(500*attempt);
-    }
-  }
-}
-
-async function fetchBytes(url, release, signal) {
-  const options = {redirect:'error', signal};
-  let response = await fetch(url,{...options, redirect:release ? 'manual' : 'error'});
-  if (release && response.status === 302) {
-    // GitHub signs this short-lived URL. Never log or persist it.
-    const location = response.headers.get('location');
-    assert.ok(location && URL.canParse(location),'Missing GitHub release location');
-    const target = new URL(location);
-    assert.equal(target.origin,'https://release-assets.githubusercontent.com');
-    await response.body?.cancel();
-    response = await fetch(target,options);
-  }
-  assert.equal(response.status,200,'Public market download failed');
-  return Buffer.from(await response.arrayBuffer());
-}
-
-async function verifiedIndex(dir) {
-  const path = join(dir,'index.json');
-  for (const suffix of ['', '.sig']) writeFileSync(path+suffix,await download(market+suffix));
-  verify('index-verify',path);
-  return JSON.parse(readFileSync(path,'utf8')).packages;
-}
 
 async function historical(dir, packages, id, version) {
-  const rows = packages.filter(p=>p.id===id);
-  assert.equal(rows.length,1,id+' must be unique');
-  const versions = rows[0].versions.filter(v=>v.version===version);
-  assert.equal(versions.length,1,id+'@'+version+' must be unique');
-  const [entry] = versions;
-  const filename = id+'-'+version+'.agipkg';
-  assert.ok(entry.download_url===releases+encodeURIComponent(id+'@'+version)+'/'+filename,
-    'unexpected GitHub release path for '+filename);
-  assert.match(entry.signer_key_id,/^[0-9a-f]{32}$/);
-  const bytes = await download(entry.download_url,true);
-  assert.equal(sha256(bytes),entry.sha256);
-  const path = join(dir,filename);
-  writeFileSync(path,bytes,{flag:'wx'});
-  assert.equal(verify('verify',path),
-    'Verified '+id+'@'+version+' trusted publisher='+entry.signer_key_id+' sha256='+entry.sha256);
+  const pkg = await verifiedPackage(dir, packages, id, version);
+  const { path } = pkg;
   const sums = execFileSync('tar',['-xzOf',path,'CHECKSUMS.sha256'],{encoding:'utf8'});
   const module = sums.match(/^([a-f0-9]{64})  ui\/client\.mjs$/m);
   assert.ok(module,'expected a signed historical client entry');
-  return {id,version,path,signer:entry.signer_key_id,client:module[1]};
+  return {...pkg,client:module[1]};
 }
 
 async function exercise(host, installed) {

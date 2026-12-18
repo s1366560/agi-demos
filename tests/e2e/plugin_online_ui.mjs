@@ -1,10 +1,10 @@
 // Explicit live acceptance. Both clients use the public market on first launch.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { verifyPublication } from '../../scripts/check-market-publication.mjs';
+import { publicReleases } from './lib/public_market.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs, randomSecret, waitUntil } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
@@ -13,27 +13,6 @@ const desktop = join(REPO_ROOT, 'apps/desktop');
 const web = process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist');
 const agent = 'agistack.agent-runtime';
 const model = 'agistack.llm-router';
-const market = 'https://s1366560.github.io/agi-demos/index.json';
-
-async function publicReleases() {
-  const dirs = await createEphemeralDirs('online-ui-index-');
-  try {
-    const index = join(dirs.rootDir, 'index.json');
-    for (const suffix of ['', '.sig']) {
-      const response = await fetch(market + suffix, { redirect: 'error', signal: AbortSignal.timeout(30000) });
-      assert.equal(response.status, 200);
-      writeFileSync(index + suffix, Buffer.from(await response.arrayBuffer()));
-    }
-    verifyPublication({
-      host: assertBinaryExists('host'), index, keys: 'market/trusted-publishers.json', plugins: 'plugins',
-    });
-    const { packages } = JSON.parse(readFileSync(index, 'utf8'));
-    return new Map(packages.map(pkg => [pkg.id, pkg.versions.find(v => v.version === pkg.version)]));
-  } finally {
-    await dirs.cleanup();
-  }
-}
-
 async function checkBootstrap(t, profile, dataDir, get, releases) {
   const state = await waitUntil(async () => {
     const row = await get('/api/v1/plugins/bootstrap');

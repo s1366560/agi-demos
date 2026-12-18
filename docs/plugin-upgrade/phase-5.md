@@ -2,12 +2,12 @@
 
 [迁移计划](migration.md) · [持续运行基准](soak.md) · [双版本试点](phase-1.md) · [计划审批](phase-2.md) · [模型与执行](phase-3a.md) · [工作区与进程](phase-3b.md) · [业务记录与调度](phase-4a.md) · [Bot 与桥接](phase-4b.md) · [目标架构](architecture.md) · [改造前审计](audit.md)
 
-本轮以工作树内的 **22 个插件** 为范围。测试在临时 Profile 中用同一平台进程和相同依赖，单独切换一个签名包。对有在途工作的包，切换后发起新工作并核对旧任务或旧页面。对查询和记录类操作，核对同一数据在不同版本的结果和持久性。回退后用新动作辨别恢复的版本。涉及重启的用例另行验证持久化恢复。并行期间不要求撤销已经完成的写入，关闭权限、变更授权和外部故障仍应中止受影响的操作。
+本轮独立升级覆盖 **22 个插件**。合入主线后，另有两个云插件随 SDK 更新发包，仍使用单版本模式。测试在临时 Profile 中用同一平台进程和相同依赖，单独切换一个签名包。对有在途工作的包，切换后发起新工作并核对旧任务或旧页面。对查询和记录类操作，核对同一数据在不同版本的结果和持久性。回退后用新动作辨别恢复的版本。涉及重启的用例另行验证持久化恢复。并行期间不要求撤销已经完成的写入，关闭权限、变更授权和外部故障仍应中止受影响的操作。
 
 ## 已移除的接线与仍需编译的部分
 
 - [Host 生产依赖](../../apps/host/Cargo.toml)不再直接引入插件后端。在[启动入口](../../apps/host/src/main.rs)删除了业务工厂清单和两组逐项注册调用。旧原生工厂夹具只供测试。[精简构建](../../tests/e2e/plugin_standalone.mjs)关闭默认特性，正常依赖树没有插件后端。该构建可安装并激活签名 Wasm，缺少原生能力时在发布前拒绝请求，不能用它替代全功能发行版。
-- [完整发行版](../../apps/guest-adapters/Cargo.toml)仍编入 **13 个现用原生适配器**，另有 1 个可关闭的历史计划适配器。18 个 Wasm 包中，5 个没有 `host.service` 续接，其余 13 个由签名 Wasm 执行可换版的策略和操作，使用[编译期选择的服务](../../apps/guest-adapters/src/lib.rs)完成进程、会话、存储、调度、模型 I/O 等操作。另有 3 个 MCP 包及声明式右栏。服务只在契约匹配后按需初始化，按代创建和释放运行资源。整个发行版共用的端口和持久化服务不随单个租约销毁。
+- [完整发行版](../../apps/guest-adapters/Cargo.toml)仍编入 **16 个现用原生适配器**，另有 1 个可关闭的历史计划适配器。21 个 Wasm 包中，5 个没有 `host.service` 续接，其余 16 个由签名 Wasm 执行可换版的策略和操作，使用[编译期选择的服务](../../apps/guest-adapters/src/lib.rs)完成进程、会话、存储、调度、模型 I/O 等操作。Browser 和 LSP 为 MCP 包，右栏为声明式包。CUA 保留主线 Wasm 实现和 macOS 助手。服务只在契约匹配后按需初始化，按代创建和释放运行资源。整个发行版共用的端口和持久化服务不随单个租约销毁。
 - [运行时](../../crates/runtime/src/scoped_api/service.rs)从受信契约解析服务名，拒绝多服务、通配符和重复注册。目录发现和预检不实例化工厂，首次使用再复核工厂契约。[并发用例](../../crates/runtime/src/provider_tests.rs)覆盖八个修订同时访问、重复注册和错误所有者。项目级条件写入与[记忆租户选择](../../plugins/agistack.memory-graph/contracts/src/storage.rs)使用共享接口。
 - [事件总线](../../crates/runtime/src/event_bus/request.rs)将声明、授权和实际注册与当前任务绑定。[工具](../../crates/harness/src/event_bridge.rs)、[嵌套调用](../../crates/harness/src/composite_tools.rs)和 [ACP](../../crates/harness/src/acp_bus.rs)按注册层级和实际提供者处理请求。仅有同名注册无法获得资格。记忆提炼沿用会话工具身份。继续保留协议规定的消息来源名。
 - [Web 生产包检查](../../apps/web/src/plugins/packages/bundle.test.ts)扫描实际输出的所有代码块。业务组件、状态、样式和新包词典均从获授权的签名入口加载。9 个需要宿主组合的包通过 [SDK](../../packages/plugin-ui-sdk/src/types.ts) 的 `agistackUi.ports` 提供版本化接口，[组合层](../../apps/web/src/plugins/packages/composition.ts)不再强制新版提供同名顶层导出。未识别的端口版本、缺失入口、权限拒绝都不能触发静态业务组件。工作区入口可用而仍在加载时，Agent 等待其草稿状态。会话历史恢复不再重建输入框。
@@ -44,9 +44,9 @@
 | [bot-agent-bridge](../../tests/e2e/plugin_bot_agent_upgrade.mjs) | 对照委派消息与审批回执，避免私有会话混用 |
 | [bot-acp](../../tests/e2e/plugin_bot_acp_upgrade.mjs) | 区分通道请求和结果，决议去重，不重发结果未知的请求 |
 
-[14 个带 UI 的包](../../tests/e2e/plugin_signed_ui.mjs)在同一生产页面验证授权模块、租约和资源地址，包括 10 份样式。拒绝 Agent 入口后不得出现对应会话控件、样式或业务调用。双版本交互另由[计划](../../tests/e2e/plugin_plan_upgrade_ui.mjs)、[流式会话](../../tests/e2e/plugin_stream_upgrade_ui.mjs)、[工作区](../../tests/e2e/plugin_workspace_upgrade_ui.mjs)、[业务记录](../../tests/e2e/plugin_records_upgrade_ui.mjs)和 [Bot](../../tests/e2e/plugin_bot_upgrade_ui.mjs)等用例验证。无 UI 的包通过业务结果或实际进程验证。Headless 和 ACP 走[真实入口](../../tests/e2e/plugin_profiles.mjs)。
+[17 个带 UI 的包](../../tests/e2e/plugin_signed_ui.mjs)在同一生产页面验证授权模块、租约和资源地址。15 个并行入口持有租约，两个云插件按授权图加载。拒绝 Agent 入口后不得出现对应会话控件、样式或业务调用。双版本交互另由[计划](../../tests/e2e/plugin_plan_upgrade_ui.mjs)、[流式会话](../../tests/e2e/plugin_stream_upgrade_ui.mjs)、[工作区](../../tests/e2e/plugin_workspace_upgrade_ui.mjs)、[业务记录](../../tests/e2e/plugin_records_upgrade_ui.mjs)和 [Bot](../../tests/e2e/plugin_bot_upgrade_ui.mjs)等用例验证。无 UI 的包通过业务结果或实际进程验证。Headless 和 ACP 走[真实入口](../../tests/e2e/plugin_profiles.mjs)。
 
-## 本机交付实测
+## 合入主线前的本机实测
 
 本次在 macOS arm64 运行 `make ci`。Rust 工作区常规测试通过 2,049 项，默认忽略 52 项。另行运行签名双版本、Guest、PostgreSQL 和编译基准等专项。Web 118 个文件共 645 项通过，生产 JS 压缩后 267,862 字节。交付测试按组件运行，修复后按受影响的场景复跑。未把网络发布验证计入本机通过项。
 
@@ -62,11 +62,13 @@
 
 ## 公开版本与历史兼容
 
-[历史包用例](../../tests/e2e/plugin_history.mjs)从公开签名索引获取指定历史版本并验证摘要和发布者。用隔离 Desktop Host 和 Chrome 打开模型设置、显示旧译文并完成一次回显。Agent 0.2.5 与模型路由 0.2.4 通过。Agent 0.2.6 需要本平台没有的两项执行权限，安装被拒绝，原安装表保持。新包不依赖旧词典，只有[明确支持的旧版](../../apps/web/src/plugins/packages/translations.ts)可加载历史键值。旧版 skills-rules 和 workflows 0.2.2 没有获授权的界面入口，需升级到 0.3.0 才显示对应界面。
+[历史包用例](../../tests/e2e/plugin_history.mjs)从公开签名索引获取指定历史版本并验证摘要和发布者。用隔离 Desktop Host 和 Chrome 打开模型设置、显示旧译文并完成一次回显。模型路由 0.2.4 分别搭配 Agent 0.2.5 和 0.2.6。仅 Desktop 兼容早期缺少执行路由权限的旧契约，不能据此为旧包追加权限。新包不依赖旧词典，只有[明确支持的旧版](../../apps/web/src/plugins/packages/translations.ts)可加载历史键值。
 
-2026-12-18 读取的[公开索引](https://s1366560.github.io/agi-demos/index.json)通过签名校验。它与此工作树分属不同的发布进度。公开 Bot 核心与桥新增事件、存储或路由要求，CUA 的 0.3.0 和 0.3.1 已被另一条发布线占用。此处沿用 MCP 程序线，从 0.2.1 递增至 0.2.2，避免用同一版本号分发不同内容。不得将此包作为公开 Wasm 版 CUA 的更新，也不能直接降级已在使用新权限的配置。公开发行前需先合并相应业务变更并重做兼容验证。
+首次并行发行中，19 个插件以 0.3.0 为基线，右栏和 plugin-tools 使用 0.2.3，CUA 从公开的 Wasm 0.3.1 升到 0.3.2。cloud-edge 和 cloud-sandbox 由 0.2.0 升到 0.2.1。发布时不覆盖任何旧资产。[市场生成器](../../crates/plugins/src/market_index/sources.rs)读取 GitHub 的后续发布页，保留首屏之外的历史版本。
 
-[当前版本在线校验](../../tests/e2e/plugin_online.mjs)仍严格比对工作树的目标版本。本次签名索引中，22 个目标版本全部缺失或冲突。测试在校验版本时退出，未执行这批目标版本的公网首装。本轮未发布到市场，未修改用户的常用 Profile。临时签名市场、开发市场和已发布历史包的验证相互独立。
+首次从未声明并行能力的旧包迁入时，没有可回退的并行版本。需要保留旧界面的依赖时，先等旧租约释放。此后安装第二个兼容的签名版本，才能按发布修订号回退。同版重装不会生成一份可回退的旧版本。停用、撤销权限和故障恢复仍遵循现有规则。
+
+[在线包校验](../../tests/e2e/plugin_online_packages.mjs)逐包下载官方资产，核对索引签名、发布者、摘要、版本、运行时类型和并行声明。[首装测试](../../tests/e2e/plugin_online.mjs)和[客户端测试](../../tests/e2e/plugin_online_ui.mjs)都按工作树中的发布版本核对公网索引，在空白 Desktop 和 Cloud 环境运行。客户端测试分别使用 Electron 和 Chrome，聊天回合使用本地回显。发布前的临时市场测试不能替代该验收。
 
 ## 复验
 
@@ -77,7 +79,7 @@ make check-plugins
 make ci
 make test-plugin-delivery
 make test-plugin-history
-node --test tests/e2e/plugin_online.mjs
+node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs
 ```
 
 `test-plugin-delivery` 先验证精简构建，再依次执行 CLI、签名包、实际 MCP 程序、Chrome 与 Electron 客户端及 30 轮[持续运行测试](soak.md)。完整市场首装还覆盖安全模式、停用项、缺失依赖、同版重装和回退。PostgreSQL 与 MinIO 需独立的临时资源，按[测试夹具](../../tests/e2e/lib/plan_pg.mjs)提供连接变量。未经配置时相关测试会跳过。真实外部模型、多机网络分区、跨操作系统的设备输入与线上发布后的运行质量均不在本机实测范围。

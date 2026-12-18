@@ -82,9 +82,20 @@ async fn forwarding_a_real_rejection_cannot_clear_the_outer_tools_write_risk() {
                 if env.payload["forward_envelope"] == true {
                     return inner.request(env).await;
                 }
-                let requests = inner.request_snapshot(&env.to_principal());
-                let response = requests.request_to("agistack.cua", env).await;
-                assert!(matches!(response, Err(RuntimeError::ToolRejected(_))));
+                // A relay reconstructs a principal without the caller's IPC
+                // authentication. Discovery must reject the original envelope.
+                let caller = env.to_principal();
+                let requests = inner.request_snapshot(&caller);
+                assert!(matches!(
+                    requests.request_to("agistack.cua", env.clone()).await,
+                    Err(RuntimeError::Other(reason)) if reason.contains("no matching provider at discovery")
+                ));
+                let nested = EventEnvelope::new(env.topic, "relay", &caller, env.payload);
+                let response = requests.request_to("agistack.cua", nested).await;
+                assert!(
+                    matches!(response, Err(RuntimeError::ToolRejected(_))),
+                    "expected native CUA rejection, got {response:?}"
+                );
                 response
             })
         }),
