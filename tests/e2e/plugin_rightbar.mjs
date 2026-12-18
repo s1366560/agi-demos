@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assertBinaryExists, randomSecret, REPO_ROOT, waitUntil } from './lib/env.mjs';
+import { DEFAULT_TIMEOUT_MS, assertBinaryExists, randomSecret, REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
@@ -334,7 +334,7 @@ async function exercise(page, api, archives, isDesktop) {
   assert.deepEqual(errors, []);
 }
 
-test('signed workspace panels accept live contributions and release them on disable', { timeout: 480000 }, async t => {
+test('signed workspace panels accept live contributions and release them on disable', { timeout: Math.max(480000, 6 * DEFAULT_TIMEOUT_MS) }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const archives = samplePackages(kit);
@@ -364,7 +364,7 @@ test('signed workspace panels accept live contributions and release them on disa
       layout: kit.pack('rightbar'), plan: kit.pack('plan-todo'),
       changes: kit.pack('deliverables'), workspace: kit.pack('dev-workspace'),
     };
-    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
+    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE } = process.env;
     const { workspaceDir, dataDir } = kit.options;
     writeFileSync(join(workspaceDir, 'first.txt'), 'First preview');
     writeFileSync(join(workspaceDir, 'second.txt'), 'Second preview');
@@ -373,7 +373,7 @@ test('signed workspace panels accept live contributions and release them on disa
       args: [join(desktop, 'dist/main.js'), '--user-data-dir=' + join(kit.stage, 'profile')],
       cwd: workspaceDir,
       env: {
-        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, ZDOTDIR: kit.stage,
+        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE, ZDOTDIR: kit.stage,
         AGISTACK_WORKSPACE: workspaceDir, AGISTACK_ALLOWED_WORKSPACE_ROOTS: workspaceDir,
         AGISTACK_DATA_DIR: dataDir, AGISTACK_HOST_BIN: assertBinaryExists('host'),
         AGISTACK_WEB_DIST: webDist, AGISTACK_MODELS_DEV_OFFLINE: '1',

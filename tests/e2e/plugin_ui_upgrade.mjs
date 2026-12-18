@@ -157,7 +157,8 @@ async function verify(page, api, feed, versions, nextAgent) {
 }
 
 test('Same signed view on Chrome and Electron opens, upgrades, disables, restores and rolls back', {
-  timeout: 900000,
+  // Two cold Wasm builds plus three independent host profiles.
+  timeout: 1800000,
 }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
@@ -196,14 +197,14 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
     copyFileSync(versions[0], feed);
     const host = await startHost(kit.options);
     try { await seed(kit, host, feed); } finally { await host.stop({ keepDirs: true }); }
-    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
+    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE } = process.env;
     const { workspaceDir, dataDir } = kit.options;
     const app = await _electron.launch({
       executablePath: createRequire(join(desktop, 'package.json'))('electron'),
       args: [join(desktop, 'dist/main.js'), '--user-data-dir=' + join(kit.stage, 'profile')],
       cwd: workspaceDir,
       env: {
-        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, ZDOTDIR: kit.stage,
+        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE, ZDOTDIR: kit.stage,
         AGISTACK_WORKSPACE: workspaceDir, AGISTACK_ALLOWED_WORKSPACE_ROOTS: workspaceDir,
         AGISTACK_DATA_DIR: dataDir, AGISTACK_HOST_BIN: assertBinaryExists('host'),
         AGISTACK_WEB_DIST: webDist, AGISTACK_MODELS_DEV_OFFLINE: '1',

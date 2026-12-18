@@ -86,7 +86,10 @@ export async function verifyAgentReplacement(kit, next, incompatible) {
     const history = await host.json('GET', path + '/events');
     assert.equal(findEventsByType(history, 'user_message').length, 1);
     assert.equal(findToolResults(history, 'before-upgrade').length, 1);
-    const failure = await installLocalPluginAndWait(host, incompatible, { acceptRisk: false });
+    // Rollback loads both the failing guest and the last valid package.
+    const failure = await installLocalPluginAndWait(host, incompatible, {
+      acceptRisk: false, timeoutMs: 120000,
+    });
     assert.equal(failure.status, 'failed');
     assert.match(failure.error, /rolled back cleanly/);
     mock.enqueueTurn({ text: 'rollback-confirmed' });

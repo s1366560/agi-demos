@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { randomSecret, REPO_ROOT } from './lib/env.mjs';
+import { DEFAULT_TIMEOUT_MS, randomSecret, REPO_ROOT } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
@@ -110,7 +110,7 @@ test('Plugin diagnostics switch languages in place and retain the original audit
   await page.getByText(/Refreshed market indexes/).waitFor();
 });
 
-test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async t => {
+test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000, 6 * DEFAULT_TIMEOUT_MS) }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const seeds = join(kit.stage, 'seeds');
