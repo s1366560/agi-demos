@@ -209,6 +209,16 @@ impl TestRig {
     }
 }
 
+async fn wait_for_wire(frames: &Mutex<Vec<String>>, marker: &str) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !frames.lock().unwrap().iter().any(|p| p.contains(marker)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("subscriber did not receive {marker}"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim() {
     let rig = TestRig::new("agistack-wire-iso").await;
@@ -254,6 +264,9 @@ async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim(
             )
             .await;
             assert_eq!(status, 200);
+            // WireDispatcher rechecks session ownership after the HTTP reply.
+            // A delete before delivery correctly suppresses a queued frame.
+            wait_for_wire(&frames_a, "WIRE_CANARY_A_BEFORE_DELETE").await;
         }
 
         let barrier = Arc::new(Barrier::new(8));
@@ -339,22 +352,7 @@ async fn defect6_wire_bridge_and_event_log_never_leak_across_delete_and_reclaim(
     .await;
     assert_eq!(st_msg_b, 200);
 
-    // Wait for the actual positive controls, independent of runner load.
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let received = |sink: &Mutex<Vec<String>>, marker: &str| {
-                sink.lock().unwrap().iter().any(|p| p.contains(marker))
-            };
-            if received(&frames_a, "WIRE_CANARY_A_BEFORE_DELETE")
-                && received(&frames_b, "LEGIT_B_FRAME")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("both tenants must receive their own wire frames");
+    wait_for_wire(&frames_b, "LEGIT_B_FRAME").await;
 
     let got_b = frames_b.lock().unwrap().clone();
     let got_def = frames_def.lock().unwrap().clone();
