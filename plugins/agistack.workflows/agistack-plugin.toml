@@ -1,8 +1,8 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.3.0"
-description = "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
+version = "0.3.1"
+description = "Register YAML workflows, review steps that need approval and resume paused runs."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]
 listed_by_default = true

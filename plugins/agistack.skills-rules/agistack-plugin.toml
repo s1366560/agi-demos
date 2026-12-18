@@ -1,8 +1,8 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.3.0"
-description = "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
+version = "0.3.1"
+description = "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
 listed_by_default = true

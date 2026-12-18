@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Observability & Audit",
-    "description": "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
+    "description": "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
   },
   "ui": {}
 }

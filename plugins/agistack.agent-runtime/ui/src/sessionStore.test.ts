@@ -4,10 +4,46 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { beginPermissionRead, mergeHydratedEvents, sessionPreset, useSessionStore } from './sessionStore';
 
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
+import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
 
 describe('sessionStore', () => {
   afterEach(() => {
     useSessionStore.getState().reset();
+  });
+
+  it('keeps the live cancel target when the events page is newer than its HTTP snapshot', () => {
+    const sid = 'stream-b';
+    const store = useSessionStore.getState();
+    const initial: SessionSnapshotDto = {
+      session_id: sid, current_turn: 0, event_count: 0, last_turn_end_reason: null,
+      plugin_projections: {}, active_surface_count: 0, tool_cards: [], team_tasks: [],
+      pending_inbox_next_turn: 0, pending_inbox_next_step: 0, pending_hitl_calls: [],
+      total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+    };
+    const event = {
+      seq: 0, timestamp_ms: 10, event_type: 'turn_start', text: null,
+      payload: { type: 'turn_start' as const, data: { turn: 1 } },
+    };
+    const live = { ...initial, current_turn: 1, event_count: 1 };
+    const snapshot = () => useSessionStore.getState().snapshotsBySession[sid];
+    store.ingestWireFrame({ wire: 'session_event', session_id: sid, event });
+    store.ingestWireFrame({ wire: 'projection', session_id: sid, snapshot: live });
+    store.ingestWireFrame({ wire: 'stream_frame', session_id: sid,
+      frame: { frame: 'text_delta', turn: 1, step: 1, text: 'partial' } });
+    store.flushStreamBuffer();
+    store.hydrateSession(sid, [event], initial);
+    expect(snapshot()).toEqual(live);
+    expect(useSessionStore.getState().eventsBySession[sid]).toEqual([event]);
+    expect(useSessionStore.getState().streamingBySession[sid]?.turn).toBe(snapshot().current_turn);
+
+    // A late projection cannot undo a catch-up read. At the same event count,
+    // non-journal changes such as refreshed plugin projections remain valid.
+    const ended = { ...live, event_count: 2, last_turn_end_reason: 'aborted' as const };
+    store.hydrateSession(sid, [event], ended);
+    store.ingestWireFrame({ wire: 'projection', session_id: sid, snapshot: live });
+    expect(snapshot()).toEqual(ended);
+    store.ingestWireFrame({ wire: 'projection', session_id: sid, snapshot: { ...ended, active_surface_count: 1 } });
+    expect(snapshot().active_surface_count).toBe(1);
   });
 
   it('ignores stale permission replies after opening settings or switching accounts', () => {

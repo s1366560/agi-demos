@@ -121,12 +121,12 @@ async fn pg_schedule_workers_share_one_occurrence_across_hosts_and_restart() {
 
 // The signed package E2E changes the Wasm bytes. This in-process test uses
 // native version labels to exercise the very same shared writer election.
-struct Version(Arc<dyn ZeroPrivilegePlugin>, &'static str);
+struct Version(Arc<dyn ZeroPrivilegePlugin>);
 #[async_trait]
 impl ZeroPrivilegePlugin for Version {
     fn manifest(&self) -> PluginManifestV2 {
         let mut m = self.0.manifest();
-        m.version = self.1.into();
+        m.version.push_str("-candidate.1");
         m
     }
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
@@ -160,7 +160,7 @@ async fn pg_schedule_publication_fences_a_retired_host_and_its_restart() {
     assert_eq!(create(&x).await, 200);
     assert_eq!(create(&y).await, 200);
     x.unload_plugin(ORCH, false).await.unwrap();
-    x.mount_plugin(Arc::new(Version(factory.build(), "0.3.1")), None, None)
+    x.mount_plugin(Arc::new(Version(factory.build())), None, None)
         .await
         .unwrap();
     assert_eq!(create(&x).await, 200);

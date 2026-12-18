@@ -225,6 +225,45 @@ impl ScopedHostApi {
                 .any(|(pattern, owner)| owner == provider && crate::topic_matches(&pattern, topic))
     }
 
+    /// Bind a subscriber's journal only to a live execution. Publishers can
+    /// forward the bus-normalized identity, but an envelope alone conveys no
+    /// journal authority, even when it names a current member.
+    pub fn events_subscribe_with_journal<F, Fut>(
+        &self,
+        pattern: &str,
+        tenant_scope: &str,
+        permission: &str,
+        handler: F,
+    ) -> RuntimeResult<()>
+    where
+        F: Fn(crate::EventEnvelope, ScopedJournal) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let host = self.clone();
+        let journal = self.journal(permission)?;
+        self.events_subscribe(
+            pattern,
+            tenant_scope,
+            Arc::new(move |env| {
+                let bound = host
+                    .execution_principal()
+                    .filter(|origin| {
+                        env.tenant_id == origin.tenant_id
+                            && env.user_id == origin.user_id
+                            && env.caller_role == origin.role
+                            && env.caller_superadmin == origin.is_platform_superadmin()
+                            && (env.caller_auth_method == origin.auth_method
+                                || env.caller_auth_method == env.to_principal().auth_method)
+                    })
+                    .and_then(|origin| journal.for_principal(&origin).ok());
+                match bound {
+                    Some(bound) => Box::pin(handler(env, bound)),
+                    None => Box::pin(async {}),
+                }
+            }),
+        )
+    }
+
     /// Give a handler access to the *original* event principal's journal.
     /// Binding happens inside the host before the plugin sees the envelope.
     /// Providers supporting legacy read-only commands can operate without

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bot",
-    "description": "Independent personal Bots, conversations and delegated tasks."
+    "description": "Manage Bot conversations, delegate tasks and follow their progress and approvals."
   },
   "ui": {}
 }

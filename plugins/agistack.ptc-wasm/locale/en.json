@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "QuickJS-NG WASM PTC Runtime",
-    "description": "Zero-ambient-authority Wasmtime + QuickJS-NG engine powering run_code programmatic tool calling."
+    "description": "Run JavaScript in QuickJS on Wasmtime and call only tools authorized for the session."
   },
   "ui": {}
 }

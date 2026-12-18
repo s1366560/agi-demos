@@ -131,7 +131,7 @@ async fn observability_guest_routes_use_the_host_caller_and_live_grants() {
     assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
     // Mismatched guest declarations cannot replace the authorized instance.
     let mut tampered = manifest.clone();
-    tampered.version = "0.3.1".into();
+    tampered.version = format!("{}-tampered", manifest.version);
     std::fs::write(&source, serde_json::to_vec(&tampered).unwrap()).unwrap();
     pack(&package, &archive).unwrap();
     sign(&archive, &key).unwrap();

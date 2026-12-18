@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bot ACP Client",
-    "description": "Isolated Bot delegation and progress via bot.acp.v1."
+    "description": "Delegate Bot tasks to configured ACP endpoints and track progress, approvals and results."
   },
   "ui": {}
 }

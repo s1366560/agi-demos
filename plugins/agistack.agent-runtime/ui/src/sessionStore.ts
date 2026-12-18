@@ -445,12 +445,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   hydrateSession: (sessionId, events, snapshot, pagination) =>
     set((s) => {
       const mergedEvents = mergeHydratedEvents(s.eventsBySession[sessionId], events);
-      const nextSnap =
-        s.snapshotsBySession[sessionId] &&
-        s.snapshotsBySession[sessionId].event_count > snapshot.event_count &&
-        mergedEvents.length > events.length
-          ? s.snapshotsBySession[sessionId]
-          : snapshot;
+      // History and snapshot are independent reads. Even a complete page can
+      // arrive with a snapshot taken before the live turn started.
+      const current = s.snapshotsBySession[sessionId];
+      const nextSnap = current && current.event_count > snapshot.event_count ? current : snapshot;
 
       let nextPending = s.pendingInputsBySession;
       let pendingList = s.pendingInputsBySession[sessionId];
@@ -647,6 +645,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       case 'projection': {
         set((s) => {
           const sid = wireFrame.session_id;
+          if (s.snapshotsBySession[sid]?.event_count > wireFrame.snapshot.event_count) return s;
           let nextResolving = s.resolvingApprovalsBySession;
           const curResolving = s.resolvingApprovalsBySession[sid];
           if (

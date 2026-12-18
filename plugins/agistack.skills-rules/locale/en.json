@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Skills & Project Rules",
-    "description": "Progressive-disclosure SKILL.md catalog and workspace project rules (AGENTS.md / .agistack/rules)."
+    "description": "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
   },
   "ui": {}
 }

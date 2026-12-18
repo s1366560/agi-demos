@@ -1,8 +1,8 @@
 schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
-version = "0.3.0"
-description = "Independent personal Bots, conversations and delegated tasks"
+version = "0.3.1"
+description = "Manage Bot conversations, delegate tasks and follow their progress and approvals."
 category = "productivity"
 keywords = ["bot", "assistant", "chat", "delegation"]
 listed_by_default = true
