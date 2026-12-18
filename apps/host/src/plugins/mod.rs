@@ -93,23 +93,19 @@ pub fn register_all_packaged_plugins(manager: &Arc<PluginManager>, input: Packag
             input.default_base_url,
         )),
     );
-    if input.runtime_profile == "cloud" {
-        kernel.register_guest_service(
-            "cloud-sandbox",
-            Arc::new(agistack_cloud_sandbox::CloudSandboxFactory::new(
-                input.default_docker_image,
-                input.docker_hardening,
-            )),
-        );
-    }
-    if input.runtime_profile == "cloud" || input.runtime_profile == "desktop" {
-        kernel.register_guest_service(
-            "cloud-edge",
-            Arc::new(agistack_cloud_edge::CloudEdgeFactory::new(
-                input.runtime_profile.clone(),
-            )),
-        );
-    }
+    kernel.register_guest_service(
+        "cloud-sandbox",
+        Arc::new(agistack_cloud_sandbox::CloudSandboxFactory::new(
+            input.default_docker_image,
+            input.docker_hardening,
+        )),
+    );
+    kernel.register_guest_service(
+        "cloud-edge",
+        Arc::new(agistack_cloud_edge::CloudEdgeFactory::new(
+            input.runtime_profile.clone(),
+        )),
+    );
     if input.runtime_profile == "desktop" {
         kernel.register_guest_service(
             "dev-workspace",
