@@ -63,6 +63,34 @@ make dev-web
 make dev-desktop
 ```
 
+### Desktop Computer Use on macOS
+
+On macOS 14 or later with Xcode, run `make plugin-local PLUGIN=agistack.cua`
+and `make dev-desktop LOCAL_MARKET=1 CUA=1`. Install the package from the
+local market. In Computer Use, check Accessibility and Screen Recording and
+grant only the exact bundle IDs of running apps you want the agent to control.
+Grants apply across sessions in the current Desktop profile until revoked.
+The helper uses background accessibility operations and window-only capture.
+See the [macOS test report and limitations](docs/computer-use-macos-report.md).
+Run `make test-cua-macos` for isolated AppKit, MCP and Electron tests.
+For a billed live run, set `ARK_API_KEY` in the environment and run
+`make test-cua-vision`. An isolated Electron profile sends the synthetic
+window images, task and tool history to Doubao Seed 2.1 Pro via Volcengine
+Ark (up to 36 requests per run). Set `AGISTACK_CUA_ROUNDS` to 1, 2 or 3
+(default 3). The live test is excluded from normal tests and CI.
+
+`make test-cua-apps` exercises Chrome for Testing, Finder list view and TextEdit
+using temporary data on macOS. Use an available Chrome for Testing installation
+in the Playwright cache or set `AGISTACK_TEST_CHROME` to its executable. The
+TextEdit test requires that TextEdit is closed before launch.
+`make test-cua-deepseek` runs a billed cross-app order from Electron with
+`DEEPSEEK_API_KEY` and `deepseek-flash` (up to 36 requests). It sends synthetic
+Chrome screenshots and task/tool context to DeepSeek. A test-only window filter
+excludes other windows, restricts actions and blocks Finder and TextEdit screenshots.
+Use `AGISTACK_CUA_SCENARIO=quote make test-cua-deepseek` to compare two
+approved vendor quotes against an ineligible offer in a separate billed session.
+Both targets are opt-in.
+
 ### Model network security
 
 Open **Settings → Models & Routing → Network security** to diagnose a blocked model endpoint. On a trusted synthetic DNS proxy, confirm the exact provider and HTTPS domain. Saved changes apply to the next Agent and Bot request without restarting the Host. See [model network settings, Cloud administration and verification](docs/model-network.md).

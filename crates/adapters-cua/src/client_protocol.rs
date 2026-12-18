@@ -4,9 +4,14 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 pub(super) fn mutates(method: &str) -> bool {
+    if crate::DSH_CUA_METHODS.contains(&method) {
+        return crate::method_is_mutating(method);
+    }
     matches!(
         method,
-        "perform_action"
+        "openSettings"
+            | "requestPermission"
+            | "perform_action"
             | "activate_app"
             | "launch_app"
             | "audio_start"

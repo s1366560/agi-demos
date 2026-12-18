@@ -1,6 +1,34 @@
 //! Owned native process teardown and stale-connection isolation.
 use super::*;
 
+/// The native helper must never receive host credentials, IPC secrets or provider keys.
+pub(super) fn helper_command(helper: &std::path::Path) -> Command {
+    let mut command = Command::new(helper);
+    command.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "TMPDIR",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XAUTHORITY",
+        "SystemRoot",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
 impl CuaClient {
     /// Permanently fence admission before shutdown awaits another service.
     pub fn begin_shutdown(&self) {

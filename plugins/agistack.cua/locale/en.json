@@ -5,7 +5,7 @@
   },
   "settings": {
     "helper_bin": "Native CUA Helper Binary Path (Optional)",
-    "system_input_blocked": "Block System Mouse and Keyboard Input",
+    "system_input_blocked": "Block System Mouse and Keyboard Input on First Setup",
     "max_click_hold_ms": "Maximum Click Hold Duration (ms)"
   },
   "ui": {

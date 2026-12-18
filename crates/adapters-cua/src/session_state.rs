@@ -1,8 +1,11 @@
 //! Per-session CUA handle table, AX snapshot freshness, and held-input tracking.
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::dsh_protocol::DshCuaRequest;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// One retained application handle bound to a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,21 +27,69 @@ pub struct CuaHeldInput {
     pub use_system_input: bool,
 }
 
+impl CuaHeldInput {
+    pub(crate) fn from_request(req: &DshCuaRequest) -> Self {
+        let string = |key: &str| req.params.get(key).and_then(Value::as_str);
+        let (kind, code) = match req.method.as_str() {
+            "toggleMouse" => ("mouse", string("mouseButton").unwrap_or("left")),
+            _ => ("key", string("key").unwrap_or_default()),
+        };
+        Self {
+            kind: kind.into(),
+            code: code.into(),
+            app_handle: string("appHandle").unwrap_or_default().into(),
+            window_id: string("windowId").map(str::to_owned),
+            use_system_input: req
+                .params
+                .get("useSystemInput")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SessionEntry {
     handles: BTreeMap<String, CuaSessionHandle>,
     held_inputs: Vec<CuaHeldInput>,
+    // A missing receipt requires cleanup but does not prove an input is held.
+    unconfirmed_down: bool,
+}
+
+impl SessionEntry {
+    fn needs_input_cleanup(&self) -> bool {
+        self.unconfirmed_down || !self.held_inputs.is_empty()
+    }
 }
 
 /// Thread-safe per-session handle and held-input registry.
 #[derive(Debug, Default)]
 pub struct CuaSessionState {
     sessions: Mutex<BTreeMap<String, SessionEntry>>,
+    operations: Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>,
 }
 
 impl CuaSessionState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Serialize one session's resolve, dispatch and bookkeeping, including reset.
+    /// Different sessions still dispatch independently.
+    pub(crate) async fn begin_operation(&self, session_id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut operations = self.operations.lock().expect("session operations lock");
+            operations.retain(|_, lock| lock.strong_count() != 0);
+            operations
+                .get(session_id)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let lock = Arc::new(AsyncMutex::new(()));
+                    operations.insert(session_id.into(), Arc::downgrade(&lock));
+                    lock
+                })
+        };
+        lock.lock_owned().await
     }
 
     pub fn active_session_count(&self) -> usize {
@@ -64,6 +115,15 @@ impl CuaSessionState {
                 latest_window_id: None,
             },
         );
+    }
+
+    pub(crate) fn retire_handles(&self, session_id: &str, retired: &[serde_json::Value]) {
+        let mut guard = self.sessions.lock().expect("session state lock");
+        if let Some(entry) = guard.get_mut(session_id) {
+            for key in retired.iter().filter_map(serde_json::Value::as_str) {
+                entry.handles.remove(key);
+            }
+        }
     }
 
     pub fn lookup_handle(&self, session_id: &str, app_handle: &str) -> Option<CuaSessionHandle> {
@@ -97,6 +157,33 @@ impl CuaSessionState {
             .and_then(|entry| entry.handles.get_mut(app_handle))
         {
             handle.latest_snapshot_id = None;
+            handle.latest_window_id = None;
+        }
+    }
+
+    pub fn needs_input_cleanup(&self, session_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("session state lock")
+            .get(session_id)
+            .is_some_and(SessionEntry::needs_input_cleanup)
+    }
+
+    /// The per-session operation lock ensures only the dispatch that first
+    /// set this flag can clear it on a definite rejection or acknowledgment.
+    pub(crate) fn begin_input_down(&self, session_id: &str) -> bool {
+        let mut guard = self.sessions.lock().expect("session state lock");
+        let entry = guard.entry(session_id.into()).or_default();
+        !std::mem::replace(&mut entry.unconfirmed_down, true)
+    }
+
+    pub(crate) fn resolve_input_down(&self, session_id: &str) {
+        let mut guard = self.sessions.lock().expect("session state lock");
+        if let Some(entry) = guard.get_mut(session_id) {
+            entry.unconfirmed_down = false;
+            if entry.handles.is_empty() && entry.held_inputs.is_empty() {
+                guard.remove(session_id);
+            }
         }
     }
 
@@ -108,18 +195,10 @@ impl CuaSessionState {
         }
     }
 
-    pub fn release_matching_input(
-        &self,
-        session_id: &str,
-        kind: &str,
-        code: &str,
-        app_handle: &str,
-    ) {
+    pub fn release_matching_input(&self, session_id: &str, input: &CuaHeldInput) {
         let mut guard = self.sessions.lock().expect("session state lock");
         if let Some(entry) = guard.get_mut(session_id) {
-            entry
-                .held_inputs
-                .retain(|h| !(h.kind == kind && h.code == code && h.app_handle == app_handle));
+            entry.held_inputs.retain(|h| h != input);
         }
     }
 
@@ -133,28 +212,35 @@ impl CuaSessionState {
 
     pub fn clear_held_inputs(&self, session_id: &str) -> Vec<CuaHeldInput> {
         let mut guard = self.sessions.lock().expect("session state lock");
-        guard
-            .get_mut(session_id)
-            .map(|entry| std::mem::take(&mut entry.held_inputs))
-            .unwrap_or_default()
+        let Some(entry) = guard.get_mut(session_id) else {
+            return Vec::new();
+        };
+        entry.unconfirmed_down = false;
+        let held = std::mem::take(&mut entry.held_inputs);
+        if entry.handles.is_empty() {
+            guard.remove(session_id);
+        }
+        held
     }
 
     /// Remove all handles for a revoked application across all sessions.
     pub fn invalidate_app(&self, app_id: &str) {
         let mut guard = self.sessions.lock().expect("session state lock");
-        for entry in guard.values_mut() {
-            let removed: Vec<String> = entry
-                .handles
-                .values()
-                .filter(|h| h.app_id == app_id)
-                .map(|h| h.app_handle.clone())
-                .collect();
-            for handle in &removed {
-                entry.handles.remove(handle);
+        // Revocation does not release native input. Keep tracking it until cleanup.
+        guard.retain(|_, entry| {
+            entry.handles.retain(|_, handle| handle.app_id != app_id);
+            !entry.handles.is_empty() || entry.needs_input_cleanup()
+        });
+    }
+
+    /// Fence stale handles immediately, retaining held inputs until native confirmation.
+    pub(crate) fn invalidate_handles(&self, session_id: &str) {
+        let mut guard = self.sessions.lock().expect("session state lock");
+        if let Some(entry) = guard.get_mut(session_id) {
+            entry.handles.clear();
+            if !entry.needs_input_cleanup() {
+                guard.remove(session_id);
             }
-            entry
-                .held_inputs
-                .retain(|h| !removed.contains(&h.app_handle));
         }
     }
 
@@ -204,3 +290,7 @@ mod tests {
         assert!(state.held_inputs("s1").is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "input_cleanup_tests.rs"]
+mod input_cleanup_tests;

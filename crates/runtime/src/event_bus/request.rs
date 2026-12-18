@@ -1,5 +1,40 @@
 use super::*;
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ToolRequest {
+    identity: Arc<()>,
+    native_service: bool,
+}
+
+/// Native-only evidence. The guest ABI carries neither this type nor a flag
+/// that a tool could populate in its JSON response.
+#[derive(Debug, thiserror::Error)]
+#[error("{reason}")]
+pub struct ToolRejection {
+    identity: Arc<()>,
+    reason: String,
+}
+
+impl EventEnvelope {
+    pub(crate) fn bind_native_service(&mut self, bound: bool) {
+        if let Some(request) = self.tool_request.as_mut() {
+            request.native_service = bound;
+        }
+    }
+
+    /// Reject this invocation only when no external mutation could have occurred.
+    /// Ordinary and nested handlers retain the default unknown-effect behavior.
+    pub fn reject_tool(&self, reason: impl Into<String>) -> RuntimeError {
+        let Some(request) = self.tool_request.as_ref().filter(|r| r.native_service) else {
+            return RuntimeError::Other(reason.into());
+        };
+        RuntimeError::ToolRejected(ToolRejection {
+            identity: request.identity.clone(),
+            reason: reason.into(),
+        })
+    }
+}
+
 fn resolve_topic<'a, T>(handlers: &'a BTreeMap<String, T>, topic: &str) -> Option<&'a T> {
     handlers.get(topic).or_else(|| {
         handlers
@@ -37,9 +72,27 @@ impl RequestSnapshot {
                     env.topic
                 ))
             })?;
-        self.bus
-            .request_bound(&self.scope, env, registration.1)
+        // One opaque receipt per invocation. A handler cannot relay another
+        // tool's rejection to certify its own effects, even across buses.
+        let identity = Arc::new(());
+        match self
+            .bus
+            .dispatch_request(
+                &self.scope,
+                env,
+                None,
+                Some(registration.1),
+                Some(identity.clone()),
+            )
             .await
+        {
+            Err(RuntimeError::ToolRejected(rejection))
+                if !Arc::ptr_eq(&rejection.identity, &identity) =>
+            {
+                Err(RuntimeError::Other(rejection.reason))
+            }
+            result => result,
+        }
     }
 }
 
@@ -236,7 +289,8 @@ impl HostEventBus {
         scope: &ScopePath,
         envelope: EventEnvelope,
     ) -> RuntimeResult<Value> {
-        self.dispatch_request(scope, envelope, None, None).await
+        self.dispatch_request(scope, envelope, None, None, None)
+            .await
     }
 
     pub async fn request_to(
@@ -254,7 +308,7 @@ impl HostEventBus {
         expected_owner: &str,
         envelope: EventEnvelope,
     ) -> RuntimeResult<Value> {
-        self.dispatch_request(scope, envelope, Some(expected_owner), None)
+        self.dispatch_request(scope, envelope, Some(expected_owner), None, None)
             .await
     }
 
@@ -289,7 +343,7 @@ impl HostEventBus {
         envelope: EventEnvelope,
         registration: u64,
     ) -> RuntimeResult<Value> {
-        self.dispatch_request(scope, envelope, None, Some(registration))
+        self.dispatch_request(scope, envelope, None, Some(registration), None)
             .await
     }
 
@@ -299,9 +353,15 @@ impl HostEventBus {
         envelope: EventEnvelope,
         expected_owner: Option<&str>,
         registration: Option<u64>,
+        tool_identity: Option<Arc<()>>,
     ) -> RuntimeResult<Value> {
         let mut env = self.stamp_envelope(envelope);
         env.request_scope = Some(scope.clone());
+        // Never inherit an outer invocation's receipt through a forwarded envelope.
+        env.tool_request = tool_identity.map(|identity| ToolRequest {
+            identity,
+            native_service: false,
+        });
         let mut audit = self.audit_scope();
         let handler = Self::lineage(scope, &env).and_then(|path| {
             let g = self.inner.read().map_err(bus_poisoned)?;

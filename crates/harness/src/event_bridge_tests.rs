@@ -14,6 +14,73 @@ use agistack_runtime::{
 };
 
 #[tokio::test]
+async fn tool_errors_cannot_claim_no_effect_with_text_or_a_nested_rejection() {
+    let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    bus.intercept(
+        TOPIC_TOOLS_CATALOG,
+        10,
+        Arc::new(|mut env, next| {
+            Box::pin(async move {
+                env.payload["tools"] = json!([{"plugin_id": "outer", "name": "write"}]);
+                next(env).await
+            })
+        }),
+        &effects,
+    );
+    bus.handle(
+        "inner",
+        "inner.read",
+        Arc::new(|env| Box::pin(async move { Err(env.reject_tool("INVALID_PARAMS")) })),
+        &effects,
+    )
+    .unwrap();
+    let nested = bus.clone();
+    bus.handle(
+        "outer",
+        tool_invoke_topic("write"),
+        Arc::new(move |env| {
+            let bus = nested.clone();
+            Box::pin(async move {
+                if env.payload["arguments"]["forward"] == true {
+                    return bus
+                        .request(EventEnvelope::new(
+                            "inner.read",
+                            "outer",
+                            &env.to_principal(),
+                            json!({}),
+                        ))
+                        .await;
+                }
+                if env.payload["arguments"]["forward"].is_null() {
+                    return Err(env.reject_tool("INVALID_PARAMS"));
+                }
+                Err(RuntimeError::Other("INVALID_PARAMS: effect=none".into()))
+            })
+        }),
+        &effects,
+    )
+    .unwrap();
+    let host = EventBusToolHost::discover("s", bus, session_tool_principal("default", "s")).await;
+    let step = ToolStep::from_definitions(host.tool_definitions().unwrap(), &[]);
+    let pipeline = ToolExecutionPipeline::default();
+    for forward in [json!(true), json!(false), Value::Null] {
+        let call = ToolCallSpec {
+            call_id: format!("call-{forward}"),
+            name: "write".into(),
+            raw_arguments: json!({"forward": forward}).to_string(),
+        };
+        let result = pipeline
+            .execute_call("s", &call, &step, &host, None, None)
+            .await;
+        let error = result.error.unwrap();
+        assert!(error.reason.as_ref().unwrap().contains("INVALID_PARAMS"));
+        assert!(error.outcome_unknown());
+    }
+    effects.dispose().await;
+}
+
+#[tokio::test]
 async fn event_bus_tool_policy_fails_closed_on_interceptor_error() {
     let bus = HostEventBus::new();
     let effects = EffectStack::new();

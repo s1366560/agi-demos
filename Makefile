@@ -6,6 +6,11 @@ help:
 	@echo "  make dev          - Start agistack-host --profile cloud on :8000"
 	@echo "  make dev-web      - Start Vite dev server on :3000 (proxying :8000)"
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
+	@echo "  make cua-helper  - Build the background macOS Computer Use helper (macOS 14+)"
+	@echo "  make test-cua-macos - Run isolated native, signed Desktop and Electron tests"
+	@echo "  make test-cua-apps - Run real Chrome, Finder and TextEdit checks on temporary data"
+	@echo "  make test-cua-deepseek - Run a paid DeepSeek Flash order in Electron and macOS apps"
+	@echo "  make test-cua-vision - Run paid live Electron tests with ARK_API_KEY on synthetic tasks"
 	@echo "  make plugin-local PLUGIN=<id|directory|all> - Sign and publish to this worktree's local market"
 	@echo "  Add LOCAL_MARKET=1 to make dev or make dev-desktop to use isolated development profiles"
 	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
@@ -42,6 +47,11 @@ endif
 
 dev-web:
 	pnpm --filter @agistack/web dev
+
+ifeq ($(CUA),1)
+dev-desktop: cua-helper
+dev-desktop: export AGISTACK_CUA_HELPER_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-cua-helper)
+endif
 
 dev-desktop:
 	cargo build -p agistack-host
@@ -81,7 +91,7 @@ check-arch:
 	node scripts/check-arch-constraints.mjs
 
 test-rust: check-workspace check-export-ts
-	node --test scripts/*.test.mjs
+	node --test scripts/*.test.mjs tests/e2e/cua/window_filter.test.mjs
 	cargo test --workspace --quiet
 
 test-web:
@@ -140,3 +150,38 @@ disk-usage:
 
 clean:
 	rm -rf apps/web/dist apps/desktop/dist .agistack-data
+
+.PHONY: cua-helper test-cua-macos test-cua-vision test-cua-apps test-cua-deepseek
+cua-helper:
+	@mkdir -p "$${CARGO_TARGET_DIR:-target}/debug"
+	xcrun swiftc -target "$$(uname -m)-apple-macos14.0" -O -warnings-as-errors apps/cua-helper/macos/*.swift -o "$${CARGO_TARGET_DIR:-target}/debug/agistack-cua-helper"
+
+test-cua-macos test-cua-vision test-cua-apps test-cua-deepseek: export AGISTACK_CUA_TEST_HELPER := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-cua-helper)
+test-cua-macos test-cua-vision test-cua-apps test-cua-deepseek: export AGISTACK_HOST_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-host)
+test-cua-macos test-cua-apps: export AGISTACK_CUA_MCP_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-cua-mcp)
+test-cua-macos: cua-helper check-workspace
+	cargo build --locked -p agistack-cua-mcp -p agistack-host
+	cargo test --locked -p agistack-adapters-cua -p agistack-cua-mcp -p agistack-cua-plugin -p agistack-cua-contracts -- --include-ignored
+	cargo test --locked -p agistack-host --test cua_tool_effects
+	pnpm --filter @agistack/cua-ui test
+	pnpm --filter @agistack/web build
+	pnpm --filter @agistack/desktop build
+	node --test --test-concurrency=1 tests/e2e/cua/native.mjs tests/e2e/cua/vision_fixture.mjs tests/e2e/cua/ui.mjs
+
+test-cua-vision: cua-helper check-workspace
+	@test -n "$$ARK_API_KEY" || { echo "Set ARK_API_KEY to enable billed vision calls"; exit 1; }
+	cargo build --locked -p agistack-host
+	pnpm --filter @agistack/web build
+	pnpm --filter @agistack/desktop build
+	AGISTACK_CUA_LIVE=1 node --test tests/e2e/cua/live.mjs
+
+test-cua-apps: cua-helper check-workspace
+	cargo build --locked -p agistack-cua-mcp
+	node --test --test-concurrency=1 tests/e2e/cua/window_filter.test.mjs tests/e2e/cua/order_browser.test.mjs tests/e2e/cua/finder.test.mjs tests/e2e/cua/textedit.mjs
+
+test-cua-deepseek: cua-helper check-workspace
+	@test -n "$$DEEPSEEK_API_KEY" || { echo "Set DEEPSEEK_API_KEY to enable billed vision calls"; exit 1; }
+	cargo build --locked -p agistack-host
+	pnpm --filter @agistack/web build
+	pnpm --filter @agistack/desktop build
+	AGISTACK_CUA_DEEPSEEK=1 node --test tests/e2e/cua/cross_app.mjs

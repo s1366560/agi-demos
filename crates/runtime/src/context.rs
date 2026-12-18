@@ -36,6 +36,9 @@ pub enum RuntimeError {
     PluginNotFound { plugin: String },
     #[error("plugin '{plugin}' failed to mount: {reason}")]
     PluginMountFailed { plugin: String, reason: String },
+    /// In-process evidence from the native handler for this request only.
+    #[error("runtime error: {0}")]
+    ToolRejected(crate::event_bus::ToolRejection),
     #[error("runtime error: {0}")]
     Other(String),
 }

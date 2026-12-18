@@ -4,12 +4,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agistack_adapters_cua::{
-    cua_bridge::wrap_cua_program, dsh_catalog_entries, CuaClient, CuaOperationObserver,
-    CuaPermissionStore, CuaProvider, CuaProviderRegistry, DshCuaEngine, DshCuaRequest,
-    HelperCuaProvider, DEFAULT_MAX_CLICK_HOLD_MS,
+    cua_bridge::{build_cua_request, cua_run_failure, cua_run_output},
+    dsh_engine::CuaEffects,
+    CuaClient, CuaOperationObserver, CuaPermissionStore, CuaProvider, CuaProviderRegistry,
+    DshCuaEngine, DshCuaRequest, HelperCuaProvider, DEFAULT_MAX_CLICK_HOLD_MS,
 };
-use agistack_agent_runtime_contracts::{tool_invoke_topic, TOPIC_TOOLS_CATALOG};
-use agistack_core::agent::ptc::{PtcQuota, PtcRequest, PtcToolCallRecord, PtcToolInvoker};
+use agistack_agent_runtime_contracts::{
+    tool_invoke_topic, validate_session_id, AGENT_RUNTIME_PLUGIN_ID, TOPIC_AGENT_SESSION_DELETED,
+    TOPIC_TOOLS_CATALOG,
+};
+use agistack_core::agent::ptc::{PtcToolCallRecord, PtcToolInvoker};
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_cua_contracts::{
     CuaOperationPrepareEventDto, CuaOperationSubmitEventDto, CUA_PLUGIN_ID, TOOL_CUA,
@@ -17,15 +21,20 @@ use agistack_cua_contracts::{
     TOPIC_CUA_OPERATION_SUBMIT,
 };
 use agistack_plugin_sdk::native::{
-    PluginFactory, PluginManifestV2, PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi,
-    ZeroPrivilegePlugin,
+    EventEnvelope, PluginFactory, PluginManifestV2, PrincipalContext, RuntimeError, RuntimeResult,
+    ScopedHostApi, ZeroPrivilegePlugin,
 };
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+/// Save-only host port for a screenshot captured in the bound desktop session.
+pub type CuaImageStore = Arc<dyn Fn(&str, &str, &[u8]) -> CoreResult<String> + Send + Sync>;
+
 #[path = "routes.rs"]
 mod routes;
+#[path = "screenshots.rs"]
+mod screenshots;
 
 pub use agistack_cua_contracts::CUA_PLUGIN_ID as PLUGIN_ID;
 
@@ -70,6 +79,15 @@ impl CuaOperationObserver for HostBusObserver {
 struct EnginePtcInvoker {
     engine: Arc<DshCuaEngine>,
     session_id: String,
+    effects: CuaEffects,
+}
+
+fn operation_error(env: &EventEnvelope, effects: &CuaEffects, message: String) -> RuntimeError {
+    if effects.may_have_written() {
+        RuntimeError::Other(message)
+    } else {
+        env.reject_tool(message)
+    }
 }
 
 #[async_trait]
@@ -87,7 +105,11 @@ impl PtcToolInvoker for EnginePtcInvoker {
         }
         let req: DshCuaRequest = serde_json::from_value(arguments.clone())
             .map_err(|e| CoreError::Tool(format!("INVALID_PARAMS: malformed cua request: {e}")))?;
-        match self.engine.execute(&self.session_id, &req).await {
+        match self
+            .engine
+            .execute_tracked(&self.session_id, &req, &self.effects)
+            .await
+        {
             Ok(result) => {
                 let preview = result.to_string();
                 Ok(PtcToolCallRecord {
@@ -118,6 +140,7 @@ pub struct CuaPlugin {
     permissions_path: Option<PathBuf>,
     ptc_runtime: Arc<WasmtimePtcRuntime>,
     override_provider: Option<Arc<dyn CuaProvider>>,
+    image_store: Option<CuaImageStore>,
 }
 
 impl CuaPlugin {
@@ -126,6 +149,7 @@ impl CuaPlugin {
             permissions_path: Some(permissions_path),
             ptc_runtime,
             override_provider: None,
+            image_store: None,
         }
     }
 
@@ -137,6 +161,7 @@ impl CuaPlugin {
             permissions_path: None,
             ptc_runtime,
             override_provider: Some(provider),
+            image_store: None,
         }
     }
 
@@ -145,14 +170,50 @@ impl CuaPlugin {
     }
 }
 
-fn extract_session_id(payload: &Value) -> String {
-    payload
+fn bound_session(env: &EventEnvelope) -> RuntimeResult<String> {
+    let requested = env
+        .payload
         .get("session_id")
-        .or_else(|| payload.get("conversation_id"))
+        .or_else(|| env.payload.get("conversation_id"));
+    let id = match requested {
+        None if env.caller_superadmin => "default",
+        _ => requested.and_then(Value::as_str).unwrap_or_default(),
+    };
+    if validate_session_id(id).is_ok()
+        && (env.caller_superadmin
+            || (env.source_plugin == AGENT_RUNTIME_PLUGIN_ID
+                && env.caller_auth_method == "session_tool"
+                && env.tenant_id == "default"
+                && env.user_id.strip_prefix("session:") == Some(id)))
+    {
+        return Ok(id.to_owned());
+    }
+    let denied = RuntimeError::PermissionDenied {
+        plugin: CUA_PLUGIN_ID.into(),
+        capability: env.topic.clone(),
+        reason: "Computer Use requires a bound desktop session".into(),
+    };
+    // Preserve the authorization error for callers outside the tool pipeline.
+    Err(match env.reject_tool(denied.to_string()) {
+        rejection @ RuntimeError::ToolRejected(_) => rejection,
+        _ => denied,
+    })
+}
+
+fn helper_path(settings: &Value, fallback: Option<&str>) -> RuntimeResult<String> {
+    let path = settings
+        .get("helper_bin")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("default")
-        .to_string()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback.map(str::trim))
+        .unwrap_or_default();
+    if !path.is_empty() && !std::path::Path::new(path).is_absolute() {
+        return Err(RuntimeError::Other(
+            "Computer Use requires an absolute native helper path".into(),
+        ));
+    }
+    Ok(path.to_string())
 }
 
 #[async_trait]
@@ -162,27 +223,45 @@ impl ZeroPrivilegePlugin for CuaPlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        // The helper and data directory belong to the local desktop user. A
+        // remote profile must not read those grants, spawn processes or publish tools.
+        if host.runtime_profile() != "desktop" {
+            let engine = DshCuaEngine::new(
+                Arc::new(CuaProviderRegistry::new()),
+                Arc::new(CuaPermissionStore::in_memory().with_system_input_locked(true)),
+                "",
+            );
+            return routes::register_routes(host, Arc::new(engine));
+        }
         let settings = host.settings_get();
-        let helper_bin = settings
-            .get("helper_bin")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let helper_bin = helper_path(
+            &settings,
+            std::env::var("AGISTACK_CUA_HELPER_BIN").ok().as_deref(),
+        )?;
         let max_click_hold_ms = settings
             .get("max_click_hold_ms")
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_MAX_CLICK_HOLD_MS);
 
-        let permissions = match &self.permissions_path {
-            Some(path) => Arc::new(CuaPermissionStore::open(path)),
-            None => Arc::new(CuaPermissionStore::in_memory()),
+        let (permissions, first_setup) = match &self.permissions_path {
+            Some(path) => {
+                let exists = path.try_exists().map_err(|e| {
+                    RuntimeError::Other(format!("cannot check Computer Use permissions: {e}"))
+                })?;
+                (Arc::new(CuaPermissionStore::open(path)), !exists)
+            }
+            None => (Arc::new(CuaPermissionStore::in_memory()), true),
         };
-        if let Some(blocked) = settings
-            .get("system_input_blocked")
-            .and_then(Value::as_bool)
-        {
-            let _ = permissions.set_system_input_blocked(blocked);
+        // The manifest default seeds a fresh store. Reapplying it on every
+        // mount would overwrite the user's last choice in the settings panel.
+        if first_setup {
+            let blocked = settings
+                .get("system_input_blocked")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            permissions
+                .set_system_input_blocked(blocked)
+                .map_err(RuntimeError::Other)?;
         }
 
         let registry = Arc::new(CuaProviderRegistry::new());
@@ -194,6 +273,12 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                 builder = builder.helper_path(PathBuf::from(&helper_bin));
             }
             let client = Arc::new(builder.build());
+            let retiring = Arc::clone(&client);
+            host.on_dispose_async(move || async move {
+                retiring.begin_shutdown();
+                retiring.stop_all_sessions("plugin unloaded").await;
+                retiring.shutdown().await;
+            });
             Arc::new(HelperCuaProvider::new(
                 client,
                 (!helper_bin.is_empty()).then(|| helper_bin.clone()),
@@ -213,6 +298,30 @@ impl ZeroPrivilegePlugin for CuaPlugin {
         // 1. Register HTTP routes for Settings & Permission UI.
         routes::register_routes(host, Arc::clone(&engine))?;
 
+        // HarnessRuntime publishes deletion as the authenticated session tool.
+        // Neither privileged tool-call fallback nor a conversation alias is valid here.
+        let retiring = Arc::clone(&engine);
+        host.events_subscribe(
+            TOPIC_AGENT_SESSION_DELETED,
+            "default",
+            Arc::new(move |env| {
+                let engine = Arc::clone(&retiring);
+                Box::pin(async move {
+                    if env.caller_superadmin
+                        || env.caller_role != "member"
+                        || env.payload["tenant_id"] != env.tenant_id
+                        || !env.payload["session_id"].is_string()
+                    {
+                        return;
+                    }
+                    if let Ok(session_id) = bound_session(&env) {
+                        // The provider skips unbound sessions without launching a helper.
+                        let _ = engine.reset_session(&session_id).await;
+                    }
+                })
+            }),
+        )?;
+
         // 2. Intercept tools.catalog to advertise DSH CUA tools dynamically.
         {
             let eng = Arc::clone(&engine);
@@ -228,10 +337,7 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        let entries = dsh_catalog_entries(
-                            CUA_PLUGIN_ID,
-                            eng.permissions.system_input_blocked(),
-                        );
+                        let entries = eng.catalog_entries(CUA_PLUGIN_ID);
                         for entry in entries {
                             let name = entry.get("name").and_then(Value::as_str);
                             if let Some(name) = name {
@@ -253,24 +359,40 @@ impl ZeroPrivilegePlugin for CuaPlugin {
         // 3. Handle `tools.invoke.cua` (raw structured operation).
         {
             let eng = Arc::clone(&engine);
+            let store = self.image_store.clone();
             host.events_handle(
                 tool_invoke_topic(TOOL_CUA),
                 Arc::new(move |env| {
                     let eng = Arc::clone(&eng);
+                    let store = store.clone();
                     Box::pin(async move {
-                        let session_id = extract_session_id(&env.payload);
+                        let session_id = bound_session(&env)?;
                         let args = env
                             .payload
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| env.payload.clone());
                         let req: DshCuaRequest = serde_json::from_value(args)
-                            .map_err(|e| RuntimeError::Other(format!("INVALID_PARAMS: {e}")))?;
+                            .map_err(|e| env.reject_tool(format!("INVALID_PARAMS: {e}")))?;
+                        let effects = CuaEffects::default();
                         let result = eng
-                            .execute(&session_id, &req)
+                            .execute_tracked(&session_id, &req, &effects)
                             .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        Ok(json!({ "output": result }))
+                            .map_err(|e| operation_error(&env, &effects, e.to_string()))?;
+                        let mut response = json!({});
+                        response["output"] = result;
+                        if req.method == "screenshot" {
+                            let captured = response["output"].clone();
+                            return screenshots::attach(
+                                response,
+                                vec![captured],
+                                store,
+                                session_id,
+                            )
+                            .await
+                            .map_err(|e| env.reject_tool(e.to_string()));
+                        }
+                        Ok(response)
                     })
                 }),
             )?;
@@ -280,52 +402,59 @@ impl ZeroPrivilegePlugin for CuaPlugin {
         {
             let eng = Arc::clone(&engine);
             let ptc = Arc::clone(&self.ptc_runtime);
+            let store = self.image_store.clone();
             host.events_handle(
                 tool_invoke_topic(TOOL_CUA_RUN_CODE),
                 Arc::new(move |env| {
                     let eng = Arc::clone(&eng);
                     let ptc = Arc::clone(&ptc);
+                    let store = store.clone();
                     Box::pin(async move {
-                        let session_id = extract_session_id(&env.payload);
+                        let session_id = bound_session(&env)?;
                         let args = env
                             .payload
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| env.payload.clone());
-                        let code = args
-                            .get("code")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.trim().is_empty())
-                            .ok_or_else(|| {
-                                RuntimeError::Other(
-                                    "INVALID_PARAMS: cua_run_code requires non-empty 'code'".into(),
-                                )
-                            })?;
-                        let mut quota = PtcQuota::default();
-                        if let Some(ms) = args.get("timeout_ms").and_then(Value::as_u64) {
-                            quota.max_wall_ms = ms.clamp(100, 120_000);
-                        }
-                        let req = PtcRequest {
-                            program_id: format!("cua-ptc-{}", uuid::Uuid::new_v4()),
-                            source: wrap_cua_program(code),
-                            input: Value::Null,
-                            allowed_tools: vec![TOOL_CUA.to_string()],
-                            quota,
-                        };
+                        let req =
+                            build_cua_request(format!("cua-ptc-{}", uuid::Uuid::new_v4()), &args)
+                                .map_err(|e| env.reject_tool(e.to_string()))?;
                         let invoker = Arc::new(EnginePtcInvoker {
                             engine: Arc::clone(&eng),
                             session_id: session_id.clone(),
+                            effects: CuaEffects::default(),
                         });
-                        let outcome = ptc
-                            .execute_with_arc_invoker(&req, invoker)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        let held = eng.sessions.held_inputs(&session_id);
-                        Ok(json!({
-                            "output": outcome.output,
-                            "tool_records": outcome.tool_records,
-                            "held_inputs": held,
-                        }))
+                        let result = ptc.execute_with_arc_invoker(&req, invoker.clone()).await;
+                        // A script can catch a helper error or exit while a write
+                        // is pending. Its own success cannot confirm that write.
+                        let result = match result {
+                            Ok(_) if invoker.effects.unconfirmed() => Err(CoreError::Tool(
+                                "CUA_OUTCOME_UNKNOWN: recheck application state before continuing"
+                                    .into(),
+                            )),
+                            result => result,
+                        };
+                        match result {
+                            Ok(mut outcome) => {
+                                let captures = screenshots::native_captures(&mut outcome);
+                                let response =
+                                    cua_run_output(outcome, eng.sessions.held_inputs(&session_id));
+                                screenshots::attach(response, captures, store, session_id)
+                                    .await
+                                    .map_err(|e| {
+                                        operation_error(&env, &invoker.effects, e.to_string())
+                                    })
+                            }
+                            Err(err) => {
+                                let cleanup = eng.sessions.needs_input_cleanup(&session_id);
+                                let message = cua_run_failure(&eng, &session_id, err).await;
+                                if cleanup {
+                                    Err(RuntimeError::Other(message))
+                                } else {
+                                    Err(operation_error(&env, &invoker.effects, message))
+                                }
+                            }
+                        }
                     })
                 }),
             )?;
@@ -339,7 +468,7 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                 Arc::new(move |env| {
                     let eng = Arc::clone(&eng);
                     Box::pin(async move {
-                        let session_id = extract_session_id(&env.payload);
+                        let session_id = bound_session(&env)?;
                         let res = eng
                             .reset_session(&session_id)
                             .await
@@ -371,6 +500,7 @@ impl ZeroPrivilegePlugin for CuaPlugin {
 pub struct CuaFactory {
     permissions_path: PathBuf,
     ptc_runtime: Arc<WasmtimePtcRuntime>,
+    image_store: Option<CuaImageStore>,
 }
 
 impl CuaFactory {
@@ -378,7 +508,14 @@ impl CuaFactory {
         Self {
             permissions_path,
             ptc_runtime,
+            image_store: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_image_store(mut self, store: Option<CuaImageStore>) -> Self {
+        self.image_store = store;
+        self
     }
 }
 
@@ -388,19 +525,38 @@ impl PluginFactory for CuaFactory {
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(CuaPlugin::new(
-            self.permissions_path.clone(),
-            Arc::clone(&self.ptc_runtime),
-        ))
+        let mut plugin =
+            CuaPlugin::new(self.permissions_path.clone(), Arc::clone(&self.ptc_runtime));
+        plugin.image_store = self.image_store.clone();
+        Arc::new(plugin)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agistack_adapters_cua::{CuaAppDescriptor, CuaConsentChoice, MockCuaProvider};
+    use agistack_adapters_cua::{
+        cua_bridge::wrap_cua_program, CuaAppDescriptor, CuaConsentChoice, MockCuaProvider,
+    };
+    use agistack_core::agent::ptc::{PtcQuota, PtcRequest};
     use std::collections::BTreeMap;
 
+    #[test]
+    fn absolute_helper_setting_takes_precedence_over_environment_fallback() {
+        let dir = std::env::temp_dir();
+        let configured = dir.join("configured");
+        let fallback = dir.join("fallback");
+        assert_eq!(
+            helper_path(&json!({"helper_bin": configured}), fallback.to_str()).unwrap(),
+            configured.to_str().unwrap()
+        );
+        assert_eq!(
+            helper_path(&json!({"helper_bin": "  "}), fallback.to_str()).unwrap(),
+            fallback.to_str().unwrap()
+        );
+        assert!(helper_path(&json!({"helper_bin":"relative"}), fallback.to_str()).is_err());
+        assert!(helper_path(&json!({}), Some("relative")).is_err());
+    }
     #[tokio::test]
     async fn cua_run_code_executes_dsh_object_api_inside_quickjs_wasm() {
         let reg = Arc::new(CuaProviderRegistry::new());
@@ -444,6 +600,7 @@ mod tests {
         let invoker = Arc::new(EnginePtcInvoker {
             engine: Arc::clone(&engine),
             session_id: "sess-ptc".into(),
+            effects: CuaEffects::default(),
         });
         let outcome = ptc.execute_with_arc_invoker(&req, invoker).await.unwrap();
 

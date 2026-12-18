@@ -367,7 +367,7 @@ impl ToolExecutionPipeline {
                     )
                 };
                 let mut out = self.err_outcome(call, err_name, code, err_text.clone());
-                if !verified_read {
+                if !verified_read && !matches!(err, CoreError::ToolRejected(_)) {
                     if let Some(e) = out.error.as_mut() {
                         e.effect = Some(ToolEffect::Unknown);
                     }

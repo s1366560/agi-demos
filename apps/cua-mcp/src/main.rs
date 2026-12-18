@@ -6,16 +6,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agistack_adapters_cua::{
-    cua_bridge::wrap_cua_program, CuaClient, CuaPermissionStore, CuaProvider, CuaProviderRegistry,
-    DshCuaEngine, DshCuaRequest, HelperCuaProvider,
+    cua_bridge::{build_cua_request, cua_run_failure, cua_run_output},
+    dsh_engine::CuaEffects,
+    CuaClient, CuaPermissionStore, CuaProvider, CuaProviderRegistry, DshCuaEngine, DshCuaRequest,
+    HelperCuaProvider,
 };
-use agistack_core::agent::ptc::{PtcQuota, PtcRequest, PtcToolCallRecord, PtcToolInvoker};
+use agistack_core::agent::ptc::{PtcToolCallRecord, PtcToolInvoker};
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_cua_contracts::{
     TOOL_CUA, TOOL_CUA_GET_API_REFERENCE, TOOL_CUA_RESET, TOOL_CUA_RUN_CODE,
 };
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
@@ -25,6 +28,7 @@ const PROTOCOL_VERSION: &str = "2025-03-26";
 struct McpCuaInvoker {
     engine: Arc<DshCuaEngine>,
     session_id: String,
+    effects: CuaEffects,
 }
 
 #[async_trait]
@@ -42,7 +46,11 @@ impl PtcToolInvoker for McpCuaInvoker {
         }
         let req: DshCuaRequest = serde_json::from_value(arguments.clone())
             .map_err(|e| CoreError::Tool(format!("INVALID_PARAMS: {e}")))?;
-        match self.engine.execute(&self.session_id, &req).await {
+        match self
+            .engine
+            .execute_tracked(&self.session_id, &req, &self.effects)
+            .await
+        {
             Ok(result) => {
                 let preview = result.to_string();
                 Ok(PtcToolCallRecord {
@@ -91,8 +99,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder.helper_path(PathBuf::from(path));
     }
     let client = Arc::new(builder.build());
-    let provider: Arc<dyn CuaProvider> =
-        Arc::new(HelperCuaProvider::new(client, helper_bin.clone()));
+    let provider: Arc<dyn CuaProvider> = Arc::new(HelperCuaProvider::new(
+        Arc::clone(&client),
+        helper_bin.clone(),
+    ));
 
     let registry = Arc::new(CuaProviderRegistry::new());
     let provider_name = provider.provider_name().to_string();
@@ -120,6 +130,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_id,
     };
 
+    let result = serve(&state).await;
+    // Retire the owned native session on EOF and transport errors. Closing
+    // the helper connection also fences outstanding input if cleanup stalls.
+    let cleanup = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        state.engine.reset_session(&state.session_id),
+    )
+    .await;
+    client.shutdown().await;
+    result?;
+    cleanup??;
+    Ok(())
+}
+
+async fn serve(state: &ServerState) -> Result<(), Box<dyn std::error::Error>> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -138,7 +163,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        let response = handle_rpc(&state, req_id, method, params).await;
+        let response = handle_rpc(state, req_id, method, params).await;
         let out = serde_json::to_string(&response)?;
         stdout.write_all(out.as_bytes()).await?;
         stdout.write_all(b"\n").await?;
@@ -192,7 +217,7 @@ async fn handle_rpc(state: &ServerState, id: Value, method: &str, params: Value)
                     },
                     {
                         "name": TOOL_CUA_RUN_CODE,
-                        "description": "Run an async JavaScript program to observe and operate desktop applications using the preinstalled global `cua` object and `inspect(...values)`.",
+                        "description": "Run an async JavaScript program using the preinstalled global `cua` object. Use `inspect(await win.getScreenshot())` to display an inline PNG or JPEG as an MCP image, or return the screenshot to keep its JSON data.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -237,11 +262,11 @@ async fn handle_rpc(state: &ServerState, id: Value, method: &str, params: Value)
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match call_tool(state, name, arguments).await {
-                Ok(text) => json!({
+                Ok(value) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "content": [{ "type": "text", "text": text }],
+                        "content": tool_content(value),
                         "isError": false
                     }
                 }),
@@ -263,53 +288,104 @@ async fn handle_rpc(state: &ServerState, id: Value, method: &str, params: Value)
     }
 }
 
-async fn call_tool(state: &ServerState, name: &str, arguments: Value) -> Result<String, String> {
+// Accept only inline images selected by inspect(). Never resolve a screenshot
+// path or URL on behalf of user code, and leave return values untouched.
+fn inspected_image(value: &mut Value, index: usize) -> Option<Value> {
+    let mime = value.get("mimeType")?.as_str()?;
+    let url = value.get("dataUrl")?.as_str()?;
+    let (data, magic): (_, &[u8]) = match mime {
+        "image/jpeg" => (
+            url.strip_prefix("data:image/jpeg;base64,")?,
+            b"\xff\xd8\xff",
+        ),
+        "image/png" => (
+            url.strip_prefix("data:image/png;base64,")?,
+            b"\x89PNG\r\n\x1a\n",
+        ),
+        _ => return None,
+    };
+    if !STANDARD.decode(data).ok()?.starts_with(magic) {
+        return None;
+    }
+    let image = json!({ "type": "image", "mimeType": mime, "data": data });
+    value.as_object_mut()?.remove("dataUrl");
+    value["contentIndex"] = json!(index);
+    Some(image)
+}
+
+fn tool_content(mut value: Value) -> Vec<Value> {
+    let mut blocks = vec![Value::Null];
+    if let Some(inspected) = value
+        .pointer_mut("/output/inspected")
+        .and_then(Value::as_array_mut)
+    {
+        for item in inspected {
+            if let Some(image) = inspected_image(item, blocks.len()) {
+                blocks.push(image);
+            }
+        }
+    }
+    let text = match value {
+        Value::String(reference) => reference,
+        other => other.to_string(),
+    };
+    blocks[0] = json!({ "type": "text", "text": text });
+    blocks
+}
+
+async fn call_tool(state: &ServerState, name: &str, arguments: Value) -> Result<Value, String> {
+    if matches!(name, TOOL_CUA_GET_API_REFERENCE | TOOL_CUA_RESET)
+        && !arguments.as_object().is_some_and(|args| args.is_empty())
+    {
+        return Err(format!(
+            "INVALID_PARAMS: {name} accepts an empty object only"
+        ));
+    }
     match name {
-        TOOL_CUA_GET_API_REFERENCE => Ok(state.engine.api_reference()),
+        TOOL_CUA_GET_API_REFERENCE => Ok(Value::String(state.engine.api_reference())),
         TOOL_CUA_RESET => {
             let res = state
                 .engine
                 .reset_session(&state.session_id)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(res.to_string())
+            Ok(res)
         }
         TOOL_CUA_RUN_CODE => {
-            let code = arguments
-                .get("code")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    "INVALID_PARAMS: cua_run_code requires non-empty 'code'".to_string()
-                })?;
-            let mut quota = PtcQuota::default();
-            if let Some(ms) = arguments.get("timeout_ms").and_then(Value::as_u64) {
-                quota.max_wall_ms = ms.clamp(100, 120_000);
-            }
-            let req = PtcRequest {
-                program_id: format!("cua-mcp-ptc-{}", Uuid::new_v4()),
-                source: wrap_cua_program(code),
-                input: Value::Null,
-                allowed_tools: vec![TOOL_CUA.to_string()],
-                quota,
-            };
+            let req = build_cua_request(format!("cua-mcp-ptc-{}", Uuid::new_v4()), &arguments)
+                .map_err(|err| err.to_string())?;
             let invoker = Arc::new(McpCuaInvoker {
                 engine: Arc::clone(&state.engine),
                 session_id: state.session_id.clone(),
+                effects: CuaEffects::default(),
             });
-            let outcome = state
+            let result = state
                 .ptc
-                .execute_with_arc_invoker(&req, invoker)
-                .await
-                .map_err(|e| e.to_string())?;
-            let held = state.engine.sessions.held_inputs(&state.session_id);
-            Ok(json!({
-                "output": outcome.output,
-                "tool_records": outcome.tool_records,
-                "held_inputs": held,
-            })
-            .to_string())
+                .execute_with_arc_invoker(&req, invoker.clone())
+                .await;
+            let failure = match result {
+                Ok(outcome) if !invoker.effects.unconfirmed() => {
+                    let held = state.engine.sessions.held_inputs(&state.session_id);
+                    return Ok(cua_run_output(outcome, held));
+                }
+                // Catching an exception or dropping a write cannot confirm it.
+                Ok(_) => CoreError::Tool("native write confirmation missing".into()),
+                Err(err) => err,
+            };
+            let may_have_written = invoker.effects.may_have_written()
+                || state.engine.sessions.needs_input_cleanup(&state.session_id);
+            let message = cua_run_failure(&state.engine, &state.session_id, failure).await;
+            if may_have_written {
+                Err(format!(
+                    "CUA_OUTCOME_UNKNOWN: a native action may have taken effect. Recheck application state before retrying. {message}"
+                ))
+            } else {
+                Err(message)
+            }
         }
         other => Err(format!("INVALID_TOOL: unknown computer-use tool '{other}'")),
     }
 }
+
+#[cfg(test)]
+mod tests;

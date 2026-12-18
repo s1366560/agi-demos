@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer Use"
-version = "0.3.0"
+version = "0.3.1"
 description = "DeepSeek Harness-aligned Desktop Computer Use: object-oriented QuickJS-NG PTC API (`cua_run_code`), durable per-app consent, OS permission controls, and operation event hooks."
 category = "automation"
 keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]
@@ -38,6 +38,7 @@ required = [
     "event:handle:tools.invoke.cua_get_api_reference",
     "event:publish:cua.operation.submit",
     "event:publish:cua.operation.prepare",
+    "event:subscribe:agent.session.deleted",
     "event:request:host.service.cua",
     "route:register:/status",
     "route:register:/access/system",
@@ -46,6 +47,7 @@ required = [
     "route:register:/access/system-input",
     "route:register:/access/request-permission",
     "route:register:/access/open-settings",
+    "route:register:/access/decision",
     "route:register:/access/revoke",
     "route:register:/access/retry-approval",
     "route:register:/reset",
@@ -59,8 +61,9 @@ id = "agistack.cua:manage"
 description = "Manage Computer Use system input policy, permissions, and saved application grants"
 default_roles = ["owner", "admin"]
 
-[events]
-subscribes = []
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Release desktop input and handles owned by a deleted session"
 
 [[events.publishes]]
 topic = "cua.operation.submit"
@@ -153,6 +156,14 @@ description = "Open the OS privacy settings pane for a system permission"
 [[routes]]
 response_mode = "unary"
 method = "POST"
+path = "/access/decision"
+auth = "required"
+permission = "agistack.cua:manage"
+description = "Save an explicit desktop permission decision for one exact application ID"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
 path = "/access/revoke"
 auth = "required"
 permission = "agistack.cua:manage"
@@ -188,7 +199,7 @@ title = "Native CUA Helper Binary Path (Optional)"
 type = "string"
 
 [settings.schema.properties.system_input_blocked]
-title = "Block System Mouse and Keyboard Input"
+title = "Block System Mouse and Keyboard Input on First Setup"
 type = "boolean"
 
 [settings.schema.properties.max_click_hold_ms]

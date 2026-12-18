@@ -1,7 +1,7 @@
 //! Bind platform resources to scoped, separately activated guest services.
 use std::sync::Arc;
 
-use agistack_cua_plugin::CuaFactory;
+use agistack_cua_plugin::{CuaFactory, CuaImageStore};
 use agistack_mcp_plugin::McpClientFactory;
 use agistack_memory_graph_plugin::MemoryGraphFactory;
 use agistack_plugins::PluginManager;
@@ -27,13 +27,26 @@ pub(super) fn register(manager: &Arc<PluginManager>, input: &PackagedPluginsInpu
         "ptc-wasm",
         Arc::new(PtcWasmFactory::new(input.ptc_runtime.clone())),
     );
-    kernel.register_guest_service(
-        "cua",
-        Arc::new(CuaFactory::new(
-            input.data_dir.join("cua_permissions.json"),
-            input.ptc_runtime.clone(),
-        )),
+    let mut cua = CuaFactory::new(
+        input.data_dir.join("cua_permissions.json"),
+        input.ptc_runtime.clone(),
     );
+    if input.runtime_profile == "desktop" {
+        if let Some(attachments) = input.harness.attachments().cloned() {
+            // Only expose the write operation. The host assigns the attachment ID.
+            let save: CuaImageStore = Arc::new(move |session, mime, bytes| {
+                let filename = match mime {
+                    "image/jpeg" => "screenshot.jpg",
+                    _ => "screenshot.png",
+                };
+                attachments
+                    .save_bytes(session, filename, mime, bytes)
+                    .map(|meta| meta.id)
+            });
+            cua = cua.with_image_store(Some(save));
+        }
+    }
+    kernel.register_guest_service("cua", Arc::new(cua));
     kernel.register_guest_service(
         "mcp",
         Arc::new(McpClientFactory::new(

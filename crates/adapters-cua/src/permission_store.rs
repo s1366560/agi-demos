@@ -151,8 +151,10 @@ impl CuaPermissionStore {
             );
         }
         let mut guard = self.inner.lock().expect("permission store lock");
-        guard.persisted.system_input_blocked = blocked;
-        self.flush_locked(&guard.persisted)?;
+        let mut updated = guard.persisted.clone();
+        updated.system_input_blocked = blocked;
+        self.flush_locked(&updated)?;
+        guard.persisted = updated;
         Ok(CuaSystemInputConfigDto {
             blocked,
             writable: true,
@@ -239,8 +241,14 @@ impl CuaPermissionStore {
                     attributes: sanitized_attrs,
                     updated_at_ms: now_ms(),
                 };
-                guard.persisted.records.insert(app.id.clone(), record);
-                self.flush_locked(&guard.persisted)
+                let mut updated = guard.persisted.clone();
+                updated.records.insert(app.id.clone(), record);
+                self.flush_locked(&updated)?;
+                guard.persisted = updated;
+                for grants in guard.session_grants.values_mut() {
+                    grants.remove(&app.id);
+                }
+                Ok(())
             }
         }
     }
@@ -277,20 +285,19 @@ impl CuaPermissionStore {
     pub fn revoke(&self, app_id: &str) -> Result<bool, String> {
         let mut guard = self.inner.lock().expect("permission store lock");
         let keys = connected_keys_for_id(&guard.persisted.records, app_id);
-        let mut removed = false;
-        for key in keys {
-            if guard
-                .persisted
-                .records
-                .get(&key)
-                .is_some_and(|r| r.decision == CuaApplicationDecision::AlwaysAllow)
-            {
-                guard.persisted.records.remove(&key);
-                removed = true;
-            }
-        }
+        let mut updated = guard.persisted.clone();
+        updated.records.retain(|key, rec| {
+            rec.decision != CuaApplicationDecision::AlwaysAllow || !keys.contains(key)
+        });
+        let mut removed = updated.records.len() != guard.persisted.records.len();
         if removed {
-            self.flush_locked(&guard.persisted)?;
+            self.flush_locked(&updated)?;
+            guard.persisted = updated;
+        }
+        for grants in guard.session_grants.values_mut() {
+            let before = grants.len();
+            grants.retain(|key| !keys.contains(key));
+            removed |= before != grants.len();
         }
         Ok(removed)
     }
@@ -299,30 +306,19 @@ impl CuaPermissionStore {
     pub fn retry_approval(&self, app_id: &str) -> Result<bool, String> {
         let mut guard = self.inner.lock().expect("permission store lock");
         let keys = connected_keys_for_id(&guard.persisted.records, app_id);
-        let mut removed = false;
-        for key in &keys {
-            if guard
-                .persisted
-                .records
-                .get(key)
-                .is_some_and(|r| r.decision == CuaApplicationDecision::AlwaysDeny)
-            {
-                guard.persisted.records.remove(key);
-                removed = true;
-            }
+        let mut updated = guard.persisted.clone();
+        updated.records.retain(|key, rec| {
+            rec.decision != CuaApplicationDecision::AlwaysDeny || !keys.contains(key)
+        });
+        let mut removed = updated.records.len() != guard.persisted.records.len();
+        if removed {
+            self.flush_locked(&updated)?;
+            guard.persisted = updated;
         }
         for set in guard.session_refusals.values_mut() {
-            if set.remove(app_id) {
-                removed = true;
-            }
-            for key in &keys {
-                if set.remove(key) {
-                    removed = true;
-                }
-            }
-        }
-        if removed {
-            self.flush_locked(&guard.persisted)?;
+            let before = set.len();
+            set.retain(|key| !keys.contains(key));
+            removed |= before != set.len();
         }
         Ok(removed)
     }
@@ -344,11 +340,28 @@ impl CuaPermissionStore {
         }
         let body = serde_json::to_vec_pretty(persisted)
             .map_err(|e| format!("failed to serialize permission store: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, body)
-            .map_err(|e| format!("failed to write permission store tmp file: {e}"))?;
-        std::fs::rename(&tmp, path)
-            .map_err(|e| format!("failed to atomically replace permission store: {e}"))?;
+        let mut suffix = [0; 16];
+        getrandom::getrandom(&mut suffix).map_err(|e| format!("permission store nonce: {e}"))?;
+        let tmp = path.with_extension(format!("{:032x}.tmp", u128::from_le_bytes(suffix)));
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
+            .map_err(|e| format!("failed to create permission store tmp file: {e}"))?;
+        let result = file.write_all(&body).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "failed to atomically replace permission store: {e}"
+            ));
+        }
         Ok(())
     }
 }
@@ -407,6 +420,47 @@ mod tests {
             icon_target: Some(format!("/Applications/{name}.app")),
             attributes: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn persistence_errors_do_not_change_authorization() {
+        let dir =
+            std::env::temp_dir().join(format!("cua-failure-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("state.json");
+        let store = CuaPermissionStore::open(&path);
+        let app = sample_app("com.example.App", "Test");
+        store
+            .record_decision("s", &app, CuaConsentChoice::AlwaysDeny)
+            .unwrap();
+        // Force a failed atomic replace, even as a privileged test user.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.set_system_input_blocked(false).is_err());
+        assert!(store.system_input_blocked());
+        assert!(store.retry_approval(&app.id).is_err());
+        assert!(store
+            .record_decision("s", &app, CuaConsentChoice::AlwaysAllow)
+            .is_err());
+        assert_eq!(
+            store.check_access("s", &app.id, &BTreeMap::new()),
+            CuaAccessOutcome::Denied
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn durable_decision_supersedes_old_session_grants() {
+        let store = CuaPermissionStore::in_memory();
+        let app = sample_app("com.example.App", "Test");
+        for choice in [CuaConsentChoice::SessionOnly, CuaConsentChoice::AlwaysAllow] {
+            store.record_decision("s", &app, choice).unwrap();
+        }
+        assert!(store.revoke(&app.id).unwrap());
+        assert_eq!(
+            store.check_access("s", &app.id, &BTreeMap::new()),
+            CuaAccessOutcome::NeedsConsent
+        );
     }
 
     #[test]

@@ -35,7 +35,7 @@ mod projections;
 mod publish;
 pub use projections::RegisteredProjection;
 mod request;
-pub use request::{BoundRequest, RequestSnapshot};
+pub use request::{BoundRequest, RequestSnapshot, ToolRejection};
 
 pub use bail::EventBailHandler;
 pub use publish::SubscriptionOptions;
@@ -51,6 +51,8 @@ fn bus_poisoned<T>(_: std::sync::PoisonError<T>) -> RuntimeError {
 pub struct EventEnvelope {
     #[serde(skip)]
     request_scope: Option<ScopePath>,
+    #[serde(skip)]
+    tool_request: Option<request::ToolRequest>,
     pub event_id: String,
     pub seq: u64,
     pub topic: String,
@@ -106,6 +108,7 @@ impl EventEnvelope {
     ) -> Self {
         Self {
             request_scope: None,
+            tool_request: None,
             event_id: String::new(),
             seq: 0,
             topic: topic.into(),

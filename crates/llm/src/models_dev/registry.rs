@@ -396,6 +396,35 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
+    fn builtin_deepseek_flash_accepts_images_in_provider_and_canonical_search() {
+        let catalog = ModelsDevCatalog::builtin();
+        let provider = catalog.provider("deepseek").unwrap();
+        let resolved = provider
+            .build_provider_config("test", Some("deepseek-flash"), None)
+            .unwrap();
+        assert_eq!(resolved.config.kind, ProviderKind::DeepSeek);
+        assert_eq!(resolved.config.default_model, "deepseek-flash");
+        let model = resolved.model_meta.unwrap();
+        assert!(model.supports_vision() && model.attachment && model.tool_call);
+        let canonical_id = model.canonical_model_id.unwrap();
+        assert_eq!(canonical_id, "deepseek/deepseek-v4.1-flash-1214");
+        assert!(catalog.models.contains_key(&canonical_id));
+        let results = catalog.search_canonical_models(Some(&canonical_id), true, true, false, 10);
+        assert!(results.iter().any(|entry| {
+            entry.id == canonical_id
+                && entry.attachment
+                && entry.offerings.iter().any(|offering| {
+                    offering.provider_id == "deepseek" && offering.model_id == "deepseek-flash"
+                })
+        }));
+        let pinned = "deepseek-v4.1-flash-1017";
+        let previous = provider
+            .build_provider_config("test", Some(pinned), None)
+            .unwrap();
+        assert_eq!(previous.config.default_model, pinned);
+    }
+
+    #[test]
     fn builtin_catalog_loads_major_providers_and_resolves_configs_with_api_key_only() {
         let catalog = ModelsDevCatalog::builtin();
         assert!(catalog.providers.len() >= 18);

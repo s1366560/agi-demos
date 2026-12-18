@@ -1,6 +1,7 @@
 //! Shared DSH Computer Use execution engine combining provider registry,
 //! durable permission store, per-session handle/held-input state, and operation hooks.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use agistack_cua_contracts::{
@@ -10,8 +11,9 @@ use agistack_cua_contracts::{
 use serde_json::{json, Value};
 
 use crate::dsh_protocol::{
-    api_reference_markdown, method_requires_app_consent, validate_dsh_request, DshCuaError,
-    DshCuaRequest, DshValidationPolicy, DEFAULT_MAX_CLICK_HOLD_MS,
+    api_reference_markdown, is_forbidden_app_target, method_requires_app_consent,
+    validate_dsh_request, DshCuaError, DshCuaRequest, DshValidationPolicy,
+    DEFAULT_MAX_CLICK_HOLD_MS,
 };
 use crate::permission_store::{
     CuaAccessOutcome, CuaAppDescriptor, CuaConsentChoice, CuaPermissionStore,
@@ -23,6 +25,24 @@ use crate::session_state::{CuaHeldInput, CuaSessionState};
 pub trait CuaOperationObserver: Send + Sync {
     fn on_submit(&self, _event: CuaOperationSubmitEventDto) {}
     fn on_prepare(&self, _event: CuaOperationPrepareEventDto) {}
+}
+
+/// One tracker per raw call or entire QuickJS program. A dropped future cannot
+/// erase a dispatch, and a later rejection cannot erase an earlier write.
+#[derive(Default)]
+pub struct CuaEffects {
+    pending: AtomicUsize,
+    wrote: AtomicBool,
+}
+
+impl CuaEffects {
+    pub fn unconfirmed(&self) -> bool {
+        self.pending.load(Ordering::Acquire) != 0
+    }
+
+    pub fn may_have_written(&self) -> bool {
+        self.unconfirmed() || self.wrote.load(Ordering::Acquire)
+    }
 }
 
 /// Unified DSH Computer Use engine shared by `agistack.cua` and `agistack-cua-mcp`.
@@ -76,6 +96,10 @@ impl DshCuaEngine {
             system_input_blocked: self.permissions.system_input_blocked(),
             max_click_hold_ms: self.max_click_hold_ms,
         }
+    }
+
+    pub fn catalog_entries(&self, plugin_id: &str) -> Vec<Value> {
+        crate::dsh_protocol::catalog_entries(plugin_id, self.validation_policy())
     }
 
     pub fn api_reference(&self) -> String {
@@ -196,6 +220,17 @@ impl DshCuaEngine {
         session_id: &str,
         req: &DshCuaRequest,
     ) -> Result<Value, DshCuaError> {
+        self.execute_tracked(session_id, req, &CuaEffects::default())
+            .await
+    }
+
+    pub async fn execute_tracked(
+        &self,
+        session_id: &str,
+        req: &DshCuaRequest,
+        effects: &CuaEffects,
+    ) -> Result<Value, DshCuaError> {
+        let _operation = self.sessions.begin_operation(session_id).await;
         let policy = self.validation_policy();
         validate_dsh_request(req, policy)?;
         let (_, provider) = self.require_provider()?;
@@ -232,6 +267,23 @@ impl DshCuaEngine {
                     )
                 })?;
             self.enforce_consent(session_id, &handle.app_id, &handle.app_name)?;
+            if req.params.get("elementId").is_some() || req.params.get("snapshotId").is_some() {
+                let snapshot = req.params.get("snapshotId").and_then(Value::as_str);
+                let window = req.params.get("windowId").and_then(Value::as_str);
+                if snapshot.is_none()
+                    || snapshot != handle.latest_snapshot_id.as_deref()
+                    || window != handle.latest_window_id.as_deref()
+                {
+                    return Err(DshCuaError::new(
+                        "STALE_SNAPSHOT",
+                        if window != handle.latest_window_id.as_deref() {
+                            "windowId mismatch. Include the exact windowId from the latest getState in every window operation. Only omit windowId for an app-level snapshot."
+                        } else {
+                            "use snapshotId and elementId together from the latest getState for this appHandle and windowId"
+                        },
+                    ));
+                }
+            }
             (Some(handle.app_id), Some(handle.app_name))
         } else {
             (None, None)
@@ -267,7 +319,43 @@ impl DshCuaEngine {
             }
         }
 
-        let mut output = provider.dispatch(session_id, req).await?;
+        // getApp requires consent but only obtains a session-local handle.
+        // Launching or activating the application are separate operations.
+        let write = req.method != "getApp" && crate::method_is_mutating(&req.method);
+        // The session lock serializes even concurrent QuickJS calls. Catching
+        // an error must not allow another write after an uncertain dispatch.
+        if write
+            && effects
+                .pending
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(DshCuaError::new(
+                "CUA_OUTCOME_UNKNOWN",
+                "a previous write is unconfirmed. Recheck application state before continuing",
+            ));
+        }
+        // Arm cleanup before awaiting the provider so cancellation cannot lose
+        // the first down. A later receipt must not erase earlier uncertainty.
+        let armed_down = matches!(req.method.as_str(), "sendKeyEvent" | "toggleMouse")
+            && req.params["direction"] == "down"
+            && self.sessions.begin_input_down(session_id);
+        let mut output = provider
+            .dispatch(session_id, req)
+            .await
+            .inspect_err(|err| {
+                if write && err.rejected {
+                    if armed_down {
+                        self.sessions.resolve_input_down(session_id);
+                    }
+                    effects.pending.fetch_sub(1, Ordering::AcqRel);
+                }
+            })?;
+        if write {
+            // Keep the dispatch unconfirmed on a contradictory receipt. Do
+            // not clear held inputs or let JS perform a second write.
+            validate_write_receipt(&output)?;
+        }
 
         // Merge policy-level `systemInput` into `getCapabilities` response.
         if req.method == "getCapabilities" {
@@ -286,108 +374,114 @@ impl DshCuaEngine {
         // Track handles, snapshots, and held inputs.
         match req.method.as_str() {
             "getApp" => {
-                if let Some(handle_id) = output.get("appHandle").and_then(Value::as_str) {
-                    let resolved_id = output
-                        .get("appId")
-                        .and_then(Value::as_str)
-                        .or(app_id.as_deref())
-                        .unwrap_or(handle_id)
-                        .to_string();
-                    let resolved_name = output
-                        .get("appName")
-                        .and_then(Value::as_str)
-                        .or(app_name.as_deref())
-                        .unwrap_or(&resolved_id)
-                        .to_string();
-                    self.sessions.register_handle(
-                        session_id,
-                        handle_id.to_string(),
-                        resolved_id,
-                        resolved_name,
-                    );
+                // An authenticated provider may evict stale handles in this session.
+                if let Some(Value::Array(retired)) = output
+                    .as_object_mut()
+                    .and_then(|o| o.remove("retiredAppHandles"))
+                {
+                    self.sessions.retire_handles(session_id, &retired);
                 }
+                let handle = required_native_id(&output, "appHandle")?;
+                let resolved_id = required_native_id(&output, "appId")?;
+                let name = output
+                    .get("appName")
+                    .and_then(Value::as_str)
+                    .unwrap_or(resolved_id);
+                if is_forbidden_app_target(resolved_id) || is_forbidden_app_target(name) {
+                    return Err(DshCuaError::new(
+                        "APP_TARGET_FORBIDDEN",
+                        "the resolved application is forbidden for computer use",
+                    ));
+                }
+                if Some(resolved_id) != app_id.as_deref() {
+                    return Err(DshCuaError::new("APP_TARGET_MISMATCH",
+                        "the resolved application does not match the exact authorized application ID"));
+                }
+                // Permission may have been revoked while the provider was resolving the ID.
+                self.enforce_consent(session_id, resolved_id, name)?;
+                self.sessions.register_handle(
+                    session_id,
+                    handle.into(),
+                    resolved_id.into(),
+                    name.into(),
+                );
             }
             "getState" => {
-                if let (Some(handle_id), Some(snapshot_id)) = (
-                    req.params.get("appHandle").and_then(Value::as_str),
-                    output.get("snapshotId").and_then(Value::as_str),
-                ) {
-                    self.sessions.set_snapshot(
-                        session_id,
-                        handle_id,
-                        snapshot_id.to_string(),
-                        window_id,
-                    );
+                let snapshot = required_native_id(&output, "snapshotId")?;
+                // Older providers may omit these echoes. A null window ID
+                // represents the app surface only when no window was requested.
+                for field in ["appHandle", "windowId"] {
+                    if output.get(field).is_some_and(|id| id != &req.params[field]) {
+                        return Err(DshCuaError::new(
+                            "INVALID_PROVIDER_RESPONSE",
+                            format!("getState returned a conflicting {field}"),
+                        ));
+                    }
+                }
+                if let Some(handle) = req.params.get("appHandle").and_then(Value::as_str) {
+                    self.sessions
+                        .set_snapshot(session_id, handle, snapshot.into(), window_id);
                 }
             }
             "toggleMouse" | "sendKeyEvent" => {
-                let dir = req
-                    .params
-                    .get("direction")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let app_handle = req
-                    .params
-                    .get("appHandle")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let (kind, code) = if req.method == "toggleMouse" {
-                    (
-                        "mouse",
-                        req.params
-                            .get("mouseButton")
-                            .and_then(Value::as_str)
-                            .unwrap_or("left"),
-                    )
+                let input = CuaHeldInput::from_request(req);
+                if req.params["direction"] == "down" {
+                    self.sessions.record_held_input(session_id, input);
+                    if armed_down {
+                        self.sessions.resolve_input_down(session_id);
+                    }
                 } else {
-                    (
-                        "key",
-                        req.params.get("key").and_then(Value::as_str).unwrap_or(""),
-                    )
-                };
-                if dir == "down" {
-                    self.sessions.record_held_input(
-                        session_id,
-                        CuaHeldInput {
-                            kind: kind.into(),
-                            code: code.into(),
-                            app_handle,
-                            window_id,
-                            use_system_input: use_system_input.unwrap_or(false),
-                        },
-                    );
-                } else if dir == "up" {
-                    self.sessions
-                        .release_matching_input(session_id, kind, code, &app_handle);
+                    self.sessions.release_matching_input(session_id, &input);
                 }
             }
             "releaseHeldInputs" => {
+                self.confirm_release(session_id, &output)?;
                 self.sessions.clear_held_inputs(session_id);
             }
             _ => {}
         }
 
+        if write {
+            effects.wrote.store(true, Ordering::Release);
+            effects.pending.fetch_sub(1, Ordering::AcqRel);
+        }
         Ok(output)
     }
 
     /// Reset session handles and release any held inputs while preserving durable app grants.
     pub async fn reset_session(&self, session_id: &str) -> Result<Value, DshCuaError> {
-        let held = self.sessions.reset_session(session_id);
-        let mut native_released = 0usize;
-        if let Some((_, provider)) = self.registry.current() {
-            if let Ok(res) = provider.release_held_inputs(session_id).await {
-                native_released = res
-                    .get("released")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(held.len() as u64) as usize;
-            }
-        }
+        let _operation = self.sessions.begin_operation(session_id).await;
+        self.sessions.invalidate_handles(session_id);
+        self.permissions.clear_session(session_id);
+        let (_, provider) = self.require_provider()?;
+        let release = provider.reset_session(session_id).await?;
+        validate_write_receipt(&release)?;
+        let released = self.confirm_release(session_id, &release)?;
+        self.sessions.reset_session(session_id);
         Ok(json!({
             "reset": true,
             "session_id": session_id,
-            "released_held_inputs": native_released.max(held.len()),
+            "released_held_inputs": released,
         }))
+    }
+
+    fn confirm_release(&self, session_id: &str, release: &Value) -> Result<u64, DshCuaError> {
+        let released = release
+            .get("released")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                DshCuaError::new(
+                    "INVALID_PROVIDER_RESPONSE",
+                    "missing native released input count",
+                )
+            })?;
+        if released < self.sessions.held_inputs(session_id).len() as u64 {
+            return Err(DshCuaError::new(
+                "INPUT_RELEASE_UNCONFIRMED",
+                "native provider did not confirm release of all held inputs",
+            ));
+        }
+        Ok(released)
     }
 
     fn require_provider(&self) -> Result<(String, Arc<dyn CuaProvider>), DshCuaError> {
@@ -423,17 +517,15 @@ impl DshCuaEngine {
                         icon_target: None,
                         attributes: BTreeMap::new(),
                     };
-                    let _ = self.permissions.record_decision(
-                        session_id,
-                        &desc,
-                        CuaConsentChoice::SessionOnly,
-                    );
+                    self.permissions
+                        .record_decision(session_id, &desc, CuaConsentChoice::SessionOnly)
+                        .map_err(|e| DshCuaError::new("PERMISSION_STORE_ERROR", e))?;
                     Ok(())
                 } else {
                     Err(DshCuaError::new(
                         "APP_CONSENT_REQUIRED",
                         format!(
-                            "application '{app_name}' ({app_id}) requires user consent before computer use"
+                            "application '{app_name}' ({app_id}) requires user consent before computer use. Ask an administrator to approve this exact application ID in Computer Use settings."
                         ),
                     ))
                 }
@@ -442,11 +534,40 @@ impl DshCuaEngine {
     }
 }
 
+/// Providers can return method-specific JSON. Where a dispatch flag is
+/// present, only a boolean true confirms it. A negative result is not a
+/// guarantee that the native action had no effect.
+fn validate_write_receipt(output: &Value) -> Result<(), DshCuaError> {
+    if matches!(output, Value::Null | Value::Bool(false))
+        || output
+            .get("dispatched")
+            .is_some_and(|flag| flag.as_bool() != Some(true))
+    {
+        return Err(DshCuaError::new(
+            "INVALID_PROVIDER_RESPONSE",
+            "native write was not confirmed. Recheck application state before continuing",
+        ));
+    }
+    Ok(())
+}
+
+fn required_native_id<'a>(output: &'a Value, field: &str) -> Result<&'a str, DshCuaError> {
+    output
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| {
+            DshCuaError::new(
+                "INVALID_PROVIDER_RESPONSE",
+                format!("missing or invalid native {field}"),
+            )
+        })
+}
+
 fn input_kind_for_method(method: &str) -> Option<&'static str> {
     match method {
-        "mouseMove" | "click" | "drag" | "scroll" | "setValue" | "performAction" | "invoke" => {
-            Some("pointer")
-        }
+        "mouseMove" | "toggleMouse" | "click" | "drag" | "scroll" | "setValue"
+        | "performAction" | "invoke" => Some("pointer"),
         "pressKey" | "sendKeyEvent" => Some("key"),
         "typeText" | "paste" => Some("text"),
         _ => None,

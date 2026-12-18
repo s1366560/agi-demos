@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
@@ -14,6 +14,7 @@ import {
 
 import { usePluginScope } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
 import type { CuaApplicationGrantDto } from '@agistack/cua-contracts/generated/CuaApplicationGrantDto';
 import type { CuaApplicationStateDto } from '@agistack/cua-contracts/generated/CuaApplicationStateDto';
 import type { CuaPermissionStatus } from '@agistack/cua-contracts/generated/CuaPermissionStatus';
@@ -22,6 +23,7 @@ import type { CuaSystemInputConfigDto } from '@agistack/cua-contracts/generated/
 import type { CuaSystemPermission } from '@agistack/cua-contracts/generated/CuaSystemPermission';
 import type { CuaSystemPermissionStateDto } from '@agistack/cua-contracts/generated/CuaSystemPermissionStateDto';
 
+import { ApplicationDecisionEditor } from './ApplicationDecisionEditor';
 import {
   fetchApplicationIcons,
   fetchCuaStatus,
@@ -32,6 +34,7 @@ import {
   requestSystemPermission,
   retryApplicationApproval,
   revokeApplicationGrant,
+  saveApplicationDecision,
   setSystemInputBlocked,
 } from './cuaApi';
 
@@ -57,10 +60,15 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   const [sysError, setSysError] = useState<string | null>(null);
   const [apps, setApps] = useState<CuaApplicationStateDto | null>(null);
   const [appsError, setAppsError] = useState<string | null>(null);
+  const appRead = useRef(0);
   const [icons, setIcons] = useState<Record<string, string>>({});
   const [sysInput, setSysInput] = useState<CuaSystemInputConfigDto | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const helperSupportsInput = sysPerms?.helper_available && sysPerms.supports_system_input === true;
+  const canToggleInput = sysInput?.supported && sysInput.writable &&
+    (!sysInput.blocked || helperSupportsInput) && busyAction === null;
 
   // Query status, system permissions, saved applications, policy, and icons independently
   // so each section renders immediately as its query completes (matching DSH behavior).
@@ -72,17 +80,30 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
         setSysError(null);
       })
       .catch((err) => {
+        setSysPerms(null);
         setSysError(err instanceof Error ? err.message : String(err));
       });
+    const current = ++appRead.current;
     void fetchSavedApplications(sdk)
       .then((res) => {
+        if (appRead.current !== current) return;
         setApps(res);
         setAppsError(null);
       })
       .catch((err) => {
+        if (appRead.current !== current) return;
+        setApps(null);
         setAppsError(err instanceof Error ? err.message : String(err));
       });
-    void fetchSystemInputConfig(sdk).then(setSysInput).catch(() => null);
+    void fetchSystemInputConfig(sdk)
+      .then((res) => {
+        setSysInput(res);
+        setInputError(null);
+      })
+      .catch((err) => {
+        setSysInput(null);
+        setInputError(err instanceof Error ? err.message : String(err));
+      });
     void fetchApplicationIcons(sdk).then(setIcons).catch(() => {});
   }, [sdk]);
 
@@ -94,7 +115,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   }, [refreshAll]);
 
   const handleToggleSystemInput = async () => {
-    if (!sysInput || !sysInput.writable || busyAction) return;
+    if (!sysInput || !canToggleInput) return;
     const nextBlocked = !sysInput.blocked;
     setBusyAction('system-input');
     setNotice(null);
@@ -139,6 +160,20 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
       await openSystemPermissionSettings(sdk, permission, locale || 'en');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDecision = async (request: CuaApplicationDecisionRequest) => {
+    setBusyAction('decision');
+    setNotice(null);
+    try {
+      const updated = await saveApplicationDecision(sdk, request);
+      // A slower focus refresh must not replace this newer decision.
+      appRead.current++;
+      setApps(updated);
+      setAppsError(null);
     } finally {
       setBusyAction(null);
     }
@@ -218,13 +253,17 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           </div>
         )}
 
-        {sysPerms?.helper_error && (
+        {(sysPerms?.helper_error || sysPerms?.recovery_guidance) && (
           <div className="cua-warning-banner" data-testid="cua-helper-warning">
             <AlertTriangle size={14} />
             <div>
-              <div>{sysPerms.helper_error}</div>
+              {sysPerms.helper_error && <div>{sysPerms.helper_error}</div>}
               {sysPerms.recovery_guidance && (
-                <div className="cua-muted">{sysPerms.recovery_guidance}</div>
+                <div className="cua-muted">
+                  {platform === 'unsupported' && zh
+                    ? '请在桌面应用中打开电脑操作。'
+                    : sysPerms.recovery_guidance}
+                </div>
               )}
             </div>
           </div>
@@ -261,7 +300,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                       <button
                         type="button"
                         onClick={() => void handleRequestPerm(perm)}
-                        disabled={busyAction !== null}
+                        disabled={!sysPerms?.helper_available || busyAction !== null}
                         data-testid={`cua-request-${perm}`}
                       >
                         {zh ? '请求权限' : 'Request permission'}
@@ -270,7 +309,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                     <button
                       type="button"
                       onClick={() => void handleOpenSettings(perm)}
-                      disabled={busyAction !== null}
+                      disabled={!sysPerms?.helper_available || busyAction !== null}
                       data-testid={`cua-open-settings-${perm}`}
                     >
                       <ExternalLink size={13} />
@@ -291,19 +330,19 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
             <ul>
               <li>
                 {zh ? '桌面锁定：' : 'Desktop locked: '}
-                {String(sysPerms?.desktop_locked ?? false)}
+                {String(sysPerms?.desktop_locked ?? statusBadgeLabel('unknown', zh))}
               </li>
               <li>
                 {zh ? '窗口捕获可用：' : 'Window capture available: '}
-                {String(sysPerms?.capture_available ?? false)}
+                {String(sysPerms?.capture_available ?? statusBadgeLabel('unknown', zh))}
               </li>
               <li>
                 {zh ? '管理员权限提升：' : 'Elevated session: '}
-                {String(sysPerms?.elevated ?? false)}
+                {String(sysPerms?.elevated ?? statusBadgeLabel('unknown', zh))}
               </li>
             </ul>
           </div>
-        ) : (
+        ) : platform !== 'unsupported' && (
           <div className="cua-generic-status" data-testid="cua-generic-status">
             <p>
               {zh
@@ -320,6 +359,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           <Keyboard size={16} />
           <h3>{zh ? '偏好设置' : 'Preferences'}</h3>
         </div>
+        {inputError && <div className="cua-error-banner" role="alert">{inputError}</div>}
         <label className="cua-toggle-row">
           <div>
             <div className="cua-toggle-title">
@@ -329,14 +369,21 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
             </div>
             <div className="cua-muted">
               {zh
-                ? '默认关闭。开启后，模型可在必要时请求 Level 1 系统键鼠输入（useSystemInput）。'
-                : 'Off by default. When enabled, the model can request Level 1 system input (useSystemInput) when background input is insufficient.'}
+                ? '默认关闭。开启后，模型可请求使用系统键鼠输入。'
+                : 'Off by default. This policy lets the model request system input.'}
             </div>
+            {sysPerms?.helper_available && !helperSupportsInput && (
+              <div className="cua-muted">
+                {zh
+                  ? '当前助手不支持系统键鼠输入。即使已保存允许策略，系统键鼠也不可用。'
+                  : 'This helper does not support system input. A saved policy cannot enable it.'}
+              </div>
+            )}
           </div>
           <input
             type="checkbox"
             checked={sysInput ? !sysInput.blocked : false}
-            disabled={!sysInput || !sysInput.writable || busyAction !== null}
+            disabled={!canToggleInput}
             onChange={() => void handleToggleSystemInput()}
             data-testid="cua-system-input-toggle"
           />
@@ -357,7 +404,19 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           </div>
         )}
 
-        {savedRows.length === 0 ? (
+        {apps?.persistence_available ? (
+          <ApplicationDecisionEditor
+            zh={zh}
+            busy={busyAction !== null}
+            onDecision={handleDecision}
+          />
+        ) : apps && (
+          <p className="cua-muted">
+            {zh ? '只能在桌面应用中保存授权。' : 'Saved permissions are only available in the desktop app.'}
+          </p>
+        )}
+
+        {apps?.persistence_available && savedRows.length === 0 ? (
           <p className="cua-muted" data-testid="cua-saved-empty">
             {zh
               ? '暂无已保存的“始终允许”或“始终拒绝”应用记录。仅限当前会话的授权不会显示在此处。'
@@ -386,7 +445,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                     )}
                     <div>
                       <div className="cua-app-name">{row.app_name}</div>
-                      <div className="cua-muted">{row.id}</div>
+                      {row.app_name !== row.id && <div className="cua-muted">{row.id}</div>}
                     </div>
                   </div>
                   <div className="cua-app-actions">

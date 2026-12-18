@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::ptc::{
-    PtcOutcome, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
-    ToolPtcDispatch,
+    PtcEffects, PtcOutcome, PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord,
+    PtcToolInvoker, ToolPtcDispatch,
 };
 use agistack_core::agent::session::SessionLog;
 use agistack_core::agent::spill::SpillStorePort;
@@ -280,6 +280,7 @@ impl CompositeToolHost {
             quota: quota.clone(),
         };
 
+        let effects = PtcEffects::default();
         let dispatch = ToolPtcDispatch::new(
             &self.session_id,
             self.inner_pipeline.as_ref(),
@@ -289,7 +290,8 @@ impl CompositeToolHost {
             &effective_allowed,
             quota.max_tool_calls,
         )
-        .with_cancel(cancel);
+        .with_cancel(cancel)
+        .with_effects(&effects);
 
         let outcome = ptc.execute(&req, &dispatch).await?;
         if !outcome.tool_records.is_empty() {
@@ -297,6 +299,7 @@ impl CompositeToolHost {
                 guard.push((effective_parent_call_id, outcome.tool_records.clone()));
             }
         }
+        effects.finish()?;
         serde_json::to_string(&outcome).map_err(|e| CoreError::Tool(e.to_string()))
     }
 
@@ -386,6 +389,8 @@ impl CompositeToolHost {
         let callback_allowed = Arc::new(effective_allowed.clone());
         let callback_cancel = cancel.cloned();
         let call_budget = Arc::new(AtomicUsize::new(0));
+        let effects = PtcEffects::default();
+        let callback_tracker = effects.clone();
 
         bus.handle(
             "agistack.agent-runtime",
@@ -396,6 +401,7 @@ impl CompositeToolHost {
                 let allowed = Arc::clone(&callback_allowed);
                 let cancel_owned = callback_cancel.clone();
                 let budget = Arc::clone(&call_budget);
+                let tracker = callback_tracker.clone();
                 Box::pin(async move {
                     if env.source_plugin != "agistack.ptc-wasm" {
                         return Err(RuntimeError::PermissionDenied {
@@ -442,7 +448,8 @@ impl CompositeToolHost {
                         allowed.as_slice(),
                         max_tool_calls,
                     )
-                    .with_cancel(cancel_owned.as_ref());
+                    .with_cancel(cancel_owned.as_ref())
+                    .with_effects(&tracker);
                     let record = dispatch
                         .invoke_tool(&nested_call_id, &nested_tool, nested_args)
                         .await
@@ -458,6 +465,7 @@ impl CompositeToolHost {
             bus: bus.clone(),
             owner_plugin: "agistack.agent-runtime",
             topic: callback_topic.clone(),
+            effects: effects.clone(),
         };
 
         let invoke_payload = json!({
@@ -520,6 +528,7 @@ impl CompositeToolHost {
                 guard.push((effective_parent_call_id, tool_records.clone()));
             }
         }
+        effects.finish()?;
 
         let outcome = PtcOutcome {
             output: resp.get("output").cloned().unwrap_or(Value::Null),
@@ -686,10 +695,12 @@ struct PtcCallbackGuard {
     bus: HostEventBus,
     owner_plugin: &'static str,
     topic: String,
+    effects: PtcEffects,
 }
 
 impl Drop for PtcCallbackGuard {
     fn drop(&mut self) {
+        let _ = self.effects.finish();
         self.bus.unregister_handler(self.owner_plugin, &self.topic);
     }
 }
