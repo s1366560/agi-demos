@@ -1,25 +1,36 @@
 [package]
 name = "agistack-cua-plugin"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
 
 [features]
 default = ["in-host"]
 in-host = [
     "agistack-plugin-sdk/in-host",
-    "dep:agistack-mcp",
-    "dep:agistack-mcp-contracts",
+    "dep:agistack-adapters-cua",
+    "dep:agistack-agent-runtime-contracts",
+    "dep:agistack-core",
+    "dep:agistack-cua-contracts",
+    "dep:agistack-ptc-wasm",
     "dep:async-trait",
     "dep:serde_json",
-    "dep:tracing",
+    "dep:tokio",
+    "dep:uuid",
 ]
 
 [dependencies]
-agistack-mcp = { version = "0.2.0", path = "../../../crates/mcp", optional = true }
-agistack-mcp-contracts = { version = "0.2.0", path = "../../agistack.mcp/contracts", optional = true }
+agistack-adapters-cua = { version = "0.2.0", path = "../../../crates/adapters-cua", optional = true }
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
+agistack-cua-contracts = { version = "0.2.0", path = "../contracts", optional = true }
 agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+agistack-ptc-wasm = { version = "0.2.0", path = "../../../crates/ptc-wasm", optional = true }
 async-trait = { version = "0.1", optional = true }
 serde_json = { version = "1", optional = true }
-tracing = { version = "0.1", optional = true }
+tokio = { version = "1", features = ["rt", "macros"], optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }

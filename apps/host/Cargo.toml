@@ -16,6 +16,7 @@ agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend"
 agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
 agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
+agistack-cua-plugin = { path = "../../plugins/agistack.cua/backend", features = ["in-host"] }
 agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
 agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["in-host"] }

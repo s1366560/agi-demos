@@ -76,6 +76,7 @@ name = "agistack-adapters-cua"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
+ "agistack-cua-contracts",
  "async-trait",
  "getrandom 0.2.17",
  "hmac 0.12.1",
@@ -338,11 +339,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-cua-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "agistack-cua-mcp"
 version = "0.2.0"
 dependencies = [
  "agistack-adapters-cua",
  "agistack-core",
+ "agistack-cua-contracts",
+ "agistack-ptc-wasm",
+ "async-trait",
  "serde_json",
  "tokio",
  "uuid",
@@ -350,14 +363,18 @@ dependencies = [
 
 [[package]]
 name = "agistack-cua-plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
- "agistack-mcp",
- "agistack-mcp-contracts",
+ "agistack-adapters-cua",
+ "agistack-agent-runtime-contracts",
+ "agistack-core",
+ "agistack-cua-contracts",
  "agistack-plugin-sdk",
+ "agistack-ptc-wasm",
  "async-trait",
  "serde_json",
- "tracing",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -483,6 +500,7 @@ dependencies = [
  "agistack-browser-plugin",
  "agistack-contracts",
  "agistack-core",
+ "agistack-cua-plugin",
  "agistack-deliverables",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace",
