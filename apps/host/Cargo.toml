@@ -10,26 +10,16 @@ rust-version.workspace = true
 name = "agistack-host"
 path = "src/main.rs"
 
+[features]
+default = ["native-ports", "legacy-plans"]
+native-ports = ["agistack-guest-adapters/current"]
+legacy-plans = ["agistack-guest-adapters/legacy-plans"]
+
 [dependencies]
-agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
-agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
-agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
-agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
-agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
-agistack-cua-plugin = { path = "../../plugins/agistack.cua/backend", features = ["in-host"] }
-agistack-cloud-edge = { path = "../../plugins/agistack.cloud-edge/backend", features = ["in-host"] }
-agistack-cloud-sandbox = { path = "../../plugins/agistack.cloud-sandbox/backend", features = ["in-host"] }
-agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
-agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
-agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["in-host"] }
-agistack-bot = { path = "../../plugins/agistack.bot/backend", features = ["in-host"] }
-agistack-bot-acp = { path = "../../plugins/agistack.bot-acp/backend", features = ["in-host"] }
-agistack-bot-agent-bridge = { path = "../../plugins/agistack.bot-agent-bridge/backend", features = ["in-host"] }
-agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
-agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
-agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }
+agistack-guest-adapters = { path = "../guest-adapters" }
+agistack-llm-router-contracts = { path = "../../plugins/agistack.llm-router/contracts", features = ["in-host"] }
 agistack-mcp = { path = "../../crates/mcp" }
-agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts" }
+agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts", features = ["core-conversions"] }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
 agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/contracts" }
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
@@ -77,6 +67,10 @@ uuid.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+agistack-cua-plugin = { path = "../../plugins/agistack.cua/backend", features = ["in-host"] }
+# Native integration fixtures exercise every distribution port even when the
+# binary under test is built with no default features.
+agistack-guest-adapters = { path = "../guest-adapters", features = ["current", "legacy-plans"] }
 agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
 agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
@@ -84,5 +78,17 @@ agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", 
 agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
 agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }
 agistack-bot-bridge = { path = "../../crates/bot-bridge" }
-agistack-llm-router-contracts = { path = "../../plugins/agistack.llm-router/contracts", features = ["in-host"] }
 agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["test-support"] }
+agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"] }
+agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"] }
+agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
+agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"] }
+agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"] }
+agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
+agistack-bot = { path = "../../plugins/agistack.bot/backend", features = ["in-host"] }
+agistack-bot-acp = { path = "../../plugins/agistack.bot-acp/backend", features = ["in-host"] }
+agistack-bot-agent-bridge = { path = "../../plugins/agistack.bot-agent-bridge/backend", features = ["in-host"] }
+agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"] }
+agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }

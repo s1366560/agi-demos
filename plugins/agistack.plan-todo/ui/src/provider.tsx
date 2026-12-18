@@ -1,12 +1,13 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { createSessionContext, usePluginScope } from '@agistack/plugin-ui-sdk';
 import type { ApprovePlanRequest } from '@agistack/plan-todo-contracts/generated/ApprovePlanRequest';
+import type { ApprovePlanResponse } from '@agistack/plan-todo-contracts/generated/ApprovePlanResponse';
 import type { PlanDocumentDto } from '@agistack/plan-todo-contracts/generated/PlanDocumentDto';
 import type { ExecutionModeDto } from '@agistack/plan-todo-contracts/generated/ExecutionModeDto';
 import type { TodoItemDto } from '@agistack/plan-todo-contracts/generated/TodoItemDto';
 
-type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[] };
+type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[]; failed?: boolean; deciding?: boolean };
 const initial: Snapshot = { mode: 'unknown', plan: null, todos: [] };
 const noRefresh = async () => {};
 const inactive = {
@@ -23,8 +24,19 @@ type Actions = {
   approve: (approved: boolean, version: number, feedback?: string) => Promise<void>;
   onResume: (fn: (id: string) => void) => () => void;
 };
-const Context = createContext<Snapshot & Actions & { sdk?: PluginUiSdk }>({ ...initial, ...inactive });
-export const usePlan = () => useContext(Context);
+type Value = Snapshot & Actions & { sdk?: PluginUiSdk };
+const Context = createContext<Value | null>(null);
+const session = createSessionContext<Value>();
+const empty: Value = { ...initial, ...inactive };
+export function needsApproval(plan:PlanDocumentDto|null) {
+  return plan?.status === 'pending_approval';
+}
+export function usePlan() {
+  const local = useContext(Context);
+  const published = session.useValue();
+  const state = local ?? published ?? empty;
+  return { ...state, pendingApproval: needsApproval(state.plan) };
+}
 
 export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: ReactNode }) {
   const { sessionId } = usePluginScope(sdk);
@@ -38,9 +50,19 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     let modeGeneration = 0;
     const writes = new Map<string, symbol>();
     let todoGeneration = 0;
+    const deciding = new Set<string>();
     function update(id: string, patch: Partial<Snapshot>) {
       if (id !== active()) return;
       setState(prev => ({ ...(prev.id === id ? prev : initial), ...patch, id }));
+    }
+    function clearDenied(id:string, error:unknown) {
+      const status = (error as {status?:number} | null)?.status;
+      if (id !== active() || !status || ![401,403,404,409].includes(status)) return;
+      ++planGeneration;
+      ++modeGeneration;
+      ++todoGeneration;
+      writes.delete(id);
+      update(id, { ...initial, failed:false });
     }
     async function writeMode(id: string, mode: 'execute' | 'plan') {
       if (!id || writes.has(id)) throw new Error('Session mode unavailable');
@@ -60,16 +82,21 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
         if (writes.get(id) === writing) writes.delete(id);
       }
     }
-    return {
+    const handlers: Actions = {
       async refreshPlanAndMode(id) {
+        if (id !== active()) return;
         const generation = ++planGeneration;
         // A plan event can arrive before the mode PUT commits. Refresh the
         // plan, but do not read or supersede that session's pending write.
         const reading = modeGeneration;
         const pending = writes.has(id);
+        const unavailable = (error:unknown) => {
+          if (generation === planGeneration) clearDenied(id,error);
+          return undefined;
+        };
         const [mode, plan] = await Promise.all([
-          pending ? null : sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode').catch(() => null),
-          sdk.routes.fetch<PlanDocumentDto | null>(path(id) + '/plan').catch(() => undefined),
+          pending ? null : sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode').catch(unavailable),
+          sdk.routes.fetch<PlanDocumentDto | null>(path(id) + '/plan').catch(unavailable),
         ]);
         if (generation === planGeneration) {
           update(id, {
@@ -77,12 +104,17 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
               mode: mode?.mode === 'plan' || mode?.mode === 'execute' ? mode.mode : 'unknown',
             }),
             ...(plan !== undefined && { plan }),
+            ...(plan?.receipt && {failed:false}),
           });
         }
       },
       async refreshTodos(id) {
+        if (id !== active()) return;
         const generation = ++todoGeneration;
-        const todos = await sdk.routes.fetch<TodoItemDto[]>(path(id) + '/todos').catch(() => []);
+        const todos = await sdk.routes.fetch<TodoItemDto[]>(path(id) + '/todos').catch(error => {
+          if (generation === todoGeneration) clearDenied(id,error);
+          return [];
+        });
         if (generation === todoGeneration) update(id, { todos });
       },
       async applyDraftMode(id, mode) {
@@ -102,21 +134,31 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
       },
       async approve(approve, version, feedback) {
         const id = active();
-        if (!id) return;
+        if (!id || deciding.has(id)) return;
+        deciding.add(id);
+        update(id, { deciding:true, failed:false });
         try {
-          const result = await sdk.routes.fetch<{ plan: PlanDocumentDto }>(path(id) + '/plan/approve', {
+          const result = await sdk.routes.fetch<ApprovePlanResponse>(path(id) + '/plan/approve', {
             method: 'POST', body: JSON.stringify({ approve, version, feedback: feedback ?? null } satisfies ApprovePlanRequest),
           });
           if (active() !== id) return;
           ++planGeneration;
-          if (approve) {
+          const next = needsApproval(result.plan);
+          if (approve || next) {
             ++modeGeneration;
             writes.delete(id);
           }
-          update(id, { plan: result.plan, ...(approve && { mode: 'execute' }) });
-          resume.current?.(id);
-        } catch (err) {
-          sdk.ui.notify(`Plan approval failed: ${String(err)}`);
+          update(id, { plan: result.plan, ...((approve || next) && { mode: next ? 'plan' : 'execute' }) });
+          if (!result.receipt || result.receipt.status === 'dispatched') resume.current?.(id);
+        } catch {
+          if (active() === id) {
+            update(id, {failed:true});
+            // A lost response does not imply the write failed. Read first.
+            await handlers.refreshPlanAndMode(id);
+          }
+        } finally {
+          deciding.delete(id);
+          update(id, { deciding:false });
         }
       },
       onResume(fn) {
@@ -124,6 +166,7 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
         return () => { if (resume.current === fn) resume.current = undefined; };
       },
     };
+    return handlers;
   }, [sdk]);
 
   useEffect(() => {
@@ -136,7 +179,26 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     return () => dispose.forEach(unsubscribe => unsubscribe());
   }, [sdk, actions]);
 
-  return <Context.Provider value={{ ...(state.id === sessionId ? state : initial), ...actions, sdk }}>
+  useEffect(() => {
+    if (!sdk.execution || !sessionId) return;
+    void actions.refreshPlanAndMode(sessionId);
+    void actions.refreshTodos(sessionId);
+  }, [actions, sdk, sessionId]);
+
+  const retried = useRef(new Set<string>());
+  const current = state.id === sessionId ? state : initial;
+  const { plan, deciding } = current;
+  useEffect(() => {
+    const receipt = plan?.receipt;
+    if (!sessionId || deciding || !plan || plan.session_id !== sessionId || !receipt?.retryable ||
+        receipt.status !== 'pending' || retried.current.has(receipt.operation_id)) return;
+    retried.current.add(receipt.operation_id);
+    void actions.approve(receipt.approve, plan.version, receipt.feedback);
+  }, [sessionId, plan, deciding, actions]);
+
+  const value = useMemo(() => ({ ...current, ...actions, sdk }), [current, actions, sdk]);
+  return <Context.Provider value={value}>
+    <session.Publish value={value} />
     {children}
   </Context.Provider>;
 }

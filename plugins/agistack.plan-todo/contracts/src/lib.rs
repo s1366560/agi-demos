@@ -119,6 +119,54 @@ pub struct PlanDocumentDto {
     pub status: String,
     #[cfg_attr(test, ts(type = "number"))]
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub receipt: Option<PlanReceiptDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanDispatchStatus {
+    Pending,
+    Dispatched,
+    Unknown,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct PlanReceiptDto {
+    pub operation_id: String,
+    pub approve: bool,
+    pub status: PlanDispatchStatus,
+    pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub agent_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub feedback: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct ApprovePlanResponse {
+    pub plan: PlanDocumentDto,
+    pub receipt: PlanReceiptDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub turn: Option<PlanTurnDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct PlanTurnDto {
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

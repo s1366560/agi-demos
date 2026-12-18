@@ -98,7 +98,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
         const created = await routes.fetch<TerminalSessionDto>('/terminals', {
           method: 'POST',
           body: JSON.stringify({
-            session_id: sessionId ?? undefined, cwd, cols: 100, rows: 24,
+            session_id: sessionId ?? undefined, cwd, cols: null, rows: 24,
           } satisfies CreateTerminalRequest),
         });
         if (request !== serial.current) return;

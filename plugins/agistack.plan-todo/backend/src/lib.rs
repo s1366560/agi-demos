@@ -4,6 +4,8 @@ pub use agistack_plan_todo_contracts::{
     SUBMIT_PLAN_TOOL, TODO_READ_TOOL, TODO_WRITE_TOOL,
 };
 
+#[cfg(any(feature = "in-host", test, target_arch = "wasm32"))]
+mod catalog;
 #[cfg(feature = "in-host")]
 mod events;
 #[cfg(feature = "in-host")]
@@ -28,5 +30,5 @@ pub use service::{PlanPersistencePort, PlanService, SettlePlanOutcome, TodoServi
 #[cfg(feature = "in-host")]
 pub use tools::PlanTodoTools;
 
-#[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
+#[cfg(any(test, all(target_arch = "wasm32", not(feature = "in-host"))))]
 mod guest;

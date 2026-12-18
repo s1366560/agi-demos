@@ -146,6 +146,7 @@ impl HostEventBus {
         let mut audit = self.audit_scope();
         let targets = Self::lineage(scope, &env).and_then(|path| {
             let g = self.inner.read().map_err(bus_poisoned)?;
+            let g = self.execution_view(&g);
             g.check_mode(&path, &env, mode)?;
             audit.private = g.protect(&path, &env, None);
             let mut entries: Vec<_> = path
@@ -220,8 +221,9 @@ impl HostEventBus {
         scope: &ScopePath,
         env: EventEnvelope,
     ) -> RuntimeResult<usize> {
-        let publication = self.publication(scope, env, DispatchMode::Serial)?;
-        self.deliver(publication, false).await
+        let binding = self.bind_tenant(scope, &env.tenant_id)?;
+        let publication = binding.select(|| self.publication(scope, env, DispatchMode::Serial))?;
+        binding.run(self.deliver(publication, false)).await
     }
 
     pub async fn publish_parallel(&self, env: EventEnvelope) -> RuntimeResult<usize> {
@@ -233,8 +235,10 @@ impl HostEventBus {
         scope: &ScopePath,
         env: EventEnvelope,
     ) -> RuntimeResult<usize> {
-        let publication = self.publication(scope, env, DispatchMode::Parallel)?;
-        self.deliver(publication, true).await
+        let binding = self.bind_tenant(scope, &env.tenant_id)?;
+        let publication =
+            binding.select(|| self.publication(scope, env, DispatchMode::Parallel))?;
+        binding.run(self.deliver(publication, true)).await
     }
 
     /// The embedding host supplies its executor. No timer or native runtime is required here.
@@ -247,7 +251,8 @@ impl HostEventBus {
     }
 
     pub fn emit_in(&self, scope: &ScopePath, env: EventEnvelope) -> RuntimeResult<usize> {
-        let publication = self.publication(scope, env, DispatchMode::Emit)?;
+        let binding = self.bind_tenant(scope, &env.tenant_id)?;
+        let publication = binding.select(|| self.publication(scope, env, DispatchMode::Emit))?;
         let count = publication.targets.len();
         let Some(spawn) = self.emit_spawner.get() else {
             let err = Err(RuntimeError::Other("event executor unavailable".into()));
@@ -262,7 +267,7 @@ impl HostEventBus {
         };
         let bus = self.clone();
         spawn(Box::pin(async move {
-            let _ = bus.deliver(publication, true).await;
+            let _ = binding.run(bus.deliver(publication, true)).await;
         }));
         Ok(count)
     }

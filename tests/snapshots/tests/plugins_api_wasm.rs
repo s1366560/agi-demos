@@ -519,10 +519,19 @@ async fn native_row_writes_reject_tenant_owners_without_platform_privileges() {
         Arc::new(WasmtimePtcRuntime::new()),
     );
     let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+    let (owner, _) = identity
+        .create_user(
+            "owner@example.test",
+            "Owner",
+            &agistack_vault_auth::generate_urlsafe_token(32),
+            "default",
+            agistack_vault_auth::TenantRole::Owner,
+        )
+        .unwrap();
     let (_, key) = identity
         .mint_tenant_api_key(
             "default",
-            "owner",
+            &owner.id,
             "row-test",
             agistack_vault_auth::TenantRole::Owner,
         )

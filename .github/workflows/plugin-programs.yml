@@ -1,0 +1,104 @@
+name: Build native MCP programs
+
+on:
+  workflow_call:
+    inputs:
+      plugin_dir:
+        type: string
+        default: ""
+      reuse_published:
+        type: boolean
+        default: false
+    outputs:
+      source:
+        description: Build from native artifacts, use existing signed assets, or skip unrelated plugins
+        value: ${{ jobs.select.outputs.source }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.choose.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          REUSE: ${{ inputs.reuse_published }}
+        run: |
+          set -euo pipefail
+          programs=(plugins/agistack.browser plugins/agistack.lsp)
+          source=build
+          if [[ -n "$PLUGIN_DIR" ]]; then
+            source=skip
+            for dir in "${programs[@]}"; do
+              if [[ "$(realpath "$PLUGIN_DIR")" == "$(realpath "$dir")" ]]; then
+                source=build
+              fi
+            done
+          elif [[ "$REUSE" == true ]]; then
+            # Hourly refreshes still repair missing releases. Rebuild the full
+            # matrix if even one of the current signed assets is unavailable.
+            source=published
+            for dir in "${programs[@]}"; do
+              id="$(basename "$dir")"
+              version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
+              if ! gh release view "$id@$version" --json assets --jq '.assets[].name' | grep -Fxq "$id-$version.agipkg"; then
+                source=build
+                break
+              fi
+            done
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+  compile:
+    needs: select
+    if: needs.select.outputs.source == 'build'
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, platform: linux-aarch64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, platform: macos-x86_64 }
+          - { runner: macos-15, target: aarch64-apple-darwin, platform: macos-aarch64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, platform: windows-x86_64 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, platform: windows-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Check and build stripped programs
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUSTFLAGS="-C link-arg=/Brepro"
+          fi
+          args=(--locked --release --bins --target "$TARGET" -p agistack-browser-mcp -p agistack-lsp-mcp)
+          cargo clippy "${args[@]}" -- -D warnings
+          cargo build "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-${{ matrix.platform }}
+          path: |
+            target/${{ matrix.target }}/release/agistack-browser-mcp${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/${{ matrix.target }}/release/agistack-lsp-mcp${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 3

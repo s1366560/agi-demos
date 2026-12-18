@@ -1,14 +1,14 @@
 // Test the installed packages and child processes through the public Desktop API.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, truncateSync, writeFileSync} from 'node:fs';
+import {copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, truncateSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {randomSecret, waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startMockBrowserBridgeServer, writeMockAnnotatedMcpServer} from './lib/mcp_stdio.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
-import {extractToolResultText, findToolResults} from './lib/scenario_helpers.mjs';
+import {extractToolResultText, findToolResults, installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 import {connectRawWs} from './lib/ws_client.mjs';
 
@@ -18,6 +18,92 @@ const servers = api + 'mcp/servers';
 const memories = api + 'memory-graph/memories';
 const graph = api + 'memory-graph/graph';
 const distill = api + 'memory-graph/distill/';
+
+test('signed LSP replacements preserve disable, active connections and rollback', async t => {
+  const kit = signedPackages();
+  const options = {...kit.options, skipDefaultPlugins:true};
+  const clangd = process.env.AGISTACK_TEST_CLANGD || '/usr/bin/clangd';
+  project(options.workspaceDir,'upgrade');
+  Object.assign(options.env,{
+    AGISTACK_LSP_COMMAND: existsSync(clangd) ? clangd : undefined,
+    AGISTACK_LSP_LANGUAGE:'c', AGISTACK_LSP_ARGS:undefined,
+  });
+  const id = 'agistack.lsp';
+  const control = '/api/v1/plugins/' + id;
+  const feed = join(kit.stage,'current.agipkg');
+  let host;
+  t.after(async () => { await host?.stop(); kit.cleanup(); });
+  function publish(version, extra = '') {
+    const source = join(kit.stage, version);
+    cpSync(join('plugins', id), source, {recursive:true});
+    const path = join(source, 'agistack-plugin.toml');
+    const text = readFileSync(path,'utf8').replace(/^version = ".*"$/m, 'version = "'+version+'"');
+    writeFileSync(path,text.replace('transport = "stdio"', 'transport = "stdio"\n'+extra));
+    return kit.pack('lsp',source);
+  }
+  const first = publish('1.0.0');
+  const next = publish('1.1.0');
+  // Changing language is legal. Attempt to bypass the leased root instead.
+  const incompatible = publish('1.2.0','args = ["--workspace", "/"]');
+  host = await startHost(options);
+  await kit.install(host,['dev-workspace','mcp']);
+  copyFileSync(first,feed);
+  const installed = await installLocalPluginAndWait(host,feed,{acceptRisk:false});
+  assert.equal(installed.status,'done',installed.error);
+  async function update(archive, flags = {}, expected = 'done') {
+    copyFileSync(archive,feed);
+    const job = await host.json('POST',control+'/update',{json:flags});
+    const result = await host.pollPluginTask(job.id);
+    assert.equal(result.status,expected,result.error);
+    return result;
+  }
+  const toggle = enabled => host.json('POST',control+'/toggle',{json:{enabled,cascade:false}});
+  async function check(version,enabled) {
+    const item = (await host.json('GET','/api/v1/plugins')).plugins.find(p=>p.id===id);
+    assert.equal(item.version,version);
+    assert.equal(item.enabled,enabled);
+    const res = await host.request('GET',api+'lsp/status');
+    assert.equal(res.status,enabled ? 200 : 503);
+    if (enabled) assert.equal(res.json.connected,true,JSON.stringify(res.json));
+    const live = (await host.json('GET',servers)).filter(s=>s.name==='agistack_lsp');
+    assert.equal(live.length,enabled ? 1 : 0);
+  }
+  await check('1.0.0',true);
+  await toggle(false);
+  await check('1.0.0',false);
+  await update(next);
+  await check('1.1.0',false);
+  await update(next,{force:true});
+  await check('1.1.0',false);
+  await update(first,{allow_downgrade:true});
+  await check('1.0.0',false);
+  await host.stop({keepDirs:true});
+  host = await startHost(options);
+  await check('1.0.0',false);
+  await toggle(true);
+  await check('1.0.0',true);
+  await update(next);
+  await check('1.1.0',true);
+  const failed = await update(incompatible,{},'failed');
+  assert.match(failed.error,/rolled back/);
+  await check('1.1.0',true);
+  if (existsSync(clangd)) {
+    const mock = await startMockLlm();
+    t.after(()=>mock.close());
+    await kit.install(host,['llm-router','agent-runtime']);
+    await host.configureMockLlm(mock);
+    const {session_id} = await host.createSession({title:'LSP after rollback'});
+    const session = api+'agent-runtime/sessions/'+session_id;
+    mock.enqueueTurns([{toolCalls:[{id:'lookup', name:'mcp__agistack_lsp__lsp',
+      arguments:{operation:'goToDefinition',file_path:'main.c',line:2,character:23},
+    }]},{text:'done'}]);
+    await host.json('POST',session+'/messages',{json:{message:'Find definition'}});
+    const events = await host.json('GET',session+'/events');
+    const [found] = findToolResults(events,'lookup');
+    assert.equal(found?.is_error,false,JSON.stringify(found));
+    assert.match(extractToolResultText(found),/\/workspace\/main\.c/);
+  } else t.diagnostic('No clangd available for a definition lookup');
+});
 
 async function unavailableDistillation(host, sessionId) {
   const result = await host.request('POST',distill+sessionId,{json:{}});
@@ -312,7 +398,11 @@ test('signed workspace tools, PTY, MCP sidecars, nested PTC and memory', async t
   await unavailableDistillation(host,distilled.session_id);
   assert.deepEqual(await get(graph),distilled.slice);
   await host.stop();
-  host = await startHost(kit.options);
+  // A cold restore verifies all installed packages, including the target
+  // programs of disabled sidecars. Measure it separately from empty boot.
+  const restoreStarted = performance.now();
+  host = await startHost({...kit.options,bootTimeoutMs:60000});
+  t.diagnostic('Cold restore with 11 signed plugins took '+Math.round(performance.now()-restoreStarted)+' ms');
   assert.deepEqual((await get(servers)).map(s=>s.name),['probe']);
   assert.ok((await get(memories)).some(item => item.id === saved.id && item.content === 'workspace-memory'));
 });
@@ -400,8 +490,18 @@ test('signed multi-repo workspace keeps the session worktree across workspace sw
   const {folder_root, path, revision: version, file_version} = changes[0];
   assert.equal(folder_root, tree.path);
   assert.equal(path, probe);
+  const revert = (revision, file_version) => host.request('POST', api + 'deliverables/revert', {
+    query:{session_id}, json:{folder_root,path,revision,file_version},
+  });
+  assert.equal((await revert(version+1,file_version)).status,409);
+  assert.equal(readFileSync(join(tree.path,probe),'utf8'),'session edits\n');
+  writeFileSync(join(tree.path,probe),'edited after review\n');
+  assert.equal((await revert(version,file_version)).status,409);
+  assert.equal(readFileSync(join(tree.path,probe),'utf8'),'edited after review\n');
+  const [latest] = await host.json('GET',api + 'deliverables/changes',{query:{session_id}});
+  assert.notEqual(latest.file_version,file_version);
   const reverted = await host.json('POST', api + 'deliverables/revert', {
-    query: {session_id}, json: {folder_root, path, revision: version, file_version},
+    query: {session_id}, json: {folder_root, path, revision:latest.revision, file_version:latest.file_version},
   });
   assert.equal(reverted.reverted, true);
   assert.equal(readFileSync(join(tree.path, probe), 'utf8'), 'initial\n');

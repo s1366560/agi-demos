@@ -1,1 +1,40 @@
-agistack_plugin_sdk::delegate_service!(WorkflowsGuest, WorkflowsGuestFactory, "workflows");
+//! Versioned workflow evaluation. The host adapter owns authorization and effects.
+use agistack_plugin_sdk::{
+    agistack_plugin, async_trait, AgiStackPlugin, EventEnvelope, GuestHostApi, PluginError,
+    PluginManifestV2,
+};
+use serde_json::Value;
+
+#[agistack_plugin(WorkflowsGuestFactory)]
+#[derive(Default)]
+pub struct WorkflowsGuest;
+
+agistack_plugin_sdk::stream_service!(WorkflowsGuest, "workflows");
+
+#[async_trait(?Send)]
+impl AgiStackPlugin for WorkflowsGuest {
+    fn manifest() -> PluginManifestV2 {
+        Self::build_manifest()
+    }
+    async fn activate(&mut self, _: &GuestHostApi) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn service(&self, operation: &str) -> Option<&'static str> {
+        Self::build_manifest()
+            .permissions
+            .required
+            .iter()
+            .any(|grant| grant == operation)
+            .then_some("workflows")
+    }
+
+    async fn handle_event(
+        &self,
+        envelope: EventEnvelope,
+        _: &GuestHostApi,
+    ) -> Result<Value, PluginError> {
+        super::policy::process(&envelope.topic, envelope.payload)
+            .map_err(|reason| PluginError::new("invalid_protocol", reason))
+    }
+}

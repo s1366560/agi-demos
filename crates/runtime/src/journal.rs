@@ -6,7 +6,27 @@ use crate::{
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
 
+mod publication;
+pub use publication::JournalPublication;
+
 pub const JOURNAL_CAPABILITY: &str = "storage:journal:self";
+
+/// Project-scoped CAS with an optional deduplicated delivery receipt.
+/// Storage evaluates the authority check at commit, including after any wait.
+pub type CommitCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[async_trait]
+pub trait AggregateLedger: Send + Sync {
+    fn shared(&self) -> bool;
+    async fn load(&self) -> RuntimeResult<Option<(i64, String)>>;
+    async fn commit(
+        &self,
+        expected: i64,
+        body: String,
+        receipt: Option<(String, String)>,
+        check: CommitCheck,
+    ) -> RuntimeResult<bool>;
+}
 
 pub trait ScopedIdentityPort: Send + Sync {
     fn principal_for(&self, tenant: &str, user: &str) -> Option<PrincipalContext>;
@@ -43,6 +63,8 @@ pub struct JournalEntry {
 
 #[derive(Default)]
 pub struct JournalBatch {
+    /// For background admission only. An existing lease is its own commit authority.
+    pub publication: Option<JournalPublication>,
     pub expected_revision: i64,
     pub due: Option<i64>,
     pub body: String,
@@ -147,6 +169,24 @@ impl ScopedHostApi {
         {
             return Err(denied());
         }
+        self.verify_live_member(p)
+    }
+
+    /// A bridge may recheck its authenticated caller while waiting for an
+    /// approval. Never expose a lookup for identities supplied by a guest.
+    pub fn verify_execution_identity(&self, p: &PrincipalContext) -> RuntimeResult<()> {
+        let origin = self.execution_principal().ok_or_else(denied)?;
+        if origin.tenant_id != p.tenant_id
+            || origin.user_id != p.user_id
+            || origin.role != p.role
+            || origin.auth_method != p.auth_method
+        {
+            return Err(denied());
+        }
+        self.verify_live_member(p)
+    }
+
+    fn verify_live_member(&self, p: &PrincipalContext) -> RuntimeResult<()> {
         let member = self.current_identity(&p.tenant_id, &p.user_id)?;
         let method_ok = match p.auth_method.as_str() {
             "system" | "local_ipc" => member.auth_method == "local_ipc",
@@ -199,17 +239,35 @@ impl ScopedHostApi {
         F: Fn(crate::EventEnvelope, RuntimeResult<ScopedJournal>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = RuntimeResult<serde_json::Value>> + Send + 'static,
     {
+        self.events_handle_with_service_journal(topic, permission, |_| false, handler)
+    }
+
+    /// Providers may explicitly opt in a synthetic member identity for a
+    /// plugin-originated command. The host checks the stamped sender on every
+    /// access and keeps this namespace separate from all human principals.
+    pub fn events_handle_with_service_journal<F, Fut>(
+        &self,
+        topic: &str,
+        permission: &str,
+        service: impl Fn(&crate::EventEnvelope) -> bool + Send + Sync + 'static,
+        handler: F,
+    ) -> RuntimeResult<()>
+    where
+        F: Fn(crate::EventEnvelope, RuntimeResult<ScopedJournal>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = RuntimeResult<serde_json::Value>> + Send + 'static,
+    {
         let host = self.clone();
         let permission = permission.to_owned();
         self.events_handle(
             topic,
             Arc::new(move |env| {
-                // Preserve EventEnvelope's anti-escalation invariant. The identity
-                // port checks local IPC vs. restricted event principals again.
-                let principal = env.to_principal();
-                let bound = host
-                    .journal(&permission)
-                    .and_then(|j| j.for_principal(&principal));
+                let bound = host.journal(&permission).and_then(|journal| {
+                    if service(&env) {
+                        journal.for_service(&env)
+                    } else {
+                        journal.for_principal(&env.to_principal())
+                    }
+                });
                 Box::pin(handler(env, bound))
             }),
         )
@@ -294,7 +352,16 @@ impl ScopedHostApi {
         {
             return Err(denied());
         }
-        self.require_capability(self.mount_tenant(), JOURNAL_CAPABILITY)?;
+        // Constructing a handle does not access any data. Operations on it
+        // still go through check_scope and cannot run before publication.
+        if self.private_candidate() && self.has_stream_policy() {
+            self.kernel
+                .permissions()
+                .check_plugin_capability(self.plugin_id(), self.mount_tenant(), JOURNAL_CAPABILITY)
+                .map_err(|_| denied())?;
+        } else {
+            self.require_capability(self.mount_tenant(), JOURNAL_CAPABILITY)?;
+        }
         let storage = self
             .kernel
             .journal
@@ -322,6 +389,13 @@ enum Policy {
         permission: String,
         principal: Option<PrincipalContext>,
     },
+    Service {
+        host: Arc<ScopedHostApi>,
+        permission: String,
+        principal: PrincipalContext,
+        source: String,
+        capability: String,
+    },
     /// Owned by the embedding application, never constructed by ScopedHostApi.
     Owned,
 }
@@ -348,6 +422,35 @@ impl ScopedJournal {
         }
     }
 
+    fn for_service(mut self, env: &crate::EventEnvelope) -> RuntimeResult<Self> {
+        if env.caller_superadmin
+            || env.caller_role != "member"
+            || env.source_plugin.trim().is_empty()
+            || env.tenant_id.trim().is_empty()
+            || env.user_id.trim().is_empty()
+        {
+            return Err(denied());
+        }
+        let Policy::Host {
+            host,
+            permission,
+            principal: None,
+        } = self.policy
+        else {
+            return Err(denied());
+        };
+        self.plugin = format!("{}:service:{}", self.plugin, env.source_plugin);
+        self.policy = Policy::Service {
+            host,
+            permission,
+            principal: env.to_principal(),
+            source: env.source_plugin.clone(),
+            capability: format!("event:request:{}", env.topic),
+        };
+        self.check(&env.tenant_id, &env.user_id)?;
+        Ok(self)
+    }
+
     fn for_principal(&self, p: &PrincipalContext) -> RuntimeResult<Self> {
         let mut bound = self.clone();
         if let Policy::Host {
@@ -371,6 +474,27 @@ impl ScopedJournal {
 
     /// Revalidate the original grant after waiting on a queue or an actor.
     pub fn check(&self, tenant: &str, user: &str) -> RuntimeResult<()> {
+        if let Policy::Service {
+            host,
+            principal,
+            source,
+            capability,
+            permission,
+        } = &self.policy
+        {
+            if principal.user_id != user
+                || principal.tenant_id != tenant
+                || host.kernel.active_manifest(source).is_none()
+            {
+                return Err(denied());
+            }
+            host.require_capability(tenant, JOURNAL_CAPABILITY)?;
+            host.kernel
+                .permissions()
+                .check_plugin_capability(source, tenant, capability)
+                .map_err(|_| denied())?;
+            host.check_principal_permission(principal, permission)?;
+        }
         if let Policy::Host {
             host,
             permission,
@@ -392,11 +516,18 @@ impl ScopedJournal {
         self.check(tenant, user)?;
         let j = self.clone();
         let (t, u) = (tenant.to_owned(), user.to_owned());
+        let validate = move || j.check(&t, &u).is_ok();
+        let check = match &self.policy {
+            Policy::Host { host, .. } | Policy::Service { host, .. } => {
+                host.kernel.events().execution_check(validate)
+            }
+            Policy::Owned => Arc::new(validate),
+        };
         Ok(JournalScope {
             plugin: self.plugin.clone(),
-            tenant: t.clone(),
-            user: u.clone(),
-            check: Arc::new(move || j.check(&t, &u).is_ok()),
+            tenant: tenant.to_owned(),
+            user: user.to_owned(),
+            check,
         })
     }
 
@@ -436,6 +567,9 @@ impl ScopedJournal {
         now: i64,
         after: Option<DueCursor>,
     ) -> RuntimeResult<(Vec<(DueKey, Self)>, Option<DueCursor>)> {
+        if matches!(&self.policy, Policy::Service { .. }) {
+            return Err(denied());
+        }
         if let Policy::Host {
             host, principal, ..
         } = &self.policy
@@ -463,6 +597,7 @@ impl ScopedJournal {
                     };
                     bound
                 }
+                Policy::Service { .. } => return Err(denied()),
                 Policy::Owned => self.clone(),
             };
             batch.push((key, scoped));

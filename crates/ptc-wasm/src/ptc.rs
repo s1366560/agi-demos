@@ -492,6 +492,16 @@ impl PtcToolInvoker for RuntimeToolInvokerAdapter<'_> {
 
 #[async_trait]
 impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
+    fn compile_session_module(
+        &self,
+        selected: agistack_runtime::SessionModule,
+        previous: Option<agistack_runtime::SessionModule>,
+    ) -> agistack_runtime::RuntimeResult<Arc<dyn agistack_runtime::ZeroPrivilegePlugin>> {
+        let module = crate::WasmModuleHost::session_pair(selected, previous).map_err(|e| {
+            agistack_runtime::RuntimeError::Other(format!("invalid session module: {e}"))
+        })?;
+        Ok(Arc::new(module))
+    }
     fn compile_wasm_module(
         &self,
         bytes: &[u8],

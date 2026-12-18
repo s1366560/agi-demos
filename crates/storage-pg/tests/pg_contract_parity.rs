@@ -749,3 +749,6 @@ async fn ambiguous_session_ids_are_inaccessible_to_dynamic_project_stores() {
     assert!(b.search_sessions("needle", 1).await.unwrap().is_empty());
     teardown_schema(&db, &schema).await;
 }
+
+#[path = "memory_revisions/mod.rs"]
+mod memory_revisions;

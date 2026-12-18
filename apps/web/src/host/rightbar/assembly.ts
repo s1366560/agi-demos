@@ -1,11 +1,12 @@
 import type { RightbarEntry, RightbarNavigation, RightbarOpen } from '@agistack/plugin-ui-sdk';
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
+import { lookupMessage, type PackageMessages } from '@/plugins/packages/translations';
 import { isAllowedPluginModuleUrl } from '../clientBootGraph';
 
 export const qualified = (s: UiAssemblySlotDto) => s.plugin_id + ':' + s.id;
 
 export function catalog(slots: readonly UiAssemblySlotDto[], visible: readonly string[],
-  sessionId: string | null, translate: (key: string) => string) {
+  sessionId: string | null, fallback: (key: string) => string, messages?: PackageMessages, locale = 'en') {
   const active = slots.filter(s => visible.includes(s.plugin_id) &&
     (sessionId || s.scope !== 'session') && s.renderer === 'client_module' && s.entry &&
     s.module_url && isAllowedPluginModuleUrl(s.module_url, s.plugin_id) &&
@@ -20,6 +21,7 @@ export function catalog(slots: readonly UiAssemblySlotDto[], visible: readonly s
     const id = qualified(s);
     const locations = s.tab.locations.filter(l => bottom || l !== 'bottom');
     if (!locations.length) continue;
+    const translate = (key: string) => lookupMessage(messages?.[s.plugin_id], locale, key) ?? fallback(key);
     entries.push(Object.freeze({
       ...s.tab, id, order: s.order, locations,
       default_location: locations.includes(s.tab.default_location) ? s.tab.default_location : locations[0],

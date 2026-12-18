@@ -40,7 +40,7 @@ impl Inventory {
 }
 impl Runtime {
     pub(super) fn permitted_review(&self, c: &Caller, j: &Job) -> bool {
-        j.due > now()
+        j.expires() > now()
             && self.ports.authorized(c, "llm.bot.generate")
             && self.ports.authorized(c, "tools.invoke.bot_workspace")
     }
@@ -62,7 +62,7 @@ impl Runtime {
 
     pub(super) async fn start_inference(&self, c: &Caller, j: &Job, count: usize) -> Result<()> {
         self.store
-            .update_guarded(&c.owner, None, None, Some(j.due), |a| {
+            .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                 if !self.permitted_review(c, j) || !a.valid(j) {
                     return Err("Grant revoked".into());
                 }

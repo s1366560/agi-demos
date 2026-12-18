@@ -31,6 +31,12 @@ use serde_json::{json, Value};
 /// Save-only host port for a screenshot captured in the bound desktop session.
 pub type CuaImageStore = Arc<dyn Fn(&str, &str, &[u8]) -> CoreResult<String> + Send + Sync>;
 
+#[path = "desktop.rs"]
+mod desktop;
+#[path = "listing.rs"]
+mod listing;
+use listing::Listing;
+
 #[path = "routes.rs"]
 mod routes;
 #[path = "screenshots.rs"]
@@ -77,6 +83,7 @@ impl CuaOperationObserver for HostBusObserver {
 /// Internal `PtcToolInvoker` routing `tools.cua(...)` inside `cua_run_code` directly
 /// through `DshCuaEngine` (enforcing validation, consent, and event emission).
 struct EnginePtcInvoker {
+    listing: Listing,
     engine: Arc<DshCuaEngine>,
     session_id: String,
     effects: CuaEffects,
@@ -111,6 +118,7 @@ impl PtcToolInvoker for EnginePtcInvoker {
             .await
         {
             Ok(result) => {
+                let result = self.listing.apply(&req.method, result);
                 let preview = result.to_string();
                 Ok(PtcToolCallRecord {
                     call_id: call_id.to_string(),
@@ -137,6 +145,7 @@ impl PtcToolInvoker for EnginePtcInvoker {
 }
 
 pub struct CuaPlugin {
+    desktop: desktop::Desktop,
     permissions_path: Option<PathBuf>,
     ptc_runtime: Arc<WasmtimePtcRuntime>,
     override_provider: Option<Arc<dyn CuaProvider>>,
@@ -146,6 +155,7 @@ pub struct CuaPlugin {
 impl CuaPlugin {
     pub fn new(permissions_path: PathBuf, ptc_runtime: Arc<WasmtimePtcRuntime>) -> Self {
         Self {
+            desktop: desktop::Desktop::default(),
             permissions_path: Some(permissions_path),
             ptc_runtime,
             override_provider: None,
@@ -158,6 +168,7 @@ impl CuaPlugin {
         provider: Arc<dyn CuaProvider>,
     ) -> Self {
         Self {
+            desktop: desktop::Desktop::default(),
             permissions_path: None,
             ptc_runtime,
             override_provider: Some(provider),
@@ -166,7 +177,9 @@ impl CuaPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -243,54 +256,10 @@ impl ZeroPrivilegePlugin for CuaPlugin {
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_MAX_CLICK_HOLD_MS);
 
-        let (permissions, first_setup) = match &self.permissions_path {
-            Some(path) => {
-                let exists = path.try_exists().map_err(|e| {
-                    RuntimeError::Other(format!("cannot check Computer Use permissions: {e}"))
-                })?;
-                (Arc::new(CuaPermissionStore::open(path)), !exists)
-            }
-            None => (Arc::new(CuaPermissionStore::in_memory()), true),
-        };
-        // The manifest default seeds a fresh store. Reapplying it on every
-        // mount would overwrite the user's last choice in the settings panel.
-        if first_setup {
-            let blocked = settings
-                .get("system_input_blocked")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            permissions
-                .set_system_input_blocked(blocked)
-                .map_err(RuntimeError::Other)?;
-        }
-
-        let registry = Arc::new(CuaProviderRegistry::new());
-        let provider: Arc<dyn CuaProvider> = if let Some(p) = &self.override_provider {
-            Arc::clone(p)
-        } else {
-            let mut builder = CuaClient::builder();
-            if !helper_bin.is_empty() {
-                builder = builder.helper_path(PathBuf::from(&helper_bin));
-            }
-            let client = Arc::new(builder.build());
-            let retiring = Arc::clone(&client);
-            host.on_dispose_async(move || async move {
-                retiring.begin_shutdown();
-                retiring.stop_all_sessions("plugin unloaded").await;
-                retiring.shutdown().await;
-            });
-            Arc::new(HelperCuaProvider::new(
-                client,
-                (!helper_bin.is_empty()).then(|| helper_bin.clone()),
-            ))
-        };
-        let provider_name = provider.provider_name().to_string();
-        registry
-            .register(provider_name, provider)
-            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-
         let engine = Arc::new(
-            DshCuaEngine::new(registry, permissions, helper_bin)
+            self.desktop
+                .acquire(self, host, helper_bin, &settings)
+                .await?
                 .with_max_click_hold_ms(max_click_hold_ms)
                 .with_observer(Arc::new(HostBusObserver { host: host.clone() })),
         );
@@ -360,9 +329,11 @@ impl ZeroPrivilegePlugin for CuaPlugin {
         {
             let eng = Arc::clone(&engine);
             let store = self.image_store.clone();
+            let api = host.clone();
             host.events_handle(
                 tool_invoke_topic(TOOL_CUA),
                 Arc::new(move |env| {
+                    let api = api.clone();
                     let eng = Arc::clone(&eng);
                     let store = store.clone();
                     Box::pin(async move {
@@ -374,13 +345,18 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                             .unwrap_or_else(|| env.payload.clone());
                         let req: DshCuaRequest = serde_json::from_value(args)
                             .map_err(|e| env.reject_tool(format!("INVALID_PARAMS: {e}")))?;
+                        let listing = if req.method == "listApps" {
+                            Listing::select(&api, &env.to_principal()).await?
+                        } else {
+                            Listing::Provider
+                        };
                         let effects = CuaEffects::default();
                         let result = eng
                             .execute_tracked(&session_id, &req, &effects)
                             .await
                             .map_err(|e| operation_error(&env, &effects, e.to_string()))?;
                         let mut response = json!({});
-                        response["output"] = result;
+                        response["output"] = listing.apply(&req.method, result);
                         if req.method == "screenshot" {
                             let captured = response["output"].clone();
                             return screenshots::attach(
@@ -403,9 +379,11 @@ impl ZeroPrivilegePlugin for CuaPlugin {
             let eng = Arc::clone(&engine);
             let ptc = Arc::clone(&self.ptc_runtime);
             let store = self.image_store.clone();
+            let api = host.clone();
             host.events_handle(
                 tool_invoke_topic(TOOL_CUA_RUN_CODE),
                 Arc::new(move |env| {
+                    let api = api.clone();
                     let eng = Arc::clone(&eng);
                     let ptc = Arc::clone(&ptc);
                     let store = store.clone();
@@ -420,6 +398,7 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                             build_cua_request(format!("cua-ptc-{}", uuid::Uuid::new_v4()), &args)
                                 .map_err(|e| env.reject_tool(e.to_string()))?;
                         let invoker = Arc::new(EnginePtcInvoker {
+                            listing: Listing::select(&api, &env.to_principal()).await?,
                             engine: Arc::clone(&eng),
                             session_id: session_id.clone(),
                             effects: CuaEffects::default(),
@@ -498,6 +477,7 @@ impl ZeroPrivilegePlugin for CuaPlugin {
 }
 
 pub struct CuaFactory {
+    desktop: desktop::Desktop,
     permissions_path: PathBuf,
     ptc_runtime: Arc<WasmtimePtcRuntime>,
     image_store: Option<CuaImageStore>,
@@ -506,6 +486,7 @@ pub struct CuaFactory {
 impl CuaFactory {
     pub fn new(permissions_path: PathBuf, ptc_runtime: Arc<WasmtimePtcRuntime>) -> Self {
         Self {
+            desktop: desktop::Desktop::default(),
             permissions_path,
             ptc_runtime,
             image_store: None,
@@ -520,6 +501,10 @@ impl CuaFactory {
 }
 
 impl PluginFactory for CuaFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+
     fn manifest(&self) -> PluginManifestV2 {
         CuaPlugin::build_manifest()
     }
@@ -527,6 +512,7 @@ impl PluginFactory for CuaFactory {
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         let mut plugin =
             CuaPlugin::new(self.permissions_path.clone(), Arc::clone(&self.ptc_runtime));
+        plugin.desktop = self.desktop.clone();
         plugin.image_store = self.image_store.clone();
         Arc::new(plugin)
     }
@@ -598,6 +584,7 @@ mod tests {
             quota: PtcQuota::default(),
         };
         let invoker = Arc::new(EnginePtcInvoker {
+            listing: Listing::Provider,
             engine: Arc::clone(&engine),
             session_id: "sess-ptc".into(),
             effects: CuaEffects::default(),

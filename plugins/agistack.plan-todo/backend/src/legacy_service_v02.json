@@ -1,0 +1,217 @@
+{
+  "schema_version": "2.1",
+  "id": "agistack.plan-todo",
+  "name": "Plan Mode & Todo Checklist",
+  "version": "0.2.4",
+  "description": "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy.",
+  "category": "workflow",
+  "keywords": [
+    "plan",
+    "todo",
+    "checklist",
+    "approval",
+    "workflow"
+  ],
+  "provides": [
+    "capability:plan-mode",
+    "tool:submit_plan",
+    "tool:todo_read",
+    "tool:todo_write"
+  ],
+  "compatibility": {
+    "host_api": "^0.2.0",
+    "platforms": [
+      "*"
+    ]
+  },
+  "runtime": {
+    "kind": "wasm_module",
+    "entry": "backend/plugin.wasm"
+  },
+  "dependencies": [
+    {
+      "target": "capability:agent-runtime"
+    }
+  ],
+  "permissions": {
+    "required": [
+      "ui:client_module",
+      "ui:slot:rightbar.tab.body",
+      "event:request:host.service.plan-todo",
+      "event:intercept:prompt.assemble",
+      "event:intercept:tools.catalog",
+      "event:intercept:tools.pipeline",
+      "event:handle:tools.invoke.submit_plan",
+      "event:handle:tools.invoke.todo_read",
+      "event:handle:tools.invoke.todo_write",
+      "event:handle:plan.mode.get",
+      "event:handle:plan.mode.set",
+      "event:handle:plan.get",
+      "event:publish:plan.updated",
+      "event:publish:plan.approved",
+      "event:subscribe:agent.session.deleted",
+      "event:request:agent.command.authorize",
+      "event:request:agent.command.send_message",
+      "storage:kv:self",
+      "route:register:/sessions/{id}/mode",
+      "route:register:/sessions/{id}/plan",
+      "route:register:/sessions/{id}/plan/approve",
+      "route:register:/sessions/{id}/todos"
+    ],
+    "declares": [
+      {
+        "id": "agistack.plan-todo:read",
+        "description": "Read session execution mode, plan, and todos",
+        "default_roles": [
+          "owner",
+          "admin",
+          "member",
+          "viewer"
+        ]
+      },
+      {
+        "id": "agistack.plan-todo:write",
+        "description": "Change session execution mode or approve/reject plans",
+        "default_roles": [
+          "owner",
+          "admin",
+          "member"
+        ]
+      }
+    ]
+  },
+  "events": {
+    "publishes": [
+      {
+        "client_visible": true,
+        "topic": "plan.updated",
+        "description": "Emitted when a session plan or mode changes"
+      },
+      {
+        "client_visible": true,
+        "topic": "plan.approved",
+        "description": "Emitted when a user approves or rejects a submitted plan"
+      }
+    ],
+    "subscribes": [
+      {
+        "topic": "agent.session.deleted",
+        "description": "Evict cached mode, plan, and todo state when a session is deleted"
+      }
+    ],
+    "intercepts": [
+      {
+        "topic": "prompt.assemble",
+        "priority": 25,
+        "description": "Inject active Plan Mode instructions into runtime reminders"
+      },
+      {
+        "topic": "tools.catalog",
+        "priority": 25,
+        "description": "Advertise submit_plan, todo_read, and todo_write tools"
+      },
+      {
+        "topic": "tools.pipeline",
+        "short_circuit": true,
+        "priority": 10,
+        "description": "Block mutating tools while session is in Plan Mode"
+      }
+    ],
+    "handles": [
+      {
+        "topic": "tools.invoke.submit_plan",
+        "description": "Execute submit_plan"
+      },
+      {
+        "topic": "tools.invoke.todo_read",
+        "description": "Execute todo_read"
+      },
+      {
+        "topic": "tools.invoke.todo_write",
+        "description": "Execute todo_write"
+      },
+      {
+        "topic": "plan.mode.get",
+        "description": "Read session execution mode"
+      },
+      {
+        "topic": "plan.mode.set",
+        "description": "Set session execution mode"
+      },
+      {
+        "topic": "plan.get",
+        "description": "Read session plan document"
+      }
+    ]
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/sessions/{id}/mode",
+      "auth": "required",
+      "permission": "agistack.plan-todo:read",
+      "description": "Get session execution mode (execute|plan)"
+    },
+    {
+      "method": "PUT",
+      "path": "/sessions/{id}/mode",
+      "auth": "required",
+      "permission": "agistack.plan-todo:write",
+      "description": "Set session execution mode (execute|plan)"
+    },
+    {
+      "method": "GET",
+      "path": "/sessions/{id}/plan",
+      "auth": "required",
+      "permission": "agistack.plan-todo:read",
+      "description": "Read current plan document for session"
+    },
+    {
+      "method": "POST",
+      "path": "/sessions/{id}/plan/approve",
+      "auth": "required",
+      "permission": "agistack.plan-todo:write",
+      "description": "Approve or reject plan and resume execution via Host Event Bus"
+    },
+    {
+      "method": "GET",
+      "path": "/sessions/{id}/todos",
+      "auth": "required",
+      "permission": "agistack.plan-todo:read",
+      "description": "List todos for session"
+    }
+  ],
+  "settings": {
+    "defaults": {
+      "auto_enter_plan_mode": false
+    }
+  },
+  "assets": {
+    "ui_dir": "ui"
+  },
+  "ui": {
+    "slots": [
+      {
+        "slot": "rightbar.tab.body",
+        "id": "plan",
+        "title": "rightbar.tab.plan",
+        "description": "rightbar.description.plan",
+        "order": 40,
+        "renderer": "client_module",
+        "scope": "session",
+        "entry": "ui/client.mjs",
+        "export_name": "PlanTabSlot",
+        "tab": {
+          "icon": "plan",
+          "multiple": false,
+          "keep_mounted": true,
+          "locations": [
+            "right",
+            "float"
+          ],
+          "default_location": "right"
+        }
+      }
+    ]
+  }
+}

@@ -423,3 +423,41 @@ fn host_configuration_keys_are_denied_before_secret_port_dispatch() {
         kernel.dispose().await;
     });
 }
+
+#[test]
+fn lifecycle_callbacks_retain_the_desktop_tenant_without_relaxing_broadcasts() {
+    block_on(async {
+        for (profile, expected) in [("desktop", "default"), ("cloud", "*"), ("test", "*")] {
+            let kernel = HostKernel::new(profile);
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let captured = calls.clone();
+            let bus = kernel.events().clone();
+            kernel.events().subscribe(
+                "observer",
+                "host.plugin.*",
+                "*",
+                Arc::new(move |event| {
+                    let captured = captured.clone();
+                    let bus = bus.clone();
+                    Box::pin(async move {
+                        let bind =
+                            |principal| bus.bind_execution(&ScopePath::Global, &principal).is_ok();
+                        captured.lock().unwrap().push((
+                            event.tenant_id,
+                            bind(PrincipalContext::system()),
+                            bind(PrincipalContext::anonymous("foreign")),
+                        ));
+                    })
+                }),
+                kernel.context().effects(),
+            );
+            install(&kernel, "first").await;
+            kernel.unload_plugin("probe", false).await.unwrap();
+            assert_eq!(
+                *calls.lock().unwrap(),
+                vec![(expected.to_string(), profile == "desktop", false); 2]
+            );
+            kernel.dispose().await;
+        }
+    });
+}

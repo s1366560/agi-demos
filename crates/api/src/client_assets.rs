@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use agistack_plugins::ui::ClientModules;
 use agistack_runtime::manifest::SHARED_CLIENT_MODULES as SHARED;
-use agistack_runtime::{PrincipalContext, SettingsLookupContext};
+use agistack_runtime::PrincipalContext;
 use axum::extract::{Extension, OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -72,26 +72,16 @@ pub(crate) async fn boot_graph(
     Extension(principal): Extension<PrincipalContext>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let scope = SettingsLookupContext {
-        tenant_id: Some(principal.tenant_id),
-        user_id: Some(principal.user_id),
-        workspace_id: None,
-    };
     let mut plugins = Vec::new();
     for (id, row) in ordered(&state) {
-        let config = state
-            .kernel
-            .context()
-            .settings()
-            .resolve_scoped_redacted(&format!("plugin:{id}"), &scope)
-            .filter(|value| value.is_object())
-            .unwrap_or_else(|| json!({}));
+        let config = state.plugin_manager.client_config(&id, &principal);
         let entries = row
             .entries
             .iter()
             .map(|entry| url(&id, &row.revision, entry))
             .collect();
         plugins.push(ClientBootPluginDto {
+            version: Some(row.version),
             plugin_id: id,
             config,
             rev: row.revision,
@@ -130,7 +120,11 @@ async fn module(
         .plugin_manager
         .client_asset(&id, &rev, &path)
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok((
+    Ok(module_response(mime, data))
+}
+
+pub(crate) fn module_response(mime: String, data: Vec<u8>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, mime.as_str()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -142,7 +136,7 @@ async fn module(
         ],
         data,
     )
-        .into_response())
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -156,12 +150,21 @@ async fn combo(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
+    let access = AssetAccess::resolve(&state, &headers)?;
+    combo_response(uri, access, ordered(&state), None)
+}
+
+pub(crate) fn combo_response(
+    uri: axum::http::Uri,
+    access: AssetAccess,
+    modules: Vec<(String, ClientModules)>,
+    lease: Option<&str>,
+) -> Result<Response, StatusCode> {
     if uri.path_and_query().is_none_or(|u| u.as_str().len() > 3072) {
         return Err(StatusCode::URI_TOO_LONG);
     }
-    let access = AssetAccess::resolve(&state, &headers)?;
     let Query(query) = Query::<Entries>::try_from_uri(&uri).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let modules: BTreeMap<_, _> = ordered(&state).into_iter().collect();
+    let modules: BTreeMap<_, _> = modules.into_iter().collect();
     let mut seen = BTreeSet::new();
     let mut lines = Vec::new();
     let mut sections = Vec::new();
@@ -175,7 +178,11 @@ async fn combo(
             .filter(|m| m.revision == rev && access.permits(id, rev))
             .ok_or(StatusCode::NOT_FOUND)?;
         for entry in &row.entries {
-            let path = url(id, rev, entry);
+            let path = if let Some(key) = lease {
+                crate::client_leases::module_url(id, key, rev, entry)
+            } else {
+                url(id, rev, entry)
+            };
             let line = format!("import {};", json!(path));
             if uri.path().ends_with(".map") {
                 sections.push(json!({"offset":{"line":lines.len(),"column":0},
@@ -201,9 +208,14 @@ async fn combo(
         )
             .into_response()
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(PRIVATE));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if lease.is_some() {
+            "private, no-store"
+        } else {
+            PRIVATE
+        }),
+    );
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

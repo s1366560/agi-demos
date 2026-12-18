@@ -1,9 +1,10 @@
 import { MarkdownBody as Markdown } from '@agistack/ui-primitives';
 import type { PluginScope, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
-import { activeSession } from '@agistack/agent-runtime-ui/scope';
-import { workspaceScope } from '@agistack/dev-workspace-ui/runtime';
+import type { activeSession } from '@agistack/agent-runtime-ui/scope';
+import type { workspaceScope } from '@agistack/dev-workspace-ui/runtime';
 import type { NavigationReader } from '@/host/rightbar/assembly';
+import { translateForPage, type PackageMessages } from './translations';
 import { fileResource } from './navigation';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { PLUGIN_IDS, pluginFetch } from '@/services/httpBase';
@@ -29,10 +30,11 @@ export function createUiServices(pluginId: string, opts: {
   readNavigation?: NavigationReader;
   sources?: ScopeSources;
   getActivePlugins?: () => readonly string[];
+  getMessages?: () => PackageMessages | undefined;
   getPrincipal: () => PrincipalDto | null;
 }, lifetime: AbortSignal) {
-  const sessionSource = opts.sources?.session ?? activeSession;
-  const workspaceSource = opts.sources?.workspace ?? workspaceScope;
+  const sessionSource = opts.sources?.session;
+  const workspaceSource = opts.sources?.workspace;
   let previous: PluginScope | undefined;
   let previousSource: unknown;
   let previousTeam: unknown;
@@ -46,23 +48,23 @@ export function createUiServices(pluginId: string, opts: {
     subscribe: (listener) => {
       if (lifetime.aborted) return () => {};
       const subscriptions = [
-        sessionSource.subscribe(listener), workspaceSource.subscribe(listener), localeRuntime.subscribe(listener),
+        sessionSource?.subscribe(listener), workspaceSource?.subscribe(listener), localeRuntime.subscribe(listener),
       ];
       const stop = () => {
         lifetime.removeEventListener('abort', stop);
-        subscriptions.forEach(dispose => dispose());
+        subscriptions.forEach(dispose => dispose?.());
       };
       lifetime.addEventListener('abort', stop, { once: true });
       return stop;
     },
     getSnapshot: () => {
       if (lifetime.aborted) return inactiveScope;
-      const { sessionId, projections: source, teamTasks } = sessionSource.getSnapshot();
+      const { sessionId, projections: source, teamTasks } = sessionSource?.getSnapshot() ?? { sessionId: null };
       const team = pluginId === 'agistack.subagent-team' ? teamTasks : undefined;
-      const workspace = workspaceSource.getSnapshot();
-      const workspaceRevision = workspace.revision;
-      const summary = sessionSource.getWorkspaceSummary?.();
-      const folderCount = summary?.workspace_binding?.folders.length ?? (summary?.workspace_root ? 1 : workspace.folderCount);
+      const workspace = workspaceSource?.getSnapshot();
+      const workspaceRevision = workspace?.revision;
+      const summary = sessionSource?.getWorkspaceSummary?.();
+      const folderCount = summary?.workspace_binding?.folders.length ?? (summary?.workspace_root ? 1 : workspace?.folderCount ?? 0);
       const locale = localeRuntime.getSnapshot().active;
       if (reportsCapabilities) {
         const next = [PLUGIN_IDS.LSP, PLUGIN_IDS.TOOLS_WORKSPACE, PLUGIN_IDS.BROWSER,
@@ -97,7 +99,7 @@ export function createUiServices(pluginId: string, opts: {
     if (lifetime.aborted || !active(pluginId)) return false;
     if (pluginId === PLUGIN_IDS.PLAN_TODO && name === 'plan.open') return !!opts.readNavigation?.();
     if ((pluginId === PLUGIN_IDS.DELIVERABLES || pluginId === PLUGIN_IDS.PLAN_TODO || pluginId === PLUGIN_IDS.DEV_WORKSPACE)
-      && name === 'workspace.openFile') return active(PLUGIN_IDS.DEV_WORKSPACE) && !!opts.readNavigation?.();
+      && name === 'workspace.openFile') return !!workspaceSource?.fileResource && active(PLUGIN_IDS.DEV_WORKSPACE) && !!opts.readNavigation?.();
     if (name === 'capabilities.status') return reportsCapabilities;
     if (pluginId !== PLUGIN_IDS.OBSERVABILITY) return false;
     const permissions = opts.getPrincipal()?.permissions ?? [];
@@ -127,11 +129,16 @@ export function createUiServices(pluginId: string, opts: {
       if (name === 'workspace.openFile' && typeof args?.path === 'string') {
         const spec = fileResource(workspaceSource, args.path, typeof args.line === 'number' ? args.line : undefined,
           typeof args.folderRoot === 'string' ? args.folderRoot : undefined, sessionSource);
-        if (!binding.nav.openResource(spec)) throw new Error('File preview unavailable');
+        if (!spec || !binding.nav.openResource(spec)) throw new Error('File preview unavailable');
         return undefined as T;
       }
       throw new Error('Command unavailable');
     },
   };
-  return { scope, commands, ui: { Markdown, translate: localeRuntime.translate.bind(localeRuntime) } };
+  const translate: PluginUiSdk['ui']['translate'] = (key, params) => {
+    const common = localeRuntime.translate(key, params);
+    if (lifetime.aborted || common !== key) return common;
+    return translateForPage(opts.getMessages?.(), localeRuntime.getSnapshot().active, key, params) ?? common;
+  };
+  return { scope, commands, ui: { Markdown, translate } };
 }

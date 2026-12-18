@@ -25,18 +25,8 @@ pub use crate::compat::{
 const MAX_PLUGIN_ASSET_BYTES: u64 = 2 * 1024 * 1024;
 const PLUGIN_MANIFEST_FILENAME: &str = "agistack-plugin.json";
 
-/// Disk adapters must never silently omit a declared transport.
-pub fn check_package_transport(m: &PluginManifestV2) -> Result<(), String> {
-    if m.routes.iter().any(|r| r.method.eq_ignore_ascii_case("WS"))
-        && (m.runtime.kind != PluginRuntimeKind::WasmModule
-            || agistack_runtime::scoped_api::service::service_name(m)
-                .map_err(|e| e.to_string())?
-                .is_none())
-    {
-        return Err("WebSocket requires a scoped duplex service".into());
-    }
-    Ok(())
-}
+mod transport;
+pub use transport::check_package_transport;
 
 /// Parse a plugin package directory into canonical Schema v2 [`PluginManifestV2`].
 pub fn load_package_manifest(package_dir: &Path) -> Result<PluginManifestV2, String> {
@@ -203,6 +193,7 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
     let mut handles = Vec::new();
     let mut intercepts = Vec::new();
     let mut runtime = PluginRuntimeSpec {
+        parallel: false,
         bytecode_entry: None,
         kind,
         entry: None,

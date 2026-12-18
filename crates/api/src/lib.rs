@@ -2,6 +2,7 @@
 //! WebSocket transport shell with automatic `ts-rs` TypeScript contract export.
 
 mod client_assets;
+mod client_leases;
 mod client_tickets;
 pub mod contracts_dynamic;
 pub mod contracts_host;

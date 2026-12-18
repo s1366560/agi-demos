@@ -45,7 +45,9 @@ async fn desktop(dir: &tempfile::TempDir) -> (HostKernel, EventBusToolHost) {
         dir.path().join("grants.json"),
         Arc::new(WasmtimePtcRuntime::new()),
     );
-    kernel.register_guest_service("cua", Arc::new(factory));
+    kernel
+        .register_guest_adapter(agistack_cua_plugin::manifest(), move || Arc::new(factory))
+        .unwrap();
     kernel
         .mount_plugin(
             Arc::new(Guest),

@@ -12,8 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::LlmProviderConfig;
 use crate::error::{
-    aborted_error, classify_http_error, classify_stream_error, stream_error,
-    stream_idle_timeout_error, LlmErrorCode,
+    aborted_error, classify_http_error, stream_error, stream_idle_timeout_error, LlmErrorCode,
 };
 use crate::http_guard::{race_cancel, read_error_snippet, send_model_request};
 use crate::sse::SseParser;
@@ -74,23 +73,12 @@ pub(crate) async fn consume(
             }
             let data = ev.data.trim();
             let kind = ev.event.as_deref().map(str::trim);
-            if kind == Some("ping") && data.is_empty() {
-                continue;
-            }
-            if data == "[DONE]" && kind != Some("error") {
-                return Ok(());
-            }
-            let payload: Value = serde_json::from_str(data).map_err(|_| {
-                if kind == Some("error") {
-                    classify_stream_error(None, data)
-                } else {
-                    stream_error(LlmErrorCode::InvalidStream)
-                }
-            })?;
-            if !payload.is_object() {
-                return Err(stream_error(LlmErrorCode::InvalidStream));
-            }
-            if dispatch(kind, &payload, &forward)? {
+            let (event, payload) = match crate::policy::decode(config, token, kind, data).await? {
+                crate::policy::Event::Skip => continue,
+                crate::policy::Event::Done => return Ok(()),
+                crate::policy::Event::Dispatch(name, payload) => (name, payload),
+            };
+            if dispatch(event.as_deref(), &payload, &forward)? {
                 return Ok(());
             }
             if progress.swap(false, Ordering::Relaxed) {

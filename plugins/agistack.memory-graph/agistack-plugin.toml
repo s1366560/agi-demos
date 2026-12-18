@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.memory-graph"
 name = "Memory & Knowledge Graph"
-version = "0.2.2"
+version = "0.3.0"
 description = "Semantic memory repository, vector search, knowledge graph explorer, and session distillation."
 category = "memory"
 keywords = ["memory", "graph", "knowledge", "vector"]
@@ -21,6 +21,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []

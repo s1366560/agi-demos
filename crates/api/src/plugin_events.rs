@@ -53,20 +53,14 @@ impl Subscription {
             return false;
         }
         let p = &mut self.caller;
-        if p.auth_method == "jwt"
-            && self
-                .state
-                .identity
-                .get_membership_role(&p.tenant_id, &p.user_id)
-                .ok()
-                .flatten()
-                .map(|role| role.as_str())
-                != Some(&p.role)
-        {
+        if !self.state.has_current_membership(p) {
             return false;
         }
-        let perms = self.state.kernel.permissions();
-        p.permissions = perms.effective_permissions_for_role(&p.role);
+        p.permissions = self
+            .state
+            .kernel
+            .permissions()
+            .effective_permissions_for_role(&p.role);
         p.has_permission(&format!("{}:read", self.plugin))
     }
 
@@ -285,11 +279,19 @@ pub(crate) async fn publish(
     headers: HeaderMap,
     axum::Json(req): axum::Json<crate::contracts_host::PublishEventRequest>,
 ) -> Result<axum::Json<Value>, StatusCode> {
-    let expected = headers
+    headers
         .get("x-agistack-plugin-generation")
         .and_then(|v| v.to_str().ok())
         .ok_or(StatusCode::PRECONDITION_REQUIRED)?;
-    let active = || generation(&state, &id).as_deref() == Some(expected);
+    let active = || {
+        !crate::dynamic_router::stale_activation(
+            &state,
+            &id,
+            &caller,
+            &headers,
+            &std::collections::BTreeMap::new(),
+        )
+    };
     if !active() {
         return Err(StatusCode::CONFLICT);
     }

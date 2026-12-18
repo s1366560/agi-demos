@@ -10,6 +10,9 @@ pub struct McpSidecarRequest {
     pub plugin_id: String,
     pub instance_id: String,
     pub name: String,
+    /// Only the initial acquisition for a replacement may share a live lease.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replacing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<serde_json::Value>,
 }

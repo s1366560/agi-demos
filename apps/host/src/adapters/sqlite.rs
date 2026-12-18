@@ -23,6 +23,31 @@ impl SqliteScopedStorageAdapter {
 
 #[async_trait]
 impl ScopedStoragePort for SqliteScopedStorageAdapter {
+    async fn append_once(
+        &self,
+        tenant: &str,
+        plugin: &str,
+        prefix: &str,
+        item: &str,
+        value: Value,
+        check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> RuntimeResult<Value> {
+        let key = Self::key_ns(tenant, plugin, prefix);
+        let saved = self
+            .state_store
+            .append_setting_once(
+                key,
+                item.into(),
+                value.to_string(),
+                chrono::Utc::now().timestamp_millis(),
+                check,
+            )
+            .await
+            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+        serde_json::from_str(&saved)
+            .map_err(|_| RuntimeError::Other("invalid stored plugin data".into()))
+    }
+
     async fn get_value(
         &self,
         tenant_id: &str,
@@ -83,12 +108,12 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
         let ns_prefix = format!("{base}{prefix}");
         let rows = self
             .state_store
-            .list_settings_prefix_async(ns_prefix)
+            .list_setting_keys(ns_prefix)
             .await
             .map_err(|e| RuntimeError::Other(e.to_string()))?;
         Ok(rows
             .into_iter()
-            .filter_map(|r| r.namespace.strip_prefix(&base).map(str::to_string))
+            .filter_map(|key| key.strip_prefix(&base).map(str::to_string))
             .collect())
     }
 }
@@ -117,6 +142,57 @@ mod scoped_storage_adapter_tests {
     use super::*;
     use agistack_storage_sqlite::SqliteStore;
     use serde_json::json;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_releases_append_once_in_commit_order_and_recheck_authority() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let v1 = SqliteScopedStorageAdapter::new(store.state());
+        let v2 = SqliteScopedStorageAdapter::new(store.state());
+        let prefix = "cards:3:a_b:";
+        let yes = || std::sync::Arc::new(|| true) as std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+        let (a, b) = tokio::join!(
+            v1.append_once("t", "p", prefix, "call:a", json!(1), yes()),
+            v2.append_once("t", "p", prefix, "call:b", json!(2), yes())
+        );
+        assert_eq!(a.unwrap(), json!(1));
+        assert_eq!(b.unwrap(), json!(2));
+        let keys = v1.list_keys("t", "p", prefix).await.unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(keys[0].starts_with("cards:3:a_b:0000000000000000:"));
+        assert!(keys[1].starts_with("cards:3:a_b:0000000000000001:"));
+        let (a, b) = tokio::join!(
+            v1.append_once("t", "p", prefix, "call:c", json!(3), yes()),
+            v2.append_once("t", "p", prefix, "call:c", json!(4), yes())
+        );
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(
+            v2.append_once("t", "p", prefix, "call:a", json!(5), yes())
+                .await
+                .unwrap(),
+            json!(1)
+        );
+        assert!(v1
+            .append_once(
+                "t",
+                "p",
+                prefix,
+                "revoked",
+                json!(6),
+                std::sync::Arc::new(|| false)
+            )
+            .await
+            .is_err());
+        // The authority can expire between the insert and commit.
+        let allowed = std::sync::atomic::AtomicBool::new(true);
+        let expires =
+            std::sync::Arc::new(move || allowed.swap(false, std::sync::atomic::Ordering::SeqCst));
+        assert!(v1
+            .append_once("t", "p", prefix, "expired", json!(7), expires)
+            .await
+            .is_err());
+        assert_eq!(v2.list_keys("t", "p", prefix).await.unwrap().len(), 3);
+        assert!(v2.list_keys("other", "p", prefix).await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn invalid_scoped_storage_is_not_an_absent_record() {

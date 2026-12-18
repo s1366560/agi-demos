@@ -178,15 +178,9 @@ impl CuaClient {
         }
         // Wait for the old helper to release input before spawning a replacement.
         if let Some(previous) = state.take() {
-            previous.abort("retiring disconnected helper");
-            let reaper = previous
-                .reaper
-                .lock()
-                .ok()
-                .and_then(|mut reaper| reaper.take());
-            if let Some(reaper) = reaper {
-                let _ = reaper.await;
-            }
+            previous
+                .finish_shutdown("retiring disconnected helper")
+                .await;
         }
         let helper = self
             .helper_path
@@ -766,15 +760,7 @@ impl CuaClient {
         self.input_telemetry.send_replace(BTreeMap::new());
         let connection = self.state.lock().await.take();
         if let Some(connection) = connection {
-            connection.abort("runtime shutdown");
-            let reaper = connection
-                .reaper
-                .lock()
-                .ok()
-                .and_then(|mut reaper| reaper.take());
-            if let Some(reaper) = reaper {
-                let _ = reaper.await;
-            }
+            connection.finish_shutdown("runtime shutdown").await;
         }
     }
     pub async fn capabilities_if_connected(&self) -> Option<Result<Value, CuaError>> {

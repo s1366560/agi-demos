@@ -14,16 +14,42 @@ use super::WorkspaceRoutes;
 use crate::{validated_folders, WorkspaceFolderPort, WorkspaceRegistryState};
 
 impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
-    pub(super) async fn restore(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+    pub(super) async fn restore(
+        &self,
+        host: &ScopedHostApi,
+        initial: Option<WorkspaceRegistryState<P>>,
+    ) -> RuntimeResult<()> {
         let poison = || RuntimeError::Other("workspace lock poisoned".into());
-        let mut state = self.state.read().map_err(|_| poison())?.clone();
-        if let Some(saved) = host.storage_get("default", "workspaces").await? {
-            state = state.restore(saved).map_err(RuntimeError::Other)?;
+        // A hot successor must not replay an older snapshot across a live write.
+        if let Some(mut state) = initial {
+            let _serial = self.mutations.lock().await;
+            if let Some(saved) = host.storage_get("default", "workspaces").await? {
+                state = state.restore(saved).map_err(RuntimeError::Other)?;
+            }
+            if host.has_stream_policy() {
+                let routes = self.clone();
+                let api = host.clone();
+                host.on_published(move || async move {
+                    let _serial = routes.mutations.lock().await;
+                    let Some(data) = routes.state.read().ok().map(|s| s.persist_json()) else {
+                        return;
+                    };
+                    if api.is_current()
+                        && api
+                            .storage_set("default", "workspaces", data)
+                            .await
+                            .is_err()
+                    {
+                        tracing::warn!("workspace settings unavailable after publication");
+                    }
+                })?;
+            } else {
+                host.storage_set("default", "workspaces", state.persist_json())
+                    .await?;
+            }
+            (self.set_terminal_roots)(state.active_roots());
+            *self.state.write().map_err(|_| poison())? = state;
         }
-        host.storage_set("default", "workspaces", state.persist_json())
-            .await?;
-        (self.set_terminal_roots)(state.active_roots());
-        *self.state.write().map_err(|_| poison())? = state;
         let registry = self.state.clone();
         host.events_handle(
             SNAPSHOT,
@@ -83,6 +109,9 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
             return PluginHttpResponse::error(403, "workspace changes require platform superadmin");
         }
         let _serial = self.mutations.lock().await;
+        if !host.is_current() {
+            return PluginHttpResponse::error(409, "workspace replaced");
+        }
         let mut next = match self.state.read() {
             Ok(state) => state.clone(),
             Err(_) => return PluginHttpResponse::error(500, "workspace lock poisoned"),

@@ -45,32 +45,11 @@ impl MemoryRepository for SqliteMemoryStore {
     async fn close_write_admission(&self) {}
 
     async fn save(&self, memory: Memory) -> CoreResult<Memory> {
-        self.db
-            .write_async(move |conn| {
-                let json = serde_json::to_string(&memory)
-                    .map_err(|e| CoreError::Storage(format!("serialize memory: {e}")))?;
-                conn.execute(
-                    "INSERT INTO memories (id, project_id, title, content, payload_json, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(id) DO UPDATE SET
-                       title = excluded.title,
-                       content = excluded.content,
-                       payload_json = excluded.payload_json,
-                       updated_at_ms = excluded.updated_at_ms",
-                    params![
-                        memory.id,
-                        memory.project_id,
-                        memory.title,
-                        memory.content,
-                        json,
-                        memory.created_at_ms,
-                        memory.created_at_ms,
-                    ],
-                )
-                .map_err(|e| CoreError::Storage(e.to_string()))?;
-                Ok(memory)
-            })
-            .await
+        self.persist(memory, None).await
+    }
+
+    async fn save_for_index(&self, memory: Memory, revision: &str) -> CoreResult<Memory> {
+        self.persist(memory, Some(revision)).await
     }
 
     async fn find_by_id(&self, id: &str) -> CoreResult<Option<Memory>> {
@@ -134,10 +113,65 @@ impl MemoryRepository for SqliteMemoryStore {
         let id = id.to_string();
         self.db
             .write_async(move |conn| {
-                let changed = conn
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                tx.execute(
+                    "DELETE FROM memory_vectors WHERE item_id=?1 AND project_id IN (
+                    SELECT project_id FROM memories WHERE id=?1
+                )",
+                    params![id],
+                )
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+                let changed = tx
                     .execute("DELETE FROM memories WHERE id = ?1", params![id])
                     .map_err(|e| CoreError::Storage(e.to_string()))?;
+                tx.commit().map_err(|e| CoreError::Storage(e.to_string()))?;
                 Ok(changed > 0)
+            })
+            .await
+    }
+}
+
+impl SqliteMemoryStore {
+    async fn persist(&self, memory: Memory, revision: Option<&str>) -> CoreResult<Memory> {
+        let mut payload =
+            serde_json::to_value(&memory).map_err(|e| CoreError::Storage(e.to_string()))?;
+        if let Some(token) = revision {
+            payload["_memory_revision"] = serde_json::Value::String(token.into());
+        }
+        let json = payload.to_string();
+        self.db.write_async(move |conn| {
+            let tx=conn.transaction().map_err(|e|CoreError::Storage(e.to_string()))?;
+            // Serialize invalidation with edits and conditional late writers.
+            tx.execute(
+                "DELETE FROM memory_vectors WHERE item_id=?1 AND project_id IN (
+                  SELECT project_id FROM memories WHERE id=?1
+                )", params![memory.id],
+            ).map_err(|e| CoreError::Storage(e.to_string()))?;
+                let changed=tx.execute(
+                    "INSERT INTO memories (id, project_id, title, content, payload_json, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                       title = excluded.title,
+                       content = excluded.content,
+                       payload_json = excluded.payload_json,
+                       updated_at_ms = excluded.updated_at_ms
+                     WHERE memories.project_id = excluded.project_id",
+                    params![
+                        memory.id,
+                        memory.project_id,
+                        memory.title,
+                        memory.content,
+                        json,
+                        memory.created_at_ms,
+                        memory.created_at_ms,
+                    ],
+                )
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+                if changed!=1 {return Err(CoreError::Storage("memory project mismatch".into()));}
+                tx.commit().map_err(|e| CoreError::Storage(e.to_string()))?;
+                Ok(memory)
             })
             .await
     }

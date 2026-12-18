@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn mcp_activation_flags_must_be_boolean_when_present() {
+    let mut m = PluginManifestV2::new("sample", "Sample", "1.0.0", PluginRuntimeKind::Mcp);
+    m.runtime.mcp_servers = vec![json!({"name":"legacy"})];
+    m.validate().unwrap();
+    m.runtime.mcp_servers.push(json!({
+        "name":"scoped", "enabled":true, "required":true, "workspace_snapshot":true
+    }));
+    m.validate().unwrap();
+    for flag in ["required", "enabled", "workspace_snapshot"] {
+        for invalid in [json!("true"), json!("false"), json!(1), Value::Null] {
+            m.runtime.mcp_servers[1][flag] = invalid;
+            assert!(m.validate().is_err(), "accepted non-boolean {flag}");
+        }
+        m.runtime.mcp_servers[1][flag] = json!(false);
+        m.validate().unwrap();
+    }
+    m.runtime.mcp_servers[1] = Value::Null;
+    assert!(m.validate().is_err());
+}
+
+#[test]
 fn settings_placement_and_patch_fields_are_optional_and_never_select_secrets() {
     let mut m = PluginManifestV2::new("sample", "Sample", "1.0.0", PluginRuntimeKind::WasmJs);
     let old = serde_json::to_value(&m.settings).unwrap();
@@ -357,4 +378,28 @@ fn bundled_bytecode_has_a_portable_relative_path_and_requires_quickjs_source() {
     m.runtime.kind = PluginRuntimeKind::Declarative;
     m.runtime.entry = Some("entry.mjs".into());
     assert!(m.validate().is_err());
+}
+
+#[test]
+fn parallel_is_opt_in_and_requires_schema_21() {
+    let mut manifest = PluginManifestV2::new(
+        "parallel",
+        "Parallel",
+        "1.0.0",
+        PluginRuntimeKind::Declarative,
+    );
+    let mut wire = serde_json::to_value(&manifest).unwrap();
+    assert!(wire["runtime"].get("parallel").is_none());
+    wire["schema_version"] = json!("2.1");
+    wire["runtime"]["parallel"] = json!(true);
+    manifest = serde_json::from_value(wire.clone()).unwrap();
+    manifest.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap()["runtime"]["parallel"],
+        true
+    );
+    manifest.schema_version = "2.0".into();
+    assert!(manifest.validate().is_err());
+    wire["runtime"]["parallel"] = json!("true");
+    assert!(serde_json::from_value::<PluginManifestV2>(wire).is_err());
 }

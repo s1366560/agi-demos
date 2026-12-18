@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.observability"
 name = "Observability & Audit"
-version = "0.2.2"
+version = "0.3.0"
 description = "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
 category = "observability"
 keywords = ["observability", "telemetry", "audit", "tokens"]
@@ -12,6 +12,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 

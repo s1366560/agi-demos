@@ -37,6 +37,7 @@ pub(crate) async fn run_fence<'a>(
     Ok(Some(InputFence {
         message_id: run,
         session_created_at_ms: header.created_at_ms,
+        sender: None,
         authorized,
     }))
 }

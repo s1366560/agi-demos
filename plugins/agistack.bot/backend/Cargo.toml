@@ -12,7 +12,7 @@ crate-type = ["rlib", "cdylib"]
 default = ["in-host"]
 in-host = [
     "agistack-plugin-sdk/in-host",
-    "dep:agistack-bot-contracts",
+    "agistack-bot-contracts/in-host",
     "dep:agistack-bot-protocol",
     "dep:agistack-bot-runtime",
     "dep:agistack-contracts",
@@ -28,7 +28,7 @@ in-host = [
 
 [dependencies]
 agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
-agistack-bot-contracts = { version = "0.2.0", path = "../../agistack.bot/contracts", features = ["in-host"], optional = true }
+agistack-bot-contracts = { version = "0.2.0", path = "../../agistack.bot/contracts" }
 agistack-bot-runtime = { version = "0.2.0", path = "../../../crates/bot-runtime", optional = true }
 agistack-bot-protocol = { version = "0.2.0", path = "../../../crates/bot-protocol", optional = true }
 agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }

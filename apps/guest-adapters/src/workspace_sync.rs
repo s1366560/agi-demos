@@ -4,7 +4,7 @@ use agistack_runtime::{PluginHttpResponse, PrincipalContext, RuntimeResult, Scop
 use std::path::PathBuf;
 /// Shared, restricted native workspace authority. All authorization requests
 /// run with the subscribing plugin's scoped host handle.
-pub(super) struct WorkspaceAdapter;
+pub struct WorkspaceAdapter;
 
 #[async_trait::async_trait]
 impl agistack_dev_workspace_contracts::WorkspaceAccess for WorkspaceAdapter {

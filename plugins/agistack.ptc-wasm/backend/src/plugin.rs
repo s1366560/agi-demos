@@ -19,7 +19,7 @@ use agistack_core::agent::ptc::{
     PtcQuota, PtcRequest, PtcRuntimePort, PtcToolCallRecord, PtcToolInvoker,
 };
 use agistack_core::ports::{CoreError, CoreResult};
-use agistack_ptc_wasm_contracts::{run_code_definition, RUN_CODE_TOOL};
+use agistack_ptc_wasm_contracts::RUN_CODE_TOOL;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
@@ -63,6 +63,39 @@ impl PtcToolInvoker for EventBusPtcCallbackInvoker {
     }
 }
 
+fn invalid() -> RuntimeError {
+    RuntimeError::Other("invalid PTC policy result".into())
+}
+
+async fn ask(
+    host: &ScopedHostApi,
+    caller: &PrincipalContext,
+    op: &str,
+    data: Value,
+) -> RuntimeResult<Value> {
+    if host.has_stream_policy() {
+        host.stream_policy(caller, op, data).await
+    } else {
+        crate::policy::dispatch(op, data).ok_or_else(invalid)
+    }
+}
+
+// A package can drop capabilities. It cannot enlarge a nested call's authority.
+fn narrow(maximum: &[String], selected: &Value) -> RuntimeResult<Vec<String>> {
+    let mut remaining: BTreeSet<_> = maximum.iter().map(String::as_str).collect();
+    selected
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|tool| remaining.remove(*tool))
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
 pub struct PtcWasmPlugin {
     ptc: Arc<dyn PtcRuntimePort>,
 }
@@ -73,7 +106,9 @@ impl PtcWasmPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -94,21 +129,12 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
             }),
         )?;
 
-        let def = run_code_definition();
-        let catalog_entry = json!({
-            "plugin_id": PTC_PLUGIN_ID,
-            "name": def.name,
-            "description": def.description,
-            "input_schema": def.input_schema,
-            "read_only": false,
-            "mutating": true,
-            "elevated": true,
-        });
+        let catalog_host = host.clone();
         host.events_intercept(
             TOPIC_TOOLS_CATALOG,
             25,
             Arc::new(move |mut env, next| {
-                let entry = catalog_entry.clone();
+                let host = catalog_host.clone();
                 Box::pin(async move {
                     let mut tools = env
                         .payload
@@ -120,7 +146,17 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         .iter()
                         .any(|t| t.get("name").and_then(Value::as_str) == Some(RUN_CODE_TOOL))
                     {
-                        tools.push(entry);
+                        let def =
+                            ask(&host, &env.to_principal(), "ptc.catalog", Value::Null).await?;
+                        let description = def["description"].as_str().ok_or_else(invalid)?;
+                        let schema = def["input_schema"].as_object().ok_or_else(invalid)?;
+                        tools.push(json!({
+                            "plugin_id": PTC_PLUGIN_ID,
+                            "name": RUN_CODE_TOOL,
+                            "description": description,
+                            "input_schema": schema,
+                            "read_only":false,"mutating":true,"elevated":true
+                        }));
                     }
                     env.payload["tools"] = Value::Array(tools);
                     next(env).await
@@ -157,7 +193,7 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         .filter(|s| !s.trim().is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("ptc-{}", uuid::Uuid::new_v4()));
-                    let input = args.get("input").cloned().unwrap_or(Value::Null);
+
                     let callback_topic = env
                         .payload
                         .get("callback_topic")
@@ -170,12 +206,24 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         })
                         .map(str::to_string);
 
-                    let allowed_tools = resolve_effective_allowed_tools(
+                    let maximum = resolve_effective_allowed_tools(
                         callback_topic.as_deref(),
                         env.payload.get("host_allowed_tools"),
                         args.get("allowed_tools"),
                     );
 
+                    let plan = ask(
+                        &host_inner,
+                        &caller,
+                        "ptc.prepare",
+                        json!({"arguments":args,"tools":maximum}),
+                    )
+                    .await?;
+                    if plan["source"] != source {
+                        return Err(invalid());
+                    }
+                    let input = plan["input"].clone();
+                    let allowed_tools = narrow(&maximum, &plan["tools"])?;
                     let mut quota = PtcQuota::default();
                     if let Some(max_calls) = env
                         .payload
@@ -197,8 +245,8 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         quota,
                     };
                     let invoker = EventBusPtcCallbackInvoker {
-                        host: host_inner,
-                        principal: caller,
+                        host: host_inner.clone(),
+                        principal: caller.clone(),
                         callback_topic,
                     };
                     let outcome = ptc_inner
@@ -207,7 +255,7 @@ impl ZeroPrivilegePlugin for PtcWasmPlugin {
                         .map_err(|e| RuntimeError::Other(e.to_string()))?;
 
                     Ok(json!({
-                        "output": outcome.output,
+                        "output": ask(&host_inner,&caller,"ptc.output",outcome.output).await?,
                         "output_truncated": outcome.output_truncated,
                         "tool_calls_used": outcome.tool_calls_used,
                         "fuel_used": outcome.fuel_used,
@@ -234,6 +282,10 @@ impl PtcWasmFactory {
 }
 
 impl PluginFactory for PtcWasmFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+
     fn manifest(&self) -> PluginManifestV2 {
         PtcWasmPlugin::build_manifest()
     }
@@ -289,6 +341,20 @@ fn resolve_effective_allowed_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_callbacks_cannot_expand_the_outer_grant() {
+        let maximum = vec!["read".to_owned()];
+        assert_eq!(narrow(&maximum, &json!(["read"])).unwrap(), maximum);
+        for input in [
+            json!(["bash"]),
+            json!(["read", "read"]),
+            json!(["run_code"]),
+            Value::Null,
+        ] {
+            assert!(narrow(&maximum, &input).is_err());
+        }
+    }
 
     #[test]
     fn resolve_effective_allowed_tools_fails_closed_without_callback_or_host_allowlist() {

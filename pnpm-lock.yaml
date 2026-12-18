@@ -20,6 +20,28 @@ importers:
 
   apps/web:
     dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-ui-sdk
+      '@agistack/ui-primitives':
+        specifier: workspace:*
+        version: link:../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      zustand:
+        specifier: ^5.0.5
+        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
+    devDependencies:
       '@agistack/agent-runtime-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.agent-runtime/ui
@@ -47,9 +69,6 @@ importers:
       '@agistack/mcp-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.mcp/ui
-      '@agistack/memory-graph-ui':
-        specifier: workspace:*
-        version: link:../../plugins/agistack.memory-graph/ui
       '@agistack/observability-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.observability/ui
@@ -59,40 +78,15 @@ importers:
       '@agistack/plan-todo-ui':
         specifier: workspace:*
         version: link:../../plugins/agistack.plan-todo/ui
-      '@agistack/plugin-contracts':
-        specifier: workspace:*
-        version: link:../../packages/plugin-contracts
-      '@agistack/plugin-ui-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-ui-sdk
-      '@agistack/skills-rules-ui':
-        specifier: workspace:*
-        version: link:../../plugins/agistack.skills-rules/ui
-      '@agistack/subagent-team-ui':
-        specifier: workspace:*
-        version: link:../../plugins/agistack.subagent-team/ui
-      '@agistack/ui-primitives':
-        specifier: workspace:*
-        version: link:../../packages/ui-primitives
-      '@agistack/workflows-ui':
-        specifier: workspace:*
-        version: link:../../plugins/agistack.workflows/ui
-      lucide-react:
-        specifier: ^0.511.0
-        version: 0.511.0(react@19.3.1)
-      react:
-        specifier: ^19.1.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.1.0
-        version: 19.3.1(react@19.3.1)
-      zustand:
-        specifier: ^5.0.5
-        version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
-    devDependencies:
       '@agistack/plugin-bundler':
         specifier: workspace:*
         version: link:../../packages/plugin-bundler
+      '@agistack/skills-rules-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.skills-rules/ui
+      '@agistack/workflows-ui':
+        specifier: workspace:*
+        version: link:../../plugins/agistack.workflows/ui
       '@testing-library/jest-dom':
         specifier: ^6.6.3
         version: 6.9.1

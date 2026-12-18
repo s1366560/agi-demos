@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.plan-todo"
 name = "Plan Mode & Todo Checklist"
-version = "0.2.4"
+version = "0.3.0"
 description = "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
 category = "workflow"
 keywords = ["plan", "todo", "checklist", "approval", "workflow"]
@@ -13,6 +13,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 
 [[dependencies]]
@@ -22,7 +23,7 @@ target = "capability:agent-runtime"
 required = [
   "ui:client_module",
   "ui:slot:rightbar.tab.body",
-  "event:request:host.service.plan-todo",
+  "event:request:host.session.document",
   "event:intercept:prompt.assemble",
   "event:intercept:tools.catalog",
   "event:intercept:tools.pipeline",
@@ -34,8 +35,6 @@ required = [
   "event:handle:plan.get",
   "event:publish:plan.updated",
   "event:publish:plan.approved",
-  "event:subscribe:agent.session.deleted",
-  "event:request:agent.command.authorize",
   "event:request:agent.command.send_message",
   "storage:kv:self",
   "route:register:/sessions/{id}/mode",
@@ -63,10 +62,6 @@ description = "Emitted when a session plan or mode changes"
 client_visible = true
 topic = "plan.approved"
 description = "Emitted when a user approves or rejects a submitted plan"
-
-[[events.subscribes]]
-topic = "agent.session.deleted"
-description = "Evict cached mode, plan, and todo state when a session is deleted"
 
 [[events.intercepts]]
 topic = "prompt.assemble"

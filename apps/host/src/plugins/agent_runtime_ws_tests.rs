@@ -494,3 +494,178 @@ async fn real_websocket_rejects_whitespace_padded_and_control_session_ids() {
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn two_live_sockets_keep_one_wire_feed_through_stalled_delivery_and_cutover() {
+    use agistack_harness::PermissionPreset;
+    use agistack_runtime::{EffectStack, PluginFactory, PrincipalContext};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+    let directory = tempfile::tempdir().unwrap();
+    let (kernel, pm, harness, sqlite, factory) =
+        super::agent_runtime_tests::boot_cloud_agent_factory(
+            directory.path(),
+            &directory.path().join("agent.db"),
+            false,
+        )
+        .await;
+    let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+    let tenant = "tenant-live";
+    identity.ensure_tenant(tenant, "Live").unwrap();
+    let (user, _) = identity
+        .create_user(
+            "client@live.test",
+            "Client",
+            "Str0ngLiveTest!",
+            tenant,
+            TenantRole::Member,
+        )
+        .unwrap();
+    let (_, key) = identity
+        .mint_tenant_api_key(tenant, &user.id, "test-client", TenantRole::Member)
+        .unwrap();
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(crate::HostIdentity {
+        desktop: false,
+        identity: Arc::clone(&identity),
+    }));
+    let sid = "shared-feed";
+    harness
+        .create_session_header_for_tenant(sid, tenant, None, None, None)
+        .await
+        .unwrap();
+    let state = ApiState::new("cloud", kernel.clone(), pm, identity).with_require_auth(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state, None)).await;
+    });
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let mut client = RawWsClient::connect(
+            addr,
+            &format!("/api/v1/ws?session_id={sid}"),
+            &key.plaintext_once,
+        )
+        .await;
+        assert!(matches!(
+            client.recv_frame(2500).await,
+            Some(ServerWireFrame::Projection { .. })
+        ));
+        clients.push(client);
+    }
+    let effects = EffectStack::new();
+    let stalled = Arc::new(Notify::new());
+    let signal = stalled.clone();
+    let once = Arc::new(AtomicBool::new(true));
+    let sequences = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = sequences.clone();
+    kernel.events().subscribe(
+        "slow-reader",
+        "wire.session_event",
+        tenant,
+        Arc::new(move |env| {
+            let sink = sink.clone();
+            let once = once.clone();
+            let signal = signal.clone();
+            Box::pin(async move {
+                sink.lock()
+                    .unwrap()
+                    .push(env.payload["event"]["seq"].as_u64().unwrap());
+                if once.swap(false, Ordering::SeqCst) {
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            })
+        }),
+        &effects,
+    );
+
+    // Pin the first generation past commit. A discarded draft must not touch
+    // the live permission selection or attach a second broadcast consumer.
+    harness.set_permission_preset(PermissionPreset::ReadOnly);
+    let mut caller = PrincipalContext::system();
+    caller.tenant_id = tenant.into();
+    let held = kernel
+        .events()
+        .bind_execution(kernel.scope(), &caller)
+        .unwrap();
+    let row = AGENT_RUNTIME_PLUGIN_ID;
+    let stage = || async {
+        let batch = kernel.defer_lifecycle([row].into_iter()).unwrap();
+        batch.preserve_executions(row).unwrap();
+        batch
+            .view()
+            .run(async {
+                kernel.unload_plugin(row, false).await.unwrap();
+                kernel
+                    .mount_plugin(factory.build(), None, None)
+                    .await
+                    .unwrap();
+            })
+            .await;
+        assert_eq!(harness.permission_preset(), PermissionPreset::ReadOnly);
+        batch
+    };
+    stage().await.rollback().await;
+    let send = |n: u32| ClientWireCommand::SendMessage {
+        operation_id: Some(format!("wire-{n}")),
+        session_id: sid.into(),
+        message: format!("message {n}"),
+        preset_id: None,
+        attachment_ids: vec![],
+    };
+    clients[0].send_cmd(&send(1)).await;
+    tokio::time::timeout(Duration::from_secs(3), stalled.notified())
+        .await
+        .unwrap();
+    stage().await.commit().await;
+    assert!(kernel.has_retired_executions(row));
+    assert_eq!(harness.permission_preset(), PermissionPreset::ReadOnly);
+    for turn in [1, 2] {
+        if turn == 2 {
+            clients[1].send_cmd(&send(2)).await;
+        }
+        for client in &mut clients {
+            tokio::time::timeout(Duration::from_secs(6), async {
+                loop {
+                    match client.recv_frame(5000).await.expect("socket stalled") {
+                        ServerWireFrame::Projection {
+                            session_id,
+                            snapshot,
+                        } => {
+                            assert_eq!(session_id, sid);
+                            if snapshot.current_turn == turn
+                                && snapshot.last_turn_end_reason.is_some()
+                            {
+                                break;
+                            }
+                        }
+                        ServerWireFrame::Error { operation_id, message, .. } => {
+                            let denials: Vec<_>=kernel.permissions().audit_log(256).into_iter().filter(|r| !r.allowed).collect();
+                            panic!("unexpected socket error {message}, op={operation_id:?}, denials={denials:?}")
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("stream must recover after a stalled subscriber");
+        }
+    }
+    let events = harness.load_session(sid).await.unwrap();
+    let expected = events.iter_events().map(|e| e.seq).collect::<Vec<_>>();
+    assert!(!expected.is_empty());
+    assert_eq!(
+        *sequences.lock().unwrap(),
+        expected,
+        "one publish per event in both generations"
+    );
+    drop(held);
+    effects.dispose().await;
+    server.abort();
+    kernel.dispose().await;
+}
+
+#[path = "agent_model_tests.rs"]
+mod model;

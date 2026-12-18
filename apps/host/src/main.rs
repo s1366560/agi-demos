@@ -20,6 +20,7 @@ mod plugin_cli;
 mod plugins;
 mod profile_lock;
 mod sandbox_wiring;
+mod session_document;
 mod storage_adapters;
 mod storage_plan;
 mod storage_wiring;
@@ -51,10 +52,7 @@ use crate::adapters::{
     SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
 };
 use crate::cli::{HostCli, HostProfile};
-use crate::plugins::{
-    migrate_legacy_provider_keys_to_plugin_secrets, register_all_packaged_plugins,
-    PackagedPluginsInput,
-};
+use crate::plugins::migrate_legacy_provider_keys_to_plugin_secrets;
 use crate::sandbox_wiring::resolve_sandbox_config;
 use crate::storage_wiring::{open_storage, prepare_cloud_storage};
 use crate::wiring::{
@@ -174,7 +172,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Match the preflighted plan exactly. Cloud SQLite is permitted only
     // for an explicitly opted-in loopback deployment.
     let journal: Arc<dyn agistack_runtime::ScopedJournalPort> = match preconnected_cloud.as_ref() {
-        Some(storage_wiring::PreconnectedCloudStorage::PostgresAndS3 { pg, .. }) => {
+        Some(storage_wiring::PreconnectedCloudStorage::PostgresAndS3 {
+            pg, pg_project_id, ..
+        }) => {
+            storage_wiring::protect_legacy_plans(pg, pg_project_id, &sqlite).await?;
             Arc::new(pg.journal())
         }
         Some(storage_wiring::PreconnectedCloudStorage::ExplicitLocalLoopbackSqlite { .. }) => {
@@ -200,11 +201,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     kernel
         .events()
         .set_audit_clock(move || start.elapsed().as_millis() as u64);
-    kernel.attach_journal_port(journal);
-    kernel.attach_identity_port(Arc::new(HostIdentity {
+    kernel.attach_journal_port(journal.clone());
+    let current_identity = Arc::new(HostIdentity {
         desktop: cli.profile == HostProfile::Desktop,
         identity: Arc::clone(&identity),
-    }));
+    });
+    kernel.attach_identity_port(current_identity.clone());
     kernel.attach_storage_port(Arc::new(SqliteScopedStorageAdapter::new(
         state_store.clone(),
     )));
@@ -300,6 +302,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&model_port),
     )
     .with_event_bus(kernel.events().clone())
+    .with_model_stream({
+        let kernel = kernel.clone();
+        move || {
+            let (meta, selected) = kernel
+                .execution_model_handle::<agistack_llm_router_contracts::BoundModelHandle>()?;
+            Some((meta, selected.0.clone()))
+        }
+    })
     .with_fs_factory(Arc::new(|ws| {
         Arc::new(agistack_tools_builtin::LocalFileSystemAdapter::new(ws))
     }))
@@ -348,39 +358,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
     );
     plugin_manager.enforce_package_trust();
+    session_document::register(
+        &plugin_manager,
+        storage.plugin_documents.clone(),
+        Some(current_identity),
+    )?;
     if let Some(dir) = &cli.local_market_dir {
         plugin_manager.market().enable_local_dir(dir)?;
     }
-    register_all_packaged_plugins(
-        &plugin_manager,
-        PackagedPluginsInput {
-            runtime_profile: cli.profile.as_str().to_string(),
-            workspace_root: cli.workspace.clone(),
-            data_dir: cli.data_dir.clone(),
-            harness,
-            models_registry,
-            ptc_runtime,
-            memories: storage.memories,
-            memory_resolver: Some(storage.memory_resolver),
-            graph: storage.graph,
-            vectors: storage.vectors,
-            embedder: Some(build_local_embedder(llm_allow_loopback)),
-            image_resolver: Some(image_resolver),
-            state_persistence: Arc::new(SqliteStateAdapter(state_store)),
-            schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
-            default_provider: provider_name,
-            default_model: model_name,
-            default_base_url: initial_base_url,
-            default_permission_preset: initial_perm_preset.as_str().to_string(),
-            default_sandbox_backend: resolved_sandbox.backend.as_str().to_string(),
-            default_sandbox_mode: resolved_sandbox.sandbox_mode,
-            default_allow_network: resolved_sandbox.allow_network,
-            default_timeout_ms: resolved_sandbox.timeout_ms,
-            default_docker_image: resolved_sandbox.docker_image,
-            enforce_docker_sandbox: resolved_sandbox.forbid_local_backend,
-            docker_hardening: resolved_sandbox.docker_hardening,
-        },
-    );
+    agistack_guest_adapters::Resources {
+        runtime_profile: cli.profile.as_str().to_string(),
+        workspace_root: cli.workspace.clone(),
+        data_dir: cli.data_dir.clone(),
+        harness,
+        models_registry,
+        ptc_runtime,
+        memories: storage.memories,
+        memory_resolver: Some(storage.memory_resolver),
+        graph: storage.graph,
+        vectors: storage.vectors,
+        embedder: Some(build_local_embedder(llm_allow_loopback)),
+        image_resolver: Some(image_resolver),
+        legacy_plans: crate::session_document::legacy_document(
+            storage.plugin_documents.clone(),
+            "plans",
+        ),
+        legacy_todos: crate::session_document::legacy_document(storage.plugin_documents, "todos"),
+        session_documents: storage.session_documents,
+        state_persistence: Arc::new(SqliteStateAdapter(state_store)),
+        schedule_ledger: Arc::new(crate::wiring::schedule::ScheduleJournal::new(
+            journal,
+            project_id.clone(),
+        )),
+        schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+        default_provider: provider_name,
+        default_model: model_name,
+        default_base_url: initial_base_url,
+        default_permission_preset: initial_perm_preset.as_str().to_string(),
+        default_sandbox_backend: resolved_sandbox.backend.as_str().to_string(),
+        default_sandbox_mode: resolved_sandbox.sandbox_mode,
+        default_allow_network: resolved_sandbox.allow_network,
+        default_timeout_ms: resolved_sandbox.timeout_ms,
+        default_docker_image: resolved_sandbox.docker_image,
+        enforce_docker_sandbox: resolved_sandbox.forbid_local_backend,
+        docker_hardening: resolved_sandbox.docker_hardening,
+    }
+    .bind(plugin_manager.kernel())?;
     if cli.disable_external_plugins {
         tracing::warn!(
             "Safe Mode active (--disable-external-plugins): external disk-installed plugins will not be activated on boot"

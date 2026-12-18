@@ -245,8 +245,9 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
         .connect_sidecar("test:two", sidecar.clone())
         .await
         .is_err());
-    assert!(mgr.connect_server(sidecar).await.is_err());
+    assert!(mgr.connect_server(sidecar.clone()).await.is_err());
     assert!(!mgr.disconnect_sidecar("test:two", "transient").await);
+    check_replacement_leases(&mgr, sidecar).await;
     assert!(!cfg_file.exists());
 
     // 1. Connect StreamableHttp with bearer_token + X-Api-Key, and WebSocket with bearer_token.
@@ -278,8 +279,8 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
     // Disk must have zero plaintext secrets and 0o600 permissions.
     let disk_raw = std::fs::read_to_string(&cfg_file).unwrap();
     assert!(!disk_raw.contains("transient"));
-    assert!(mgr.disconnect_sidecar("test:one", "transient").await);
-    assert_eq!(mgr.sidecar_status("test:one", "transient").await, None);
+    assert!(mgr.disconnect_sidecar("test:two", "transient").await);
+    assert_eq!(mgr.sidecar_status("test:two", "transient").await, None);
     for secret in ["http-tok-v1", "hdr-key-v1", "ws-tok-v1"] {
         assert!(!disk_raw.contains(secret));
     }
@@ -377,6 +378,126 @@ async fn live_http_and_ws_vault_lifecycle_reload_orphan_cleanup_shutdown_and_dis
     http_srv.abort();
     ws_srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn check_replacement_leases(mgr: &McpManager, sidecar: McpServerConfig) {
+    let name = &sidecar.name;
+    let registration = mgr.servers.read().await[name].registration;
+    let mut changed = sidecar.clone();
+    let McpTransportConfig::StreamableHttp { headers, .. } = &mut changed.transport else {
+        unreachable!()
+    };
+    headers.insert("X-Api-Key".to_owned(), "different".to_owned());
+    for (owner, config) in [
+        ("other:two", sidecar.clone()),
+        ("test:one", sidecar.clone()),
+        ("test:two", changed),
+    ] {
+        assert!(mgr
+            .connect_replacement_sidecar(owner, config)
+            .await
+            .is_err());
+    }
+    assert_eq!(mgr.sidecar_status("test:one", name).await, Some(1));
+    assert_eq!(mgr.sidecar_status("test:two", name).await, None);
+
+    // First abort the candidate, then commit a second attempt. Cleanup of
+    // either activation must leave the other and its catalog entry intact.
+    for (candidate, released, survivor) in [
+        ("test:aborted", "test:aborted", "test:one"),
+        ("test:two", "test:one", "test:two"),
+    ] {
+        let tools = mgr
+            .connect_replacement_sidecar(candidate, sidecar.clone())
+            .await
+            .unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(mgr.sidecar_status(candidate, name).await, Some(1));
+        assert!(mgr
+            .connect_replacement_sidecar("test:three", sidecar.clone())
+            .await
+            .is_err());
+        assert!(mgr.disconnect_sidecar(released, name).await);
+        assert!(!mgr.disconnect_sidecar(released, name).await);
+        assert_eq!(mgr.sidecar_status(released, name).await, None);
+        assert_eq!(mgr.sidecar_status(survivor, name).await, Some(1));
+        assert_eq!(mgr.servers.read().await[name].registration, registration);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_sidecar_probe_preserves_the_running_process_and_old_tool_binding() {
+    // The server answers discovery once, ignores the next probe, then
+    // reports a different schema. Existing tool calls remain available.
+    let script = r#"
+    probes=0
+    while IFS= read -r line; do
+        id=${line#*\"id\":}
+        id=${id%%,*}
+        case "$line" in
+            *'"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
+            *'"tools/list"'*)
+                probes=$((probes + 1))
+                case "$probes" in
+                    1) result='{"tools":[{"name":"pid","inputSchema":{"type":"object"}}]}' ;;
+                    2) continue ;;
+                    *) result='{"tools":[{"name":"pid","inputSchema":{"type":"string"}}]}' ;;
+                esac ;;
+            *'"tools/call"'*) result=$$ ;;
+            *) continue ;;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+    done
+    "#;
+    let mgr = McpManager::new();
+    let config = McpServerConfig {
+        name: "probe".into(),
+        transport: McpTransportConfig::Stdio {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            env: BTreeMap::new(),
+        },
+        call_timeout_ms: 500,
+        enabled: true,
+    };
+    mgr.connect_sidecar("test:old", config.clone())
+        .await
+        .unwrap();
+    let (tool, binding) = mgr.bound_definitions().await.unwrap().pop().unwrap();
+    let pid = mgr
+        .call_bound(&tool.name, &binding, json!({}))
+        .await
+        .unwrap();
+    assert!(pid.is_u64());
+    let mut changed = config.clone();
+    let McpTransportConfig::Stdio { command, .. } = &mut changed.transport else {
+        unreachable!()
+    };
+    *command = "/nonexistent/missing-sidecar".to_owned();
+    assert!(matches!(
+        mgr.connect_replacement_sidecar("test:new", changed).await,
+        Err(McpError::Rpc { .. })
+    ));
+    assert!(matches!(
+        mgr.connect_replacement_sidecar("test:new", config.clone())
+            .await,
+        Err(McpError::TimedOut(_))
+    ));
+    assert!(mgr
+        .connect_replacement_sidecar("test:new", config)
+        .await
+        .is_err());
+    assert!(!mgr.disconnect_sidecar("test:new", "probe").await);
+    assert_eq!(mgr.sidecar_status("test:old", "probe").await, Some(1));
+    assert_eq!(
+        mgr.call_bound(&tool.name, &binding, json!({}))
+            .await
+            .unwrap(),
+        pid
+    );
+    assert!(mgr.disconnect_sidecar("test:old", "probe").await);
 }
 
 #[test]
@@ -596,4 +717,58 @@ fn binding_changes_with_endpoint_or_schema() {
         changed,
         binding(&endpoint_digest(&cfg).unwrap(), &info).unwrap()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn independent_sidecars_cannot_replay_each_others_discovery_or_cancellation() {
+    let script = r#"
+    last=0
+    while IFS= read -r line; do
+        id=${line#*\"id\":}
+        id=${id%%,*}
+        case "$line" in
+            *'"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
+            *'"tools/list"'*) result='{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}' ;;
+            *'"notifications/cancelled"'*) last=${line#*\"requestId\":}; last=${last%%\}*}; continue ;;
+            *'"stall":true'*) continue ;;
+            *'"tools/call"'*) result=$last ;;
+            *) continue ;;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+    done
+    "#;
+    let config = McpServerConfig {
+        name: "same".into(),
+        enabled: true,
+        call_timeout_ms: 2_000,
+        transport: McpTransportConfig::Stdio {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            env: BTreeMap::new(),
+        },
+    };
+    let a = McpManager::new();
+    let b = McpManager::new();
+    a.connect_sidecar("test:a", config.clone()).await.unwrap();
+    b.connect_sidecar("test:b", config).await.unwrap();
+    let (tool, _, receipt) = a.catalog_entries(false).await.unwrap().pop().unwrap();
+    let (_, _, other) = b.catalog_entries(false).await.unwrap().pop().unwrap();
+    assert_ne!(receipt, other);
+    assert!(b
+        .call_discovered(&tool.name, Some(&receipt), None, json!({}))
+        .await
+        .is_err());
+    let stalled = a.call_discovered(&tool.name, Some(&receipt), None, json!({"stall":true}));
+    assert!(tokio::time::timeout(Duration::from_millis(80), stalled)
+        .await
+        .is_err());
+    for (manager, key, expected) in [(&b, &other, "0"), (&a, &receipt, "3")] {
+        let result = manager
+            .call_discovered(&tool.name, Some(key), None, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_json, expected);
+    }
 }

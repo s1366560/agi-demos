@@ -5,3 +5,4 @@ export type { UiSurface, OutletProps } from './surface';
 export { createRecoveryContext } from './recovery';
 export type { RecoveryStore, LocalRecovery, LocalOperation } from './recovery';
 export type * from './rightbar';
+export { SessionProviderHost, createSessionContext } from './session';

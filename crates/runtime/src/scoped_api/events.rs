@@ -4,6 +4,21 @@ use crate::event_bus::{EventBailHandler, SubscriptionOptions};
 use crate::{topic_matches, DispatchMode, PLUGIN_SCHEMA_VERSION_V2};
 
 impl ScopedHostApi {
+    /// Recheck a grant on a blocking worker, including after waiting for a
+    /// file lock. The callback cannot extend the originating execution.
+    pub fn capability_check(
+        &self,
+        tenant: &str,
+        capability: &str,
+    ) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let host = self.clone();
+        let tenant = tenant.to_owned();
+        let capability = capability.to_owned();
+        self.kernel
+            .events()
+            .execution_check(move || host.require_capability(&tenant, &capability).is_ok())
+    }
+
     fn publisher(
         &self,
         principal: &PrincipalContext,
@@ -134,20 +149,24 @@ impl ScopedHostApi {
         let topic = topic.into();
         let cap = format!("event:handle:{topic}");
         self.require_capability(self.mount_tenant(), &cap)?;
-        let api = self.clone();
-        self.kernel.events().handle_in(
-            self.scope(),
-            self.plugin_id.clone(),
+        let owner = Arc::new(self.clone());
+        let api = owner.clone();
+        self.kernel.events().handle_scoped(
+            &owner,
             topic,
             Arc::new(move |mut env| {
                 let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
                 Box::pin(async move {
-                    api.check_operation(&env.to_principal(), &cap).await?;
+                    let principal = env.to_principal();
+                    api.check_operation(&principal, &cap).await?;
                     env.bind_native_service(api.service.is_some());
-                    handler(env).await
+                    let result = handler(env).await;
+                    if api.manifest.runtime.parallel {
+                        api.require_capability(&principal.tenant_id, &cap)?;
+                    }
+                    result
                 })
             }),
-            &self.effects,
         )
     }
 
@@ -169,8 +188,13 @@ impl ScopedHostApi {
             Arc::new(move |env| {
                 let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
                 Box::pin(async move {
-                    api.check_operation(&env.to_principal(), &cap).await?;
-                    handler(env).await
+                    let principal = env.to_principal();
+                    api.check_operation(&principal, &cap).await?;
+                    let result = handler(env).await;
+                    if api.manifest.runtime.parallel {
+                        api.require_capability(&principal.tenant_id, &cap)?;
+                    }
+                    result
                 })
             }),
             &self.effects,
@@ -212,7 +236,12 @@ impl ScopedHostApi {
         payload: Value,
     ) -> RuntimeResult<Value> {
         let env = self.request_envelope(principal, topic.into(), payload)?;
-        self.kernel.events().request_in(self.scope(), env).await
+        let topic = env.topic.clone();
+        let result = self.kernel.events().request_in(self.scope(), env).await;
+        if self.manifest.runtime.parallel {
+            self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
+        }
+        result
     }
 
     /// Acquire a resource and bind its one-shot release to this instance.
@@ -258,6 +287,27 @@ impl ScopedHostApi {
         result
     }
 
+    /// Stamp a successful targeted request with its host-owned activation.
+    /// Never accept a source label from the payload or expose it on denial.
+    pub async fn events_request_bound(
+        &self,
+        principal: &PrincipalContext,
+        target: &str,
+        topic: &str,
+        payload: Value,
+    ) -> RuntimeResult<(String, Value)> {
+        self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
+        let unavailable = || RuntimeError::Other("bound event source unavailable".into());
+        let source = self.execution_activation(target).ok_or_else(unavailable)?;
+        let reply = self
+            .events_request_to(principal, target, topic, payload)
+            .await?;
+        if self.execution_activation(target) != Some(source) {
+            return Err(unavailable());
+        }
+        Ok((source.to_string(), reply))
+    }
+
     /// Fail closed when the nearest provider is not the requested owner.
     pub async fn events_request_to(
         &self,
@@ -267,10 +317,16 @@ impl ScopedHostApi {
         payload: Value,
     ) -> RuntimeResult<Value> {
         let env = self.request_envelope(principal, topic.into(), payload)?;
-        self.kernel
+        let topic = env.topic.clone();
+        let result = self
+            .kernel
             .events()
             .request_to_in(self.scope(), expected_plugin_id, env)
-            .await
+            .await;
+        if self.manifest.runtime.parallel {
+            self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
+        }
+        result
     }
 
     pub fn events_intercept(
@@ -298,8 +354,13 @@ impl ScopedHostApi {
             Arc::new(move |env, next| {
                 let (api, cap, handler) = (api.clone(), cap.clone(), middleware.clone());
                 Box::pin(async move {
-                    api.check_operation(&env.to_principal(), &cap).await?;
-                    handler(env, next).await
+                    let principal = env.to_principal();
+                    api.check_operation(&principal, &cap).await?;
+                    let result = handler(env, next).await;
+                    if api.manifest.runtime.parallel {
+                        api.require_capability(&principal.tenant_id, &cap)?;
+                    }
+                    result
                 })
             }),
             &self.effects,
@@ -319,5 +380,114 @@ impl ScopedHostApi {
             .events()
             .run_intercept_in(self.scope(), env, terminal)
             .await
+    }
+}
+
+impl ScopedHostApi {
+    /// Recheck the live grant for the authenticated sender of a long-lived
+    /// delegation. A receiver cannot inspect unrelated topics.
+    pub fn source_can_request(&self, source: &str, tenant: &str, topic: &str) -> bool {
+        self.manifest
+            .events
+            .handles
+            .iter()
+            .any(|e| topic_matches(&e.topic, topic))
+            && self
+                .require_capability(tenant, &format!("event:handle:{topic}"))
+                .is_ok()
+            && self.kernel.active_manifest(source).is_some()
+            && self
+                .kernel
+                .permissions()
+                .check_plugin_capability(source, tenant, &format!("event:request:{topic}"))
+                .is_ok()
+    }
+
+    /// Select the nearest handler from this execution. Never skip a shadowing
+    /// handler or accept an owner supplied in a tool description.
+    pub fn request_provider(
+        &self,
+        tenant: &str,
+        capability: &str,
+        topic: &str,
+    ) -> RuntimeResult<String> {
+        let denied = || RuntimeError::Other("no matching provider".into());
+        self.require_capability(tenant, &format!("event:request:{topic}"))?;
+        if !self
+            .manifest
+            .dependencies
+            .iter()
+            .any(|d| d.target == capability)
+        {
+            return Err(denied());
+        }
+        let id = self
+            .kernel
+            .events()
+            .handler_owner(self.scope(), topic)
+            .ok_or_else(denied)?;
+        let provider = self.kernel.active_manifest(&id).ok_or_else(denied)?;
+        if !provider.provides.iter().any(|item| item == capability)
+            || !provider
+                .events
+                .handles
+                .iter()
+                .any(|e| topic_matches(&e.topic, topic))
+            || self.execution_activation(&id).is_none()
+            || self
+                .kernel
+                .permissions()
+                .check_plugin_capability(&id, tenant, &format!("event:handle:{topic}"))
+                .is_err()
+        {
+            return Err(denied());
+        }
+        Ok(id)
+    }
+
+    pub fn check_provider_permission(
+        &self,
+        principal: &PrincipalContext,
+        provider: &str,
+        permission: &str,
+        topic: &str,
+    ) -> RuntimeResult<()> {
+        let denied = || RuntimeError::PermissionDenied {
+            plugin: self.plugin_id.clone(),
+            capability: permission.into(),
+            reason: "provider permission unavailable".into(),
+        };
+        let target = self.kernel.active_manifest(provider).ok_or_else(denied)?;
+        // A bridge may guard its operation with the permission of the service
+        // it delegates to. Only a directly declared, live dependency qualifies.
+        let declares = |m: &PluginManifestV2| {
+            m.permissions
+                .declares
+                .iter()
+                .any(|decl| decl.id == permission)
+        };
+        let permitted = declares(&target)
+            || (!target.dependencies.is_empty()
+                && self.kernel.active_manifests().iter().any(|m| {
+                    declares(m)
+                        && target
+                            .dependencies
+                            .iter()
+                            .any(|d| m.provides.contains(&d.target))
+                        && self.execution_activation(&m.id).is_some()
+                }));
+        if !permitted
+            || !target.provides.iter().any(|cap| {
+                self.request_provider(&principal.tenant_id, cap, topic)
+                    .is_ok_and(|p| p == provider)
+            })
+        {
+            return Err(denied());
+        }
+        self.kernel
+            .permissions()
+            .check_principal_permission(principal, permission)
+            .map_err(|_| denied())?;
+        self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))
     }
 }

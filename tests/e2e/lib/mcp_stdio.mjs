@@ -252,11 +252,14 @@ export async function startMockBrowserBridgeServer({ expectedToken = null, tabs 
           try {
             const parsed = JSON.parse(frame.payload.toString('utf8'));
             if (tabs && parsed?.method === 'getTabs') {
-              socket.write(encodeWsFrame({
+              const sendTabs = value => socket.write(encodeWsFrame({
                 opcode: 0x1,
-                payload: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: {tabs} })),
+                payload: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: {tabs:value} })),
                 masked: false,
               }));
+              if (typeof tabs === 'function') {
+                Promise.resolve(tabs()).then(sendTabs).catch(() => socket.destroy());
+              } else sendTabs(tabs);
             } else if (parsed && parsed.echo) {
               socket.write(
                 encodeWsFrame({

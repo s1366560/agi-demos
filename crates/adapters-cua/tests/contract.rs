@@ -86,6 +86,10 @@ while True:
         if MODE=='action_generation':result['input_generation']='unauthorized-generation'
     elif method=='slow':
         with open(os.path.join(ROOT,'slow_started'),'w') as f: f.write('yes')
+        if MODE=='delayed_exit':
+            time.sleep(0.25)
+            with open(os.path.join(ROOT,'retired'),'w') as f: f.write('done')
+            os._exit(0)
         time.sleep(2); result={'old':True}
     elif method=='list_apps': result={'apps':[{'id':'com.example.app','display_name':'Example','is_running':True}]}
     elif method=='get_app_state':
@@ -320,6 +324,20 @@ async fn lost_action_response_is_unknown_and_never_replayed() {
         .unwrap();
     assert_eq!(helper.count("actions"), 1);
     assert_eq!(helper.count("pids"), 2);
+    client.shutdown().await;
+}
+#[tokio::test]
+async fn aborted_exchange_drains_the_helper_before_unlocking_the_device() {
+    let helper = Helper::new("delayed_exit");
+    let client = helper.client(Duration::from_millis(100));
+    assert!(client.request("slow", json!({})).await.is_err());
+    client.wait_for_retired_helper().await;
+    assert!(helper.root.join("retired").exists());
+    assert_eq!(helper.count("pids"), 1);
+    assert!(client.request("list_apps", json!({})).await.is_ok());
+    client.wait_for_retired_helper().await;
+    assert!(client.request("list_apps", json!({})).await.is_ok());
+    assert_eq!(helper.count("pids"), 2, "healthy helper was retained");
     client.shutdown().await;
 }
 #[tokio::test]

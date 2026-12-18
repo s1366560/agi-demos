@@ -9,6 +9,8 @@ use agistack_plugin_sdk::native::{
 };
 use serde_json::json;
 
+use crate::events::notify_owner;
+use crate::service::scoped::http_error;
 use crate::{ExecutionMode, PlanTodoPlugin, SettlePlanOutcome};
 
 impl PlanTodoPlugin {
@@ -24,11 +26,16 @@ impl PlanTodoPlugin {
                     let h = host_c.clone();
                     async move {
                         let sid = req.param("id").unwrap_or("");
-                        if let Err(resp) = authorize_session_via_bus(&h, &req.principal, sid).await
-                        {
-                            return resp;
+                        let owner = match authorize_session_via_bus(&h, &req.principal, sid).await {
+                            Ok(owner) => owner,
+                            Err(resp) => return resp,
+                        };
+                        match plans_c.read_mode(sid, &owner).await {
+                            Ok(mode) => {
+                                PluginHttpResponse::ok_json(&json!({ "mode": mode.as_str() }))
+                            }
+                            Err(e) => http_error(e),
                         }
-                        PluginHttpResponse::ok_json(&json!({ "mode": plans_c.mode(sid).as_str() }))
                     }
                 }),
             )?;
@@ -62,8 +69,14 @@ impl PlanTodoPlugin {
                                 ),
                             );
                         };
-                        match plans_c.set_mode_for_tenant(&sid, &owner_tenant, parsed) {
+                        match plans_c.change_mode(&sid, &owner_tenant, parsed).await {
                             Ok(true) => {}
+                            Ok(false) if plans_c.documents.is_some() => {
+                                return PluginHttpResponse::error(
+                                    409,
+                                    "resolve the pending plan first",
+                                );
+                            }
                             Ok(false) => {
                                 return match authorize_session_via_bus(&h, &req.principal, &sid)
                                     .await
@@ -75,15 +88,16 @@ impl PlanTodoPlugin {
                                     ),
                                 };
                             }
-                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => return http_error(e),
                         }
-                        let _ = h
-                            .events_publish(
-                                &req.principal,
-                                TOPIC_PLAN_UPDATED,
-                                json!({ "session_id": sid, "mode": parsed.as_str() }),
-                            )
-                            .await;
+                        let _ = notify_owner(
+                            &h,
+                            &req.principal,
+                            &owner_tenant,
+                            TOPIC_PLAN_UPDATED,
+                            json!({ "session_id": sid, "mode": parsed.as_str() }),
+                        )
+                        .await;
                         PluginHttpResponse::ok_json(&json!({ "mode": parsed.as_str() }))
                     }
                 }),
@@ -113,7 +127,10 @@ impl PlanTodoPlugin {
                             }
                             return legacy_export(&h, &req, sid, false).await;
                         }
-                        PluginHttpResponse::ok_json(&plans_c.get_plan(sid))
+                        match plans_c.read_plan(sid, &owner).await {
+                            Ok(data) => PluginHttpResponse::ok_json(&data),
+                            Err(e) => http_error(e),
+                        }
                     }
                 }),
             )?;
@@ -141,7 +158,7 @@ impl PlanTodoPlugin {
                         };
                         let approve = body.approve;
                         let feedback = body.feedback.as_deref();
-                        let doc = match plans_c.settle_plan_for_tenant(&sid, &owner_tenant, body.version, approve)
+                        let doc = match plans_c.settle(&sid, &owner_tenant, body.version, approve).await
                         {
                             Ok(SettlePlanOutcome::Settled(d)) => d,
                             Ok(SettlePlanOutcome::StalePlan) => return PluginHttpResponse::error(409,"plan changed or already settled"),
@@ -167,7 +184,7 @@ impl PlanTodoPlugin {
                                     ),
                                 };
                             }
-                            Err(e) => return PluginHttpResponse::error(500, e.to_string()),
+                            Err(e) => return http_error(e),
                         };
                         let resume_prompt = if approve {
                             format!(
@@ -205,9 +222,10 @@ impl PlanTodoPlugin {
                             }
                             Err(e) => json!({ "error": e.to_string() }),
                         };
-                        let _ = h
-                            .events_publish(
+                        let _ = notify_owner(
+                                &h,
                                 &req.principal,
+                                &owner_tenant,
                                 TOPIC_PLAN_APPROVED,
                                 json!({ "session_id": sid, "approved": approve, "plan": doc }),
                             )
@@ -241,7 +259,10 @@ impl PlanTodoPlugin {
                             }
                             return legacy_export(&h, &req, sid, true).await;
                         }
-                        PluginHttpResponse::ok_json(&todos_c.list(sid))
+                        match todos_c.read_items(sid, &owner).await {
+                            Ok(data) => PluginHttpResponse::ok_json(&data),
+                            Err(e) => http_error(e),
+                        }
                     }
                 }),
             )?;

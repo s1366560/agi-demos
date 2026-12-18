@@ -46,59 +46,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     })
 }
 
-pub(super) fn contract(observe: bool, direct: bool) -> Value {
-    if observe {
-        return json!({
-            "name": "bot_decide",
-            "description": "Coordinate active child tasks and respond to the user without interrupting ongoing work.",
-            "parameters": {
-                "type": "object",
-                "required": ["action", "text"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "wait",
-                            "update",
-                            "steer",
-                            "spawn_child",
-                            "cancel_child",
-                            "cancel_and_redelegate",
-                            "retry_child",
-                            "answer_child"
-                        ]
-                    },
-                    "task_id": {"type": "string"},
-                    "target": {"type": "string", "description": "Required for spawn_child or optional replacement target for retry_child/cancel_and_redelegate."},
-                    "objective": {"type": "string", "description": "Required for spawn_child or cancel_and_redelegate."},
-                    "text": {"type": "string", "description": "For steer, copy an exact relevant substring of requirements[].text with source=user at the current revision. Preserve punctuation and spacing. Do not rephrase or add a prefix. For update/answer_child, provide the message."}
-                }
-            }
-        });
-    }
-    if direct {
-        // Only a final answer needs verification. Let decide() retain an
-        // incomplete answer as an unverified draft instead of dropping it
-        // at the transport layer. Invalid field types are always rejected.
-        return json!({"name":"bot_decide","description":"Return a checked result, ask a question, or explain a failure.",
-            "parameters":{"type":"object","required":["action","text"],
-            "properties":{"action":{"type":"string","enum":["answer","ask","fail"]},
-             "text":{"type":"string"},"verified":{"type":"boolean","description":"Required true for answer"},"verification":{"type":"string","description":"Required nonempty basis for answer"},
-             "memory":{"type":"string"}}}});
-    }
-    json!({"name":"bot_decide","description":"Choose a single next action or verify and deliver.",
-    "parameters":{"type":"object","required":["action","text"],"properties":{
-        "action":{"type":"string","enum":["answer","ask","fail","message","delegate","tool","append","status","cancel"]},
-        "text":{"type":"string"},"announce":{"type":"boolean","description":"True shows the requested plan in chat. False hides it."},
-        "verified":{"type":"boolean","description":"Required true for answer"},"verification":{"type":"string","description":"Required nonempty basis for answer"},
-        "report_first":{"type":"string","enum":["zh","en","off"],"description":"For single or parallel delegation: announce the first receipt in the user's language when requested or useful."},
-        "memory":{"type":"string"},"task_id":{"type":"string","description":"Required for append, status and cancel. Copy one exact active_tasks task_id or ask if uncertain."},"tool":{"type":"string","description":"For action=tool, copy the catalog name and supply arguments in the same call."},
-        "arguments":{"type":"object","description":"Required for action=tool. Object matching the selected tool's parameters. Nest every argument here, even if the object is empty."},"assignments":{"type":"array","description":"Required for delegate and message. One entry per allowed target.","minItems":1,"items":{
-            "type":"object","required":["target","objective"],
-            "properties":{"target":{"type":"string"},"objective":{"type":"string"},
-                "required":{"type":"boolean","description":"Defaults to true. False only for an explicitly optional contribution."}}}}
-    }}})
-}
+pub(super) use agistack_bot_contracts::decisions::contract;
 
 impl Job {
     // Review useful saved work before restarting discovery. The model may

@@ -19,7 +19,11 @@ impl WsConnCtx {
             .map(str::to_owned);
         let session = validate_ws_session_id(sid).is_ok().then(|| sid.to_owned());
         let reject = move |domain, code: &str, message: &str| {
-            let mut failure = FailureInfo::new(domain, code);
+            let mut failure = if domain == FailureDomain::Model && code == "MODEL_UNAVAILABLE" {
+                FailureInfo::model_unavailable()
+            } else {
+                FailureInfo::new(domain, code)
+            };
             failure.operation_id = op.clone();
             let _ = tx.try_send(OutboundWsMsg::Frame(ServerWireFrame::Error {
                 operation_id: op,
@@ -53,13 +57,20 @@ impl WsConnCtx {
             );
         }
         let events = self.state.kernel.events().clone();
-        if events
-            .request(EventEnvelope::new(
+        let Ok(binding) = events.bind_execution(self.state.kernel.scope(), &self.principal) else {
+            return reject(
+                FailureDomain::Permission,
+                "SESSION_UNAVAILABLE",
+                "session binding unavailable",
+            );
+        };
+        if binding
+            .run(events.request(EventEnvelope::new(
                 "agent.command.authorize",
                 "host.ws",
                 &self.principal,
                 json!({ "session_id": sid, "create_if_missing": create }),
-            ))
+            )))
             .await
             .is_err()
         {
@@ -78,10 +89,22 @@ impl WsConnCtx {
         tokio::spawn(async move {
             // Serialize the validated enum. Never forward raw JSON or caller-supplied identity.
             let payload = json!(cmd);
-            let result = events
-                .request(EventEnvelope::new(topic, "host.ws", &p, payload))
+            let result = binding
+                .run(events.request(EventEnvelope::new(topic, "host.ws", &p, payload)))
                 .await;
             if let Ok(value) = &result {
+                if value["status"] == "failed"
+                    && value["failure"]["code"] == "MODEL_UNAVAILABLE"
+                    && value["failure"]["domain"] == "model"
+                    && value["failure"]["effect"] == "none"
+                {
+                    reject(
+                        FailureDomain::Model,
+                        "MODEL_UNAVAILABLE",
+                        "No model provider available",
+                    );
+                    return;
+                }
                 if cmd.operation_id().is_some() && value["status"] == "unknown" {
                     reject(
                         FailureDomain::Coordination,
@@ -94,6 +117,11 @@ impl WsConnCtx {
             if let Err(err) = result {
                 use agistack_runtime::RuntimeError;
                 let (domain, code, msg) = match &err {
+                    RuntimeError::Other(m) if m == "MODEL_UNAVAILABLE" => (
+                        FailureDomain::Model,
+                        "MODEL_UNAVAILABLE",
+                        "No model provider available",
+                    ),
                     RuntimeError::PermissionDenied { .. } => (
                         FailureDomain::Permission,
                         "PERMISSION_DENIED",

@@ -187,6 +187,7 @@ impl ModelsDevProvider {
             extra_headers: endpoint.extra_headers,
             allow_loopback: false,
             network: None,
+            policy: None,
         };
         if let Some(m) = &model_meta {
             if m.temperature == Some(false) {

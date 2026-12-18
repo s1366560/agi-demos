@@ -9,6 +9,7 @@ import { WorkflowPanel } from '@agistack/workflows-ui';
 import { SchedulesPanel as Schedules } from '@agistack/orchestration-ui';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 import { AgentBindings } from '@/plugins/packages/AgentProvider';
+import { McpSettingsPanel as Panel } from '@agistack/mcp-ui';
 import { McpView } from '@/plugins/packages/McpView';
 import { WorkspaceProvider } from '@/plugins/packages/WorkspaceProvider';
 import { host, testSdk } from './render';
@@ -26,7 +27,7 @@ export function McpSettingsPanel() {
     <SkillsProvider sdk={testSdk('skills-rules')} hostRuntime={host}>
       <WorkflowProvider sdk={testSdk('workflows')} hostRuntime={host}>
         <WorkspaceProvider sdk={testSdk('dev-workspace')} hostRuntime={host}>
-          <McpView sdk={testSdk('mcp')} />
+          <McpView Panel={Panel} sdk={testSdk('mcp')} />
         </WorkspaceProvider>
       </WorkflowProvider>
     </SkillsProvider>

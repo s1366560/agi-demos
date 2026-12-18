@@ -100,6 +100,8 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/{id}/permissions", put(update_plugin_permissions))
         .route("/plugins/{id}/assets/{*path}", get(serve_plugin_asset))
         .route("/plugins/{id}/update", post(market::update_plugin))
+        .route("/plugins/{id}/release", get(market::release))
+        .route("/plugins/{id}/rollback/{revision}", post(market::rollback))
         .route("/plugins/{id}", delete(uninstall_plugin))
 }
 
@@ -202,9 +204,11 @@ async fn install_plugin(
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
     let expected_sha256 = req.expected_sha256.take();
+    let migration = req.session_document_migration.take();
+    let ui = req.ui_module_migration.take();
     let task = state
         .plugin_manager
-        .enqueue_install_at_digest(req.into(), expected_sha256)
+        .enqueue_install_with_review(req.into(), expected_sha256, migration, ui)
         .map_err(bad_request)?;
     Ok(Json(task.into()))
 }

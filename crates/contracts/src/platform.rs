@@ -24,6 +24,9 @@ pub struct SettingsNamespaceDto {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct DistillSessionResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub index_failures: Option<usize>,
     pub session_id: String,
     pub memories_saved: usize,
     pub graph_edges_upserted: usize,

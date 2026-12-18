@@ -5,6 +5,7 @@ use std::sync::Arc;
 mod events;
 pub mod guest;
 pub mod service;
+mod transport;
 
 use serde_json::Value;
 
@@ -69,15 +70,99 @@ impl ScopedHostApi {
         self.scope().tenant_id().unwrap_or("*")
     }
 
+    pub fn bind_execution(
+        &self,
+        caller: &PrincipalContext,
+    ) -> RuntimeResult<crate::ExecutionBinding> {
+        self.kernel.events().bind_execution(self.scope(), caller)
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.effects.state() == EffectState::Active
+            && !self.private_candidate()
+            && self
+                .kernel
+                .context()
+                .settings()
+                .owns_cell(&format!("plugin:{}", self.plugin_id), &self.config_cell)
+    }
+
+    pub fn on_published<F, Fut>(&self, start: F) -> RuntimeResult<()>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let live = self.clone();
+        self.kernel.after_publication(Box::pin(async move {
+            if live.is_current() {
+                start().await;
+            }
+        }))
+    }
+
+    pub(crate) fn private_candidate(&self) -> bool {
+        self.manifest.runtime.parallel
+            && crate::registry::in_lifecycle_view()
+            && self
+                .kernel
+                .events()
+                .inner
+                .current()
+                .is_some_and(|branch| branch.tracks(&self.effects))
+    }
+
     fn check_scope(&self, tenant_id: &str, capability: &str) -> RuntimeResult<()> {
+        self.check_scope_for(tenant_id, capability, None)
+    }
+
+    fn check_scope_for(
+        &self,
+        tenant_id: &str,
+        capability: &str,
+        principal: Option<&PrincipalContext>,
+    ) -> RuntimeResult<()> {
+        let retained = || {
+            // User grants and plugin grants are separate namespaces. Verify
+            // the old declaration here as well as the live role below, so
+            // neither a wider replacement nor an expired role grants access.
+            if let Some(p) = principal {
+                if !self.manifest.permissions.declares.iter().any(|d| {
+                    d.id == capability
+                        && (p.has_permission(capability) || d.default_roles.contains(&p.role))
+                }) {
+                    return false;
+                }
+            }
+            self.kernel.events().retired_allows(
+                self.scope(),
+                &self.effects,
+                tenant_id,
+                principal.is_none().then_some(capability),
+            )
+        };
         let reason = if self.effects.state() != EffectState::Active
             || !self
                 .kernel
                 .context()
                 .settings()
                 .owns_cell(&format!("plugin:{}", self.plugin_id), &self.config_cell)
+                && !retained()
         {
             "plugin instance is no longer active"
+        } else if self.private_candidate()
+            && !self.preparation_read(capability)
+            && ![
+                "event:handle:",
+                "event:subscribe:",
+                "event:intercept:",
+                "route:register:",
+                "projection:register:",
+                "settings:validate",
+            ]
+            .iter()
+            .any(|prefix| capability.starts_with(prefix))
+        {
+            "parallel candidate may only register until published"
         } else if self
             .scope()
             .tenant_id()
@@ -153,16 +238,7 @@ impl ScopedHostApi {
 
         let cap = format!("route:register:{relative_path}");
         self.require_capability(self.mount_tenant(), &cap)?;
-        let api = self.clone();
-        let handler: PluginRouteHandler = Arc::new(move |req| {
-            let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
-            Box::pin(async move {
-                if api.check_operation(&req.principal, &cap).await.is_err() {
-                    return crate::PluginHttpResponse::error(403, "forbidden");
-                }
-                handler(req).await
-            })
-        });
+        let handler = self.bound_http_handler(cap, handler);
         self.kernel
             .routes()
             .register(&self.plugin_id, spec, handler, &self.effects)
@@ -248,16 +324,7 @@ impl ScopedHostApi {
 
         self.require_capability(self.mount_tenant(), &cap)?;
 
-        let api = self.clone();
-        let handler: ScopedWsHandler = Arc::new(move |session| {
-            let (api, cap, handler) = (api.clone(), cap.clone(), handler.clone());
-            Box::pin(async move {
-                if api.check_operation(&session.principal, &cap).await.is_err() {
-                    return;
-                }
-                handler(session).await
-            })
-        });
+        let handler = self.bound_ws_handler(cap, handler);
         let effective_spec = PluginRouteSpec {
             response_mode: crate::RouteResponseMode::DuplexWs,
             method: "WS".to_string(),
@@ -310,6 +377,12 @@ impl ScopedHostApi {
             .context()
             .settings()
             .resolve_bound(&ns, &ctx, &self.config_cell)
+            .or_else(|| {
+                self.kernel
+                    .events()
+                    .retired_settings(self.scope(), &self.plugin_id, &self.effects)?
+                    .resolve(&ctx)
+            })
             .unwrap_or(Value::Null)
     }
 
@@ -368,6 +441,16 @@ impl ScopedHostApi {
         self.config_cell.subscribe(&self.effects, cb);
     }
 
+    fn current_writer(&self) -> RuntimeResult<()> {
+        if self.manifest.runtime.parallel
+            && !self.is_current()
+            && (self.has_stream_policy() || self.private_candidate())
+        {
+            return Err(RuntimeError::Other("inactive writer".into()));
+        }
+        Ok(())
+    }
+
     // ---- Isolated Secrets API ----
 
     fn checked_secret_port(
@@ -406,18 +489,51 @@ impl ScopedHostApi {
     }
 
     pub async fn secret_set(&self, tenant_id: &str, key: &str, value: &str) -> RuntimeResult<()> {
+        self.current_writer()?;
         self.checked_secret_port(tenant_id, key)?
             .set_secret(tenant_id, &self.resource_id, key, value)
             .await
     }
 
     pub async fn secret_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
+        self.current_writer()?;
         self.checked_secret_port(tenant_id, key)?
             .delete_secret(tenant_id, &self.resource_id, key)
             .await
     }
 
     // ---- Isolated KV Storage API ----
+
+    pub async fn storage_append_once(
+        &self,
+        tenant: &str,
+        prefix: &str,
+        item: &str,
+        value: Value,
+    ) -> RuntimeResult<Value> {
+        let cap = "storage:kv:self";
+        self.require_capability(tenant, cap)?;
+        if self.private_candidate()
+            || prefix.is_empty()
+            || item.is_empty()
+            || prefix.len() + item.len() + 17 > 512
+            || prefix.contains(char::is_control)
+            || item.contains(char::is_control)
+        {
+            return Err(RuntimeError::Other("invalid append identity".into()));
+        }
+        self.kernel
+            .storage_port()?
+            .append_once(
+                tenant,
+                &self.resource_id,
+                prefix,
+                item,
+                value,
+                self.capability_check(tenant, cap),
+            )
+            .await
+    }
 
     pub async fn storage_get(&self, tenant_id: &str, key: &str) -> RuntimeResult<Option<Value>> {
         self.require_capability(tenant_id, "storage:kv:self")?;
@@ -428,6 +544,7 @@ impl ScopedHostApi {
     pub async fn storage_set(&self, tenant_id: &str, key: &str, value: Value) -> RuntimeResult<()> {
         self.require_capability(tenant_id, "storage:kv:self")?;
         let port = self.kernel.storage_port()?;
+        self.current_writer()?;
         port.set_value(tenant_id, &self.resource_id, key, value)
             .await
     }
@@ -435,6 +552,7 @@ impl ScopedHostApi {
     pub async fn storage_delete(&self, tenant_id: &str, key: &str) -> RuntimeResult<bool> {
         self.require_capability(tenant_id, "storage:kv:self")?;
         let port = self.kernel.storage_port()?;
+        self.current_writer()?;
         port.delete_value(tenant_id, &self.resource_id, key).await
     }
 
@@ -461,6 +579,9 @@ impl ScopedHostApi {
                 "plugin '{}' is disposing or disposed; cannot bind active model",
                 self.plugin_id
             )));
+        }
+        if !self.private_candidate() {
+            self.current_writer()?;
         }
         self.require_capability(self.mount_tenant(), "llm:bind")?;
         let binding = HostModelBinding::new(
@@ -498,7 +619,9 @@ impl ScopedHostApi {
         principal: &PrincipalContext,
         required_permission: &str,
     ) -> RuntimeResult<()> {
-        self.check_scope(&principal.tenant_id, required_permission)?;
+        let check =
+            || self.check_scope_for(&principal.tenant_id, required_permission, Some(principal));
+        check()?;
         self.kernel
             .permissions()
             .check_principal_permission(principal, required_permission)
@@ -506,7 +629,8 @@ impl ScopedHostApi {
                 plugin: self.plugin_id.clone(),
                 capability: required_permission.to_string(),
                 reason,
-            })
+            })?;
+        check()
     }
 
     pub async fn sandbox_exec(
@@ -624,4 +748,86 @@ impl ScopedHostApi {
     {
         self.effects.push_async(f);
     }
+}
+
+#[test]
+fn retiring_user_permissions_require_original_and_live_authority() {
+    use crate::{DeclaredPermission, PluginRuntimeKind, ZeroPrivilegePlugin};
+    use std::sync::OnceLock;
+    const ROW: &str = "demo.actor";
+    const PERMISSION: &str = "demo.actor:write";
+
+    struct Actor {
+        roles: Vec<String>,
+        api: Arc<OnceLock<ScopedHostApi>>,
+    }
+    #[async_trait::async_trait]
+    impl ZeroPrivilegePlugin for Actor {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut spec =
+                PluginManifestV2::new(ROW, "actor", "1.0.0", PluginRuntimeKind::NativeModule);
+            spec.permissions.declares.push(DeclaredPermission {
+                id: PERMISSION.into(),
+                description: "submit".into(),
+                default_roles: self.roles.clone(),
+            });
+            spec
+        }
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            assert!(self.api.set(host.clone()).is_ok());
+            Ok(())
+        }
+    }
+
+    futures::executor::block_on(async {
+        let host = HostKernel::new("test");
+        let before = Arc::new(OnceLock::new());
+        host.mount_plugin(
+            Arc::new(Actor {
+                roles: vec!["member".into(), "owner".into()],
+                api: before.clone(),
+            }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let old = before.get().unwrap();
+        let caller = |tenant: &str, role: &str| {
+            let mut p = PrincipalContext::anonymous(tenant);
+            p.role = role.into();
+            p
+        };
+        let owner = caller("a", "owner");
+        let admission = host.events().bind_execution(host.scope(), &owner).unwrap();
+        let change = host.defer_lifecycle([ROW].into_iter()).unwrap();
+        change.preserve_executions(ROW).unwrap();
+        change
+            .view()
+            .run(async {
+                host.unload_plugin(ROW, false).await.unwrap();
+                host.mount_plugin(
+                    Arc::new(Actor {
+                        roles: vec!["viewer".into(), "owner".into()],
+                        api: Default::default(),
+                    }),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            })
+            .await;
+        change.commit().await;
+        let allowed = |p: &PrincipalContext| {
+            admission.select(|| old.check_principal_permission(p, PERMISSION).is_ok())
+        };
+        assert!(allowed(&owner));
+        assert!(!allowed(&caller("b", "owner")));
+        assert!(!allowed(&caller("a", "member")));
+        assert!(!allowed(&caller("a", "viewer")));
+        assert!(!admission.select(|| old.require_capability("a", PERMISSION).is_ok()));
+        host.unload_plugin(ROW, false).await.unwrap();
+        assert!(!allowed(&owner));
+    });
 }

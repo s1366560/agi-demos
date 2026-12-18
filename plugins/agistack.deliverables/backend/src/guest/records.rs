@@ -1,5 +1,5 @@
-//! Keep legacy arrays readable. Each new card is an independent, atomic KV
-//! write. The guest mount serializes calls, including a retry after a crash.
+//! Append-only sequence per session. New releases share one transaction
+//! boundary. A cursor counts an immutable prefix until the session is deleted.
 use super::*;
 use agistack_deliverables_contracts::DeliverablePage;
 use std::collections::BTreeMap;
@@ -30,39 +30,29 @@ pub(super) async fn append(
     host: &GuestHostApi,
     item: DeliverableDto,
 ) -> Result<DeliverableDto, PluginError> {
-    let (prefix, keys) = records(host, &item.session_id).await?;
-    for key in &keys {
-        if key
-            .strip_prefix(&prefix)
-            .and_then(|k| k.split_once(':'))
-            .map(|(_, id)| id)
-            == Some(&item.id)
-        {
-            let previous = read_card(host, &item.session_id, key).await?;
-            if previous
-                != (DeliverableDto {
-                    created_at_ms: previous.created_at_ms,
-                    ..item
-                })
-            {
-                return Err(PluginError::new(
-                    "conflict",
-                    "call_id reused with different arguments",
-                ));
-            }
-            return Ok(previous);
-        }
-    }
-    let key = format!("{prefix}{:016}:{}", keys.len(), item.id);
+    let prefix = format!("cards:{}:{}:", item.session_id.len(), item.session_id);
     let encoded = json!(item);
-    if key.len() > 512 || encoded.to_string().len() > 240 * 1024 {
+    if prefix.len() + 17 + item.id.len() > 512 || encoded.to_string().len() > 240 * 1024 {
         return Err(PluginError::new(
             "too_large",
             "card exceeds the per-record storage budget",
         ));
     }
-    host.storage_set(&key, encoded).await?;
-    Ok(item)
+    let value = host.storage_append_once(&prefix, &item.id, encoded).await?;
+    let saved: DeliverableDto = serde_json::from_value(value)
+        .map_err(|_| PluginError::new("storage_decode", "invalid committed card"))?;
+    if saved
+        != (DeliverableDto {
+            created_at_ms: saved.created_at_ms,
+            ..item
+        })
+    {
+        return Err(PluginError::new(
+            "conflict",
+            "call_id reused with different arguments",
+        ));
+    }
+    Ok(saved)
 }
 
 pub(super) async fn clear(host: &GuestHostApi, sid: &str) -> Result<(), PluginError> {

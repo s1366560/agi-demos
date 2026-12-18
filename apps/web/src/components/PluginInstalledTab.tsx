@@ -25,6 +25,7 @@ export interface PluginInstalledTabProps extends PluginEditorOptions {
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
   onUpdatePermissions: (pluginId: string, grantedPermissions: string[], revision: number) => Promise<void>;
   onUpdate: (pluginId: string) => Promise<void>;
+  onRollback?: (pluginId: string, revision: string) => Promise<void>;
   onCheckUpdates?: () => Promise<void>;
   onUpdateAll?: () => Promise<void>;
   onReviewUpdate?: (pluginId: string, targetVersion: string) => Promise<void>;
@@ -60,6 +61,7 @@ export function PluginInstalledTab({
   onToggle,
   onUpdatePermissions,
   onUpdate,
+  onRollback,
   onCheckUpdates,
   onUpdateAll,
   onReviewUpdate,
@@ -138,6 +140,7 @@ export function PluginInstalledTab({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {visible.map((plugin) => {
           const open = plugin.id === expanded;
+          const release = plugin.release;
           const section = sections.find(s => s.plugin_id === plugin.id);
           const preconfigure = !plugin.enabled && access.can_manage_plugins && plugin.config_schema &&
             plugin.config_revision !== 0;
@@ -201,6 +204,22 @@ export function PluginInstalledTab({
                     {section && categoryOf(section) !== 'plugin' ? t('settings.title') : t('settings.configure')}
                   </button>}
                 </div>
+                {release && <div className="plugin-summary">
+                  <strong>{t('plugin.activeRelease')}</strong>
+                  <code title={release.artifact}>{release.artifact.slice(0, 12)}</code>
+                  {access.can_manage_plugins && onRollback && release.previous_artifact && (
+                    <button type="button" className="btn sm" disabled={refreshing || busyId != null}
+                      title={release.previous_artifact} onClick={() => {
+                        setBusyId(plugin.id);
+                        void onRollback(plugin.id, release.revision).finally(() => setBusyId(null));
+                      }}>
+                      {t('plugin.rollback', { digest: release.previous_artifact.slice(0, 12) })}
+                    </button>
+                  )}
+                  {release.unavailable_optional.length > 0 && <small>
+                    {t('plugin.optionalMissing', { names: release.unavailable_optional.join(', ') })}
+                  </small>}
+                </div>}
                 {!!preconfigure && <small>{t('settings.inactive')}</small>}
                 {!plugin.enabled && plugin.has_settings_view && !preconfigure && <small>{t('plugin.needsActive')}</small>}
                 {plugin.last_error && <div role="alert">{plugin.last_error}</div>}

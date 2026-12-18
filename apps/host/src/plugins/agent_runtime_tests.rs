@@ -50,7 +50,7 @@ fn make_principal(tenant: &str, role: &str) -> PrincipalContext {
     }
 }
 
-async fn call_route(
+pub(super) async fn call_route(
     kernel: &HostKernel,
     plugin_id: &str,
     method: &str,
@@ -92,6 +92,21 @@ pub(super) async fn boot_cloud_agent_stack(
     Arc<HarnessRuntime>,
     SqliteStore,
 ) {
+    let (kernel, pm, rt, store, _) = boot_cloud_agent_factory(dir, db_path, false).await;
+    (kernel, pm, rt, store)
+}
+
+pub(super) async fn boot_cloud_agent_factory(
+    dir: &Path,
+    db_path: &Path,
+    missing_model: bool,
+) -> (
+    HostKernel,
+    Arc<PluginManager>,
+    Arc<HarnessRuntime>,
+    SqliteStore,
+    Arc<AgentRuntimeFactory>,
+) {
     let sqlite = SqliteStore::open(db_path).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
     let model: Arc<dyn SurfaceModelPort> = Arc::new(LocalEchoModel);
@@ -105,7 +120,12 @@ pub(super) async fn boot_cloud_agent_stack(
         model,
     )
     .with_event_bus(kernel.events().clone())
-    .with_attachments(Arc::new(SqliteAttachmentAdapter(sqlite.attachments())))
+    .with_attachments(Arc::new(SqliteAttachmentAdapter(sqlite.attachments())));
+    let harness = if missing_model {
+        harness.with_model_stream(|| None)
+    } else {
+        harness
+    }
     .into_arc();
 
     let pm = PluginManager::new(
@@ -115,10 +135,11 @@ pub(super) async fn boot_cloud_agent_stack(
         Arc::new(WasmtimePtcRuntime::new()),
     );
     pm.register_native_plugin(TestLlmCapabilityFactory::passthrough());
-    pm.register_native_plugin(Arc::new(AgentRuntimeFactory::new(
+    let factory = Arc::new(AgentRuntimeFactory::new(
         Arc::clone(&harness),
         "full_access".to_string(),
-    )));
+    ));
+    pm.register_native_plugin(factory.clone());
     pm.register_native_plugin(Arc::new(MemoryGraphFactory::new(
         Arc::new(sqlite.memories()),
         Arc::new(sqlite.graph()),
@@ -131,7 +152,7 @@ pub(super) async fn boot_cloud_agent_stack(
         MEMORY_PLUGIN_ID.to_string(),
     ])
     .await;
-    (kernel, pm, harness, sqlite)
+    (kernel, pm, harness, sqlite, factory)
 }
 
 #[tokio::test]

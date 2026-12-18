@@ -20,6 +20,7 @@ pub mod manifest;
 pub mod market;
 pub mod market_download;
 mod market_index;
+pub mod program;
 pub use agipkg::{TrustedPublisherEntry, TrustedPublisherStore};
 pub use market_index::{
     generate_market_index, generate_market_index_with_options, push_oci_package,

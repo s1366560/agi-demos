@@ -3,19 +3,13 @@
 
 use std::time::Duration;
 
-use agistack_core::ports::CoreResult;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_STREAM_IDLE_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 
-/// Resolves a local content-addressed `media_id` (e.g. `att-xxxx` backed by
-/// `data_dir/blobs/<sha256>`) into `(mime_type, base64_data)` right before
-/// encoding a multimodal LLM request.
-pub trait ImageBlobResolver: Send + Sync {
-    fn resolve_image_base64(&self, media_id: &str) -> CoreResult<Option<(String, String)>>;
-}
+pub use crate::wire::ImageBlobResolver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +58,8 @@ pub struct LlmProviderConfig {
     pub allow_loopback: bool,
     #[serde(skip)]
     pub(crate) network: Option<crate::network::NetworkBinding>,
+    #[serde(skip)]
+    pub(crate) policy: Option<std::sync::Arc<dyn crate::policy::ModelPolicy>>,
 }
 
 fn default_idle_timeout_secs() -> u64 {
@@ -83,6 +79,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -98,6 +95,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -113,6 +111,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -128,6 +127,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -143,6 +143,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -164,6 +165,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 
@@ -184,6 +186,7 @@ impl LlmProviderConfig {
             extra_headers: Vec::new(),
             allow_loopback: false,
             network: None,
+            policy: None,
         }
     }
 

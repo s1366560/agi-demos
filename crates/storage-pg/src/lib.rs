@@ -5,6 +5,8 @@
 pub mod checkpoint_store;
 pub mod journal;
 pub mod memory_store;
+pub mod plugin_documents;
+pub mod session_document;
 pub mod session_store;
 mod session_store_leases;
 mod session_store_ops;

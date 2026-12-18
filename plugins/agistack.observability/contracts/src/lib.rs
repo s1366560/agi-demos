@@ -44,3 +44,14 @@ pub struct AuditEntryDto {
     #[cfg_attr(test, ts(type = "number"))]
     pub created_at_ms: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct ObservabilityRefreshDto {
+    pub version: String,
+    pub source_instance: Option<String>,
+    pub summary: Option<TelemetrySummaryDto>,
+    pub audit: Vec<AuditEntryDto>,
+    pub failed_stage: Option<String>,
+}

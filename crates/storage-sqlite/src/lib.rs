@@ -6,6 +6,7 @@ pub mod graph_store;
 pub mod journal;
 pub mod memory_graph;
 pub mod memory_store;
+pub mod plugin_documents;
 pub mod pool;
 pub mod projection_checkpoint_store;
 pub mod schedule_store;
@@ -133,3 +134,6 @@ mod lib_tests;
 mod migration_pool_tests;
 #[cfg(test)]
 mod preflight_wal_tests;
+
+#[cfg(test)]
+mod plugin_document_tests;

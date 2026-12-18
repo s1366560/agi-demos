@@ -8,24 +8,22 @@
 
 use agistack_dev_workspace_contracts::WorkspaceAccess;
 use agistack_plugin_sdk::native::{
-    package_dir, package_owner, route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2,
+    route_handler, PluginFactory, PluginHttpResponse, PluginManifestV2, RuntimeError,
     RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use crate::{
-    ProjectRulesCatalog, SkillCatalog, SkillTools, LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL,
-};
+#[path = "mounts.rs"]
+mod mounts;
+#[path = "provider.rs"]
+mod provider;
+use crate::{ProjectRulesCatalog, SkillCatalog};
 use agistack_agent_runtime_contracts::TOPIC_PROMPT_ASSEMBLE;
-use agistack_core::ports::ToolHost;
 use agistack_skills_rules_contracts::ToggleSkillRequest;
-use agistack_skills_rules_contracts::{
-    TOPIC_RULES_MOUNT_DIR, TOPIC_RULES_UNMOUNT_DIR, TOPIC_SKILLS_MOUNT_DIR,
-    TOPIC_SKILLS_UNMOUNT_DIR,
-};
 use async_trait::async_trait;
+use mounts::Mounts;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -44,6 +42,7 @@ struct ReloadWorkspaceRequest {
 // ---------------------------------------------------------------------------
 
 pub struct SkillsRulesPlugin {
+    mounts: Mounts,
     access: Arc<dyn WorkspaceAccess>,
     skills: SkillCatalog,
     rules: ProjectRulesCatalog,
@@ -57,6 +56,7 @@ impl SkillsRulesPlugin {
         let skills = SkillCatalog::discover(&workspace_root, user_skills.as_deref());
         let rules = ProjectRulesCatalog::discover(&workspace_root);
         Self {
+            mounts: Mounts::default(),
             skills,
             rules,
             access,
@@ -64,7 +64,9 @@ impl SkillsRulesPlugin {
     }
 
     pub fn build_manifest() -> PluginManifestV2 {
-        crate::manifest()
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
     }
 }
 
@@ -80,11 +82,15 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         {
             let rules = self.rules.clone();
             let skills = self.skills.clone();
+            let api = host.clone();
+            let mounts = self.mounts.clone();
             host.events_intercept(
                 TOPIC_PROMPT_ASSEMBLE,
                 15,
                 Arc::new(move |mut env, next| {
                     let r = rules.clone();
+                    let api = api.clone();
+                    let mounts = mounts.clone();
                     let s = skills.clone();
                     Box::pin(async move {
                         let phase = env
@@ -104,12 +110,30 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 r.workspace_roots(),
                                 is_cloud,
                             )?;
-                            if let Some(block) = r.scoped_to(&roots).render_static_section() {
-                                sections.push(Value::String(block));
-                            }
-                            if let Some(index) = s.scoped_to(&roots).render_index_reminder() {
-                                sections.push(Value::String(index));
-                            }
+                            let rules = mounts.rules(&api, &r, &roots).sections();
+                            let skills = mounts
+                                .skills(&api, &s, &roots)
+                                .list()
+                                .into_iter()
+                                .filter(|s| s.enabled)
+                                .map(|s| json!({"name":s.name,"description":s.description}))
+                                .collect::<Vec<_>>();
+                            let result = provider::policy(
+                                &api,
+                                &env.to_principal(),
+                                "skills.sections",
+                                json!({"rules":rules,"skills":skills}),
+                            )
+                            .await?;
+                            let values = result
+                                .as_array()
+                                .filter(|items| {
+                                    items.len() <= 2 && items.iter().all(Value::is_string)
+                                })
+                                .ok_or_else(|| {
+                                    RuntimeError::Other("invalid workspace prompt".into())
+                                })?;
+                            sections.extend_from_slice(values);
                         }
                         env.payload["sections"] = Value::Array(sections);
                         next(env).await
@@ -118,85 +142,8 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             )?;
         }
 
-        // 2. Tools catalog & handlers (`load_skill`, `read_skill_resource`).
-        let th: Arc<dyn ToolHost> = Arc::new(SkillTools::new(self.skills.clone()));
-        let rules = self.rules.clone();
-        let skills = self.skills.clone();
-        agistack_harness::event_bridge::register_scoped_tool_host(
-            host,
-            th,
-            &[LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL],
-            &[],
-            &[],
-            move |env| {
-                let roots = agistack_harness::event_bridge::resolve_call_roots(
-                    env,
-                    rules.workspace_roots(),
-                    is_cloud,
-                )?;
-                Ok(Arc::new(SkillTools::new(skills.scoped_to(&roots))))
-            },
-        )?;
-
-        // 3. External declarative plugin mount/unmount handlers via Host Event Bus!
-        {
-            let skills = self.skills.clone();
-            host.events_handle(
-                TOPIC_SKILLS_MOUNT_DIR,
-                Arc::new(move |env| {
-                    let s = skills.clone();
-                    Box::pin(async move {
-                        let pid = package_owner(&env)?;
-                        let dir = package_dir(&env)?;
-                        s.register_plugin_root(pid, dir);
-                        Ok(json!({ "mounted": true, "skills_count": s.list().len() }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let skills = self.skills.clone();
-            host.events_handle(
-                TOPIC_SKILLS_UNMOUNT_DIR,
-                Arc::new(move |env| {
-                    let s = skills.clone();
-                    Box::pin(async move {
-                        let pid = package_owner(&env)?;
-                        s.unregister_plugin_root(pid);
-                        Ok(json!({ "unmounted": true }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let rules = self.rules.clone();
-            host.events_handle(
-                TOPIC_RULES_MOUNT_DIR,
-                Arc::new(move |env| {
-                    let r = rules.clone();
-                    Box::pin(async move {
-                        let pid = package_owner(&env)?;
-                        let dir = package_dir(&env)?;
-                        r.register_plugin_dir(pid, dir);
-                        Ok(json!({ "mounted": true, "rules_count": r.list().len() }))
-                    })
-                }),
-            )?;
-        }
-        {
-            let rules = self.rules.clone();
-            host.events_handle(
-                TOPIC_RULES_UNMOUNT_DIR,
-                Arc::new(move |env| {
-                    let r = rules.clone();
-                    Box::pin(async move {
-                        let pid = package_owner(&env)?;
-                        r.unregister_plugin_dir(pid);
-                        Ok(json!({ "unmounted": true }))
-                    })
-                }),
-            )?;
-        }
+        self.register_tools(host, is_cloud)?;
+        self.mounts.register(host)?;
 
         // 4. Subscribe to `workspace.switched` and `workspace.reload`.
         let skills = self.skills.clone();
@@ -221,11 +168,13 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             let catalog = self.rules.clone();
             let api = host.clone();
             let version = revision.clone();
+            let mounts = self.mounts.clone();
             host.routes_register(
                 "GET",
                 "/skills",
                 route_handler(move |req| {
                     let s = skills.clone();
+                    let mounts = mounts.clone();
                     let api = api.clone();
                     let catalog = catalog.clone();
                     let access = access.clone();
@@ -242,16 +191,18 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 )
                                 .await
                             {
-                                Ok(roots) => s.scoped_to(&roots).page(&req, revision),
+                                Ok(roots) => mounts.skills(&api, &s, &roots).page(&req, revision),
                                 Err(resp) => resp,
                             }
                         } else if let Some(raw) = req.query_param("selection") {
                             match preview_folders(&api, &req.principal, raw).await {
-                                Ok(roots) => s.scoped_to(&roots).page(&req, revision),
+                                Ok(roots) => mounts.skills(&api, &s, &roots).page(&req, revision),
                                 Err(err) => err,
                             }
                         } else {
-                            s.page(&req, revision)
+                            mounts
+                                .skills(&api, &s, &catalog.workspace_roots())
+                                .page(&req, revision)
                         }
                     }
                 }),
@@ -260,11 +211,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         {
             let skills = self.skills.clone();
             let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
+            let api = host.clone();
+            let mounts = self.mounts.clone();
+            let catalog = self.rules.clone();
             host.routes_register(
                 "PUT",
                 "/skills/{name}",
                 route_handler(move |req| {
                     let s = skills.clone();
+                    let mounts = mounts.clone();
+                    let api = api.clone();
+                    let catalog = catalog.clone();
                     async move {
                         if is_cloud && !req.principal.is_platform_superadmin() {
                             return PluginHttpResponse::error(
@@ -278,11 +235,15 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let enabled = body.enabled;
-                        if s.set_enabled(name, enabled).is_none() {
+                        let selected = mounts.skills(&api, &s, &catalog.workspace_roots());
+                        if !selected.list().iter().any(|s| s.name == name) {
                             return PluginHttpResponse::error(
                                 404,
                                 format!("unknown skill '{name}'"),
                             );
+                        }
+                        if !s.set_override(name, enabled, || api.is_current()) {
+                            return PluginHttpResponse::error(409, "skill provider changed");
                         }
                         PluginHttpResponse::ok_json(&json!({ "name": name, "enabled": enabled }))
                     }
@@ -295,11 +256,13 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             let catalog = self.rules.clone();
             let api = host.clone();
             let version = revision.clone();
+            let mounts = self.mounts.clone();
             host.routes_register(
                 "GET",
                 "/rules",
                 route_handler(move |req| {
                     let r = rules.clone();
+                    let mounts = mounts.clone();
                     let api = api.clone();
                     let catalog = catalog.clone();
                     let access = access.clone();
@@ -316,11 +279,13 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 )
                                 .await
                             {
-                                Ok(roots) => r.scoped_to(&roots).page(&req, revision),
+                                Ok(roots) => mounts.rules(&api, &r, &roots).page(&req, revision),
                                 Err(resp) => resp,
                             }
                         } else {
-                            r.page(&req, revision)
+                            mounts
+                                .rules(&api, &r, &catalog.workspace_roots())
+                                .page(&req, revision)
                         }
                     }
                 }),
@@ -331,13 +296,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             let rules = self.rules.clone();
             let access = self.access.clone();
             let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
+            let api = host.clone();
+            let mounts = self.mounts.clone();
             host.routes_register(
                 "POST",
                 "/reload",
                 route_handler(move |req| {
                     let s = skills.clone();
                     let r = rules.clone();
-                    let access=access.clone();
+                    let access = access.clone();
+                    let api = api.clone();
+                    let mounts = mounts.clone();
                     async move {
                         if is_cloud && !req.principal.is_platform_superadmin() {
                             return PluginHttpResponse::error(
@@ -359,13 +328,17 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 Ok(roots) => roots,
                                 Err((code, msg)) => return PluginHttpResponse::error(code, msg),
                             };
-                            if r.workspace_roots()!=roots{return PluginHttpResponse::error(409,"workspace must be switched through dev-workspace");}
+                            if r.workspace_roots() != roots {
+                                return PluginHttpResponse::error(
+                                    409,
+                                    "workspace must be switched through dev-workspace",
+                                );
+                            }
                         }
-                        s.reload();
-                        r.reload();
+                        let roots = r.workspace_roots();
                         PluginHttpResponse::ok_json(&json!({
-                            "skills_count": s.list().len(),
-                            "rules_count": r.list().len(),
+                            "skills_count": mounts.skills(&api, &s, &roots).list().len(),
+                            "rules_count": mounts.rules(&api, &r, &roots).list().len(),
                         }))
                     }
                 }),
@@ -376,6 +349,8 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 }
 
 pub struct SkillsRulesFactory {
+    toggles: crate::skills::Toggles,
+    mounts: Mounts,
     access: Arc<dyn WorkspaceAccess>,
     workspace_root: PathBuf,
 }
@@ -383,6 +358,8 @@ pub struct SkillsRulesFactory {
 impl SkillsRulesFactory {
     pub fn new(workspace_root: PathBuf, access: Arc<dyn WorkspaceAccess>) -> Self {
         Self {
+            mounts: Mounts::default(),
+            toggles: Default::default(),
             workspace_root,
             access,
         }
@@ -390,14 +367,18 @@ impl SkillsRulesFactory {
 }
 
 impl PluginFactory for SkillsRulesFactory {
+    fn guest_contract(&self) -> PluginManifestV2 {
+        crate::manifest()
+    }
+
     fn manifest(&self) -> PluginManifestV2 {
         SkillsRulesPlugin::build_manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(SkillsRulesPlugin::new(
-            self.workspace_root.clone(),
-            self.access.clone(),
-        ))
+        let mut plugin = SkillsRulesPlugin::new(self.workspace_root.clone(), self.access.clone());
+        plugin.mounts = self.mounts.clone();
+        plugin.skills.toggles = self.toggles.clone();
+        Arc::new(plugin)
     }
 }
 

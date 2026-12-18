@@ -37,50 +37,8 @@ impl ToolHost for PlanTodoTools {
     }
 
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
-        match name {
-            SUBMIT_PLAN_TOOL => Some(ToolDefinition::new(
-                SUBMIT_PLAN_TOOL,
-                "Submit a structured implementation plan in Markdown for human review and approval before editing files.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["title", "content_markdown"],
-                    "properties": {
-                        "title": { "type": "string", "minLength": 1 },
-                        "content_markdown": { "type": "string", "minLength": 1 }
-                    }
-                }),
-            )),
-            TODO_WRITE_TOOL => Some(ToolDefinition::new(
-                TODO_WRITE_TOOL,
-                "Replace the session's live todo checklist with up-to-date items and statuses.",
-                json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["items"],
-                    "properties": {
-                        "items": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "required": ["id", "content", "status"],
-                                "properties": {
-                                    "id": { "type": "string", "minLength": 1 },
-                                    "content": { "type": "string", "minLength": 1 },
-                                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
-                                }
-                            }
-                        }
-                    }
-                }),
-            )),
-            TODO_READ_TOOL => Some(ToolDefinition::new(
-                TODO_READ_TOOL,
-                "Read the current session's todo checklist.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {} }),
-            )),
-            _ => None,
-        }
+        let (description, schema) = crate::catalog::definition(name)?;
+        Some(ToolDefinition::new(name, description, schema))
     }
 
     fn tool_risk(&self, name: &str) -> agistack_core::agent::tool_pipeline::ToolRiskMetadata {

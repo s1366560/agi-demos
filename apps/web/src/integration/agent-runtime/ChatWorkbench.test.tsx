@@ -1,7 +1,7 @@
 import { render } from '@/integration/render';
 import { PlanProvider, usePlan } from '@agistack/plan-todo-ui/provider';
 import { useEffect } from 'react';
-import { createPluginUiSdk } from '../../host/PluginUiSdk';
+import { createPluginUiSdk } from '@/integration/packages';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +13,27 @@ describe('ChatWorkbench', () => {
     act(() => {
       useSessionStore.getState().reset();
     });
+  });
+
+  it('keeps the same composer and keyboard focus while restoring an existing conversation', () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('restoring');
+    render(<ChatWorkbench onSend={vi.fn()} onSteer={vi.fn()} onCancel={vi.fn()} onFork={vi.fn()} />);
+    const input = screen.getByRole('textbox');
+    input.focus();
+    act(() => store.hydrateSession('restoring', [{
+      seq: 1, timestamp_ms: 1, event_type: 'user_message', text: 'Previously sent',
+      payload: { type: 'user_message', data: { message_id: 'm1',
+        content: [{ kind: 'text', text: 'Previously sent' }], source: { kind: 'user' } } },
+    }], {
+      session_id: 'restoring', event_count: 1, active_surface_count: 1, current_turn: 1, plugin_projections: {},
+      total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+      tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0,
+      pending_hitl_calls: [], last_turn_end_reason: null,
+    }));
+    expect(screen.getByTestId('agent-timeline')).toHaveTextContent('Previously sent');
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(input).toHaveFocus();
   });
 
   it('renders HITL awaiting_human banner, usage metrics, and submits messages', async () => {

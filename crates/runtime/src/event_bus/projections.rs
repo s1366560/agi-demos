@@ -48,7 +48,13 @@ impl HostEventBus {
         let projections: Vec<_> = self
             .inner
             .read()
-            .map(|g| g.projections.values().cloned().collect())
+            .map(|g| {
+                self.execution_view(&g)
+                    .projections
+                    .values()
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         projections
             .into_iter()

@@ -157,6 +157,8 @@ fn sqlite_storage_bundle(sqlite: &SqliteStore, graph: Arc<dyn GraphStore>) -> St
         vectors.clone(),
     ));
     StorageBundle {
+        plugin_documents: Arc::new(sqlite.plugin_documents()),
+        session_documents: None,
         sessions: Arc::new(sqlite.sessions()),
         session_leases: None,
         memories,
@@ -167,6 +169,29 @@ fn sqlite_storage_bundle(sqlite: &SqliteStore, graph: Arc<dyn GraphStore>) -> St
         projection_checkpoints: Some(Arc::new(sqlite.projection_checkpoints())),
         durable_inbox: Some(Arc::new(SqliteDurableInboxAdapter(sqlite.state()))),
     }
+}
+
+/// A local session ID is only a reason to restrict access. It cannot establish
+/// ownership. Persist an empty hold across Cloud replicas without copying the
+/// old proposal or overwriting an existing PG decision. Recovery requires
+/// independently verified ownership before restoring a valid PG plan.
+pub(crate) async fn protect_legacy_plans(
+    pg: &PgStore,
+    project: &str,
+    sqlite: &SqliteStore,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let restricted = sqlite.state().restricted_plan_sessions()?;
+    let count = pg
+        .session_documents(project, "plans")
+        .protect_unresolved(&restricted)
+        .await?;
+    if count > 0 {
+        tracing::warn!(
+            count,
+            "restricted Cloud plans with unresolved legacy ownership"
+        );
+    }
+    Ok(())
 }
 
 /// Finalize the active [`StorageBundle`] from pre-validated/pre-connected Cloud handles
@@ -205,6 +230,12 @@ pub fn open_storage(
                 .with_key_prefix(s3_key_prefix.as_deref())?
                 .with_ledger(reservation_ledger);
 
+            let session_documents = crate::storage_adapters::SessionDocuments {
+                project: pg_project_id.clone(),
+                workflows: Arc::new(pg.session_documents(&pg_project_id, "workflows")),
+                goals: Arc::new(pg.session_documents(&pg_project_id, "goals")),
+            };
+            let plugin_documents = Arc::new(pg.plugin_documents(&pg_project_id));
             let pg_sessions = Arc::new(pg.multi_tenant_sessions(&pg_project_id));
             let pg_checkpoints = Arc::new(pg.multi_tenant_projection_checkpoints(&pg_project_id));
             let pg_multi_mem = Arc::new(pg.multi_tenant_memories());
@@ -218,6 +249,8 @@ pub fn open_storage(
             );
 
             Ok(StorageBundle {
+                plugin_documents,
+                session_documents: Some(session_documents),
                 sessions: Arc::clone(&pg_sessions) as Arc<dyn SessionPersistencePort>,
                 session_leases: Some(pg_sessions as Arc<dyn SessionLeasePort>),
                 memories: Arc::clone(&pg_multi_mem) as Arc<dyn MemoryRepository>,

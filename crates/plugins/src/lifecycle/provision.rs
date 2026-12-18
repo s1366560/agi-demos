@@ -23,6 +23,11 @@ impl PluginManager {
         if !agistack_runtime::is_valid_plugin_id(id) {
             return Err("invalid plugin id".into());
         }
+        if self.parallel_entry(id).is_some() && self.manifest_for(id).is_none() {
+            return Ok(Some(format!(
+                "{id} requires explicit repair: invalid default artifact"
+            )));
+        }
         let dir = self.installed_dir.join(id);
         if !dir.try_exists().map_err(|e| e.to_string())? || self.manifest_for(id).is_some() {
             return Ok(None);

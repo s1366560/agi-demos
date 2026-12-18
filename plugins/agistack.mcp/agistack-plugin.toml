@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.mcp"
 name = "MCP Client Manager"
-version = "0.2.2"
+version = "0.3.0"
 description = "Concurrent multiplexed stdio, Streamable HTTP, and WebSocket MCP server client."
 category = "integrations"
 keywords = ["mcp", "tools", "stdio", "http", "websocket"]
@@ -16,6 +16,7 @@ platforms = ["*"]
 
 [runtime]
 kind = "wasm_module"
+parallel = true
 entry = "backend/plugin.wasm"
 tools = []
 allowed_host_tools = []

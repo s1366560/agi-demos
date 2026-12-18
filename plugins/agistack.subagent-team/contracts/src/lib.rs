@@ -1,5 +1,7 @@
 //! Public agistack.subagent-team contracts.
 
+pub mod task_command;
+
 pub const TOPIC_AGENT_SUBAGENT_SPAWN: &str = "agent.subagent.spawn";
 pub const TOPIC_AGENT_SUBAGENT_LIST: &str = "agent.subagent.list";
 pub const TOPIC_AGENT_SUBAGENT_WAIT: &str = "agent.subagent.wait";

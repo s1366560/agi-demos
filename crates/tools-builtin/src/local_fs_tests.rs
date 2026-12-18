@@ -355,3 +355,78 @@ async fn read_single_fd_streams_and_enforces_hard_size_cap() {
     assert!(matches!(p_err, FsError::Io { .. }));
     assert!(p_err.to_string().contains("FS_FILE_TOO_LARGE"));
 }
+
+#[tokio::test]
+async fn one_shot_write_guard_is_rechecked_at_rename_and_failures_leave_no_temp() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ws = tempfile::tempdir().unwrap();
+    let source = ws.path().join("a");
+    fs::write(&source, b"original").unwrap();
+    let calls = AtomicUsize::new(0);
+    let guarded = FsLockStripes::new()
+        .with_write_check(Arc::new(move || calls.fetch_add(1, Ordering::SeqCst) == 0));
+    let adapter = LocalFileSystemAdapter::with_locks(ws.path(), guarded);
+    let target = adapter.resolve("a", None).await.unwrap();
+    let (_, version) = adapter.read(&target).await.unwrap();
+    let denied = adapter
+        .write_atomic(
+            &target,
+            b"attempt",
+            FsWriteIntent::ReplaceIfVersion { version },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(denied, FsError::PermissionDenied { .. }));
+    assert_eq!(fs::read(&source).unwrap(), b"original");
+    assert_eq!(fs::read_dir(ws.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn retired_and_current_adapters_share_file_revision_but_keep_original_root() {
+    let ws = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    fs::write(ws.path().join("a"), b"v0").unwrap();
+    fs::write(other.path().join("a"), b"untouched").unwrap();
+    let locks = FsLockStripes::new();
+    let old = crate::BuiltinToolsHost::new(ws.path(), "default").with_file_locks(locks.clone());
+    let new = crate::BuiltinToolsHost::new(ws.path(), "default").with_file_locks(locks);
+    let v2 = new.fs_adapter_for(ws.path());
+    let target = v2.resolve("a", None).await.unwrap();
+    let (_, version) = v2.read(&target).await.unwrap();
+    let intent = FsWriteIntent::ReplaceIfVersion { version };
+    let (arrived, waiting) = tokio::sync::oneshot::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let barrier = Mutex::new(Some((arrived, paused)));
+    let v1 = old.clone().with_write_check(Arc::new(move || {
+        let Some((arrived, paused)) = barrier.lock().unwrap().take() else {
+            return true;
+        };
+        arrived.send(()).is_ok()
+            && paused
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok()
+    }));
+    let original = v1.workspace_roots();
+    let observed = intent.clone();
+    let pending = tokio::spawn(async move {
+        v1.call_with_roots(
+            "write",
+            r#"{"path":"a","content":"v1"}"#,
+            &original,
+            crate::BuiltinToolCallOptions {
+                fs_intent: Some(observed),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    waiting.await.unwrap();
+    old.set_workspace_root(other.path());
+    new.set_workspace_root(other.path());
+    resume.send(()).unwrap();
+    let (a, b) = tokio::join!(pending, v2.write_atomic(&target, b"v2", intent));
+    a.unwrap().unwrap();
+    assert!(matches!(b, Err(FsError::StaleVersion { .. })));
+    assert_eq!(fs::read(ws.path().join("a")).unwrap(), b"v1");
+    assert_eq!(fs::read(other.path().join("a")).unwrap(), b"untouched");
+}

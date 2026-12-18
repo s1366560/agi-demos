@@ -9,6 +9,8 @@ use std::path::Path;
 use crate::config::commit::RECOVERY_PENDING;
 use crate::config::patch::ProfilePatchFile;
 use crate::manager::PluginManager;
+use crate::market_download::sha256_hex;
+use crate::InstalledVersionsLedger;
 
 const REVISION_CONFLICT: &str = "plugin_manager/revision_conflict";
 const SAVE_ERROR: &str = "CONFIG_SAVE_FAILED";
@@ -23,26 +25,99 @@ impl Drop for ProfileLock {
     }
 }
 
-fn lock_file(path: &Path) -> Result<ProfileLock, String> {
-    let file = File::options()
+fn open_lock(path: &Path) -> Result<File, String> {
+    File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path.with_extension("lock"))
-        .map_err(|_| SAVE_ERROR)?;
+        .map_err(|_| SAVE_ERROR.to_string())
+}
+
+fn lock_file(path: &Path) -> Result<ProfileLock, String> {
+    let file = open_lock(path)?;
     fs2::FileExt::try_lock_exclusive(&file).map_err(|_| REVISION_CONFLICT)?;
     Ok(ProfileLock(file))
 }
 
-/// A pending rollback contains only the previous secret-free patch bytes.
-/// An empty backup indicates that there was no patch before the transaction.
+// A plain undo file still contains the exact previous patch bytes. An
+// install must also distinguish a committed ledger from a failed write.
+// The NUL prefix cannot be part of a valid legacy YAML document.
+const INSTALL_UNDO: &[u8] = b"\0agistack-install-v1\0";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InstallUndo {
+    previous_patch: Option<String>,
+    previous_ledger: Option<String>,
+    next_patch: String,
+    next_ledger: String,
+}
+
+impl InstallUndo {
+    fn encode(
+        previous: Option<&[u8]>,
+        ledger_path: &Path,
+        next_patch: &[u8],
+        next_ledger: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let undo = Self {
+            previous_patch: previous
+                .map(std::str::from_utf8)
+                .transpose()
+                .map_err(|_| SAVE_ERROR)?
+                .map(str::to_owned),
+            previous_ledger: ProfilePatchFile::read_bytes(ledger_path)?
+                .as_deref()
+                .map(sha256_hex),
+            next_patch: sha256_hex(next_patch),
+            next_ledger: sha256_hex(next_ledger),
+        };
+        let mut encoded = INSTALL_UNDO.to_vec();
+        serde_json::to_writer(&mut encoded, &undo).map_err(|_| SAVE_ERROR)?;
+        Ok(encoded)
+    }
+
+    fn recover(&self, path: &Path) -> Result<(), String> {
+        let current = ProfilePatchFile::read_bytes(path)?;
+        let ledger = ProfilePatchFile::read_bytes(&path.with_file_name("installed-versions.json"))?
+            .as_deref()
+            .map(sha256_hex);
+        let candidate = current.as_deref().map(sha256_hex).as_ref() == Some(&self.next_patch);
+        if candidate && ledger.as_ref() == Some(&self.next_ledger) {
+            // The ledger rename committed the candidate. Its patch already
+            // contains the grant intersection for the new manifest.
+            ProfilePatchFile::from_bytes(current.as_deref())?.validate_supported()?;
+            return Ok(());
+        }
+        let previous = self.previous_patch.as_deref().map(str::as_bytes);
+        if ledger != self.previous_ledger || (!candidate && current.as_deref() != previous) {
+            // Neither side of this transaction is identifiable. Keep the
+            // marker so bootstrap cannot mount under unrelated defaults.
+            return Err(RECOVERY_PENDING.into());
+        }
+        if candidate {
+            if let Some(previous) = previous {
+                ProfilePatchFile::from_bytes(Some(previous))?.validate_supported()?;
+                ProfilePatchFile::write_bytes(path, previous)?;
+            } else {
+                fs::remove_file(path).map_err(|_| RECOVERY_PENDING)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn restore_pending(path: &Path) -> Result<(), String> {
     let rollback = path.with_extension("rollback");
     let Some(bytes) = ProfilePatchFile::read_bytes(&rollback)? else {
         return Ok(());
     };
-    if bytes.is_empty() {
+    if let Some(encoded) = bytes.strip_prefix(INSTALL_UNDO) {
+        let undo: InstallUndo = serde_json::from_slice(encoded).map_err(|_| RECOVERY_PENDING)?;
+        undo.recover(path)?;
+        fs::remove_file(rollback).map_err(|_| RECOVERY_PENDING.into())
+    } else if bytes.is_empty() {
         match fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(RECOVERY_PENDING.into())
@@ -118,15 +193,92 @@ impl PluginManager {
         if scan {
             self.scan_installed_disk_packages();
         }
-        self.patch_revision()?;
-        {
-            let patch = self.patch.read().map_err(|_| RECOVERY_PENDING)?;
-            if ProfilePatchFile::read_bytes(&self.patch_path)? != patch.original {
-                return Err(REVISION_CONFLICT.into());
-            }
-        }
+        self.check_profile_snapshot()?;
         self.recover_row_removal().await?;
         Ok((file, local))
+    }
+
+    fn check_profile_snapshot(&self) -> Result<(), String> {
+        self.patch_revision()?;
+        let patch = self.patch.read().map_err(|_| RECOVERY_PENDING)?;
+        if ProfilePatchFile::read_bytes(&self.patch_path)? != patch.original {
+            return Err(REVISION_CONFLICT.into());
+        }
+        Ok(())
+    }
+
+    /// A pending row cleanup needs the exclusive recovery path. A dangling
+    /// marker must not be mistaken for a recovered profile.
+    fn shared_profile(&self) -> Result<Option<ProfileLock>, String> {
+        let file = open_lock(&self.patch_path)?;
+        fs2::FileExt::try_lock_shared(&file).map_err(|_| REVISION_CONFLICT)?;
+        let guard = ProfileLock(file);
+        match fs::symlink_metadata(self.patch_path.with_extension("cleanup")) {
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(RECOVERY_PENDING.into()),
+        }
+        self.check_profile_snapshot()?;
+        Ok(Some(guard))
+    }
+
+    /// UI lease mutations may overlap document CAS, but not another lease
+    /// mutation or a release change. Keep the same lock order across managers.
+    pub(crate) async fn lock_lease_profile(
+        &self,
+    ) -> Result<(ProfileLock, ProfileLock, tokio::sync::MutexGuard<'_, ()>), String> {
+        let local = self.config_serial.lock().await;
+        let profile = if let Some(guard) = self.shared_profile()? {
+            guard
+        } else {
+            let guard = lock_file(&self.patch_path)?;
+            self.check_profile_snapshot()?;
+            self.recover_row_removal().await?;
+            guard
+        };
+        let leases = lock_file(&self.profile_dir.join("ui-leases.lock"))?;
+        Ok((leases, profile, local))
+    }
+
+    /// A local install can hold the profile while preparing its replacement.
+    /// Let an already running guest finish against the retained slot. Bound
+    /// the wait in case a lifecycle callback itself needs this invocation.
+    pub async fn session_write_guard(
+        &self,
+        plugin: &str,
+        artifact: &str,
+    ) -> Result<impl Send + 'static, String> {
+        if let Ok(guard) = self.try_session_write(plugin, artifact) {
+            return Ok(guard);
+        }
+        let _turn =
+            tokio::time::timeout(std::time::Duration::from_secs(2), self.config_serial.lock())
+                .await
+                .map_err(|_| REVISION_CONFLICT)?;
+        self.try_session_write(plugin, artifact)
+    }
+
+    /// Keep the release selected through the document transaction.
+    /// Independent document writes can proceed concurrently.
+    pub(crate) fn try_session_write(
+        &self,
+        plugin: &str,
+        artifact: &str,
+    ) -> Result<impl Send + 'static, String> {
+        let guard = self.shared_profile()?.ok_or(RECOVERY_PENDING)?;
+        let release = self.release_view(plugin).ok_or(REVISION_CONFLICT)?;
+        if !self.runtime().plugin_registry().is_active(plugin)
+            || !self
+                .kernel
+                .active_manifest(plugin)
+                .as_ref()
+                .is_some_and(agistack_runtime::session_module)
+            || (release.artifact != artifact
+                && release.previous_artifact.as_deref() != Some(artifact))
+        {
+            return Err(REVISION_CONFLICT.into());
+        }
+        Ok(guard)
     }
 
     pub fn patch_revision(&self) -> Result<u64, String> {
@@ -162,7 +314,7 @@ impl PluginManager {
     }
 
     pub(crate) fn publish_patch(&self, tx: PatchTransaction) -> Result<(), String> {
-        self.publish(tx, None)
+        self.publish(tx, None, None)
     }
 
     pub(crate) fn publish_patch_with(
@@ -170,13 +322,31 @@ impl PluginManager {
         tx: PatchTransaction,
         mut apply: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.publish(tx, Some(&mut apply))
+        self.publish(tx, Some(&mut apply), None)
+    }
+
+    pub(crate) fn publish_install_patch(
+        &self,
+        tx: PatchTransaction,
+        next: &InstalledVersionsLedger,
+    ) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(next).map_err(|_| SAVE_ERROR)?;
+        let mut save = || {
+            #[cfg(test)]
+            parallel_crash::interrupt(&self.profile_dir, "patch");
+            crate::agipkg::write_atomic(&self.ledger_path, &bytes)?;
+            #[cfg(test)]
+            parallel_crash::interrupt(&self.profile_dir, "ledger");
+            Ok(())
+        };
+        self.publish(tx, Some(&mut save), Some(&bytes))
     }
 
     fn publish(
         &self,
         tx: PatchTransaction,
         apply: Option<&mut dyn FnMut() -> Result<(), String>>,
+        install_ledger: Option<&[u8]>,
     ) -> Result<(), String> {
         let mut patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
         if patch.revision.checked_add(1) != Some(tx.next.revision)
@@ -193,8 +363,19 @@ impl PluginManager {
         // even when triggered by a pure lifecycle change.
         let needs_undo = apply.is_some() || (patch.revision == 0 && patch.original.is_some());
         if needs_undo {
-            ProfilePatchFile::write_bytes(&rollback, patch.original.as_deref().unwrap_or_default())
-                .map_err(|_| SAVE_ERROR)?;
+            let undo;
+            let backup = if let Some(ledger) = install_ledger {
+                undo = InstallUndo::encode(
+                    patch.original.as_deref(),
+                    &self.ledger_path,
+                    &bytes,
+                    ledger,
+                )?;
+                &undo[..]
+            } else {
+                patch.original.as_deref().unwrap_or_default()
+            };
+            ProfilePatchFile::write_bytes(&rollback, backup).map_err(|_| SAVE_ERROR)?;
         }
         if ProfilePatchFile::write_bytes(&self.patch_path, &bytes).is_err() {
             if needs_undo {
@@ -233,3 +414,9 @@ mod tests {
         assert!(lock_file(&path).is_ok());
     }
 }
+
+#[cfg(test)]
+mod install_tests;
+
+#[cfg(test)]
+pub(crate) mod parallel_crash;

@@ -20,8 +20,17 @@ pub const TOPIC: &str = "bot.acp.v1";
 #[derive(Clone, Copy)]
 pub struct AcpBridge;
 
+pub fn shared_factory() -> impl PluginFactory {
+    agistack_bot_bridge::shared_factory(AcpBridge)
+}
+
 impl PluginFactory for AcpBridge {
     fn manifest(&self) -> PluginManifestV2 {
+        let mut manifest = crate::manifest();
+        manifest.runtime.parallel = false;
+        manifest
+    }
+    fn guest_contract(&self) -> PluginManifestV2 {
         crate::manifest()
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {

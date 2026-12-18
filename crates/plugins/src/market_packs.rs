@@ -12,6 +12,7 @@ use crate::market::MarketPluginSummary;
 mod candidates;
 mod plan;
 use crate::task_queue::PluginTaskSnapshot;
+pub(crate) use plan::provides;
 
 fn official_key_id() -> Result<String, String> {
     let key = option_env!("AGISTACK_OFFICIAL_PUBLISHER_KEY")

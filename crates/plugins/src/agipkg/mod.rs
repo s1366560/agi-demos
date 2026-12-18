@@ -7,7 +7,7 @@ mod policy;
 pub mod publishers;
 mod signature;
 pub use policy::PackageTrust;
-pub(crate) use policy::{copy_source, extract, has_metadata, is_package};
+pub(crate) use policy::{copy_source, extract, has_metadata, is_package, unchanged};
 pub use publishers::{TrustedPublisherEntry, TrustedPublisherStore};
 
 use std::{collections::BTreeMap, path::Path};
@@ -114,6 +114,7 @@ fn normalize_map(bytes: &[u8], base: &str) -> Result<Vec<u8>, String> {
 
 fn validate_manifest(manifest: &PluginManifestV2, files: &Files) -> Result<(), String> {
     manifest.validate()?;
+    crate::program::validate(manifest, files)?;
     semver::Version::parse(&manifest.version).map_err(err)?;
     if manifest.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
         || manifest.runtime.kind == PluginRuntimeKind::NativeModule

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
 
 import { useSettingsDraft, type SaveSettings } from '@/host/useSettingsDraft';
@@ -82,7 +82,9 @@ export function SchemaSettingsRenderer({
 
   const { baseValue, draft, setDraft, rawJson, setRawJson, dirty, saving, verify, error, notice, submit, reconcile } =
     useSettingsDraft(pluginId, value, revision, !propsMap, onSave, patchRevision, onReload);
-  useEffect(() => registerCloseGuard?.(() => !saving && (!dirty || window.confirm(t('settings.leave')))),
+  // A denied save unmounts this editor. Remove its guard in that same commit
+  // so the replacement alert is never blocked by a discarded secret draft.
+  useLayoutEffect(() => registerCloseGuard?.(() => !saving && (!dirty || window.confirm(t('settings.leave')))),
     [registerCloseGuard, saving, dirty, t]);
 
   // Remember only the non-secret context in which a replacement was entered.

@@ -164,7 +164,7 @@ pub trait ScopedWsPort: Send + Sync {
 
 #[derive(Clone)]
 pub(crate) struct WsRouteEntry {
-    info: RegisteredRouteInfo,
+    pub(crate) info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: ScopedWsHandler,
 }
@@ -258,7 +258,9 @@ impl ScopedWsPort for HostWsRouteRegistry {
     fn match_ws(&self, plugin_id: &str, relative_path: &str) -> Option<MatchedWsRoute> {
         let req_parts = split_request_path(relative_path);
         let guard = self.entries.read().ok()?;
-        for entry in guard.iter() {
+        let previous = crate::event_bus::execution::ws_routes(&self.entries, plugin_id);
+        let entries = previous.as_deref().unwrap_or(&guard);
+        for entry in entries {
             if entry.info.plugin_id != plugin_id {
                 continue;
             }

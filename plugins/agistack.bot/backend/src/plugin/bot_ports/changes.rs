@@ -4,11 +4,9 @@ use agistack_plugin_sdk::native::{PrincipalContext, RuntimeResult, ScopedHostApi
 use serde_json::{json, Value};
 
 const ACP: &str = "bot.acp.v1";
-const PROVIDER: &str = "agistack.bot-acp";
 
 async fn endpoints(host: &ScopedHostApi, p: &PrincipalContext) -> RuntimeResult<Value> {
-    host.events_request_to(p, PROVIDER, ACP, json!({"action":"list"}))
-        .await
+    super::request(host, p, ACP, json!({"action":"list"})).await
 }
 
 fn verify(list: &Value, grant: &Value) -> RuntimeResult<()> {
@@ -122,14 +120,9 @@ async fn prepare_start(
                     .map_err(|_| SELECTION)?
                     .1
             } else {
-                host.events_request_to(
-                    p,
-                    "agistack.tools-workspace",
-                    ROOT,
-                    json!({"snapshot":true,"workspace":dir}),
-                )
-                .await
-                .map_err(|_| SNAPSHOT)?
+                super::request(host, p, ROOT, json!({"snapshot":true,"workspace":dir}))
+                    .await
+                    .map_err(|_| SNAPSHOT)?
             };
             let files = data["files"].take();
             if !files.is_array() {
@@ -166,7 +159,7 @@ pub async fn dispatch_acp(
             Err(code) => return Ok(json!({"execution":"not_started","code":code})),
         };
     }
-    let mut result = host.events_request_to(p, PROVIDER, ACP, input).await?;
+    let mut result = super::request(host, p, ACP, input).await?;
     // These fields belong exclusively to this adapter, never to the peer.
     if let Some(reply) = result.as_object_mut() {
         for key in ["execution", "code", "baseline"] {

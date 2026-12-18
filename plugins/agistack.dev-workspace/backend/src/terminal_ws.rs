@@ -91,7 +91,10 @@ async fn bridge<P: DesktopPort>(
                     };
                     let result = match serde_json::from_str::<TerminalClientFrame>(&raw) {
                         Ok(TerminalClientFrame::Input { data }) => tm.write_input(&tid, data.as_bytes()),
-                        Ok(TerminalClientFrame::Resize { cols, rows }) => tm.resize(&tid, cols, rows),
+                        Ok(TerminalClientFrame::Resize { cols, rows }) => {
+                            let Ok((cols,rows)) = crate::adapter::terminal_size(api,&session.principal,Some(cols),Some(rows)).await else { return; };
+                            tm.resize(&tid, cols, rows)
+                        },
                         Err(_) => continue,
                     };
                     if result.is_err() {

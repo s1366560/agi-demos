@@ -95,6 +95,13 @@ impl ScopedJournalPort for PgJournal {
     async fn compare_and_append(&self, k: JournalScope, b: JournalBatch) -> RuntimeResult<bool> {
         let mut tx = self.0.begin().await.map_err(failure)?;
         check(&k)?;
+        if let Some(ticket) = &b.publication {
+            let valid=sqlx::query_scalar::<_,i64>("SELECT rev FROM plugin_journal_state WHERE plugin_id=$1 AND tenant='' AND owner='' AND body=$2 FOR SHARE")
+                .bind(ticket.namespace()).bind(ticket.code()).fetch_optional(&mut *tx).await.map_err(failure)?;
+            if valid != Some(ticket.revision()) {
+                return Err(RuntimeError::Other("worker publication changed".into()));
+            }
+        }
         let q=if b.expected_revision==0 {
             sqlx::query("INSERT INTO plugin_journal_state(plugin_id,tenant,owner,rev,due,body) VALUES ($1,$2,$3,1,$4,$5)
                 ON CONFLICT(plugin_id,tenant,owner) DO NOTHING")

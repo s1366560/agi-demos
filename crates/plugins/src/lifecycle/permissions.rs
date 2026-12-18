@@ -87,7 +87,10 @@ impl PluginManager {
                         if was_active && revoking && expected_patch_revision.is_none() {
                             // Existing callers use revocation to disable capabilities
                             // even if the plugin cannot run with the reduced grant set.
-                            if let Err(save_error) = self.publish_patch(tx) {
+                            if let Err(save_error) = self
+                                .revoke_ui_leases(plugin_id)
+                                .and_then(|()| self.publish_patch(tx))
+                            {
                                 change.rollback().await;
                                 return Err(save_error);
                             }
@@ -114,7 +117,10 @@ impl PluginManager {
                         return Err(error);
                     }
                 }
-                if let Err(error) = self.publish_patch(tx) {
+                if let Err(error) = self
+                    .revoke_ui_leases(plugin_id)
+                    .and_then(|()| self.publish_patch(tx))
+                {
                     change.rollback().await;
                     return Err(error);
                 }

@@ -11,6 +11,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["in-host"]
 in-host = [
+    "agistack-memory-graph-contracts/core-conversions",
     "dep:agistack-core",
     "agistack-plugin-sdk/in-host",
     "agistack-agent-runtime-contracts/in-host",
@@ -31,4 +32,5 @@ serde_json = { version = "1" }
 uuid = { version = "1", features = ["v4"], optional = true }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 agistack-storage-sqlite = { version = "0.2.0", path = "../../../crates/storage-sqlite" }

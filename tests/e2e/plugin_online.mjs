@@ -83,6 +83,19 @@ test('live signed market installs defaults from GitHub Releases', {timeout:60000
         const result=await host.json('POST','/api/v1/p/agistack.agent-runtime/sessions/'+session_id+'/messages',{auth,json:{message}});
         assert.match(result.final_text,/public-market-round-trip/);
         child.diagnostic('Local echo turn completed through the installed Agent');
+        // Force a real download even when the public release is unchanged.
+        const panel = 'agistack.rightbar';
+        const control = '/api/v1/plugins/'+panel;
+        await host.json('POST',control+'/toggle',{auth,json:{enabled:false,cascade:false}});
+        const job = await host.json('POST',control+'/update',{auth,json:{force:true}});
+        const updated = await host.pollPluginTask(job.id,{auth,timeoutMs:90000});
+        assert.equal(updated.status,'done',updated.error);
+        const refreshed = await host.json('GET','/api/v1/plugins',{auth});
+        const row = refreshed.plugins.find(p=>p.id===panel);
+        assert.equal(row.version,releases.get(panel).version);
+        assert.equal(row.enabled,false);
+        assert.notEqual(row.state,'active');
+        child.diagnostic('Public market replacement preserved the disabled panel');
       } finally {
         await host?.stop();
         await dirs.cleanup();

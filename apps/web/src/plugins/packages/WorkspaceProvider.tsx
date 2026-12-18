@@ -1,27 +1,23 @@
 import { usePackageBindings } from './composition';
-import { activeSession } from '@agistack/agent-runtime-ui/scope';
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
-import { useMcpCommands } from '@agistack/mcp-ui/provider';
-import {
-  createFileClient, WorkspacePortsProvider, MountedWorkspaceProvider,
-  type WorkspacePorts,
-} from '@agistack/dev-workspace-ui/runtime';
+import type { createFileClient, WorkspacePorts } from '@agistack/dev-workspace-ui/runtime';
 import type { ClientPluginProviderProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { AgiStackTerminalWsClient } from '@/services/httpBase';
+
+const noSession = () => () => {};
 
 export function WorkspaceBindings({ sdk, children, files }: {
   sdk: PluginUiSdk;
   children: ReactNode;
   files?: ReturnType<typeof createFileClient>;
 }) {
-  const bindings = usePackageBindings();
-  const useCommands = bindings.mcp?.useMcpCommands ?? useMcpCommands;
-  const mcp = useCommands();
-  const Ports = bindings.workspace?.WorkspacePortsProvider ?? WorkspacePortsProvider;
-  const createFiles = bindings.workspace?.createFileClient ?? createFileClient;
+  const { workspace, agent, mcp: commands } = usePackageBindings();
+  if (!workspace) return children;
+  const mcp = commands?.useMcpCommands() ?? null;
+  const { WorkspacePortsProvider: Ports, createFileClient: createFiles } = workspace;
   const desktop = window.agistackDesktop;
-  const source = bindings.agent?.activeSession ?? activeSession;
-  const summary = useSyncExternalStore(source.subscribe, () => source.getWorkspaceSummary?.());
+  const source = agent?.activeSession;
+  const summary = useSyncExternalStore(source?.subscribe ?? noSession, () => source?.getWorkspaceSummary?.());
   const client = useMemo(() => files ?? createFiles(sdk), [files,createFiles,sdk]);
   const ports = useMemo<WorkspacePorts>(() => ({
     mcp, files: client,
@@ -44,12 +40,13 @@ export function WorkspaceBindings({ sdk, children, files }: {
 }
 
 export function WorkspaceProvider(props: ClientPluginProviderProps) {
-  const Provider = usePackageBindings().workspace?.MountedWorkspaceProvider ?? MountedWorkspaceProvider;
+  const Provider = usePackageBindings().workspace?.MountedWorkspaceProvider;
   const bridge = window.agistackDesktop;
   const desktop = useMemo(() => bridge && ({
     onWorkspacePicked: bridge.onWorkspacePicked,
     onFoldersAdded: bridge.onFoldersAdded,
   }), [bridge]);
+  if (!Provider) return props.children;
   return <Provider {...props} desktop={desktop}>
     <WorkspaceBindings sdk={props.sdk}>{props.children}</WorkspaceBindings>
   </Provider>;

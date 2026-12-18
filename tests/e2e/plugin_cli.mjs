@@ -82,6 +82,22 @@ test('external templates reproduce, sign and serve working guest routes', async 
   }
 });
 
+test('check and pack reject a string-valued MCP readiness flag', async t => {
+  const { cwd, cli } = await project(t);
+  const id = 'demo.readiness';
+  await cli('init', id, '--template', 'mcp-bundle');
+  const file = path.join(cwd, id, 'agistack-plugin.toml');
+  const source = await readFile(file, 'utf8');
+  const flag = value => source.replace('enabled = false', 'enabled = true\nrequired = ' + value);
+  await writeFile(file, flag('"true"'));
+  const expected = /manifest schema mismatch at \/runtime\/mcp_servers\/0\/required/;
+  await assert.rejects(cli('check', id, '--strict'), expected);
+  await assert.rejects(cli('pack', id, '--out-dir', 'dist'), expected);
+  await writeFile(file, flag('true'));
+  await cli('check', id, '--strict');
+  await cli('pack', id, '--out-dir', 'dist');
+});
+
 test('check and pack reject an unsupported WebSocket before installation', async t => {
   const { cwd, cli } = await project(t);
   const id = 'demo.unsupported';

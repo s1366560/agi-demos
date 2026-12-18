@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {join} from 'node:path';
+import {copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
 import {signedPackages} from './lib/signed_packages.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {assertBinaryExists,waitUntil} from './lib/env.mjs';
-import {extractToolResultText, findToolResults, findEventsByType, startCloudWithSuperadmin, provisionTenantActors} from './lib/scenario_helpers.mjs';
+import {extractToolResultText, findToolResults, findEventsByType, installLocalPluginAndWait, startCloudWithSuperadmin, provisionTenantActors} from './lib/scenario_helpers.mjs';
 
 const api = '/api/v1/p/agistack.';
 const bot = api + 'bot';
@@ -95,7 +95,9 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   const approved = await post(plan + '/plan/approve',decision);
   assert.equal(approved.plan.status,'approved');
   assert.equal(approved.turn.reason,'completed');
-  assert.equal((await host.request('POST',plan+'/plan/approve',{json:decision})).status,409);
+  assert.ok(approved.receipt.operation_id);
+  assert.deepEqual((await post(plan+'/plan/approve',decision)).receipt,approved.receipt);
+  assert.equal((await host.request('POST',plan+'/plan/approve',{json:{...decision,approve:false}})).status,409);
 
   await post(workflows, {id:'nested',name:'Nested approvals',steps:[
     {kind:'parallel',id:'outer',branches:[
@@ -202,7 +204,9 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   const resumed = await post(workflows+'/nested/run',request);
   assert.equal(resumed.status, 'completed');
   assert.equal(resumed.steps.at(-1).output,'Unblocked');
-  assert.equal((await host.request('POST',workflows+'/nested/run',{json:request})).status,409);
+  assert.deepEqual(await post(workflows+'/nested/run',request),resumed);
+  const opposite = {session_id:sid,decision:{...request.decision,approve:false}};
+  assert.equal((await host.request('POST',workflows+'/nested/run',{json:opposite})).status,409);
   assert.equal((await get(schedules+'?scope='+sid)).find(item => item.id === scheduled.id)?.active,false);
 
   await t.test('Bot journals belong to one user, including within the same Cloud tenant',async child => {
@@ -227,4 +231,106 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
       assert.equal((await cloud.request('GET',path,{auth:actors.owner.auth})).status,403,path);
     }
   });
+});
+
+// Recompile the current guest against its next patch manifest in isolation.
+// The signed package and the manifest embedded by the SDK must agree.
+function nextWorkflowPackage(kit) {
+  const source = resolve('plugins','agistack.workflows');
+  const copy = join(kit.stage,'next-workflows');
+  for (const part of ['backend','locale']) {
+    cpSync(join(source,part),join(copy,part),{recursive:true,filter:path=>!path.endsWith('/target')});
+  }
+  mkdirSync(join(copy,'ui'),{recursive:true});
+  cpSync(join(source,'ui','src'),join(copy,'ui','src'),{recursive:true});
+  symlinkSync(join(source,'ui','node_modules'),join(copy,'ui','node_modules'),'dir');
+  const file = 'agistack-plugin.toml';
+  const manifest = readFileSync(join(source,file),'utf8');
+  const [,minor,patch] = manifest.match(/^version = "(\d+\.\d+)\.(\d+)"$/m);
+  const version = minor+'.'+(Number(patch)+1);
+  writeFileSync(join(copy,file),manifest.replace(/^version = ".*"$/m,'version = "'+version+'"'));
+  const cargo = join(copy,'backend','Cargo.toml');
+  writeFileSync(cargo,readFileSync(cargo,'utf8').replace(/path = "([^"]+)"/g,
+    (_,path)=>'path = '+JSON.stringify(resolve(source,'backend',path))));
+  copyFileSync('Cargo.lock',join(copy,'backend','Cargo.lock'));
+  return {version,archive:kit.pack('workflows',copy)};
+}
+
+test('workflow approvals at ranks 50/51/100/101 survive reactivation and signed upgrades', async t => {
+  const kit = signedPackages();
+  const options = {...kit.options,skipDefaultPlugins:true};
+  const control = '/api/v1/plugins/agistack.workflows';
+  const feed = join(kit.stage,'current.agipkg');
+  const route = workflows+'/history/run';
+  let host;
+  t.after(async () => { await host?.stop({keepDirs:true}); kit.cleanup(); });
+  host = await startHost(options);
+  await kit.install(host,['agent-runtime']);
+  copyFileSync(kit.pack('workflows'),feed);
+  const installed = await installLocalPluginAndWait(host,feed,{acceptRisk:false});
+  assert.equal(installed.status,'done',installed.error);
+  const post = (path,json) => host.json('POST',path,{json});
+  const {session_id:sid} = await host.createSession({title:'Waiting for approval'});
+  const {session_id:other} = await host.createSession({title:'Other session'});
+  const phases = ['live','reboot','toggle','reinstall','upgrade'];
+  await post(workflows,{id:'history',name:'History',steps:phases.map(id=>({
+    kind:'approval_gate',id,prompt:'Confirm '+id+'?',
+  }))});
+  await post(workflows,{id:'noise',name:'Completed elsewhere',steps:[]});
+  const checkpoints = new Map();
+  for (let rank=101;rank>0;rank--) {
+    if ([50,51,100,101].includes(rank)) {
+      checkpoints.set(rank,await post(route,{session_id:sid}));
+    } else {
+      const run = await post(workflows+'/noise/run',{session_id:other});
+      assert.equal(run.status,'completed');
+    }
+  }
+  const db = new DatabaseSync(join(options.dataDir,'agistack.db'),{readOnly:true});
+  try {
+    const rows = db.prepare('SELECT run_id FROM workflow_runs ORDER BY created_at_ms DESC, rowid DESC').all();
+    assert.equal(rows.length,101);
+    for (const [rank,run] of checkpoints) assert.equal(rows[rank-1].run_id,run.run_id);
+  } finally {
+    db.close();
+  }
+
+  const replay = [];
+  for (const phase of phases) {
+    if (phase==='reboot') {
+      await host.stop({keepDirs:true});
+      host = await startHost(options);
+    } else if (phase==='toggle') {
+      for (const enabled of [false,true]) {
+        assert.equal((await post(control+'/toggle',{enabled,cascade:false})).enabled,enabled);
+      }
+    } else if (phase==='reinstall' || phase==='upgrade') {
+      const next = phase==='upgrade' ? nextWorkflowPackage(kit) : null;
+      if (next) copyFileSync(next.archive,feed);
+      const job = await post(control+'/update',{force:!next});
+      const result = await host.pollPluginTask(job.id);
+      assert.equal(result.status,'done',result.error);
+      if (next) {
+        const {plugins} = await host.json('GET','/api/v1/plugins');
+        assert.equal(plugins.find(p=>p.id==='agistack.workflows').version,next.version);
+      }
+    }
+    for (const [rank,run] of checkpoints) {
+      const gate = run.steps.at(-1);
+      assert.equal(gate.step_id,phase);
+      const decision = {run_id:run.run_id,approval_call_id:JSON.parse(gate.output).approval_call_id,approve:true};
+      const request = {session_id:sid,decision};
+      const wrong = {session_id:other,decision};
+      assert.equal((await host.request('POST',route,{json:wrong})).status,409);
+      const resumed = await post(route,request);
+      assert.equal(resumed.status,phase==='upgrade'?'completed':'awaiting_approval');
+      assert.deepEqual(await post(route,request),resumed);
+      assert.equal((await host.request('POST',route,{json:wrong})).status,409);
+      replay.push([request,resumed]);
+      checkpoints.set(rank,resumed);
+    }
+  }
+  await host.stop({keepDirs:true});
+  host = await startHost(options);
+  for (const [request,result] of replay) assert.deepEqual(await post(route,request),result);
 });

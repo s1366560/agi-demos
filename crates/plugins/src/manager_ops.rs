@@ -164,7 +164,13 @@ impl PluginManager {
         let mut result =
             self.inspect_from_manifest(&manifest, readme, entry_check, version.is_some(), version);
         result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
-        result.package_sha256 = Some(trust.binding(dir)?);
+        let binding = trust.binding(dir)?;
+        if result.installed && result.entries_valid {
+            result.ui_module_migration = self.ui_module_migration(&manifest, &trust, &binding);
+            result.session_document_migration =
+                self.session_document_migration(&manifest, &trust, &binding);
+        }
+        result.package_sha256 = Some(binding);
         result.signer_key_id = trust.signer_key_id;
         result.trusted = trust.trusted;
         Ok(result)
@@ -208,6 +214,8 @@ impl PluginManager {
             (Vec::new(), Vec::new())
         };
         PluginInspectResult {
+            session_document_migration: None,
+            ui_module_migration: None,
             trusted: false,
             requires_publisher_trust: false,
             signer_key_id: None,

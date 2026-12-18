@@ -2,6 +2,9 @@
 //! strict validation, concurrent two-session `WorkspaceToolsPlugin` workspace isolation
 //! + read-before-write CAS, and `McpClientPlugin` dynamic annotations + media round-trip.
 
+mod cloud;
+mod schedules;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -125,6 +125,7 @@ impl CuaProviderRegistry {
 
 /// Native `--helper-bin` stdio JSON-RPC provider bridging `CuaClient` to the DSH protocol.
 pub struct HelperCuaProvider {
+    input: tokio::sync::Mutex<()>,
     name: String,
     platform: String,
     helper_bin: Option<String>,
@@ -142,6 +143,7 @@ impl HelperCuaProvider {
         }
         .to_string();
         Self {
+            input: tokio::sync::Mutex::new(()),
             name,
             platform,
             helper_bin,
@@ -249,6 +251,15 @@ impl CuaProvider for HelperCuaProvider {
     }
 
     async fn dispatch(&self, session_id: &str, req: &DshCuaRequest) -> Result<Value, DshCuaError> {
+        // Different sessions and plugin revisions can share one device.
+        // Keep independent reads concurrent while serializing physical input.
+        let _device = if crate::method_is_mutating(&req.method) {
+            let guard = self.input.lock().await;
+            self.client.wait_for_retired_helper().await;
+            Some(guard)
+        } else {
+            None
+        };
         let use_sys = req
             .params
             .get("useSystemInput")

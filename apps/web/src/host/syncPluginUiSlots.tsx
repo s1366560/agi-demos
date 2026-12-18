@@ -1,11 +1,19 @@
-import { useId, useMemo, type ComponentType, type ReactNode } from 'react';
-import { PluginSdkProvider, usePluginSdk, type PluginSlotProps } from '@agistack/plugin-ui-sdk';
+import { PanelProviders } from '@/plugins/packages/PanelProviders';
+import { PluginSurface } from './PluginSurface';
+import { lookupMessage } from '@/plugins/packages/translations';
+import { Fragment, useId, useMemo, type ComponentType, type ReactNode } from 'react';
+import { PluginSdkProvider, usePluginSdk, type PluginSlotProps, type ClientUiContributions } from '@agistack/plugin-ui-sdk';
+import type { RightbarLayoutProps } from '@agistack/plugin-ui-sdk';
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
 import type { UiSlotContributionDto } from '@/generated/UiSlotContributionDto';
 import { clientPluginRegistry, type PluginUiSdk } from './PluginUiSdk';
 import { defaultSlotRegistry, SlotHost, SlotSessionProvider, type SlotRegistry, type SlotContext } from '@/slots/SlotRegistry';
 import { isAllowedPluginAssetUrl } from '@/services/httpBase';
 import { isAllowedPluginModuleUrl, type ModuleLoader } from './clientBootGraph';
+import { useSessionPackage } from './SessionPackage';
+import { LeasedSurface } from './LeasedSurface';
+import { boundSlot, isPanelLayout, leasedPanel, usePanelLease, type SdkFactory } from './rightbar/panelLeases';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import { useClientModule } from './useClientModule';
 import { SandboxIframeHost } from './SandboxIframeHost';
 
@@ -14,7 +22,9 @@ type Slot = UiAssemblySlotDto | Legacy;
 type Dispose = () => void;
 const registries = new WeakMap<SlotRegistry, Map<string, Dispose>>();
 
-function SlotModule({ item, context, props, next, children, load }: {
+function SlotModule({ item, context, props, next, children, load, lease, session }: {
+  session?: boolean;
+  lease?: UiLeaseDto;
   item: UiAssemblySlotDto;
   context: SlotContext;
   props: unknown;
@@ -40,7 +50,16 @@ function SlotModule({ item, context, props, next, children, load }: {
       ),
     };
   }, [context, sdk.pluginId, mount]);
-  const state = useClientModule(item.plugin_id, item.module_url!, item.export_name ?? 'default', load);
+  const state = useClientModule(item.plugin_id, item.module_url!, item.export_name ?? 'default',
+    load, undefined, lease?.generation, lease, !session && !isPanelLayout(item.slot));
+  const ui = (state?.exports as { agistackUi?: ClientUiContributions } | undefined)?.agistackUi;
+  const messages = state?.messages;
+  const scoped = useMemo<PluginUiSdk>(() => {
+    if (!messages) return sdk;
+    const translate: PluginUiSdk['ui']['translate'] = (key, params) =>
+      lookupMessage(messages, sdk.scope.getSnapshot().locale, key, params) ?? sdk.ui.translate(key, params);
+    return { ...sdk, ui: { ...sdk.ui, translate } };
+  }, [sdk, messages]);
   if (state?.error) return <>
     {children ?? next?.()}
     <button className="btn ghost sm" type="button" onClick={state.retry} title={item.title}>
@@ -51,8 +70,65 @@ function SlotModule({ item, context, props, next, children, load }: {
   const Component = state.component as ComponentType<PluginSlotProps<unknown>>;
   const target = item.action_view;
   const open = target?.startsWith(sdk.pluginId + ':') ? () => sdk.ui.navigate(target) : undefined;
-  return <Component {...context} {...local} sdk={sdk} props={props} open={open}
-    config={state.config} next={next}>{children}</Component>;
+  const render = (portalTarget?: HTMLElement) => <PluginSurface messages={messages}><Component {...context} {...local} sdk={scoped} props={props}
+    open={open} portalTarget={portalTarget} config={state.config} next={next}>{children}</Component></PluginSurface>;
+  if (!lease || session) return render();
+  const Provider = ui?.provider ?? Fragment;
+  // A window has one layout. Its dock and overlay render into shell-owned
+  // mounts, while each nested tab gets a private stylesheet and portal.
+  if (isPanelLayout(item.slot)) return <PluginSdkProvider sdk={scoped}>
+    <Provider>{render()}</Provider>
+  </PluginSdkProvider>;
+  return <PluginSdkProvider sdk={scoped}>
+    <LeasedSurface id={item.plugin_id} styles={state.styles}>
+      {target => <PanelProviders sdk={scoped} loaded={state}>
+        <Provider>{render(target)}</Provider>
+      </PanelProviders>}
+    </LeasedSurface>
+  </PluginSdkProvider>;
+}
+
+function SessionSlot({item,props,context,load}: {
+  item:UiAssemblySlotDto; props:unknown; context:SlotContext; load?:ModuleLoader;
+}) {
+  const version = useSessionPackage(item.plugin_id);
+  if (!version || version.session !== context.sessionId) return null;
+  const bound = version.lease ? boundSlot(version.lease,item) : !context.sessionId && item;
+  if (!bound) return null;
+  return <PluginSdkProvider sdk={version.sdk} sessionId={context.sessionId}>
+    <SlotModule key={version.lease?.lease_id} item={bound} props={props} context={context}
+      load={load} lease={version.lease} session />
+  </PluginSdkProvider>;
+}
+
+function BoundTab({ item, context, props, makeSdk, load }: {
+  item: UiAssemblySlotDto; context: SlotContext; props: unknown; makeSdk: SdkFactory; load?: ModuleLoader;
+}) {
+  const layout = isPanelLayout(item.slot);
+  const tab = layout ? 'layout' : (props as {id?: unknown} | undefined)?.id;
+  const { current, retry } = usePanelLease(item, layout ? null : context.sessionId, typeof tab === 'string' ? tab : '', makeSdk);
+  if (!current) return null;
+  if (typeof current === 'string') {
+    if (item.slot === 'workspace.bottom') return null;
+    const { translate } = makeSdk(item.plugin_id).ui;
+    const replace = current === 'layout-missing' && item.slot === 'workspace.rightbar'
+      ? (props as RightbarLayoutProps).usePublishedLayout : undefined;
+    const buttons = <>
+      <button className="btn ghost sm" type="button" onClick={retry}>{translate('auth.retry')}</button>
+      {replace && <button className="btn sm" type="button" data-testid="recover-panel-layout"
+        onClick={() => void replace().catch(retry)}>{translate('rightbar.usePublished')}</button>}
+    </>;
+    return !layout ? buttons : <div role="status" style={{
+      position:'fixed', right:16, bottom:16, zIndex:44, display:'flex', alignItems:'center', gap:8,
+      padding:8, background:'var(--bg-surface)', border:'1px solid var(--border-hairline)', borderRadius:8,
+    }}>{buttons}</div>;
+  }
+  const { lease, sdk } = current;
+  const bound = boundSlot(lease, item);
+  if (!bound) return null;
+  return <PluginSdkProvider sdk={sdk} sessionId={context.sessionId}>
+    <SlotModule key={lease.lease_id} item={bound} props={props} context={context} load={load} lease={lease} />
+  </PluginSdkProvider>;
 }
 
 /** Keep assembly fields intact. Legacy overview items can only contribute buttons and cards. */
@@ -60,9 +136,11 @@ export function syncPluginUiSlots(
   registry: SlotRegistry,
   slots: readonly Slot[],
   onOpenPlugins?: (targetView?: string) => void,
-  makeSdk?: (pluginId: string) => PluginUiSdk,
+  makeSdk?: SdkFactory,
   load?: ModuleLoader,
   generations?: Record<string, string>,
+  parallel?: readonly string[],
+  sessions?: readonly string[],
 ): void {
   const active = registries.get(registry) ?? new Map<string, Dispose>();
   registries.set(registry, active);
@@ -84,17 +162,20 @@ export function syncPluginUiSlots(
             full.asset_url.split('?')[0] !== `/api/v1/plugins/${owner}/assets/${full.entry}`) continue;
       } else continue;
     } else if (owner && item.slot === 'header.actions' && !target) continue;
+    const leased = full && leasedPanel(full, parallel);
     nextKeys.add(key);
     const previous = active.get(key);
     active.set(key, registry.register<unknown>(item.slot, {
       id: 'plugin-slot:' + scopedId,
       pluginId: owner,
       order: item.order,
-      rev: (owner && generations?.[owner]) || (full?.module_url ?? full?.asset_url)?.split('?rev=')[1],
+      rev: leased ? 'leased' : (owner && generations?.[owner]) || (full?.module_url ?? full?.asset_url)?.split('?rev=')[1],
       matchKey: full?.match_key ?? undefined,
       scope: full?.scope,
       render: (props, next, children, context) => {
         if (full?.entry && owner && makeSdk && context) {
+          if (sessions?.includes(owner)) return <SessionSlot item={full} context={context} props={props} load={load} />;
+          if (leased) return <BoundTab item={full} context={context} props={props} makeSdk={makeSdk} load={load} />;
           const sdk = makeSdk(owner);
           if (sdk.pluginId !== owner) throw Error('Slot owner mismatch');
           if (full.renderer === 'sandbox_iframe') {

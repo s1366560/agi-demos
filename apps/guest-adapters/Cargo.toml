@@ -1,0 +1,60 @@
+[package]
+name = "agistack-guest-adapters"
+description = "Selectable native continuations for signed guests"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+current = ["cua", "cloud-edge", "cloud-sandbox", "agent-runtime", "dev-workspace", "llm-router", "mcp", "memory-graph", "ptc-wasm", "skills-rules", "tools-workspace", "bot", "bot-acp", "bot-agent-bridge", "orchestration", "workflows"]
+agent-runtime = ["dep:agistack-agent-runtime", "dep:agistack-dev-workspace"]
+dev-workspace = ["dep:agistack-dev-workspace"]
+llm-router = ["dep:agistack-llm-router"]
+mcp = ["dep:agistack-mcp-plugin"]
+memory-graph = ["dep:agistack-memory-graph-plugin"]
+ptc-wasm = ["dep:agistack-ptc-wasm-plugin"]
+skills-rules = ["dep:agistack-skills-rules-plugin", "dep:agistack-dev-workspace"]
+tools-workspace = ["dep:agistack-tools-workspace", "dep:agistack-dev-workspace"]
+bot = ["dep:agistack-bot"]
+bot-acp = ["dep:agistack-bot-acp"]
+bot-agent-bridge = ["dep:agistack-bot-agent-bridge"]
+orchestration = ["dep:agistack-orchestration-plugin"]
+workflows = ["dep:agistack-workflows-plugin", "dep:agistack-dev-workspace"]
+legacy-plans = ["dep:agistack-plan-todo"]
+
+cua = ["dep:agistack-cua-plugin"]
+cloud-edge = ["dep:agistack-cloud-edge"]
+cloud-sandbox = ["dep:agistack-cloud-sandbox"]
+
+[dependencies]
+agistack-cua-plugin = { path = "../../plugins/agistack.cua/backend", features = ["in-host"], optional = true }
+agistack-cloud-edge = { path = "../../plugins/agistack.cloud-edge/backend", features = ["in-host"], optional = true }
+agistack-cloud-sandbox = { path = "../../plugins/agistack.cloud-sandbox/backend", features = ["in-host"], optional = true }
+agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"], optional = true }
+agistack-dev-workspace = { path = "../../plugins/agistack.dev-workspace/backend", features = ["in-host"], optional = true }
+agistack-llm-router = { path = "../../plugins/agistack.llm-router/backend", features = ["in-host"], optional = true }
+agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"], optional = true }
+agistack-memory-graph-plugin = { path = "../../plugins/agistack.memory-graph/backend", features = ["in-host"], optional = true }
+agistack-ptc-wasm-plugin = { path = "../../plugins/agistack.ptc-wasm/backend", features = ["in-host"], optional = true }
+agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"], optional = true }
+agistack-tools-workspace = { path = "../../plugins/agistack.tools-workspace/backend", features = ["in-host"], optional = true }
+agistack-bot = { path = "../../plugins/agistack.bot/backend", features = ["in-host"], optional = true }
+agistack-bot-acp = { path = "../../plugins/agistack.bot-acp/backend", features = ["in-host"], optional = true }
+agistack-bot-agent-bridge = { path = "../../plugins/agistack.bot-agent-bridge/backend", features = ["in-host"], optional = true }
+agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"], optional = true }
+agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", features = ["in-host"], optional = true }
+agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"], optional = true }
+agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts", features = ["core-conversions"] }
+agistack-workspace-policy = { path = "../../crates/workspace-policy" }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
+agistack-core = { path = "../../crates/core" }
+agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }
+agistack-harness = { path = "../../crates/harness" }
+agistack-llm = { path = "../../crates/llm" }
+agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
+agistack-runtime = { path = "../../crates/runtime" }
+agistack-sandbox-docker = { path = "../../crates/sandbox-docker" }
+async-trait.workspace = true
+tokio.workspace = true

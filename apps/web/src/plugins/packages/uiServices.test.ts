@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CapabilitiesStatusDto } from '@/generated/CapabilitiesStatusDto';
+import { activeSession } from '@agistack/agent-runtime-ui/scope';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 import { createPluginUiSdk, disposePluginUiSdk } from '@/host/PluginUiSdk';
 
@@ -10,6 +11,7 @@ const cua = 'agistack.cua';
 
 function scoped(owner: string, active: string[]) {
   return createPluginUiSdk(owner, {
+    sources: { session: activeSession },
     getActivePlugins: () => active, navigate: vi.fn(), notify: vi.fn(),
     getPrincipal: () => ({
       tenant_id: 'tenant', user_id: 'user', email: '', role: 'member', auth_method: 'jwt',
@@ -59,4 +61,15 @@ it.each(['memory.distill', 'capabilities.status'])('cancels %s and denies new ca
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   await expect(sdk.commands.execute(command)).rejects.toThrow('Command unavailable');
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('cannot see a session or open a file without the mounted package sources', () => {
+  useSessionStore.getState().setActiveSession('private');
+  const sdk = createPluginUiSdk('agistack.plan-todo', {
+    getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
+    readNavigation: () => ({ sessionId: 'private', nav: {} as never }),
+    getActivePlugins: () => ['agistack.plan-todo', 'agistack.dev-workspace'],
+  });
+  expect(sdk.scope.getSnapshot().sessionId).toBeNull();
+  expect(sdk.commands.available('workspace.openFile')).toBe(false);
 });

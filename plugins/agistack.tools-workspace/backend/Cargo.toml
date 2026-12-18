@@ -32,6 +32,7 @@ in-host = [
 test-support = ["in-host"]
 
 [dependencies]
+agistack-tools-workspace-contracts = { path = "../contracts", version = "0.2.0" }
 agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
 agistack-bot-contracts = { version = "0.2.0", path = "../../agistack.bot/contracts", features = ["in-host"], optional = true }
 agistack-bot-protocol = { version = "0.2.0", path = "../../../crates/bot-protocol", optional = true }

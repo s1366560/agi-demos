@@ -192,6 +192,9 @@ impl Runtime {
                 && m.text.len() <= 65536,
             "invalid message",
         )?;
+        // Preserve the original wire digest. A replay is resolved by the
+        // receipt first, even if the current package no longer accepts it.
+        let route = self.ports.route(c, &m.conversation_id).await;
         let once = self.prepare_once(c, &m).await;
         let digest = format!(
             "{:x}",
@@ -208,22 +211,23 @@ impl Runtime {
                     !a.events.iter().any(|e| e.message_id == m.message_id),
                     "message id conflict",
                 )?;
-                let (owner, members) =
-                    if let Some(room_id) = m.conversation_id.strip_prefix("room:") {
+                let (kind, target) = route.as_ref().map_err(Clone::clone)?;
+                check(
+                    !target.is_empty() && format!("{kind}:{target}") == m.conversation_id,
+                    "invalid conversation",
+                )?;
+                let (owner, members) = match kind.as_str() {
+                    "room" => {
                         let r = a
                             .rooms
-                            .get(room_id)
+                            .get(target)
                             .filter(|r| !r.archived)
                             .ok_or("unknown room")?;
-                        (&r.host_id[..], r.members.clone())
-                    } else {
-                        (
-                            m.conversation_id
-                                .strip_prefix("bot:")
-                                .ok_or("invalid conversation")?,
-                            vec![],
-                        )
-                    };
+                        (r.host_id.as_str(), r.members.clone())
+                    }
+                    "bot" => (target.as_str(), vec![]),
+                    _ => return Err("invalid conversation".into()),
+                };
                 let config = a.active(owner)?.clone();
                 let mentions = m.mentions.clone().unwrap_or_default();
                 // Replay accepted legacy messages above, but never mix a new

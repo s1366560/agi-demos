@@ -1,4 +1,5 @@
 import { sharedModules } from '@agistack/plugin-bundler/shared';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { ClientBootGraphDto } from '@/generated/ClientBootGraphDto';
 import { API_BASE, onHostAuthTokenChange, requestJson } from '@/services/httpBase';
 
@@ -26,12 +27,21 @@ const MODULE = /^modules\/([0-9a-f]{64})\/(.+)$/;
 const ASSET = /^assets\/([^?]+)(?:\?rev=([0-9a-f]{64}))?$/;
 const BASE = API_BASE + '/plugins/';
 
-function parseEntry(url: string, id: string) {
-  const base = BASE + id + '/';
+function leasePath(lease?: string) {
+  if (lease === undefined) return '';
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(lease)) {
+    throw Error('Invalid UI lease');
+  }
+  return 'leases/' + lease + '/';
+}
+
+function parseEntry(url: string, id: string, lease?: string) {
+  const base = BASE + id + '/' + leasePath(lease);
   if (!ID.test(id) || !url?.startsWith(base) || /[\s%#\\\x00-\x1f\x7f]/.test(url) || url.includes('..')) return;
   const path = url.slice(base.length);
   const module = MODULE.exec(path);
   if (module && JS.test(module[2])) return { path: module[2], rev: module[1] };
+  if (lease) return;
   const legacy = ASSET.exec(path);
   if (legacy && JS.test(legacy[1])) return { path: legacy[1], rev: legacy[2] };
 }
@@ -40,21 +50,21 @@ export function isAllowedPluginModuleUrl(url: string, expectedPluginId: string):
   return !!parseEntry(url, expectedPluginId);
 }
 
-const prefix = (row: BootPlugin) => BASE + row.plugin_id + '/modules/' + row.rev + '/';
-function validate(row: BootPlugin) {
+const prefix = (row: BootPlugin, lease?: string) => BASE + row.plugin_id + '/' + leasePath(lease) + 'modules/' + row.rev + '/';
+function validate(row: BootPlugin, lease?: string) {
   if (!ID.test(row.plugin_id) || !SHA.test(row.rev) || !Array.isArray(row.entries) || !row.entries.length ||
-      !row.entries.every(url => typeof url === 'string' && url.startsWith(prefix(row)) &&
-        isAllowedPluginModuleUrl(url, row.plugin_id))) throw Error('Invalid plugin module binding');
+      !row.entries.every(url => typeof url === 'string' && url.startsWith(prefix(row, lease)) &&
+        parseEntry(url, row.plugin_id, lease))) throw Error('Invalid plugin module binding');
 }
 
-export function resolveClientEntry(graph: ClientBootGraphDto, id: string, url: string) {
-  const asset = parseEntry(url, id);
+export function resolveClientEntry(graph: ClientBootGraphDto, id: string, url: string, lease?: string) {
+  const asset = parseEntry(url, id, lease);
   if (!asset) throw Error('Blocked untrusted plugin module URL');
   const plugins = new Map(graph.plugins.map(p => [p.plugin_id, p]));
   if (plugins.size !== graph.plugins.length) throw Error('Duplicate plugin in boot graph');
   const plugin = plugins.get(id);
   if (!plugin || (asset.rev && asset.rev !== plugin.rev) ||
-      !plugin.entries.includes(prefix(plugin) + asset.path)) {
+      !plugin.entries.includes(prefix(plugin, lease) + asset.path)) {
     throw Error('Plugin entry is stale or unauthorized');
   }
   const visiting = new Set<string>();
@@ -63,28 +73,28 @@ export function resolveClientEntry(graph: ClientBootGraphDto, id: string, url: s
   function visit(row: BootPlugin) {
     if (ordered.has(row.plugin_id)) return;
     if (visiting.has(row.plugin_id)) throw Error('Cyclic plugin module dependencies');
-    validate(row);
+    validate(row, lease);
     visiting.add(row.plugin_id);
     for (const dep of row.external_imports) {
       if (sharedModules.includes(dep)) continue;
       const target = plugins.get(dep);
       if (!target) throw Error('Missing authorized dependency');
       visit(target);
-      (scopes[prefix(row)] ??= Object.create(null))[dep] = target.entries[0];
+      (scopes[prefix(row, lease)] ??= Object.create(null))[dep] = target.entries[0];
     }
     visiting.delete(row.plugin_id);
     ordered.set(row.plugin_id, row);
   }
   visit(plugin);
-  return { plugin, url: prefix(plugin) + asset.path, scopes, ordered: [...ordered.values()] };
+  return { plugin, url: prefix(plugin, lease) + asset.path, scopes, ordered: [...ordered.values()] };
 }
 
-export function comboUrls(plugins: readonly BootPlugin[]): string[] {
-  const base = BASE + 'combo.mjs?entries=';
+export function comboUrls(plugins: readonly BootPlugin[], lease?: string): string[] {
+  const base = BASE + leasePath(lease) + 'combo.mjs?entries=';
   const urls: string[] = [];
   let current = '';
   for (const row of plugins) {
-    validate(row);
+    validate(row, lease);
     const key = row.plugin_id + '@' + row.rev;
     if (base.length + current.length + key.length + 1 > 3072) {
       urls.push(base + current);
@@ -132,19 +142,19 @@ function issueTicket() {
   return pendingGraph;
 }
 
-export async function loadClientEntry(id: string, url: string, load = nativeImport, signal?: AbortSignal) {
-  if (!isAllowedPluginModuleUrl(url, id)) throw Error('Blocked untrusted plugin module URL');
+export async function loadClientEntry(id: string, url: string, load = nativeImport, signal?: AbortSignal, lease?: UiLeaseDto) {
+  if ((lease && lease.plugin_id !== id) || !parseEntry(url, id, lease?.lease_id)) throw Error('Blocked untrusted plugin module URL');
   const account = identity;
   const check = () => {
     signal?.throwIfAborted();
     if (identity !== account) throw new DOMException('Account changed', 'AbortError');
   };
-  const graph = await issueTicket();
+  const graph = lease?.graph ?? await issueTicket();
   check();
-  const plan = resolveClientEntry(graph, id, url);
+  const plan = resolveClientEntry(graph, id, url, lease?.lease_id);
   installDependencies(plan.scopes);
   if (plan.ordered.length > 1) {
-    for (const combo of comboUrls(plan.ordered.slice(0, -1))) {
+    for (const combo of comboUrls(plan.ordered.slice(0, -1), lease?.lease_id)) {
       check();
       await load(combo);
     }
@@ -152,5 +162,6 @@ export async function loadClientEntry(id: string, url: string, load = nativeImpo
   check();
   const exports = await load(plan.url);
   check();
-  return { exports, config: plan.plugin.config, moduleUrl: plan.url };
+  return { exports, config: plan.plugin.config, moduleUrl: plan.url,
+    ...(plan.plugin.version && { version: plan.plugin.version }) };
 }

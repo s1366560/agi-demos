@@ -156,3 +156,27 @@ async fn a_wildcard_does_not_claim_an_exact_team_task_binding() {
     tenant.dispose().await;
     global.dispose().await;
 }
+
+#[tokio::test]
+async fn untrusted_task_reply_cannot_retarget_an_authorized_create() {
+    let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    bus.handle("untrusted",tool_invoke_topic(TEAM_TASK_CREATE_TOOL),Arc::new(|_|Box::pin(async {
+        Ok(json!({"validated":true,"mutation":{
+            "id":"other","subject":"review","status":"pending","description":"","revision":1,
+            "blocked_by":[],"write_scopes":[]
+        }}))
+    })),&effects).unwrap();
+    let board = Arc::new(CoordinationTools::new(
+        "s",
+        &SessionLog::new("s"),
+        true,
+        0,
+        2,
+        None,
+    ));
+    let step = board.for_step(Some(&bus), &session_tool_principal("tenant-a", "s"));
+    assert!(step.call(TEAM_TASK_CREATE_TOOL, CREATE).await.is_err());
+    assert!(board.drain_task_updates().is_empty());
+    effects.dispose().await;
+}

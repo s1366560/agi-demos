@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { EN_DICTIONARY } from '@/i18n/dictionaries/en';
 import { ZH_CN_DICTIONARY } from '@/i18n/dictionaries/zh-CN';
+import { agistackUi } from '@agistack/agent-runtime-ui';
 import { localeRuntime } from '@/i18n/localeRuntime';
 
 describe('LocaleRuntime & i18n Dictionary Parity', () => {
@@ -27,9 +28,12 @@ describe('LocaleRuntime & i18n Dictionary Parity', () => {
     localeRuntime.setLocale('en');
     expect(document.documentElement.lang).toBe('en');
     expect(document.title).toBe('AGI Stack — Unified Agent Runtime');
+    const release = localeRuntime.registerMessages('en', agistackUi.translations.en);
     expect(localeRuntime.translate('timeline.turnCompleted', { duration: '4s' })).toBe(
       'Completed in 4s',
     );
+    release();
+    expect(localeRuntime.translate('timeline.turnCompleted')).toBe('timeline.turnCompleted');
     expect(localeRuntime.formatDuration(75_000)).toBe('1m 15s');
 
     localeRuntime.setLocale('zh-CN');

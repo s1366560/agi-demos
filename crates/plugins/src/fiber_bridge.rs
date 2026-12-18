@@ -15,7 +15,17 @@ pub use crate::ui::{
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginReleaseView {
+    pub revision: u64,
+    pub artifact: String,
+    pub previous_artifact: Option<String>,
+    pub unavailable_optional: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstalledPluginView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<PluginReleaseView>,
     pub plugin_id: Option<String>,
     pub multi_instance: bool,
     pub id: String,
@@ -56,6 +66,10 @@ pub struct InstalledPluginView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInspectResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_document_migration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_module_migration: Option<String>,
     #[serde(default)]
     pub package_sha256: Option<String>,
     #[serde(default)]

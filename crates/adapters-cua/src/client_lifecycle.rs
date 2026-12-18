@@ -30,6 +30,18 @@ pub(super) fn helper_command(helper: &std::path::Path) -> Command {
 }
 
 impl CuaClient {
+    /// Keep an external device lease until a timed-out exchange has actually
+    /// stopped. Healthy connections retain their sessions and observations.
+    pub async fn wait_for_retired_helper(&self) {
+        let mut state = self.state.lock().await;
+        if let Some(connection) = state.as_ref().filter(|c| !c.alive.load(Ordering::Acquire)) {
+            connection
+                .finish_shutdown("retiring disconnected helper")
+                .await;
+            *state = None;
+        }
+    }
+
     /// Permanently fence admission before shutdown awaits another service.
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
@@ -78,6 +90,14 @@ impl CuaClient {
 }
 
 impl Connection {
+    pub(super) async fn finish_shutdown(&self, reason: &str) {
+        self.abort(reason);
+        let reaper = self.reaper.lock().ok().and_then(|mut reaper| reaper.take());
+        if let Some(reaper) = reaper {
+            let _ = reaper.await;
+        }
+    }
+
     pub(super) fn abort(&self, reason: &str) {
         self.alive.store(false, Ordering::Release);
         let removed = self

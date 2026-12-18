@@ -40,7 +40,7 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   const packages = join(stage,'packages');
   mkdirSync(packages);
   const ids = readdirSync('plugins').filter(dir => dir.startsWith('agistack.') && existsSync(join('plugins',dir,'agistack-plugin.toml')));
-  assert.ok(ids.length >= 21);
+  assert.ok(ids.length >= 22);
   const files = new Map();
   for (const id of ids) {
     const signed = kit.pack(id.slice('agistack.'.length));
@@ -132,7 +132,8 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   assert.equal(firstPage.next_cursor,null);
   assert.ok((await get('observability/summary')).total_turns>0);
   await host.stop();
-  host=await startHost({...kit.options,disableExternalPlugins:true});
+  // Safe mode still reads and verifies the installed catalog on disk.
+  host=await startHost({...kit.options,disableExternalPlugins:true,bootTimeoutMs:catalogTimeout});
   await assertStates('disposed');
   await host.stop();
   host=await startHost({...kit.options,bootTimeoutMs:catalogTimeout});

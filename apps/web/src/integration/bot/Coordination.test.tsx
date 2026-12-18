@@ -1,7 +1,7 @@
 import { render } from '@/integration/render';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { RecoveryProvider } from '@/plugins/packages/RecoveryProvider';
+import { RecoveryProvider } from '@/integration/RecoveryProvider';
 import { createPluginUiSdk } from '../../host/PluginUiSdk';
 import BotWorkspace from '@agistack/bot-ui';
 import { draftBot, errorText } from '@agistack/bot-ui/testing';

@@ -625,3 +625,79 @@ async fn openai_responses_configure_status_and_test_roundtrip_on_desktop() {
     kernel.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn configure_failure_keeps_the_live_model_and_vault_unchanged() {
+    use agistack_runtime::{RuntimeError, RuntimeResult, ScopedStoragePort};
+    struct FailingKv;
+    #[async_trait::async_trait]
+    impl ScopedStoragePort for FailingKv {
+        async fn get_value(&self, _: &str, _: &str, _: &str) -> RuntimeResult<Option<Value>> {
+            Ok(None)
+        }
+        async fn set_value(&self, _: &str, _: &str, key: &str, _: Value) -> RuntimeResult<()> {
+            assert_eq!(key, "active_binding");
+            Err(RuntimeError::Other("private database details".into()))
+        }
+        async fn delete_value(&self, _: &str, _: &str, _: &str) -> RuntimeResult<bool> {
+            Ok(false)
+        }
+        async fn list_keys(&self, _: &str, _: &str, _: &str) -> RuntimeResult<Vec<String>> {
+            Ok(vec![])
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("agistack-model-failure-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault = Arc::new(ApplicationCredentialVault::open(&dir).unwrap());
+    let kernel = HostKernel::new("desktop");
+    kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(Arc::clone(&vault))));
+    kernel.attach_storage_port(Arc::new(FailingKv));
+    let pm = PluginManager::new(
+        "desktop",
+        &dir,
+        kernel.clone(),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    pm.register_native_plugin(Arc::new(LlmRouterFactory::new(
+        Arc::new(ModelsDevRegistry::builtin_only()),
+        None,
+        "local".into(),
+        "echo".into(),
+        String::new(),
+    )));
+    pm.update_plugin_config(LLM_PLUGIN_ID, json!({"auto_sync_catalog":false}))
+        .await
+        .unwrap();
+    pm.bootstrap_all(&[LLM_PLUGIN_ID.into()]).await;
+    let (_, before) = kernel.active_model_handle::<BoundModelHandle>().unwrap();
+    let configure = |activate| {
+        call_plugin_route(
+            &kernel,
+            "POST",
+            "/configure",
+            BTreeMap::new(),
+            Some(
+                json!({"provider_id":"openai","model":"gpt-4o","api_key":"test-value","activate":activate}),
+            ),
+        )
+    };
+    let (status, reply) = configure(true).await;
+    assert_eq!(status, 503);
+    assert!(!reply.to_string().contains("private database details"));
+    let (metadata, after) = kernel.active_model_handle::<BoundModelHandle>().unwrap();
+    assert_eq!(metadata.provider, "local");
+    assert!(Arc::ptr_eq(&before, &after));
+    assert!(vault
+        .get_scoped("default", LLM_PLUGIN_ID, "provider.openai.api_key")
+        .unwrap()
+        .is_none());
+    assert_eq!(configure(false).await.0, 200);
+    assert!(vault
+        .get_scoped("default", LLM_PLUGIN_ID, "provider.openai.api_key")
+        .unwrap()
+        .is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+mod stream_timeout;
+mod upgrade;

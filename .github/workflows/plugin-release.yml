@@ -27,7 +27,15 @@ permissions:
   packages: write
 
 jobs:
+  programs:
+    uses: ./.github/workflows/plugin-programs.yml
+    permissions:
+      contents: read
+    with:
+      plugin_dir: ${{ inputs.plugin_dir }}
+
   publish:
+    needs: programs
     runs-on: ubuntu-latest
     env:
       PLUGIN_DIR: ${{ inputs.plugin_dir }}
@@ -56,7 +64,16 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build agistack-host CLI
-        run: cargo build --bin agistack-host
+        run: cargo build --locked -p agistack-host
+
+      - uses: actions/download-artifact@v4
+        if: needs.programs.outputs.source == 'build'
+        with:
+          pattern: mcp-*
+          path: ${{ runner.temp }}/mcp-artifacts
+      - name: Assemble signed program inputs
+        if: needs.programs.outputs.source == 'build'
+        run: node scripts/plugin-programs.mjs "$RUNNER_TEMP/mcp-artifacts"
 
       - name: Pack, sign, and verify .agipkg
         env:

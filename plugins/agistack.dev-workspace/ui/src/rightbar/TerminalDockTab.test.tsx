@@ -104,7 +104,7 @@ it('never binds a late create result into a different session', async () => {
   await screen.findByTestId('terminal-select');
   fireEvent.click(screen.getByTestId('terminal-create'));
   const post = fetch.mock.calls.find(([, init]) => init?.method === 'POST');
-  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ session_id: 's1', cwd: null, cols: 100, rows: 24 });
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ session_id: 's1', cwd: null, cols: null, rows: 24 });
   ui.rerender(tab('s2'));
   await act(async () => finish(term));
   expect(update).not.toHaveBeenCalled();

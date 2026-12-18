@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createPluginUiSdk } from '../../host/PluginUiSdk';
 import { recoveryStore } from '@/host/useRecoveryStore';
-import { RecoveryProvider } from '@/plugins/packages/RecoveryProvider';
+import { RecoveryProvider } from '@/integration/RecoveryProvider';
 import { localeRuntime } from '../../i18n/localeRuntime';
 import { draftBot } from '@agistack/bot-ui/testing';
 import { task, message } from '@agistack/bot-ui/testing';

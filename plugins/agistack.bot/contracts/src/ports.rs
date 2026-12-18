@@ -15,13 +15,17 @@ pub fn enabled(host: &ScopedHostApi, topics: &[&str]) -> bool {
     })
 }
 
-pub fn mcp_enabled(host: &ScopedHostApi, principal: &PrincipalContext) -> bool {
+pub fn mcp_eligible(host: &ScopedHostApi, principal: &PrincipalContext) -> bool {
     principal.tenant_id == "default"
         && if host.runtime_profile().eq_ignore_ascii_case("cloud") {
             principal.is_platform_superadmin()
         } else {
             matches!(principal.role.as_str(), "owner" | "admin")
         }
+}
+
+pub fn mcp_enabled(host: &ScopedHostApi, principal: &PrincipalContext) -> bool {
+    mcp_eligible(host, principal)
         && host
             .check_principal_permission(principal, MCP_GRANT)
             .is_ok()

@@ -10,6 +10,7 @@ use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::ports::{
     CoreResult, GraphStore, MemoryRepository, ProjectionCheckpointPort, VectorIndexPort,
 };
+pub use agistack_guest_adapters::SessionDocuments;
 use agistack_harness::DurableInboxPort;
 use agistack_storage_pg::{
     PgSpillReservation, PgSpillReservationStore, PgSpillReserveOutcome, PgStore,
@@ -17,7 +18,9 @@ use agistack_storage_pg::{
 use agistack_storage_s3::{SpillReservation, SpillReservationLedger, SpillReservationOutcome};
 use async_trait::async_trait;
 
-pub use agistack_memory_graph_plugin::{StaticTenantMemoryResolver, TenantMemoryResolver};
+pub use agistack_memory_graph_contracts::storage::{
+    StaticTenantMemoryResolver, TenantMemoryResolver,
+};
 
 /// Dynamic multi-tenant PostgreSQL resolver wiring each tenant to its own isolated
 /// `PgMemoryStore` (`MemoryRepository` + `VectorIndexPort`).
@@ -135,6 +138,8 @@ impl SpillReservationLedger for PgSpillReservationAdapter {
 }
 
 pub struct StorageBundle {
+    pub plugin_documents: Arc<dyn agistack_core::ports::session_document::SessionDocumentStore>,
+    pub session_documents: Option<SessionDocuments>,
     pub sessions: Arc<dyn SessionPersistencePort>,
     pub session_leases: Option<Arc<dyn SessionLeasePort>>,
     pub memories: Arc<dyn MemoryRepository>,

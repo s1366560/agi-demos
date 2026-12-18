@@ -21,12 +21,37 @@ const SUBSCRIBE: &str = "event:subscribe:host.plugin.activated";
 
 pub const LEGACY_GRANT: (&str, &str, &str) = (ID, "storage:bot:self", STORE);
 
-#[derive(Clone)]
-pub struct BotFactory;
+#[derive(Clone, Default)]
+pub struct BotFactory(agistack_bot_runtime::Publication);
 
 impl PluginFactory for BotFactory {
     fn manifest(&self) -> PluginManifestV2 {
         crate::manifest()
+    }
+    fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
+        if version != "0.2.3" {
+            return None;
+        }
+        // The previous coordinator only polled bridge receipts. It has
+        // neither the V2 event grants nor the SSE route of the new package.
+        let mut old = crate::manifest();
+        old.runtime.parallel = false;
+        old.permissions.required.retain(|grant| {
+            !matches!(
+                grant.as_str(),
+                "event:publish:bot.v2.changed"
+                    | "event:subscribe:bot.v2.event.bridge"
+                    | "route:register:/stream"
+            )
+        });
+        old.events
+            .publishes
+            .retain(|spec| spec.topic != TOPIC_BOT_CHANGED_V2);
+        old.events
+            .subscribes
+            .retain(|spec| spec.topic != TOPIC_BRIDGE_EVENT_V2);
+        old.routes.retain(|route| route.path != "/stream");
+        Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(self.clone())
@@ -111,6 +136,92 @@ impl Providers {
 }
 #[async_trait]
 impl Ports for Providers {
+    fn is_current(&self) -> bool {
+        self.host.is_current()
+    }
+    fn bind_work(
+        &self,
+        c: &Caller,
+        _task: &str,
+    ) -> Result<Option<agistack_plugin_sdk::native::ExecutionBinding>, String> {
+        self.host
+            .bind_execution(&self.principal(c)?)
+            .map(Some)
+            .map_err(|_| "Bot admission failed".into())
+    }
+
+    async fn route(&self, c: &Caller, conversation: &str) -> Result<(String, String), String> {
+        if !self.host.has_stream_policy() {
+            let (kind, id) = conversation.split_once(':').ok_or("invalid conversation")?;
+            return Ok((kind.into(), id.into()));
+        }
+        let reply = self
+            .host
+            .stream_policy(
+                &self.principal(c)?,
+                "bot.receive",
+                json!({"conversation_id":conversation}),
+            )
+            .await
+            .map_err(|_| "invalid conversation")?;
+        serde_json::from_value(reply).map_err(|_| "invalid conversation".into())
+    }
+
+    async fn decision_policy(
+        &self,
+        c: &Caller,
+        observe: bool,
+        direct: bool,
+        report: bool,
+    ) -> Result<(String, Value), String> {
+        let legacy = agistack_bot_contracts::decisions::contract(observe, direct);
+        if !self.host.has_stream_policy() {
+            return Ok((
+                agistack_bot_contracts::decisions::instruction(observe, direct || report).into(),
+                legacy,
+            ));
+        }
+        let reply = self
+            .host
+            .stream_policy(
+                &self.principal(c)?,
+                "bot.execute",
+                json!({"observe":observe,"direct":direct,"report":report}),
+            )
+            .await
+            .map_err(|_| "Bot policy failed")?;
+        let (system, tool): (String, Value) =
+            serde_json::from_value(reply).map_err(|_| "invalid Bot policy")?;
+        // The signed package owns prompts and the decision description. It
+        // cannot replace the audited structured call or widen its argument schema.
+        if system.trim().is_empty()
+            || system.len() > 4096
+            || tool["name"] != legacy["name"]
+            || tool["parameters"] != legacy["parameters"]
+            || !tool["description"].is_string()
+        {
+            return Err("invalid Bot decision protocol".into());
+        }
+        Ok((system, tool))
+    }
+
+    async fn delegation_topic(&self, c: &Caller, target: &str) -> Result<String, String> {
+        if !self.host.has_stream_policy() {
+            return Ok(if target.starts_with("acp:") {
+                "bot.acp.v1"
+            } else {
+                "bot.agent.v1"
+            }
+            .into());
+        }
+        let reply = self
+            .host
+            .stream_policy(&self.principal(c)?, "bot.route", json!({"target":target}))
+            .await
+            .map_err(|_| "Bot routing failed")?;
+        serde_json::from_value(reply).map_err(|_| "invalid Bot transport".into())
+    }
+
     async fn metering_binding(
         &self,
         c: &Caller,
@@ -161,22 +272,17 @@ impl Ports for Providers {
         self.host
             .require_capability(&principal.tenant_id, &format!("event:request:{topic}"))
             .is_ok()
-            && self
-                .host
-                .check_principal_permission(&principal, permission)
-                .is_ok()
+            && if self.host.is_current() {
+                self.host
+                    .check_principal_permission(&principal, permission)
+                    .is_ok()
+            } else {
+                bot_ports::permission(&self.host, &principal, topic, permission).is_ok()
+            }
     }
 
-    fn ready(&self, topic: &str) -> bool {
-        let provider = match topic {
-            bot_ports::GENERATE => "agistack.llm-router",
-            bot_ports::WORKSPACE => "agistack.tools-workspace",
-            bot_ports::MCP => "agistack.mcp",
-            "bot.acp.v1" => "agistack.bot-acp",
-            "bot.agent.v1" => "agistack.bot-agent-bridge",
-            _ => return false,
-        };
-        self.host.provider_ready(provider, topic)
+    fn ready(&self, caller: &Caller, topic: &str) -> bool {
+        bot_ports::provider(&self.host, &caller.owner.tenant, topic).is_ok()
     }
 
     async fn changed(&self, c: &Caller, revision: i64) {
@@ -205,58 +311,62 @@ impl Ports for Providers {
     async fn request(&self, c: &Caller, topic: &str, input: Value) -> Result<Value, String> {
         let p = self.principal(c)?;
         let h = &self.host;
-        let result = match topic {
-            "tools.inventory" => {
-                let folder = input["workspace"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or("Missing authorized workspace")?;
-                bot_ports::source_inventory(h, &p, folder).await
-            }
-            "tools.catalog" => match input["workspace"].as_str().filter(|w| !w.is_empty()) {
-                Some(ws) if input["check_terminal"] == true => {
-                    bot_ports::checked_catalog(h, &p, ws, true).await
-                }
-                Some(ws) => bot_ports::catalog_for(h, &p, ws).await,
-                None => bot_ports::catalog(h, &p).await,
-            },
-            bot_ports::REFERENCE => {
-                h.events_request_to(&p, "agistack.tools-workspace", topic, input)
-                    .await
-            }
-            "tools.invoke" => bot_ports::execute(h, &p, input).await,
-            bot_ports::GENERATE | bot_ports::MODELS => {
-                h.check_principal_permission(&p, "agistack.llm-router:generate")
-                    .map_err(|_| "model access denied")?;
-                h.events_request_to(&p, "agistack.llm-router", topic, input)
-                    .await
-            }
-            "bot.agent.v1" => {
-                h.check_principal_permission(&p, "agistack.agent-runtime:write")
-                    .map_err(|_| "Agent unavailable or denied")?;
-                h.events_request_to(&p, "agistack.bot-agent-bridge", topic, input)
-                    .await
-            }
-            "acp.preview" => {
-                h.check_principal_permission(&p, "agistack.bot-acp:use")
-                    .map_err(|_| "ACP unavailable or denied")?;
-                bot_ports::preview_acp(h, &p, input).await
-            }
-            "bot.acp.v1" => {
-                h.check_principal_permission(&p, "agistack.bot-acp:use")
-                    .map_err(|_| "ACP unavailable or denied")?;
-                bot_ports::dispatch_acp(h, &p, input).await
-            }
-            _ => return Err("unknown Bot operation".into()),
-        };
-        result.map_err(|e| match e {
-            RuntimeError::Other(msg)
-                if matches!(topic, "llm.bot.generate" | bot_ports::REFERENCE) =>
-            {
-                msg
-            }
-            _ => format!("Provider unavailable or permission denied for {topic}"),
-        })
+        let binding = h
+            .bind_execution(&p)
+            .map_err(|_| "Bot request unavailable")?;
+        binding
+            .run(async {
+                let result = match topic {
+                    "tools.inventory" => {
+                        let folder = input["workspace"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or("Missing authorized workspace")?;
+                        bot_ports::source_inventory(h, &p, folder).await
+                    }
+                    "tools.catalog" => {
+                        match input["workspace"].as_str().filter(|w| !w.is_empty()) {
+                            Some(ws) if input["check_terminal"] == true => {
+                                bot_ports::checked_catalog(h, &p, ws, true).await
+                            }
+                            Some(ws) => bot_ports::catalog_for(h, &p, ws).await,
+                            None => bot_ports::catalog(h, &p).await,
+                        }
+                    }
+                    bot_ports::REFERENCE => bot_ports::request(h, &p, topic, input).await,
+                    "tools.invoke" => bot_ports::execute(h, &p, input).await,
+                    bot_ports::GENERATE | bot_ports::MODELS => {
+                        bot_ports::permission(h, &p, topic, "agistack.llm-router:generate")
+                            .map_err(|_| "model access denied")?;
+                        bot_ports::request(h, &p, topic, input).await
+                    }
+                    "bot.agent.v1" => {
+                        bot_ports::permission(h, &p, topic, "agistack.agent-runtime:write")
+                            .map_err(|_| "Agent unavailable or denied")?;
+                        bot_ports::request(h, &p, topic, input).await
+                    }
+                    "acp.preview" => {
+                        bot_ports::permission(h, &p, "bot.acp.v1", "agistack.bot-acp:use")
+                            .map_err(|_| "ACP unavailable or denied")?;
+                        bot_ports::preview_acp(h, &p, input).await
+                    }
+                    "bot.acp.v1" => {
+                        bot_ports::permission(h, &p, topic, "agistack.bot-acp:use")
+                            .map_err(|_| "ACP unavailable or denied")?;
+                        bot_ports::dispatch_acp(h, &p, input).await
+                    }
+                    _ => return Err("unknown Bot operation".into()),
+                };
+                result.map_err(|e| match e {
+                    RuntimeError::Other(msg)
+                        if matches!(topic, "llm.bot.generate" | bot_ports::REFERENCE) =>
+                    {
+                        msg
+                    }
+                    _ => format!("Provider unavailable or permission denied for {topic}"),
+                })
+            })
+            .await
     }
 }
 
@@ -271,7 +381,10 @@ impl ZeroPrivilegePlugin for BotFactory {
             host: host.clone(),
             claims: tokio::sync::Mutex::new(()),
         });
-        let rt = Runtime::new(store, ports.clone());
+        let rt = Runtime::new(store, ports.clone()).with_publication(
+            &self.0,
+            host.policy_artifact().unwrap_or(&host.manifest().version),
+        );
         if host.require_capability("default", SUBSCRIBE).is_ok() {
             let scheduler = rt.clone();
             host.events_subscribe(
@@ -305,6 +418,7 @@ impl ZeroPrivilegePlugin for BotFactory {
                         if env.tenant_id.trim().is_empty() || env.user_id.trim().is_empty() {
                             return;
                         }
+                        let caller = caller(&env.to_principal());
                         let Ok(event) = serde_json::from_value::<BotDomainEvent>(env.payload)
                         else {
                             return;
@@ -314,10 +428,6 @@ impl ZeroPrivilegePlugin for BotFactory {
                             user: env.user_id,
                         };
                         if let Ok(true) = runtime.ingest_bridge_event(&owner, event).await {
-                            let caller = Caller {
-                                owner: owner.clone(),
-                                auth: Value::Null,
-                            };
                             if let Ok(status) = runtime.status(&owner).await {
                                 bridge_ports.changed(&caller, status.revision).await;
                             }
@@ -338,9 +448,19 @@ impl ZeroPrivilegePlugin for BotFactory {
             let backend = rt.clone();
             let service = ports.clone();
             host.routes_register_journal(method, path, move |req, journal| {
+                // Publication may still be completing on startup. Use the
+                // unbound scheduler handle, never a caller's journal, to join.
+                let pending =
+                    (req.method != "GET" && !backend.published()).then(|| backend.clone());
                 let rt = backend.with_store(Store::new(journal));
                 let ports = service.clone();
                 async move {
+                    if let Some(scheduler) = pending {
+                        if scheduler.publish().await.is_err() {
+                            return failure_response("worker publication unavailable")
+                                .with_header("Cache-Control", "no-store");
+                        }
+                    }
                     match handle(&rt, &ports, req).await {
                         Ok(resp) => resp,
                         Err(msg) => failure_response(&msg),
@@ -349,11 +469,20 @@ impl ZeroPrivilegePlugin for BotFactory {
                 }
             })?;
         }
-        let task = tokio::spawn(async move { rt.serve().await });
-        host.on_dispose_async(move || async move {
-            task.abort();
-            let _ = task.await;
-        });
+        let published = host.clone();
+        host.on_published(move || async move {
+            if rt.publish().await.is_err() && published.is_current() {
+                tracing::warn!("Bot worker could not join the published release. Retrying before admitting writes");
+            }
+            if !published.is_current() {
+                return;
+            }
+            let task = tokio::spawn(async move { rt.serve().await });
+            published.on_dispose_async(move || async move {
+                task.abort();
+                let _ = task.await;
+            });
+        })?;
         Ok(())
     }
 }
@@ -361,6 +490,7 @@ fn failure_response(msg: &str) -> PluginHttpResponse {
     use FailureDomain::*;
     // Parsing errors may quote user input. Never serialize the raw exception.
     let (status, domain, code) = match msg {
+        "worker publication unavailable" => (503, Coordination,"BOT_WORKER_UNAVAILABLE"),
         "storage unavailable" => (503, Storage, "OPERATION_UNCONFIRMED"),
         "membership changed"
         | "Bot permission revoked"

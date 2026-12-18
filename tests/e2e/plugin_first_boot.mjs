@@ -127,7 +127,20 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
     try {
       assert.equal((await settled(restarted)).status,'completed');
       assert.deepEqual(await restarted.json('GET',tasks),[]);
-      assert.deepEqual(readdirSync(join(data,'profiles/desktop/installed')).filter(s=>s.startsWith('agistack.')).sort(),[...core].sort());
+      const profile=join(data,'profiles/desktop');
+      assert.deepEqual(readdirSync(join(profile,'installed')).filter(s=>s.startsWith('agistack.')),[]);
+      const parallel=[];
+      for(const digest of readdirSync(join(profile,'artifacts'))) {
+        assert.match(digest,/^[a-f0-9]{64}$/);
+        const manifest=JSON.parse(readFileSync(join(profile,'artifacts',digest,'agistack-plugin.json'),'utf8'));
+        assert.equal(manifest.runtime.parallel,true);
+        const release=await restarted.json('GET',root+'/'+manifest.id+'/release');
+        assert.equal(release.artifact,digest);
+        assert.equal(release.previous_artifact,null);
+        parallel.push(manifest.id);
+      }
+      assert.deepEqual(parallel.sort(),[...core].sort());
+      assert.equal((await restarted.request('GET',agent+'/sessions')).status,200);
     } finally { await restarted.stop(); }
   });
 

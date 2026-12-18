@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer Use"
-version = "0.3.1"
+version = "0.3.2"
 description = "DeepSeek Harness-aligned Desktop Computer Use: object-oriented QuickJS-NG PTC API (`cua_run_code`), durable per-app consent, OS permission controls, and operation event hooks."
 category = "automation"
 keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]
@@ -21,6 +21,7 @@ host_api = "^0.2.0"
 platforms = ["*"]
 
 [runtime]
+parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 tools = []

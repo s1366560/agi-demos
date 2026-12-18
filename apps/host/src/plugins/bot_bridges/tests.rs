@@ -254,8 +254,18 @@ async fn internal_command_waits_for_approval_without_replaying() {
     let mut mistaken = approve.clone();
     mistaken.payload["answer"] = json!("A reply is not permission");
     assert!(k.events().request(mistaken).await.is_err());
-    k.events().request(approve).await.unwrap();
-    assert_eq!(poll(&k, AGENT, target, "completed").await["text"], "done");
+    let mut other = approve.clone();
+    other.payload["task_id"] = json!("another");
+    assert_ne!(
+        k.events().request(other).await.unwrap()["status"],
+        "completed"
+    );
+    k.events().request(approve.clone()).await.unwrap();
+    let done = poll(&k, AGENT, target, "completed").await;
+    assert_eq!(done["text"], "done");
+    assert_eq!(k.events().request(approve.clone()).await.unwrap(), done);
+    approve.payload["approved"] = json!(false);
+    assert!(k.events().request(approve).await.is_err());
     assert_eq!(
         k.events().request(start).await.unwrap()["status"],
         "completed"
@@ -744,3 +754,6 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
         k.dispose().await;
     }
 }
+
+#[path = "tests_parallel.rs"]
+mod parallel;

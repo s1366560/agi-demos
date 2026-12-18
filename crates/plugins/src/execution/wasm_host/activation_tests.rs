@@ -22,6 +22,7 @@ fn write_package(dir: &Path, version: &str, js: &str) -> PackageZeroPrivilegePlu
     std::fs::write(dir.join("agistack-plugin.json"), spec.to_string()).unwrap();
     std::fs::write(dir.join("index.js"), js).unwrap();
     PackageZeroPrivilegePlugin {
+        replacing: false,
         package_dir: dir.to_owned(),
         manifest: serde_json::from_value(spec).unwrap(),
         ptc: Arc::new(WasmtimePtcRuntime::new()),

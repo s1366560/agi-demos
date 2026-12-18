@@ -1,4 +1,4 @@
-//! Event-Bus bridges allowing `agistack.agent-runtime` to discover tools,
+//! Event-Bus bridges allowing the Agent runtime to discover tools,
 //! assemble prompts/reminders, enforce guard interceptors, and invoke any active
 //! plugin's tools strictly through the Host's `HostEventBus` (zero direct coupling).
 
@@ -16,6 +16,7 @@ use agistack_core::agent::tool_pipeline::{
 use agistack_core::agent::types::MediaAttachment;
 use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_runtime::event_bus::RequestSnapshot;
 use agistack_runtime::{EventEnvelope, HostEventBus, PrincipalContext};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -43,7 +44,7 @@ pub struct DiscoveredEventTool {
 pub struct EventBusToolHost {
     session_id: String,
     principal: PrincipalContext,
-    requests: agistack_runtime::event_bus::RequestSnapshot,
+    pub(crate) requests: Arc<RequestSnapshot>,
     tools: BTreeMap<String, DiscoveredEventTool>,
     workspace_root: Option<String>,
     workspace_snapshot: Option<String>,
@@ -72,21 +73,25 @@ impl EventBusToolHost {
     ) -> Self {
         let session_id = session_id.into();
         let scope = agistack_runtime::ScopePath::for_session(&principal.tenant_id, &session_id);
-        let requests = bus.request_snapshot_in(&scope, &principal);
+        let requests = Arc::new(bus.request_snapshot_in(&scope, &principal));
         let env = EventEnvelope::new(
             TOPIC_TOOLS_CATALOG,
-            "agistack.agent-runtime",
+            agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
             &principal,
             json!({ "session_id": session_id, "tools": [], "can_spawn": allow_spawn }),
         );
-        let catalog = bus
-            .run_intercept_in(
-                &scope,
-                env,
-                Arc::new(|e| Box::pin(async move { Ok(e.payload) })),
-            )
-            .await
-            .unwrap_or_else(|_| json!({ "tools": [] }));
+        let catalog = async {
+            requests
+                .binding()?
+                .run(bus.run_intercept_in(
+                    &scope,
+                    env,
+                    Arc::new(|e| Box::pin(async move { Ok(e.payload) })),
+                ))
+                .await
+        }
+        .await
+        .unwrap_or_else(|_| json!({ "tools": [] }));
 
         let mut tools = BTreeMap::new();
         if let Some(arr) = catalog.get("tools").and_then(Value::as_array) {
@@ -107,6 +112,14 @@ impl EventBusToolHost {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown")
                     .to_string();
+                if name == crate::composite_tools::RUN_CODE_TOOL
+                    && requests
+                        .provider_for(&tool_invoke_topic(name), "capability:ptc-wasm")
+                        .as_ref()
+                        != Some(&plugin_id)
+                {
+                    continue;
+                }
                 let description = item
                     .get("description")
                     .and_then(Value::as_str)
@@ -223,14 +236,19 @@ impl ToolHost for EventBusToolHost {
     // An untrusted catalog or an MCP readOnlyHint cannot establish this.
     // Only local reads routed to the specified provider qualify.
     fn guarantees_read_only(&self, name: &str) -> bool {
-        let owner = match name {
-            "read" | "list" | "glob" | "grep" => "agistack.tools-workspace",
-            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => "agistack.skills-rules",
+        let capability = match name {
+            "read" | "list" | "glob" | "grep" => "capability:workspace-tools",
+            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => "capability:skills",
             _ => return false,
         };
-        self.tools
-            .get(name)
-            .is_some_and(|t| t.plugin_id == owner && t.read_only)
+        self.tools.get(name).is_some_and(|t| {
+            t.read_only
+                && self
+                    .requests
+                    .provider_for(&tool_invoke_topic(name), capability)
+                    .as_ref()
+                    == Some(&t.plugin_id)
+        })
     }
 
     fn tool_risk(&self, name: &str) -> ToolRiskMetadata {
@@ -324,7 +342,12 @@ impl ToolHost for EventBusToolHost {
         }
 
         let topic = tool_invoke_topic(tool);
-        let env = EventEnvelope::new(topic, "agistack.agent-runtime", &self.principal, payload);
+        let env = EventEnvelope::new(
+            topic,
+            agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+            &self.principal,
+            payload,
+        );
         let resp = tokio::select! {
             biased;
             _ = token.cancelled() => {
@@ -491,7 +514,7 @@ impl PreExecutePolicy for EventBusToolPolicy {
             .run_intercept(
                 EventEnvelope::new(
                     TOPIC_TOOLS_PIPELINE,
-                    "agistack.agent-runtime",
+                    agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
                     &principal,
                     json!({
                         "session_id": exec.session_id,
@@ -589,7 +612,7 @@ pub(crate) async fn collect_bound_prompt_sections(
     let sections = bus.run_intercept(
         EventEnvelope::new(
             TOPIC_PROMPT_ASSEMBLE,
-            "agistack.agent-runtime",
+            agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
             principal,
             payload,
         ),

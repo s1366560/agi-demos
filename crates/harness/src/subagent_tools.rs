@@ -7,9 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::loop_driver::LoopCancellation;
-use agistack_core::agent::session::{
-    SessionLog, SubagentCatalogEntry, TeamTaskSnapshot, TeamTaskStatus,
-};
+use agistack_core::agent::session::{SessionLog, SubagentCatalogEntry, TeamTaskSnapshot};
 use agistack_core::agent::subagent::{SubagentMode, SubagentRecordSummary, SubagentSettledEvent};
 use agistack_core::agent::team_task_board::TeamTaskBoard;
 use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
@@ -17,8 +15,7 @@ use agistack_core::ports::{CoreError, CoreResult, ToolHost, ToolResult};
 use agistack_core::tool_definition::ToolDefinition;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use uuid::Uuid;
+use serde_json::json;
 
 use crate::guards::ASK_USER_TOOL;
 mod team_tasks;
@@ -190,18 +187,6 @@ impl CoordinationTools {
     }
 }
 
-fn parse_status(raw: &str) -> CoreResult<TeamTaskStatus> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "pending" => Ok(TeamTaskStatus::Pending),
-        "in_progress" => Ok(TeamTaskStatus::InProgress),
-        "completed" => Ok(TeamTaskStatus::Completed),
-        "deleted" => Ok(TeamTaskStatus::Deleted),
-        other => Err(CoreError::Tool(format!(
-            "invalid team task status '{other}' (expected pending|in_progress|completed|deleted)"
-        ))),
-    }
-}
-
 fn parse_mode(raw: Option<&str>) -> CoreResult<SubagentMode> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("fork") => Ok(SubagentMode::Fork),
@@ -339,14 +324,7 @@ impl ToolHost for CoordinationTools {
             )));
         }
         if agistack_subagent_team_contracts::TEAM_TASK_TOOLS.contains(&tool) {
-            self.team_tasks
-                .validate(&self.session_id, tool, input_json)
-                .await?;
-            if cancel.is_some_and(LoopCancellation::is_cancelled) {
-                return Err(CoreError::Cancelled(format!(
-                    "TOOL_CANCELLED: '{tool}' cancelled before board commit"
-                )));
-            }
+            return self.execute_board(tool, input_json, cancel).await;
         }
         let text = match tool {
             ASK_USER_TOOL => {
@@ -478,130 +456,6 @@ impl ToolHost for CoordinationTools {
                     .map_err(|e| CoreError::Tool(format!("invalid cancel_subagent args: {e}")))?;
                 let cancelled = spawner.cancel_child(&self.session_id, &args.target).await?;
                 json!({ "cancelled": cancelled }).to_string()
-            }
-            TEAM_TASK_CREATE_TOOL => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    #[serde(default)]
-                    id: Option<String>,
-                    subject: String,
-                    #[serde(default)]
-                    description: String,
-                    #[serde(default)]
-                    blocked_by: Vec<String>,
-                    #[serde(default)]
-                    write_scopes: Vec<String>,
-                }
-                let args: Args = serde_json::from_str(input_json)
-                    .map_err(|e| CoreError::Tool(format!("invalid team_task_create args: {e}")))?;
-                let id = args
-                    .id
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("task-{}", &Uuid::new_v4().to_string()[..8]));
-                let snapshot = TeamTaskSnapshot {
-                    id,
-                    revision: 1,
-                    subject: args.subject,
-                    description: args.description,
-                    status: TeamTaskStatus::Pending,
-                    owner_id: None,
-                    owner_name: None,
-                    blocked_by: args.blocked_by,
-                    write_scopes: args.write_scopes,
-                };
-                {
-                    let mut board = self
-                        .board
-                        .lock()
-                        .map_err(|_| CoreError::Tool("team task board lock poisoned".into()))?;
-                    board.compare_and_set(None, snapshot.clone())?;
-                }
-                if let Ok(mut pending) = self.pending_task_updates.lock() {
-                    pending.push(snapshot.clone());
-                }
-                serde_json::to_string(&snapshot).unwrap_or_default()
-            }
-            TEAM_TASK_UPDATE_TOOL => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    id: String,
-                    expected_revision: u64,
-                    status: String,
-                    #[serde(default)]
-                    owner_id: Option<String>,
-                    #[serde(default)]
-                    owner_name: Option<String>,
-                    #[serde(default)]
-                    description: Option<String>,
-                    #[serde(default)]
-                    blocked_by: Option<Vec<String>>,
-                    #[serde(default)]
-                    write_scopes: Option<Vec<String>>,
-                }
-                let args: Args = serde_json::from_str(input_json)
-                    .map_err(|e| CoreError::Tool(format!("invalid team_task_update args: {e}")))?;
-                let status = parse_status(&args.status)?;
-                let next_snapshot = {
-                    let mut board = self
-                        .board
-                        .lock()
-                        .map_err(|_| CoreError::Tool("team task board lock poisoned".into()))?;
-                    let existing = board.task(&args.id).cloned().ok_or_else(|| {
-                        CoreError::Tool(format!("unknown team task '{}'", args.id))
-                    })?;
-                    let owner_id = args.owner_id.or(existing.owner_id);
-                    let owner_name = args.owner_name.or(existing.owner_name);
-                    let next = TeamTaskSnapshot {
-                        id: existing.id,
-                        revision: existing.revision + 1,
-                        subject: existing.subject,
-                        description: args.description.unwrap_or(existing.description),
-                        status,
-                        owner_id,
-                        owner_name,
-                        blocked_by: args.blocked_by.unwrap_or(existing.blocked_by),
-                        write_scopes: args.write_scopes.unwrap_or(existing.write_scopes),
-                    };
-                    board.compare_and_set(Some(args.expected_revision), next.clone())?;
-                    next
-                };
-                if let Ok(mut pending) = self.pending_task_updates.lock() {
-                    pending.push(next_snapshot.clone());
-                }
-                serde_json::to_string(&next_snapshot).unwrap_or_default()
-            }
-            TEAM_TASK_LIST_TOOL => {
-                let board = self
-                    .board
-                    .lock()
-                    .map_err(|_| CoreError::Tool("team task board lock poisoned".into()))?;
-                let tasks: Vec<Value> = board
-                    .visible()
-                    .map(|t| {
-                        let status = match t.status {
-                            TeamTaskStatus::Pending => "pending",
-                            TeamTaskStatus::InProgress => "in_progress",
-                            TeamTaskStatus::Completed => "completed",
-                            TeamTaskStatus::Deleted => "deleted",
-                        };
-                        json!({
-                            "id": t.id,
-                            "revision": t.revision,
-                            "subject": t.subject,
-                            "description": t.description,
-                            "status": status,
-                            "ready": board.is_ready(&t.id),
-                            "owner_id": t.owner_id,
-                            "owner_name": t.owner_name,
-                            "blocked_by": t.blocked_by,
-                            "write_scopes": t.write_scopes,
-                        })
-                    })
-                    .collect();
-                let warnings = board.write_scope_warnings();
-                json!({ "tasks": tasks, "write_scope_warnings": warnings }).to_string()
             }
             other => {
                 return Err(CoreError::Tool(format!(

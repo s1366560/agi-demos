@@ -116,6 +116,7 @@ pub(crate) struct RegisteredFiber {
     pub effects: Option<EffectStack>,
     pub last_error: Option<String>,
     pub mount_seq: u64,
+    activation: u64,
 }
 
 impl RegisteredFiber {
@@ -191,9 +192,53 @@ impl PluginRegistry {
                 effects: None,
                 last_error: None,
                 mount_seq: seq,
+                activation: {
+                    // Draft mount_seq can be reused on rollback. Resource
+                    // ownership must remain unique across discarded drafts.
+                    static NEXT: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                },
             },
         );
         Ok(())
+    }
+
+    pub(crate) fn attach_effects(&self, id: &str, effects: &EffectStack) {
+        if let Ok(mut registry) = self.inner.write() {
+            if let Some(loading) = registry
+                .fibers
+                .get_mut(id)
+                .filter(|f| f.state == FiberState::Loading)
+            {
+                loading.effects = Some(effects.clone());
+            }
+        }
+    }
+
+    pub(crate) fn has_replacement(&self, id: &str, original: &EffectStack) -> bool {
+        self.inner.committed().fibers.get(id).is_some_and(|fiber| {
+            fiber.state == FiberState::Active
+                && fiber
+                    .effects
+                    .as_ref()
+                    .is_some_and(|live| !live.same_stack(original))
+        })
+    }
+
+    pub(crate) fn committed_activation(&self, id: &str) -> Option<u64> {
+        self.inner.committed().fibers.get(id).map(|f| f.activation)
+    }
+
+    pub(crate) fn activation(&self, id: &str) -> Option<(u64, EffectStack)> {
+        let guard = self.inner.read().ok()?;
+        let fiber = guard.fibers.get(id)?;
+        if fiber.state != FiberState::Active
+            && !(fiber.state == FiberState::Loading && crate::registry::in_lifecycle_view())
+        {
+            return None;
+        }
+        Some((fiber.activation, fiber.effects.clone()?))
     }
 
     pub(crate) fn mark_active(&self, plugin_id: &str, effects: EffectStack) {

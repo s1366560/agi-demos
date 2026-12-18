@@ -5,12 +5,11 @@ use std::sync::Arc;
 
 use agistack_contracts::{
     format_turn_end_reason, CreateSessionRequest, ForkSessionRequest, PendingApprovalDto,
-    PermissionPresetDto, PresetSummaryDto, RenameSessionRequest, ResolveApprovalRequest,
-    SendMessageRequest, SendMessageResponse, SessionSnapshotDto, SessionSummaryDto, SteerRequest,
-    UpdateSessionMetaRequest,
+    RenameSessionRequest, ResolveApprovalRequest, SendMessageRequest, SendMessageResponse,
+    SessionSnapshotDto, SessionSummaryDto, SteerRequest, UpdateSessionMetaRequest,
 };
 use agistack_core::agent::session::{SessionHeader, SessionMetaUpdate};
-use agistack_harness::{PermissionPreset, PresetCatalog};
+use agistack_harness::PresetCatalog;
 use agistack_plugin_sdk::native::{
     route_handler, PluginHttpResponse, RuntimeResult, ScopedHostApi,
 };
@@ -53,81 +52,7 @@ impl AgentRuntimePlugin {
     pub(super) fn register_http_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.operations.register_query(host)?;
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "GET",
-                "/presets",
-                route_handler(move |_| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        let list: Vec<PresetSummaryDto> = rt
-                            .presets()
-                            .discoverable()
-                            .map(|p| PresetSummaryDto {
-                                id: p.id.clone(),
-                                name: p.name.clone(),
-                                display_name: p.display_name.clone(),
-                                model: p.model.clone(),
-                                max_iterations: p.max_iterations,
-                                can_spawn: p.can_spawn,
-                                allowed_tools: p.allowed_tools.clone(),
-                            })
-                            .collect();
-                        PluginHttpResponse::ok_json(&list)
-                    }
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "GET",
-                "/permissions",
-                route_handler(move |req| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        PluginHttpResponse::ok_json(&PermissionPresetDto {
-                            preset: rt.permission_preset().as_str().to_string(),
-                            can_change: Some(req.principal.is_platform_superadmin()),
-                        })
-                    }
-                }),
-            )?;
-        }
-        {
-            let h = Arc::clone(&self.harness);
-            host.routes_register(
-                "PUT",
-                "/permissions",
-                route_handler(move |req| {
-                    let rt = Arc::clone(&h);
-                    async move {
-                        if !req.principal.is_platform_superadmin() {
-                            return PluginHttpResponse::error(
-                                403,
-                                "forbidden: platform superadmin required to change global permission preset",
-                            );
-                        }
-                        let body: PermissionPresetDto = match req.json_body() {
-                            Ok(v) => v,
-                            Err(e) => return PluginHttpResponse::error(400, e),
-                        };
-                        let Some(parsed) = PermissionPreset::parse(&body.preset) else {
-                            return PluginHttpResponse::error(
-                                400,
-                                format!("invalid preset '{}'", body.preset),
-                            );
-                        };
-                        rt.set_permission_preset(parsed);
-                        PluginHttpResponse::ok_json(&PermissionPresetDto {
-                            preset: parsed.as_str().to_string(),
-                            can_change: None,
-                        })
-                    }
-                }),
-            )?;
-        }
+        self.register_preset_routes(host)?;
         {
             let h = Arc::clone(&self.harness);
             host.routes_register(
@@ -517,6 +442,9 @@ impl AgentRuntimePlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        if scoped.require_capability(&owner_tenant, "llm:use").is_err() {
+                            return PluginHttpResponse::error(403, "llm:use denied");
+                        }
                         match super::execution_router::bail_dispatch(
                             &scoped,
                             &req.principal,

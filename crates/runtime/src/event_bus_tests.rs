@@ -378,3 +378,35 @@ fn receiver_metadata_policy_survives_unload_mid_request_and_is_revoked_afterward
             .contains("sensitive content"));
     });
 }
+
+#[test]
+fn callbacks_are_private_to_the_invocation_and_unlinked_on_drop() {
+    let bus = HostEventBus::new();
+    let owner = PrincipalContext::local_desktop();
+    let a = bus
+        .bind_execution(&crate::ScopePath::Global, &owner)
+        .unwrap();
+    let b = bus
+        .bind_execution(&crate::ScopePath::Global, &owner)
+        .unwrap();
+    let callback = a
+        .register_callback(
+            "owner",
+            "example.callback.1",
+            Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+        )
+        .unwrap();
+    let call = || {
+        bus.request_to(
+            "owner",
+            EventEnvelope::new("example.callback.1", "source", &owner, json!(7)),
+        )
+    };
+    futures::executor::block_on(async {
+        assert!(b.run(call()).await.is_err());
+        assert!(call().await.is_err());
+        assert_eq!(a.run(call()).await.unwrap(), json!(7));
+        drop(callback);
+        assert!(a.run(call()).await.is_err());
+    });
+}

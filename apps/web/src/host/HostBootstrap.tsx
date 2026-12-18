@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Layers } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
 import { restoreStage } from './restoreStage';
-import { RecoveryProvider } from '@/plugins/packages/RecoveryProvider';
 import { hostApiClient } from '@/services/hostApiClient';
 import { bindHostPrincipal, HttpError, retryIdentity, setHostAuthToken, verifiedPrincipal } from '@/services/httpBase';
 
@@ -148,7 +147,7 @@ export function HostBootstrap({ children }: {
   if (typeof session !== 'string') {
     const p = session.principal;
     const owner = p?.tenant_id && p.user_id ? JSON.stringify([p.tenant_id, p.user_id, p.project_id ?? 'default']) : '';
-    return <RecoveryProvider key={owner} owner={owner}>{children(session)}</RecoveryProvider>;
+    return <Fragment key={owner}>{children(session)}</Fragment>;
   }
 
   const zh = locale === 'zh-CN';

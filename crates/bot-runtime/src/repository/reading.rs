@@ -131,7 +131,8 @@ impl Runtime {
         }
         // The batch owns the task fence and live Bot grants. Recheck the
         // principal and lease deadline across every asynchronous page.
-        let authorized = || j.due > now() && self.ports.authorized(c, "tools.invoke.bot_workspace");
+        let authorized =
+            || j.expires() > now() && self.ports.authorized(c, "tools.invoke.bot_workspace");
         let workspace = format!("{:x}", Sha256::digest(binding.as_bytes()));
         let mut source = Source::new(path);
         while authorized() {

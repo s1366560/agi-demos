@@ -21,9 +21,11 @@ in-host = [
     "dep:async-trait",
     "dep:serde",
     "dep:tracing",
+    "dep:tokio",
 ]
 
 [dependencies]
+tokio = { version = "1", features = ["sync"], optional = true }
 agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
 agistack-bot-contracts = { version = "0.2.0", path = "../../agistack.bot/contracts", features = ["in-host"], optional = true }
 agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }

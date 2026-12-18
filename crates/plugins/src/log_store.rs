@@ -179,10 +179,24 @@ pub struct InstalledVersionRecord {
     pub package_trust: Option<crate::agipkg::PackageTrust>,
 }
 
+/// The default remains in packages for compatibility with existing readers.
+/// A preceding release is addressable only by an existing binding or rollback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParallelRelease {
+    pub installation: String,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<InstalledVersionRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_optional: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InstalledVersionsLedger {
     #[serde(default)]
     pub packages: BTreeMap<String, InstalledVersionRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parallel: BTreeMap<String, ParallelRelease>,
 }
 
 impl InstalledVersionsLedger {

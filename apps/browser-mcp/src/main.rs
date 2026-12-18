@@ -5,8 +5,8 @@
 //! removes >10k LoC from `agistack-host` while providing accurate tool risk
 //! annotations (`readOnlyHint` / `destructiveHint`) over standard MCP stdio.
 
-use agistack_adapters_browser::{BridgeWsClient, BrowserToolHost};
-use agistack_core::ports::{ToolHost, ToolResult};
+use agistack_adapters_browser::{caller, BridgeWsClient, BrowserToolHost};
+use agistack_core::ports::{mcp_sidecar::SidecarCaller, ToolHost, ToolResult};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_BRIDGE_URL.to_string());
     let token = std::env::var("AGISTACK_BROWSER_BRIDGE_TOKEN").unwrap_or_default();
+    let instance = std::env::var("AGISTACK_MCP_INSTANCE_ID").ok();
 
     let client = BridgeWsClient::connect(&bridge_url, &token).await?;
     let host = BrowserToolHost::new(client);
@@ -58,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        let response = handle_rpc(&host, req_id, method, params).await;
+        let response = handle_bound_rpc(&host, req_id, method, params, instance.as_deref()).await;
         let out = serde_json::to_string(&response)?;
         stdout.write_all(out.as_bytes()).await?;
         stdout.write_all(b"\n").await?;
@@ -75,6 +76,35 @@ fn parse_arg(flag: &str) -> Option<String> {
         }
     }
     None
+}
+
+async fn handle_bound_rpc<H: ToolHost>(
+    host: &H,
+    id: Value,
+    method: &str,
+    mut params: Value,
+    instance: Option<&str>,
+) -> Value {
+    let (Some(instance), "tools/call") = (instance, method) else {
+        return handle_rpc(host, id, method, params).await;
+    };
+    let Some(owner) = SidecarCaller::checked(&params, instance) else {
+        return json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,
+            "content":[{"type":"text","text":"browser_binding_denied"}]}});
+    };
+    let scope = owner.scope_id();
+    if !params["arguments"].is_object() {
+        return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid arguments"}});
+    }
+    params["arguments"]["_run_id"] = json!(scope);
+    let identity = caller::BrowserCaller {
+        session_id: scope.clone(),
+        main_session_id: scope.clone(),
+        caller_id: scope.clone(),
+        turn_id: scope,
+        allow_dot: false,
+    };
+    caller::scope(identity, handle_rpc(host, id, method, params)).await
 }
 
 async fn handle_rpc<H: ToolHost>(host: &H, id: Value, method: &str, params: Value) -> Value {
@@ -270,6 +300,7 @@ mod tests {
     impl BridgeEndpoint for MockBridgeEndpoint {
         async fn request(&self, method: &str, params: Value) -> CoreResult<Value> {
             match method {
+                "getTabs" => Ok(json!({"tabs":[{"tabId":7,"url":"https://example.com/"}]})),
                 "attach" => Ok(json!({})),
                 "executeCdp" => match params.get("method").and_then(Value::as_str) {
                     Some("Page.getLayoutMetrics") => Ok(json!({
@@ -293,6 +324,24 @@ mod tests {
         ) -> tokio::sync::broadcast::Receiver<agistack_adapters_browser::protocol::BridgeNotification>
         {
             tokio::sync::broadcast::channel(1).1
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_browser_owner_cannot_be_replaced_by_model_run_id() {
+        let host = BrowserToolHost::new(MockBridgeEndpoint);
+        let claim = json!({"name":"browser_claim_tab","arguments":{"tabId":7,"_run_id":"spoof"},
+            "_meta":{"agistack":{"user_id":"alice","tenant_id":"t","instance_id":"one"}}});
+        let rpc = |params| handle_bound_rpc(&host, json!(1), "tools/call", params, Some("one"));
+        assert_eq!(rpc(claim.clone()).await["result"]["isError"], false);
+        let mut mark = claim;
+        mark["name"] = json!("browser_mark_tab");
+        mark["arguments"]["mark"] = json!("handoff");
+        assert_eq!(rpc(mark.clone()).await["result"]["isError"], false);
+        for key in ["user_id", "tenant_id", "session_id", "instance_id"] {
+            let mut other = mark.clone();
+            other["_meta"]["agistack"][key] = json!("other");
+            assert_eq!(rpc(other).await["result"]["isError"], true, "{key}");
         }
     }
 

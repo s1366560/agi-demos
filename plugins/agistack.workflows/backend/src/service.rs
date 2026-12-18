@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use serde_json::json;
 
 mod checkpoint;
+pub(crate) use checkpoint::RunIdentity;
 
 use crate::{
     WorkflowDefinition, WorkflowExecutorPort, WorkflowRunResult, WorkflowStep, WorkflowStepOutcome,
@@ -26,6 +27,9 @@ struct WorkflowState {
     plugin_workflow_ids: BTreeMap<String, Vec<String>>,
     defs: BTreeMap<String, WorkflowDefinition>,
     runs: Vec<WorkflowRunResult>,
+    // Only for services opened without a persistence port. Display history is bounded.
+    checkpoints: BTreeMap<String, WorkflowRunResult>,
+    receipts: BTreeMap<(String, String), WorkflowRunResult>,
     persistence: Option<Arc<dyn WorkflowStore>>,
 }
 
@@ -90,14 +94,18 @@ impl WorkflowService {
 
     pub fn attach_persistence(&self, store: Arc<dyn WorkflowStore>) -> CoreResult<()> {
         let defs = store.load_workflows()?;
-        let runs = store.load_workflow_runs(50)?;
-        if let Ok(mut guard) = self.inner.write() {
-            for def in defs {
-                guard.defs.insert(def.id.clone(), def);
-            }
-            guard.runs = runs;
-            guard.persistence = Some(store);
+        Self::recover_interrupted(store.as_ref())?;
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("workflow lock poisoned".into()))?;
+        for def in defs {
+            guard.defs.insert(def.id.clone(), def);
         }
+        guard.runs.clear();
+        guard.checkpoints.clear();
+        guard.receipts.clear();
+        guard.persistence = Some(store);
         Ok(())
     }
 
@@ -179,7 +187,12 @@ impl WorkflowService {
     pub fn list_runs(&self, limit: usize) -> Vec<WorkflowRunResult> {
         self.inner
             .read()
-            .map(|g| g.runs.iter().take(limit.clamp(1, 200)).cloned().collect())
+            .map(|g| match &g.persistence {
+                Some(store) => store
+                    .load_workflow_runs(limit.clamp(1, 200))
+                    .unwrap_or_default(),
+                None => g.runs.iter().take(limit.clamp(1, 200)).cloned().collect(),
+            })
             .unwrap_or_default()
     }
 

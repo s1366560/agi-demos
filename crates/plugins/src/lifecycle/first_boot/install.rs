@@ -13,11 +13,12 @@ impl PluginManager {
         if self.runtime().plugin_registry().is_active(id) {
             return Ok(());
         }
-        if self
-            .installed_dir
-            .join(id)
-            .try_exists()
-            .map_err(|e| e.to_string())?
+        if self.parallel_entry(id).is_some()
+            || self
+                .installed_dir
+                .join(id)
+                .try_exists()
+                .map_err(|e| e.to_string())?
         {
             return Err(format!("{id} is disabled or requires explicit repair"));
         }

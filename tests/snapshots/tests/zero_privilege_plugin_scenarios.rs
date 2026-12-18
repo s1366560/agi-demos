@@ -605,12 +605,23 @@ async fn scenario_3_zero_privilege_fail_closed_multitenant_rbac_and_header_strip
     assert_eq!(tenant_a_hits.load(Ordering::Relaxed), 1);
 
     // Plugin-declared RBAC enforcement & raw auth header stripping!
-    let (_, viewer_key) = identity
-        .mint_tenant_api_key("default", "u-viewer", "viewer-key", TenantRole::Viewer)
-        .unwrap();
-    let (_, member_key) = identity
-        .mint_tenant_api_key("default", "u-member", "member-key", TenantRole::Member)
-        .unwrap();
+    let issue_key = |role: TenantRole| {
+        let (user, _) = identity
+            .create_user(
+                &format!("{}@example.test", role.as_str()),
+                role.as_str(),
+                &agistack_vault_auth::generate_urlsafe_token(32),
+                "default",
+                role,
+            )
+            .unwrap();
+        identity
+            .mint_tenant_api_key("default", &user.id, role.as_str(), role)
+            .unwrap()
+            .1
+    };
+    let viewer_key = issue_key(TenantRole::Viewer);
+    let member_key = issue_key(TenantRole::Member);
 
     let state = ApiState::new("cloud", kernel, pm, identity).with_require_auth(true);
     let app = build_router(state, None);

@@ -4,30 +4,39 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import { SlotHost } from '@/slots/SlotRegistry';
+import type { PackageMessages } from '@/plugins/packages/translations';
 import { useI18n } from '@/i18n/localeRuntime';
 import { catalog, qualified, type NavigationBinding } from './assembly';
+import { closePanel, leasedPanel, releaseLayout } from './panelLeases';
 import { usePanelState } from './usePanelState';
 
 const closed: RightbarPresentation = { expanded: false, fullscreen: false, width: 460, bottomHeight: 0 };
 
-function target(slot: UiAssemblySlotDto, generations: UiAssemblyDto['plugin_generations']) {
+function target(slot: UiAssemblySlotDto, generations: UiAssemblyDto['plugin_generations'], parallel?: string[]) {
   return {
     id: 'plugin-slot:' + qualified(slot), pluginId: slot.plugin_id,
-    rev: generations?.[slot.plugin_id] || slot.module_url?.split('?rev=')[1],
+    rev: leasedPanel(slot, parallel) ? 'leased' : generations?.[slot.plugin_id] || slot.module_url?.split('?rev=')[1],
   };
 }
 
 /** The shell allocates space and lends DOM mounts. The layout module owns the panes and tabs. */
 export function useRightbar(assembly: UiAssemblyDto, visible: string[], profile: string,
-  principal: PrincipalDto | null, sessionId: string | null, compact: boolean) {
-  const { t } = useI18n();
+  principal: PrincipalDto | null, sessionId: string | null, compact: boolean, messages?: PackageMessages) {
+  const { t, locale } = useI18n();
   const { slots, plugin_generations: generations } = assembly;
   const { root, bottom, entries, surfaces } = useMemo(
-    () => catalog(slots, visible, sessionId, t), [slots, visible, sessionId, t],
+    () => catalog(slots, visible, sessionId, t, messages, locale), [slots, visible, sessionId, t, messages, locale],
   );
   const storageKey = JSON.stringify([profile, principal?.tenant_id, principal?.project_id,
     principal?.user_id, root?.plugin_id]);
-  const key = JSON.stringify([storageKey, sessionId, root && target(root, generations)]);
+  const [epoch, reopen] = useState(0);
+  const key = JSON.stringify([storageKey, sessionId, epoch, root && target(root, generations, assembly.parallel_plugins)]);
+  const layout = root && leasedPanel(root, assembly.parallel_plugins) ? qualified(root) : undefined;
+  const switchLayout = useCallback(async () => {
+    if (!layout) return;
+    await releaseLayout(layout);
+    reopen(value => value + 1);
+  }, [layout]);
   const owner = profile === 'desktop' && principal?.tenant_id && principal.user_id
     ? JSON.stringify([principal.tenant_id, principal.user_id, principal.project_id ?? 'default']) : '';
   const persisted = usePanelState(window.agistackDesktop?.panelState, owner, root?.plugin_id, sessionId, key);
@@ -61,13 +70,16 @@ export function useRightbar(assembly: UiAssemblyDto, visible: string[], profile:
     const name = surface === 'guide' ? 'rightbar.guide' : surface === 'title' ? 'rightbar.tab.title' : 'rightbar.tab.body';
     const slot = surfaces.get(name + '/' + id);
     if (!slot) return null;
-    return <SlotHost name={name} only={target(slot, generations)} props={{ ...props, sessionId }}
+    return <SlotHost name={name} only={target(slot, generations, assembly.parallel_plugins)} props={{ ...props, sessionId }}
       fallback={surface === 'body' ? <div className="rightbar-empty">{t('shell.viewIsolated')}</div> : null} />;
-  }, [entries, surfaces, generations, sessionId, t]);
+  }, [entries, surfaces, generations, sessionId, t, assembly.parallel_plugins]);
   const props = useMemo<RightbarLayoutProps>(() => ({
+    usePublishedLayout: layout ? switchLayout : undefined,
+    onTabClosed: (entry, tab) => closePanel(entry, sessionId, tab),
     sessionId, storageKey, persisted: persisted ?? undefined, compact, entries, right,
     bottom: bottom ? bottomNode : null, overlay, bind, present, renderTab,
-  }), [sessionId, storageKey, persisted, compact, entries, right, bottom, bottomNode, overlay, bind, present, renderTab]);
+  }), [sessionId, storageKey, persisted, compact, entries, right, bottom, bottomNode, overlay, bind, present, renderTab,
+    layout, switchLayout]);
   const available = !!root && ready === key;
   const toggle = useCallback(() => read()?.nav.toggleRightbar(), [read]);
   const toggleBottom = useCallback(() => read()?.nav.toggleBottom(), [read]);
@@ -76,7 +88,7 @@ export function useRightbar(assembly: UiAssemblyDto, visible: string[], profile:
     toggleBottom: available && bottom && entries.some(e => e.locations.includes('bottom')) ? toggleBottom : undefined,
     state: available && view.key === key ? view.state : closed,
     controller: root && persisted !== null &&
-      <SlotHost key={key} name={root.slot} only={target(root, generations)} props={props} />,
-    bottom: bottom && <SlotHost key={key} name={bottom.slot} only={target(bottom, generations)} props={{ mount: setBottom }} />,
+      <SlotHost key={key} name={root.slot} only={target(root, generations, assembly.parallel_plugins)} props={props} />,
+    bottom: bottom && <SlotHost key={key} name={bottom.slot} only={target(bottom, generations, assembly.parallel_plugins)} props={{ mount: setBottom }} />,
   };
 }
