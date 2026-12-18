@@ -107,7 +107,7 @@ impl Operations {
     }
 
     async fn submit(&self, store: Store, cmd: Command) -> RuntimeResult<OperationReceipt> {
-        self.submit_scoped(store, cmd, None, None).await
+        Box::pin(self.submit_scoped(store, cmd, None, None)).await
     }
     async fn submit_scoped(
         &self,
@@ -229,7 +229,8 @@ impl Operations {
             let turn = agistack_harness::event_bridge::with_tool_owner(
                 sid,
                 &store.journal,
-                self.run(&store, &prepared, &mut record, sender, admission),
+                // Keep the full turn out of the nested sender and task-local frames.
+                Box::pin(self.run(&store, &prepared, &mut record, sender, admission)),
             );
             match sender {
                 Some(origin) => origin.run_operation(id, turn).await,
@@ -310,7 +311,7 @@ impl Operations {
         }
         // Session-signed senders and scheduler identities are local-only.
         if sender.is_none() && store.principal.auth_method != "schedule" {
-            if let Some(outcome) = remote::dispatch(store, cmd, record).await {
+            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record)).await {
                 return outcome;
             }
             if !authorized() {

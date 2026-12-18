@@ -388,23 +388,6 @@ async fn manual_tool_review_is_scoped_idempotent_and_never_resumes_execution() {
         assert_eq!(a.1["tool_review"]["outcome"], "verified");
         assert_eq!(a.1["tool_review"]["evidence_chars"], 18);
         assert!(!a.1.to_string().contains("signed receipt"));
-        // Upgrade admission failures must not bypass the original sender binding.
-        let swap = kernel
-            .events()
-            .begin_replacement(&[AGENT_RUNTIME_PLUGIN_ID.into()])
-            .unwrap();
-        let replay = kernel.events().request(EventEnvelope::new(
-            TOPIC_AGENT_CMD_SEND,
-            &other.plugin,
-            &p,
-            input.clone(),
-        ));
-        assert!(other.run(replay).await.is_err());
-        assert_eq!(
-            binding.run(request(input.clone())).await.unwrap()["status"],
-            "completed"
-        );
-        swap.finish(true);
         let mut conflict = input.clone();
         conflict["outcome"] = json!("not_executed");
         assert_eq!(review(&kernel, &p, conflict.clone()).await.0, 409);

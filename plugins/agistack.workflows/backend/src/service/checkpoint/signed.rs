@@ -46,7 +46,7 @@ impl Scope<'_> {
         // Keep pre-journal local signatures readable. Shared runs also bind the
         // authorized project and session creation token, even without documents.
         match self.session_identity {
-            Some(token) if token.is_empty() => Err(stale()),
+            Some("") => Err(stale()),
             Some(token) => digest((&binding, token)),
             None => Ok(binding),
         }

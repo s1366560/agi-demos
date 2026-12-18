@@ -245,13 +245,13 @@ impl Operations {
                     let result = agistack_harness::event_bridge::with_tool_owner(
                         sid,
                         &store.journal,
-                        ops.rt.resume_operation_for_tenant(
+                        Box::pin(ops.rt.resume_operation_for_tenant(
                             sid,
                             &record.session_owner,
                             record.preset.as_deref(),
                             fence,
                             cp,
-                        ),
+                        )),
                     )
                     .await;
                     record.receipt = ops.reconcile(store, record.clone()).await?;

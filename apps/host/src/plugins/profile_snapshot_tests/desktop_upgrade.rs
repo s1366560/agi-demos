@@ -170,7 +170,10 @@ async fn pre_journal_edge_keeps_its_original_capabilities_only() {
     let temp = tempfile::tempdir().unwrap();
     let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
     let kernel = manager.kernel();
-    let mut old = agistack_cloud_edge::manifest();
+    let mut old: PluginManifestV2 = toml::from_str(include_str!(
+        "../../../../../plugins/agistack.cloud-edge/agistack-plugin.toml"
+    ))
+    .unwrap();
     assert!(old
         .permissions
         .required
