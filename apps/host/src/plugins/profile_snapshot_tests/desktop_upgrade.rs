@@ -60,6 +60,7 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     let mut agent = local_agent_manifest();
     kernel.preflight_guest_service(&agent).unwrap();
     let mut previous = agistack_agent_runtime::manifest();
+    let current = previous.clone();
     previous.version = "0.2.6".into();
     previous.runtime.parallel = false;
     previous
@@ -69,6 +70,8 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
         .permissions
         .required
         .retain(|c| c != "route:register:/operations/{id}/resume");
+    assert_eq!(previous.permissions, current.permissions);
+    assert_eq!(previous.routes, current.routes);
     kernel.preflight_guest_service(&previous).unwrap();
     previous.runtime.parallel = true;
     for version in ["0.3.0", "0.3.1"] {

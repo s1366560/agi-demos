@@ -183,7 +183,7 @@ impl Operations {
     async fn restart(&self, store: &Store, id: &str, p: Pending) -> RuntimeResult<()> {
         store
             .journal
-            .verify_recovery_route("/operations/{id}/resume")
+            .verify_recovery_route("/operations/{id}/review")
             .await?;
         let sid = &p.session;
         let (owner, created) = self.session(store, sid, false).await?;

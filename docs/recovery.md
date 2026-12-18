@@ -52,7 +52,7 @@ sequenceDiagram
 
 #### 从模型断点继续
 
-原操作回执的 `failure.actions` 含 `resume` 时，在原会话点击「继续」。只收到部分输出时需要点击「确认重新生成」。重新生成可能产生费用。请求送到 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/resume`，正文只包含会话、请求编号和原回执版本。
+原操作回执的 `failure.actions` 含 `resume` 时，在原会话点击「继续」。只收到部分输出时需要点击「确认重新生成」。重新生成可能产生费用。请求送到 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/review?action=resume`，正文只包含会话、请求编号和原回执版本。
 
 ```json
 {"session_id":"demo","request_id":"resume_001","expected_revision":27}

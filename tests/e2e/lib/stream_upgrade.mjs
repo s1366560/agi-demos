@@ -47,9 +47,8 @@ export function release(kit,id,edits,legacy) {
   }[id];
   let previous=read(manifest).replace('parallel = true\n','').replace(/^version = ".+"$/m,'version = "'+old+'"');
   if (id==='agent-runtime') {
-    // Reproduce the last serial manifest before the resume endpoint was added.
-    previous=previous.replace('    "route:register:/operations/{id}/resume",\n','')
-      .split('[[routes]]').filter(block=>!block.includes('path = "/operations/{id}/resume"')).join('[[routes]]');
+    // The 0.2.6 signer never granted a dedicated continuation route.
+    assert.doesNotMatch(previous, /\/operations\/\{id\}\/resume/);
   }
   if (id==='skills-rules'){
     previous=previous.replace(/^    "ui:.+",$\n/gm,'').replace(/\[\[ui.slots\]\][\s\S]*$/,'[assets]\n');

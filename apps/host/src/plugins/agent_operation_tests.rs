@@ -302,6 +302,21 @@ async fn manual_tool_review_is_scoped_idempotent_and_never_resumes_execution() {
         kernel.attach_identity_port(Arc::new(Members));
         assert_eq!(submit(&kernel, &p, "hello").await.0, 503);
         kernel.attach_journal_port(Arc::new(sqlite.journal()));
+        // Sharing a route must not turn an evidence-only payload into a
+        // continuation, or fall through to review for an unknown operation.
+        for action in ["resume", "unrecognised"] {
+            let (status, _) = call_route(
+                &kernel,
+                AGENT_RUNTIME_PLUGIN_ID,
+                "POST",
+                "/operations/op123/review",
+                BTreeMap::from([("action".into(), action.into())]),
+                p.clone(),
+                Some(input.clone()),
+            )
+            .await;
+            assert_eq!(status, 400);
+        }
         // A lost receipt alone is insufficient evidence of a tool attempt.
         assert_eq!(review(&kernel, &p, input.clone()).await.0, 409);
         let mut log = SessionLog::new("demo");
@@ -477,8 +492,8 @@ async fn restart_before_second_step_competing_resume() {
             &kernel,
             AGENT_RUNTIME_PLUGIN_ID,
             "POST",
-            "/operations/op123/resume",
-            BTreeMap::new(),
+            "/operations/op123/review",
+            BTreeMap::from([("action".into(), "resume".into())]),
             p.clone(),
             Some(json!({"session_id":"demo","request_id":id,"expected_revision":old["revision"]})),
         )

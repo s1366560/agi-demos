@@ -317,17 +317,9 @@ impl PluginFactory for AgentRuntimeFactory {
                     .required
                     .retain(|cap| !execution_router::ROUTING_CAPABILITIES.contains(&cap.as_str()));
             }
-            (_, "0.2.6" | "0.3.0" | "0.3.1") => {}
-            (_, "0.2.7") => return Some(contract),
+            (_, "0.2.6" | "0.2.7" | "0.3.0" | "0.3.1") => {}
             _ => return None,
         }
-        contract
-            .routes
-            .retain(|route| route.path != "/operations/{id}/resume");
-        contract
-            .permissions
-            .required
-            .retain(|cap| cap != "route:register:/operations/{id}/resume");
         Some(contract)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {

@@ -13,7 +13,7 @@ it('resumes the verified revision without sending the prompt again', async () =>
   render(<ResumeTurn operationId="o1" sessionId="s1" routes={{fetch}} />);
   fireEvent.click(await screen.findByText('Continue'));
   await screen.findByText('Completed');
-  expect(fetch.mock.calls[1][0]).toBe('/operations/o1/resume');
+  expect(fetch.mock.calls[1][0]).toBe('/operations/o1/review?action=resume');
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
     session_id:'s1', expected_revision:4, request_id:expect.any(String),
   });

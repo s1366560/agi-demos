@@ -181,49 +181,9 @@ impl Operations {
                 response(ops.query(&store, sid, id).await, Some(id))
             }
         })?;
-        // Legacy signed guests retain precisely their original route grants.
-        if host
-            .manifest()
-            .routes
-            .iter()
-            .any(|route| route.path == "/operations/{id}/resume")
-        {
-            self.listen_replacements(host)?;
-            let ops = self.clone();
-            let provider = host.clone();
-            host.routes_register_with_journal(
-                "POST",
-                "/operations/{id}/resume",
-                move |req, journal| {
-                    let ops = ops.clone();
-                    let provider = provider.clone();
-                    async move {
-                        let id = req.param("id").unwrap_or_default();
-                        response(
-                            async {
-                                if req.body.len() > 4096 {
-                                    return Err(error("INVALID_OPERATION"));
-                                }
-                                let store = Store {
-                                    host: provider,
-                                    project: ops.rt.session_project_id().to_owned(),
-                                    principal: req.principal.clone(),
-                                    journal: journal?,
-                                };
-                                ops.resume(
-                                    &store,
-                                    id,
-                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?,
-                                )
-                                .await
-                            }
-                            .await,
-                            Some(id),
-                        )
-                    }
-                },
-            )?;
-        }
+        // Reuse the existing authenticated operation write grant. Adding a
+        // required route would strand signed installations during cutover.
+        self.listen_replacements(host)?;
         let ops = self.clone();
         let provider = host.clone();
         host.routes_register_with_journal("POST", "/operations/{id}/review", move |req, journal| {
@@ -242,8 +202,19 @@ impl Operations {
                         if req.body.len() > 32 * 1024 {
                             return Err(error("INVALID_OPERATION"));
                         }
-                        let input = req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
-                        ops.review(&store, id, input).await
+                        match req.query_param("action") {
+                            Some("resume") if req.body.len() <= 4096 => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                ops.resume(&store, id, input).await
+                            }
+                            None => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                ops.review(&store, id, input).await
+                            }
+                            Some(_) => Err(error("INVALID_OPERATION")),
+                        }
                     }
                     .await,
                     Some(id),

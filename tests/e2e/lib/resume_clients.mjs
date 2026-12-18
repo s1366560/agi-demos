@@ -158,7 +158,8 @@ export async function compete(kit, next, mode) {
     const requests = Promise.all(
       pages.map((page) =>
         page.waitForRequest(
-          (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/build-request/resume'),
+          (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/build-request/review') &&
+            new URL(r.url()).searchParams.get('action') === 'resume',
         ),
       ),
     );

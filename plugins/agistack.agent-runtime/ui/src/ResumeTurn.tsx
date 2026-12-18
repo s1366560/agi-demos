@@ -39,7 +39,7 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
     setBusy(true);
     try {
       request.current ??= { session_id:sessionId, expected_revision:receipt.revision, request_id:crypto.randomUUID() };
-      const next = await routes.fetch<OperationReceipt>(path + '/resume', {
+      const next = await routes.fetch<OperationReceipt>(path + '/review?action=resume', {
         method:'POST', body:JSON.stringify(request.current),
       });
       if (next.session_id !== sessionId) throw new Error();

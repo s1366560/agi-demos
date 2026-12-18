@@ -222,8 +222,8 @@ async fn file_build_restart_competing_resume_and_hot_swap() {
             &kernel,
             AGENT_RUNTIME_PLUGIN_ID,
             "POST",
-            "/operations/op123/resume",
-            BTreeMap::new(),
+            "/operations/op123/review",
+            BTreeMap::from([("action".into(), "resume".into())]),
             p.clone(),
             Some(
                 json!({"session_id":"demo","request_id":id,"expected_revision":before["revision"]}),
@@ -446,8 +446,8 @@ async fn dropping_resume_http_future_does_not_abandon_an_admitted_build() {
             &kernel,
             AGENT_RUNTIME_PLUGIN_ID,
             "POST",
-            "/operations/op123/resume",
-            BTreeMap::new(),
+            "/operations/op123/review",
+            BTreeMap::from([("action".into(), "resume".into())]),
             p.clone(),
             Some(json!({
                 "session_id":"demo", "request_id":"disconnect", "expected_revision":parent["revision"]
