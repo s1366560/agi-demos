@@ -70,6 +70,8 @@
 
 [在线包校验](../../tests/e2e/plugin_online_packages.mjs)逐包下载官方资产，核对索引签名、发布者、摘要、版本、运行时类型和并行声明。[首装测试](../../tests/e2e/plugin_online.mjs)和[客户端测试](../../tests/e2e/plugin_online_ui.mjs)都按工作树中的发布版本核对公网索引，在空白 Desktop 和 Cloud 环境运行。客户端测试分别使用 Electron 和 Chrome，聊天回合使用本地回显。发布前的临时市场测试不能替代该验收。
 
+[公网热升级测试](../../tests/e2e/plugin_online_upgrade.mjs)将模型路由从 0.3.0 独立更新至 0.3.1，再回退至 0.3.0。0.3.1 支持按顺序拼接 Chat 流中以数组传递的纯文本片段。测试在两个版本各挂起一条流，核对两个设置页入口的签名摘要，回退并完成新请求后再放行两条旧流。上游模型为本地模拟服务，两个版本和旁路插件均从公开市场安装。
+
 ## 复验
 
 ```sh
@@ -79,7 +81,7 @@ make check-plugins
 make ci
 make test-plugin-delivery
 make test-plugin-history
-node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs
+node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs tests/e2e/plugin_online_upgrade.mjs
 ```
 
 `test-plugin-delivery` 先验证精简构建，再依次执行 CLI、签名包、实际 MCP 程序、Chrome 与 Electron 客户端及 30 轮[持续运行测试](soak.md)。完整市场首装还覆盖安全模式、停用项、缺失依赖、同版重装和回退。PostgreSQL 与 MinIO 需独立的临时资源，按[测试夹具](../../tests/e2e/lib/plan_pg.mjs)提供连接变量。未经配置时相关测试会跳过。真实外部模型、多机网络分区、跨操作系统的设备输入与线上发布后的运行质量均不在本机实测范围。

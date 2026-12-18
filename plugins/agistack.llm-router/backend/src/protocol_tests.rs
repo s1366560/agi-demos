@@ -101,3 +101,30 @@ fn chat_policy_decodes_cache_usage_and_validates_tool_fragments() {
     assert!(step(json!({"choices":[{"delta":{"tool_calls":[{"index":-1}]}}]})).is_err());
     assert!(step(json!({"choices":[{"delta":{},"finish_reason":"made_up"}]})).is_err());
 }
+
+#[test]
+fn chat_stream_joins_text_parts_and_rejects_mixed_content() {
+    let step = |content: Value| {
+        let data = json!({"choices":[{"delta":{"content":content,"reasoning":"why"}}]});
+        process(
+            "model.event",
+            json!({"kind":"chat","data":data.to_string()}),
+        )
+        .map(|event| event["payload"]["choices"][0]["delta"].clone())
+    };
+    let text = json!({"type":"text", "text":"甲 "});
+    let delta = step(json!([text, {"type":"text", "text":"乙"}])).unwrap();
+    assert_eq!(delta, json!({"content":"甲 乙", "reasoning_content":"why"}));
+    assert_eq!(step(json!([])).unwrap()["content"], "");
+    for scalar in [json!("ordinary"), Value::Null] {
+        assert_eq!(step(scalar.clone()).unwrap()["content"], scalar);
+    }
+    for invalid in [
+        json!({"type":"text"}),
+        json!({"type":"text","text":123}),
+        json!({"type":"image_url","text":"discarded"}),
+        json!(null),
+    ] {
+        assert!(step(json!([text, invalid])).is_err());
+    }
+}
