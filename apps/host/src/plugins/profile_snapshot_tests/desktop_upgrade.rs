@@ -1,0 +1,117 @@
+use super::{boot_packaged_profile, call_plugin_json, HostProfile};
+use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
+use agistack_runtime::{
+    scoped_api::service::GuestServiceGate, PluginManifestV2, PrincipalContext, RuntimeResult,
+    ScopedHostApi, ZeroPrivilegePlugin,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+struct LocalAgent(PluginManifestV2);
+
+const DISPATCH: &str = "event:request:agent.execution.dispatch";
+const CONTROL: &str = "event:request:agent.execution.control";
+
+pub(super) fn local_agent_manifest() -> PluginManifestV2 {
+    let mut agent = agistack_agent_runtime::manifest();
+    agent.version = "0.2.5".into();
+    agent
+        .permissions
+        .required
+        .retain(|cap| cap != DISPATCH && cap != CONTROL);
+    agent
+}
+
+#[async_trait::async_trait]
+impl GuestServiceGate for LocalAgent {
+    async fn select(&self, _: PrincipalContext, op: &str) -> RuntimeResult<String> {
+        assert!(self.0.permissions.required.iter().any(|cap| cap == op));
+        Ok("agent-runtime".into())
+    }
+}
+
+#[async_trait::async_trait]
+impl ZeroPrivilegePlugin for LocalAgent {
+    fn manifest(&self) -> PluginManifestV2 {
+        self.0.clone()
+    }
+
+    async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+        host.activate_guest_service(Arc::new(Self(self.manifest())))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
+    let kernel = manager.kernel();
+    let mut agent = agistack_agent_runtime::manifest();
+    agent.version = "0.2.5".into();
+    agent.permissions.required.retain(|cap| cap != DISPATCH);
+    assert!(kernel.preflight_guest_service(&agent).is_err());
+    let mut agent = local_agent_manifest();
+    kernel.preflight_guest_service(&agent).unwrap();
+    let mut invalid = agent.clone();
+    invalid.routes[0].permission = None;
+    assert!(kernel.preflight_guest_service(&invalid).is_err());
+    invalid = agent.clone();
+    invalid.permissions.required.push("sandbox:exec".into());
+    assert!(kernel.preflight_guest_service(&invalid).is_err());
+    invalid = agent.clone();
+    invalid.version = "0.2.6".into();
+    assert!(kernel.preflight_guest_service(&invalid).is_err());
+
+    agent.version = "0.2.4-local.1".into();
+    let _fiber = kernel
+        .mount_plugin(Arc::new(LocalAgent(agent)), None, None)
+        .await
+        .unwrap();
+    for cap in [DISPATCH, CONTROL] {
+        assert!(kernel
+            .permissions()
+            .check_plugin_capability(AGENT_RUNTIME_PLUGIN_ID, "default", cap)
+            .is_err());
+    }
+    let (status, session) = call_plugin_json(
+        kernel,
+        AGENT_RUNTIME_PLUGIN_ID,
+        "POST",
+        "/sessions",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let sid = session["session_id"].as_str().unwrap();
+    for (action, body) in [
+        ("messages", json!({"message":"hello"})),
+        ("cancel", json!({})),
+    ] {
+        let (status, _) = call_plugin_json(
+            kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "POST",
+            &format!("/sessions/{sid}/{action}"),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, 200, "{action}");
+    }
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn desktop_upgrade_accepts_only_the_old_empty_workspace_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
+    let kernel = manager.kernel();
+    let mut workspace = agistack_dev_workspace::build_manifest();
+    workspace.version = "0.2.3-local.1".into();
+    workspace.settings.schema = Some(json!({"type":"object","properties":{}}));
+    kernel.preflight_guest_service(&workspace).unwrap();
+    workspace.settings.schema =
+        Some(json!({"type":"object","properties":{"path":{"type":"string"}}}));
+    assert!(kernel.preflight_guest_service(&workspace).is_err());
+    kernel.dispose().await;
+}

@@ -84,31 +84,44 @@ impl HostKernel {
             .ok()
             .and_then(|s| s.get(name).cloned())
             .ok_or_else(|| RuntimeError::Other(format!("unavailable guest service: {name}")))?;
-        let expected = factory.guest_contract();
-        // Bind the authorization contract, including route roles and tool risk.
-        // UI, localized descriptions, version and profile defaults may change.
-        if manifest.runtime.kind != crate::PluginRuntimeKind::WasmModule
-            || manifest.id != expected.id
-            || manifest.routes != expected.routes
-            || manifest.permissions != expected.permissions
-            || manifest.events != expected.events
-            || manifest.runtime.tools != expected.runtime.tools
-            || manifest.runtime.allowed_host_tools != expected.runtime.allowed_host_tools
-            || manifest.runtime.mcp_servers != expected.runtime.mcp_servers
-            || manifest.dependencies != expected.dependencies
-            || manifest.provides != expected.provides
-            || manifest.multi_instance != expected.multi_instance
-            || manifest.settings.schema != expected.settings.schema
-            || manifest.settings.effective_secret_fields()
-                != expected.settings.effective_secret_fields()
-            || manifest.settings.scope != expected.settings.scope
-        {
-            return Err(RuntimeError::Other(format!(
-                "incompatible guest service contract: {name}"
-            )));
+        if matches_contract(manifest, &factory.guest_contract()) {
+            return Ok(factory);
         }
-        Ok(factory)
+        let version = manifest
+            .version
+            .split(['-', '+'])
+            .next()
+            .unwrap_or_default();
+        if factory
+            .legacy_guest_contract(self.context().label(), version)
+            .is_some_and(|expected| matches_contract(manifest, &expected))
+        {
+            return Ok(factory);
+        }
+        Err(RuntimeError::Other(format!(
+            "incompatible guest service contract: {name}"
+        )))
     }
+}
+
+fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) -> bool {
+    // Bind the authorization contract, including route roles and tool risk.
+    // UI, localized descriptions, version and profile defaults may change.
+    manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
+        && manifest.id == expected.id
+        && manifest.routes == expected.routes
+        && manifest.permissions == expected.permissions
+        && manifest.events == expected.events
+        && manifest.runtime.tools == expected.runtime.tools
+        && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools
+        && manifest.runtime.mcp_servers == expected.runtime.mcp_servers
+        && manifest.dependencies == expected.dependencies
+        && manifest.provides == expected.provides
+        && manifest.multi_instance == expected.multi_instance
+        && manifest.settings.schema == expected.settings.schema
+        && manifest.settings.effective_secret_fields()
+            == expected.settings.effective_secret_fields()
+        && manifest.settings.scope == expected.settings.scope
 }
 
 impl ScopedHostApi {

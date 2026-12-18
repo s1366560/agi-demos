@@ -21,6 +21,9 @@ impl PluginFactory for AgentRuntimeFactory {
     fn manifest(&self) -> PluginManifestV2 {
         self.0.manifest()
     }
+    fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
+        self.0.legacy_guest_contract(profile, base_version)
+    }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         self.0.build()
     }

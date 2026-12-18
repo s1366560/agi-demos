@@ -1,5 +1,5 @@
 //! Single-file SQLite schema validation (`PRAGMA application_id`) and
-//! transactional incremental `PRAGMA user_version` migrations up to v10.
+//! transactional incremental `PRAGMA user_version` migrations up to v11.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ pub(crate) use crate::schema_preflight::{preflight_file, validate_existing_db};
 pub const AGISTACK_APPLICATION_ID: u32 = 0x4147_4953;
 
 /// Latest SQLite schema version supported by this binary.
-pub const CURRENT_SCHEMA_VERSION: i64 = 10;
+pub const CURRENT_SCHEMA_VERSION: i64 = 11;
 
 const CONNECTION_PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -444,6 +444,27 @@ pub fn init_schema(conn: &mut Connection) -> CoreResult<()> {
                 .map_err(|e| CoreError::Storage(format!("set sqlite schema version: {e}")))?;
             tx.commit()
                 .map_err(|e| CoreError::Storage(format!("commit sqlite v10 migration: {e}")))?;
+        }
+    }
+
+    if version < 11 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Storage(format!("begin sqlite v11 migration: {e}")))?;
+        if !migration_advanced(&tx, 10)? {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS workflow_decision_receipts (
+                    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
+                    approval_call_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    steps_json TEXT NOT NULL,
+                    PRIMARY KEY(run_id, approval_call_id)
+                );
+                PRAGMA user_version = 11;",
+            )
+            .map_err(|e| CoreError::Storage(format!("add workflow decision receipts: {e}")))?;
+            tx.commit()
+                .map_err(|e| CoreError::Storage(format!("commit sqlite v11 migration: {e}")))?;
         }
     }
     Ok(())
