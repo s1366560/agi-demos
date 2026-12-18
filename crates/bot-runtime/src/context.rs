@@ -510,15 +510,6 @@ impl Account {
                 measured += delta;
             }
         }
-        if j.depth == 0 {
-            if let Some(ledger) = self.mission_context(&j.task.conversation_id) {
-                let delta = meter.total(1, &ledger.to_string());
-                if measured.saturating_add(delta) <= optional_limit {
-                    ctx["mission_ledger"] = ledger;
-                    measured += delta;
-                }
-            }
-        }
         let mut add = |key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
@@ -564,6 +555,14 @@ impl Account {
             message["truncated"] = json!(true);
             if add("history", message, true) {
                 truncated_history += 1;
+            }
+        }
+        if j.depth == 0 {
+            if let Some(ledger) = self.mission_context(&j.task.conversation_id) {
+                let delta = meter.total(1, &ledger.to_string());
+                if measured.saturating_add(delta) <= optional_limit {
+                    ctx["mission_ledger"] = ledger;
+                }
             }
         }
         if let Some(h) = ctx["history"].as_array_mut() {

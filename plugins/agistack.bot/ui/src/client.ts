@@ -148,6 +148,7 @@ export function useBotClient(sdk: PluginUiSdk) {
     const abort = new AbortController();
     streamController.current = abort;
     void (async () => {
+      let receivedFrame = false;
       try {
         const iterable = openEventSource<BotSnapshot>(
           '/stream?after=' + revision,
@@ -155,6 +156,7 @@ export function useBotClient(sdk: PluginUiSdk) {
         );
         for await (const next of iterable) {
           if (abort.signal.aborted || !mounted.current) return;
+          receivedFrame = true;
           const before = current.current;
           if (before && next.revision < before.revision) {
             streamController.current = null;
@@ -184,9 +186,14 @@ export function useBotClient(sdk: PluginUiSdk) {
         if (abort.signal.aborted || !mounted.current) return;
         streamController.current = null;
         const status = statusOf(e);
-        if (status === 404 || status === 405 || status === 501) {
+        if (!receivedFrame && status !== 401 && status !== 403) {
           sseSupported.current = false;
-          void refreshRef.current(false, true);
+          if (status === 404 || status === 405 || status === 501) {
+            void refreshRef.current(false, true);
+          } else {
+            const delay = document.hidden ? 12000 : executing(current.current) ? 800 : 3000;
+            timer.current = setTimeout(() => void refreshRef.current(false, true), delay);
+          }
           return;
         }
         failures.current++;
