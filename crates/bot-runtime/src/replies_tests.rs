@@ -455,6 +455,66 @@ fn typed_approval_is_stable_even_when_titles_are_identical() {
 }
 
 #[test]
+fn peer_approval_revision_survives_heartbeats_and_repeated_pushes_during_poll() {
+    for target in ["agent:peer", "acp:peer"] {
+        let (mut a, root, child) = waiting_peer(target);
+        a.jobs.get_mut(&child).unwrap().due = 0;
+        let poll = a.claim().unwrap().unwrap();
+        let event = |payload| BotDomainEvent {
+            event_id: id(),
+            idempotency_key: id(),
+            seq: 1,
+            correlation_id: root.clone(),
+            causation_id: None,
+            conversation_id: poll.task.conversation_id.clone(),
+            task_id: child.clone(),
+            parent_task_id: Some(root.clone()),
+            target: target.into(),
+            source: poll.provider().into(),
+            timestamp_ms: now(),
+            payload,
+        };
+        let heartbeat = event(BotEventPayload::TaskHeartbeat {
+            delegation_key: child.clone(),
+            lease_until_ms: now() + 25_000,
+            summary: poll.task.approval_text.clone(),
+        });
+        let approval = |text: &str| {
+            event(BotEventPayload::TaskApprovalRequired {
+                approval_id: "first".into(),
+                text: text.into(),
+                approval: poll.task.approval.clone(),
+                changes: None,
+            })
+        };
+        let notices = a.events.len();
+        for push in [heartbeat, approval("Edit document")] {
+            let cursor = a.seq;
+            assert!(a.ingest_bridge_event(push.clone()));
+            assert!(!a.ingest_bridge_event(push));
+            let current = &a.jobs[&child];
+            assert!(current.seq > cursor);
+            assert!(current.has_recent_heartbeat(now()));
+            assert_eq!(current.task.revision, poll.task.revision);
+            assert_eq!(current.task.progress, poll.task.progress);
+            assert_eq!(a.events.len(), notices);
+            assert!(current.holds(&poll));
+        }
+        a.complete(
+            &poll,
+            &Ok((
+                json!({"status":"waiting_approval","approval_id":"first","text":"Edit document"}),
+                vec![],
+            )),
+        )
+        .unwrap();
+        assert_eq!(a.jobs[&child].task.revision, poll.task.revision);
+        assert!(a.ingest_bridge_event(approval("Different question")));
+        assert_ne!(a.jobs[&child].task.revision, poll.task.revision);
+    }
+}
+
+#[test]
 fn peer_approval_polls_once_per_interval_and_disconnect_wakes_owner_after_restart() {
     for target in ["acp:peer", "agent:peer"] {
         let (a, root, child) = waiting_peer(target);

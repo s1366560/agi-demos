@@ -399,6 +399,12 @@ impl Account {
             .remove(&claim.task.task_id)
             .filter(|j| j.holds(claim))
             .ok_or("stale lease")?;
+        // A heartbeat can advance the snapshot cursor while a poll is in
+        // flight. Compare its reply against the already persisted approval.
+        let refreshed = (j.awaiting_peer() && j.seq != claim.seq).then(|| j.task.clone());
+        let (poll_seq, poll_task) = refreshed
+            .as_ref()
+            .map_or((claim.seq, &claim.task), |task| (j.seq, task));
         j.fence.clear();
         if let Some(owner) = &mut j.bridge_owner {
             owner.heartbeat = now();
@@ -540,8 +546,8 @@ impl Account {
         // approval already on screen. Retain the next poll deadline.
         if matches!(&claim.phase, Phase::Bridge(action) if action == "poll")
             && j.phase == claim.phase
-            && j.task == claim.task
-            && j.seq == claim.seq
+            && j.task == *poll_task
+            && j.seq == poll_seq
         {
             self.jobs.insert(j.task.task_id.clone(), j);
         } else {
