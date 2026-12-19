@@ -37,6 +37,24 @@ impl Job {
             .last_heartbeat_ms
             .is_some_and(|hb| now_ms.saturating_sub(hb) < 15_000)
     }
+
+    fn refreshes_pending_approval(&self, payload: &BotEventPayload) -> bool {
+        self.awaiting_peer()
+            && match payload {
+                BotEventPayload::TaskHeartbeat { .. } => true,
+                BotEventPayload::TaskApprovalRequired {
+                    approval_id,
+                    text,
+                    approval,
+                    changes: None,
+                } => {
+                    self.task.approval_id.as_ref() == Some(approval_id)
+                        && self.task.approval_text == *text
+                        && self.task.approval == *approval
+                }
+                _ => false,
+            }
+    }
 }
 
 impl Account {
@@ -68,6 +86,13 @@ impl Account {
         }
         let ts = event.timestamp_ms.max(now());
         child.task.last_heartbeat_ms = Some(ts);
+        if child.refreshes_pending_approval(&event.payload) {
+            // Publish liveness to incremental readers without changing the
+            // decision revision, clearing an in-flight poll or echoing the question.
+            child.seq = self.tick();
+            self.jobs.insert(event.task_id, child);
+            return true;
+        }
         let parent_id = child.task.parent_task_id.clone();
 
         match &event.payload {

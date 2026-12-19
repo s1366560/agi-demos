@@ -163,6 +163,13 @@ test('agent bridge keeps private turns and typed approvals separate during publi
     const upgraded=await delegate('upgraded');
     assert.equal(cores.get('restored'),false);
     assert.equal(cores.get('upgraded'),true);
+    // Even fast hosts must exercise a bridge heartbeat before voting with the original card.
+    const refreshed = await waitUntil(async()=>{
+      const latest = await task(restored.root);
+      return latest?.last_heartbeat_ms > (restored.waiting.last_heartbeat_ms ?? 0) && latest;
+    },{timeoutMs:20000,intervalMs:250,label:'private Agent heartbeat during approval'});
+    assert.equal(refreshed.approval_id,restored.waiting.approval_id);
+    assert.equal(refreshed.revision,restored.waiting.revision);
     await approve(restored);
     const reverse=await post(coreControl+'/rollback/'+nextCore.revision);
     const back=await host.pollPluginTask(reverse.id);
