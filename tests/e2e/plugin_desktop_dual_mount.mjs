@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { launch, liveTurn, duringUpdate } from './lib/desktop_dual_electron.mjs';
+import { desktopHostPid, launch, liveTurn, duringUpdate } from './lib/desktop_dual_electron.mjs';
 import { buildDesktopWeb, distinct, signedPair, support, variants } from './lib/desktop_dual_packages.mjs';
 import { waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
@@ -16,6 +16,16 @@ import { signedPackages } from './lib/signed_packages.mjs';
 const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
 const agent = '/api/v1/p/agistack.agent-runtime/sessions/';
+
+test('identify the unique Desktop host from macOS paths and Linux command names', () => {
+  const others = ' 121 101 agistack-host-helper\n 122 102 agistack-host\n';
+  const mac = ' 123 101 /tmp/AGI Stack/agistack-host\n';
+  const linux = ' 124 101 agistack-host\n';
+  assert.equal(desktopHostPid(others + mac, 101), 123);
+  assert.equal(desktopHostPid(others + linux, 101), 124);
+  assert.throws(() => desktopHostPid(others, 101), /one Electron child Host/);
+  assert.throws(() => desktopHostPid(mac + linux, 101), /one Electron child Host/);
+});
 
 test('dual mount requires independently changed signed client and guest', () => {
   const a = { id:'sample', version:'1', client:'ui-a', backend:'guest-a', signer:'publisher' };

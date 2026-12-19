@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { REPO_ROOT, assertBinaryExists, waitUntil } from './env.mjs';
 import { findEventsByType, getEventData } from './scenario_helpers.mjs';
 import { publicHost } from './public_upgrade_host.mjs';
@@ -15,15 +15,18 @@ const { _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('p
 const session = 'renderer-flow';
 const sessions = '/api/v1/p/agistack.agent-runtime/sessions';
 
+export function desktopHostPid(processTable, electronPid) {
+  const rows = processTable.trim().split('\n').map(line => line.trim().split(/\s+/))
+    .filter(([, parent, ...name]) => Number(parent) === electronPid && basename(name.join(' ')) === 'agistack-host');
+  assert.equal(rows.length, 1, 'one Electron child Host');
+  return Number(rows[0][0]);
+}
+
 function transport(page, app) {
   const child = app.process();
-  const pid = () => {
-    const rows = execFileSync('ps', ['-axo','pid=,ppid=,comm='], {encoding:'utf8'})
-      .trim().split('\n').map(line=>line.trim().split(/\s+/))
-      .filter(([,parent,...name])=>+parent===child.pid && name.join(' ').endsWith('/agistack-host'));
-    assert.equal(rows.length, 1, 'one Electron child Host');
-    return +rows[0][0];
-  };
+  const pid = () => desktopHostPid(
+    execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8' }), child.pid,
+  );
   const initial = pid();
   const request = (method, path, {json} = {}) => page.evaluate(async ({method,path,json}) => {
     if (!path.startsWith('/api/v1/')) throw Error('invalid path');
