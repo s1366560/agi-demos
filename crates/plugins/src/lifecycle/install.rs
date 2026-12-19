@@ -583,9 +583,12 @@ impl PluginManager {
                 intent,
                 package_binding,
             };
-            let (notify, result) = Box::pin(self.install_parallel(ctx, tx, pending)).await?;
+            let publication = Box::pin(self.install_parallel(ctx, tx, pending)).await;
+            let recovery = self.recover_policy_change().await;
             drop(serial);
+            let (notify, result) = publication?;
             notify.await;
+            recovery?;
             return Ok(result);
         }
         let mut quiescence = guard.ok_or("missing serial upgrade barrier")?;

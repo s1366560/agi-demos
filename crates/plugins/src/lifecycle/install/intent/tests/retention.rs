@@ -27,12 +27,13 @@ impl ScopedJournalPort for Remote {
             .ok_or_else(|| RuntimeError::Other("offline".into()))?
             == artifact)
     }
-    async fn transition_policies(
+    async fn prepare_policies(
         &self,
         plugin: &str,
         spec: &JournalRetention,
         retire: &[String],
         _: Option<&str>,
+        _: &str,
     ) -> RuntimeResult<bool> {
         // A competing host committed after preflight.
         if self.pinned.as_deref() == Some("late-pin") {
@@ -45,6 +46,15 @@ impl ScopedJournalPort for Remote {
             }
         }
         Ok(true)
+    }
+    async fn settle_policies(
+        &self,
+        _: &str,
+        _: &JournalRetention,
+        _: &str,
+        _: bool,
+    ) -> RuntimeResult<()> {
+        Ok(())
     }
     async fn load(&self, _: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
         unreachable!()

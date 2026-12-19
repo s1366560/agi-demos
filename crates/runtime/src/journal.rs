@@ -41,7 +41,7 @@ pub(crate) struct JournalPorts {
 }
 
 mod storage;
-pub use storage::{JournalRetention, ScopedJournalPort};
+pub use storage::{JournalRetention, PolicyJournal, ScopedJournalPort};
 
 #[derive(Clone, Debug)]
 pub struct JournalEntry {

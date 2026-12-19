@@ -957,6 +957,7 @@ dependencies = [
  "agistack-plugin-tools",
  "agistack-ptc-wasm",
  "agistack-runtime",
+ "agistack-storage-pg",
  "async-trait",
  "base64 0.22.1",
  "chrono",

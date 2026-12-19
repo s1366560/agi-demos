@@ -194,6 +194,7 @@ impl PluginManager {
             self.scan_installed_disk_packages();
         }
         self.check_profile_snapshot()?;
+        self.recover_policy_change().await?;
         self.recover_row_removal().await?;
         Ok((file, local))
     }

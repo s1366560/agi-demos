@@ -357,10 +357,8 @@ impl PluginManager {
                 // The initial lookup is advisory. A remote first checkpoint
                 // may have committed while staging this installation.
                 if !self
-                    .kernel
-                    .transition_policies(&manifest, &retiring, Some(&sha256))
-                    .await
-                    .map_err(|e| e.to_string())?
+                    .prepare_policy_change(&manifest, &retiring, Some(&sha256), &tx, &next)
+                    .await?
                 {
                     return Err(BUSY.into());
                 }

@@ -72,7 +72,14 @@ impl PluginManager {
         self.recover_config(&manifest).await?;
 
         let change = self.stage_lifecycle(std::iter::once(plugin_id))?;
-        let (notify, result) = change
+        let mut next = self
+            .ledger
+            .read()
+            .map_err(|_| "package ledger unavailable")?
+            .clone();
+        next.packages.remove(plugin_id);
+        next.parallel.remove(plugin_id);
+        let publication = change
             .view()
             .run(async {
                 if self.runtime().plugin_registry().is_active(plugin_id) {
@@ -94,10 +101,8 @@ impl PluginManager {
                     }
                 }
                 let fence = if durable {
-                    self.kernel
-                        .transition_policies(&manifest, &retiring, None)
+                    self.prepare_policy_change(&manifest, &retiring, None, &tx, &next)
                         .await
-                        .map_err(|e| e.to_string())
                 } else {
                     Ok(true)
                 };
@@ -113,9 +118,6 @@ impl PluginManager {
                         .ledger
                         .write()
                         .map_err(|_| "package ledger unavailable")?;
-                    let mut next = ledger.clone();
-                    next.packages.remove(plugin_id);
-                    next.parallel.remove(plugin_id);
                     self.publish_install_patch(tx, &next)?;
                     *ledger = next;
                     Ok::<_, String>(())
@@ -161,10 +163,13 @@ impl PluginManager {
                     },
                 ))
             })
-            .await?;
+            .await;
+        let recovery = self.recover_policy_change().await;
+        let (notify, result) = publication?;
         self.kernel.events().revoke_executions(plugin_id);
         drop(serial);
         notify.await;
+        recovery?;
         Ok(result)
     }
 }

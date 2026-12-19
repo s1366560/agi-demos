@@ -759,3 +759,6 @@ mod takeover;
 
 #[path = "pg_contract_parity/policy_retention.rs"]
 mod policy_retention;
+
+#[path = "pg_contract_parity/mixed_workflow.rs"]
+mod mixed_workflow;

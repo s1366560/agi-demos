@@ -155,24 +155,19 @@ impl HostKernel {
             None => Ok(false),
         }
     }
-    pub async fn transition_policies(
+    pub fn policy_journal(
         &self,
         m: &PluginManifestV2,
-        retire: &[String],
-        install: Option<&str>,
-    ) -> RuntimeResult<bool> {
+    ) -> RuntimeResult<Option<crate::journal::PolicyJournal>> {
         if !self.retains_policy(m)? {
-            return Ok(true);
+            return Ok(None);
         }
         let name =
             service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
         let factory = self.service_factory(m, name)?;
         match factory.journal_retention() {
-            Some(spec) => {
-                self.transition_shared_policies(&m.id, &spec, retire, install)
-                    .await
-            }
-            None => Ok(true),
+            Some(spec) => self.shared_policy_journal(&m.id, spec),
+            None => Ok(None),
         }
     }
 

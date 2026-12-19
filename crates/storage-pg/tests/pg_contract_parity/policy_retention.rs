@@ -150,3 +150,54 @@ async fn first_policy_claim_and_retirement_cannot_both_win() {
     }
     teardown_schema(&db, &schema).await;
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn policy_publication_is_recoverable_without_overwriting_newer_decisions() {
+    let (db, schema) = setup_isolated_pg_store().await.unwrap();
+    let adapter = db.journal();
+    let spec = JournalRetention {
+        category: "run.v1",
+        project: Some("p".into()),
+        active: &["running"],
+        terminal: &["completed"],
+    };
+    let plugin = "example.plugin";
+    let retire = ["previous".to_string()];
+    let new = ["new".to_string()];
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    let abandoned = "c".repeat(64);
+    assert!(adapter
+        .transition_policies(plugin, &spec, &new, None)
+        .await
+        .unwrap());
+    let prepare = |token| adapter.prepare_policies(plugin, &spec, &retire, Some("new"), token);
+    let finish = |token, commit| adapter.settle_policies(plugin, &spec, token, commit);
+    // Recovery before the original transaction finishes must exclude late arrival.
+    finish(&abandoned, false).await.unwrap();
+    assert!(prepare(&abandoned).await.is_err());
+    assert!(prepare(&first).await.unwrap());
+    assert!(adapter
+        .transition_policies(plugin, &spec, &[], Some("previous"))
+        .await
+        .is_err());
+    assert!(prepare(&second).await.is_err());
+    finish(&first, false).await.unwrap();
+    finish(&first, false).await.unwrap();
+    assert!(finish(&first, true).await.is_err());
+    let read =
+        |artifact: &str| {
+            sqlx::query_scalar::<_,String>(
+        "SELECT body FROM plugin_journal_state WHERE plugin_id=$1 AND tenant='' AND owner=''")
+        .bind(format!(":policy:{}",serde_json::json!([plugin,"p",artifact]))).fetch_one(db.pool())
+        };
+    assert_eq!(read("previous").await.unwrap(), "open");
+    assert_eq!(read("new").await.unwrap(), "retired");
+    assert!(prepare(&second).await.unwrap());
+    finish(&second, true).await.unwrap();
+    finish(&first, false).await.unwrap();
+    assert_eq!(read("previous").await.unwrap(), "retired");
+    assert_eq!(read("new").await.unwrap(), "open");
+    teardown_schema(&db, &schema).await;
+}

@@ -1,5 +1,6 @@
 //! Generic plugin state on the same preflighted pool as the other Cloud stores.
 use crate::PgStore;
+mod publication;
 use agistack_runtime::{
     journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalRetention, JournalScope},
     RuntimeError, RuntimeResult, ScopedJournalPort,
@@ -41,6 +42,25 @@ impl ScopedJournalPort for PgJournal {
         referenced(&mut conn, plugin, spec, artifact).await
     }
 
+    async fn prepare_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        retire: &[String],
+        install: Option<&str>,
+        ticket: &str,
+    ) -> RuntimeResult<bool> {
+        self.prepare(plugin, spec, retire, install, ticket).await
+    }
+    async fn settle_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        ticket: &str,
+        committed: bool,
+    ) -> RuntimeResult<()> {
+        self.settle(plugin, spec, ticket, committed).await
+    }
     async fn transition_policies(
         &self,
         plugin: &str,
@@ -146,6 +166,8 @@ impl ScopedJournalPort for PgJournal {
             let state:String=sqlx::query_scalar("SELECT body FROM plugin_journal_state WHERE plugin_id=$1 AND tenant='' AND owner='' FOR SHARE")
                 .bind(key).fetch_one(&mut *tx).await.map_err(failure)?;
             if state != "open" {
+                // Release FOR SHARE before the caller starts reconciliation.
+                tx.rollback().await.map_err(failure)?;
                 return Err(RuntimeError::Other("policy admission closed".into()));
             }
         }
@@ -229,12 +251,18 @@ async fn referenced(
     // results and callers never leave the owner-scoped journal.
     let mut rows = sqlx::query_as::<_, (String, serde_json::Value)>(
         "WITH latest AS (
-                SELECT DISTINCT ON (tenant, owner, channel) channel, body::jsonb AS entry
-                FROM plugin_journal_entries
+                SELECT DISTINCT ON (tenant, owner, channel, body::jsonb->>'project')
+                       channel, body::jsonb AS entry
+                FROM plugin_journal_entries j
                 WHERE plugin_id = $1 AND category = $2
                   AND ($3::text IS NULL OR body::jsonb->>'project' IS NULL
                        OR body::jsonb->>'project' = $3)
-                ORDER BY tenant, owner, channel, seq DESC
+                  AND (body::jsonb->>'project' IS NOT NULL OR NOT EXISTS (
+                      SELECT 1 FROM plugin_journal_entries newer
+                      WHERE (newer.plugin_id,newer.category,newer.tenant,newer.owner,newer.channel)
+                          = (j.plugin_id,j.category,j.tenant,j.owner,j.channel)
+                        AND newer.seq > j.seq))
+                ORDER BY tenant, owner, channel, body::jsonb->>'project', seq DESC
              )
              SELECT channel, jsonb_build_object(
                  'run_id', entry->'run_id',
