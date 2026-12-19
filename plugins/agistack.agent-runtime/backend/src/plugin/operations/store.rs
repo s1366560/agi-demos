@@ -13,6 +13,8 @@ const INPUT: &str = "operation.input.v1";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Record {
+    #[serde(default)]
+    pub remote: bool,
     pub receipt: OperationReceipt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<String>,
@@ -21,6 +23,10 @@ pub(super) struct Record {
     pub attempt: String,
     pub session_created: u64,
     pub session_owner: String,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
     pub cancel_turn: Option<u32>,
 }
 
@@ -105,9 +111,54 @@ impl Store {
                     return Ok(Some(old));
                 }
                 (Some(old), None)
+                    if old.remote
+                        && record.remote
+                        && old.attempt == record.attempt
+                        && old.receipt.task_id == record.receipt.task_id =>
+                {
+                    // Concurrent read-only reconciliation cannot overwrite the first terminal receipt.
+                    if !matches!(
+                        old.receipt.status,
+                        OperationStatus::Accepted | OperationStatus::Unknown
+                    ) {
+                        return Ok(Some(old));
+                    }
+                }
+                (Some(old), None)
                     if old.attempt == record.attempt
-                        && old.receipt.status == OperationStatus::Accepted => {}
-                (None, Some(_)) => (),
+                        && old.receipt.status == OperationStatus::Accepted =>
+                {
+                    // The durable turn may already have exposed a resumable
+                    // failure while this terminal CAS was in flight. Preserve
+                    // any child reserved against the earlier receipt.
+                    if record.receipt.status == OperationStatus::Failed
+                        && super::resume::retryable(&record.receipt)
+                    {
+                        let child = super::resume::successor(&old.receipt)?;
+                        if self
+                            .lookup(&child)
+                            .await?
+                            .is_some_and(|c| c.parent.as_ref() == Some(id))
+                        {
+                            record.receipt.successor_id = Some(child);
+                        }
+                    }
+                }
+                (None, Some(_)) => {
+                    // Conversely, if settlement won the race, an obsolete
+                    // pre-settlement key must not create a second child.
+                    if let Some(parent) = &record.parent {
+                        let current = self
+                            .lookup(parent)
+                            .await?
+                            .ok_or_else(|| super::error("STALE_OPERATION"))?;
+                        if current.receipt.successor_id.is_some()
+                            || super::resume::successor(&current.receipt)? != *id
+                        {
+                            return Err(super::error("STALE_OPERATION"));
+                        }
+                    }
+                }
                 _ => return Err(unavailable()),
             }
             let seq = rev.checked_add(1).ok_or_else(unavailable)?;
@@ -119,7 +170,9 @@ impl Store {
                 item: record.receipt.session_id.clone().unwrap_or_default(),
                 body,
             };
+            let (state, due) = super::recovery::retire(&state, record, &self.project)?;
             let mut batch = JournalBatch {
+                due,
                 expected_revision: rev,
                 body: state,
                 append: vec![row(
@@ -136,7 +189,10 @@ impl Store {
                     self.channel(&record.receipt.operation_id),
                     rev,
                 ));
-                if record.receipt.status != OperationStatus::Unknown {
+                if !matches!(
+                    record.receipt.status,
+                    OperationStatus::Unknown | OperationStatus::Accepted
+                ) {
                     batch.trim.push((
                         INPUT.into(),
                         self.channel(&record.receipt.operation_id),

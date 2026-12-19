@@ -547,8 +547,39 @@ async fn snapshot_07_live_volatile_model_rebind_and_llm_supervisor() {
         .unwrap();
     assert_eq!(
         r2.reason,
-        TurnEndReason::Aborted,
-        "LlmSupervisor must halt repeated doom loop with Aborted"
+        TurnEndReason::AwaitingHuman,
+        "supervisor must pause after the correction fails"
+    );
+    let session = harness.load_session("snap-rebind").await.unwrap();
+    let audit: Vec<_> = session
+        .iter_events()
+        .filter_map(|event| match &event.payload {
+            SessionEventPayload::PluginCustom {
+                event_type,
+                payload,
+                ..
+            } if event_type == "supervisor.review.v1" => Some((
+                &payload["trigger"],
+                &payload["decision"],
+                &payload["verdict"]["health"],
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        json!(audit),
+        json!([
+            ["doom_loop", "corrected", "looping"],
+            ["after_correction", "paused", "looping"]
+        ])
+    );
+    assert_eq!(
+        session
+            .iter_events()
+            .filter(|event| matches!(&event.payload,
+       SessionEventPayload::ToolResult {error:Some(e),..} if e.code=="TOOL_BATCH_SKIPPED"))
+            .count(),
+        2
     );
 }
 

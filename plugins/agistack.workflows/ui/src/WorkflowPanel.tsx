@@ -179,15 +179,16 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
       );
       if (ticket !== generation.current) return;
       if ((sid && res.session_id !== sid) || res.workflow_id !== id ||
+          (request?.resume_run_id && res.run_id !== request.resume_run_id) ||
           (request?.decision && res.run_id !== request.decision.run_id)) {
         throw new Error('Workflow run unavailable.');
       }
       showRun(res);
     } catch (err) {
       if (ticket === generation.current) {
-        if (request?.decision) {
+        if (request?.decision || request?.resume_run_id) {
           setLastRun(null);
-          setError('The decision was not confirmed. Load the run to check its status.');
+          setError(request.resume_run_id ? 'Resume was not confirmed. Load the run to check its status.' : 'The decision was not confirmed. Load the run to check its status.');
         } else {
           setError(err instanceof Error ? err.message : String(err));
         }
@@ -349,6 +350,11 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 {lastRun.status}
               </span>
             </div>
+            {lastRun.status === 'resumable' && (
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void handleRunWorkflow(lastRun.workflow_id, {
+                session_id: lastRun.session_id, resume_run_id: lastRun.run_id,
+              })}>Resume</button>
+            )}
             {lastRun.status === 'interrupted' && (
               <p role="status">The run stopped before the last step was confirmed. Check its effects before starting another run.</p>
             )}
@@ -389,7 +395,7 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 <span className="mono">
                   {run.workflow_id} · {run.run_id} · {run.session_id} · {run.steps.length} steps
                 </span>
-                {run.status === 'awaiting_approval' && run.run_id !== lastRun?.run_id && (
+                {(run.status === 'awaiting_approval' || run.status === 'resumable') && run.run_id !== lastRun?.run_id && (
                   <button type="button" className="btn sm" disabled={busy} onClick={() => activeSessionId ? void restore(run.run_id) : showRun(run)}>Review</button>
                 )}
                 <span className={run.status === 'completed' ? 'pill ok' : 'pill warn'}>

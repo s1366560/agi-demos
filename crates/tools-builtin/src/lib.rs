@@ -2,7 +2,9 @@
 //! byte-for-byte across local desktop, headless CLI, cloud host, and `agistack-execd`.
 
 pub mod exec_tools;
+mod file_commit;
 pub mod fs_tools;
+pub use file_commit::FileCommitObserver;
 pub mod local_fs;
 pub mod memory_tools;
 pub mod path_guard;

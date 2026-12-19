@@ -217,3 +217,65 @@ fn a_permanent_or_ambiguous_option_cannot_be_selected() {
         "deny"
     );
 }
+
+#[tokio::test]
+async fn restart_requires_both_the_delegation_run_and_the_original_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("run.db");
+    let pinned = |run: &str| {
+        let journal = ScopedJournal::owned(
+            crate::PLUGIN_ID,
+            Arc::new(SqliteStore::open(&path).unwrap().journal()),
+        );
+        Receipts::for_run(
+            journal,
+            &PrincipalContext::local_desktop(),
+            "turn",
+            Some(run.to_owned()),
+        )
+    };
+    let owner = pinned("first");
+    owner.reserve("digest").await.unwrap();
+    owner.session("private").await.unwrap();
+    owner.begin_dispatch(None).await.unwrap();
+    owner.dispatched(None).await.unwrap();
+    let approval = owner.approval_digest("approve", true, "");
+    owner.begin_dispatch(Some(&approval)).await.unwrap();
+    let observer = pinned("first");
+    let other = pinned("second");
+    assert!(other.reserve("digest").await.is_err());
+    assert!(observer.dispatched(Some(&approval)).await.is_err());
+    owner.dispatched(Some(&approval)).await.unwrap();
+    owner
+        .finish(&json!({"status":"completed","text":"answer"}))
+        .await
+        .unwrap();
+    drop(owner);
+    let retry = |run| {
+        serde_json::from_value(json!({
+            "action":"approve","approval_id":"approve","approved":true,"run_id":run
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        observer.recover_request(&retry("first")).await.unwrap()["text"],
+        "answer"
+    );
+    assert!(observer.recover_request(&retry("second")).await.is_err());
+    assert!(other.recover_request(&retry("second")).await.is_err());
+    assert!(other.ack().await.is_err());
+    assert_eq!(observer.recover().await.unwrap()["text"], "answer");
+    let legacy = receipts(&path, "other");
+    legacy.reserve("legacy").await.unwrap();
+    legacy.finish(&json!({"status":"completed"})).await.unwrap();
+    let port = SqliteStore::open(&path).unwrap().journal();
+    let journal = ScopedJournal::owned(crate::PLUGIN_ID, Arc::new(port));
+    let upgraded = Receipts::for_run(
+        journal,
+        &PrincipalContext::local_desktop(),
+        "other",
+        Some("first".into()),
+    );
+    assert_eq!(upgraded.recover().await.unwrap()["status"], "unknown");
+    assert!(upgraded.reserve("legacy").await.is_err());
+}

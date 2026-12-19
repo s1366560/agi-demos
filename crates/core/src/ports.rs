@@ -47,6 +47,9 @@ pub enum CoreError {
     Storage(String),
     #[error("tool error: {0}")]
     Tool(String),
+    /// Native deadline, never inferred from a remote error string.
+    #[error("tool error: TOOL_TIMEOUT: {0}")]
+    ToolTimeout(String),
     /// An in-process host verified that this call had no external effect.
     #[error("tool error: {0}")]
     ToolRejected(String),
@@ -95,6 +98,12 @@ pub type CoreResult<T> = Result<T, CoreError>;
 /// same code compile to `wasm32-unknown-unknown`, where `SystemTime` panics.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
+
+    /// A cancellable, host-owned delay. Clock-only implementations opt out of
+    /// timed retries rather than spinning or assuming a particular executor.
+    fn timer_ms(&self, _millis: u64) -> Option<futures::future::BoxFuture<'_, ()>> {
+        None
+    }
 }
 
 /// Draft produced by a single LLM "extract" step before it becomes a [`Memory`].
@@ -323,6 +332,12 @@ pub trait ToolHost: Send + Sync {
     /// Defaults fail-closed (`read_only: false, mutating: true, elevated: true`).
     fn tool_risk(&self, _name: &str) -> crate::agent::tool_pipeline::ToolRiskMetadata {
         crate::agent::tool_pipeline::ToolRiskMetadata::fail_closed()
+    }
+
+    /// Frozen routing identity for the host journal. Never supplied by the model.
+    /// Dynamic hosts must forward the identity of the selected implementation.
+    fn dispatch_provider(&self, _name: &str) -> String {
+        std::any::type_name::<Self>().to_owned()
     }
 
     /// Stronger than concurrency metadata or remote annotations. Only a

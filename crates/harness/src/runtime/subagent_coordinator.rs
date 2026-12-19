@@ -207,6 +207,38 @@ impl SubagentCoordinator {
         )
         .await?;
 
+        if ctx
+            .active_parent_cancel
+            .as_ref()
+            .is_some_and(|c| c.is_cancelled())
+        {
+            return Err(CoreError::Cancelled(
+                "cancelled before child dispatch".into(),
+            ));
+        }
+        // Both the authorized event route and the native tool enter here.
+        // A change to wait mode or call ID does not authorize another child.
+        if let Some(mut prior) = super::subagent_storage::previous_spawn(&ctx.parent_log, &req)? {
+            if let Some(tenant) = expected_tenant {
+                runtime
+                    .verify_session_tenant(&parent_session_id, tenant)
+                    .await?;
+            }
+            if prior.status == "unknown"
+                && self
+                    .list_for_session_for_tenant(&parent_session_id, expected_tenant)
+                    .iter()
+                    .any(|child| {
+                        child.child_session_id == prior.child_session_id
+                            && child.status == SubagentStatus::Active
+                    })
+            {
+                prior.status = "active".into();
+                prior.reason = "running".into();
+            }
+            return Ok(prior);
+        }
+
         let child_session_id = format!("sub-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let preferred_name = req
             .role

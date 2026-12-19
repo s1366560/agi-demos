@@ -99,12 +99,12 @@ test('Electron passes the local market directory to its isolated host and replac
   } finally {
     await host.stop({keepDirs:true});
   }
-  const {PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot} = process.env;
+  const {PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE} = process.env;
   const app = await _electron.launch({
     executablePath: createRequire(join(desktop, 'package.json'))('electron'),
     args:[join(desktop, 'dist/main.js'), '--user-data-dir=' + join(kit.stage, 'profile')],
     cwd:workspaceDir,
-    env:{...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, ZDOTDIR:kit.stage,
+    env:{...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE, ZDOTDIR:kit.stage,
       AGISTACK_WORKSPACE:workspaceDir, AGISTACK_ALLOWED_WORKSPACE_ROOTS:workspaceDir,
       AGISTACK_DATA_DIR:dataDir, AGISTACK_HOST_BIN:assertBinaryExists('host'),
       AGISTACK_WEB_DIST:webDist, AGISTACK_MODELS_DEV_OFFLINE:'1', AGISTACK_LOCAL_MARKET_DIR:archives},

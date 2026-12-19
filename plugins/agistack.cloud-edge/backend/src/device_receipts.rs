@@ -1,0 +1,152 @@
+//! Device side of the read-only reconciliation protocol. A durable local
+//! intent precedes acceptance. Neither a duplicate nor a query starts work.
+use super::*;
+
+pub(super) fn key(scope: &str, id: &str) -> String {
+    let identity = json!([scope, id]).to_string();
+    format!(
+        "device_receipts/{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, identity.as_bytes())
+    )
+}
+
+impl CloudEdgeClient {
+    pub(super) async fn saved_receipt(
+        &self,
+        key: &str,
+        id: &str,
+    ) -> RuntimeResult<Option<DeviceTunnelFrame>> {
+        let Some(value) = self.host.storage_get("default", key).await? else {
+            return Ok(None);
+        };
+        let frame: DeviceTunnelFrame = serde_json::from_value(value)
+            .map_err(|_| RuntimeError::Other("invalid device receipt".into()))?;
+        match &frame {
+            DeviceTunnelFrame::TaskCompleted { task_id, .. }
+            | DeviceTunnelFrame::TaskFailed { task_id, .. }
+                if task_id == id =>
+            {
+                Ok(Some(frame))
+            }
+            DeviceTunnelFrame::TaskAck {
+                task_id,
+                remote_session_id,
+            } if task_id == id => {
+                if self
+                    .dispatched_task_sessions
+                    .read()
+                    .is_ok_and(|running| running.get(key) == Some(remote_session_id))
+                {
+                    Ok(Some(frame))
+                } else {
+                    // The previous process accepted the task. An absent live
+                    // session is not evidence of cancellation or failure.
+                    Ok(Some(DeviceTunnelFrame::TaskFailed {
+                        task_id: id.into(),
+                        error: "AGENT_COMPLETION_UNCONFIRMED".into(),
+                    }))
+                }
+            }
+            _ => Err(RuntimeError::Other("device receipt mismatch".into())),
+        }
+    }
+
+    pub(super) async fn start_device_task(
+        self: &Arc<Self>,
+        scope: &str,
+        task_id: String,
+        prompt: String,
+        preset_id: Option<String>,
+        out_tx: mpsc::Sender<DeviceTunnelFrame>,
+    ) {
+        let key = key(scope, &task_id);
+        // One inbound loop per connection. Serialize the short reservation
+        // section across tunnel replacement, never the agent turn.
+        let guard = self.receipt_lock.lock().await;
+        match self.saved_receipt(&key, &task_id).await {
+            Ok(Some(frame)) => {
+                let _ = out_tx.try_send(frame);
+                return;
+            }
+            Err(_) => return,
+            Ok(None) => {}
+        }
+        if !self.allow_remote_dispatch() {
+            let _ = out_tx.try_send(DeviceTunnelFrame::TaskFailed {
+                task_id,
+                error: "remote task dispatch is disabled by local device policy".into(),
+            });
+            return;
+        }
+        let remote_session_id = format!(
+            "cloud-task-{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+        );
+        let ack = DeviceTunnelFrame::TaskAck {
+            task_id: task_id.clone(),
+            remote_session_id: remote_session_id.clone(),
+        };
+        if self
+            .host
+            .storage_set("default", &key, json!(ack))
+            .await
+            .is_err()
+            || !self.allow_remote_dispatch()
+        {
+            return;
+        }
+        let Ok(mut sessions) = self.dispatched_task_sessions.write() else {
+            return;
+        };
+        sessions.insert(key.clone(), remote_session_id.clone());
+        drop(sessions);
+        drop(guard);
+        let _ = out_tx.try_send(ack);
+        let client = Arc::clone(self);
+        tokio::spawn(async move {
+            let result=client.host.events_request(
+                &PrincipalContext::local_desktop(),TOPIC_AGENT_CMD_SEND,
+                json!({"session_id":remote_session_id,"message":prompt,"preset_id":preset_id,"bypass_execution_router":true}),
+            ).await;
+            let frame = match result {
+                Ok(v)
+                    if v["session_id"] == remote_session_id
+                        && v["turn"].is_u64()
+                        && v["reason"] == "completed" =>
+                {
+                    DeviceTunnelFrame::TaskCompleted {
+                        task_id,
+                        final_text: v["final_text"].as_str().unwrap_or("").into(),
+                    }
+                }
+                Ok(v)
+                    if v["session_id"] == remote_session_id
+                        && v["turn"].is_u64()
+                        && v["reason"] == "aborted" =>
+                {
+                    DeviceTunnelFrame::TaskFailed {
+                        task_id,
+                        error: "AGENT_ABORTED".into(),
+                    }
+                }
+                _ => DeviceTunnelFrame::TaskFailed {
+                    task_id,
+                    error: "AGENT_COMPLETION_UNCONFIRMED".into(),
+                },
+            };
+            // Save first so a broken socket or a lost frame can be reconciled.
+            if client
+                .host
+                .storage_set("default", &key, json!(frame))
+                .await
+                .is_err()
+            {
+                tracing::warn!("could not persist local device result");
+            }
+            if let Ok(mut sessions) = client.dispatched_task_sessions.write() {
+                sessions.remove(&key);
+            }
+            let _ = out_tx.send(frame).await;
+        });
+    }
+}

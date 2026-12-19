@@ -21,6 +21,8 @@ use agistack_core::ports::{CoreResult, ToolResult};
 use async_trait::async_trait;
 use serde_json::Value;
 
+#[path = "fs_observation_effects.rs"]
+mod effects;
 #[path = "fs_observation_local.rs"]
 mod local;
 use local::{
@@ -61,6 +63,7 @@ enum AuthorizedWorkspace {
 /// Thread-safe, per-session filesystem observation ledger & guardrails handle.
 #[derive(Clone, Default)]
 pub struct FsObservationPolicy {
+    observer: Option<effects::LocalObserver>,
     inner: Arc<RwLock<BTreeMap<String, SessionFsState>>>,
     default_workspace: Arc<RwLock<Option<PathBuf>>>,
     fs_factory: Arc<RwLock<Option<FsPortFactory>>>,
@@ -70,6 +73,7 @@ pub struct FsObservationPolicy {
 impl FsObservationPolicy {
     pub fn new(default_workspace: Option<PathBuf>) -> Self {
         Self {
+            observer: None,
             inner: Arc::new(RwLock::new(BTreeMap::new())),
             default_workspace: Arc::new(RwLock::new(default_workspace)),
             fs_factory: Arc::new(RwLock::new(None)),
@@ -592,3 +596,6 @@ mod tests;
 #[cfg(test)]
 #[path = "fs_observation_roots_tests.rs"]
 mod roots_tests;
+
+#[path = "fs_observation_checkpoint.rs"]
+mod checkpoint;

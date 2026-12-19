@@ -38,6 +38,7 @@ pub struct SubagentSpawnOutcome {
     pub turn: u32,
     pub steps_executed: u32,
     pub reason: String,
+    #[serde(alias = "summary")]
     pub final_text: Option<String>,
 }
 
@@ -58,7 +59,54 @@ pub struct SubagentSpawnRequest {
     pub parent_cancel: Option<LoopCancellation>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpawnArgs {
+    prompt: String,
+    #[serde(default)]
+    preset_id: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    external_backend: Option<String>,
+    #[serde(default = "default_wait_true")]
+    wait: bool,
+    #[serde(default)]
+    allowed_tools: Vec<String>,
+    #[serde(default)]
+    max_steps: u32,
+    #[serde(default)]
+    writable_scopes: Vec<String>,
+}
+
 impl SubagentSpawnRequest {
+    pub(crate) fn matches_arguments(&self, raw: &str) -> bool {
+        let Ok(args) = serde_json::from_str::<SpawnArgs>(raw) else {
+            return false;
+        };
+        let mode = if args
+            .external_backend
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            SubagentMode::External
+        } else if let Ok(mode) = parse_mode(args.mode.as_deref()) {
+            mode
+        } else {
+            return false;
+        };
+        self.prompt == args.prompt
+            && self.preset_id == args.preset_id
+            && self.role == args.role
+            && self.mode == mode
+            && self.external_backend == args.external_backend
+            && self.allowed_tools == args.allowed_tools
+            && self.max_steps == args.max_steps
+            && self.writable_scopes == args.writable_scopes
+    }
+
     pub fn simple(
         parent_session_id: impl Into<String>,
         prompt: impl Into<String>,
@@ -343,28 +391,7 @@ impl ToolHost for CoordinationTools {
                     .spawner
                     .as_ref()
                     .ok_or_else(|| CoreError::Tool("subagent spawner unavailable".into()))?;
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    prompt: String,
-                    #[serde(default)]
-                    preset_id: Option<String>,
-                    #[serde(default)]
-                    role: Option<String>,
-                    #[serde(default)]
-                    mode: Option<String>,
-                    #[serde(default)]
-                    external_backend: Option<String>,
-                    #[serde(default = "default_wait_true")]
-                    wait: bool,
-                    #[serde(default)]
-                    allowed_tools: Vec<String>,
-                    #[serde(default)]
-                    max_steps: u32,
-                    #[serde(default)]
-                    writable_scopes: Vec<String>,
-                }
-                let args: Args = serde_json::from_str(input_json)
+                let args: SpawnArgs = serde_json::from_str(input_json)
                     .map_err(|e| CoreError::Tool(format!("invalid spawn_subagent args: {e}")))?;
                 let mode = if args
                     .external_backend

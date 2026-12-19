@@ -137,7 +137,7 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                         {
-                            if let Some(delegated) = super::execution_router::bail_dispatch(
+                            if let Some(mut delegated) = super::execution_router::bail_dispatch(
                                 &scoped,
                                 &env.to_principal(),
                                 sid,
@@ -148,6 +148,10 @@ impl AgentRuntimePlugin {
                             )
                             .await?
                             {
+                                if let Some(map) = delegated.as_object_mut() {
+                                    map.remove("retry_without_effect");
+                                    map.remove("effect_unconfirmed");
+                                }
                                 return Ok(delegated);
                             }
                         }
@@ -174,13 +178,24 @@ impl AgentRuntimePlugin {
                             )
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        Ok(json!({
+                        let mut reply = json!({
                             "session_id": sid,
                             "turn": res.turn,
                             "steps_executed": res.steps_executed,
                             "reason": format_turn_end_reason(res.reason),
                             "final_text": res.final_text,
-                        }))
+                        });
+                        if matches!(
+                            env.source_plugin.as_str(),
+                            "agistack.workflows" | "agistack.orchestration"
+                        ) && (reply["reason"] != "completed"
+                            || env.payload["occurrence_id"].is_string())
+                        {
+                            if let Ok(events) = rt.load_events_range(sid, 0, None).await {
+                                record_turn_effects(&mut reply, res.turn, &events);
+                            }
+                        }
+                        Ok(reply)
                     })
                 }),
             )?;
@@ -698,3 +713,7 @@ impl AgentRuntimePlugin {
 
 #[path = "commands_session.rs"]
 mod session_cmds;
+
+#[path = "commands_effects.rs"]
+mod effects;
+use effects::record_turn_effects;

@@ -191,6 +191,18 @@ impl ApprovalLedger {
         })
     }
 
+    /// A continuation cannot supersede even a staged approval. Inability
+    /// to read the ledger leaves the existing operation suspended.
+    pub(super) fn allows_resume(&self, session_id: &str) -> bool {
+        self.inner.read().is_ok_and(|g| {
+            !g.pending
+                .keys()
+                .chain(g.staged_pending.keys())
+                .chain(g.waiters.keys())
+                .any(|(sid, _)| sid == session_id)
+        })
+    }
+
     pub fn clear_pending(&self, session_id: &str) {
         if let Ok(mut guard) = self.inner.write() {
             guard.pending.retain(|(sid, _), _| sid != session_id);

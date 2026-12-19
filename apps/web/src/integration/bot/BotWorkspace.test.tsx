@@ -532,14 +532,30 @@ describe('Bot operation recovery', () => {
   it('withholds resend while an acknowledgement cannot be checked', async () => {
     const { sdk, sent, fetch } = setup({}, true);
     const original = fetch.getMockImplementation()!;
+    let lookupStarted!: () => void;
+    const firstLookup = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const lookups: string[] = [];
     fetch.mockImplementation(async (path, init) => {
-      if (path.startsWith('/operations/')) throw new Error('private response data');
+      if (path.startsWith('/operations/')) {
+        lookups.push(path);
+        lookupStarted();
+        throw new Error('private response data');
+      }
       return original(path,init);
     });
     render(<BotWorkspace sdk={sdk} host={{}} />);
     fireEvent.change(await screen.findByPlaceholderText('Send a message…'), {target:{value:'One request'}});
-    fireEvent.click(screen.getByRole('button', {name:'Send message'}));
-    fireEvent.click(await screen.findByRole('button',{name:'Check delivery'}));
+    // The outbox persists the message before transport. Wait for the actual
+    // receipt lookup before querying the rendered recovery action.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', {name:'Send message'}));
+      await firstLookup;
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button',{name:'Check delivery'}));
+    });
+    expect(lookups).toHaveLength(2);
+    expect(lookups[1]).toBe(lookups[0]);
     expect(await screen.findByText(/Delivery unknown/)).toBeVisible();
     expect(sent).toHaveLength(1);
     expect(screen.queryByText(/private response data/)).toBeNull();

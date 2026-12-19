@@ -28,12 +28,18 @@ impl PluginFactory for WorkflowsFactory {
     fn retains_policy(&self) -> bool {
         self.0.retains_policy()
     }
+    fn journal_retention(&self) -> Option<agistack_runtime::journal::JournalRetention> {
+        self.0.journal_retention()
+    }
     fn policy_in_use(&self, artifact: &str) -> agistack_runtime::RuntimeResult<bool> {
         self.0.policy_in_use(artifact)
     }
 
     fn manifest(&self) -> PluginManifestV2 {
         self.0.manifest()
+    }
+    fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
+        self.0.legacy_guest_contract(profile, base_version)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         self.0.build()

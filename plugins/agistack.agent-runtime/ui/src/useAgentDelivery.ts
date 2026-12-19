@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useRecovery } from './recovery';
 import type { LocalOperation } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { ClientWireCommand } from '@agistack/plugin-contracts/generated/ClientWireCommand';
+import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureInfo';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
@@ -11,9 +13,10 @@ import type { AgentRuntimeClient } from './agentRuntimeClient';
 
 const state = useSessionStore.getState;
 
-export function lastContinuous(events: readonly SessionEventDto[]) {
+export function lastContinuous(events: readonly Pick<SessionEventDto, 'seq'>[]) {
   let last: number | undefined;
   for (const event of events) {
+    if (last !== undefined && event.seq <= last) continue;
     if (last !== undefined && event.seq > last + 1) break;
     last = event.seq;
   }
@@ -23,6 +26,11 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   socket: React.RefObject<SessionSocket | null>, active: string | null, online: boolean) {
   const owner = useRecovery();
   const mounted = useRef(false);
+  const attempts = useRef(new Map<string, {
+    sid: string;
+    stop: () => void;
+    retry: (failure?: FailureInfo) => boolean;
+  }>());
   const syncing = useRef(new Set<string>());
   const timers = useRef(new Set<() => void>());
   const watch = useCallback((sid: string, id: string, stop: () => void) => {
@@ -53,6 +61,10 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   }, [client]);
 
   const ingest = useCallback((frame: ServerWireFrame) => {
+    if (frame.wire === 'error' && frame.operation_id && frame.session_id) {
+      const attempt = attempts.current.get(frame.operation_id);
+      if (attempt?.sid === frame.session_id && attempt.retry(frame.failure)) return;
+    }
     if (frame.wire === 'session_event' || frame.wire === 'projection') {
       const sid = frame.session_id;
       const events = state().eventsBySession[sid] ?? [];
@@ -116,6 +128,9 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   }, [owner,watch,reconcile]);
 
   useEffect(() => {
+    for (const attempt of attempts.current.values()) {
+      if (!online || attempt.sid !== active) attempt.stop();
+    }
     if (!active || !online) return;
     let cancelled = false;
     void owner(active).load().then(async saved => {
@@ -130,6 +145,10 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
   const send = useCallback(async (sid: string, op: LocalOperation) => {
     const storage = owner(sid);
     const ws = socket.current;
+    const pending = attempts.current;
+    if (op.kind === 'cancel') {
+      for (const attempt of pending.values()) if (attempt.sid === sid) attempt.stop();
+    }
     if (!await storage.remember(op, true)) return false;
     if (!mounted.current) return true;
     if (op.kind !== 'cancel') state().addPendingInput(sid, {
@@ -137,14 +156,50 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
       attachmentIds:op.attachmentIds ?? [],createdAtMs:Date.now(),
     });
     const base = {session_id:sid, operation_id:op.id};
-    const sent = ws && socket.current === ws && ws.send(op.kind === 'cancel' ? { ...base,type:'cancel',expected_turn:op.turn }
+    const command: ClientWireCommand = op.kind === 'cancel' ? { ...base,type:'cancel',expected_turn:op.turn }
       : op.kind === 'steer' ? {...base,type:'steer',message:op.text ?? '',expected_turn:op.turn}
-      : {...base,type:'send_message',message:op.text ?? '',preset_id:op.preset ?? null,attachment_ids:op.attachmentIds ?? []});
-    const timer = setTimeout(() => {
+      : {...base,type:'send_message',message:op.text ?? '',preset_id:op.preset ?? null,attachment_ids:[...(op.attachmentIds ?? [])]};
+    const sent = ws && socket.current === ws && ws.send(command);
+    const reconcileLater = () => {
       clear();
       if (mounted.current && state().activeSessionId === sid) void check(sid,op);
-    },sent ? 10000 : 0);
-    const clear = watch(sid,op.id,() => clearTimeout(timer));
+    };
+    let timer = setTimeout(reconcileLater,sent ? 10000 : 0);
+    const clear = watch(sid,op.id,() => {
+      clearTimeout(timer);
+      pending.delete(op.id);
+    });
+    if (sent && (op.kind === 'send' || op.kind === 'steer')) {
+      const rejected = new Set<string>();
+      let waiting = false;
+      const live = () => mounted.current && state().activeSessionId === sid &&
+        socket.current === ws && state().pendingInputsBySession[sid]?.some(input => input.operationId === op.id);
+      // Only an explicit pre-admission rejection can retry the exact in-memory
+      // command. A dropped socket, lost acknowledgement or remount only reconciles.
+      pending.set(op.id,{sid,stop:clear,retry:failure => {
+        if (failure?.domain !== 'plugin' || failure.code !== 'PLUGIN_UPDATING' ||
+          failure.operation_id !== op.id || failure.effect !== 'none' ||
+          !failure.actions.includes('retry_safe') || !failure.diagnostic_id || !live() ||
+          (failure.retry_after_ms ?? 0) > 10000) {
+          clearTimeout(timer);
+          pending.delete(op.id);
+          timer = setTimeout(reconcileLater, 10000);
+          return false;
+        }
+        if (waiting || rejected.has(failure.diagnostic_id)) return true;
+        if (rejected.size >= 6) return false;
+        const delay = Math.max(failure.retry_after_ms ?? 0, Math.min(10000, 1000 * 2 ** rejected.size));
+        rejected.add(failure.diagnostic_id);
+        clearTimeout(timer);
+        waiting = true;
+        timer = setTimeout(() => {
+          waiting = false;
+          if (!live()) return clear();
+          timer = setTimeout(reconcileLater, ws.send(command) ? 10000 : 0);
+        }, delay);
+        return true;
+      }});
+    }
     return true;
   }, [owner, socket, check, watch]);
   return {send, ingest, owner};

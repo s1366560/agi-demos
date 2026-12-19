@@ -43,10 +43,7 @@ impl Default for FsLockStripes {
 
 impl FsLockStripes {
     pub fn new() -> Self {
-        let mut stripes = Vec::with_capacity(LOCK_STRIPE_COUNT);
-        for _ in 0..LOCK_STRIPE_COUNT {
-            stripes.push(Mutex::new(()));
-        }
+        let stripes = (0..LOCK_STRIPE_COUNT).map(|_| Mutex::new(())).collect();
         Self {
             stripes: Arc::new(stripes),
             check: None,
@@ -359,6 +356,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let target = target.clone();
         let data = bytes.to_vec();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             locks.authorize(&target.display_path)?;
@@ -408,8 +406,13 @@ impl FileSystemPort for LocalFileSystemAdapter {
                 }
             };
 
-            let dest =
-                atomic_write_checked(&ws_canon, &target_path, &target.display_path, &data, || {
+            let dest = atomic_write_checked(
+                commit,
+                &ws_canon,
+                &target_path,
+                &target.display_path,
+                &data,
+                || {
                     let version = match &intent {
                         FsWriteIntent::ReplaceIfVersion { version } => Some(version),
                         FsWriteIntent::CreateIfAbsent
@@ -423,7 +426,8 @@ impl FileSystemPort for LocalFileSystemAdapter {
                         _ => None,
                     };
                     locks.before_commit(&target_path, &target.display_path, version)
-                })?;
+                },
+            )?;
             let post_meta = fs::metadata(&dest).map_err(|e| map_io_err(e, &target.display_path))?;
             let (dev, ino, secs, nanos) = extract_file_meta_tuple(&post_meta);
             let new_version = compute_fs_version_from_bytes(dev, ino, secs, nanos, &data);
@@ -462,6 +466,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let req = req.clone();
         let expected = expected_version.cloned();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             locks.authorize(&target.display_path)?;
@@ -507,7 +512,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
             } else {
                 original.replacen(&req.old_text, &req.new_text, 1)
             };
-            let dest = atomic_write_checked(
+            let dest = atomic_write_checked(commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,
@@ -546,6 +551,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
         let diff = unified_diff.to_string();
         let expected = expected_version.cloned();
         let display_for_err = target.display_path.clone();
+        let commit = crate::file_commit::current();
         tokio::task::spawn_blocking(move || {
             let _guard = locks.lock(&target.target_key);
             locks.authorize(&target.display_path)?;
@@ -583,6 +589,7 @@ impl FileSystemPort for LocalFileSystemAdapter {
             }
 
             let dest = atomic_write_checked(
+                commit,
                 &ws_canon,
                 &target_path,
                 &target.display_path,

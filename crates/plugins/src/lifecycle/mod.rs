@@ -17,6 +17,8 @@ pub(crate) mod install;
 mod instances;
 mod permissions;
 mod provision;
+mod replacement;
+mod restart;
 mod session_modules;
 mod staged;
 mod toggle;

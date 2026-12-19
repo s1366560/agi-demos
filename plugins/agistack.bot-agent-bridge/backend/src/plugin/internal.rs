@@ -97,7 +97,42 @@ fn replay(events: &[Value]) -> Value {
     result(status.as_str().unwrap_or_default(), end, &answer)
 }
 
-pub(super) async fn recover(host: &ScopedHostApi, p: &PrincipalContext, sid: &str) -> Value {
+// A private session is stable across adapter restarts. A terminal answer
+// belongs only to the run pinned by the original user input.
+fn replay_for_run(events: &[Value], run_id: Option<&str>) -> Value {
+    let Some(run) = run_id else {
+        return replay(events);
+    };
+    let mut matched = false;
+    for (seq, event) in events.iter().enumerate() {
+        if event["seq"].as_u64() != Some(seq as u64) {
+            return update("unknown", "Incomplete private Agent history");
+        }
+        let payload = &event["payload"];
+        let data = &payload["data"];
+        if payload["type"] == "inbox_spliced" && data["target"] == "next_turn" {
+            for input in data["inserted"].as_array().into_iter().flatten() {
+                if input["source"]["kind"] == "user" {
+                    if matched || input["message_id"] != run {
+                        return update("unknown", "Private Agent run mismatch");
+                    }
+                    matched = true;
+                }
+            }
+        }
+    }
+    if !matched {
+        return update("unknown", "Private Agent run not confirmed");
+    }
+    replay(events)
+}
+
+pub(super) async fn recover(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    sid: &str,
+    run_id: Option<&str>,
+) -> Value {
     match host
         .events_request_to(
             p,
@@ -107,7 +142,11 @@ pub(super) async fn recover(host: &ScopedHostApi, p: &PrincipalContext, sid: &st
         )
         .await
     {
-        Ok(snapshot) => replay(snapshot["events"].as_array().map_or(&[], Vec::as_slice)),
+        Ok(snapshot) if run_id.is_none() || snapshot["session_id"] == sid => replay_for_run(
+            snapshot["events"].as_array().map_or(&[], Vec::as_slice),
+            run_id,
+        ),
+        Ok(_) => update("unknown", "Private Agent session mismatch"),
         Err(_) => update("unknown", "Agent history unavailable"),
     }
 }
@@ -152,8 +191,11 @@ pub(super) async fn drive(
     }
     // A set cancellation flag is not a terminal event. Recover the durable
     // turn if it raced our stop, otherwise require explicit reconciliation.
-    if let Ok(answer) =
-        tokio::time::timeout(Duration::from_millis(350), recover(&host, &principal, &sid)).await
+    if let Ok(answer) = tokio::time::timeout(
+        Duration::from_millis(350),
+        recover(&host, &principal, &sid, req.run_id.as_deref()),
+    )
+    .await
     {
         if answer["status"] != "unknown" {
             return answer;
@@ -201,8 +243,25 @@ async fn run_turn(
     let Some(events) = snapshot["events"].as_array() else {
         return update("unknown", "Invalid Agent history");
     };
+    if req.run_id.is_some() && snapshot["session_id"] != sid {
+        return update("unknown", "Private Agent session mismatch");
+    }
     if !events.is_empty() {
-        return replay(events);
+        return replay_for_run(events, req.run_id.as_deref());
+    }
+    // The journal must stop claiming "reserved, no effects" before
+    // crossing the private event boundary, including on a process crash.
+    if let Some(receipts) = &worker.receipts {
+        if receipts.session(sid).await.is_err() {
+            return update("unknown", "Unable to confirm private Agent reservation");
+        }
+    }
+    if *worker.stop.borrow()
+        || worker
+            .until
+            .is_some_and(|at| at <= tokio::time::Instant::now())
+    {
+        return update("cancelled", "Stopped before launch");
     }
     let preset = req
         .target
@@ -250,7 +309,7 @@ async fn run_turn(
             }
         };
         let Ok(reply) = reply else {
-            return recover(host, p, sid).await;
+            return recover(host, p, sid, req.run_id.as_deref()).await;
         };
         let reason = reply["reason"].as_str().unwrap_or("");
         if reason != "awaiting_human" {
@@ -290,4 +349,20 @@ fn replay_requires_a_terminal_event_for_the_latest_turn() {
     assert_eq!(replay(&log)["status"], "unknown");
     log.push(json!({"payload":{"type":"turn_start","data":{}}}));
     assert_eq!(replay(&log)["status"], "unknown");
+}
+
+#[test]
+fn private_recovery_requires_the_original_run_and_contiguous_events() {
+    let mut events = vec![
+        json!({"seq":0,"payload":{"type":"inbox_spliced","data":{"target":"next_turn","inserted":[{"source":{"kind":"user"},"message_id":"run-a"}]}}}),
+        json!({"seq":1,"payload":{"type":"assistant_message","data":{"content":[{"kind":"text","text":"finished"}]}}}),
+        json!({"seq":2,"payload":{"type":"turn_end","data":{"reason":"completed"}}}),
+    ];
+    assert_eq!(replay_for_run(&events, Some("run-b"))["status"], "unknown");
+    assert_eq!(
+        replay_for_run(&events, Some("run-a"))["status"],
+        "completed"
+    );
+    events[2]["seq"] = json!(4);
+    assert_eq!(replay_for_run(&events, Some("run-a"))["status"], "unknown");
 }

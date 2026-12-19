@@ -14,13 +14,8 @@ pub mod actor_registry;
 pub mod approval_broker;
 pub mod dispatch;
 
-/// Request identity and authority rechecked after acquiring a session actor.
-pub struct InputFence<'a> {
-    pub message_id: &'a str,
-    pub session_created_at_ms: u64,
-    pub sender: Option<&'a agistack_runtime::SessionSender>,
-    pub authorized: &'a (dyn Fn() -> bool + Send + Sync),
-}
+mod checkpoint;
+pub use checkpoint::{InputFence, ResumeCheckpoint};
 
 pub mod durable_inbox;
 pub mod lease_fence;
@@ -36,6 +31,9 @@ pub mod subagent_coordinator;
 mod subagent_queries;
 mod subagent_storage;
 pub mod turn_executor;
+mod turn_flush;
+mod upgrade;
+pub use upgrade::AgentAdmission;
 mod workspace_model;
 
 use std::collections::BTreeMap;

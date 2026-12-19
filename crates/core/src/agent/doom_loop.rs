@@ -169,6 +169,10 @@ impl CostTracker {
 pub enum TriggerReason {
     /// The [`DoomLoopDetector`] saw a repeated action cross its threshold.
     DoomLoop,
+    /// A bounded interval of tool steps elapsed without a final response.
+    ProgressCheck,
+    /// Review the next proposed batch after a supervisor adjustment.
+    AfterCorrection,
     /// The [`CostTracker`] hit a budget ceiling.
     CostCeiling,
 }

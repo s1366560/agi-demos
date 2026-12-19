@@ -89,8 +89,14 @@ impl Transport for AgentBridge {
     ) -> RuntimeResult<Value> {
         steer::steer_request(runtime, p, req).await
     }
-    async fn recover(&self, host: &ScopedHostApi, p: &PrincipalContext, key: &str) -> Value {
-        internal::recover(host, p, key).await
+    async fn recover(
+        &self,
+        host: &ScopedHostApi,
+        p: &PrincipalContext,
+        key: &str,
+        run_id: Option<&str>,
+    ) -> Value {
+        internal::recover(host, p, key, run_id).await
     }
 
     async fn drive(

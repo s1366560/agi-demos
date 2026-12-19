@@ -107,7 +107,7 @@ export async function provisionTenantActors(host, superadminAuth, { tenantId, te
 // Test fixtures use private ephemeral profiles. Raw development fixtures require
 // explicit consent on Desktop. Never switch Cloud into a development profile.
 export async function installLocalPluginAndWait(host, specPath, {
-  auth, allowIncompatible = false, acceptRisk = host.profile === 'desktop',
+  auth, allowIncompatible = false, acceptRisk = host.profile === 'desktop', timeoutMs,
 } = {}) {
   const task = await host.json('POST', '/api/v1/plugins/install', {
     auth,
@@ -119,7 +119,7 @@ export async function installLocalPluginAndWait(host, specPath, {
     },
   });
   assert.ok(task?.id, `Expected task id from install, got: ${JSON.stringify(task)}`);
-  return host.pollPluginTask(task.id, { auth });
+  return host.pollPluginTask(task.id, { auth, timeoutMs });
 }
 
 // Package even the legacy JS fixtures through the actual developer CLI. Only

@@ -40,6 +40,45 @@ pub(super) async fn authorize(rt: Arc<HarnessRuntime>, env: EventEnvelope) -> Ru
             .ok_or_else(|| RuntimeError::Other("session not found".into()))?;
         answer["session_created_at_ms"] = json!(header.created_at_ms);
     }
+    if matches!(
+        env.source_plugin.as_str(),
+        "agistack.workflows" | "agistack.orchestration"
+    ) {
+        if let Ok(Some(header)) = rt.read_session_header(sid).await {
+            if header.tenant_id == owner {
+                answer["session_identity"] = json!(format!(
+                    "{}:{}",
+                    rt.session_project_id(),
+                    header.created_at_ms
+                ));
+            }
+        }
+    }
+    if env.source_plugin == "agistack.orchestration"
+        && !req.create_if_missing
+        && answer["session_identity"].is_string()
+        && answer["session_identity"] == env.payload["expected_session_identity"]
+    {
+        if let Some(id) = env.payload["occurrence_id"]
+            .as_str()
+            .filter(|v| v.starts_with("schedule:shared-") && v.len() < 128)
+        {
+            let events = rt
+                .load_events_range(sid, 0, None)
+                .await
+                .map_err(|_| RuntimeError::Other("occurrence unavailable".into()))?;
+            if let Ok(Some(header)) = rt.read_session_header(sid).await {
+                if header.tenant_id == owner
+                    && header.visibility.is_public()
+                    && answer["session_identity"]
+                        == format!("{}:{}", rt.session_project_id(), header.created_at_ms)
+                {
+                    answer["receipt"] =
+                        effects::occurrence_receipt(sid, id, &events).unwrap_or(Value::Null);
+                }
+            }
+        }
+    }
     if req.include_workspace {
         let (pinned, binding) = rt
             .pinned_workspace(sid, &owner)

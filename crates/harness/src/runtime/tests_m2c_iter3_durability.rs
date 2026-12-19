@@ -146,9 +146,11 @@ impl SessionPersistencePort for PauseAfterReadHeaderPersistence {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
                 .is_ok()
         {
+            // Tests may release all readers as soon as they observe this count.
+            let resume = self.release.notified();
             self.paused_count.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_waiters();
-            self.release.notified().await;
+            resume.await;
         }
         res
     }

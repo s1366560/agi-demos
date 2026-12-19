@@ -13,6 +13,7 @@ pub use meter::{
     AnchoredTokenMeter, CharEstimateTokenMeter, TokenMeterPort, ESTIMATED_IMAGE_TOKENS,
     ESTIMATED_OFFLOADED_IMAGE_TOKENS,
 };
+pub(crate) use summarizers::can_replan_before_generation;
 pub use summarizers::{
     is_context_overflow_error, select_balanced_compaction_span, ExtractiveCompactionSummarizer,
     PrefixReusingLlmSummarizer,
@@ -461,6 +462,14 @@ impl<H: LoopHookPort> CompactionLoopHook<H> {
 
 #[async_trait]
 impl<H: LoopHookPort> LoopHookPort for CompactionLoopHook<H> {
+    fn effect_authority(&self) -> Option<&dyn crate::agent::loop_driver::EffectAuthority> {
+        self.inner.effect_authority()
+    }
+
+    fn check_model_attempt(&self) -> CoreResult<()> {
+        self.inner.check_model_attempt()
+    }
+
     async fn on_pre_step(
         &self,
         session: &SessionLog,

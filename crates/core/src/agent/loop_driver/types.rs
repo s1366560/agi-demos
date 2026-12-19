@@ -56,6 +56,33 @@ impl PreStepAdmission {
 /// plugin mounts/toggles and risk metadata refresh cleanly between steps.
 #[async_trait]
 pub trait ToolStepProvider: Send + Sync {
+    /// A native provider may yield a fully persisted step for replacement.
+    /// Returning false closes this turn without dispatching another model.
+    async fn before_step_checkpoint(
+        &self,
+        _session: &mut SessionLog,
+        _turn: u32,
+        _step: u32,
+    ) -> CoreResult<bool> {
+        Ok(true)
+    }
+
+    /// Return None on stop. Providers that persist a checkpoint must finish
+    /// the transaction before racing discovery against the cancellation.
+    async fn discover_with_cancel(
+        &self,
+        session: &SessionLog,
+        turn: u32,
+        step: u32,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<Option<ToolStep>> {
+        let discovery = self.resolve_tool_step(session, turn, step);
+        match cancel {
+            Some(token) => token.until_cancelled(discovery).await.transpose(),
+            None => discovery.await.map(Some),
+        }
+    }
+
     async fn resolve_tool_step(
         &self,
         session: &SessionLog,
@@ -93,6 +120,16 @@ pub struct TurnRunOptions<'a> {
 
 #[async_trait]
 pub trait LoopHookPort: Send + Sync {
+    /// Optional host-only capability for independently verifying effects.
+    fn effect_authority(&self) -> Option<&dyn super::EffectAuthority> {
+        None
+    }
+
+    /// Recheck live grants immediately before each attempt, including after backoff.
+    fn check_model_attempt(&self) -> CoreResult<()> {
+        Ok(())
+    }
+
     async fn on_pre_step(
         &self,
         _session: &SessionLog,
@@ -235,6 +272,13 @@ impl ModelStepOutput {
     }
 }
 
+/// Broker state confined to the current request, not an authorization grant.
+#[derive(Default)]
+pub struct StepRoute {
+    pub target_id: std::sync::Mutex<Option<String>>,
+    pub partial_decision: std::sync::atomic::AtomicBool,
+}
+
 #[async_trait]
 pub trait SurfaceModelPort: Send + Sync {
     async fn generate_step(
@@ -242,6 +286,18 @@ pub trait SurfaceModelPort: Send + Sync {
         header: &EpochHeader,
         messages: &[DerivedModelMessage],
     ) -> CoreResult<ModelStepOutput>;
+
+    /// The slot belongs to exactly one logical step. Never cache by step
+    /// number alone as those are shared across tenants and sessions.
+    async fn stream_attempt(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+        _route: &StepRoute,
+    ) -> CoreResult<ModelStepOutput> {
+        self.stream_step(request, on_frame, cancel).await
+    }
 
     /// Native live-streaming model step receiving declared `ToolDefinition`s,
     /// prompt cache hints, a real-time frame callback, and cooperative cancel.

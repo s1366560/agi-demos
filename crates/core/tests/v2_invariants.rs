@@ -216,7 +216,23 @@ fn doom_loop_supervisor_receives_real_transcript_and_recovers_orphaned_tool_call
     ))
     .unwrap();
 
-    assert_eq!(res.reason, TurnEndReason::Aborted);
+    assert_eq!(res.reason, TurnEndReason::AwaitingHuman);
+    let decisions: Vec<_> = session
+        .iter_events()
+        .filter_map(|event| match &event.payload {
+            SessionEventPayload::PluginCustom {
+                event_type,
+                payload,
+                ..
+            } if event_type == "supervisor.review.v1" => payload["decision"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, ["corrected", "paused"]);
+    assert_eq!(session.iter_events().filter(|event| matches!(&event.payload,
+      SessionEventPayload::UserMessage{source: MessageSource::Injected {producer}, ..} if producer == "runtime-supervisor")).count(), 1);
+    assert_eq!(session.iter_events().filter(|event| matches!(&event.payload,
+      SessionEventPayload::ToolResult{error:Some(e), ..} if e.code=="TOOL_BATCH_SKIPPED" && !e.outcome_unknown())).count(), 6);
     // Supervisor MUST receive non-empty real transcript!
     assert!(!sup.0.lock().unwrap().is_empty());
     // Every orphaned ToolCall MUST have a synthesized ToolResult on surface!
@@ -225,7 +241,7 @@ fn doom_loop_supervisor_receives_real_transcript_and_recovers_orphaned_tool_call
         .iter()
         .filter(|m| m.role == DerivedRole::Tool)
         .collect();
-    assert_eq!(tool_results.len(), 3);
+    assert_eq!(tool_results.len(), 6);
     assert!(tool_results.iter().all(|r| r.is_error));
 }
 

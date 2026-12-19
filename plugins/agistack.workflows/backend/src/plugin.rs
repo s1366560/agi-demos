@@ -106,6 +106,42 @@ struct EventBusWorkflowExecutor {
 }
 
 impl EventBusWorkflowExecutor {
+    async fn scoped_service(
+        &self,
+        service: WorkflowService,
+        journal: RuntimeResult<agistack_plugin_sdk::native::journal::ScopedJournal>,
+        durable: bool,
+        sid: &str,
+        id: Option<&str>,
+        call: Option<&str>,
+    ) -> Result<WorkflowService, PluginHttpResponse> {
+        let journal = match journal {
+            Ok(j) if j.shared_scheduling() => j,
+            Err(_) if durable => {
+                return Err(PluginHttpResponse::error(
+                    403,
+                    "workflow journal unavailable",
+                ))
+            }
+            _ => return Ok(service),
+        };
+        let identity = self
+            .host
+            .events_request(
+                &self.principal,
+                agistack_agent_runtime_contracts::TOPIC_AGENT_CMD_AUTHORIZE,
+                json!({"session_id":sid}),
+            )
+            .await
+            .ok()
+            .and_then(|v| v["session_identity"].as_str().map(str::to_owned))
+            .ok_or_else(|| PluginHttpResponse::error(409, "workflow session unavailable"))?;
+        service
+            .for_request(journal, self.identity(), identity, id, call)
+            .await
+            .map_err(|_| PluginHttpResponse::error(409, "workflow checkpoint unavailable"))
+    }
+
     fn identity(&self) -> crate::service::RunIdentity<'_> {
         crate::service::RunIdentity {
             caller: (&self.principal.tenant_id, &self.principal.user_id),
@@ -172,6 +208,13 @@ impl WorkflowExecutorPort for EventBusWorkflowExecutor {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| CoreError::Tool("missing agent result".into())),
+            Some("error")
+                if res["session_id"] == session_id && res["retry_without_effect"] == true =>
+            {
+                Err(CoreError::ToolRejected(
+                    "model timeout before dispatch".into(),
+                ))
+            }
             Some("aborted") => Err(CoreError::Cancelled("agent turn aborted".into())),
             _ => Err(CoreError::Tool("agent turn did not complete".into())),
         }
@@ -290,105 +333,106 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
             let api = host.clone();
             let access = self.access.clone();
             let documents = self.documents.clone();
-            host.routes_register(
-                "GET",
-                "/workflows",
-                route_handler(move |req| {
-                    let s = svc.clone();
-                    let access = access.clone();
-                    let h = api.clone();
-                    let documents = documents.clone();
-                    async move {
-                        if let Some(id) = req.query_param("run_id") {
-                            let Some(sid) = req.query_param("session_id") else {
-                                return PluginHttpResponse::error(400, "session_id required");
-                            };
-                            let roots = match access
-                                .session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
-                                .await
-                            {
-                                Ok(roots) => roots,
+            let durable = host
+                .journal("agistack.workflows:read")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal("GET", "/workflows", move |req, journal| {
+                let s = svc.clone();
+                let access = access.clone();
+                let h = api.clone();
+                let documents = documents.clone();
+                async move {
+                    if let Some(id) = req.query_param("run_id") {
+                        let Some(sid) = req.query_param("session_id") else {
+                            return PluginHttpResponse::error(400, "session_id required");
+                        };
+                        let roots = match access
+                            .session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
+                            .await
+                        {
+                            Ok(roots) => roots,
+                            Err(response) => return response,
+                        };
+                        let session = match documents {
+                            Some(docs) => match docs.bind(&h, &req.principal, sid).await {
+                                Ok(bound) => Some(bound),
                                 Err(response) => return response,
-                            };
-                            let session = match documents {
-                                Some(docs) => match docs.bind(&h, &req.principal, sid).await {
-                                    Ok(bound) => Some(bound),
-                                    Err(response) => return response,
-                                },
-                                None => None,
-                            };
-                            let exec = EventBusWorkflowExecutor {
-                                session,
-                                host: h,
-                                principal: req.principal.clone(),
-                            };
-                            return match s.inspect(sid, &roots, exec.identity(), id) {
-                                Ok(result) => PluginHttpResponse::ok_json(&result)
-                                    .with_header("Cache-Control", "no-store"),
-                                Err(CoreError::Storage(_)) => {
-                                    PluginHttpResponse::error(503, "workflow storage unavailable")
-                                }
-                                Err(_) => {
-                                    PluginHttpResponse::error(404, "workflow run unavailable")
-                                }
-                            };
-                        }
-                        if req.query_param("legacy") == Some("1") {
-                            if !req.principal.is_platform_superadmin() {
-                                return PluginHttpResponse::error(
-                                    403,
-                                    "legacy export requires platform administrator",
-                                );
+                            },
+                            None => None,
+                        };
+                        let exec = EventBusWorkflowExecutor {
+                            session,
+                            host: h,
+                            principal: req.principal.clone(),
+                        };
+                        let s = match exec
+                            .scoped_service(s, journal, durable, sid, Some(id), None)
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(resp) => return resp,
+                        };
+                        return match s.inspect(sid, &roots, exec.identity(), id) {
+                            Ok(result) => PluginHttpResponse::ok_json(&result)
+                                .with_header("Cache-Control", "no-store"),
+                            Err(CoreError::Storage(_)) => {
+                                PluginHttpResponse::error(503, "workflow storage unavailable")
                             }
-                            let raw = match h
-                                .storage_get(&req.principal.tenant_id, "registered_workflows:v1")
-                                .await
-                            {
-                                Ok(Some(raw)) => raw,
-                                Ok(None) => return PluginHttpResponse::ok_json(&json!([])),
-                                Err(_) => {
-                                    return PluginHttpResponse::error(
-                                        503,
-                                        "legacy storage unavailable",
-                                    )
-                                }
-                            };
-                            let Ok(definitions) = serde_json::from_value::<
-                                std::collections::BTreeMap<String, WorkflowDefinition>,
-                            >(raw) else {
-                                return PluginHttpResponse::error(503, "invalid legacy workflows");
-                            };
-                            return PluginHttpResponse::ok_json(
-                                &definitions.into_values().map(summary).collect::<Vec<_>>(),
-                            )
-                            .with_header("Cache-Control", "no-store");
-                        }
-                        if let Some(sid) = req.query_param("session_id") {
-                            match access
-                                .session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
-                                .await
-                            {
-                                Ok(roots) => PluginHttpResponse::ok_json(
-                                    &s.scoped_definitions(&roots)
-                                        .into_iter()
-                                        .map(summary)
-                                        .collect::<Vec<_>>(),
-                                ),
-                                Err(resp) => resp,
-                            }
-                        } else {
-                            let definitions = if req.principal.is_platform_superadmin() {
-                                s.list()
-                            } else {
-                                s.scoped_definitions(&[])
-                            };
-                            PluginHttpResponse::ok_json(
-                                &definitions.into_iter().map(summary).collect::<Vec<_>>(),
-                            )
-                        }
+                            Err(_) => PluginHttpResponse::error(404, "workflow run unavailable"),
+                        };
                     }
-                }),
-            )?;
+                    if req.query_param("legacy") == Some("1") {
+                        if !req.principal.is_platform_superadmin() {
+                            return PluginHttpResponse::error(
+                                403,
+                                "legacy export requires platform administrator",
+                            );
+                        }
+                        let raw = match h
+                            .storage_get(&req.principal.tenant_id, "registered_workflows:v1")
+                            .await
+                        {
+                            Ok(Some(raw)) => raw,
+                            Ok(None) => return PluginHttpResponse::ok_json(&json!([])),
+                            Err(_) => {
+                                return PluginHttpResponse::error(503, "legacy storage unavailable")
+                            }
+                        };
+                        let Ok(definitions) = serde_json::from_value::<
+                            std::collections::BTreeMap<String, WorkflowDefinition>,
+                        >(raw) else {
+                            return PluginHttpResponse::error(503, "invalid legacy workflows");
+                        };
+                        return PluginHttpResponse::ok_json(
+                            &definitions.into_values().map(summary).collect::<Vec<_>>(),
+                        )
+                        .with_header("Cache-Control", "no-store");
+                    }
+                    if let Some(sid) = req.query_param("session_id") {
+                        match access
+                            .session_roots(&h, s.workspace_roots(), &req.principal, sid, false)
+                            .await
+                        {
+                            Ok(roots) => PluginHttpResponse::ok_json(
+                                &s.scoped_definitions(&roots)
+                                    .into_iter()
+                                    .map(summary)
+                                    .collect::<Vec<_>>(),
+                            ),
+                            Err(resp) => resp,
+                        }
+                    } else {
+                        let definitions = if req.principal.is_platform_superadmin() {
+                            s.list()
+                        } else {
+                            s.scoped_definitions(&[])
+                        };
+                        PluginHttpResponse::ok_json(
+                            &definitions.into_iter().map(summary).collect::<Vec<_>>(),
+                        )
+                    }
+                }
+            })?;
         }
         {
             let svc = self.service.clone();
@@ -426,10 +470,13 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
             let host_c = host.clone();
             let access = self.access.clone();
             let documents = self.documents.clone();
-            host.routes_register(
+            let durable = host
+                .journal("agistack.workflows:write")
+                .is_ok_and(|j| j.shared_scheduling());
+            host.routes_register_with_journal(
                 "POST",
                 "/workflows/{id}/run",
-                route_handler(move |req| {
+                move |req, journal| {
                     let s = svc.clone();
                     let access = access.clone();
                     let h = host_c.clone();
@@ -441,10 +488,12 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
                         let create = body.session_id.is_none();
-                        if create && body.decision.is_some() {
+                        if (create && (body.decision.is_some() || body.resume_run_id.is_some()))
+                            || (body.decision.is_some() && body.resume_run_id.is_some())
+                        {
                             return PluginHttpResponse::error(
                                 400,
-                                "session_id is required for an approval",
+                                "provide session_id and one continuation",
                             );
                         }
                         let sid = body.session_id.clone().unwrap_or_else(|| {
@@ -469,7 +518,18 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             host: h,
                             principal: req.principal,
                         };
-                        let decision = body.decision.is_some();
+                        let resume_id = body.resume_run_id.as_deref();
+                        let run_id =
+                            resume_id.or_else(|| body.decision.as_ref().map(|d| d.run_id.as_str()));
+                        let call = body.decision.as_ref().map(|d| d.approval_call_id.as_str());
+                        let s = match exec
+                            .scoped_service(s, journal, durable, &sid, run_id, call)
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(resp) => return resp,
+                        };
+                        let decision = body.decision.is_some() || resume_id.is_some();
                         let result = if exec.host.has_stream_policy() {
                             let Ok(_admission) = (!decision)
                                 .then(|| exec.host.admit_policy_run())
@@ -497,6 +557,9 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                                 400,
                                 "workflow inputs require a signed policy",
                             );
+                        } else if let Some(run_id) = resume_id {
+                            s.resume_as(&id, &sid, &roots, exec.identity(), run_id, &exec)
+                                .await
                         } else {
                             s.run_as(
                                 &id,
@@ -519,7 +582,7 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Err(e) => PluginHttpResponse::error(400, e.to_string()),
                         }
                     }
-                }),
+                },
             )?;
         }
         Ok(())
@@ -566,6 +629,12 @@ impl PluginFactory for WorkflowsFactory {
         true
     }
 
+    fn journal_retention(&self) -> Option<agistack_plugin_sdk::native::journal::JournalRetention> {
+        Some(crate::service::retention(
+            self.documents.as_ref().map(|d| d.project.clone()),
+        ))
+    }
+
     fn policy_in_use(&self, artifact: &str) -> RuntimeResult<bool> {
         let result = match &self.persistence {
             Some(store) => store.workflow_policy_in_use(artifact),
@@ -580,6 +649,27 @@ impl PluginFactory for WorkflowsFactory {
 
     fn manifest(&self) -> PluginManifestV2 {
         WorkflowsPlugin::build_manifest()
+    }
+    fn legacy_guest_contract(
+        &self,
+        _profile: &str,
+        base_version: &str,
+    ) -> Option<PluginManifestV2> {
+        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0" | "0.3.1") {
+            return None;
+        }
+        let mut old = self.guest_contract();
+        old.version = base_version.into();
+        if !matches!(base_version, "0.3.0" | "0.3.1") {
+            old.runtime.parallel = false;
+            old.permissions.required.retain(|c| !c.starts_with("ui:"));
+            old.ui = Default::default();
+            old.assets.ui_dir = None;
+        }
+        old.permissions
+            .required
+            .retain(|cap| cap != "storage:journal:self");
+        Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         let mut plugin = WorkflowsPlugin::new(

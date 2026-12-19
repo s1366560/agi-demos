@@ -85,6 +85,8 @@ impl HostKernel {
         let active_model = Arc::new(Registry::default());
         let mut events = HostEventBus::new();
         events.model_source = Arc::downgrade(&active_model);
+        let permissions = PermissionGrantTable::new();
+        let _ = events.execution_grants.set(permissions.clone());
         Self {
             services: Default::default(),
             scope: ScopePath::Global,
@@ -94,7 +96,7 @@ impl HostKernel {
             events,
             routes: HostRouteRegistry::new(),
             ws_routes: HostWsRouteRegistry::new(),
-            permissions: PermissionGrantTable::new(),
+            permissions,
             active_manifests: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
@@ -529,6 +531,11 @@ pub trait PluginFactory: Send + Sync {
     /// A durable run may resume a pure policy from the other signed slot.
     fn retains_policy(&self) -> bool {
         false
+    }
+    /// Native service contract only. The guest cannot select a journal namespace
+    /// or inspect another owner's checkpoint through lifecycle checks.
+    fn journal_retention(&self) -> Option<crate::journal::JournalRetention> {
+        None
     }
     fn policy_in_use(&self, _artifact: &str) -> RuntimeResult<bool> {
         Err(RuntimeError::Other(

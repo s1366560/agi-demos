@@ -7,6 +7,9 @@ import test from 'node:test';
 import { REPO_ROOT, assertBinaryExists, randomSecret, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { agentRevision, serialReleases, verifyAgentReplacement } from './lib/agent_upgrade.mjs';
+import { verifyUpgradeRestart } from './lib/upgrade_restart.mjs';
+import { compete } from './lib/resume_clients.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -68,7 +71,7 @@ async function seed(kit, host, file, auth) {
   assert.equal(task.status, 'done', task.error);
 }
 
-async function verify(page, api, feed, versions) {
+async function verify(page, api, feed, versions, nextAgent) {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
@@ -119,6 +122,18 @@ async function verify(page, api, feed, versions) {
   await page.getByTestId('settings-modal').waitFor({ state: 'detached' });
   await openBot();
   await page.getByTestId('composer-plus-btn').waitFor();
+  const draft = 'unsent-private-draft';
+  const composer = page.locator('textarea.composer-textarea');
+  await composer.fill(draft);
+  const update = await api('POST', '/api/v1/plugins/install', {
+    spec: nextAgent, allow_incompatible: false, accept_risk: false,
+  });
+  const result = await waitUntil(async () => {
+    const task = await api('GET', '/api/v1/plugins/tasks/' + update.id);
+    return ['failed', 'done', 'cancelled'].includes(task.status) && task;
+  });
+  assert.equal(result.status, 'done', result.error);
+  await page.waitForFunction(text => document.querySelector('textarea.composer-textarea')?.value === text, draft);
   await assertVersion(1);
   await page.getByTestId('nav-view-' + id + ':broken').click();
   const isolated = page.getByTestId('external-module-error-' + id + ':broken');
@@ -144,12 +159,31 @@ async function verify(page, api, feed, versions) {
 }
 
 test('Same signed view on Chrome and Electron opens, upgrades, disables, restores and rolls back', {
-  timeout: 480000,
+  // Two cold Wasm builds plus three independent host profiles.
+  timeout: 1800000,
 }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const versions = [buildRevision(kit, 1), buildRevision(kit, 2)];
   const feed = join(kit.stage, 'current.agipkg');
+  const nextAgent = agentRevision(kit, '0.3.901', { parallel: true });
+  const { serial, second, incompatible } = serialReleases(kit);
+  await t.test('Signed Agent waits for a step boundary and rolls back a guest activation failure', async () => {
+    const isolated = signedPackages();
+    try {
+      // Use the original temporary signing key with an independent data directory.
+      await verifyAgentReplacement({ ...serial, options: isolated.options }, second, incompatible);
+    } finally { isolated.cleanup(); }
+  });
+  for (const [mode, provider, replacement] of [['serial', serial, second], ['parallel', kit, nextAgent]]) {
+    await t.test('Two independent clients continue one build after restart and ' + mode + ' upgrade', async () => {
+      const isolated = signedPackages();
+      try {
+        await compete({ ...provider, stage: isolated.stage, options: isolated.options }, replacement, mode);
+      } finally { isolated.cleanup(); }
+    });
+  }
+  await t.test('Crash during signed agent upgrade', async () => verifyUpgradeRestart(serial, second));
   await t.test('Chrome with Cloud authentication', async t => {
     copyFileSync(versions[0], feed);
     const { host, adminAuth, adminEmail, adminPassword } = await startCloudWithSuperadmin(t, {
@@ -166,7 +200,7 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
       await page.locator('input[name=email]').fill(adminEmail);
       await page.locator('input[name=password]').fill(adminPassword);
       await page.getByTestId('host-login-submit').click();
-      await verify(page, (method, path, json) => host.json(method, path, { auth: adminAuth, json }), feed, versions);
+      await verify(page, (method, path, json) => host.json(method, path, { auth: adminAuth, json }), feed, versions, nextAgent);
     } finally { await browser.close(); }
   });
 
@@ -174,14 +208,14 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
     copyFileSync(versions[0], feed);
     const host = await startHost(kit.options);
     try { await seed(kit, host, feed); } finally { await host.stop({ keepDirs: true }); }
-    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
+    const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE } = process.env;
     const { workspaceDir, dataDir } = kit.options;
     const app = await _electron.launch({
       executablePath: createRequire(join(desktop, 'package.json'))('electron'),
       args: [join(desktop, 'dist/main.js'), '--user-data-dir=' + join(kit.stage, 'profile')],
       cwd: workspaceDir,
       env: {
-        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, ZDOTDIR: kit.stage,
+        ...kit.options.env, PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE, ZDOTDIR: kit.stage,
         AGISTACK_WORKSPACE: workspaceDir, AGISTACK_ALLOWED_WORKSPACE_ROOTS: workspaceDir,
         AGISTACK_DATA_DIR: dataDir, AGISTACK_HOST_BIN: assertBinaryExists('host'),
         AGISTACK_WEB_DIST: webDist, AGISTACK_MODELS_DEV_OFFLINE: '1',
@@ -195,7 +229,7 @@ test('Same signed view on Chrome and Electron opens, upgrades, disables, restore
         });
         if (!response.ok) throw Error(path + ' ' + response.status);
         return response.json();
-      }, { method, path, body }), feed, versions);
+      }, { method, path, body }), feed, versions, nextAgent);
     } finally { await app.close(); }
   });
 });

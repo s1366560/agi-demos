@@ -33,6 +33,7 @@ tree-sitter-javascript = "0.23.1"
 uuid.workspace = true
 
 [dev-dependencies]
+agistack-storage-pg = { path = "../storage-pg" }
 wat = "1"
 ts-rs = { version = "10", features = ["no-serde-warnings"] }
 agistack-plugin-tools = { path = "../../plugins/agistack.plugin-tools/backend", features = ["in-host"] }

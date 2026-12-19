@@ -51,6 +51,13 @@ impl PluginManager {
         } else {
             Vec::new()
         };
+        let revoking = self
+            .kernel
+            .permissions()
+            .plugin_grants(plugin_id)
+            .iter()
+            .any(|cap| !grants.contains(cap));
+        let revoked = self.runtime().plugin_registry().teardown_order(plugin_id);
         let mut change = self.stage_lifecycle(
             std::iter::once(plugin_id).chain(affected.iter().map(String::as_str)),
         )?;
@@ -146,6 +153,11 @@ impl PluginManager {
                 Ok::<_, String>((change.commit(), Ok(result)))
             })
             .await?;
+        if revoking {
+            for id in &revoked {
+                self.kernel.events().revoke_executions(id);
+            }
+        }
         drop(serial);
         notify.await;
         result

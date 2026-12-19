@@ -181,3 +181,48 @@ fn adapters_are_lazy_contract_checked_and_shared_across_revisions() {
     });
     assert_eq!(mounts.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn only_an_explicit_older_parallel_contract_can_drop_a_route_grant() {
+    struct Adapter(PluginManifestV2);
+    impl crate::PluginFactory for Adapter {
+        fn manifest(&self) -> PluginManifestV2 {
+            self.0.clone()
+        }
+        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+            unreachable!()
+        }
+        fn legacy_guest_contract(&self, _: &str, version: &str) -> Option<PluginManifestV2> {
+            let mut prior = self.manifest();
+            prior.permissions.required.pop()?;
+            if version != "0.2.4" {
+                prior.version = version.to_owned();
+            }
+            prior.runtime.parallel = version != "0.2.3";
+            Some(prior)
+        }
+    }
+    let host = HostKernel::new("desktop");
+    let mut contract =
+        PluginManifestV2::new(PROVIDER, "model", "0.3.1", PluginRuntimeKind::WasmModule);
+    contract.runtime.parallel = true;
+    contract.permissions.required.extend([
+        "event:request:host.service.model".into(),
+        "route:register:/resume".into(),
+    ]);
+    let template = contract.clone();
+    host.register_guest_adapter(contract.clone(), move || Arc::new(Adapter(template)))
+        .unwrap();
+    contract.permissions.required.pop();
+    for invalid in ["0.2.3", "0.2.4", "0.3.1", "0.3.10", "bad"] {
+        contract.version = invalid.into();
+        assert!(
+            host.preflight_guest_service(&contract).is_err(),
+            "{invalid}"
+        );
+    }
+    contract.version = "0.3.0-local.1".into();
+    host.preflight_guest_service(&contract).unwrap();
+    contract.permissions.required.push("sandbox:exec".into());
+    assert!(host.preflight_guest_service(&contract).is_err());
+}

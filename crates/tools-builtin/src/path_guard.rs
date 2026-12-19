@@ -335,10 +335,11 @@ pub fn atomic_write_verified_path(
     raw_display: &str,
     content: &[u8],
 ) -> FsResult<PathBuf> {
-    atomic_write_checked(ws_canon, final_dest, raw_display, content, || Ok(()))
+    atomic_write_checked(None, ws_canon, final_dest, raw_display, content, || Ok(()))
 }
 
 pub(crate) fn atomic_write_checked(
+    commit: Option<crate::file_commit::Slot>,
     ws_canon: &Path,
     final_dest: &Path,
     raw_display: &str,
@@ -415,9 +416,18 @@ pub(crate) fn atomic_write_checked(
             message: format!("write temp file: {err}"),
         });
     }
+    let verified_dest = parent_canon.join(file_name);
+    if let Some(slot) = commit {
+        if crate::file_commit::prepared(slot, &file, &tmp_path, &verified_dest, content).is_none() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(FsError::Io {
+                path: raw_display.into(),
+                message: "atomic commit not authorized".into(),
+            });
+        }
+    }
     drop(file);
 
-    let verified_dest = parent_canon.join(file_name);
     if let Ok(meta) = fs::symlink_metadata(&verified_dest) {
         if meta.file_type().is_symlink() {
             let _ = fs::remove_file(&tmp_path);

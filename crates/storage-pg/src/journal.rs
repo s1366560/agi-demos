@@ -1,7 +1,8 @@
 //! Generic plugin state on the same preflighted pool as the other Cloud stores.
 use crate::PgStore;
+mod publication;
 use agistack_runtime::{
-    journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalScope},
+    journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalRetention, JournalScope},
     RuntimeError, RuntimeResult, ScopedJournalPort,
 };
 use async_trait::async_trait;
@@ -29,6 +30,67 @@ impl PgStore {
 impl ScopedJournalPort for PgJournal {
     fn shared_scheduling(&self) -> bool {
         true
+    }
+
+    async fn policy_in_use(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        artifact: &str,
+    ) -> RuntimeResult<bool> {
+        let mut conn = self.0.acquire().await.map_err(failure)?;
+        referenced(&mut conn, plugin, spec, artifact).await
+    }
+
+    async fn prepare_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        retire: &[String],
+        install: Option<&str>,
+        ticket: &str,
+    ) -> RuntimeResult<bool> {
+        self.prepare(plugin, spec, retire, install, ticket).await
+    }
+    async fn settle_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        ticket: &str,
+        committed: bool,
+    ) -> RuntimeResult<()> {
+        self.settle(plugin, spec, ticket, committed).await
+    }
+    async fn transition_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        retire: &[String],
+        install: Option<&str>,
+    ) -> RuntimeResult<bool> {
+        let mut tx = self.0.begin().await.map_err(failure)?;
+        // Lock in deterministic order, including when both slots are removed.
+        // A separate statement after the lock sees every first claim that won.
+        let keys: std::collections::BTreeSet<_> =
+            retire.iter().map(String::as_str).chain(install).collect();
+        for artifact in keys {
+            let state = if install == Some(artifact) {
+                "open"
+            } else {
+                "retired"
+            };
+            sqlx::query("INSERT INTO plugin_journal_state(plugin_id,tenant,owner,rev,body) VALUES ($1,'','',1,$2)
+                ON CONFLICT(plugin_id,tenant,owner) DO UPDATE SET body=EXCLUDED.body, rev=plugin_journal_state.rev+1")
+                .bind(policy_key(plugin,spec.project.as_deref(),artifact)?).bind(state)
+                .execute(&mut *tx).await.map_err(failure)?;
+        }
+        for artifact in retire {
+            if referenced(&mut tx, plugin, spec, artifact).await? {
+                return Ok(false);
+            }
+        }
+        tx.commit().await.map_err(failure)?;
+        Ok(true)
     }
 
     async fn load(&self, k: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
@@ -95,6 +157,20 @@ impl ScopedJournalPort for PgJournal {
     async fn compare_and_append(&self, k: JournalScope, b: JournalBatch) -> RuntimeResult<bool> {
         let mut tx = self.0.begin().await.map_err(failure)?;
         check(&k)?;
+        if let Some((project, artifact)) = &b.policy_admission {
+            let key = policy_key(&k.plugin, project.as_deref(), artifact)?;
+            // A missing row is an existing deployment upgraded in place.
+            sqlx::query("INSERT INTO plugin_journal_state(plugin_id,tenant,owner,rev,body) VALUES ($1,'','',1,'open')
+                ON CONFLICT(plugin_id,tenant,owner) DO NOTHING")
+                .bind(&key).execute(&mut *tx).await.map_err(failure)?;
+            let state:String=sqlx::query_scalar("SELECT body FROM plugin_journal_state WHERE plugin_id=$1 AND tenant='' AND owner='' FOR SHARE")
+                .bind(key).fetch_one(&mut *tx).await.map_err(failure)?;
+            if state != "open" {
+                // Release FOR SHARE before the caller starts reconciliation.
+                tx.rollback().await.map_err(failure)?;
+                return Err(RuntimeError::Other("policy admission closed".into()));
+            }
+        }
         if let Some(ticket) = &b.publication {
             let valid=sqlx::query_scalar::<_,i64>("SELECT rev FROM plugin_journal_state WHERE plugin_id=$1 AND tenant='' AND owner='' AND body=$2 FOR SHARE")
                 .bind(ticket.namespace()).bind(ticket.code()).fetch_optional(&mut *tx).await.map_err(failure)?;
@@ -144,4 +220,80 @@ impl ScopedJournalPort for PgJournal {
         tx.commit().await.map_err(failure)?;
         Ok(true)
     }
+}
+
+// Reserved host namespace, independent of owner CAS revisions and due work.
+fn policy_key(plugin: &str, project: Option<&str>, artifact: &str) -> RuntimeResult<String> {
+    if plugin.is_empty() || project == Some("") || artifact.is_empty() {
+        return Err(RuntimeError::Other("invalid policy key".into()));
+    }
+    Ok(format!(
+        ":policy:{}",
+        serde_json::json!([plugin, project, artifact])
+    ))
+}
+
+async fn referenced(
+    conn: &mut sqlx::PgConnection,
+    plugin: &str,
+    spec: &JournalRetention,
+    artifact: &str,
+) -> RuntimeResult<bool> {
+    use futures::TryStreamExt;
+    let invalid = || RuntimeError::Other("invalid policy retention record".into());
+    if artifact.is_empty() || spec.project.as_deref() == Some("") {
+        return Err(invalid());
+    }
+    // One MVCC snapshot, independent of each owner's display history.
+    // Pre-project records are considered in every project until superseded.
+    // Both explicit null (unsigned) and signed checkpoints are supported.
+    // Only retention metadata leaves the database. Definitions, prompts,
+    // results and callers never leave the owner-scoped journal.
+    let mut rows = sqlx::query_as::<_, (String, serde_json::Value)>(
+        "WITH latest AS (
+                SELECT DISTINCT ON (tenant, owner, channel, body::jsonb->>'project')
+                       channel, body::jsonb AS entry
+                FROM plugin_journal_entries j
+                WHERE plugin_id = $1 AND category = $2
+                  AND ($3::text IS NULL OR body::jsonb->>'project' IS NULL
+                       OR body::jsonb->>'project' = $3)
+                  AND (body::jsonb->>'project' IS NOT NULL OR NOT EXISTS (
+                      SELECT 1 FROM plugin_journal_entries newer
+                      WHERE (newer.plugin_id,newer.category,newer.tenant,newer.owner,newer.channel)
+                          = (j.plugin_id,j.category,j.tenant,j.owner,j.channel)
+                        AND newer.seq > j.seq))
+                ORDER BY tenant, owner, channel, body::jsonb->>'project', seq DESC
+             )
+             SELECT channel, jsonb_build_object(
+                 'run_id', entry->'run_id',
+                 'status', entry->'status',
+                 'unsigned', entry->'checkpoint' = 'null'::jsonb,
+                 'artifact', entry->'checkpoint'->'artifact'
+             ) FROM latest",
+    )
+    .bind(plugin)
+    .bind(spec.category)
+    .bind(spec.project.as_deref())
+    .fetch(&mut *conn);
+    while let Some((channel, row)) = rows.try_next().await.map_err(failure)? {
+        if channel.is_empty() || row["run_id"] != channel {
+            return Err(invalid());
+        }
+        if row["unsigned"] == true {
+            continue;
+        }
+        let digest = row["artifact"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let status = row["status"].as_str().ok_or_else(invalid)?;
+        if spec.active.contains(&status) {
+            if digest == artifact {
+                return Ok(true);
+            }
+        } else if !spec.terminal.contains(&status) {
+            return Err(invalid());
+        }
+    }
+    Ok(false)
 }

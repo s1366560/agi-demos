@@ -11,6 +11,7 @@ pub(super) async fn steer_request(
         .ok_or_else(|| error("Missing steering descriptor"))?;
     if !matches!(req.action.as_str(), "steer_submit" | "poll")
         || !req.target.starts_with("agent:")
+        || req.run_id.as_ref().is_some_and(|id| *id != steer.run_id)
         || req.task_id != steer.task_id
         || req.target != steer.target
         || (req.action == "steer_submit"
@@ -18,14 +19,22 @@ pub(super) async fn steer_request(
     {
         return Err(error("Invalid steering descriptor"));
     }
+    req.run_id = Some(steer.run_id.clone());
     let sid = req.key(p);
     let message = (req.action == "steer_submit").then(|| std::mem::take(&mut req.message));
     req.action = "poll".into();
     let live = runtime.poll_live(&sid, req).await?;
     let (mut reply, running) = match live {
         Some(v) => v,
-        None => (internal::recover(&runtime.host, p, &sid).await, false),
+        None => (
+            internal::recover(&runtime.host, p, &sid, Some(&steer.run_id)).await,
+            false,
+        ),
     };
+    if reply["steer_status"] == "rejected" {
+        reply["steer"] = json!(steer);
+        return Ok(reply);
+    }
     // Never start work from a query, a late submission, or a recovering adapter.
     let submit = running && reply["status"] == "running" && message.is_some();
     let mut payload = json!({"private":true,"session_id":sid,"mode":if submit{"submit"}else{"query"},

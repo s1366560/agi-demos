@@ -45,6 +45,9 @@ pub struct RunWorkflowRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub decision: Option<WorkflowDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub resume_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

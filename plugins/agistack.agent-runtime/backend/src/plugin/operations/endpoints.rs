@@ -33,6 +33,9 @@ fn response(result: RuntimeResult<OperationReceipt>, operation_id: Option<&str>)
                 RuntimeError::PermissionDenied { .. } => {
                     (403, "PERMISSION_DENIED", FailureDomain::Permission)
                 }
+                RuntimeError::Other(s) if s == "PLUGIN_UPDATING" => {
+                    (503, "PLUGIN_UPDATING", FailureDomain::Plugin)
+                }
                 RuntimeError::Other(s) if s == "OPERATION_CONFLICT" => {
                     (409, "OPERATION_CONFLICT", FailureDomain::Client)
                 }
@@ -78,6 +81,34 @@ impl Operations {
         topic: &str,
         next: EventRequestHandler,
     ) -> RuntimeResult<()> {
+        if topic == agistack_harness::event_contracts::TOPIC_AGENT_CMD_AUTHORIZE {
+            let ops = self.clone();
+            let check = events::checked(host, next);
+            let provider = host.clone();
+            return host.events_handle_with_journal(
+                topic,
+                "agistack.agent-runtime:read",
+                move |env, journal| {
+                    let ops = ops.clone();
+                    let check = check.clone();
+                    let provider = provider.clone();
+                    async move {
+                        if env.payload["legacy_schedule_id"].is_null() {
+                            return check(env).await;
+                        }
+                        let mut answer = check(env.clone()).await?;
+                        if ops
+                            .schedule_origin(&provider, &env, &answer, journal?)
+                            .await
+                            == Some(true)
+                        {
+                            answer["legacy_schedule_owned"] = json!(true);
+                        }
+                        Ok(answer)
+                    }
+                },
+            );
+        }
         let kind = match topic {
             TOPIC_AGENT_CMD_SEND => "send_message",
             TOPIC_AGENT_CMD_STEER => "steer",
@@ -150,6 +181,9 @@ impl Operations {
                 response(ops.query(&store, sid, id).await, Some(id))
             }
         })?;
+        // Reuse the existing authenticated operation write grant. Adding a
+        // required route would strand signed installations during cutover.
+        self.listen_replacements(host)?;
         let ops = self.clone();
         let provider = host.clone();
         host.routes_register_with_journal("POST", "/operations/{id}/review", move |req, journal| {
@@ -168,8 +202,19 @@ impl Operations {
                         if req.body.len() > 32 * 1024 {
                             return Err(error("INVALID_OPERATION"));
                         }
-                        let input = req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
-                        ops.review(&store, id, input).await
+                        match req.query_param("action") {
+                            Some("resume") if req.body.len() <= 4096 => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                ops.resume(&store, id, input).await
+                            }
+                            None => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                ops.review(&store, id, input).await
+                            }
+                            Some(_) => Err(error("INVALID_OPERATION")),
+                        }
                     }
                     .await,
                     Some(id),
@@ -220,7 +265,16 @@ impl Operations {
                             principal: req.principal,
                             journal: journal?,
                         };
-                        ops.submit(store, command(kind, payload)?).await
+                        let cmd = command(kind, payload)?;
+                        if !matches!(cmd, Command::SendMessage { .. }) {
+                            return ops.submit(store, cmd).await;
+                        }
+                        // An HTTP disconnect is not a stop request. Like host.ws,
+                        // keep the original admission through durable settlement.
+                        let binding = store.host.bind_execution(&store.principal)?;
+                        tokio::spawn(async move { binding.run(ops.submit(store, cmd)).await })
+                            .await
+                            .map_err(|_| error("OPERATION_UNCONFIRMED"))?
                     }
                     .await,
                     operation_id.as_deref(),

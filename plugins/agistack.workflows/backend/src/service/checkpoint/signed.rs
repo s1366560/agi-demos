@@ -9,6 +9,7 @@ struct Scope<'a> {
     sid: &'a str,
     roots: &'a [PathBuf],
     identity: RunIdentity<'a>,
+    session_identity: Option<&'a str>,
 }
 
 fn digest(value: impl serde::Serialize) -> CoreResult<String> {
@@ -30,7 +31,7 @@ impl Scope<'_> {
         {
             return Err(stale());
         }
-        digest((
+        let binding = digest((
             id,
             tenant,
             user,
@@ -41,7 +42,14 @@ impl Scope<'_> {
             &cp.definition_digest,
             &cp.resolved_digest,
             &cp.input,
-        ))
+        ))?;
+        // Keep pre-journal local signatures readable. Shared runs also bind the
+        // authorized project and session creation token, even without documents.
+        match self.session_identity {
+            Some("") => Err(stale()),
+            Some(token) => digest((&binding, token)),
+            None => Ok(binding),
+        }
     }
 
     fn verify<'a>(
@@ -127,14 +135,18 @@ impl WorkflowService {
             return store.workflow_policy_in_use(artifact);
         }
         Ok(guard.checkpoints.values().any(|r| {
-            matches!(r.status.as_str(), "running" | WAIT)
+            matches!(r.status.as_str(), "running" | WAIT | RESUME)
                 && r.checkpoint
                     .as_ref()
                     .is_some_and(|c| c.artifact == artifact)
         }))
     }
 
-    fn read_run(&self, id: &str, receipt: Option<&str>) -> CoreResult<WorkflowRunResult> {
+    pub(super) fn read_run(
+        &self,
+        id: &str,
+        receipt: Option<&str>,
+    ) -> CoreResult<WorkflowRunResult> {
         let guard = self.inner.read().map_err(|_| stale())?;
         load(&guard, id, receipt)
     }
@@ -151,6 +163,7 @@ impl WorkflowService {
             sid,
             roots,
             identity,
+            session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
         scope.verify(&result, id)?;
         Ok(result)
@@ -169,7 +182,35 @@ impl WorkflowService {
             sid,
             roots,
             identity,
+            session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
+        if let Some(id) = request.resume_run_id.as_deref() {
+            if request.input.is_some() || request.decision.is_some() {
+                return Err(stale());
+            }
+            let current = self.read_run(id, None)?;
+            if current.checkpoint.is_none() {
+                return self
+                    .resume_as(workflow_id, sid, roots, identity, id, executor)
+                    .await;
+            }
+            let cp = scope.verify(&current, id)?;
+            if current.workflow_id != workflow_id || current.status != RESUME {
+                return Err(stale());
+            }
+            let def = resolve(cp, executor).await?;
+            if digest(&def)? != cp.resolved_digest {
+                return Err(stale());
+            }
+            let start = retry_index(&current, &def, &cp.binding)?;
+            let mut owner = self.claim(id)?;
+            let mut claimed = current.clone();
+            claimed.status = "running".into();
+            seal(&mut claimed)?;
+            self.advance_once(&current, &claimed, None).await?;
+            owner.arm();
+            return self.advance(claimed, &def, start, None, executor).await;
+        }
         if let Some(decision) = request.decision.as_ref() {
             let mut current = self.read_run(&decision.run_id, None)?;
             if current.checkpoint.is_none() && request.input.is_none() {
@@ -249,6 +290,9 @@ impl WorkflowService {
                     transition(&mut guard, &current, &claimed, call_id)?
                 };
                 if won {
+                    if let Some(writer) = &self.writer {
+                        writer.write(&claimed, Some(call_id)).await?;
+                    }
                     if status != "running" {
                         return Ok(claimed);
                     }
@@ -294,7 +338,7 @@ impl WorkflowService {
         };
         seal(&mut first)?;
         let mut owner = self.claim(&first.run_id)?;
-        self.record(&first, None)?;
+        self.record(&first).await?;
         owner.arm();
         self.advance(first, &def, 0, None, executor).await
     }
@@ -307,9 +351,12 @@ impl WorkflowService {
         call: Option<&str>,
         executor: &dyn WorkflowExecutorPort,
     ) -> CoreResult<WorkflowRunResult> {
+        let mut offset: usize = def.steps[..start].iter().map(width).sum();
         for (i, step) in def.steps.iter().enumerate().skip(start) {
             let cp = current.checkpoint.as_ref().ok_or_else(stale)?;
-            let mut batch = execute_step(step, &current.session_id, executor).await;
+            let saved = current.steps.get(offset..).ok_or_else(stale)?;
+            let mut batch = execute_step(step, &current.session_id, executor, saved).await;
+            mark_retry(&mut batch, i, &cp.binding);
             let more = i + 1 < def.steps.len();
             let result = executor
                 .policy(
@@ -345,13 +392,15 @@ impl WorkflowService {
                 gate.output = payload.to_string();
             }
             let mut updated = current.clone();
+            updated.steps.truncate(offset);
             updated.steps.extend(batch);
+            offset = updated.steps.len();
             updated.status = status.into();
             if status == "failed" {
                 update_summaries(&mut updated)?;
             }
             seal(&mut updated)?;
-            self.advance_once(&current, &updated, call)?;
+            self.advance_once(&current, &updated, call).await?;
             current = updated;
             if status != "running" {
                 break;
@@ -360,12 +409,15 @@ impl WorkflowService {
         Ok(current)
     }
 
-    fn advance_once(
+    pub(super) async fn advance_once(
         &self,
         expected: &WorkflowRunResult,
         updated: &WorkflowRunResult,
         call: Option<&str>,
     ) -> CoreResult<()> {
+        if let Some(writer) = &self.writer {
+            writer.write(updated, call).await?;
+        }
         let mut guard = self.inner.write().map_err(|_| stale())?;
         if let Some(call) = call {
             if !transition(&mut guard, expected, updated, call)? {

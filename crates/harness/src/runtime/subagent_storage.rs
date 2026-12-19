@@ -26,6 +26,9 @@ use crate::runtime::HarnessRuntime;
 use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{SubagentRunnerPort, SubagentSpawnOutcome, SubagentSpawnRequest};
 
+mod recovery;
+pub(super) use recovery::previous_spawn;
+
 pub(crate) struct WeakHarnessSubagentRunner {
     pub runtime: Weak<HarnessRuntime>,
     pub expected_tenant: Option<String>,
@@ -311,9 +314,16 @@ pub(crate) async fn deliver_parent_receipt_with_wakeup(
         }
     };
 
-    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let receipt = QueuedInput {
-        message_id: format!("sub-settled-{}-{now_ms}", settled.child_session_id),
+        message_id: format!(
+            "sub-settled-v2:{}",
+            serde_json::json!([
+                settled.child_session_id,
+                settled.path,
+                settled.parent_path,
+                settled.failed
+            ])
+        ),
         content: vec![ContentBlock::Text {
             text: settled.summary.clone(),
         }],
@@ -552,7 +562,12 @@ pub(crate) async fn execute_managed_child(
                     } else {
                         "provider_error"
                     };
-                    (err.to_string(), stop.to_string(), true, 1u32, 0u32)
+                    let summary = if err.is_cancelled() {
+                        "External subagent cancellation requested"
+                    } else {
+                        "External subagent result unconfirmed; verify before retrying"
+                    };
+                    (summary.into(), stop.to_string(), true, 1u32, 0u32)
                 }
             }
         } else {
@@ -563,6 +578,7 @@ pub(crate) async fn execute_managed_child(
                         expected_tenant: spec.expected_tenant.as_deref(),
                         prompt: &spec.prompt,
                         operation: None,
+                        resume: None,
                         enqueue_user_prompt: true,
                         preset_id: Some(&spec.preset_id),
                         attachment_ids: &[],
@@ -671,7 +687,12 @@ pub(crate) fn settled_spawn_outcome(
     SubagentSpawnOutcome {
         child_session_id,
         path,
-        status: if settled.failed { "failed" } else { "settled" }.into(),
+        status: match (settled.failed, settled.stop_reason.as_str()) {
+            (true, "provider_error") => "unknown",
+            (true, _) => "failed",
+            (false, _) => "settled",
+        }
+        .into(),
         preset_id,
         turn,
         steps_executed,

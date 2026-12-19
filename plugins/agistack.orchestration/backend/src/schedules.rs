@@ -573,6 +573,8 @@ fn superadmin_schedule_visible(
 
 pub(crate) mod authority;
 mod delivery;
+pub(super) mod shared;
+use agistack_plugin_sdk::native::journal::ScopedJournal;
 pub(crate) mod ledger;
 pub(super) mod legacy;
 mod list;
@@ -583,6 +585,7 @@ pub(super) async fn handle_create_schedule(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     #[derive(Deserialize)]
     struct ScheduleCreatePayload {
@@ -600,6 +603,24 @@ pub(super) async fn handle_create_schedule(
             Ok(tuple) => tuple,
             Err(resp) => return resp,
         };
+    if let Some(j) = journal {
+        if req.principal.tenant_id != owner_tenant {
+            return PluginHttpResponse::error(403, "invalid schedule owner");
+        }
+        return match shared::create(
+            &host,
+            &j,
+            &req.principal,
+            &scope,
+            !is_session_scoped,
+            parsed.spec,
+        )
+        .await
+        {
+            Ok(info) => PluginHttpResponse::ok_json(&info),
+            Err(_) => PluginHttpResponse::error(503, "schedule unavailable"),
+        };
+    }
     let (schedules, owners) = match schedules
         .http_view(&owners, &host, &req.principal.tenant_id)
         .await
@@ -653,10 +674,24 @@ pub(super) async fn handle_delete_schedule(
     owners: ScheduleOwnersMap,
     host: ScopedHostApi,
     req: PluginHttpRequest,
+    journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
     let id = req.param("id").unwrap_or("").trim();
     if id.is_empty() {
         return PluginHttpResponse::error(400, "schedule id is required");
+    }
+    if let Some(j) = journal.as_ref() {
+        let target = if id.starts_with("shared-") {
+            id.to_owned()
+        } else {
+            format!("shared-{id}")
+        };
+        match shared::cancel(j, &req.principal, &target).await {
+            Ok(true) => return PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":true})),
+            Ok(false) if !id.starts_with("shared-") => (),
+            Ok(false) => return PluginHttpResponse::ok_json(&json!({"id":id,"cancelled":false})),
+            Err(_) => return PluginHttpResponse::error(503, "schedule unavailable"),
+        }
     }
     let caller_tenant = normalize_tenant_id(&req.principal.tenant_id);
     let (mut schedules, owners) = match schedules
@@ -744,45 +779,4 @@ mod worker;
 pub(super) use worker::spawn_scheduler_loop;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn defect16_schedule_scope_purge_and_superadmin_filter_defense_in_depth() {
-        for ok in ["tenant:tenant-a", "sess-1", "tenant-a"] {
-            assert_eq!(validate_schedule_scope(ok).as_deref(), Ok(ok));
-        }
-        let bad = ["", " sess", "tenant:", "tenant: a", "TENANT:a", "a\nb"];
-        for s in bad {
-            assert!(validate_schedule_scope(s).is_err(), "{s}");
-        }
-        assert!(is_tenant_schedule_scope("TENANT:default"));
-        assert!(!is_tenant_schedule_scope("中文会话ID"));
-
-        let mk = |o: &str, sc: &str, wide| ScheduleOwnerMeta {
-            owner_tenant_id: o.into(),
-            scope_id: sc.into(),
-            purged: false,
-            tenant_wide: wide,
-            legacy_id: None,
-            session_created_at_ms: None,
-        };
-        let spoof = mk("tenant-b", "tenant:default", Some(false));
-        let legit = mk("tenant-a", "tenant:tenant-a", Some(true));
-        let vis =
-            |sc, m, q| superadmin_schedule_visible(sc, Some(m), "default", "tenant:default", q);
-        assert!(should_purge_session_schedule(
-            &spoof,
-            "tenant:default",
-            "tenant-b"
-        ));
-        assert!(!should_purge_session_schedule(
-            &legit,
-            "tenant:tenant-a",
-            "tenant-a"
-        ));
-        assert!(!vis("tenant:default", &spoof, None));
-        assert!(!vis("tenant:default", &spoof, Some("tenant:default")));
-        assert!(vis("tenant:tenant-a", &legit, Some("tenant:tenant-a")));
-    }
-}
+mod tests;

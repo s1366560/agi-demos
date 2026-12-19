@@ -73,7 +73,7 @@ impl Job {
             "answer": self.answer,
             "approval_id": self.task.approval_id,
         });
-        if verb == "start" && self.agent_run_id.is_some() {
+        if self.agent_run_id.is_some() {
             payload["run_id"] = json!(self.agent_run_id);
         }
         if let Some(steer) = steer {

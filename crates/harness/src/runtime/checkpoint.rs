@@ -1,0 +1,148 @@
+use agistack_core::{
+    agent::{
+        loop_driver::LoopCancellation,
+        session::{SessionEventPayload as Event, SessionHeader, SessionLog, TurnEndReason},
+    },
+    ports::{CoreError, CoreResult},
+};
+
+/// Request identity and authority rechecked after acquiring a session actor.
+pub struct InputFence<'a> {
+    pub sender: Option<&'a agistack_runtime::SessionSender>,
+    pub admission: Option<super::AgentAdmission>,
+    pub message_id: &'a str,
+    pub session_created_at_ms: u64,
+    pub authorized: &'a (dyn Fn() -> bool + Send + Sync),
+}
+
+pub struct ResumeCheckpoint<'a> {
+    pub parent_message: &'a str,
+    pub tail: u64,
+    pub turn: u32,
+    pub step: u32,
+    pub revision: u64,
+    pub upgrade: Option<&'a str>,
+}
+
+impl ResumeCheckpoint<'_> {
+    /// The operation journal reserves one successor. Only this comparison
+    /// against the leased log authorizes it to enter the model loop.
+    pub(super) fn remaining_steps(
+        &self,
+        session: &SessionLog,
+        policy: &str,
+        current: &SessionHeader,
+        operation: Option<&InputFence<'_>>,
+        cancel: &LoopCancellation,
+    ) -> CoreResult<u32> {
+        let stale = || CoreError::Storage("stale checkpoint".into());
+        let previous = session
+            .iter_events()
+            .rev()
+            .find_map(|e| match &e.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "operation.bound.v1" =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .ok_or_else(stale)?;
+        let tail = session.events().last().map(|e| &e.payload);
+        let eligible = match self.upgrade {
+            None => {
+                matches!(tail,Some(Event::TurnEnd{turn,reason:TurnEndReason::Error}) if *turn==self.turn)
+            }
+            Some(id) => {
+                operation.is_some_and(|f| f.message_id == self.parent_message)
+                    && matches!(tail,Some(Event::PluginCustom{plugin_id,event_type,payload})
+                    if plugin_id=="agistack.agent-runtime" && event_type=="upgrade.checkpoint.v1"
+                    && payload["state"]=="paused" && payload["witness"]==id
+                    && payload["turn"]==self.turn && payload["step"]==self.step
+                    && payload["tail"].as_u64().and_then(|n|n.checked_add(1))==Some(self.tail))
+            }
+        };
+        if session.next_seq() != self.tail
+            || previous["message"] != self.parent_message
+            || previous["policy"] != policy
+            || previous["turn"] != self.turn
+            || self.step == 0
+            || !eligible
+            || !current.visibility.is_public()
+            || current.archived
+            || cancel.is_cancelled()
+            || operation.is_none_or(|f| {
+                f.session_created_at_ms != current.created_at_ms || !(f.authorized)()
+            })
+        {
+            return Err(stale());
+        }
+        previous["limit"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(|n| n.checked_sub(self.step - 1))
+            .filter(|n| *n > 0)
+            .ok_or_else(stale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{
+        approval_broker::PendingApproval,
+        tests_m2c_iter5_support::{mk_reclaim_cfg, GatedStepModel},
+        HarnessRuntime,
+    };
+    use agistack_adapters_mem::InMemorySessionPersistence;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn stale_resume_preserves_other_pending_approval() {
+        let rt = HarnessRuntime::new(
+            mk_reclaim_cfg(),
+            Arc::new(InMemorySessionPersistence::new()),
+            Arc::new(GatedStepModel::new(None, None)),
+        )
+        .into_arc();
+        rt.create_session_header("s", None, None, None)
+            .await
+            .unwrap();
+        let header = rt.verify_session_tenant("s", "default").await.unwrap();
+        let pending = PendingApproval {
+            session_id: "s".into(),
+            call_id: "id".into(),
+            tool_name: "write".into(),
+            kind: "tool_approval".into(),
+            reason: String::new(),
+            raw_arguments: "{}".into(),
+            options: vec![],
+            created_at_ms: 91,
+        };
+        rt.approvals.record_pending(pending.clone());
+        let fence = InputFence {
+            sender: None,
+            admission: None,
+            message_id: "op-resume",
+            session_created_at_ms: header.created_at_ms,
+            authorized: &|| true,
+        };
+        let checkpoint = ResumeCheckpoint {
+            parent_message: "op-parent",
+            tail: 1,
+            turn: 1,
+            step: 1,
+            revision: 1,
+            upgrade: None,
+        };
+        assert!(rt
+            .resume_operation_for_tenant("s", "default", None, fence, checkpoint)
+            .await
+            .is_err());
+        assert_eq!(rt.list_pending_approvals("s"), vec![pending]);
+    }
+}

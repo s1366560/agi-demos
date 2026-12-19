@@ -738,3 +738,37 @@ async fn workspace_binding_survives_reopen_and_zero_copy_fork_without_rebinding_
         .unwrap();
     assert!(sessions.read_header("bound").is_err());
 }
+
+#[test]
+fn two_connections_cannot_commit_different_successors_at_one_tail() {
+    use futures::executor::block_on;
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("race.db");
+    let first = SqliteStore::open(&path).unwrap().sessions();
+    let second = SqliteStore::open(&path).unwrap().sessions();
+    let sid = "claim";
+    let owner = "tenant-a";
+    let header = make_header(sid, owner, None, None);
+    assert!(block_on(first.create_header_if_absent(&header)).unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    let writers = [(first, "a"), (second, "b")].map(|(store, text)| {
+        let ready = barrier.clone();
+        std::thread::spawn(move || {
+            let log = make_closed_turn_log(sid, text);
+            ready.wait();
+            block_on(store.append_events_for_tenant(sid, owner, log.events()))
+        })
+    });
+    let results = writers.map(|task| task.join().unwrap());
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    let conflict = results.into_iter().find_map(Result::err).unwrap();
+    assert!(
+        conflict.to_string().contains("expected seq 3"),
+        "{conflict}"
+    );
+    let reopened = SqliteStore::open(&path).unwrap().sessions();
+    let events = block_on(reopened.load_events(sid)).unwrap();
+    assert_eq!(events.len(), 3);
+    SessionLog::from_events(sid, events, 0).unwrap();
+}

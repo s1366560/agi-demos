@@ -65,7 +65,13 @@ pub trait Transport: Send + Sync + 'static {
     ) -> RuntimeResult<Value> {
         Err(error("steering unavailable for this transport"))
     }
-    async fn recover(&self, _host: &ScopedHostApi, _p: &PrincipalContext, _key: &str) -> Value {
+    async fn recover(
+        &self,
+        _host: &ScopedHostApi,
+        _p: &PrincipalContext,
+        _key: &str,
+        _run_id: Option<&str>,
+    ) -> Value {
         receipts::unknown()
     }
     async fn validate_start(
@@ -182,6 +188,7 @@ struct Jobs {
 }
 
 struct Job {
+    run_id: Option<String>,
     owner: Weak<Owner>,
     decisions: BTreeMap<String, String>,
     digest: String,
@@ -292,6 +299,11 @@ impl Runtime {
         }
         jobs.lookup(sid)
             .map(|job| {
+                if job.run_id != req.run_id {
+                    let mut rejected = receipts::unknown();
+                    rejected["steer_status"] = json!("rejected");
+                    return Ok((rejected, false));
+                }
                 let running = !*job.stop.borrow() && !job.handle.is_finished();
                 job.respond(req, "").map(|v| (v, running))
             })
@@ -343,6 +355,13 @@ impl Runtime {
             return Err(error("invalid target, task ID or message length"));
         }
         let key = req.key(p);
+        let run_id = req.run_id.clone();
+        if run_id
+            .as_deref()
+            .is_some_and(|id| Uuid::parse_str(id).is_err())
+        {
+            return Err(error("invalid delegation run"));
+        }
         if req.steer.is_some() {
             let owner = self
                 .jobs
@@ -362,7 +381,8 @@ impl Runtime {
             }
             return self.bridge.steer(self, p, req).await;
         }
-        let receipts = journal.map(|j| Receipts::new(j, p, &key));
+        let launch_key = format!("{key}:{}", run_id.as_deref().unwrap_or_default());
+        let receipts = journal.map(|j| Receipts::for_run(j, p, &key, run_id.clone()));
         // Discovery and the durable launch reservation can both block on I/O.
         // Leave the job table available for concurrent cancellation and approval.
         let permit = if req.action == "start" {
@@ -377,7 +397,7 @@ impl Runtime {
             if req.message.trim().is_empty() {
                 return Err(error("empty delegation"));
             }
-            if !jobs.window.allows(&key, began, Instant::now()) {
+            if !jobs.window.allows(&launch_key, began, Instant::now()) {
                 return Ok(receipts::unknown());
             }
             Some(jobs.admission.acquire(&p.tenant_id, &p.user_id)?)
@@ -402,10 +422,15 @@ impl Runtime {
             return Err(error("adapter unloading"));
         }
         if req.action == "ack" {
+            if let Some(job) = jobs.entries.get(&key) {
+                if job.run_id != run_id || job.expires.get().is_none() {
+                    return Err(error("unconfirmed delegation acknowledgement"));
+                }
+            }
             let removed = jobs.entries.remove(&key);
             drop(jobs);
             if let Some(receipts) = receipts {
-                let _ = receipts.ack().await;
+                receipts.ack().await?;
             }
             return Ok(json!({"status": "acked", "removed": removed.is_some()}));
         }
@@ -414,7 +439,7 @@ impl Runtime {
         }
         if req.action != "start" {
             if req.action == "cancel" {
-                jobs.window.cancel(key.clone(), Instant::now());
+                jobs.window.cancel(launch_key, Instant::now());
             }
             drop(jobs);
             if let Some(receipts) = receipts {
@@ -424,18 +449,21 @@ impl Runtime {
                 }
             }
             if matches!(req.action.as_str(), "poll" | "reconcile") {
-                return Ok(self.bridge.recover(&self.host, p, &key).await);
+                return Ok(self
+                    .bridge
+                    .recover(&self.host, p, &key, run_id.as_deref())
+                    .await);
             }
             return Ok(receipts::unknown());
         }
         if let Some(result) = saved {
             return Ok(result);
         }
-        if !jobs.window.allows(&key, began, Instant::now()) {
+        if !jobs.window.allows(&launch_key, began, Instant::now()) {
             return Ok(receipts::unknown());
         }
         let until = req.deadline(
-            Instant::now(),
+            began,
             endpoint_ms.or_else(|| self.bridge.default_timeout_ms()),
         );
         // Allocating the adapter's worker is not yet a peer acknowledgement.
@@ -520,6 +548,7 @@ impl Runtime {
         jobs.entries.insert(
             key,
             Job {
+                run_id,
                 owner: live,
                 decisions: BTreeMap::new(),
                 digest,
@@ -538,7 +567,7 @@ impl Runtime {
 
 impl Job {
     fn respond(&mut self, req: Request, digest: &str) -> RuntimeResult<Value> {
-        if req.action == "start" && digest != self.digest {
+        if req.run_id != self.run_id || (req.action == "start" && digest != self.digest) {
             return Err(error("delegation id conflict"));
         }
         // Sample the join handle before the watch value. If completion races
