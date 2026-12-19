@@ -309,7 +309,7 @@ impl PluginFactory for AgentRuntimeFactory {
     fn legacy_guest_contract(&self, profile: &str, base_version: &str) -> Option<PluginManifestV2> {
         let mut contract = self.guest_contract();
         contract.version = base_version.into();
-        contract.runtime.parallel = matches!(base_version, "0.3.0" | "0.3.1");
+        contract.runtime.parallel = matches!(base_version, "0.3.0" | "0.3.1" | "0.3.2");
         match (profile, base_version) {
             ("desktop", "0.2.1" | "0.2.2" | "0.2.3" | "0.2.4" | "0.2.5") => {
                 contract
@@ -317,7 +317,7 @@ impl PluginFactory for AgentRuntimeFactory {
                     .required
                     .retain(|cap| !execution_router::ROUTING_CAPABILITIES.contains(&cap.as_str()));
             }
-            (_, "0.2.6" | "0.2.7" | "0.3.0" | "0.3.1") => {}
+            (_, "0.2.6" | "0.2.7" | "0.3.0" | "0.3.1" | "0.3.2") => {}
             _ => return None,
         }
         Some(contract)

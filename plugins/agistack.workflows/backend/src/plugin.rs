@@ -655,12 +655,12 @@ impl PluginFactory for WorkflowsFactory {
         _profile: &str,
         base_version: &str,
     ) -> Option<PluginManifestV2> {
-        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0") {
+        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0" | "0.3.1") {
             return None;
         }
         let mut old = self.guest_contract();
         old.version = base_version.into();
-        if base_version != "0.3.0" {
+        if !matches!(base_version, "0.3.0" | "0.3.1") {
             old.runtime.parallel = false;
             old.permissions.required.retain(|c| !c.starts_with("ui:"));
             old.ui = Default::default();

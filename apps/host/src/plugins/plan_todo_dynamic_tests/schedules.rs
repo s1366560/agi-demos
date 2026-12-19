@@ -227,3 +227,86 @@ async fn schedule_storage_denial_is_audited_for_the_actual_caller() {
             && e.capability == "storage:kv:self"));
     kernel.dispose().await;
 }
+
+#[tokio::test]
+async fn unresolved_delivery_blocks_only_its_own_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = SqliteStore::open(&dir.path().join("pending.db")).unwrap();
+    let kernel = HostKernel::new("desktop");
+    let ledger = Arc::new(ScheduleJournal::new(
+        Arc::new(db.journal()),
+        "project".into(),
+    ));
+    let factory = OrchestrationFactory::new(None, None).with_ledger(ledger.clone());
+    let harness = HarnessRuntime::new(
+        HarnessConfig::default(),
+        Arc::new(db.sessions()),
+        Arc::new(LocalEchoModel),
+    )
+    .with_event_bus(kernel.events().clone())
+    .into_arc();
+    for plugin in [
+        TestLlmCapabilityFactory::passthrough().build(),
+        Arc::new(test_agent(
+            harness,
+            PermissionPreset::FullAccess.as_str().into(),
+        )),
+        factory.build(),
+    ] {
+        kernel.mount_plugin(plugin, None, None).await.unwrap();
+    }
+
+    assert_eq!(create(&kernel).await, 200);
+    assert_eq!(create(&kernel).await, 200);
+    assert_eq!(create(&kernel).await, 200);
+    let (rev, raw) = ledger.load().await.unwrap().unwrap();
+    let mut state: Value = serde_json::from_str(&raw).unwrap();
+    let ids: Vec<_> = state["records"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for id in &ids {
+        state["records"][id]["next_fire_at_ms"] = json!(1);
+    }
+    let blocked = &ids[0];
+    let legacy = &ids[1];
+    let ready = &ids[2];
+    kernel
+        .storage_port()
+        .unwrap()
+        .set_value(
+            state["owners"][legacy]["owner_tenant_id"].as_str().unwrap(),
+            ORCH,
+            "schedule_unconfirmed:legacy",
+            json!({"schedule_id":legacy,"session_id":"legacy","due_ms":0}),
+        )
+        .await
+        .unwrap();
+    state["pending"]["sched-first"] = json!({
+        "operation_id":"sched-first", "tenant":state["owners"][blocked]["owner_tenant_id"],
+        "session_id":format!("sched-{blocked}"), "schedule_id":blocked, "due_ms":0,
+        "require_existing":false,"message":"prior","title":"prior","retry_at_ms":i64::MAX
+    });
+    assert!(ledger
+        .commit(rev, state.to_string(), None, Arc::new(|| true))
+        .await
+        .unwrap());
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (_, raw) = ledger.load().await.unwrap().unwrap();
+        state = serde_json::from_str(&raw).unwrap();
+        if state["records"][ready]["active"] == false {
+            break;
+        }
+    }
+    assert_eq!(state["records"][ready]["active"], false);
+    assert_eq!(state["records"][legacy]["next_fire_at_ms"], 1);
+    assert_eq!(state["records"][blocked]["next_fire_at_ms"], 1);
+    assert_eq!(
+        state["pending"]["sched-first"]["schedule_id"],
+        blocked.as_str()
+    );
+    kernel.dispose().await;
+}

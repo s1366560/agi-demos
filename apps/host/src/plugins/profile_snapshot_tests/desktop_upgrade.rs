@@ -74,7 +74,7 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     assert_eq!(previous.routes, current.routes);
     kernel.preflight_guest_service(&previous).unwrap();
     previous.runtime.parallel = true;
-    for version in ["0.3.0", "0.3.1"] {
+    for version in ["0.3.0", "0.3.1", "0.3.2"] {
         previous.version = version.into();
         kernel.preflight_guest_service(&previous).unwrap();
     }
@@ -163,6 +163,8 @@ async fn pre_journal_workflow_and_orchestration_contracts_do_not_gain_new_grants
             .required
             .retain(|cap| cap != "storage:journal:self");
         assert!(kernel.preflight_guest_service(&manifest).is_err());
+        manifest.version = "0.3.1".into();
+        kernel.preflight_guest_service(&manifest).unwrap();
         manifest.version = "0.3.0".into();
         kernel.preflight_guest_service(&manifest).unwrap();
         manifest.permissions.required.push("sandbox:exec".into());

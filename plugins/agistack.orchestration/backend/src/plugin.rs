@@ -558,12 +558,12 @@ impl PluginFactory for OrchestrationFactory {
         _profile: &str,
         base_version: &str,
     ) -> Option<PluginManifestV2> {
-        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0") {
+        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0" | "0.3.1") {
             return None;
         }
         let mut old = self.guest_contract();
         old.version = base_version.into();
-        old.runtime.parallel = base_version == "0.3.0";
+        old.runtime.parallel = matches!(base_version, "0.3.0" | "0.3.1");
         old.permissions
             .required
             .retain(|cap| cap != "storage:journal:self");
