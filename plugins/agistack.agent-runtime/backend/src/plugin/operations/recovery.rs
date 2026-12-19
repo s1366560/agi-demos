@@ -6,7 +6,7 @@ use agistack_plugin_sdk::native::{journal::JournalBatch, ScopedHostApi};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
     project: String,
     operation: String,
@@ -138,9 +138,14 @@ impl Operations {
                 };
                 let ids: BTreeSet<_> = ids.into_iter().collect();
                 let mut cursor = None;
+                // A restarted turn may wait for approval. Bound the number
+                // of live turns across owners and pages, not per journal.
+                // The harness still serializes admission by session.
+                const MAX_RECOVERIES: usize = 8;
+                let mut active = tokio::task::JoinSet::new();
                 loop {
                     let Ok((rows, next)) = j.due(1, cursor).await else {
-                        return;
+                        break;
                     };
                     for (key, journal) in rows {
                         let Ok(principal) = journal.bound_principal() else {
@@ -166,9 +171,15 @@ impl Operations {
                                 project: p.project.clone(),
                                 journal: journal.clone(),
                             };
-                            if let Ok(binding) = api.bind_execution(&principal) {
-                                let _ = binding.run(ops.restart(&store, &id, p)).await;
+                            if active.len() >= MAX_RECOVERIES {
+                                let _ = active.join_next().await;
                             }
+                            let ops = ops.clone();
+                            active.spawn(async move {
+                                if let Ok(binding) = store.host.bind_execution(&store.principal) {
+                                    let _ = binding.run(ops.restart(&store, &id, p)).await;
+                                }
+                            });
                         }
                     }
                     if next.is_none() {
@@ -176,6 +187,9 @@ impl Operations {
                     }
                     cursor = next;
                 }
+                // The host retires installation witnesses on return. Drain
+                // admitted work even when a later journal page cannot load.
+                while active.join_next().await.is_some() {}
             }
         })
     }
@@ -214,13 +228,23 @@ impl Operations {
         {
             return Err(storage());
         }
-        let _attempt = Attempt(self, p.attempt);
+        let _attempt = Attempt(self, p.attempt.clone());
         let tail = self
             .rt
             .load_session(sid)
             .await
             .map_err(|_| storage())?
             .next_seq();
+        // A stop can retire this witness between the scan and admission.
+        let principal = &store.principal;
+        let (_, body) = store
+            .journal
+            .load(&principal.tenant_id, &principal.user_id)
+            .await?
+            .ok_or_else(storage)?;
+        if Index::parse(&body)?.upgrades.get(id) != Some(&p) {
+            return Err(storage());
+        }
         let cp = ResumeCheckpoint {
             upgrade: Some(id),
             parent_message: message,

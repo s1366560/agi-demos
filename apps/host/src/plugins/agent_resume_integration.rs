@@ -26,9 +26,14 @@ struct BuildTools(PathBuf);
 #[async_trait::async_trait]
 impl ToolHost for BuildTools {
     fn list_tools(&self) -> Vec<String> {
-        ["fixture_edit", "fixture_compile", "fixture_report"]
-            .map(String::from)
-            .to_vec()
+        [
+            "fixture_edit",
+            "fixture_compile",
+            "fixture_report",
+            "fixture_probe",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     async fn call(&self, name: &str, _: &str) -> CoreResult<String> {
@@ -47,6 +52,7 @@ impl ToolHost for BuildTools {
             .0
             .join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
         match name {
+            "fixture_probe" => (),
             "fixture_edit" => append("fixture.rs", SOURCE),
             "fixture_compile" => {
                 append("builds", "compiled\n");
@@ -481,3 +487,130 @@ async fn dropping_resume_http_future_does_not_abandon_an_admitted_build() {
     assert_eq!(fs::read_to_string(dir.join("report")).unwrap(), "ok\n");
     kernel.dispose().await;
 }
+
+#[tokio::test]
+async fn upgrade_restart_does_not_queue_an_owners_sessions_behind_a_blocked_model() {
+    use tokio::sync::Barrier;
+
+    struct PairModel {
+        initial: bool,
+        gate: Barrier,
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl SurfaceModelPort for PairModel {
+        async fn generate_step(
+            &self,
+            h: &EpochHeader,
+            m: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.gate.wait().await;
+            let mut out = LocalEchoModel.generate_step(h, m).await?;
+            if self.initial {
+                // Hold both requests until the host has staged replacement.
+                self.gate.wait().await;
+                out.content.clear();
+                out.stream.clear();
+                out.stop_reason = Some(StopReason::ToolUse);
+                out.tool_calls.push(ToolCallSpec {
+                    name: "fixture_probe".into(),
+                    call_id: "probe".into(),
+                    raw_arguments: "{}".into(),
+                });
+            }
+            Ok(out)
+        }
+    }
+
+    const ENV: &str = "AGISTACK_PAIR_CHECKPOINT_CHILD";
+    let child = std::env::var(ENV)
+        .ok()
+        .map(|v| uuid::Uuid::parse_str(&v).unwrap());
+    let run = child.unwrap_or_else(uuid::Uuid::new_v4);
+    let dir = std::env::temp_dir().join(format!("upgrade-pair-{run}"));
+    if child.is_some() {
+        fs::create_dir(&dir).unwrap();
+    } else {
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .arg("upgrade_restart_does_not_queue")
+            .env(ENV, run.to_string())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let model = Arc::new(PairModel {
+        initial: child.is_some(),
+        gate: Barrier::new(3),
+        calls: AtomicUsize::new(0),
+    });
+    let (kernel, pm, rt, db) =
+        boot_agent_with_model(&dir, &dir.join("agent.db"), model.clone()).await;
+    kernel.attach_journal_port(Arc::new(db.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    rt.register_dynamic_tool_provider("fixture", Arc::new(BuildTools(dir.clone())));
+    let plugin = AGENT_RUNTIME_PLUGIN_ID;
+    let ticket = move |n| format!("{run}-{n}");
+    let p = make_principal("tenant-a", "member");
+    if child.is_some() {
+        let crash = async {
+            model.gate.wait().await;
+            let next = AtomicUsize::new(0);
+            let guard = kernel
+                .events()
+                .begin_recoverable_replacement(
+                    &[plugin.into()],
+                    Some(Arc::new(move |_| {
+                        Some(agistack_runtime::upgrade::RestartTicket::new(
+                            ticket(next.fetch_add(1, Ordering::SeqCst)),
+                            || {},
+                        ))
+                    })),
+                )
+                .unwrap();
+            model.gate.wait().await;
+            while !guard.ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            std::process::exit(0);
+        };
+        tokio::select! {
+            _ = crash => unreachable!(),
+            r = submit(&kernel, &p, "first") => panic!("premature return: {r:?}"),
+            r = call_route(&kernel, plugin, "POST", "/sessions/peer/messages",
+                BTreeMap::new(), p.clone(), Some(json!({"operation_id":"op456","message":"second"}))) =>
+                panic!("premature return: {r:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(30)) => panic!("missing pair of checkpoints"),
+        }
+    }
+
+    // The first model request will not return until its peer has started.
+    let restore = || {
+        kernel
+            .events()
+            .restore_replacements(plugin, vec![ticket(0), ticket(1)])
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(restore(), model.gate.wait());
+        restore().await;
+    })
+    .await
+    .expect("a blocked model held another session's recovery");
+    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    for sid in ["demo", "peer"] {
+        let log = rt.load_session(sid).await.unwrap();
+        assert!(matches!(
+            log.events().last().unwrap().payload,
+            SessionEventPayload::TurnEnd {
+                reason: agistack_core::TurnEndReason::Completed,
+                ..
+            }
+        ));
+    }
+    kernel.dispose().await;
+    drop((rt, db, pm, kernel));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[path = "agent_resume_revision.rs"]
+mod revision;

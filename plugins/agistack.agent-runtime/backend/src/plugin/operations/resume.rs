@@ -19,12 +19,16 @@ pub(super) fn retryable(r: &OperationReceipt) -> bool {
     })
 }
 
+fn successor_at(id: &str, revision: u64) -> String {
+    format!("resume-{:x}", Sha256::digest(format!("{id}:{revision}")))
+}
+
 pub(super) fn successor(r: &OperationReceipt) -> RuntimeResult<String> {
+    if let Some(child) = &r.successor_id {
+        return Ok(child.clone());
+    }
     let rev = r.revision.ok_or_else(|| error("STALE_OPERATION"))?;
-    Ok(format!(
-        "resume-{:x}",
-        Sha256::digest(format!("{}:{rev}", r.operation_id))
-    ))
+    Ok(successor_at(&r.operation_id, rev))
 }
 
 impl Operations {
@@ -123,7 +127,12 @@ impl Operations {
                     && p.session_owner == session_owner
                     && p.session_created == session_created
                     && p.receipt.session_id.as_deref() == Some(sid)
-                    && p.receipt.revision == Some(req.expected_revision)
+                    // An early reservation can outlive its parent's Accepted
+                    // revision. Only that exact existing key may be retried.
+                    && (p.receipt.revision == Some(req.expected_revision)
+                        || p.receipt.successor_id.as_ref().is_some_and(|child| {
+                            *child == successor_at(id, req.expected_revision)
+                        }))
             })
             .ok_or_else(|| error("STALE_OPERATION"))?;
         store.host.require_capability(&session_owner, "llm:use")?;
@@ -145,6 +154,8 @@ impl Operations {
             {
                 return self.reconcile(store, old).await;
             }
+        } else if r.successor_id.is_some() {
+            return Err(error("STALE_OPERATION"));
         }
         let admission = self
             .rt

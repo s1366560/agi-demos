@@ -126,8 +126,39 @@ impl Store {
                 }
                 (Some(old), None)
                     if old.attempt == record.attempt
-                        && old.receipt.status == OperationStatus::Accepted => {}
-                (None, Some(_)) => (),
+                        && old.receipt.status == OperationStatus::Accepted =>
+                {
+                    // The durable turn may already have exposed a resumable
+                    // failure while this terminal CAS was in flight. Preserve
+                    // any child reserved against the earlier receipt.
+                    if record.receipt.status == OperationStatus::Failed
+                        && super::resume::retryable(&record.receipt)
+                    {
+                        let child = super::resume::successor(&old.receipt)?;
+                        if self
+                            .lookup(&child)
+                            .await?
+                            .is_some_and(|c| c.parent.as_ref() == Some(id))
+                        {
+                            record.receipt.successor_id = Some(child);
+                        }
+                    }
+                }
+                (None, Some(_)) => {
+                    // Conversely, if settlement won the race, an obsolete
+                    // pre-settlement key must not create a second child.
+                    if let Some(parent) = &record.parent {
+                        let current = self
+                            .lookup(parent)
+                            .await?
+                            .ok_or_else(|| super::error("STALE_OPERATION"))?;
+                        if current.receipt.successor_id.is_some()
+                            || super::resume::successor(&current.receipt)? != *id
+                        {
+                            return Err(super::error("STALE_OPERATION"));
+                        }
+                    }
+                }
                 _ => return Err(unavailable()),
             }
             let seq = rev.checked_add(1).ok_or_else(unavailable)?;
