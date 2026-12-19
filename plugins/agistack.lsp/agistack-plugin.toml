@@ -1,8 +1,8 @@
 schema_version = "2.1"
 id = "agistack.lsp"
 name = "LSP Code Intelligence (MCP Sidecar)"
-version = "0.3.0"
-description = "On-demand stdio Language Server MCP sidecar (`agistack-lsp-mcp`) for goToDefinition, findReferences, goToImplementation, and hover."
+version = "0.3.1"
+description = "Find definitions, references and implementations or inspect symbols. Requires MCP, a Desktop workspace and a language server."
 category = "developer-tools"
 keywords = ["lsp", "code-intelligence", "mcp", "rust-analyzer", "typescript"]
 listed_by_default = true

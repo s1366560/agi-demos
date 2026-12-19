@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {REPO_ROOT,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
-import {signedPackages} from './lib/signed_packages.mjs';
+import { packageVersion, signedPackages } from './lib/signed_packages.mjs';
 import {release} from './lib/stream_upgrade.mjs';
 
 const {chromium}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
@@ -138,7 +138,7 @@ test('six signed record panels keep their own leases across independent live upg
     }
     await publish('workflows',0);
     const a=await open();
-    const source=await check(a,false,'0.3.0');
+    const source=await check(a,false,packageVersion(feeds.get('observability')[0]));
     const first=new Map(a.leases);
     await publish('workflows',1);
     const mixed=await open();
@@ -149,9 +149,9 @@ test('six signed record panels keep their own leases across independent live upg
     await mixed.page.close();
     for(const name of other) await publish(name,1);
     const b=await open();
-    assert.equal(await check(b,true,'0.3.1'),source);
+    assert.equal(await check(b,true,packageVersion(feeds.get('observability')[1])),source);
     // The old UI remains mounted, even when a fresh refresh reads V2 data.
-    assert.equal(await check(a,false,'0.3.1'),source);
+    assert.equal(await check(a,false,packageVersion(feeds.get('observability')[1])),source);
     for(const name of names){
       const key=plugin(name);
       const rev=row=>row.graph.plugins.find(p=>p.plugin_id===key).rev;

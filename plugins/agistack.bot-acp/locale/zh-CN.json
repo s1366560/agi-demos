@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bot ACP 客户端",
-    "description": "通过 bot.acp.v1 协议提供隔离的外部 ACP 任务委派与进度跟踪。"
+    "description": "将 Bot 任务委派给已配置的 ACP 端点，跟踪进度、审批和结果。"
   },
   "ui": {}
 }

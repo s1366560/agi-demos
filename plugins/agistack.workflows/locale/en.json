@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Declarative Workflows",
-    "description": "Discover, register, and run multi-step YAML workflows over the Host Event Bus."
+    "description": "Register YAML workflows, review steps that need approval and resume paused runs."
   },
   "ui": {}
 }

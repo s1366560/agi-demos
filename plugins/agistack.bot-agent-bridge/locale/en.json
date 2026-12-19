@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bot Agent Bridge",
-    "description": "Isolated Bot delegation and progress via bot.agent.v1."
+    "description": "Run delegated Bot tasks in isolated Agent sessions and return progress, approvals and results."
   },
   "ui": {}
 }

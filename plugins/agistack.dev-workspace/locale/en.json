@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Developer Workspace & Terminals",
-    "description": "Multi-folder workspace switcher, file browser, Git worktrees, and live PTY terminals."
+    "description": "Open local folders on Desktop, manage Git worktrees and run terminals in the selected workspace."
   },
   "ui": {}
 }

@@ -28,3 +28,5 @@ jobs:
       - run: cargo build --locked -p agistack-host
       - name: Verify the public index and install from the market in empty profiles
         run: node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_upgrade.mjs
+      - name: Exercise signed upgrades, in-flight requests and rollback for the remaining catalog
+        run: node --test tests/e2e/plugin_online_catalog.mjs

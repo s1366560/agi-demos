@@ -70,7 +70,17 @@
 
 [在线包校验](../../tests/e2e/plugin_online_packages.mjs)逐包下载官方资产，核对索引签名、发布者、摘要、版本、运行时类型和并行声明。[首装测试](../../tests/e2e/plugin_online.mjs)和[客户端测试](../../tests/e2e/plugin_online_ui.mjs)都按工作树中的发布版本核对公网索引，在空白 Desktop 和 Cloud 环境运行。客户端测试分别使用 Electron 和 Chrome，聊天回合使用本地回显。发布前的临时市场测试不能替代该验收。
 
-[公网热升级测试](../../tests/e2e/plugin_online_upgrade.mjs)分别将模型路由和 Agent 从 0.3.0 独立更新至 0.3.1，再回退至 0.3.0。Agent 0.3.1 保护首次启动时的输入，测试还要求两版 Agent 的界面入口具有不同的签名摘要。模型路由 0.3.1 支持按顺序拼接 Chat 流中以数组传递的纯文本片段。测试在两个版本各挂起一条流，核对两个设置页入口的签名摘要，回退并完成新请求后再放行两条旧流。上游模型为本地模拟服务，两个版本和旁路插件均从公开市场安装。
+### 公网双版本验收
+
+[模型与会话测试](../../tests/e2e/plugin_online_upgrade.mjs)分别验证模型路由 0.3.0 与 0.3.1、Agent 0.3.1 与 0.3.2。新版路由处理分段文本数组。Agent 0.3.2 修复会话恢复与实时投影的竞态。HTTP 快照与事件页独立读取，事件页包含完整历史也不能证明快照足够新。较低事件计数的快照不能覆盖当前回合，计数相同时仍可刷新面板。[Chrome 回归测试](../../tests/e2e/plugin_stream_upgrade_ui.mjs)让历史请求跨过第一段流式回复，验证停止指令针对屏幕上的回合，并检查中止回执、原页面草稿和另一条流。
+
+[其余 20 个插件的逐包测试](../../tests/e2e/plugin_online_catalog.mjs)从签名市场下载两版，验证发布者、归档摘要和并行声明。17 个插件从 0.3.0 到 0.3.1，右栏和 plugin-tools 从 0.2.3 到 0.2.4，CUA 从 0.3.2 到 0.3.3。这批补丁完善了中英文市场说明，保留授权范围和业务接口。两版可以共用相同界面代码，按各自签名包内的摘要、版本图和租约代次验证。
+
+每个插件先在旧版执行一次业务并挂起流式请求。切换后，启动新流并验证新版业务，再按当前修订号回退。验证回退后的业务和新请求之后，放行两条在途流，逐条比对消息、事件序列与完成回执。宿主进程、其余包的版本、修订、摘要和授权保持不变。工作区保留同一终端和环境变量，Browser、LSP 和 MCP 在受控本机对端挂起真实工具调用。模型由本地服务模拟，桌面操作使用记录型助手。
+
+Bot Agent 和桌面 ACP 委派还要求子任务收到桥推送并持久化心跳。宿主把订阅日志绑定到当前执行身份，验证租户、用户、角色和授权，再提交桥事件，避免轮询完成掩盖推送失败。此修复需要更新宿主。
+
+Cloud 对本机能力单独验证。dev-workspace 两版都必须在预检阶段被拒绝。Browser 与 LSP 的在线替换分别因禁止本机 stdio 和缺少桌面工作区而拒绝，旧包和在途会话必须保持不变。另在停用这两个插件后切换和回退签名包，再启用时检查仍不能启动本机进程。Cloud 的 ACP 只检查端点过滤，CUA 检查系统权限边界，plugin-tools 检查已授权会话的工具目录。此类检查不代表已在云端执行本机操作。
 
 ## 复验
 
@@ -81,7 +91,7 @@ make check-plugins
 make ci
 make test-plugin-delivery
 make test-plugin-history
-node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs tests/e2e/plugin_online_upgrade.mjs
+node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs tests/e2e/plugin_online_upgrade.mjs tests/e2e/plugin_online_catalog.mjs
 ```
 
 `test-plugin-delivery` 先验证精简构建，再依次执行 CLI、签名包、实际 MCP 程序、Chrome 与 Electron 客户端及 30 轮[持续运行测试](soak.md)。完整市场首装还覆盖安全模式、停用项、缺失依赖、同版重装和回退。PostgreSQL 与 MinIO 需独立的临时资源，按[测试夹具](../../tests/e2e/lib/plan_pg.mjs)提供连接变量。未经配置时相关测试会跳过。真实外部模型、多机网络分区、跨操作系统的设备输入与线上发布后的运行质量均不在本机实测范围。

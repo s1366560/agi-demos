@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Goals, Jobs & Schedules",
-    "description": "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
+    "description": "Track session goals and background jobs, and schedule recurring work in a chosen time zone."
   },
   "ui": {}
 }

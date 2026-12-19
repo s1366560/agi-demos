@@ -1,7 +1,7 @@
 // Run against the compiled Host and three real signed packages.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { signedPackages } from './lib/signed_packages.mjs';
+import { packageVersion, signedPackages } from './lib/signed_packages.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
 import { release } from './lib/stream_upgrade.mjs';
@@ -104,7 +104,7 @@ test('signed subagent tools create, wait for and cancel children within the pare
     const task = await invoke('task', 'team_task_create', { id: 'review', subject: 'Review report' });
     assert.equal(task.revision, 1);
     const initialBoard = await invoke('board-v1', 'team_task_list');
-    assert.equal(initialBoard.provider_version, '0.3.1');
+    assert.equal(initialBoard.provider_version, packageVersion(firstTeam));
     assert.ok(!Object.hasOwn(initialBoard, 'active_count'));
     const second = await invoke('create-running', 'spawn_subagent', { mode: 'spawn', prompt: 'blocked-child', wait: false });
     assert.equal(second.status, 'active');
@@ -136,7 +136,7 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.equal(changed.revision, 2);
     assert.ok((await invoke('stale', 'team_task_update', { ...edit, status: 'completed' })).error);
     const board = await invoke('board', 'team_task_list');
-    assert.equal(board.provider_version, '0.3.2');
+    assert.equal(board.provider_version, packageVersion(nextTeam));
     assert.equal(board.active_count, 1);
     assert.equal(board.tasks[0].revision, 2);
     assert.equal(board.tasks[0].status, 'in_progress');
@@ -150,7 +150,7 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.equal(rolled.status, 'done', rolled.error);
     assert.equal(rolled.needs_restart, false);
     const restored = await invoke('board-restored', 'team_task_list');
-    assert.equal(restored.provider_version, '0.3.1');
+    assert.equal(restored.provider_version, packageVersion(firstTeam));
     assert.ok(!Object.hasOwn(restored, 'active_count'));
     assert.deepEqual(restored.tasks, board.tasks);
     assert.deepEqual(findEventsByType(await events(parent), 'team_task_updated')

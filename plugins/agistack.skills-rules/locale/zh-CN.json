@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "技能与项目规则",
-    "description": "渐进式 SKILL.md 技能目录与工作区项目规则（AGENTS.md / .agistack/rules）。"
+    "description": "浏览工作区技能，从 SKILL.md、AGENTS.md 和 .agistack/rules 加载项目指引。"
   },
   "ui": {}
 }

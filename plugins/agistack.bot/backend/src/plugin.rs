@@ -402,27 +402,27 @@ impl ZeroPrivilegePlugin for BotFactory {
         if host.require_capability("default", &bridge_sub_cap).is_ok() {
             let runtime = rt.clone();
             let bridge_ports = ports.clone();
-            host.events_subscribe(
+            host.events_subscribe_with_journal(
                 TOPIC_BRIDGE_EVENT_V2,
                 "*",
-                Arc::new(move |env| {
-                    let runtime = runtime.clone();
+                USE,
+                move |env, journal| {
+                    let runtime = runtime.with_store(Store::new(journal));
                     let bridge_ports = bridge_ports.clone();
-                    Box::pin(async move {
-                        if !matches!(
-                            env.source_plugin.as_str(),
-                            "agistack.bot-agent-bridge" | "agistack.bot-acp"
-                        ) {
-                            return;
-                        }
-                        if env.tenant_id.trim().is_empty() || env.user_id.trim().is_empty() {
-                            return;
-                        }
+                    async move {
+                        let (topic, prefix) = match env.source_plugin.as_str() {
+                            "agistack.bot-agent-bridge" => ("bot.agent.v1", "agent:"),
+                            "agistack.bot-acp" => ("bot.acp.v1", "acp:"),
+                            _ => return,
+                        };
                         let caller = caller(&env.to_principal());
                         let Ok(event) = serde_json::from_value::<BotDomainEvent>(env.payload)
                         else {
                             return;
                         };
+                        if event.source != topic || !event.target.starts_with(prefix) {
+                            return;
+                        }
                         let owner = Owner {
                             tenant: env.tenant_id,
                             user: env.user_id,
@@ -432,8 +432,8 @@ impl ZeroPrivilegePlugin for BotFactory {
                                 bridge_ports.changed(&caller, status.revision).await;
                             }
                         }
-                    })
-                }),
+                    }
+                },
             )?;
         }
         for route in &host.manifest().routes {

@@ -2,7 +2,7 @@ schema_version = "2.1"
 id = "agistack.orchestration"
 name = "Goals, Jobs & Schedules"
 version = "0.3.1"
-description = "Session goals, background job tracking, and DST-safe civil-time recurring schedules."
+description = "Track session goals and background jobs, and schedule recurring work in a chosen time zone."
 category = "automation"
 keywords = ["goals", "jobs", "schedules", "cron", "orchestration"]
 listed_by_default = true
@@ -51,7 +51,6 @@ required = [
     "event:request:agent.command.authorize",
     "event:request:agent.command.send_message",
     "storage:kv:self",
-    "storage:journal:self",
     "route:register:/legacy",
     "route:register:/schedules",
     "route:register:/schedules/{id}",

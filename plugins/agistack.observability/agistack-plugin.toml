@@ -1,8 +1,8 @@
 schema_version = "2.1"
 id = "agistack.observability"
 name = "Observability & Audit"
-version = "0.3.0"
-description = "Aggregated token/cache telemetry and Agent-First supervisor/routing audit trail."
+version = "0.3.1"
+description = "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
 category = "observability"
 keywords = ["observability", "telemetry", "audit", "tokens"]
 provides = ["capability:observability"]

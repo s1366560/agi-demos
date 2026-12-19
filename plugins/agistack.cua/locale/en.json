@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Desktop Computer Use",
-    "description": "DeepSeek Harness-aligned Desktop Computer Use: object-oriented QuickJS-NG PTC API (`cua_run_code`), durable per-app consent, OS permission controls, and operation event hooks."
+    "description": "Inspect and control desktop applications with per-app consent. Actual input requires operating system permissions."
   },
   "settings": {
     "helper_bin": "Native CUA Helper Binary Path (Optional)",

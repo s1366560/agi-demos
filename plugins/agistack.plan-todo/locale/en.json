@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Plan Mode & Todo Checklist",
-    "description": "Structured execution planning, plan approval workflow, todo tracking, and Plan Mode tool policy."
+    "description": "Review and approve execution plans, track tasks and resume approved work in the original session."
   },
   "ui": {}
 }
