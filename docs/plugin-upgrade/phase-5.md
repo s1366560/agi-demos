@@ -82,6 +82,20 @@ Bot Agent 和桌面 ACP 委派还要求子任务收到桥推送并持久化心�
 
 Cloud 对本机能力单独验证。dev-workspace 两版都必须在预检阶段被拒绝。Browser 与 LSP 的在线替换分别因禁止本机 stdio 和缺少桌面工作区而拒绝，旧包和在途会话必须保持不变。另在停用这两个插件后切换和回退签名包，再启用时检查仍不能启动本机进程。Cloud 的 ACP 只检查端点过滤，CUA 检查系统权限边界，plugin-tools 检查已授权会话的工具目录。此类检查不代表已在云端执行本机操作。
 
+### Desktop 双版本组件同时挂载
+
+用 `make test-plugin-desktop-dual` 单独运行[逐项验收](../../tests/e2e/plugin_desktop_dual_mount.mjs)。需要工作区依赖、Wasm 编译目标、Electron、Python 3 和可用的图形会话。可选环境变量 `AGISTACK_DUAL_SCREENSHOTS` 指向空的截图目录。每个插件分别保存升级后的 A、B 同屏画面和回退后的 A、B、新 A 同屏画面。
+
+脚本把插件源代码复制到临时目录，修改业务逻辑和可见组件，编译并用临时发布者签名。每对包都要通过验签，`ui/client.mjs` 与 `backend/plugin.wasm` 的摘要必须分别不同。这个发布者仅在隔离的 Desktop 配置中受信。原始插件、用户配置和公网索引保持不变。
+
+[测试构建](../../tests/e2e/lib/desktop_dual_packages.mjs)用 Vite 将[并排显示区域](../../tests/e2e/lib/desktop_dual_surface.jsx)加入宿主画布旁。该区域只在本次构建中存在。Electron 使用一个主窗口和原有 IPC 保护。各列通过生产模块加载器读取签名包，按各自实际会话快照构造 SDK 作用域，使用单独租约和样式。宿主交互和插件操作走真实 API。上游模型、设备输入和本地工具对端由测试控制。
+
+每次只更新一个插件。回退后，旧版和新版组件原节点均须保持可见和可续租，新实例须再次执行旧版逻辑。验收同时核对进程、页面、流式连接、草稿、两个在途回合及其余插件的修订、制品和授权。
+
+- [Bot 与计划](../../tests/e2e/lib/desktop_dual_bot_plan.mjs)验证在途群聊、私聊准入、三张实际审批卡片、重复回执和单次续跑。
+- [数据与工作流](../../tests/e2e/lib/desktop_dual_records.mjs)检查记忆、遥测、调度、工作流审批、团队任务和技能处理逻辑。
+- [工具与面板](../../tests/e2e/lib/desktop_dual_panels.mjs)验证 CUA 和 MCP 在途调用、交付物回读及右栏布局。正式 rightbar 包使用声明式运行时。为验证后端代码切换，两个临时版本都增加了相同的只读布局路由和注册权限，分别运行两种 Wasm 列数算法。此结果只适用于扩展测试包。
+
 ## 复验
 
 ```sh
@@ -94,4 +108,4 @@ make test-plugin-history
 node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_ui.mjs tests/e2e/plugin_online_upgrade.mjs tests/e2e/plugin_online_catalog.mjs
 ```
 
-`test-plugin-delivery` 先验证精简构建，再依次执行 CLI、签名包、实际 MCP 程序、Chrome 与 Electron 客户端及 30 轮[持续运行测试](soak.md)。完整市场首装还覆盖安全模式、停用项、缺失依赖、同版重装和回退。PostgreSQL 与 MinIO 需独立的临时资源，按[测试夹具](../../tests/e2e/lib/plan_pg.mjs)提供连接变量。未经配置时相关测试会跳过。真实外部模型、多机网络分区、跨操作系统的设备输入与线上发布后的运行质量均不在本机实测范围。
+`test-plugin-delivery` 先验证精简构建，再依次执行 CLI、签名包、实际 MCP 程序、Chrome 与 Electron 客户端、Desktop 双版本组件同时挂载及 30 轮[持续运行测试](soak.md)。完整市场首装还覆盖安全模式、停用项、缺失依赖、同版重装和回退。PostgreSQL 与 MinIO 需独立的临时资源，按[测试夹具](../../tests/e2e/lib/plan_pg.mjs)提供连接变量。未经配置时相关测试会跳过。真实外部模型、多机网络分区、跨操作系统的设备输入与线上发布后的运行质量均不在本机实测范围。

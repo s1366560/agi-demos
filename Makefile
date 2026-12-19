@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -20,6 +20,7 @@ help:
 	@echo "  make test-plugin-process-native - Swap signed debug and release programs on Unix"
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
+	@echo "  make test-plugin-desktop-dual - Mount two signed UI and Wasm releases in Electron"
 	@echo "  make test-plugin-standalone - Check standalone Wasm without native continuations"
 	@echo "  make test-plugin-history - Verify signed historical GitHub releases and their UI"
 	@echo "  make test-plugin-soak - Run repeated signed upgrades and rollbacks in Chrome"
@@ -139,6 +140,10 @@ test-plugin-clients: plugin-test-host plugin-test-web
 	pnpm --filter @agistack/desktop build
 	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_local_market_ui.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs tests/e2e/plugin_parallel_ui.mjs tests/e2e/plugin_plan_upgrade_ui.mjs tests/e2e/plugin_stream_upgrade_ui.mjs tests/e2e/plugin_workspace_upgrade_ui.mjs tests/e2e/plugin_records_upgrade_ui.mjs tests/e2e/plugin_bot_upgrade_ui.mjs tests/e2e/plugin_bot_desktop_upgrade.mjs tests/e2e/plugin_signed_ui.mjs
 
+test-plugin-desktop-dual: plugin-test-host
+	pnpm --filter @agistack/desktop build
+	node --test tests/e2e/plugin_desktop_dual_mount.mjs
+
 test-plugin-standalone:
 	@set -eu; deps="$$(cargo tree --locked -p agistack-host --no-default-features -e normal --prefix none)"; \
 	if printf '%s\n' "$$deps" | grep -E '/plugins/[^/]+/backend\)'; then echo "Unexpected plugin backend in standalone Host"; exit 1; fi
@@ -156,7 +161,7 @@ test-plugin-soak: plugin-test-host plugin-test-web
 # build separate, and run the browser benchmark after other clients exit.
 test-plugin-delivery:
 	$(MAKE) test-plugin-standalone
-	$(MAKE) -j1 test-plugin-cli test-plugin-packages test-plugin-process-native test-plugin-clients test-plugin-soak
+	$(MAKE) -j1 test-plugin-cli test-plugin-packages test-plugin-process-native test-plugin-clients test-plugin-desktop-dual test-plugin-soak
 
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs
