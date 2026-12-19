@@ -32,6 +32,8 @@ impl SurfaceModelPort for Probe {
                 .map(|id| ToolCallSpec {
                     call_id: if self.fail == "none" {
                         format!("{id}-{}", self.writes.load(Ordering::SeqCst))
+                    } else if self.fail == "duplicate" {
+                        "collision".to_owned()
                     } else {
                         id.to_owned()
                     },
@@ -83,7 +85,13 @@ impl LoopHookPort for Probe {
 
 #[test]
 fn failed_intent_or_result_stops_subsequent_writes() {
-    for (fail, expected) in [("intent", 0), ("result", 1)] {
+    for (fail, expected, advertised_safe) in [
+        ("intent", 0, false),
+        ("result", 1, false),
+        // A provider's concurrency hint cannot authorize overlapping writes.
+        ("result", 1, true),
+        ("duplicate", 0, true),
+    ] {
         let p = Probe {
             fail,
             writes: AtomicUsize::new(0),
@@ -120,7 +128,10 @@ fn failed_intent_or_result_stops_subsequent_writes() {
             max_tokens: None,
             tool_names: p.list_tools(),
         };
-        let step = ToolStep::from_definitions(vec![ToolDefinition::name_only("write")], &[]);
+        let step = ToolStep::from_definitions(
+            vec![ToolDefinition::name_only("write")],
+            if advertised_safe { &["write"] } else { &[] },
+        );
         let r = futures::executor::block_on(driver.run_turn(
             &mut session,
             1,
@@ -129,7 +140,14 @@ fn failed_intent_or_result_stops_subsequent_writes() {
             CostBudget::default(),
         ));
         assert_eq!(p.writes.load(Ordering::SeqCst), expected, "{fail}");
-        assert!(matches!(r, Err(CoreError::Storage(x)) if x==fail));
+        if fail == "duplicate" {
+            assert_eq!(r.unwrap().reason, agistack_core::TurnEndReason::Error);
+            assert_eq!(session.iter_events().filter(|e| matches!(&e.payload,
+                Event::ToolResult { error: Some(err), .. } if err.code == "TOOL_BATCH_SKIPPED"
+            )).count(), 2);
+        } else {
+            assert!(matches!(r, Err(CoreError::Storage(x)) if x==fail));
+        }
     }
 }
 
@@ -181,6 +199,15 @@ fn only_host_timeouts_on_verified_reads_get_a_second_attempt() {
 
 #[test]
 fn resumed_model_does_not_repeat_completed_writes_with_new_ids() {
+    check_resume(false);
+}
+
+#[test]
+fn legacy_colliding_ids_cannot_erase_completed_writes() {
+    check_resume(true);
+}
+
+fn check_resume(colliding_ids: bool) {
     let p = Probe {
         fail: "none",
         writes: AtomicUsize::new(0),
@@ -207,7 +234,30 @@ fn resumed_model_does_not_repeat_completed_writes_with_new_ids() {
     let step = ToolStep::from_definitions(vec![ToolDefinition::name_only("write")], &[]);
     for turn in 1..=3 {
         if turn == 2 {
-            session = SessionLog::from_events("s", session.events().to_vec(), 0).unwrap();
+            let mut events = session.events().to_vec();
+            if colliding_ids {
+                for event in &mut events {
+                    match &mut event.payload {
+                        Event::AssistantMessage { tool_calls, .. } => {
+                            for call in tool_calls {
+                                call.call_id = "collision".into();
+                            }
+                        }
+                        Event::ToolCall { call_id, .. } | Event::ToolResult { call_id, .. } => {
+                            *call_id = "collision".into();
+                        }
+                        Event::PluginCustom {
+                            event_type,
+                            payload,
+                            ..
+                        } if event_type == "tool.dispatch.v1" => {
+                            payload["call_id"] = "collision".into();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            session = SessionLog::from_events("s", events, 0).unwrap();
             session
                 .append(
                     Event::PluginCustom {

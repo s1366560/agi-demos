@@ -1,7 +1,7 @@
 //! Host-observed effect evidence survives compaction and process restarts.
 use super::*;
 use crate::agent::session::ToolCallSpec;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Uncertain writes fence every turn. Completed writes fence only resumptions
 /// of their own operation, so a new, independently requested task remains valid.
@@ -56,10 +56,12 @@ impl ReplayIndex {
                     ..
                 } => {
                     for call in tool_calls {
-                        calls.insert(
-                            (u64::from(*turn), u64::from(*step), call.call_id.as_str()),
-                            (&call.name, &call.raw_arguments),
-                        );
+                        // Older journals may contain colliding provider IDs.
+                        // Results are persisted in model order even for parallel calls.
+                        calls
+                            .entry((u64::from(*turn), u64::from(*step), call.call_id.as_str()))
+                            .or_insert_with(VecDeque::new)
+                            .push_back((&call.name, &call.raw_arguments));
                     }
                 }
                 SessionEventPayload::ToolCall {
@@ -70,10 +72,11 @@ impl ReplayIndex {
                     raw_arguments,
                     ..
                 } => {
-                    calls.insert(
-                        (u64::from(*turn), u64::from(*step), call_id.as_str()),
-                        (name, raw_arguments),
-                    );
+                    // An explicit ToolCall mirrors the assistant's call. Do not
+                    // replace the ordered list with its final entry.
+                    calls
+                        .entry((u64::from(*turn), u64::from(*step), call_id.as_str()))
+                        .or_insert_with(|| VecDeque::from([(name, raw_arguments)]));
                 }
                 SessionEventPayload::PluginCustom {
                     plugin_id,
@@ -112,7 +115,12 @@ impl ReplayIndex {
                 } => {
                     let key = (u64::from(*turn), u64::from(*step), call_id.as_str());
                     let provider = providers.remove(&key);
-                    if let Some((name, arguments)) = calls.remove(&key) {
+                    if let Some((name, arguments)) =
+                        calls.get_mut(&key).and_then(VecDeque::pop_front)
+                    {
+                        if calls[&key].is_empty() {
+                            calls.remove(&key);
+                        }
                         if error.as_ref().is_some_and(|e| e.outcome_unknown()) {
                             index
                                 .unknown
@@ -132,7 +140,7 @@ impl ReplayIndex {
         }
         // A compaction may have removed an interrupted call from the active
         // model surface. Its absence there is not proof of no side effects.
-        for (name, arguments) in calls.into_values() {
+        for (name, arguments) in calls.into_values().flatten() {
             index
                 .unknown
                 .insert(canonical_call_fingerprint(name, arguments));
@@ -309,7 +317,13 @@ impl AgentLoopDriver<'_> {
             generation_digest,
             replay,
         } = batch;
-        let mut blocked = None;
+        // A single step must identify each approval and dispatch uniquely.
+        // Settle the entire malformed batch through presenters before any effect.
+        let mut ids = BTreeSet::new();
+        let mut blocked = calls
+            .iter()
+            .any(|call| !ids.insert(&call.call_id))
+            .then_some(TurnEndReason::Error);
         let sid = session.id().to_string();
         let mut aborted_mid_tools = false;
         for (mode, group) in partition_tool_batch(calls, step_tools) {
@@ -320,7 +334,11 @@ impl AgentLoopDriver<'_> {
             if mode == ToolExecutionMode::Parallel
                 && blocked.is_none()
                 && !group.iter().any(|call| {
-                    self.capture(call).is_some() || replay.barrier(call, self.tools).is_some()
+                    // A concurrency hint alone cannot let an external effect
+                    // start before the previous write's result is durable.
+                    !self.tools.guarantees_read_only(&call.name)
+                        || self.capture(call).is_some()
+                        || replay.barrier(call, self.tools).is_some()
                 })
             {
                 self.persist_dispatch(session, turn, step, &group, generation_digest)

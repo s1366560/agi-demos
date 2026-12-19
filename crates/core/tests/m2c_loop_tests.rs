@@ -228,6 +228,9 @@ fn rolling_buffer_unordered_pool_avoids_hol_blocking_and_preserves_output_order(
     }
     #[async_trait]
     impl ToolHost for RollingHost {
+        fn guarantees_read_only(&self, name: &str) -> bool {
+            name == "probe"
+        }
         fn list_tools(&self) -> Vec<String> {
             vec!["probe".into()]
         }

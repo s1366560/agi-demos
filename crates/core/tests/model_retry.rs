@@ -152,6 +152,60 @@ fn six_starts_or_600_seconds_whichever_comes_first() {
 }
 
 #[test]
+fn slow_intent_flush_charges_the_window_without_losing_the_resume_reason() {
+    struct SlowFlush<'a> {
+        clock: &'a VirtualClock,
+        delay: usize,
+        frames: AtomicUsize,
+    }
+    #[async_trait]
+    impl LoopHookPort for SlowFlush<'_> {
+        async fn on_session_progress(&self, log: &SessionLog, _: u32, _: u32) -> CoreResult<()> {
+            if matches!(log.events().last().map(|e| &e.payload),
+                Some(Event::PluginCustom { event_type, .. }) if event_type == "model.attempt.v1")
+            {
+                self.clock.0.store(self.delay, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn on_stream_frame(&self, _: &agistack_core::AssistantStreamFrame) {
+            self.frames.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    for (delay, dispatched) in [(300_000, 1), (600_000, 0)] {
+        let clock = VirtualClock::default();
+        let hooks = SlowFlush {
+            clock: &clock,
+            delay,
+            frames: AtomicUsize::new(0),
+        };
+        let model = Model {
+            hang: true,
+            ..Default::default()
+        };
+        let log = simulate_with_hooks(&model, &clock, &hooks, SessionLog::new("session"));
+        assert_eq!(model.calls.load(Ordering::SeqCst), dispatched);
+        assert_eq!(hooks.frames.load(Ordering::SeqCst), 2 * dispatched);
+        assert_eq!(clock.now_ms(), 600_000);
+        assert_eq!(
+            log.iter_events()
+                .filter(|e| matches!(&e.payload,
+                Event::AssistantAttempt { turn: 1, step: 1, failure_code: Some(code), .. }
+                    if code == "FIRST_TOKEN_TIMEOUT"))
+                .count(),
+            1 + dispatched,
+        );
+        assert!(matches!(
+            log.events().last().unwrap().payload,
+            Event::TurnEnd {
+                reason: TurnEndReason::Error,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn cancel_during_delay_never_starts_the_next_request() {
     let clock = VirtualClock(AtomicUsize::new(0), Some(LoopCancellation::new()));
     let model = Model {

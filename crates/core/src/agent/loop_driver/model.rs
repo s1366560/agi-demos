@@ -155,15 +155,6 @@ impl AgentLoopDriver<'_> {
                 turn,
                 step,
             };
-            let remaining = deadline.saturating_sub(self.now_ms()).min(WINDOW_MS);
-            if remaining == 0 {
-                return Err(CoreError::Llm(
-                    "FIRST_TOKEN_TIMEOUT: retry budget exhausted".into(),
-                ));
-            }
-            self.hooks.check_model_attempt()?;
-            self.hooks
-                .on_stream_frame(&AssistantStreamFrame::Start { turn, step });
             let captured = Mutex::new(Vec::new());
             let on_frame = |delta: CompactStreamFrame| {
                 if let Ok(mut guard) = captured.lock() {
@@ -172,9 +163,21 @@ impl AgentLoopDriver<'_> {
                 self.hooks
                     .on_stream_frame(&AssistantStreamFrame::Chunk { turn, step, delta });
             };
-            let out = self
-                .generate(&req, &on_frame, cancel, &route, remaining)
-                .await;
+            self.hooks.check_model_attempt()?;
+            let remaining = deadline.saturating_sub(self.now_ms()).min(WINDOW_MS);
+            // Flushing the reservation or deriving context can exhaust a
+            // window. Charge it as an empty attempt so the failure remains
+            // resumable even if no provider was contacted.
+            let out = if remaining == 0 {
+                Err(CoreError::Llm(
+                    "FIRST_TOKEN_TIMEOUT: retry budget exhausted".into(),
+                ))
+            } else {
+                self.hooks
+                    .on_stream_frame(&AssistantStreamFrame::Start { turn, step });
+                self.generate(&req, &on_frame, cancel, &route, remaining)
+                    .await
+            };
             // Both futures may become ready during a single poll (e.g. a
             // blocked executor). A late completion is evidence of generation,
             // even for a non-streaming provider. Never act on its tool calls.
@@ -186,11 +189,13 @@ impl AgentLoopDriver<'_> {
             } else {
                 out
             };
-            self.hooks.on_stream_frame(&AssistantStreamFrame::End {
-                turn,
-                step,
-                interrupted: out.is_err(),
-            });
+            if remaining > 0 {
+                self.hooks.on_stream_frame(&AssistantStreamFrame::End {
+                    turn,
+                    step,
+                    interrupted: out.is_err(),
+                });
+            }
             let err = match out {
                 Ok(out) => return Ok(out),
                 Err(err) => err,
