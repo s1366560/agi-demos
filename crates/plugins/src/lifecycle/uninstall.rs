@@ -42,6 +42,7 @@ impl PluginManager {
             .then(|| self.kernel.freeze_policy_runs(plugin_id))
             .transpose()
             .map_err(|_| "plugin_manager/parallel_slots_busy: policy run in progress")?;
+        let mut retiring = Vec::new();
         if agistack_runtime::session_module(&manifest) || durable {
             let release = self
                 .release_view(plugin_id)
@@ -60,6 +61,7 @@ impl PluginManager {
                         .await
                         .map_err(|e| e.to_string())?
                 };
+                retiring.push(digest);
                 if in_use {
                     return Err(
                         "plugin_manager/parallel_slots_busy: session has unfinished work".into(),
@@ -91,8 +93,21 @@ impl PluginManager {
                         return Err(format!("stage uninstall: {error}"));
                     }
                 }
+                let fence = if durable {
+                    self.kernel
+                        .transition_policies(&manifest, &retiring, None)
+                        .await
+                        .map_err(|e| e.to_string())
+                } else {
+                    Ok(true)
+                };
                 let mut leases = None;
                 let commit = (|| {
+                    if !fence? {
+                        return Err(
+                            "plugin_manager/parallel_slots_busy: policy run in progress".into()
+                        );
+                    }
                     leases = self.stage_ui_revocation([plugin_id])?;
                     let mut ledger = self
                         .ledger

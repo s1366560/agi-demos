@@ -27,6 +27,25 @@ impl ScopedJournalPort for Remote {
             .ok_or_else(|| RuntimeError::Other("offline".into()))?
             == artifact)
     }
+    async fn transition_policies(
+        &self,
+        plugin: &str,
+        spec: &JournalRetention,
+        retire: &[String],
+        _: Option<&str>,
+    ) -> RuntimeResult<bool> {
+        // A competing host committed after preflight.
+        if self.pinned.as_deref() == Some("late-pin") {
+            assert!(!retire.is_empty());
+            return Ok(false);
+        }
+        for digest in retire {
+            if self.policy_in_use(plugin, spec, digest).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     async fn load(&self, _: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
         unreachable!()
     }
@@ -63,7 +82,7 @@ async fn remote_policy_pin_or_unknown_blocks_eviction_and_uninstall() {
     }
     let before = pm.parallel_entry(ID).unwrap();
     let first = pm.release_view(ID).unwrap().previous_artifact.unwrap();
-    for pinned in [Some(first), None] {
+    for pinned in [Some(first), None, Some("late-pin".into())] {
         pm.kernel().attach_journal_port(Arc::new(Remote { pinned }));
         let task = pm
             .tasks()

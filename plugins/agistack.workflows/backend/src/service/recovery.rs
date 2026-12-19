@@ -105,6 +105,11 @@ impl Writer {
             private["checkpoint"] =
                 serde_json::to_value(&run.checkpoint).map_err(|_| unavailable())?;
             let mut batch = JournalBatch {
+                policy_admission: run
+                    .checkpoint
+                    .as_ref()
+                    .filter(|_| expected == 0)
+                    .map(|cp| (self.project.clone(), cp.artifact.clone())),
                 expected_revision: rev,
                 body,
                 append: vec![JournalEntry {

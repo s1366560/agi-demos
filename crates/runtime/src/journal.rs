@@ -40,35 +40,8 @@ pub(crate) struct JournalPorts {
     identity: Arc<RwLock<Option<Arc<dyn ScopedIdentityPort>>>>,
 }
 
-impl HostKernel {
-    pub(crate) async fn shared_policy_in_use(
-        &self,
-        plugin: &str,
-        spec: &JournalRetention,
-        artifact: &str,
-    ) -> RuntimeResult<bool> {
-        let port = self.journal.storage.read().map_err(|_| denied())?.clone();
-        match port {
-            Some(port) if port.shared_scheduling() => {
-                port.policy_in_use(plugin, spec, artifact).await
-            }
-            _ if spec.project.is_some() => Err(denied()),
-            _ => Ok(false),
-        }
-    }
-
-    pub fn attach_journal_port(&self, port: Arc<dyn ScopedJournalPort>) {
-        if let Ok(mut slot) = self.journal.storage.write() {
-            *slot = Some(port);
-        }
-    }
-
-    pub fn attach_identity_port(&self, identity: Arc<dyn ScopedIdentityPort>) {
-        if let Ok(mut slot) = self.journal.identity.write() {
-            *slot = Some(identity);
-        }
-    }
-}
+mod storage;
+pub use storage::{JournalRetention, ScopedJournalPort};
 
 #[derive(Clone, Debug)]
 pub struct JournalEntry {
@@ -83,6 +56,9 @@ pub struct JournalEntry {
 pub struct JournalBatch {
     /// For background admission only. An existing lease is its own commit authority.
     pub publication: Option<JournalPublication>,
+    /// Project and signed artifact required for the first durable claim.
+    /// Continuations already have an active retention record.
+    pub policy_admission: Option<(Option<String>, String)>,
     pub expected_revision: i64,
     pub due: Option<i64>,
     pub body: String,
@@ -119,50 +95,6 @@ pub struct JournalScope {
     /// Native writers recheck this after waiting for the transaction lock
     /// and immediately before COMMIT, including for spawn_blocking operations.
     pub check: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-/// Host-only retention query for versioned journal runs. The adapter returns
-/// a boolean for one digest, never private records or owner identifiers.
-pub struct JournalRetention {
-    pub category: &'static str,
-    pub project: Option<String>,
-    pub active: &'static [&'static str],
-    pub terminal: &'static [&'static str],
-}
-
-#[async_trait]
-pub trait ScopedJournalPort: Send + Sync {
-    /// Whether independent Host processes can compete for the same due work.
-    fn shared_scheduling(&self) -> bool {
-        false
-    }
-
-    async fn policy_in_use(
-        &self,
-        _plugin: &str,
-        _spec: &JournalRetention,
-        _artifact: &str,
-    ) -> RuntimeResult<bool> {
-        Err(denied())
-    }
-
-    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>>;
-    async fn page(
-        &self,
-        scope: JournalScope,
-        filter: JournalQuery,
-    ) -> RuntimeResult<Vec<JournalEntry>>;
-    async fn due(
-        &self,
-        plugin: &str,
-        now: i64,
-        after: Option<DueKey>,
-    ) -> RuntimeResult<Vec<DueKey>>;
-    async fn compare_and_append(
-        &self,
-        scope: JournalScope,
-        batch: JournalBatch,
-    ) -> RuntimeResult<bool>;
 }
 
 fn denied() -> RuntimeError {

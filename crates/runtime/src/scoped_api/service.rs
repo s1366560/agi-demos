@@ -155,6 +155,27 @@ impl HostKernel {
             None => Ok(false),
         }
     }
+    pub async fn transition_policies(
+        &self,
+        m: &PluginManifestV2,
+        retire: &[String],
+        install: Option<&str>,
+    ) -> RuntimeResult<bool> {
+        if !self.retains_policy(m)? {
+            return Ok(true);
+        }
+        let name =
+            service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
+        let factory = self.service_factory(m, name)?;
+        match factory.journal_retention() {
+            Some(spec) => {
+                self.transition_shared_policies(&m.id, &spec, retire, install)
+                    .await
+            }
+            None => Ok(true),
+        }
+    }
+
     pub async fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
         if !self.retains_policy(m)? {
             return Ok(false);

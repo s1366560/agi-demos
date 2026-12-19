@@ -317,6 +317,7 @@ impl PluginManager {
                     && old.routes == manifest.routes
                     && old.events == manifest.events
             });
+        let retiring: Vec<_> = evicted.map(|r| r.sha256.clone()).into_iter().collect();
         let retain = release.previous.is_some() || prior.is_some() || drain_legacy;
         next.parallel.insert(id.clone(), release);
         next.packages.insert(id.clone(), record);
@@ -326,7 +327,7 @@ impl PluginManager {
         if retain && was_active && intent.enabled {
             change.preserve_executions(id)?
         }
-        let result = change
+        let result: Result<(), String> = change
             .view()
             .run(async {
                 if was_active
@@ -352,7 +353,18 @@ impl PluginManager {
                     self.kernel.permissions().revoke_plugin_grants(id);
                 }
                 ctx.check_cancelled()?;
-                self.revalidate_mount(&package)
+                self.revalidate_mount(&package)?;
+                // The initial lookup is advisory. A remote first checkpoint
+                // may have committed while staging this installation.
+                if !self
+                    .kernel
+                    .transition_policies(&manifest, &retiring, Some(&sha256))
+                    .await
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(BUSY.into());
+                }
+                Ok(())
             })
             .await;
         // Keep unversioned readers of the release pointer and package table
