@@ -16,7 +16,7 @@ use agistack_core::agent::session::{
     ToolCallSpec,
 };
 use agistack_core::ports::CoreResult;
-use agistack_harness::{HarnessConfig, HarnessRuntime};
+use agistack_harness::{AgentPreset, HarnessConfig, HarnessRuntime, PresetCatalog};
 use agistack_runtime::{EventEnvelope, HostKernel, PluginHttpRequest, PrincipalContext};
 use agistack_skills_rules_contracts::{
     SKILL_CATALOG_PRODUCER, SKILL_INVOCATION_PRODUCER, TOPIC_SKILLS_REGISTER_RUNTIME,
@@ -159,6 +159,13 @@ async fn kv_cache_immutable_system_prompt_zero_diff_silence_sync_update_and_tomb
         text_step("turn 3"),
         text_step("turn 4"),
     ]));
+    // Desktop also discovers skills in the user's home directory. The
+    // tombstone below requires an empty catalog after disabling both fixtures.
+    let mut presets = PresetCatalog::default();
+    presets.insert(AgentPreset {
+        allowed_skills: vec!["alpha-skill".into(), "beta-skill".into()],
+        ..AgentPreset::fallback_default()
+    });
     let harness = HarnessRuntime::new(
         HarnessConfig {
             default_workspace_root: Some(ws.clone()),
@@ -168,6 +175,7 @@ async fn kv_cache_immutable_system_prompt_zero_diff_silence_sync_update_and_tomb
         Arc::new(sqlite.sessions()),
         Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
     )
+    .with_presets(Arc::new(presets))
     .with_event_bus(kernel.events().clone())
     .into_arc();
     harness
