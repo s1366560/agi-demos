@@ -22,7 +22,14 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - &cargo-cache
+        uses: Swatinem/rust-cache@v2
+        id: cargo-cache
+      # The timing report reads the step conclusion without fetching job logs.
+      - &cache-hit
+        name: Exact Cargo cache hit
+        if: steps.cargo-cache.outputs.cache-hit == 'true'
+        run: echo 'Restored an exact Cargo cache match.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -63,7 +70,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - *cargo-cache
+      - *cache-hit
       - name: Run compiled latency and RSS benchmarks
         run: make bench
 
@@ -84,11 +92,42 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - *cargo-cache
+      - *cache-hit
       - run: make test-plugin-tools-rust
+
+  plugin-host:
+    name: Build signed test host and MCP sidecars
+    if: vars.CI_SHARE_PLUGIN_HOST != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - *cargo-cache
+      - *cache-hit
+      - name: Build and archive sibling executables with their permissions
+        run: |
+          make plugin-test-host
+          # Leave Cargo outputs intact. Browser and LSP are already stripped.
+          stage=$(mktemp -d)
+          for bin in agistack-{host,cua-mcp}; do
+            strip --strip-debug -o "$stage/$bin" "target/debug/$bin"
+          done
+          cp target/debug/agistack-{browser-mcp,lsp-mcp} "$stage/"
+          tar -C "$stage" -I 'zstd -T2 -1' -cf "$RUNNER_TEMP/plugin-host.tar.zst" agistack-{host,browser-mcp,cua-mcp,lsp-mcp}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-host
+          path: ${{ runner.temp }}/plugin-host.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
 
   signed-packages:
     name: Signed packages and isolated runtime profiles (${{ matrix.suite }})
+    needs: plugin-host
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,13 +136,34 @@ jobs:
     env:
       SUITE: ${{ matrix.suite }}
     steps: &signed-steps
+      - name: Require a successful shared build unless explicitly disabled
+        if: vars.CI_SHARE_PLUGIN_HOST != 'false'
+        run: test "${{ needs.plugin-host.result }}" = success
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        id: cargo-cache
         with:
-          shared-key: signed-packages
+          # Catalog builds every official guest. Only one runner needs to save the shared cache.
+          shared-key: ${{ vars.CI_SHARE_PLUGIN_HOST == 'false' && 'signed-local' || 'signed-guests' }}
+          workspaces: ${{ vars.CI_SHARE_PLUGIN_HOST == 'false' && '. -> target' || '. -> target/plugin-wasm' }}
+          save-if: ${{ env.SUITE == 'catalog' }}
+      - *cache-hit
+      - uses: actions/download-artifact@v4
+        if: vars.CI_SHARE_PLUGIN_HOST != 'false'
+        with:
+          name: plugin-host
+          path: ${{ runner.temp }}
+      - name: Restore the host and its sidecars
+        if: vars.CI_SHARE_PLUGIN_HOST != 'false'
+        run: |
+          mkdir -p target/debug
+          tar -C target/debug --zstd -xf "$RUNNER_TEMP/plugin-host.tar.zst"
+          for bin in target/debug/agistack-{host,browser-mcp,cua-mcp,lsp-mcp}; do
+            test -x "$bin"
+          done
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -122,13 +182,23 @@ jobs:
           test -x /usr/bin/clangd
       - name: Build, sign and exercise local packages
         env:
+          AGISTACK_SDK_ROOT: ${{ github.workspace }}
           # The unoptimized host compiles each guest during inspection and mount.
           AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
           AGISTACK_E2E_TIMEOUT_MS: "120000"
-        run: make "test-plugin-$SUITE"
+        run: |
+          AGISTACK_E2E_UNSIGNED_CACHE=$(mktemp -d "$RUNNER_TEMP/unsigned.XXXXXXXX")
+          export AGISTACK_E2E_UNSIGNED_CACHE
+          if [[ "${{ needs.plugin-host.result }}" == success ]]; then
+            make -o plugin-test-host "test-plugin-$SUITE"
+          else
+            make "test-plugin-$SUITE"
+          fi
 
   tools-e2e:
     name: Signed tools E2E
+    needs: plugin-host
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       SUITE: tools-e2e
