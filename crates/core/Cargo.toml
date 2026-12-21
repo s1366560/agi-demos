@@ -4,6 +4,7 @@ description = "Runtime-agnostic portable core (domain + application) for agi-sta
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 serde.workspace = true

@@ -3,7 +3,7 @@ name = "agistack-agent-runtime-contracts"
 description = "Public session authorization and event contracts"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "MIT"
 
 [features]

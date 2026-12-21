@@ -4,7 +4,7 @@
 
 ## 创建项目
 
-在仓库根目录运行下列命令。`make init` 安装本地 JavaScript 依赖。Rust 模板还需要 `rustup target add wasm32-unknown-unknown`。SDK 尚未发布时用绝对路径 `AGISTACK_SDK_ROOT` 指向当前检出目录。仅在可信的开发项目中执行构建，Rust 项目可能包含构建脚本。
+在仓库根目录运行下列命令。仓库通过 `rust-toolchain.toml`（含 `wasm32-unknown-unknown` 目标）与 `.node-version` 锁定 Rust 与 Node.js 工具链。`make init` 安装本地 JavaScript 依赖。SDK 尚未发布时用绝对路径 `AGISTACK_SDK_ROOT` 指向当前检出目录。仅在可信的开发项目中执行构建，Rust 项目可能包含构建脚本。
 
 ```sh
 make init

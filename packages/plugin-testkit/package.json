@@ -16,7 +16,7 @@
     "@agistack/plugin-ui-sdk": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.15.2",
+    "@types/node": "^26.6.12",
     "typescript": "^5.8.3",
     "vitest": "^3.1.4",
     "@types/react": "^19.1.2"

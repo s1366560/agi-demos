@@ -2,7 +2,7 @@
 name = "agistack-llm-router"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "MIT"
 
 [lib]

@@ -9,3 +9,6 @@ packages:
 allowBuilds:
   esbuild: true
   electron: true
+
+overrides:
+  "@types/node": "^26.6.12"

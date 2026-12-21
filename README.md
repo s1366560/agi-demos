@@ -27,8 +27,8 @@ The [Bot architecture guide](docs/bot-architecture.md) covers reconnects, per-me
 
 ### Prerequisites
 
-- Rust 1.94.1+ (with `rustfmt`, `clippy`, and `wasm32-unknown-unknown` target)
-- Node.js 22+ and `pnpm`
+- Rust 1.100.1 (pinned via `rust-toolchain.toml`, with `rustfmt`, `clippy`, and `wasm32-unknown-unknown` target)
+- Node.js 26 LTS (26.15.1+, pinned via `.node-version`) and `pnpm` 12 (12.30.1+)
 
 ### Local Development
 

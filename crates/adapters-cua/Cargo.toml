@@ -3,6 +3,7 @@ name = "agistack-adapters-cua"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 # Computer-use client for the desktop sidecar: speaks the fixed JSON-RPC 2.0
 # IPC contract (4-byte LE length framing over a Unix domain socket, version
