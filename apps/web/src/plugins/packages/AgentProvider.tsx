@@ -30,8 +30,11 @@ const ModelSelector: AgentPorts['ModelSelector'] = props => {
 
 export function AgentBindings({ children }: { children: ReactNode }) {
   const { agent, plan, skills, workspace, deliverables } = usePackageBindings();
-  const [state, publish] = useState<PlanPorts>();
-  const current = state?.module === plan ? state : undefined;
+  // A legacy Agent restarts its socket when refreshByTool changes. If Plan
+  // is already present, wait for its first layout effect before mounting
+  // Agent. Later lease changes publish undefined and must keep chat mounted.
+  const [state, publish] = useState<PlanPorts | null | undefined>(plan ? null : undefined);
+  const current = state && state.module === plan ? state : undefined;
   const refreshByTool = useSessionExtensions(current, deliverables);
   const listSkills = skills?.useListSkills() ?? noSkills;
   const selection = workspace?.useAgentWorkspace();
@@ -49,7 +52,7 @@ export function AgentBindings({ children }: { children: ReactNode }) {
   };
   return <>
     {plan && <PlanBridge module={plan} publish={publish} />}
-    <agent.AgentPortsProvider value={ports}>{children}</agent.AgentPortsProvider>
+    {state !== null && <agent.AgentPortsProvider value={ports}>{children}</agent.AgentPortsProvider>}
   </>;
 }
 

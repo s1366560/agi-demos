@@ -47,11 +47,14 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   const current = entry && active ? url : undefined;
   const scoped = !!assembly.session_plugins?.includes(id);
   const page = !scoped && !!options?.page && !!assembly.parallel_plugins?.includes(id) && assembly.active_plugins.includes(id);
+  // Skills and workflows shipped without UI before their first slot. Keep
+  // absent slots unmounted, but report denied or broken declared entries.
+  const backendOnly = !!options?.slot && !page && !scoped && !view && !assembly.slots.some(row => row.plugin_id === id);
   const ticket = useSessionLease(id,scoped || page ? current : undefined,session,authority,page);
   const lease = ticket.lease;
   const loaded = useClientModule(id, page || (scoped && session) ? lease?.entry : current,
     viewOnly ? key : undefined, undefined, viewOnly ? 'views' : 'adapter', lease?.generation ?? assembly.plugin_generations?.[id],lease,false);
-  return { id, active, entry, scoped, page, lease, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
+  return { id, active, entry, scoped, page, lease, backendOnly, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
     denied: active && !current };
 }
 
@@ -136,7 +139,8 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
     [flow,workflows], [schedule,schedule.loaded?.component], [graph,graph.loaded?.component],
     [cua,cua.loaded?.component], [team,team.loaded?.component], [audit,audit.loaded?.component], [assistant,bot],
   ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
-  const unavailable = status.filter(({ active, bound }) => active && !bound);
+  const unbound = status.filter(({ active, bound }) => active && !bound);
+  const unavailable = unbound.filter(item => !item.backendOnly);
   const pages = useMemo(() => {
     const live = new Map<string,UiLeaseDto>();
     for (const { page, bound, id, lease } of status) {
@@ -167,7 +171,7 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
   });
   // A session module can load, fail or change without rebuilding the shell's
   // provider tree. Its ports remain empty until the module is authorized.
-  const blocked = unavailable.filter(item => !item.scoped).map(item => item.id).join(',');
+  const blocked = unbound.filter(item => !item.scoped).map(item => item.id).join(',');
   const visible = useMemo(() => {
     const hidden = new Set(blocked.split(','));
     return assembly.active_plugins.filter(id => !hidden.has(id));
