@@ -2,7 +2,7 @@
 //! decision. A changed publisher allowlist invalidates a previous preview.
 use super::{codec, err, PackageTrust};
 use crate::{archive::ExtractBudget, fiber_bridge::InstalledPackageState, PluginManager};
-use sha2::{Digest, Sha256};
+use ring::digest;
 use std::{fs, path::Path};
 
 #[derive(Default)]
@@ -18,7 +18,7 @@ impl PackageTrust {
             depth: usize,
             portable: bool,
             budget: &mut ExtractBudget,
-            digest: &mut Sha256,
+            digest: &mut digest::Context,
         ) -> Result<(), String> {
             if depth > crate::archive::MAX_ARCHIVE_DEPTH
                 || !fs::symlink_metadata(dir).map_err(err)?.is_dir()
@@ -44,7 +44,7 @@ impl PackageTrust {
             }
             children.sort();
             for (name, path) in children {
-                digest.update((name.len() as u64).to_be_bytes());
+                digest.update(&(name.len() as u64).to_be_bytes());
                 digest.update(name.as_bytes());
                 let stat = fs::symlink_metadata(&path).map_err(err)?;
                 if stat.is_dir() {
@@ -56,14 +56,14 @@ impl PackageTrust {
                     let data = codec::read_file(&path, budget.reserve_file(Some(stat.len()))?)?;
                     budget.commit_bytes(data.len() as u64)?;
                     digest.update(b"F");
-                    digest.update((data.len() as u64).to_be_bytes());
-                    digest.update(Sha256::digest(data));
+                    digest.update(&(data.len() as u64).to_be_bytes());
+                    digest.update(digest::digest(&digest::SHA256, &data).as_ref());
                 }
             }
             Ok(())
         }
-        let mut digest = Sha256::new();
-        digest.update([self.trusted as u8, self.portable as u8]);
+        let mut digest = digest::Context::new(&digest::SHA256);
+        digest.update(&[self.trusted as u8, self.portable as u8]);
         walk(
             dir,
             0,
@@ -71,7 +71,7 @@ impl PackageTrust {
             &mut ExtractBudget::default(),
             &mut digest,
         )?;
-        Ok(format!("{:x}", digest.finalize()))
+        Ok(super::digest_hex(digest.finish()))
     }
 }
 
@@ -85,4 +85,29 @@ impl PluginManager {
         }
         Ok(())
     }
+}
+
+#[test]
+fn previous_installation_digests_remain_valid() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("docs")).unwrap();
+    fs::write(root.path().join("empty"), []).unwrap();
+    fs::write(root.path().join("docs/bin"), [0, 255]).unwrap();
+    let trust = PackageTrust {
+        portable: true,
+        signer_key_id: Some("fixture".into()),
+        trusted: true,
+        risk_accepted: false,
+        curated: false,
+    };
+    // Existing ledger records hash relative paths and bytes separated by NUL.
+    assert_eq!(
+        crate::diagnostics::compute_dir_sha256(root.path()).unwrap(),
+        "8ad943fe7ac2779aeb5eb48ad61ec93d3a0677127f670365165d3c75ddaf1915"
+    );
+    // Approval instead binds trust flags and a length-prefixed directory tree.
+    assert_eq!(
+        trust.binding(root.path()).unwrap(),
+        "8783ac6952115a650944fc4caef435785007c82013ff5c410ba011f56c9dedf2"
+    );
 }

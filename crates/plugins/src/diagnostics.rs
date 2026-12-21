@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ring::digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::log_store::PendingRestartItem;
 
@@ -84,7 +84,7 @@ pub fn compute_dir_sha256(dir: &Path) -> Result<String, String> {
     collect_files_sorted(dir, dir, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut hasher = Sha256::new();
+    let mut hasher = digest::Context::new(&digest::SHA256);
     for (rel, full) in files {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
@@ -93,8 +93,7 @@ pub fn compute_dir_sha256(dir: &Path) -> Result<String, String> {
         hasher.update(&bytes);
         hasher.update(b"\0");
     }
-    let digest = hasher.finalize();
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::agipkg::digest_hex(hasher.finish()))
 }
 
 fn collect_files_sorted(

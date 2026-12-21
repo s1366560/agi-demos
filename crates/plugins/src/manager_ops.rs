@@ -24,6 +24,7 @@ use crate::market::{
     read_package_readme, MarketIndexConfig, MarketIndexKind, MarketSearchQuery,
     MarketSearchResponse, MarketVersionEntry, LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX,
 };
+use crate::task_queue::package_step;
 
 impl PluginManager {
     /// Both preview and execution must use the selected archive, even when a
@@ -146,12 +147,14 @@ impl PluginManager {
             .profile_dir
             .join("staging")
             .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
-        let _guard = TempDirCleanup::new(dir.clone());
         let dest = dir.clone();
         let portable = remote.requires_portable_package();
-        let bytes = tokio::task::spawn_blocking(move || {
+        let (bytes, _guard) = tokio::task::spawn_blocking(move || {
+            // Extraction outlives a cancelled preview. Keep cleanup with the
+            // writer until it has finished, then transfer it to the reader.
+            let guard = TempDirCleanup::new(dest.clone());
             agipkg::extract(&bytes, &dest, portable)?;
-            Ok::<_, String>(bytes)
+            Ok::<_, String>((bytes, guard))
         })
         .await
         .map_err(|_| "archive inspection failed")??;
@@ -168,7 +171,7 @@ impl PluginManager {
         installed: Option<&crate::fiber_bridge::InstalledPackageState>,
         remote: Option<&crate::ResolvedRemotePackage>,
     ) -> Result<PluginInspectResult, String> {
-        let (manifest, trust) = self.read_candidate(dir)?;
+        let (manifest, trust) = package_step(|| self.read_candidate(dir))?;
         if installed.is_some_and(|old| old.manifest != manifest) {
             return Err("installed package manifest changed".into());
         }
@@ -176,24 +179,31 @@ impl PluginManager {
         let entry_check = self
             .inspect_entries(dir, &manifest, !trust.portable && remote.is_none())
             .await;
-        let version = self.manifest_for(&manifest.id).map(|m| m.version);
-        let readme = installed
-            .map(|old| old.readme.clone())
-            .unwrap_or_else(|| read_package_readme(dir));
-        let mut result =
-            self.inspect_from_manifest(&manifest, readme, entry_check, version.is_some(), version);
-        result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
-        let binding = trust.binding(dir)?;
-        if result.installed && result.entries_valid {
-            result.update_review = self.update_review(&manifest, &trust, &binding).ok();
-            result.ui_module_migration = self.ui_module_migration(&manifest, &trust, &binding);
-            result.session_document_migration =
-                self.session_document_migration(&manifest, &trust, &binding);
-        }
-        result.package_sha256 = Some(binding);
-        result.signer_key_id = trust.signer_key_id;
-        result.trusted = trust.trusted;
-        Ok(result)
+        package_step(|| {
+            let version = self.manifest_for(&manifest.id).map(|m| m.version);
+            let readme = installed
+                .map(|old| old.readme.clone())
+                .unwrap_or_else(|| read_package_readme(dir));
+            let mut result = self.inspect_from_manifest(
+                &manifest,
+                readme,
+                entry_check,
+                version.is_some(),
+                version,
+            );
+            result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
+            let binding = trust.binding(dir)?;
+            if result.installed && result.entries_valid {
+                result.update_review = self.update_review(&manifest, &trust, &binding).ok();
+                result.ui_module_migration = self.ui_module_migration(&manifest, &trust, &binding);
+                result.session_document_migration =
+                    self.session_document_migration(&manifest, &trust, &binding);
+            }
+            result.package_sha256 = Some(binding);
+            result.signer_key_id = trust.signer_key_id;
+            result.trusted = trust.trusted;
+            Ok(result)
+        })
     }
 
     fn inspect_from_manifest(

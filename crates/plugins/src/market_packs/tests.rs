@@ -55,7 +55,15 @@ impl Fixture {
     }
 
     fn write(&self, manifest: &PluginManifestV2) -> PathBuf {
+        self.write_with_payload(manifest, &[])
+    }
+
+    fn write_with_payload(&self, manifest: &PluginManifestV2, payload: &[u8]) -> PathBuf {
         let src = tempfile::tempdir().unwrap();
+        if !payload.is_empty() {
+            fs::create_dir(src.path().join("docs")).unwrap();
+            fs::write(src.path().join("docs/payload.bin"), payload).unwrap();
+        }
         fs::write(
             src.path().join("agistack-plugin.json"),
             serde_json::to_vec(manifest).unwrap(),
@@ -330,10 +338,8 @@ fn default_remote_rejects_read_only_dsh_unsigned_insecure_and_unstable_entries()
     }
 }
 
-#[tokio::test]
-async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grants() {
+async fn seed_updates(fixture: &Fixture, ids: &[String], payload: &[u8]) {
     use crate::market::{MarketIndexConfig, MarketIndexKind};
-    let fixture = Fixture::new();
     let pm = &fixture.manager;
     let index = MarketIndexConfig {
         id: "updates".into(),
@@ -345,14 +351,16 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
         public_key: None,
     };
     pm.replace_indexes(vec![index.clone()]).unwrap();
-    let ids = ["demo.one", "demo.two"].map(str::to_owned).to_vec();
     let mut packages = Vec::new();
     let mut archives = Vec::new();
-    for id in &ids {
+    for id in ids {
         let mut m = PluginManifestV2::new(id, id, "1.0.0", PluginRuntimeKind::Declarative);
         let initial = pm
             .enqueue_install(PluginInstallRequest {
-                spec: fixture.write(&m).display().to_string(),
+                spec: fixture
+                    .write_with_payload(&m, payload)
+                    .display()
+                    .to_string(),
                 allow_incompatible: false,
                 accept_risk: false,
                 risk_reason: None,
@@ -362,7 +370,7 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
         assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
         m.version = "1.1.0".into();
         m.permissions.required.push("storage:kv:self".into());
-        let archive = fs::read(fixture.write(&m)).unwrap();
+        let archive = fs::read(fixture.write_with_payload(&m, payload)).unwrap();
         packages.push(json!({
             "id":id, "name":id, "versions":[{
                 "version":m.version, "download_url":format!("https://example.invalid/{id}.agipkg"),
@@ -393,6 +401,14 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
             .unwrap();
         pm.reviewed_archives.remember(&remote, bytes);
     }
+}
+
+#[tokio::test]
+async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grants() {
+    let fixture = Fixture::new();
+    let pm = &fixture.manager;
+    let ids = ["demo.one", "demo.two"].map(str::to_owned).to_vec();
+    seed_updates(&fixture, &ids, &[]).await;
     let reviews = pm.preview_updates(ids).await.unwrap();
     assert_eq!(reviews.len(), 2);
     assert!(reviews
@@ -411,4 +427,56 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
         assert_eq!(pm.manifest_for(&task.plugin_id).unwrap().version, "1.1.0");
     }
     assert!(pm.check_updates(false).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn signed_batch_preflight_keeps_task_reads_live_on_one_worker() {
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new();
+    let ids: Vec<_> = (0..8).map(|i| format!("demo.batch{i}")).collect();
+    // Two full windows of signed packages without network or market timing.
+    seed_updates(&fixture, &ids, &vec![37; 2 * 1024 * 1024]).await;
+    let pm = fixture.manager.clone();
+    let initial = pm.tasks().list().len();
+    let preflight = tokio::spawn(async move {
+        let catalog = pm.check_updates(false).await;
+        let reviews = pm.preview_updates(ids.clone()).await.unwrap();
+        assert_eq!(reviews.len(), ids.len());
+        assert!(reviews
+            .iter()
+            .map(|r| &r.plugin_id)
+            .eq(catalog.iter().map(|c| &c.plugin_id)));
+        let mut reversed = ids;
+        reversed.reverse();
+        let mut second = pm.preview_updates(reversed).await.unwrap();
+        assert_eq!(second, reviews);
+        // Fail the last item only after all other installed packages were checked.
+        second.last_mut().unwrap().review_token.clear();
+        assert!(pm.enqueue_confirmed_updates(second).await.is_err());
+        assert_eq!(pm.tasks().list().len(), initial);
+
+        let store = TrustedPublisherStore::for_profile(&pm.profile_dir);
+        assert!(store.remove(&reviews[0].signer_key_id).unwrap());
+        assert!(pm.enqueue_confirmed_updates(reviews).await.is_err());
+        assert_eq!(pm.tasks().list().len(), initial);
+    });
+
+    // The test driver is outside the sole HTTP worker. Include scheduling
+    // delay in each measurement so synchronous polls cannot hide a stall.
+    let mut peak = Duration::ZERO;
+    while !preflight.is_finished() {
+        let pm = fixture.manager.clone();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let count = tokio::spawn(async move { pm.tasks().list().len() })
+            .await
+            .unwrap();
+        assert_eq!(count, initial);
+        peak = peak.max(start.elapsed());
+    }
+    preflight.await.unwrap();
+    assert!(
+        peak < Duration::from_secs(1),
+        "queue read stalled for {peak:?}"
+    );
 }
