@@ -3,12 +3,96 @@ use super::test_support::*;
 use super::*;
 use serde_json::json;
 use std::fs;
+use std::time::Duration;
+use tokio::sync::Barrier;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const PROJECT: &str = "desktop-project";
 
 fn page() -> String {
     format!("page-{}", Uuid::new_v4())
+}
+
+async fn open_pages(
+    pm: &Arc<PluginManager>,
+    owner: &UiLeaseOwner,
+    attempts: usize,
+) -> BTreeMap<String, String> {
+    let start = Arc::new(Barrier::new(attempts));
+    let mut requests = JoinSet::new();
+    for _ in 0..attempts {
+        let (pm, owner, start) = (pm.clone(), owner.clone(), start.clone());
+        requests.spawn(async move {
+            let scope = page();
+            start.wait().await;
+            acquire(&pm, &owner, &scope).await.map(|lease| {
+                assert_eq!(lease.scope, scope);
+                (lease.lease_id, scope)
+            })
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut opened = BTreeMap::new();
+        while let Some(result) = requests.join_next().await {
+            match result.unwrap() {
+                Ok((id, scope)) => assert!(opened.insert(id, scope).is_none()),
+                Err(UiLeaseError::Capacity) => {}
+                Err(error) => panic!("unexpected lease error: {error:?}"),
+            }
+        }
+        opened
+    })
+    .await
+    .expect("concurrent page requests must finish even at the owner limit")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_pages_exhaust_and_recover_the_full_quota_across_restarts() {
+    let root = tempfile::tempdir().unwrap();
+    let mut pm = manager(root.path(), "desktop");
+    let owner = UiLeaseOwner::new(PROJECT, &PrincipalContext::local_desktop(), "");
+    trust_publisher(root.path(), &pm);
+    install(root.path(), &pm, "1.0.0").await;
+
+    for _ in 0..3 {
+        let mut pages = open_pages(&pm, &owner, MAX_PER_OWNER + 32).await;
+        assert_eq!(pages.len(), MAX_PER_OWNER);
+
+        // A full account can renew a live scope. Closing it admits exactly
+        // one of the new contenders without evicting any other page.
+        let (id, scope) = pages.pop_first().unwrap();
+        assert_eq!(acquire(&pm, &owner, &scope).await.unwrap().lease_id, id);
+        pm.release_ui_leases(&owner, Some(&id)).await.unwrap();
+        let replacement = open_pages(&pm, &owner, 16).await;
+        assert_eq!(replacement.len(), 1);
+        assert!(!replacement.contains_key(&id));
+        pages.extend(replacement);
+
+        // Simulate an exit with no pagehide. Reopen the actual profile and
+        // verify every successful acquisition survived before reclaiming it.
+        drop(pm);
+        pm = manager(root.path(), "desktop");
+        pm.bootstrap_all(&[]).await;
+        let persisted = pm
+            .ui_leases
+            .read()
+            .unwrap()
+            .into_iter()
+            .map(|(id, row)| (id, row.scope))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(persisted, pages);
+        assert_eq!(
+            pm.reclaim_desktop_renderer_leases(PROJECT).await.unwrap(),
+            MAX_PER_OWNER
+        );
+        assert!(pm.ui_leases.read().unwrap().is_empty());
+        assert!(matches!(
+            pm.ui_lease(&owner, pages.keys().next().unwrap(), None)
+                .await,
+            Err(UiLeaseError::Missing)
+        ));
+    }
 }
 
 #[tokio::test]
