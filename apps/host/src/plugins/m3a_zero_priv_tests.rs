@@ -513,7 +513,7 @@ async fn m3a_dependency_graph_cascade_ws_routes_and_legacy_vault_migration() {
     kernel.dispose().await;
 }
 
-async fn query_tools_workspace_status(kernel: &HostKernel) -> serde_json::Value {
+async fn expect_saved_workspace_status(kernel: &HostKernel) {
     let matched = kernel
         .routes()
         .match_route(TOOLS_PLUGIN_ID, "GET", "/status")
@@ -532,7 +532,9 @@ async fn query_tools_workspace_status(kernel: &HostKernel) -> serde_json::Value 
     })
     .await;
     assert_eq!(resp.status, 200);
-    serde_json::from_slice(resp.body_bytes()).unwrap()
+    let status: serde_json::Value = serde_json::from_slice(resp.body_bytes()).unwrap();
+    assert_eq!(status["sandbox_mode"], "read_only");
+    assert_eq!(status["sandbox_backend"], "docker");
 }
 
 fn default_tools_factory(ws: &std::path::Path) -> WorkspaceToolsFactory {
@@ -549,6 +551,17 @@ fn default_tools_factory(ws: &std::path::Path) -> WorkspaceToolsFactory {
 
 #[tokio::test]
 async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_restart() {
+    // The sandbox.config.updated event is delivered by the spawned emit task.
+    async fn expect_saved_timeout(harness: &HarnessRuntime) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while harness.tool_timeout_ms() != 45_000 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("agent runtime did not receive the saved 45000 ms timeout");
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -597,25 +610,19 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
         )
         .await
         .unwrap();
-        let s1 = query_tools_workspace_status(&kernel).await;
-        assert_eq!(
-            (&s1["sandbox_mode"], &s1["sandbox_backend"]),
-            (&json!("read_only"), &json!("docker"))
-        );
+        expect_saved_workspace_status(&kernel).await;
+        expect_saved_timeout(&harness).await;
 
         // Toggle off -> on reload MUST keep persisted settings and re-publish timeout_ms.
         pm.toggle_plugin(TOOLS_PLUGIN_ID, false, false)
             .await
             .unwrap();
+        harness.set_tool_timeout_ms(30_000);
         pm.toggle_plugin(TOOLS_PLUGIN_ID, true, false)
             .await
             .unwrap();
-        let s2 = query_tools_workspace_status(&kernel).await;
-        assert_eq!(
-            (&s2["sandbox_mode"], &s2["sandbox_backend"]),
-            (&json!("read_only"), &json!("docker"))
-        );
-        assert_eq!(harness.tool_timeout_ms(), 45_000);
+        expect_saved_workspace_status(&kernel).await;
+        expect_saved_timeout(&harness).await;
 
         // Permission reload MUST keep persisted settings.
         let upd = pm
@@ -623,11 +630,7 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
             .await
             .unwrap();
         assert!(upd.reloaded);
-        let s3 = query_tools_workspace_status(&kernel).await;
-        assert_eq!(
-            (&s3["sandbox_mode"], &s3["sandbox_backend"]),
-            (&json!("read_only"), &json!("docker"))
-        );
+        expect_saved_workspace_status(&kernel).await;
         kernel.dispose().await;
     }
 
@@ -654,12 +657,8 @@ async fn m3a_tools_workspace_hydrates_persisted_settings_across_reload_and_resta
         pm2.bootstrap_all(&[TOOLS_PLUGIN_ID.into(), AGENT_RUNTIME_PLUGIN_ID.into()])
             .await;
 
-        let s4 = query_tools_workspace_status(&kernel2).await;
-        assert_eq!(
-            (&s4["sandbox_mode"], &s4["sandbox_backend"]),
-            (&json!("read_only"), &json!("docker"))
-        );
-        assert_eq!(harness2.tool_timeout_ms(), 45_000);
+        expect_saved_workspace_status(&kernel2).await;
+        expect_saved_timeout(&harness2).await;
         let persisted = pm2.get_plugin_config(TOOLS_PLUGIN_ID).await.unwrap();
         assert_eq!(
             (&persisted["docker_image"], &persisted["allow_network"]),
