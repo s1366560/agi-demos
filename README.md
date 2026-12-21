@@ -63,6 +63,23 @@ make dev-web
 make dev-desktop
 ```
 
+### Browser Bridge and LSP in desktop development
+
+Install and enable MCP, Browser Bridge and LSP in the desktop plugin manager.
+With the default bridge URL, `make dev-desktop` checks for a compatible bridge
+on loopback port 9229. If none answers and Google Chrome is installed, the
+development shell provides an authenticated loopback bridge on a random port.
+The first browser operation starts sandboxed headless Chrome with a temporary
+profile. Personal tabs and cookies stay separate. The profile lasts for the
+connection. Custom plugin URLs take precedence. Set
+`AGISTACK_DESKTOP_BROWSER_BRIDGE=0` to disable the built-in bridge.
+
+LSP uses the active workspace and starts the language server on demand. For
+Rust, run `rustup component add rust-analyzer`, check `rust-analyzer --version`
+and open a workspace containing `Cargo.toml`. Initial indexing can take time.
+A connected MCP process confirms tool discovery. Verify a symbol with
+`goToDefinition` or `hover` to check the language server itself.
+
 ### Desktop Computer Use on macOS
 
 On macOS 14 or later with Xcode, run `make plugin-local PLUGIN=agistack.cua`
@@ -139,8 +156,32 @@ make test-plugin-delivery # Run standalone, CLI, package, native, client and soa
 make test-plugin-history # Check historical signed releases from the public index
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets
-make ci          # Full CI gate including <500 KB gzipped JS bundle check
+make ci          # Local platform checks, benchmarks and <500 KB gzipped JS bundle check
 ```
+
+### GitHub Actions timing
+
+See the [CI maintenance guide](docs/ci-performance.md) for test placement,
+cache and signing boundaries, and how to measure queue delays. The signed
+package suites run separately from `make ci` via `make test-plugin-packages`.
+
+The Rust check requires both the workspace and release benchmark jobs. The
+Tools check requires both `make test-plugin-tools-rust` and
+`make test-plugin-tools-e2e`. Run `make test-plugin-tools` locally for both.
+The signed suites download one host and its three sibling programs from the
+same run. Set the Actions repository variable `CI_SHARE_PLUGIN_HOST` to
+`false` to compare with building them in each suite. Unsigned plugin archives
+are reused only in a fresh directory for each job. Each test publisher still
+signs and verifies its own copy.
+
+With an authenticated GitHub CLI, run `node scripts/ci-timings.mjs --limit 10`
+from the checkout. Use `--since` and `--until` with UTC dates or timestamps
+to compare rollout windows. The read-only report pairs successful PR checks
+by head SHA and separates runs with and without market validation. It reports
+P50 and P90 from the first job start to the last finish, start delays, per-job
+durations and summed runner minutes before billing adjustments. A Cargo cache
+miss can include a partial restore. Jobs without cache instrumentation report
+`null`. Only the latest attempt is counted, so review reruns separately.
 
 ## Historical Archive
 

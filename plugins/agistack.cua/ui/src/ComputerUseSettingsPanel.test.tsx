@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { PluginUiSdk, PluginNotice } from '@agistack/plugin-ui-sdk';
 import type { CuaApplicationGrantDto } from '@agistack/cua-contracts/generated/CuaApplicationGrantDto';
 
 import { ComputerUseSettingsPanel } from './ComputerUseSettingsPanel';
@@ -154,11 +154,11 @@ describe('ComputerUseSettingsPanel', () => {
 
   it('shows the recovery guidance, disables unavailable OS actions and reports policy errors', async () => {
     const { sdk } = makeMockSdk({
-      helperAvailable: false, recoveryGuidance: 'Check helper path', inputError: 'Policy unavailable',
+      helperAvailable: false, recoveryGuidance: 'Check helper path', inputError: '/private/diagnostic',
     });
     render(<ComputerUseSettingsPanel sdk={sdk} />);
     expect(await screen.findByText('Check helper path')).toBeTruthy();
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Policy unavailable');
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not load the system input policy.');
     for (const testId of ['cua-system-input-toggle', 'cua-request-screen_recording', 'cua-open-settings-screen_recording']) {
       expect(screen.getByTestId(testId)).toHaveProperty('disabled', true);
     }
@@ -199,7 +199,8 @@ describe('ComputerUseSettingsPanel', () => {
     const field = await screen.findByRole('textbox', { name: 'Bundle ID' }) as HTMLInputElement;
     fireEvent.change(field, { target: { value: 'com.apple.Passwords' } });
     fireEvent.click(screen.getByRole('button', { name: 'Always allow' }));
-    expect(await screen.findByText('APP_TARGET_FORBIDDEN')).toBeTruthy();
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Application permission unconfirmed. Refresh the list before deciding again.');
+    expect(screen.queryByText('APP_TARGET_FORBIDDEN')).toBeNull();
     expect(field.value).toBe('com.apple.Passwords');
     expect(screen.queryByTestId('cua-app-row-com.apple.Passwords')).toBeNull();
   });
@@ -220,6 +221,7 @@ describe('ComputerUseSettingsPanel', () => {
       expect(screen.getByTestId('cua-perm-screen_recording')).toBeTruthy();
       expect(screen.getByTestId('cua-app-row-com.apple.Notes')).toBeTruthy();
       expect(screen.getByTestId('cua-app-row-com.apple.Mail')).toBeTruthy();
+      expect(screen.getByText('1 allowed · 1 denied')).toBeTruthy();
     });
 
     const toggle = screen.getByTestId('cua-system-input-toggle') as HTMLInputElement;
@@ -259,4 +261,29 @@ describe('ComputerUseSettingsPanel', () => {
     });
     expect(screen.queryByTestId('cua-perm-accessibility')).toBeNull();
   });
+});
+
+it('keeps CUA issues across navigation, routes to the permissions view and only rechecks reads', async () => {
+  const options = {inputError:'private diagnostic', decisionError:'private diagnostic'};
+  const {sdk,fetch} = makeMockSdk(options);
+  const active = new Map<string,PluginNotice>();
+  const navigate = vi.fn();
+  const owner = {...sdk,ui:{...sdk.ui,navigate,
+    publishNotice:(item:PluginNotice) => {active.set(item.id,item);},
+    withdrawNotice:(id:string) => {active.delete(id);},
+  }};
+  const page = render(<ComputerUseSettingsPanel sdk={owner}/>);
+  const field = await screen.findByRole('textbox',{name:'Bundle ID'});
+  fireEvent.change(field,{target:{value:'com.example.Demo'}});
+  fireEvent.click(screen.getByRole('button',{name:'Always allow'}));
+  await waitFor(()=>expect(active.size).toBe(2));
+  page.unmount();
+  const issue = [...active.values()][0];
+  expect(JSON.stringify(issue)).not.toMatch(/private|com.example/);
+  await issue.action?.run();
+  expect(navigate).toHaveBeenCalledWith('agistack.cua:computer-use');
+  options.inputError = '';
+  render(<ComputerUseSettingsPanel sdk={owner}/>);
+  await waitFor(()=>expect(active.size).toBe(0));
+  expect(fetch.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });

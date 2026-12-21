@@ -406,4 +406,76 @@ impl HarnessRuntime {
 
         out
     }
+
+    pub async fn wait_subagent(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<SubagentSettledEvent> {
+        self.wait_subagent_for_tenant(caller_session_id, target, cancel, None)
+            .await
+    }
+
+    pub async fn wait_subagent_for_tenant(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        cancel: Option<&LoopCancellation>,
+        expected_tenant: Option<&str>,
+    ) -> CoreResult<SubagentSettledEvent> {
+        let active_cancel = if cancel.is_none() {
+            match expected_tenant {
+                Some(exp) => {
+                    self.active_cancel_token_for_tenant(caller_session_id, exp)
+                        .await
+                }
+                None => self.active_cancel_token(caller_session_id).await,
+            }
+        } else {
+            None
+        };
+        let token = cancel.or(active_cancel.as_ref());
+        let result = self
+            .subagents
+            .wait_subagent_for_tenant(caller_session_id, target, token, expected_tenant)
+            .await;
+        if matches!(result, Err(CoreError::Plan(_)))
+            && !token.is_some_and(LoopCancellation::is_cancelled)
+        {
+            if let Some(receipt) = self
+                .stored_child_receipt(caller_session_id, target, expected_tenant)
+                .await?
+            {
+                return Ok(receipt);
+            }
+        }
+        result
+    }
+
+    pub async fn cancel_subagent(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+    ) -> CoreResult<Vec<String>> {
+        self.cancel_subagent_for_tenant(caller_session_id, target, None)
+            .await
+    }
+
+    pub async fn cancel_subagent_for_tenant(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        expected_tenant: Option<&str>,
+    ) -> CoreResult<Vec<String>> {
+        if let Some(id) = self
+            .end_paused_subagent(caller_session_id, target, expected_tenant)
+            .await?
+        {
+            return Ok(vec![id]);
+        }
+        self.subagents
+            .cancel_subagent_for_tenant(self, caller_session_id, target, expected_tenant)
+            .await
+    }
 }

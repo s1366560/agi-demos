@@ -31,6 +31,7 @@ pub(super) struct Peer {
     pub manager: Arc<McpManager>,
     pub device_id: Option<String>,
     pub signed: bool,
+    pub isolated_chrome: bool,
 }
 
 struct Snapshot {

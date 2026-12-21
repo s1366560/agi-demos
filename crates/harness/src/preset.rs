@@ -27,6 +27,10 @@ pub struct AgentPreset {
     pub max_iterations: u32,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    #[serde(default = "default_allowed_skills")]
+    pub allowed_skills: Vec<String>,
+    #[serde(default)]
+    pub excluded_skills: Vec<String>,
     #[serde(default)]
     pub allowed_mcp_servers: Vec<String>,
     #[serde(default)]
@@ -47,6 +51,10 @@ fn default_discoverable() -> bool {
     true
 }
 
+fn default_allowed_skills() -> Vec<String> {
+    vec!["*".to_string()]
+}
+
 fn default_model() -> String {
     "inherit".to_string()
 }
@@ -62,6 +70,15 @@ impl AgentPreset {
             .any(|pattern| pattern == "*" || pattern == tool_name)
     }
 
+    pub fn permits_skill(&self, skill_name: &str) -> bool {
+        if self.excluded_skills.iter().any(|s| s == skill_name) {
+            return false;
+        }
+        self.allowed_skills
+            .iter()
+            .any(|pattern| pattern == "*" || pattern == skill_name)
+    }
+
     pub fn fallback_default() -> Self {
         Self {
             id: "builtin:all-access".into(),
@@ -72,6 +89,8 @@ impl AgentPreset {
             max_tokens: Some(8192),
             max_iterations: 99_999,
             allowed_tools: vec!["*".into()],
+            allowed_skills: vec!["*".into()],
+            excluded_skills: vec![],
             allowed_mcp_servers: vec!["*".into()],
             can_spawn: true,
             max_spawn_depth: 6,
@@ -148,10 +167,34 @@ mod tests {
             .get("builtin:all-access")
             .expect("builtin:all-access");
         assert!(default.permits_tool("read"));
+        assert!(default.permits_skill("rust-perf"));
         assert!(default.can_spawn);
+        let planner = catalog
+            .get("builtin:workspace-planner")
+            .expect("builtin:workspace-planner");
+        assert!(!planner.permits_skill("rust-perf"));
         assert!(catalog.list().len() >= 3);
         assert_eq!(catalog.discoverable().count(), 2);
-        assert!(catalog.get("builtin:workspace-planner").is_some());
+    }
+
+    #[test]
+    fn preset_skill_allowlist_and_exclusions_enforced() {
+        let catalog = PresetCatalog::from_yaml_str(
+            r#"
+schema_version: 1
+presets:
+  - id: selective
+    name: selective
+    display_name: Selective
+    allowed_skills: ['*']
+    excluded_skills: ['secret-skill']
+    enabled: true
+"#,
+        )
+        .unwrap();
+        let p = catalog.get("selective").unwrap();
+        assert!(p.permits_skill("rust-perf"));
+        assert!(!p.permits_skill("secret-skill"));
     }
 
     #[test]

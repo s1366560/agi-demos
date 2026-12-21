@@ -1,9 +1,11 @@
 import React, { useCallback, useState } from 'react';
 import { Copy, FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
-import { useI18n, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { useI18n } from '@agistack/plugin-ui-sdk';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button, ConfirmDialog, MarkdownBody, Panel } from '@agistack/ui-primitives';
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
-import { lookupDeliverablesMessage, type DeliverablesMessageKey } from './locale';
+import { lookupDeliverablesMessage } from './locale';
+import type { DeliverablesMessageKey } from './locale';
 import { useChanges, changeKey as fileKey, diffLineClass } from './useChanges';
 
 function statusPillClass(status: string): string {
@@ -33,6 +35,8 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
     [i18n, sdk],
   );
   const {
+    failure,
+    copy,
     changes,
     selectedKey: selectedPath,
     setSelectedKey: setSelectedPath,
@@ -43,10 +47,13 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
     inspection,
   } = useChanges(sdk);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [clipboard, setClipboard] = useState<'copy' | 'copied'>();
   const [pendingRevert, setPendingRevert] = useState<WorkspaceChangeDto | null>(null);
 
   const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
     const path = displayName(file);
+    setStatusMsg(null);
+    setClipboard(undefined);
     try {
       const res = await revert(file);
       setStatusMsg(
@@ -54,8 +61,8 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
           ? tr('deliverables.reverted', { path })
           : tr('deliverables.noRevertNeeded', { path }),
       );
-    } catch (err) {
-      setStatusMsg(tr('deliverables.revertFailed', { error: String(err) }));
+    } catch {
+      // useChanges records failure='revert' and reports safe notice without leaking diagnostics.
     }
   };
 
@@ -66,11 +73,12 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
   };
 
   const handleCopyPath = async (path: string): Promise<void> => {
+    setStatusMsg(null);
     try {
-      await navigator.clipboard?.writeText(path);
-      setStatusMsg(tr('deliverables.copiedPath', { path }));
+      await navigator.clipboard.writeText(path);
+      setClipboard('copied');
     } catch {
-      setStatusMsg(path);
+      setClipboard('copy');
     }
   };
 
@@ -84,9 +92,26 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
 
   return (
     <Panel className="workspace-body panel-stack">
-      {statusMsg && (
+      {failure && failure !== 'changes' && (
+        <div role="alert" className="pill warn">
+          {copy[failure]}
+        </div>
+      )}
+      {!failure && statusMsg && (
         <div>
-          <span className="pill ok" role="status">{statusMsg}</span>
+          <span className="pill ok" role="status">
+            {statusMsg}
+          </span>
+        </div>
+      )}
+      {!failure && !statusMsg && clipboard && (
+        <div>
+          <span
+            className={clipboard === 'copy' ? 'pill err' : 'pill ok'}
+            role={clipboard === 'copy' ? 'alert' : 'status'}
+          >
+            {copy[clipboard]}
+          </span>
         </div>
       )}
 
@@ -105,7 +130,12 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                 <span className="diff-del">-{totalRemoved}</span>
               </span>
             )}
-            <Button type="button" className="btn sm" onClick={() => void load()}>
+            <Button
+              type="button"
+              className="btn sm"
+              disabled={busyPath !== null}
+              onClick={() => void load()}
+            >
               <RefreshCw size={12} />
               {tr('deliverables.refresh')}
             </Button>
@@ -115,9 +145,13 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
         {inspection === 'unavailable' ? (
           <div className="empty-state">{tr('rightbar.changes.workspaceRequired')}</div>
         ) : inspection === 'failed' ? (
-          <div role="alert" className="empty-state">{tr('rightbar.changes.failed')}</div>
+          <div role="alert" className="empty-state">
+            {tr('rightbar.changes.failed')}
+          </div>
         ) : inspection === 'loading' ? (
-          <div role="status" className="empty-state">{loadingText}</div>
+          <div role="status" className="empty-state">
+            {loadingText}
+          </div>
         ) : changes.length === 0 ? (
           <div className="empty-state">{tr('deliverables.cleanFull')}</div>
         ) : (
@@ -153,7 +187,7 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                         <Button
                           type="button"
                           className="btn sm danger"
-                          disabled={busyPath === fileKey(item)}
+                          disabled={busyPath !== null || failure === 'revert'}
                           onClick={() => setPendingRevert(item)}
                         >
                           <RotateCcw size={11} />
@@ -181,7 +215,10 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    <FileCode2 size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                    <FileCode2
+                      size={14}
+                      style={{ color: 'var(--text-secondary)', flexShrink: 0 }}
+                    />
                     <span>{displayName(activeChange)}</span>
                   </span>
                   <Button
@@ -200,12 +237,14 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                   </Button>
                 </div>
                 <div className="diff-code-scroll">
-                  {(activeChange.diff || tr('deliverables.noDiff')).split('\n').map((line, idx) => (
-                    <div key={idx} className={diffLineClass(line)}>
-                      <span className="diff-line-num">{idx + 1}</span>
-                      <span>{line || ' '}</span>
-                    </div>
-                  ))}
+                  {(activeChange.diff || tr('deliverables.noDiff'))
+                    .split('\n')
+                    .map((line, idx) => (
+                      <div key={idx} className={diffLineClass(line)}>
+                        <span className="diff-line-num">{idx + 1}</span>
+                        <span>{line || ' '}</span>
+                      </div>
+                    ))}
                 </div>
               </div>
             )}

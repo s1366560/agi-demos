@@ -225,12 +225,25 @@ pub(super) async fn connect(
         }
     }
     let device_id = configure(&mut cfg, &req, hash)?;
+    let isolated_chrome = desktop_bridge::configure(host, &req, &mut cfg, hash);
     let manager = Arc::new(McpManager::new());
     let owner = format!("{}:{}", req.plugin_id, req.instance_id);
     let tools = manager
         .connect_verified_sidecar(&owner, cfg, hash)
         .await
-        .map_err(|_| RuntimeError::Other("MCP sidecar handshake failed".into()))?;
+        .map_err(|error| {
+            // A peer that exited after spawn is distinct from a missing or
+            // modified program, an invalid RPC reply or a handshake timeout.
+            let reason = match error {
+                agistack_mcp::McpError::Disconnected(message)
+                    if message == "MCP connection closed" =>
+                {
+                    "MCP sidecar closed during handshake"
+                }
+                _ => "MCP sidecar handshake failed",
+            };
+            RuntimeError::Other(reason.into())
+        })?;
     if tools.is_empty() {
         return Ok(0);
     }
@@ -243,6 +256,7 @@ pub(super) async fn connect(
             manager,
             device_id,
             signed,
+            isolated_chrome,
         },
     )?;
     Ok(tools.len())

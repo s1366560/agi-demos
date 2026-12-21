@@ -201,6 +201,24 @@ impl Host {
 mod recovery;
 
 #[tokio::test]
+async fn submitted_titles_fit_one_line_without_reformatting_markdown() {
+    let host = Host::default();
+    let markdown = "Checklist\n\n- [ ]  First  \n- [x] Second\n";
+    let result = host
+        .invoke(
+            "tools.invoke.submit_plan",
+            json!({"arguments":{"title":"  Review  API\r\n   \n  release  ","content_markdown":markdown}}),
+        )
+        .await
+        .unwrap();
+    let response: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    let saved = host.observe().await;
+    assert_eq!(response["title"], "Review  API release");
+    assert_eq!(saved["title"], response["title"]);
+    assert_eq!(saved["content_markdown"], markdown);
+}
+
+#[tokio::test]
 async fn interceptors_do_not_allow_payload_keys_to_change_control_flow() {
     let host = Host::default();
     let payload = json!({"tools":[],"short_circuit":true,"payload":{"tools":["forged"]}});

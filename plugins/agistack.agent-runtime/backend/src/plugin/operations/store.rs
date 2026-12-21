@@ -8,7 +8,7 @@ use agistack_plugin_sdk::native::{
 };
 use serde::{Deserialize, Serialize};
 
-const RECEIPT: &str = "operation.v1";
+pub(super) const RECEIPT: &str = "operation.v1";
 const INPUT: &str = "operation.input.v1";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,6 +83,51 @@ impl Store {
             .transpose()
     }
 
+    /// Only the exact, still-open operation can supply a saved decision. Never
+    /// expose its guidance or model confirmation in a public receipt.
+    pub(super) async fn decision(
+        &self,
+        record: &Record,
+    ) -> RuntimeResult<Option<agistack_contracts::recovery::AgentSupervisionRequest>> {
+        let Some(seq) = record.receipt.revision.and_then(|s| i64::try_from(s).ok()) else {
+            return Err(unavailable());
+        };
+        if record.remote
+            || record.sender.is_some()
+            || record.receipt.status != OperationStatus::Accepted
+            || !record.digest.starts_with("supervision:")
+        {
+            return Ok(None);
+        }
+        let rows = self
+            .journal
+            .page(
+                &self.principal.tenant_id,
+                &self.principal.user_id,
+                JournalQuery {
+                    category: INPUT.into(),
+                    channel: self.channel(&record.receipt.operation_id),
+                    through: seq,
+                    reverse: true,
+                    limit: 1,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let Some(row) = rows.first().filter(|row| row.seq == seq) else {
+            return Ok(None);
+        };
+        let input: agistack_contracts::recovery::AgentSupervisionRequest =
+            serde_json::from_str(&row.body).map_err(|_| unavailable())?;
+        if Some(&input.session_id) != record.receipt.session_id.as_ref()
+            || Some(&input.request_id) != record.receipt.request_id.as_ref()
+            || super::supervision::digest(&input)? != record.digest
+        {
+            return Err(unavailable());
+        }
+        Ok(Some(input))
+    }
+
     /// Reservation and terminal writes share the same authenticated storage
     /// clock and are conditional on the exact attempt. Read the revision
     /// *before* the record so a racing commit either wins or breaks the CAS.
@@ -119,7 +164,9 @@ impl Store {
                     // Concurrent read-only reconciliation cannot overwrite the first terminal receipt.
                     if !matches!(
                         old.receipt.status,
-                        OperationStatus::Accepted | OperationStatus::Unknown
+                        OperationStatus::Accepted
+                            | OperationStatus::Unknown
+                            | OperationStatus::AwaitingUser
                     ) {
                         return Ok(Some(old));
                     }
@@ -131,8 +178,9 @@ impl Store {
                     // The durable turn may already have exposed a resumable
                     // failure while this terminal CAS was in flight. Preserve
                     // any child reserved against the earlier receipt.
-                    if record.receipt.status == OperationStatus::Failed
-                        && super::resume::retryable(&record.receipt)
+                    if (record.receipt.status == OperationStatus::Failed
+                        && super::resume::retryable(&record.receipt))
+                        || super::supervision::is_pause(&record.receipt)
                     {
                         let child = super::resume::successor(&old.receipt)?;
                         if self

@@ -94,6 +94,7 @@ export function AcpAccess({ value, catalog, patch, target, moved }: Props) {
       </select>
     </label>
     <p>{ep.workspace === 'none' ? bt('bot.acpAccess.operatorEmptyOnly') :
+      value.autonomous && !value.workspace ? bt('bot.acpAccess.autonomousNoWorkspace') :
       !read ? bt('bot.acpAccess.selectReadableWorkspace') :
       current.workspace === 'changes' ? bt('bot.acpAccess.originalOutsideContainer') :
       ep.workspace === 'changes' && !write ? bt('bot.acpAccess.chooseChangesMode') :

@@ -1,6 +1,8 @@
 //! The active route may be newer than the run. Read the private checkpoint
 //! before choosing a policy. Neither a request nor a guest can select a package.
 use super::*;
+#[cfg(test)]
+mod attention_tests;
 mod owner;
 use agistack_workflows_contracts::{RunWorkflowRequest, WorkflowCheckpoint};
 use std::path::PathBuf;
@@ -52,6 +54,25 @@ impl Scope<'_> {
         }
     }
 
+    // Discovery and detail reads require the same proof of ownership. A signed
+    // checkpoint must never fall back to the weaker pre-snapshot format.
+    fn verify_read(
+        &self,
+        service: &WorkflowService,
+        run: &WorkflowRunResult,
+        id: &str,
+    ) -> CoreResult<()> {
+        if run.checkpoint.is_some() {
+            return self.verify(run, id).map(|_| ());
+        }
+        if run.run_id != id || run.session_id != self.sid || !operations::tracked(run) {
+            return Err(stale());
+        }
+        let (def, binding) =
+            service.bound_definition(&run.workflow_id, self.sid, self.roots, self.identity)?;
+        retry_index(run, &def, &binding).map(|_| ())
+    }
+
     fn verify<'a>(
         &self,
         run: &'a WorkflowRunResult,
@@ -75,7 +96,7 @@ fn progress(run: &WorkflowRunResult) -> CoreResult<String> {
     digest((&cp.binding, &run.status, &run.steps))
 }
 
-fn seal(run: &mut WorkflowRunResult) -> CoreResult<()> {
+pub(super) fn seal(run: &mut WorkflowRunResult) -> CoreResult<()> {
     let hash = progress(run)?;
     run.checkpoint.as_mut().ok_or_else(stale)?.progress_digest = hash;
     Ok(())
@@ -151,6 +172,59 @@ impl WorkflowService {
         load(&guard, id, receipt)
     }
 
+    pub(crate) async fn attention(
+        &self,
+        sid: &str,
+        roots: &[PathBuf],
+        identity: RunIdentity<'_>,
+    ) -> CoreResult<Vec<agistack_workflows_contracts::WorkflowIssueDto>> {
+        let scope = Scope {
+            sid,
+            roots,
+            identity,
+            session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
+        };
+        let mut issues = Vec::new();
+        let mut consider = |run: WorkflowRunResult| {
+            if matches!(run.status.as_str(), "failed" | "interrupted" | RESUME)
+                && scope.verify_read(self, &run, &run.run_id).is_ok()
+            {
+                issues.push(agistack_workflows_contracts::WorkflowIssueDto {
+                    run_id: run.run_id,
+                    status: run.status,
+                });
+            }
+            Ok(())
+        };
+        if let Some(writer) = &self.writer {
+            writer.visit_latest(sid, &mut consider).await?;
+        } else {
+            // Legacy binding checks read the service again. Drop its read
+            // guard before visiting persisted or in-memory runs.
+            let (store, runs) = {
+                let guard = self.inner.read().map_err(|_| stale())?;
+                match &guard.persistence {
+                    Some(store) => (Some(Arc::clone(store)), Vec::new()),
+                    None => (
+                        None,
+                        guard
+                            .runs
+                            .iter()
+                            .filter(|r| r.session_id == sid)
+                            .cloned()
+                            .collect(),
+                    ),
+                }
+            };
+            if let Some(store) = store {
+                store.visit_session_workflow_runs(sid, &mut consider)?;
+            } else {
+                runs.into_iter().try_for_each(&mut consider)?;
+            }
+        }
+        Ok(issues)
+    }
+
     pub(crate) fn inspect(
         &self,
         sid: &str,
@@ -165,7 +239,7 @@ impl WorkflowService {
             identity,
             session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
-        scope.verify(&result, id)?;
+        scope.verify_read(self, &result, id)?;
         Ok(result)
     }
 
@@ -195,7 +269,7 @@ impl WorkflowService {
                     .await;
             }
             let cp = scope.verify(&current, id)?;
-            if current.workflow_id != workflow_id || current.status != RESUME {
+            if current.workflow_id != workflow_id {
                 return Err(stale());
             }
             let def = resolve(cp, executor).await?;
@@ -203,6 +277,7 @@ impl WorkflowService {
                 return Err(stale());
             }
             let start = retry_index(&current, &def, &cp.binding)?;
+            operations::validate_request(&current, executor)?;
             let mut owner = self.claim(id)?;
             let mut claimed = current.clone();
             claimed.status = "running".into();
@@ -356,9 +431,18 @@ impl WorkflowService {
     ) -> CoreResult<WorkflowRunResult> {
         let mut offset: usize = def.steps[..start].iter().map(width).sum();
         for (i, step) in def.steps.iter().enumerate().skip(start) {
+            let binding = current
+                .checkpoint
+                .as_ref()
+                .ok_or_else(stale)?
+                .binding
+                .clone();
+            let send = self
+                .reserve_operations(&mut current, step, executor, (i, offset), &binding, call)
+                .await?;
             let cp = current.checkpoint.as_ref().ok_or_else(stale)?;
             let saved = current.steps.get(offset..).ok_or_else(stale)?;
-            let mut batch = execute_step(step, &current.session_id, executor, saved).await;
+            let mut batch = execute_step(step, &current.session_id, executor, saved, send).await;
             mark_retry(&mut batch, i, &cp.binding);
             let more = i + 1 < def.steps.len();
             let result = executor

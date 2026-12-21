@@ -14,6 +14,7 @@ import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/genera
 
 import {
   applyStreamFrame,
+  discardedSteerId,
   extractUserEventTexts,
   isHumanUserMessage,
   mergeOlderEvents,
@@ -74,11 +75,31 @@ export function getSessionStoreResetEpoch(): number {
   return storeResetEpoch;
 }
 
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 const consumeMatchingPendingInput = (
   pendingList: readonly PendingUserInput[],
   event: SessionEventDto,
-): PendingUserInput[] =>
-  consumePendingInput(pendingList, event, isHumanUserMessage, extractUserEventTexts, unwrapEventData);
+): PendingUserInput[] => {
+  const discarded = discardedSteerId(event);
+  if (discarded) {
+    return pendingList.filter(
+      (item) => item.placement !== 'steering' || item.operationId !== discarded,
+    );
+  }
+  return consumePendingInput(
+    pendingList,
+    event,
+    isHumanUserMessage,
+    extractUserEventTexts,
+    unwrapEventData,
+  );
+};
 
 export interface SessionStoreState {
   health: HealthResponse | null;
@@ -258,54 +279,26 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   removeSessionLocal: (sessionId) =>
     set((s) => {
       const nextSessions = s.sessions.filter((id) => id !== sessionId);
-      const nextSummaries = { ...s.sessionSummaries };
-      delete nextSummaries[sessionId];
-      const presetOverrides = { ...s.presetOverrides };
-      delete presetOverrides[sessionId];
-      const nextEvents = { ...s.eventsBySession };
-      delete nextEvents[sessionId];
-      const nextHasMore = { ...s.hasMoreEventsBySession };
-      delete nextHasMore[sessionId];
-      const nextOldest = { ...s.oldestEventSeqBySession };
-      delete nextOldest[sessionId];
-      const nextLoadingOlder = { ...s.loadingOlderEventsBySession };
-      delete nextLoadingOlder[sessionId];
-      const nextSnaps = { ...s.snapshotsBySession };
-      delete nextSnaps[sessionId];
-      const nextApprovals = { ...s.approvalsBySession };
-      delete nextApprovals[sessionId];
-      const nextResolving = { ...s.resolvingApprovalsBySession };
-      delete nextResolving[sessionId];
-      const nextAttachments = { ...s.attachmentsBySession };
-      delete nextAttachments[sessionId];
-      const nextStreaming = { ...s.streamingBySession };
-      delete nextStreaming[sessionId];
-      const nextPending = { ...s.pendingInputsBySession };
-      delete nextPending[sessionId];
-      const nextErrors = { ...s.errorsBySession };
-      delete nextErrors[sessionId];
-      const nextStatuses = { ...s.sessionStatusById };
-      delete nextStatuses[sessionId];
-      const nextOrder = s.cachedSessionOrder.filter((id) => id !== sessionId);
+      const nextErrors = omitKey(s.errorsBySession, sessionId);
       const nextActive =
         s.activeSessionId === sessionId ? (nextSessions[0] ?? null) : s.activeSessionId;
       return {
         sessions: nextSessions,
-        presetOverrides,
-        sessionSummaries: nextSummaries,
-        eventsBySession: nextEvents,
-        hasMoreEventsBySession: nextHasMore,
-        oldestEventSeqBySession: nextOldest,
-        loadingOlderEventsBySession: nextLoadingOlder,
-        snapshotsBySession: nextSnaps,
-        approvalsBySession: nextApprovals,
-        resolvingApprovalsBySession: nextResolving,
-        attachmentsBySession: nextAttachments,
-        streamingBySession: nextStreaming,
-        pendingInputsBySession: nextPending,
-        cachedSessionOrder: nextOrder,
+        presetOverrides: omitKey(s.presetOverrides, sessionId),
+        sessionSummaries: omitKey(s.sessionSummaries, sessionId),
+        eventsBySession: omitKey(s.eventsBySession, sessionId),
+        hasMoreEventsBySession: omitKey(s.hasMoreEventsBySession, sessionId),
+        oldestEventSeqBySession: omitKey(s.oldestEventSeqBySession, sessionId),
+        loadingOlderEventsBySession: omitKey(s.loadingOlderEventsBySession, sessionId),
+        snapshotsBySession: omitKey(s.snapshotsBySession, sessionId),
+        approvalsBySession: omitKey(s.approvalsBySession, sessionId),
+        resolvingApprovalsBySession: omitKey(s.resolvingApprovalsBySession, sessionId),
+        attachmentsBySession: omitKey(s.attachmentsBySession, sessionId),
+        streamingBySession: omitKey(s.streamingBySession, sessionId),
+        pendingInputsBySession: omitKey(s.pendingInputsBySession, sessionId),
+        cachedSessionOrder: s.cachedSessionOrder.filter((id) => id !== sessionId),
         errorsBySession: nextErrors,
-        sessionStatusById: nextStatuses,
+        sessionStatusById: omitKey(s.sessionStatusById, sessionId),
         activeSessionId: nextActive,
         lastError: nextActive ? (nextErrors[nextActive] ?? null) : null,
       };
@@ -601,7 +594,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
           let nextPending = s.pendingInputsBySession;
           const pendingList = s.pendingInputsBySession[session_id];
-          if (pendingList && pendingList.length > 0 && isHumanUserMessage(event)) {
+          if (pendingList && pendingList.length > 0) {
             const remaining = consumeMatchingPendingInput(pendingList, event);
             if (remaining !== pendingList) {
               nextPending = { ...s.pendingInputsBySession };

@@ -159,8 +159,7 @@ impl HostEventBus {
         envelope: EventEnvelope,
         terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
     ) -> RuntimeResult<Value> {
-        self.run_intercept_inner(scope, envelope, terminal, false)
-            .await
+        Box::pin(self.run_intercept_inner(scope, envelope, terminal, false)).await
     }
 
     /// Run a waterfall interception chain with per-interceptor fault isolation:
@@ -172,8 +171,7 @@ impl HostEventBus {
         envelope: EventEnvelope,
         terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
     ) -> RuntimeResult<Value> {
-        self.run_intercept_inner(scope, envelope, terminal, true)
-            .await
+        Box::pin(self.run_intercept_inner(scope, envelope, terminal, true)).await
     }
 
     async fn run_intercept_inner(

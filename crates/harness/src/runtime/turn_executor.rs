@@ -18,7 +18,7 @@ use agistack_core::agent::loop_driver::{
 use agistack_core::agent::projections::enqueue_session_input;
 use agistack_core::agent::session::{
     ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
-    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp,
+    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp, TurnEndReason,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_runtime::PrincipalContext;
@@ -34,7 +34,7 @@ use crate::runtime::durable_inbox::{
 };
 use crate::runtime::prompt_assembler::SystemPromptAssembler;
 use crate::runtime::step_hooks::{
-    BroadcastLoopHook, DynamicCompositeToolHost, DynamicEventBusToolStepProvider,
+    BroadcastLoopHook, DynamicCompositeToolHost, DynamicEventBusToolStepProvider, PreStepContext,
 };
 use crate::runtime::subagent_storage::WeakHarnessSubagentRunner;
 use crate::runtime::HarnessRuntime;
@@ -123,21 +123,28 @@ impl HarnessRuntime {
         let header_workspace_root = header.as_ref().and_then(|h| h.workspace_root.as_deref());
         let workspace_binding = header.as_ref().and_then(|h| h.workspace_binding.as_ref());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
-        let selected = self.turn_model()?;
         let (turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
             .await?;
         if let Some(guard) = &turn_lease {
             guard.cancel_on_loss(cancel);
         }
-        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = async {
-            let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
+        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = crate::event_bridge::with_turn_visibility(header.as_ref(), async {
+        let selected = self.turn_model()?;
+        let model_binding = operation.as_ref().and_then(|_|selected.supervision_target()).map(|t|t.binding);
+        if let Some(i) = resume.as_ref().and_then(|cp| cp.intervention.as_ref()) {
+            if selected.supervisor.is_none() || Some(&i.binding) != model_binding.as_ref() {
+                return Err(CoreError::Storage("supervision target changed".into()));
+            }
+        }
+        let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let preset = preset_id
+        let mut preset = preset_id
             .and_then(|id| self.presets().get(id))
             .or_else(|| self.presets().get(&self.config.default_preset_id))
             .cloned()
             .unwrap_or_else(AgentPreset::fallback_default);
+        preset.can_spawn &= !workspace_binding.is_some_and(|b| b.is_no_workspace());
         let effective_max_spawn_depth = preset.max_spawn_depth.min(self.config.max_subagent_depth);
         if let Ok(mut policy) = slot.active_spawn_policy.lock() {
             *policy = Some(ActiveSpawnPolicy {
@@ -148,6 +155,11 @@ impl HarnessRuntime {
         }
 
         let mut session = self.load_session(session_id).await?;
+        // A different host may have committed a pause between the local
+        // wakeup check and acquisition of this session's write lease.
+        if !enqueue_user_prompt && resume.is_none() && super::SupervisionPause::blocks_idle_wakeup(&session) {
+            return Err(CoreError::Checkpoint("SUPERVISOR_DECISION_REQUIRED".into()));
+        }
         let pinned = session.fold_workspace_root(header_workspace_root);
         let roots = self.resolve_turn_workspace(&session_tenant_id, pinned, workspace_binding).await?;
         let effective_workspace_root = roots.first().map(|p| p.to_string_lossy().into_owned());
@@ -162,6 +174,7 @@ impl HarnessRuntime {
             .map_or(preset.max_iterations, |m| preset.max_iterations.min(m))
             .min(self.config.max_steps_per_turn);
         let identity = operation.as_ref().map(|f| f.message_id);
+        let operation_attempt = operation.as_ref().and_then(|f| f.operation_attempt);
         let policy_digest = if identity.is_some() {
             let data = serde_json::to_string(&(&roots, workspace_binding, &preset))
                 .map_err(|_| CoreError::Storage("invalid checkpoint policy".into()))?;
@@ -171,6 +184,7 @@ impl HarnessRuntime {
             let current = self.verify_session_tenant(session_id, &session_tenant_id).await?;
             max_steps = max_steps.min(cp.remaining_steps(&session, &policy_digest, &current, operation.as_ref(), cancel)?);
         }
+        self.fs_observations.set_session_tenant(session_id, &session_tenant_id);
         self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
         self.fs_observations.set_session_workspaces(session_id, roots.clone());
         if let Some(cp)=&resume {
@@ -232,6 +246,7 @@ impl HarnessRuntime {
         }
 
         if enqueue_user_prompt {
+            super::SupervisionPause::discard_paused_steering(&mut session, now_ms)?;
             slot.inbox.live.open(operation.as_ref(), cancel);
             let user_blocks = self.build_user_content_blocks(session_id, prompt, attachment_ids)?;
             enqueue_session_input(
@@ -303,13 +318,22 @@ impl HarnessRuntime {
             roots, harness:self.self_weak.read().map(|h|h.clone()).unwrap_or_default(),
         };
         let host_slot = Arc::new(DynamicCompositeToolHost::new(initial_composite, None, upgrade));
+        let workspace_binding_arc = workspace_binding.cloned().map(Arc::new);
+        let pre_step_ctx = PreStepContext {
+            workspace_root: effective_workspace_root.clone(),
+            workspace_snapshot: workspace_snapshot.clone(),
+            workspace_binding: workspace_binding_arc.clone(),
+            preset_id: preset.id.clone(),
+            allowed_skills: preset.allowed_skills.clone(),
+            excluded_skills: preset.excluded_skills.clone(),
+        };
         let tool_step_provider = DynamicEventBusToolStepProvider {
             session_id: session_id.to_string(),
             session_tenant_id,
             tool_principal: tool_principal.clone(),
             effective_workspace_root,
             workspace_snapshot,
-            workspace_binding: workspace_binding.cloned().map(Arc::new),
+            workspace_binding: workspace_binding_arc,
             can_spawn_subagents: preset.can_spawn && depth < effective_max_spawn_depth,
             allowed_patterns,
             concurrency_safe_tools: self.config.concurrency_safe_tools.clone(),
@@ -383,6 +407,7 @@ impl HarnessRuntime {
             session_id: session_id.to_string(),
             tenant_id: broadcast_tenant.clone(),
             tool_principal,
+            pre_step_ctx,
             tx: self.events_tx.clone(),
             journal: journal.clone(),
             broadcasted_len: Arc::clone(&broadcasted_len),
@@ -418,8 +443,13 @@ impl HarnessRuntime {
             }));
             session.append(SessionEventPayload::PluginCustom{
                 plugin_id:agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID.into(),event_type:"operation.bound.v1".into(),
-                payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent})
+                payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent,
+                    "operation_attempt":operation_attempt,
+                    "model_binding":model_binding})
             },now_ms,None,vec![],"harness-v2",true)?;
+            if let Some(i)=resume.as_ref().and_then(|cp|cp.intervention.as_ref()) {
+                i.record(&mut session,turn,now_ms)?;
+            }
         }
 
         let driver = AgentLoopDriver {
@@ -496,6 +526,11 @@ impl HarnessRuntime {
                 break;
             }
 
+            if turn_res.as_ref().is_ok_and(|r| matches!(r.reason, TurnEndReason::Aborted | TurnEndReason::MaxSteps)) {
+                let end_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                super::SupervisionPause::discard_paused_steering(&mut session, end_ms)?;
+            }
+
             let already_persisted = if !flushed_first {
                 journal.persisted_len()
             } else {
@@ -558,7 +593,7 @@ impl HarnessRuntime {
 
         requeue_guard.disarm();
         Ok((turn_res, post_turn_next_step))
-        }
+        })
         .await;
         if let Some(guard) = turn_lease {
             guard.release().await;
@@ -742,51 +777,5 @@ impl HarnessRuntime {
             }
         }
         Ok(())
-    }
-
-    fn build_user_content_blocks(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        attachment_ids: &[String],
-    ) -> CoreResult<Vec<ContentBlock>> {
-        let mut user_blocks = Vec::new();
-        if !prompt.is_empty() || attachment_ids.is_empty() {
-            user_blocks.push(ContentBlock::Text {
-                text: prompt.to_string(),
-            });
-        }
-        if let Some(store) = &self.attachments {
-            for att_id in attachment_ids {
-                if let Some((meta, bytes)) = store.read_bytes(att_id)? {
-                    if meta.session_id != session_id {
-                        continue;
-                    }
-                    if meta.mime_type.starts_with("image/") {
-                        user_blocks.push(ContentBlock::ImageRef {
-                            media_id: meta.id,
-                            mime_type: meta.mime_type,
-                            offloaded: false,
-                        });
-                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
-                        let preview: String = text.chars().take(16_384).collect();
-                        user_blocks.push(ContentBlock::Text {
-                            text: format!(
-                                "[Attachment {} ({}, {} bytes)]\n{}",
-                                meta.filename, meta.mime_type, meta.byte_size, preview
-                            ),
-                        });
-                    } else {
-                        user_blocks.push(ContentBlock::Text {
-                            text: format!(
-                                "[Binary Attachment {} ({}, {} bytes, id={})]",
-                                meta.filename, meta.mime_type, meta.byte_size, meta.id
-                            ),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(user_blocks)
     }
 }

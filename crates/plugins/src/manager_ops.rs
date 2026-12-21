@@ -125,22 +125,41 @@ impl PluginManager {
         }
 
         if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
-            let bytes =
-                crate::download_remote_archive(&remote.url, remote.expected_sha256.as_deref())
-                    .await?;
-            let dir = self
-                .profile_dir
-                .join("staging")
-                .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
-            let _guard = TempDirCleanup::new(dir.clone());
-            let dest = dir.clone();
-            let portable = remote.requires_portable_package();
-            tokio::task::spawn_blocking(move || agipkg::extract(&bytes, &dest, portable))
-                .await
-                .map_err(|_| "archive inspection failed")??;
-            return self.inspect_directory(&dir, None, Some(&remote)).await;
+            return self.inspect_remote(&remote, false).await;
         }
         Err("plugin or package path not found".into())
+    }
+
+    pub(crate) async fn inspect_remote(
+        &self,
+        remote: &crate::ResolvedRemotePackage,
+        batch: bool,
+    ) -> Result<PluginInspectResult, String> {
+        let bytes = match batch.then(|| self.reviewed_archives.take(remote)).flatten() {
+            Some(bytes) => bytes,
+            None => {
+                crate::download_remote_archive(&remote.url, remote.expected_sha256.as_deref())
+                    .await?
+            }
+        };
+        let dir = self
+            .profile_dir
+            .join("staging")
+            .join(format!("inspect-{}", uuid::Uuid::new_v4().simple()));
+        let _guard = TempDirCleanup::new(dir.clone());
+        let dest = dir.clone();
+        let portable = remote.requires_portable_package();
+        let bytes = tokio::task::spawn_blocking(move || {
+            agipkg::extract(&bytes, &dest, portable)?;
+            Ok::<_, String>(bytes)
+        })
+        .await
+        .map_err(|_| "archive inspection failed")??;
+        let report = self.inspect_directory(&dir, None, Some(remote)).await?;
+        if batch && report.update_review.is_some() {
+            self.reviewed_archives.remember(remote, bytes);
+        }
+        Ok(report)
     }
 
     pub(crate) async fn inspect_directory(
@@ -166,6 +185,7 @@ impl PluginManager {
         result.requires_publisher_trust = self.requires_publisher_trust(&trust, remote);
         let binding = trust.binding(dir)?;
         if result.installed && result.entries_valid {
+            result.update_review = self.update_review(&manifest, &trust, &binding).ok();
             result.ui_module_migration = self.ui_module_migration(&manifest, &trust, &binding);
             result.session_document_migration =
                 self.session_document_migration(&manifest, &trust, &binding);
@@ -214,6 +234,7 @@ impl PluginManager {
             (Vec::new(), Vec::new())
         };
         PluginInspectResult {
+            update_review: None,
             session_document_migration: None,
             ui_module_migration: None,
             trusted: false,

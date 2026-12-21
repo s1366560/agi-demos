@@ -10,6 +10,7 @@ import {
   type TimelineTurn,
 } from './timelineExtractors';
 import {
+  settledInboxMessageId,
   unwrapPayloadData,
   type TimelineBuilderState,
 } from './timelineTurnBuilder';
@@ -28,7 +29,7 @@ export interface SealedTurnEntry {
   readonly toolCallIds: ReadonlySet<string>;
   readonly attachedCardIds: ReadonlySet<string>;
   readonly resolvedCallIds: ReadonlySet<string>;
-  readonly committedMessageIds: ReadonlySet<string>;
+  readonly settledMessageIds: ReadonlySet<string>;
   readonly uncommittedInboxMessageIds: ReadonlySet<string>;
   readonly stepStartEntries: ReadonlyArray<readonly [string, number]>;
   readonly snapshotCardSignature: string;
@@ -209,29 +210,28 @@ function extractRangeEventMetadata(
   events: readonly SessionEventDto[],
   startIdx: number,
   endIdx: number,
-  committedMessageIds: ReadonlySet<string>,
+  settledMessageIds: ReadonlySet<string>,
 ): {
-  committedIds: Set<string>;
+  settledIds: Set<string>;
   uncommittedInboxIds: Set<string>;
   stepStartEntries: Array<readonly [string, number]>;
 } {
-  const committedIds = new Set<string>();
+  const settledIds = new Set<string>();
   const uncommittedInboxIds = new Set<string>();
   const stepStartEntries: Array<readonly [string, number]> = [];
   for (let i = startIdx; i < endIdx; i += 1) {
     const ev = events[i];
     const data = unwrapPayloadData(ev);
-    if (ev.event_type === 'user_message') {
-      if (typeof data.message_id === 'string' && data.message_id) {
-        committedIds.add(data.message_id);
-      }
+    const mid = settledInboxMessageId(ev);
+    if (mid) {
+      settledIds.add(mid);
     } else if (ev.event_type === 'inbox_spliced') {
       if (data.target === 'next_turn') continue;
       const inserted = Array.isArray(data.inserted) ? data.inserted : [];
       for (const item of inserted) {
         if (!item || typeof item !== 'object') continue;
         const mid = (item as Record<string, unknown>).message_id;
-        if (typeof mid === 'string' && mid && !committedMessageIds.has(mid)) {
+        if (typeof mid === 'string' && mid && !settledMessageIds.has(mid)) {
           uncommittedInboxIds.add(mid);
         }
       }
@@ -243,7 +243,7 @@ function extractRangeEventMetadata(
       }
     }
   }
-  return { committedIds, uncommittedInboxIds, stepStartEntries };
+  return { settledIds, uncommittedInboxIds, stepStartEntries };
 }
 
 export function runTrackedEventLoop(
@@ -348,11 +348,11 @@ export function createSealedEntry(
     }
   }
   const resolvedCallIds = collectTurnResolvedCallIds(range.turn);
-  const { committedIds, uncommittedInboxIds, stepStartEntries } = extractRangeEventMetadata(
+  const { settledIds, uncommittedInboxIds, stepStartEntries } = extractRangeEventMetadata(
     events,
     range.startIdx,
     range.endIdx,
-    state.committedMessageIds,
+    state.settledMessageIds,
   );
   const snapshotCardSignature = computeTurnSnapshotSignature(
     toolCallIds,
@@ -376,7 +376,7 @@ export function createSealedEntry(
     toolCallIds,
     attachedCardIds,
     resolvedCallIds,
-    committedMessageIds: committedIds,
+    settledMessageIds: settledIds,
     uncommittedInboxMessageIds: uncommittedInboxIds,
     stepStartEntries,
     snapshotCardSignature,
@@ -437,14 +437,11 @@ export function previousEventsPreserved(
   return true;
 }
 
-export function collectAllCommittedIds(events: readonly SessionEventDto[]): Set<string> {
+export function collectAllSettledIds(events: readonly SessionEventDto[]): Set<string> {
   const ids = new Set<string>();
   for (let i = 0; i < events.length; i += 1) {
-    if (events[i].event_type !== 'user_message') continue;
-    const data = unwrapPayloadData(events[i]);
-    if (typeof data.message_id === 'string' && data.message_id) {
-      ids.add(data.message_id);
-    }
+    const mid = settledInboxMessageId(events[i]);
+    if (mid) ids.add(mid);
   }
   return ids;
 }

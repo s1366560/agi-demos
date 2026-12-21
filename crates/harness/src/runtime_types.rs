@@ -91,7 +91,7 @@ impl Default for HarnessConfig {
             max_subagent_depth: agistack_core::agent::subagent::SubagentTree::DEFAULT_MAX_DEPTH,
             max_cached_slots: DEFAULT_MAX_CACHED_SLOTS,
             slot_idle_ttl_secs: DEFAULT_SLOT_IDLE_TTL_SECS,
-            compaction: CompactionPolicy::default(),
+            compaction: CompactionPolicy::default().with_tool_inline_limit("skill", 16_384),
             use_llm_compaction_summarizer: true,
             concurrency_safe_tools: vec![
                 "read".into(),
@@ -108,8 +108,7 @@ impl Default for HarnessConfig {
                 "memory_search".into(),
                 "graph_query".into(),
                 "todo_read".into(),
-                "load_skill".into(),
-                "read_skill_resource".into(),
+                "skill".into(),
                 "session_search".into(),
                 "plugin_market".into(),
                 "runtime_inspect".into(),

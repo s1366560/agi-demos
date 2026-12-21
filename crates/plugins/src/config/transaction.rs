@@ -2,12 +2,15 @@
 //! lock spans Vault recovery, activation, publication and compensation across
 //! managers, including while atomic rename changes the patch's inode.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::RwLockWriteGuard;
 
 use crate::config::commit::RECOVERY_PENDING;
 use crate::config::patch::ProfilePatchFile;
+use crate::fiber_bridge::InstalledPackageState;
 use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 use crate::InstalledVersionsLedger;
@@ -188,6 +191,31 @@ impl PluginManager {
         scan: bool,
     ) -> Result<(ProfileLock, tokio::sync::MutexGuard<'_, ()>), String> {
         let local = self.config_serial.lock().await;
+        let file = self.exclusive_profile(scan).await?;
+        Ok((file, local))
+    }
+
+    /// Reading the published pair can overlap a document commit. If recovery
+    /// can modify the profile, release the shared lock before taking the same
+    /// exclusive path as a lifecycle change, keeping the local mutex throughout.
+    pub(crate) async fn lock_release_read(
+        &self,
+    ) -> Result<(ProfileLock, tokio::sync::MutexGuard<'_, ()>), String> {
+        let local = self.config_serial.lock().await;
+        if let Some(profile) = self.shared_profile()? {
+            if !self
+                .policy_marker()
+                .try_exists()
+                .map_err(|_| RECOVERY_PENDING)?
+            {
+                return Ok((profile, local));
+            }
+        }
+        let file = self.exclusive_profile(false).await?;
+        Ok((file, local))
+    }
+
+    async fn exclusive_profile(&self, scan: bool) -> Result<ProfileLock, String> {
         let file = lock_file(&self.patch_path)?;
         // Resolve installed templates before validating a profile with extra rows.
         if scan {
@@ -196,7 +224,7 @@ impl PluginManager {
         self.check_profile_snapshot()?;
         self.recover_policy_change().await?;
         self.recover_row_removal().await?;
-        Ok((file, local))
+        Ok(file)
     }
 
     fn check_profile_snapshot(&self) -> Result<(), String> {
@@ -326,21 +354,27 @@ impl PluginManager {
         self.publish(tx, Some(&mut apply), None)
     }
 
-    pub(crate) fn publish_install_patch(
-        &self,
-        tx: PatchTransaction,
-        next: &InstalledVersionsLedger,
-    ) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(next).map_err(|_| SAVE_ERROR)?;
-        let mut save = || {
-            #[cfg(test)]
-            parallel_crash::interrupt(&self.profile_dir, "patch");
-            crate::agipkg::write_atomic(&self.ledger_path, &bytes)?;
-            #[cfg(test)]
-            parallel_crash::interrupt(&self.profile_dir, "ledger");
-            Ok(())
-        };
-        self.publish(tx, Some(&mut save), Some(&bytes))
+    /// Match the read order used by UI assembly, instance validation and
+    /// lease recovery. Never wait for a patch reader while holding a table
+    /// that the same reader may need to finish.
+    pub(crate) fn lock_install_publication(&self) -> Result<InstallPublication<'_>, String> {
+        // No new overview may select the old revision once publication starts.
+        self.retire_update_view();
+        let patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
+        let ledger = self
+            .ledger
+            .write()
+            .map_err(|_| "package ledger unavailable")?;
+        let packages = self
+            .packages
+            .write()
+            .map_err(|_| "package registry unavailable")?;
+        Ok(InstallPublication {
+            manager: self,
+            patch,
+            ledger,
+            packages,
+        })
     }
 
     fn publish(
@@ -350,6 +384,16 @@ impl PluginManager {
         install_ledger: Option<&[u8]>,
     ) -> Result<(), String> {
         let mut patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
+        self.publish_locked(&mut patch, tx, apply, install_ledger)
+    }
+
+    fn publish_locked(
+        &self,
+        patch: &mut ProfileState,
+        tx: PatchTransaction,
+        apply: Option<&mut dyn FnMut() -> Result<(), String>>,
+        install_ledger: Option<&[u8]>,
+    ) -> Result<(), String> {
         if patch.revision.checked_add(1) != Some(tx.next.revision)
             || ProfilePatchFile::read_bytes(&self.patch_path)? != patch.original
         {
@@ -397,6 +441,37 @@ impl PluginManager {
         }
         patch.current = tx.next;
         patch.original = Some(bytes);
+        Ok(())
+    }
+}
+
+/// Keep readers behind the same synchronous commit until the new release,
+/// package table and (for parallel installs) execution admission agree.
+pub(crate) struct InstallPublication<'a> {
+    manager: &'a PluginManager,
+    patch: RwLockWriteGuard<'a, ProfileState>,
+    pub(crate) ledger: RwLockWriteGuard<'a, InstalledVersionsLedger>,
+    pub(crate) packages: RwLockWriteGuard<'a, BTreeMap<String, InstalledPackageState>>,
+}
+
+impl InstallPublication<'_> {
+    pub(crate) fn publish(
+        &mut self,
+        tx: PatchTransaction,
+        next: InstalledVersionsLedger,
+    ) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|_| SAVE_ERROR)?;
+        let manager = self.manager;
+        let mut save = || {
+            #[cfg(test)]
+            parallel_crash::interrupt(&manager.profile_dir, "patch");
+            crate::agipkg::write_atomic(&manager.ledger_path, &bytes)?;
+            #[cfg(test)]
+            parallel_crash::interrupt(&manager.profile_dir, "ledger");
+            Ok(())
+        };
+        manager.publish_locked(&mut self.patch, tx, Some(&mut save), Some(&bytes))?;
+        *self.ledger = next;
         Ok(())
     }
 }

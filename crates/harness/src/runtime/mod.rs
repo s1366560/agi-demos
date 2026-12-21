@@ -15,7 +15,9 @@ pub mod approval_broker;
 pub mod dispatch;
 
 mod checkpoint;
+mod supervision_checkpoint;
 pub use checkpoint::{InputFence, ResumeCheckpoint};
+pub use supervision_checkpoint::{SupervisionIntervention, SupervisionPause};
 
 mod durable_hitl;
 pub mod durable_inbox;
@@ -227,6 +229,7 @@ impl HarnessRuntime {
     /// Attach the Host's [`HostEventBus`] for dynamic per-step tool discovery,
     /// `tools.pipeline` guards, `prompt.assemble` sections, and `agent.pre_step` admission.
     pub fn with_event_bus(mut self, bus: HostEventBus) -> Self {
+        self.fs_observations.set_event_bus(bus.clone());
         let inline_park_timeout = self
             .config
             .approval_inline_park_timeout_ms

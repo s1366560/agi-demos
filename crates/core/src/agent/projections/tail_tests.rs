@@ -359,3 +359,45 @@ fn claim_session_step_batch_coalesces_leading_subagent_settled_with_next_user_in
     assert_eq!(remaining.next_turn.len(), 1);
     assert_eq!(remaining.next_turn[0].message_id, "user-2");
 }
+
+#[test]
+fn paused_children_do_not_take_the_next_user_turn() {
+    let mut session = SessionLog::new("parent");
+    let notice = MessageSource::injected;
+    for (id, source) in [
+        ("sub-pause-v1:child-a", notice("runtime-subagent")),
+        ("sub-pause-v1:child-b", notice("runtime-subagent")),
+        ("op-new", MessageSource::User),
+        ("sub-pause-v1:untrusted", notice("another-producer")),
+        ("other-notice", notice("runtime-subagent")),
+        ("op-later", MessageSource::User),
+    ] {
+        enqueue_session_input(
+            &mut session,
+            InboxTarget::NextTurn,
+            QueuedInput {
+                message_id: id.into(),
+                source,
+                content: vec![],
+            },
+            1,
+        )
+        .unwrap();
+    }
+    for expected in [
+        vec!["sub-pause-v1:child-a", "sub-pause-v1:child-b", "op-new"],
+        vec!["sub-pause-v1:untrusted"],
+        vec!["other-notice"],
+        vec!["op-later"],
+    ] {
+        let batch = claim_session_step_batch(&mut session, true, 2).unwrap();
+        assert_eq!(
+            batch
+                .iter()
+                .map(|v| v.message_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert!(fold_session_inbox(&session).unwrap().next_turn.is_empty());
+}

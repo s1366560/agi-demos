@@ -111,6 +111,10 @@ impl AnthropicClient {
 
 #[async_trait]
 impl SurfaceModelPort for AnthropicClient {
+    fn supervision_binding(&self) -> Option<String> {
+        self.config.endpoint_binding(&self.messages_url())
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,

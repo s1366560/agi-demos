@@ -741,6 +741,7 @@ pub(crate) enum RemoteTurn<'a> {
     Query {
         operation_id: &'a str,
         task_id: &'a str,
+        include_final_text: bool,
     },
 }
 

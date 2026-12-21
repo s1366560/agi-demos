@@ -133,6 +133,27 @@ fn configuration_is_data_during_introduction() {
 }
 
 #[test]
+fn introduction_distinguishes_deferred_workspace_access_from_no_grants() {
+    let (_, mut job) = setup();
+    job.config.autonomous = Some(true);
+    job.config.workspace.clear();
+    job.config.tools.clear();
+    job.config.targets = vec!["bot:peer".into()];
+    let p = onboarding::introduction(&job);
+    let ctx: Value = serde_json::from_str(p["prompt"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        ctx["workspace_access"],
+        "select_authorized_project_on_demand"
+    );
+    assert!(ctx.get("granted_tools").is_none());
+    assert_eq!(ctx["granted_targets"], json!(["bot:peer"]));
+    assert!(!p["system"]
+        .as_str()
+        .unwrap()
+        .contains("missing connections"));
+}
+
+#[test]
 fn template_generation_survives_recovery_without_relabeling_legacy_jobs() {
     let (a, j) = setup();
     let p = a.prepare_context(&j, &[], String::new(), vec![]).unwrap();
@@ -157,6 +178,29 @@ fn template_generation_survives_recovery_without_relabeling_legacy_jobs() {
     assert!(a
         .prepare_context(&unsupported, &[], String::new(), vec![])
         .is_err());
+}
+
+#[test]
+fn autonomous_tool_approval_uses_the_task_binding_and_respects_external_guards() {
+    for (binding, guarded, expected) in [
+        ("owner", false, BotState::Running),
+        ("changed", false, BotState::WaitingApproval),
+        ("owner", true, BotState::WaitingApproval),
+    ] {
+        let (mut a, mut j) = setup();
+        let name = "mcp__service__send";
+        j.config.autonomous = Some(true);
+        j.config.tools = vec![name.into()];
+        a.bots.insert(j.config.id.clone(), j.config.clone());
+        j.config.preapproved = vec![name.into()];
+        j.approval_bindings = Some(BTreeMap::from([(name.into(), "owner".into())]));
+        j.context.guarded = guarded;
+        let proposal =
+            json!({"arguments":{"action":"tool","tool":name,"arguments":{"note":"test"}}});
+        a.decide(&mut j, proposal, &[json!({"name":name,"binding":binding})])
+            .unwrap();
+        assert_eq!(j.task.state, expected);
+    }
 }
 
 #[test]

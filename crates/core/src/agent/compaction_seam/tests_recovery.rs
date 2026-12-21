@@ -181,6 +181,7 @@ fn prefix_reusing_llm_summarizer_receives_system_prompt_and_tool_definitions() {
             target_tokens: 30,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 1024,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer,
@@ -236,6 +237,7 @@ fn failed_compaction_advances_journal_and_closes_turn_cleanly_without_seq_mismat
             target_tokens: 20,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 1024,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer: Arc::new(FailingSummarizer),
@@ -301,6 +303,7 @@ fn overflow_hook_falls_through_on_compaction_error_so_driver_closes_turn() {
             target_tokens: 5_000,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 1024,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer: Arc::new(FailingSummarizer),
@@ -394,6 +397,7 @@ fn proactive_before_model_compaction_error_completes_turn_cleanly_and_allows_for
             target_tokens: 20,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 1024,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer: Arc::new(FailingSummarizer),

@@ -82,7 +82,31 @@ Bot Agent 和桌面 ACP 委派还要求子任务收到桥推送并持久化心�
 
 Cloud 对本机能力单独验证。dev-workspace 两版都必须在预检阶段被拒绝。Browser 与 LSP 的在线替换分别因禁止本机 stdio 和缺少桌面工作区而拒绝，旧包和在途会话必须保持不变。另在停用这两个插件后切换和回退签名包，再启用时检查仍不能启动本机进程。Cloud 的 ACP 只检查端点过滤，CUA 检查系统权限边界，plugin-tools 检查已授权会话的工具目录。此类检查不代表已在云端执行本机操作。
 
-### Desktop 双版本组件同时挂载
+### Desktop 公网双版本同时挂载
+
+在具备图形会话的机器上运行 `make test-plugin-desktop-public`。可设置 `AGISTACK_DUAL_SCREENSHOTS` 指向空目录，保存各插件切换和回退时的同屏截图。请为公网下载预留时间。
+
+[公网验收](../../tests/e2e/lib/public_dual_packages.mjs)先验证官方索引、发布者、版本和压缩包 SHA-256，逐对解包，分别比较实际入口脚本和 Wasm 字节。临时 Desktop 配置从市场安装运行依赖。随后在同一个 Electron 主窗口中逐项首装 12 个旧版插件，按指定版本独立升级和回退。每次都核对市场来源、签名者、安装摘要、执行脚本和其他插件的状态。缺少指定版本、验签失败或任一侧内容相同时会终止。全程不导入临时发布者，不从本地安装插件。
+
+- [Bot 和计划](../../tests/e2e/lib/public_dual_bot_plan.mjs)对照决策请求、群聊和私聊、计划标题与清单进度、审批回执和单次续跑。
+- [数据与工作流](../../tests/e2e/lib/public_dual_records.mjs)对照记忆标题、平均回合、工作日调度、嵌套输入、就绪任务和技能文本。
+- [工具和交付物](../../tests/e2e/lib/public_dual_panels.mjs)检查应用排序、MCP 工具说明、在途响应和最新交付物。[工作区布局](../../tests/e2e/lib/desktop_dual_rightbar.mjs)检查同一面板宽度下的列数和可见工具计数。
+
+两种验收共用下述并排显示区域和连续性断言。公网验收直接执行正式包，模型、设备及 MCP 对端仍由本地测试控制。
+
+### Cloud 公网双版本同时挂载
+
+在安装了 Google Chrome 的机器上使用独立测试用 PostgreSQL 和本机 MinIO。[测试配置](../../tests/e2e/lib/plan_pg.mjs)从环境读取 `TEST_DATABASE_URL`、`AGISTACK_MINIO_FIXTURE_ENDPOINT`、`AGISTACK_MINIO_FIXTURE_ACCESS` 和 `AGISTACK_MINIO_FIXTURE_SECRET`。数据库需允许建表，MinIO 需允许创建临时桶。每轮使用独立项目和桶，服务保留写入的数据，勿指向生产环境。
+
+运行 `make test-plugin-cloud-public`。可设置 `AGISTACK_DUAL_SCREENSHOTS` 保存每个插件升级后的两列和回退后的三列截图。缺少存储配置时验收失败，显式选择 PostgreSQL，禁止降级到 SQLite。
+
+[Cloud 用例](../../tests/e2e/plugin_cloud_dual_mount.mjs)在空白配置启动一个宿主，使用与 Desktop 相同的 12 对公网正式签名包。管理 API 在线首装、升级和回退。[真实 Chrome](../../tests/e2e/lib/cloud_dual_chrome.mjs)登录并在同一页面获取、续订和释放各版本租约。测试并排区域保留原有组件，通过生产加载器执行签名客户端。两个在途回合、草稿、WebSocket、其他插件的权限和版本均受[共享断言](../../tests/e2e/lib/dual_mount.mjs)保护。模型使用受控本地服务。
+
+[存储检查](../../tests/e2e/lib/cloud_dual_storage.mjs)为每个插件新建会话，在升级前读取超过 32 KiB 的工作区文件，要求事件中仅含溢写预览。升级后从原 MinIO 对象搜索预览之外的随机标记，回退后按命中偏移读回该标记，两次都核对 PostgreSQL 会话中的原始引用。
+
+[Cloud 权限检查](../../tests/e2e/lib/cloud_dual_panels.mjs)覆盖原版、新版和回退后的 CUA 与 MCP。CUA 禁用系统输入和应用授权，两代都不会显示桌面授权统计。MCP 只提供 HTTP 与 WebSocket，拒绝本机 stdio 注册。两者均核对实际加载的脚本、界面状态和服务端拒绝结果，不向物理桌面发送操作，也不启动本地 MCP 服务。
+
+### Desktop 本地双版本组件同时挂载
 
 用 `make test-plugin-desktop-dual` 单独运行[逐项验收](../../tests/e2e/plugin_desktop_dual_mount.mjs)。需要工作区依赖、Wasm 编译目标、Electron、Python 3 和可用的图形会话。可选环境变量 `AGISTACK_DUAL_SCREENSHOTS` 指向空的截图目录。每个插件分别保存升级后的 A、B 同屏画面和回退后的 A、B、新 A 同屏画面。
 
@@ -94,7 +118,7 @@ Cloud 对本机能力单独验证。dev-workspace 两版都必须在预检阶段
 
 - [Bot 与计划](../../tests/e2e/lib/desktop_dual_bot_plan.mjs)验证在途群聊、私聊准入、三张实际审批卡片、重复回执和单次续跑。
 - [数据与工作流](../../tests/e2e/lib/desktop_dual_records.mjs)检查记忆、遥测、调度、工作流审批、团队任务和技能处理逻辑。
-- [工具与面板](../../tests/e2e/lib/desktop_dual_panels.mjs)验证 CUA 和 MCP 在途调用、交付物回读及右栏布局。正式 rightbar 包使用声明式运行时。为验证后端代码切换，两个临时版本都增加了相同的只读布局路由和注册权限，分别运行两种 Wasm 列数算法。此结果只适用于扩展测试包。
+- [工具与面板](../../tests/e2e/lib/desktop_dual_panels.mjs)验证 CUA 和 MCP 在途调用、交付物回读及右栏布局。从 0.3.0 开始，rightbar 使用正式 Wasm 包的只读布局路由计算列数。
 
 ## 复验
 

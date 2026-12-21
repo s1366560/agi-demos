@@ -97,7 +97,7 @@ export function Exchange({ target, tasks, bots, live, page, close, inspect, open
           {timeline.loading ? bt('bot.common.loading') : bt('bot.exchange.empty')}
         </div>}
         {timeline.messages.map(event => {
-          const body = legacyCheckpointNotice(event)
+          const body = event.type === 'task.failed' ? '' : legacyCheckpointNotice(event)
             ? bt('bot.exchange.checkpointSaved') : event.payload.text || event.payload.objective;
           return <article className="bot-exchange-line" key={event.message_id} tabIndex={-1}
             data-message-id={event.message_id} aria-current={target.messageId === event.message_id ? 'location' : undefined}>

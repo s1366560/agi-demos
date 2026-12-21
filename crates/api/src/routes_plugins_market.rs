@@ -1,7 +1,10 @@
 //! Plugin marketplace, updates, and trusted publisher HTTP handlers.
 
-use agistack_plugins::MarketSearchQuery;
-use agistack_runtime::{PrincipalContext, HOST_PERM_PLUGINS_INSPECT, HOST_PERM_PLUGINS_MANAGE};
+use agistack_plugins::{MarketSearchQuery, PluginUpdateReviewDto};
+use agistack_runtime::{
+    PrincipalContext, HOST_PERM_PERMISSIONS_MANAGE, HOST_PERM_PLUGINS_INSPECT,
+    HOST_PERM_PLUGINS_MANAGE,
+};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -12,7 +15,7 @@ use crate::contracts_plugins::{
     AddTrustedPublisherRequest, MarketIndexConfigDto, MarketIndexRefreshRequest,
     MarketIndexRefreshResultDto, MarketSearchResponseDto, MarketVersionDto,
     PluginBatchUpdateRequest, PluginReleaseDto, PluginTaskDto, PluginUpdateCandidateDto,
-    PluginUpdateRequestDto, TrustedPublisherDto,
+    PluginUpdatePreviewRequest, PluginUpdateRequestDto, TrustedPublisherDto,
 };
 use crate::routes_plugins::{bad_request, require_plugin_admin};
 use crate::state::ApiState;
@@ -27,10 +30,35 @@ pub(super) async fn update_plugin(
     let mut req = body.map(|Json(d)| d).unwrap_or_default();
     let migration = req.session_document_migration.take();
     let ui = req.ui_module_migration.take();
-    let task = state
-        .plugin_manager
-        .enqueue_update_with_review(&id, req.into(), migration, ui)
-        .map_err(bad_request)?;
+    if migration.is_some()
+        || ui.is_some()
+        || req
+            .approved_review
+            .as_ref()
+            .is_some_and(PluginUpdateReviewDto::requires_consent)
+    {
+        require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+    }
+    let task = if let Some(review) = req.approved_review.take() {
+        if migration.is_some()
+            || ui.is_some()
+            || id != review.plugin_id
+            || req.target_version.as_ref() != Some(&review.target_version)
+            || req.expected_sha256.as_ref() != Some(&review.expected_sha256)
+        {
+            return Err(bad_request(
+                "update does not match the reviewed release".into(),
+            ));
+        }
+        state
+            .plugin_manager
+            .enqueue_confirmed_update(&id, req.into(), review)
+    } else {
+        state
+            .plugin_manager
+            .enqueue_update_with_review(&id, req.into(), migration, ui)
+    }
+    .map_err(bad_request)?;
     Ok(Json(task.into()))
 }
 
@@ -50,18 +78,47 @@ pub(super) async fn check_plugin_updates(
     Ok(Json(updates.into_iter().map(Into::into).collect()))
 }
 
+pub(super) async fn preview_plugin_updates(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Json(req): Json<PluginUpdatePreviewRequest>,
+) -> Result<Json<Vec<PluginUpdateReviewDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    state
+        .plugin_manager
+        .preview_updates(req.plugin_ids)
+        .await
+        .map(Json)
+        .map_err(bad_request)
+}
+
 pub(super) async fn apply_plugin_updates(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
     body: Option<Json<PluginBatchUpdateRequest>>,
 ) -> Result<Json<Vec<PluginTaskDto>>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
-    let ids = body.and_then(|Json(req)| req.plugin_ids);
-    let tasks = state
-        .plugin_manager
-        .enqueue_batch_update(ids)
-        .await
-        .map_err(bad_request)?;
+    let req = body.map(|Json(req)| req).unwrap_or_default();
+    let tasks = if let Some(reviews) = req.reviewed_updates {
+        if req.plugin_ids.is_some() {
+            return Err(bad_request(
+                "select plugin_ids or reviewed_updates, not both".into(),
+            ));
+        }
+        if reviews.iter().any(PluginUpdateReviewDto::requires_consent) {
+            require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+        }
+        state
+            .plugin_manager
+            .enqueue_confirmed_updates(reviews)
+            .await
+    } else {
+        state
+            .plugin_manager
+            .enqueue_batch_update(req.plugin_ids)
+            .await
+    }
+    .map_err(bad_request)?;
     Ok(Json(tasks.into_iter().map(Into::into).collect()))
 }
 

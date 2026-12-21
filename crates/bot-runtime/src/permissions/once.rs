@@ -67,6 +67,7 @@ impl Job {
         }
         self.once_workspace = true;
         self.config.workspace = grant.workspace.clone();
+        self.task.workspace = Some(grant.workspace.clone());
         self.config.approval_mode = Some(BotApprovalMode::ReadOnly);
         self.config.tools = grant.bindings.keys().cloned().collect();
         self.config.preapproved.clear();

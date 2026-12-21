@@ -25,7 +25,7 @@ import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotModelOption } from '@agistack/bot-contracts/generated/BotModelOption';
 
-const bot = { ...draftBot(), id: 'host', name: 'Assistant' };
+const bot = { ...draftBot(), autonomous:false, id: 'host', name: 'Assistant' };
 function setup(snapshot: Partial<BotSnapshot>, firstUnconfirmed = false, models?: BotModelOption[]) {
   const data: BotSnapshot = { revision: 12, bots: [bot], rooms: [], tasks: [], messages: [], ...snapshot };
   const commands: BotControl[] = [];
@@ -50,7 +50,7 @@ function setup(snapshot: Partial<BotSnapshot>, firstUnconfirmed = false, models?
       case '/control':
         commands.push(input);
         return {ok: true};
-      case '/capabilities': return {root: '/project', tools: ['read', 'write', 'bash'], targets: ['agent:default'], models};
+      case '/capabilities': return {root: '/project', tools: ['read', 'write', 'bash'], targets: ['agent:default','agent:custom'], models};
       case '/directories?path=.': return ['notes'];
       case '/directories?path=notes': return [];
       case '/bots':
@@ -146,17 +146,18 @@ describe('Bot model selection', () => {
 });
 
 describe('Isolated Bot workspace', () => {
-  it('starts a private chat directly with no project or external grants', async () => {
+  it('defaults to autonomous execution without pinning a folder or copying grants', async () => {
     const {sdk,saved} = setup({bots:[]});
     render(<BotWorkspace sdk={sdk} host={{}} />);
     await screen.findByText('Create your first Bot');
     fireEvent.click(screen.getAllByRole('button', {name:'Create Bot'})[0]);
     const editor = within(screen.getByRole('dialog'));
     expect(editor.queryByLabelText('Bot model')).toBeNull();
+    expect(editor.getByRole('checkbox',{name:'Autonomous mode'})).toBeChecked();
     fireEvent.change(editor.getByLabelText('Bot name'), {target:{value:'Brief'}});
     fireEvent.change(editor.getByLabelText('Purpose (optional)'), {target:{value:'Summarize notes'}});
     fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
-    await waitFor(() => expect(saved[0]).toMatchObject({name:'Brief',description:'Summarize notes',
+    await waitFor(() => expect(saved[0]).toMatchObject({name:'Brief',autonomous:true,description:'Summarize notes',
       model:'',workspace:'',tools:[],targets:[],allow_network:false,approval_mode:'ask_before_action'}));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
@@ -238,10 +239,11 @@ describe('Isolated Bot workspace', () => {
     fireEvent.change(editor.getByLabelText('Bot name'), { target: { value: 'Research' } });
     fireEvent.click(editor.getByText('Workspace & permissions'));
     expect(editor.getByText('Workspace & permissions')).toHaveAttribute('aria-pressed','true');
+    fireEvent.click(editor.getByRole('checkbox',{name:'Autonomous mode'}));
     expect(editor.getByLabelText('Ask before action')).toBeChecked();
     expect(editor.getByLabelText('Automatic')).toBeDisabled();
     expect(editor.getAllByRole('radio')).toHaveLength(3);
-    expect(editor.queryByRole('checkbox')).toBeNull();
+    expect(editor.getByRole('checkbox',{name:'Autonomous mode'})).not.toBeChecked();
     expect(editor.queryByRole('searchbox')).toBeNull();
     await waitFor(() => expect(editor.getByText('Choose folder')).toBeEnabled());
     fireEvent.click(editor.getByText('Choose folder'));
@@ -317,7 +319,7 @@ describe('Bot timeline and management', () => {
     expect(await editor.findByLabelText('Purpose')).toHaveAccessibleDescription(/suggest a role, skills and connections/);
     expect(editor.getByLabelText('Role')).toHaveAccessibleDescription(/introduces itself.*responsibilities/);
     expect(editor.getByLabelText('Behavior instructions')).toHaveAccessibleDescription(
-      /handle tasks and review results.*Platform rules.*Tools and connections require separate permission/);
+      /handle tasks and review results.*Platform rules.*Agent and ACP connections require separate permission/);
     fireEvent.click(editor.getByText('Data analyst'));
     fireEvent.click(editor.getByText('Advanced'));
     expect(editor.getByLabelText('Introduce this Bot after creation')).toHaveAccessibleDescription(
@@ -357,7 +359,7 @@ describe('Bot timeline and management', () => {
     expect(editor.getByLabelText('Role')).toHaveValue('Reviewer');
     fireEvent.click(editor.getByText('Workspace & permissions'));
     expect(editor.queryByText(/agent:default|bash/)).toBeNull();
-    expect(editor.queryByRole('checkbox')).toBeNull();
+    expect(editor.getByRole('checkbox',{name:'Autonomous mode'})).toBeChecked();
     fireEvent.click(editor.getByText('Advanced'));
     fireEvent.click(editor.getByLabelText('Mute notifications'));
     fireEvent.click(editor.getByRole('button', {name:'Create Bot'}));
@@ -368,7 +370,9 @@ describe('Bot timeline and management', () => {
     fireEvent.click(await screen.findByRole('button', {name:'Connections'}));
     const connections = within(screen.getByRole('dialog', {name:'Bot settings'}));
     expect(await connections.findByText('Suggested')).toBeVisible();
-    expect(connections.getByRole('checkbox', {name:'agent:default'})).not.toBeChecked();
+    expect(connections.getByRole('checkbox', {name:'agent:default'})).toBeChecked();
+    expect(connections.getByRole('checkbox', {name:'agent:default'})).toBeDisabled();
+    expect(connections.getByRole('checkbox', {name:'agent:custom'})).not.toBeChecked();
     expect(connections.queryByRole('radio')).toBeNull();
   });
 
@@ -672,4 +676,123 @@ describe('Bot memory consent', () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1].remember).toBeUndefined();
   });
+});
+
+describe('Account task center', () => {
+  it('previews a formatted outcome on the next page and opens its full result', async () => {
+    const {sdk}=setup({tasks:Array.from({length:6},(_,index)=>task({
+      state:'completed',task_id:'closed-'+index,root_task_id:'closed-'+index,
+      objective:'Result '+index,updated_at:100-index,
+      result:index===5 ? 'Registration **14%**\n\n175 / 1250' : '',
+    }))});
+    render(<BotWorkspace sdk={sdk} host={{}}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Task center'}));
+    const center=within(screen.getByRole('region',{name:'Task center'}));
+    await center.findByText('Result 0');
+    expect(center.queryByText('Result 5')).toBeNull();
+    fireEvent.click(center.getByRole('button',{name:'Show more'}));
+    expect(center.getByText('Result 5')).toBeVisible();
+    expect(center.getByText('Registration 14%')).toBeVisible();
+    expect(center.queryByText(/175 \/ 1250/)).toBeNull();
+    fireEvent.click(center.getByText('Result 5'));
+    expect(await center.findByText('175 / 1250')).toBeVisible();
+  });
+
+  it('shows recent milestones without publishing raw payloads and restores the active tab on Escape', async () => {
+    const {sdk}=setup({tasks:[task({state:'running'})],messages:[
+      {...message,type:'task.accepted',audience:'activity'},
+      {...message,message_id:'internal',seq:2,type:'task.progress',audience:'agent',visible:false,
+        payload:{...message.payload,text:'Private assignment transcript'}},
+      {...message,message_id:'progress',seq:3,type:'task.progress',audience:'activity',visible:false},
+    ]});
+    render(<BotWorkspace sdk={sdk} host={{}}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Task center'}));
+    const center=within(screen.getByRole('region',{name:'Task center'}));
+    fireEvent.click(await center.findByText('Review'));
+    const timeline=within(center.getByRole('list',{name:'Recent activity'}));
+    expect(timeline.getAllByRole('listitem')).toHaveLength(2);
+    expect(timeline.getByText('Accepted')).toBeVisible();
+    expect(timeline.getByText('Progress')).toBeVisible();
+    expect(center.queryByText('Private assignment transcript')).toBeNull();
+    fireEvent.keyDown(document.activeElement!,{key:'Escape'});
+    expect(center.getByRole('button',{name:'Activity'})).toHaveFocus();
+  });
+
+  it('keeps activity reads separate from chat, preserves the draft and opens the originating conversation', async () => {
+    const source = task({task_id:'other', root_task_id:'other', bot_id:'research', target:'bot:research',
+      conversation_id:'bot:research', state:'waiting_input', revision:7, objective:'Check the portal', workspace:'/src/portal'});
+    const {sdk,commands,fetch} = setup({activity_reads:{}, tasks:[source],
+      bots:[bot,{...bot,id:'research',name:'Research'}]});
+    render(<BotWorkspace sdk={sdk} host={{}}/>);
+    const draft = await screen.findByRole('textbox');
+    fireEvent.change(draft,{target:{value:'My local draft'}});
+    expect(screen.queryByText('Check the portal')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Task center'}));
+    const center = within(await screen.findByRole('region',{name:'Task center'}));
+    expect(center.getByText('Check the portal')).toBeVisible();
+    expect(center.getByText(/portal/, {selector:'small'})).toBeVisible();
+    fireEvent.click(center.getByRole('button',{name:'Mark as read'}));
+    await waitFor(() => expect(commands).toEqual([{action:'read_activity',task_id:'other',expected_revision:7}]));
+    fireEvent.click(center.getByText('Check the portal'));
+    await act(async () => fireEvent.click(center.getByRole('button',{name:'View in chat'})));
+    expect(screen.getByRole('button',{name:'Research'})).toHaveAttribute('aria-current','true');
+    await act(async () => fireEvent.click(screen.getByRole('button',{name:'Assistant'})));
+    expect(screen.getByRole('textbox')).toHaveValue('My local draft');
+    expect(fetch.mock.calls.filter(([path]) => path === '/messages')).toHaveLength(0);
+  });
+
+  it('routes a follow-up to the owning Bot and only presents one root for a delegation', async () => {
+    const source = task({task_id:'other',root_task_id:'other',bot_id:'research',target:'bot:research',
+      conversation_id:'bot:research',state:'waiting_children',objective:'Review portal'});
+    const {sdk,sent} = setup({tasks:[source,{...source,parent_task_id:'other',task_id:'child',target:'bot:host',
+      bot_id:'host',state:'running',objective:'Inspect interface'}], bots:[bot,{...bot,id:'research',name:'Research'}]});
+    render(<BotWorkspace sdk={sdk} host={{}}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Task center'}));
+    const center = within(await screen.findByRole('region',{name:'Task center'}));
+    expect(await center.findAllByText('Review portal')).toHaveLength(1);
+    fireEvent.click(center.getByText('Review portal'));
+    fireEvent.click(center.getByRole('button',{name:'Follow up'}));
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input,{target:{value:'Update docs too'}});
+    fireEvent.click(screen.getByRole('button',{name:'Send message'}));
+    await waitFor(() => expect(sent[0]).toMatchObject({conversation_id:'bot:research',reply_to:'other'}));
+  });
+});
+
+it('shows the current mode in Manage and gives copies the same defaults as new Bots', async () => {
+  const {sdk,saved}=setup({bots:[{...bot,workspace:'legacy',memory:'Private note'},
+    {...draftBot(),id:'research',name:'Research'}]});
+  render(<BotWorkspace sdk={sdk} host={{}}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Manage Bots and groups'}));
+  const manager=within(screen.getByRole('dialog'));
+  expect(manager.getByRole('button',{name:/Research.*Autonomous mode/})).toBeVisible();
+  fireEvent.click(manager.getByRole('button',{name:/Assistant.*Custom permissions/}));
+  fireEvent.click(screen.getByRole('button',{name:'Duplicate'}));
+  const editor=within(screen.getByRole('dialog'));
+  expect(editor.getByRole('checkbox',{name:'Autonomous mode'})).toBeChecked();
+  fireEvent.click(editor.getByRole('button',{name:'Create Bot'}));
+  await waitFor(()=>expect(saved[0]).toMatchObject({name:'Assistant copy',autonomous:true,
+    workspace:'',memory:'',tools:[],targets:[],acp_grants:[]}));
+});
+
+it('discovers active peers dynamically without adding self, disabled or archived Bots or granting external agents', async () => {
+  const {sdk,sent} = setup({bots:[
+    {...bot, autonomous:true,targets:[]},
+    {...bot,id:'author',name:'Writer'},
+    {...bot,id:'stopped',name:'Unavailable',disabled:true},
+    {...bot,id:'old',name:'Archived',archived:true},
+  ]});
+  render(<BotWorkspace sdk={sdk} host={{}}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Connections'}));
+  const editor = within(screen.getByRole('dialog'));
+  expect(await editor.findByRole('checkbox',{name:'Writer'})).toBeChecked();
+  expect(editor.getByRole('checkbox',{name:'Writer'})).toBeDisabled();
+  expect(editor.queryByRole('checkbox',{name:/Unavailable|Archived|Assistant/})).toBeNull();
+  expect(await editor.findByRole('checkbox',{name:'agent:default'})).toBeChecked();
+  expect(editor.getByRole('checkbox',{name:'agent:default'})).toBeDisabled();
+  expect(editor.getByRole('checkbox',{name:'agent:custom'})).not.toBeChecked();
+  fireEvent.click(editor.getByRole('button',{name:'Cancel'}));
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'@Writer revise the outline'}});
+  fireEvent.click(screen.getByRole('button',{name:'Send message'}));
+  await waitFor(() => expect(sent[0]).toMatchObject({conversation_id:'bot:host',mentions:['author']}));
 });

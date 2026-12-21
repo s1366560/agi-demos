@@ -147,6 +147,7 @@ pub(crate) async fn handle_device_tunnel(
                             }
                             DeviceTunnelFrame::TaskAck { .. }
                             | DeviceTunnelFrame::TaskWireFrame { .. }
+                            | DeviceTunnelFrame::TaskPaused { .. }
                             | DeviceTunnelFrame::TaskCompleted { .. }
                             | DeviceTunnelFrame::TaskFailed { .. } => {
                                 let (Some(journal), Some(id)) = (&journal, &registered_device_id)

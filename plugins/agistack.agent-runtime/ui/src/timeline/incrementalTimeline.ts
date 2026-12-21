@@ -11,7 +11,7 @@ import {
   buildCardMap,
   buildPendingHitlSet,
   captureTurnFingerprint,
-  collectAllCommittedIds,
+  collectAllSettledIds,
   computeTurnSnapshotSignature,
   createSealedEntry,
   eventsMatchRef,
@@ -36,6 +36,7 @@ import {
   mergeActiveStreamState,
   mergePendingInputs,
   mergeResolvingApprovals,
+  settledInboxMessageId,
   unwrapPayloadData,
 } from './timelineTurnBuilder';
 
@@ -250,11 +251,11 @@ export class IncrementalTimelineAssembler {
     // Check if prefix events [0, offset) end on a clean turn boundary.
     if (hasOpenInboxLookahead(events, 0, offset)) return [];
 
-    const allCommittedIds = collectAllCommittedIds(events);
+    const allSettledIds = collectAllSettledIds(events);
     const prefixState = createTimelineBuilderState(events, snapshot, {
       startIdx: 0,
       endIdx: offset,
-      seedCommittedMessageIds: allCommittedIds,
+      seedSettledMessageIds: allSettledIds,
       cardByCallId: new Map(cardByCallId),
     });
     const prefixRanges = runTrackedEventLoop(prefixState, events, 0, offset);
@@ -286,12 +287,8 @@ export class IncrementalTimelineAssembler {
       if (events[i].event_type === 'compaction_applied' || events[i].event_type === 'surface_op') {
         return [];
       }
-      if (events[i].event_type === 'user_message') {
-        const data = unwrapPayloadData(events[i]);
-        if (typeof data.message_id === 'string' && suffixUncommittedInbox.has(data.message_id)) {
-          return [];
-        }
-      }
+      const mid = settledInboxMessageId(events[i]);
+      if (mid && suffixUncommittedInbox.has(mid)) return [];
     }
     // The prefix is assembled from [0, offset) only, so any later event that
     // still targets a prefix turn or tool call (late tool_result, PTC dispatch,
@@ -436,6 +433,10 @@ export class IncrementalTimelineAssembler {
 
       for (let evIdx = tailStart; evIdx < events.length; evIdx += 1) {
         const ev = events[evIdx];
+        const mid = settledInboxMessageId(ev);
+        if (mid && uncommittedMsgToIdx.has(mid)) {
+          shrinkTo = Math.min(shrinkTo, uncommittedMsgToIdx.get(mid)!);
+        }
         if (ev.event_type === 'compaction_applied' || ev.event_type === 'surface_op') {
           shrinkTo = 0;
           break;
@@ -454,9 +455,6 @@ export class IncrementalTimelineAssembler {
           const owner = toolCallToIdx.get(parentId);
           if (owner !== undefined) shrinkTo = Math.min(shrinkTo, owner);
         } else if (ev.event_type === 'user_message') {
-          if (typeof data.message_id === 'string' && uncommittedMsgToIdx.has(data.message_id)) {
-            shrinkTo = Math.min(shrinkTo, uncommittedMsgToIdx.get(data.message_id)!);
-          }
           const source = data.source as Record<string, unknown> | undefined;
           const { text } = extractUserContent(data, ev.text);
           const parsed = parseHitlResolution(source, text);
@@ -521,15 +519,15 @@ export class IncrementalTimelineAssembler {
       const sealedPrefix = workingSealed.slice(0, validCount);
       const tailStartIdx = validCount > 0 ? sealedPrefix[validCount - 1].endIdx : 0;
 
-      const seedCommitted = new Set<string>();
+      const seedSettled = new Set<string>();
       for (const s of sealedPrefix) {
-        for (const mid of s.committedMessageIds) seedCommitted.add(mid);
+        for (const mid of s.settledMessageIds) seedSettled.add(mid);
       }
 
       const state = createTimelineBuilderState(events, snapshot, {
         startIdx: tailStartIdx,
         endIdx: events.length,
-        seedCommittedMessageIds: seedCommitted,
+        seedSettledMessageIds: seedSettled,
         cardByCallId: new Map(cardByCallId),
       });
 

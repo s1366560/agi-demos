@@ -7,12 +7,14 @@ import type { PlanDocumentDto } from '@agistack/plan-todo-contracts/generated/Pl
 import type { ExecutionModeDto } from '@agistack/plan-todo-contracts/generated/ExecutionModeDto';
 import type { TodoItemDto } from '@agistack/plan-todo-contracts/generated/TodoItemDto';
 
+import { en, zhCN } from './locale';
+
 type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[]; failed?: boolean; deciding?: boolean };
 const initial: Snapshot = { mode: 'unknown', plan: null, todos: [] };
 const noRefresh = async () => {};
 const inactive = {
   refreshPlanAndMode: noRefresh, refreshTodos: noRefresh,
-  changeMode: noRefresh, approve: noRefresh,
+  changeMode: noRefresh, verifyMode: noRefresh, approve: noRefresh,
   applyDraftMode: async () => { throw new Error('Session mode unavailable'); },
   onResume: () => () => {},
 };
@@ -20,11 +22,12 @@ type Actions = {
   refreshPlanAndMode: (id: string) => Promise<void>;
   refreshTodos: (id: string) => Promise<void>;
   changeMode: (mode: 'execute' | 'plan') => Promise<void>;
+  verifyMode: () => Promise<void>;
   applyDraftMode: (sessionId: string, mode: 'execute' | 'plan') => Promise<void>;
   approve: (approved: boolean, version: number, feedback?: string) => Promise<void>;
   onResume: (fn: (id: string) => void) => () => void;
 };
-type Value = Snapshot & Actions & { sdk?: PluginUiSdk };
+type Value = Snapshot & Actions & { sdk?: PluginUiSdk; modeUnconfirmed?: boolean };
 const Context = createContext<Value | null>(null);
 const session = createSessionContext<Value>();
 const empty: Value = { ...initial, ...inactive };
@@ -39,7 +42,8 @@ export function usePlan() {
 }
 
 export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: ReactNode }) {
-  const { sessionId } = usePluginScope(sdk);
+  const { sessionId, locale } = usePluginScope(sdk);
+  const unconfirmed = useMemo(() => new Set<string>(), [sdk]);
   const [state, setState] = useState({ id: sessionId, ...initial });
   const resume = useRef<((id: string) => void) | undefined>(undefined);
 
@@ -62,9 +66,10 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
       ++modeGeneration;
       ++todoGeneration;
       writes.delete(id);
+      unconfirmed.delete(id);
       update(id, { ...initial, failed:false });
     }
-    async function writeMode(id: string, mode: 'execute' | 'plan') {
+    async function writeMode(id: string, mode: 'execute' | 'plan', interactive = false) {
       if (!id || writes.has(id)) throw new Error('Session mode unavailable');
       if (id === active()) ++modeGeneration;
       const writing = Symbol();
@@ -76,8 +81,11 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
         if (writes.get(id) !== writing || result.mode !== mode) throw new Error('Session mode unconfirmed');
         update(id, { mode });
       } catch (err) {
-        if (writes.get(id) === writing) update(id, { mode: 'unknown' });
-        throw err;
+        if (writes.get(id) === writing) {
+          if (interactive) unconfirmed.add(id);
+          update(id, { mode: 'unknown' });
+        }
+        if (!interactive) throw err;
       } finally {
         if (writes.get(id) === writing) writes.delete(id);
       }
@@ -98,10 +106,12 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
           pending ? null : sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode').catch(unavailable),
           sdk.routes.fetch<PlanDocumentDto | null>(path(id) + '/plan').catch(unavailable),
         ]);
-        if (generation === planGeneration) {
+        if (generation === planGeneration && id === active()) {
+          const known = mode?.mode === 'plan' || mode?.mode === 'execute';
+          if (!pending && reading === modeGeneration && known) unconfirmed.delete(id);
           update(id, {
             ...(!pending && reading === modeGeneration && {
-              mode: mode?.mode === 'plan' || mode?.mode === 'execute' ? mode.mode : 'unknown',
+              mode: known ? mode.mode : 'unknown',
             }),
             ...(plan !== undefined && { plan }),
             ...(plan?.receipt && {failed:false}),
@@ -125,11 +135,20 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
       },
       async changeMode(mode) {
         const id = active();
-        if (!id || writes.has(id)) return;
+        if (!id || writes.has(id) || unconfirmed.has(id)) return;
+        await writeMode(id, mode, true);
+      },
+      async verifyMode() {
+        const id = active();
+        if (!id || writes.has(id) || !unconfirmed.has(id)) return;
+        const reading = ++modeGeneration;
         try {
-          await writeMode(id, mode);
-        } catch (err) {
-          if (active() === id) sdk.ui.notify(`Mode change failed: ${String(err)}`);
+          const { mode } = await sdk.routes.fetch<ExecutionModeDto>(path(id) + '/mode');
+          if (id !== active() || reading !== modeGeneration || (mode !== 'plan' && mode !== 'execute')) return;
+          unconfirmed.delete(id);
+          update(id, { mode });
+        } catch (error) {
+          if (reading === modeGeneration) clearDenied(id, error);
         }
       },
       async approve(approve, version, feedback) {
@@ -147,6 +166,7 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
           if (approve || next) {
             ++modeGeneration;
             writes.delete(id);
+            unconfirmed.delete(id);
           }
           update(id, { plan: result.plan, ...((approve || next) && { mode: next ? 'plan' : 'execute' }) });
           if (!result.receipt || result.receipt.status === 'dispatched') resume.current?.(id);
@@ -167,7 +187,7 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
       },
     };
     return handlers;
-  }, [sdk]);
+  }, [sdk, unconfirmed]);
 
   useEffect(() => {
     const dispose = ['plan.updated', 'plan.approved'].map(topic =>
@@ -196,7 +216,25 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     void actions.approve(receipt.approve, plan.version, receipt.feedback);
   }, [sessionId, plan, deciding, actions]);
 
-  const value = useMemo(() => ({ ...current, ...actions, sdk }), [current, actions, sdk]);
+  const modeUnconfirmed = !!sessionId && unconfirmed.has(sessionId);
+  useEffect(() => () => sdk.ui.withdrawNotice?.('mode', 'removed'), [sdk, sessionId]);
+  useEffect(() => {
+    if (!sessionId || !modeUnconfirmed) {
+      sdk.ui.withdrawNotice?.('mode', 'resolved');
+      return;
+    }
+    const text = locale.startsWith('zh') ? zhCN : en;
+    let live = true;
+    sdk.ui.publishNotice?.({
+      id: 'mode', sessionId, title: text['plan.modeUnconfirmed'],
+      viewId: 'agistack.agent-runtime:chat', suppressWhenVisible: true,
+      action: { label: text['plan.checkMode'], run: () => {
+        if (live && sdk.scope.getSnapshot().sessionId === sessionId) return actions.verifyMode();
+      } },
+    });
+    return () => { live = false; };
+  }, [sdk, sessionId, locale, modeUnconfirmed, actions]);
+  const value = useMemo(() => ({ ...current, ...actions, sdk, modeUnconfirmed }), [current, actions, sdk, modeUnconfirmed]);
   return <Context.Provider value={value}>
     <session.Publish value={value} />
     {children}

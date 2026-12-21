@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 
+import { needsApproval, PluginUpdateChanges, validReview } from './PluginUpdateReview';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
@@ -34,6 +35,7 @@ export function PluginInstallReview({
   spec,
   profile,
   mode = 'install',
+  canManageGrants = false,
   onInstall,
   onUpdate,
   onCancel,
@@ -42,6 +44,7 @@ export function PluginInstallReview({
   spec: string;
   profile: string | undefined;
   mode?: ReviewMode;
+  canManageGrants?: boolean;
   onInstall: InstallPlugin;
   onUpdate?: UpdatePlugin;
   onCancel?: () => void;
@@ -56,8 +59,15 @@ export function PluginInstallReview({
   const [acceptCompatibility, setAcceptCompatibility] = useState(false);
   const [acceptDevelopment, setAcceptDevelopment] = useState(false);
   const [approvedMigration, setApprovedMigration] = useState<string | null>(null);
+  const review = mode !== 'install' && onUpdate ? report.update_review : undefined;
+  const matchesReport = review && validReview(review) && report.installed && verified(report)
+    && review.plugin_id === report.id && review.current_version === report.installed_version
+    && review.target_version === report.version && review.signer_key_id === report.signer_key_id
+    && review.expected_sha256 === report.package_sha256;
+  const requiresConsent = review && matchesReport && needsApproval(review);
+  const [approvedReview, setApprovedReview] = useState<string | null>(null);
   const moduleMigration = report.ui_module_migration;
-  const migration = moduleMigration ?? report.session_document_migration;
+  const migration = review ? undefined : moduleMigration ?? report.session_document_migration;
   const validMigration = !(moduleMigration && report.session_document_migration) && report.installed && verified(report) &&
     /^[a-f0-9]{64}$/.test(report.package_sha256 ?? '') && /^[a-f0-9]{64}$/.test(migration ?? '');
   const [reason, setReason] = useState('');
@@ -65,7 +75,9 @@ export function PluginInstallReview({
   const blocked =
     busy ||
     missingDigest ||
-    (migration !== undefined && (!validMigration || approvedMigration !== migration)) ||
+    (review && !matchesReport) ||
+    (requiresConsent && (incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
+    (migration !== undefined && (!canManageGrants || !validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
     (incompatible && !acceptCompatibility) ||
     (needsTrust && (!local || !acceptDevelopment));
@@ -82,7 +94,7 @@ export function PluginInstallReview({
         : {};
       if (mode !== 'install' && onUpdate) {
         await onUpdate(report.id, {
-          ...approval,
+          ...(requiresConsent ? { approved_review: review } : approval),
           target_version: report.version,
           ...(localMarket ? { local_spec: spec } : {}),
           allow_incompatible: acceptCompatibility,
@@ -108,6 +120,7 @@ export function PluginInstallReview({
   }
 
   const actionLabel = t(`plugin.action.${mode}`);
+  const otherAdded = requiresConsent ? addedPerms.filter(p => !review.missing_permissions.includes(p)) : addedPerms;
 
   return (
     <div
@@ -121,12 +134,12 @@ export function PluginInstallReview({
           <code className="mono">v{report.version}</code>
         </div>
       )}
-      {(addedPerms.length > 0 || removedPerms.length > 0) && (
+      {(otherAdded.length > 0 || removedPerms.length > 0) && (
         <div
           style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
           data-testid="permission-diff-summary"
         >
-          {addedPerms.map((p) => (
+          {otherAdded.map((p) => (
             <span key={`add-${p}`} className="pill err mono">
               + {p}
             </span>
@@ -145,7 +158,22 @@ export function PluginInstallReview({
           {t('plugin.inspectionDigest')} {report.package_sha256}
         </code>
       )}
-      {migration && validMigration && (
+      {review && !matchesReport && <div role="alert">{t('plugin.update.stale')}</div>}
+      {review && requiresConsent && (
+        <>
+          <PluginUpdateChanges review={review} />
+          {incompatible ? <div role="alert">{t('plugin.update.incompatible')}</div> : canManageGrants ? (
+            <label>
+              <input type="checkbox" data-testid="plugin-update-consent"
+                checked={approvedReview === review.review_token}
+                onChange={event => setApprovedReview(event.target.checked ? review.review_token : null)} />
+              {t('plugin.update.consent')}
+            </label>
+          ) : <div role="alert">{t('plugin.update.noGrantAccess')}</div>}
+        </>
+      )}
+      {migration && validMigration && !canManageGrants && <div role="alert">{t('plugin.update.noGrantAccess')}</div>}
+      {migration && validMigration && canManageGrants && (
         <label>
           <input
             type="checkbox"
@@ -157,7 +185,7 @@ export function PluginInstallReview({
           </> : <>{t('plugin.allowSessionDocuments')} <code>event:request:host.session.document</code></>}
         </label>
       )}
-      {incompatible && (
+      {incompatible && !requiresConsent && (
         <label>
           <input
             type="checkbox"

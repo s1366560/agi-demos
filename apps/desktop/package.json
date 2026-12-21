@@ -12,7 +12,10 @@
   "dependencies": {},
   "devDependencies": {
     "@types/node": "^22.15.2",
+    "@types/ws": "^8.18.2",
     "electron": "^35.2.0",
-    "typescript": "^5.8.3"
+    "playwright-core": "^1.66.0",
+    "typescript": "^5.8.3",
+    "ws": "^8.23.1"
   }
 }

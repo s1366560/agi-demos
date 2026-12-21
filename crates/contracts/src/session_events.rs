@@ -60,6 +60,12 @@ pub enum MessageSourceDto {
     User,
     Injected {
         producer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        form: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "Record<string, unknown> | null")]
+        metadata: Option<Value>,
     },
     CompactionCheckpoint {
         compaction_id: String,

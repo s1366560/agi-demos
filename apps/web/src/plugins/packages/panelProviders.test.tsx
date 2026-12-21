@@ -43,6 +43,7 @@ it.each(['agistack.dev-workspace', 'agistack.deliverables'])('mounts %s ports fr
   if (id === 'agistack.dev-workspace') {
     expect(createFileClient).toHaveBeenCalledWith(sdk);
     expect(Provider.mock.calls[0][0]).not.toHaveProperty('desktop');
+    expect(Provider.mock.calls[0][0]).toHaveProperty('panel', true);
   }
   view.rerender(tree(2));
   expect(screen.queryByText('leased panel')).toBeNull();

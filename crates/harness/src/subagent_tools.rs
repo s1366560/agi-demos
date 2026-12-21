@@ -434,6 +434,7 @@ impl ToolHost for CoordinationTools {
                 }
                 json!({
                     "child_session_id": outcome.child_session_id,
+                    "operation_id":outcome.child_session_id,
                     "path": outcome.path,
                     "status": outcome.status,
                     "preset_id": outcome.preset_id,
@@ -459,7 +460,7 @@ impl ToolHost for CoordinationTools {
                 let settled = spawner
                     .wait_child(&self.session_id, &args.target, cancel)
                     .await?;
-                serde_json::to_string(&settled).unwrap_or_default()
+                settled.tool_result().to_string()
             }
             LIST_SUBAGENTS_TOOL => {
                 let spawner = self

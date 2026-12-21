@@ -383,6 +383,7 @@ impl TaskDispatcher {
     ) -> RuntimeResult<()> {
         let (DeviceTunnelFrame::TaskAck { task_id, .. }
         | DeviceTunnelFrame::TaskWireFrame { task_id, .. }
+        | DeviceTunnelFrame::TaskPaused { task_id, .. }
         | DeviceTunnelFrame::TaskCompleted { task_id, .. }
         | DeviceTunnelFrame::TaskFailed { task_id, .. }) = frame
         else {
@@ -405,6 +406,9 @@ impl TaskDispatcher {
                     t.status = DispatchedTaskStatus::Running;
                 }
                 DeviceTunnelFrame::TaskWireFrame { topic, payload, .. } => {
+                    if t.status == DispatchedTaskStatus::WaitingIntervention {
+                        return Ok(None);
+                    }
                     if is_waiting_approval_wire_frame(topic, payload) {
                         if t.status == DispatchedTaskStatus::WaitingApproval {
                             return Ok(None);
@@ -417,6 +421,28 @@ impl TaskDispatcher {
                     } else {
                         return Ok(None);
                     }
+                }
+                DeviceTunnelFrame::TaskPaused {
+                    remote_session_id,
+                    code,
+                    ..
+                } if !remote_session_id.is_empty()
+                    && t.remote_session_id
+                        .as_ref()
+                        .is_none_or(|id| id == remote_session_id)
+                    && matches!(
+                        code.as_str(),
+                        "SUPERVISOR_UNAVAILABLE" | "LOOP_PAUSED" | "AWAITING_HUMAN"
+                    ) =>
+                {
+                    if t.status == DispatchedTaskStatus::WaitingIntervention
+                        && t.error.as_ref() == Some(code)
+                    {
+                        return Ok(None);
+                    }
+                    t.remote_session_id = Some(remote_session_id.clone());
+                    t.status = DispatchedTaskStatus::WaitingIntervention;
+                    t.error = Some(code.clone());
                 }
                 DeviceTunnelFrame::TaskCompleted { final_text, .. } => {
                     t.status = DispatchedTaskStatus::Completed;
@@ -531,8 +557,13 @@ impl TaskDispatcher {
             .get_task(principal, journal, task_id)
             .await?
             .ok_or_else(|| RuntimeError::Other(format!("dispatched task '{task_id}' not found")))?;
-        if terminal(&target.status) {
-            return Err(RuntimeError::Other("task already settled".into()));
+        if terminal(&target.status)
+            || target.status == DispatchedTaskStatus::WaitingIntervention
+            || call_id.trim().is_empty()
+        {
+            return Err(RuntimeError::Other(
+                "task has no resolvable approval".into(),
+            ));
         }
         self.devices.send_to_device(
             principal,

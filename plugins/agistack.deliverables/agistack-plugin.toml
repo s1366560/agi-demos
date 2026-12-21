@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.deliverables"
 name = "Changes & Deliverables"
-version = "0.3.1"
+version = "0.3.3"
 description = "Review Git changes in the current workspace, revert files and open deliverables from the session."
 category = "developer-tools"
 keywords = ["git", "diff", "deliverables", "changes", "review"]

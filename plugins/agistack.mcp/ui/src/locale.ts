@@ -44,6 +44,11 @@ export const en = {
   'mcp.stateMounted': 'mounted',
   'mcp.stateOn': 'on',
   'mcp.stateOff': 'off',
+  'mcp.summaryBadge': '{servers} {serverUnit} · {tools} {toolUnit}',
+  'mcp.serverOne': 'server',
+  'mcp.serverMany': 'servers',
+  'mcp.toolOne': 'tool',
+  'mcp.toolMany': 'tools',
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
@@ -92,6 +97,11 @@ export const zhCN: Record<keyof typeof en, string> = {
   'mcp.stateMounted': '已挂载',
   'mcp.stateOn': '开启',
   'mcp.stateOff': '关闭',
+  'mcp.summaryBadge': '{servers} {serverUnit} · {tools} {toolUnit}',
+  'mcp.serverOne': '个服务器',
+  'mcp.serverMany': '个服务器',
+  'mcp.toolOne': '个工具',
+  'mcp.toolMany': '个工具',
 };
 
 export type McpMessageKey = keyof typeof en;

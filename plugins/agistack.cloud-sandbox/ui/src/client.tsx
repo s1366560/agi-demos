@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -10,21 +10,26 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
-import {
-  useI18n,
-  type ClientUiContributions,
-  type PluginSettingsViewProps,
-} from '@agistack/plugin-ui-sdk';
+import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
+import type { ClientUiContributions, PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import type { CloudSandboxInstanceDto } from '@agistack/cloud-sandbox-contracts/generated/CloudSandboxInstanceDto';
 import type { CloudSandboxStatusDto } from '@agistack/cloud-sandbox-contracts/generated/CloudSandboxStatusDto';
 import type { SandboxProviderSummaryDto } from '@agistack/cloud-sandbox-contracts/generated/SandboxProviderSummaryDto';
 import type { TestCloudSandboxResponse } from '@agistack/cloud-sandbox-contracts/generated/TestCloudSandboxResponse';
-import { en, translateCloudSandbox, zhCN, type CloudSandboxI18nKey } from './locale';
+import { en, translateCloudSandbox, zhCN } from './locale';
+import type { CloudSandboxI18nKey } from './locale';
 
-export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
+export function CloudSandboxSettingsView({
+  sdk,
+  registerCloseGuard,
+  reportIssue,
+}: PluginSettingsViewProps) {
   const { t, locale } = useI18n();
+  const scopeLocale = usePluginScope(sdk).locale;
+  const effectiveLocale = scopeLocale || locale;
+  const zh = effectiveLocale.startsWith('zh');
   const tr = (key: CloudSandboxI18nKey, params?: Record<string, string | number>) =>
-    translateCloudSandbox(key, locale, t, params);
+    translateCloudSandbox(key, effectiveLocale, t, params);
 
   const [status, setStatus] = useState<CloudSandboxStatusDto | null>(null);
   const [providers, setProviders] = useState<SandboxProviderSummaryDto[]>([]);
@@ -44,42 +49,67 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestCloudSandboxResponse | null>(null);
   const [pendingDestroy, setPendingDestroy] = useState<CloudSandboxInstanceDto | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<'read' | 'write' | 'test' | null>(null);
+  const [loading, setLoading] = useState(true);
+  const busy = loading || saving || testing;
+  const locked = busy || error === 'write' || error === 'read';
+
+  const request = useRef(0);
+  useEffect(() => registerCloseGuard?.(() => !saving), [registerCloseGuard, saving]);
 
   const loadAll = useCallback(async () => {
+    const token = ++request.current;
     try {
-      setError(null);
+      setLoading(true);
       const [st, provData, sbxData] = await Promise.all([
         sdk.routes.fetch<CloudSandboxStatusDto>('/status'),
         sdk.routes.fetch<{ providers?: SandboxProviderSummaryDto[] }>('/providers'),
         sdk.routes.fetch<{ sandboxes?: CloudSandboxInstanceDto[] }>('/sandboxes'),
       ]);
-      if (st) {
-        setStatus(st);
-        setActiveProvider(st.active_provider);
-        setLifecycle(st.lifecycle);
-        setIdleTimeout(Number(st.idle_timeout_secs));
-        setAllowInternet(st.allow_internet_access);
-        setCubeApiUrl(st.cubesandbox_api_url);
-        setCubeDomain(st.cubesandbox_domain);
-        setCubeProxyIp(st.cubesandbox_proxy_node_ip);
-        setCubeProxyPort(st.cubesandbox_proxy_port);
-        setCubeTemplate(st.cubesandbox_template_id);
-        setDockerImage(st.docker_image);
+      if (token !== request.current) return;
+      if (
+        !st?.active_provider ||
+        !Array.isArray(provData?.providers) ||
+        !Array.isArray(sbxData?.sandboxes)
+      ) {
+        throw new Error('Incomplete sandbox status');
       }
-      setProviders(Array.isArray(provData?.providers) ? provData.providers : []);
-      setSandboxes(Array.isArray(sbxData?.sandboxes) ? sbxData.sandboxes : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      reportIssue?.('read', false);
+      reportIssue?.('write', false);
+      setError(null);
+      setStatus(st);
+      setActiveProvider(st.active_provider);
+      setLifecycle(st.lifecycle);
+      setIdleTimeout(Number(st.idle_timeout_secs));
+      setAllowInternet(st.allow_internet_access);
+      setCubeApiUrl(st.cubesandbox_api_url);
+      setCubeDomain(st.cubesandbox_domain);
+      setCubeProxyIp(st.cubesandbox_proxy_node_ip);
+      setCubeProxyPort(st.cubesandbox_proxy_port);
+      setCubeTemplate(st.cubesandbox_template_id);
+      setDockerImage(st.docker_image);
+      setProviders(provData.providers);
+      setSandboxes(sbxData.sandboxes);
+    } catch {
+      if (token !== request.current) return;
+      reportIssue?.('read', true);
+      setError((previous) => (previous === 'write' ? previous : 'read'));
+    } finally {
+      if (token === request.current) setLoading(false);
     }
-  }, [sdk]);
+  }, [sdk, reportIssue]);
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      request.current++;
+    };
   }, [loadAll]);
 
   const handleSave = async () => {
+    if (locked) return;
     setSaving(true);
+    setTestResult(null);
     setError(null);
     try {
       const payload: Record<string, unknown> = {
@@ -104,39 +134,47 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
       });
       setCubeApiKey('');
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setSaving(false);
     }
   };
 
   const handleTest = async () => {
+    if (locked) return;
     setTesting(true);
+    setError(null);
     setTestResult(null);
     try {
       const data = await sdk.routes.fetch<TestCloudSandboxResponse>('/test', { method: 'POST' });
       setTestResult(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('test');
     } finally {
       setTesting(false);
     }
   };
 
   const handleSandboxAction = async (sandboxId: string, action: 'pause' | 'resume' | 'delete') => {
-    setError(null);
+    if (locked) return;
+    const base = `/sandboxes/${encodeURIComponent(sandboxId)}`;
+    const path = action === 'delete' ? base : `${base}/${action}`;
+    setSaving(true);
+    setTestResult(null);
     try {
-      const path =
-        action === 'delete'
-          ? `/sandboxes/${encodeURIComponent(sandboxId)}`
-          : `/sandboxes/${encodeURIComponent(sandboxId)}/${action}`;
       await sdk.routes.fetch(path, { method: action === 'delete' ? 'DELETE' : 'POST' });
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
+    } finally {
+      setSaving(false);
     }
   };
+
+  const latencyMs = testResult ? Number(testResult.latency_ms) : NaN;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: 16 }}>
@@ -148,6 +186,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
         <button
           type="button"
           className="btn sm"
+          disabled={busy}
           onClick={() => void loadAll()}
           style={{ display: 'flex', alignItems: 'center', gap: 6 }}
         >
@@ -157,8 +196,18 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
       </div>
 
       {error && (
-        <div role="alert" style={{ color: 'var(--danger-text)', fontSize: 13 }}>
-          {error}
+        <div role="alert" className="pill err">
+          {error === 'write'
+            ? zh
+              ? '尚未确认沙箱更改结果，请刷新并核对当前状态。'
+              : 'Sandbox change unconfirmed. Refresh to check the current state.'
+            : error === 'test'
+              ? zh
+                ? '连接测试未完成，请检查服务配置。'
+                : 'Could not test the connection. Check the provider settings.'
+              : zh
+                ? '无法读取沙箱状态，请刷新后重试。'
+                : 'Could not load sandbox status. Refresh to try again.'}
         </div>
       )}
 
@@ -177,7 +226,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
             <strong>{tr('cloudSandbox.healthCardTitle')}</strong>
             <span className={status.degraded ? 'pill warn' : 'pill ok'}>
               {status.degraded
-                ? status.effective_provider
+                ? (status.effective_provider ?? status.active_provider)
                 : tr('cloudSandbox.healthyStatus')}
             </span>
           </div>
@@ -189,7 +238,8 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
               {tr('cloudSandbox.configuredProvider')}: <strong>{status.active_provider}</strong>
             </span>
             <span>
-              {tr('cloudSandbox.effectiveProvider')}: <strong>{status.effective_provider}</strong>
+              {tr('cloudSandbox.effectiveProvider')}:{' '}
+              <strong>{status.effective_provider ?? status.active_provider}</strong>
             </span>
             <span>
               {tr('cloudSandbox.fallbackProvider')}:{' '}
@@ -202,7 +252,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
           </div>
           {status.degraded && (
             <div
-              role="alert"
+              role="status"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -214,7 +264,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
               <AlertTriangle size={14} />
               <span>
                 {tr('cloudSandbox.degradedBanner', {
-                  effective: status.effective_provider,
+                  effective: status.effective_provider ?? status.active_provider,
                   configured: status.active_provider,
                 })}
                 {status.fallback_reason ? ` ${status.fallback_reason}` : ''}
@@ -377,7 +427,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
         <button
           type="button"
           className="btn primary"
-          disabled={saving}
+          disabled={locked}
           onClick={() => void handleSave()}
         >
           {saving ? tr('cloudSandbox.applying') : tr('cloudSandbox.applySwitch')}
@@ -385,19 +435,29 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
         <button
           type="button"
           className="btn"
-          disabled={testing}
+          disabled={locked}
           onClick={() => void handleTest()}
         >
           {testing ? tr('cloudSandbox.testing') : tr('cloudSandbox.testConnection')}
         </button>
         {testResult && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
+          <span
+            role="status"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13 }}
+          >
             {testResult.healthy ? (
               <CheckCircle2 size={14} style={{ color: 'var(--success-text)' }} />
             ) : (
               <XCircle size={14} style={{ color: 'var(--danger-text)' }} />
             )}
-            {testResult.message} ({String(testResult.latency_ms)}ms)
+            {testResult.healthy
+              ? zh
+                ? '连接正常'
+                : 'Connected'
+              : zh
+                ? '连接失败'
+                : 'Connection failed'}
+            {Number.isFinite(latencyMs) && ` (${latencyMs}ms)`}
           </span>
         )}
       </div>
@@ -439,6 +499,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
                     <button
                       type="button"
                       className="btn sm"
+                      disabled={locked}
                       title={tr('cloudSandbox.pause')}
                       onClick={() => void handleSandboxAction(s.sandbox_id, 'pause')}
                     >
@@ -449,6 +510,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
                     <button
                       type="button"
                       className="btn sm"
+                      disabled={locked}
                       title={tr('cloudSandbox.resume')}
                       onClick={() => void handleSandboxAction(s.sandbox_id, 'resume')}
                     >
@@ -458,6 +520,7 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
                   <button
                     type="button"
                     className="btn sm danger"
+                    disabled={locked}
                     title={tr('cloudSandbox.destroy')}
                     aria-label={tr('cloudSandbox.destroy')}
                     onClick={() => setPendingDestroy(s)}

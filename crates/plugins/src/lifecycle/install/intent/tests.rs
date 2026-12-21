@@ -1,4 +1,5 @@
 use super::*;
+mod approved;
 mod policy_crash;
 mod retention;
 use crate::{agipkg, PluginInstallRequest, PluginTaskStatus, PluginUpdateRequest};
@@ -308,6 +309,8 @@ async fn session_writes_and_release_changes_cannot_cross() {
     assert!(pm.try_session_write(ID, "unselected").is_err());
     let first = pm.try_session_write(ID, &digest).unwrap();
     let peer = pm.try_session_write(ID, &digest).unwrap();
+    // A GET can read the same stable release during both document commits.
+    assert_eq!(pm.parallel_release(ID).await.unwrap().artifact, digest);
     let owner = crate::ui::UiLeaseOwner::new(
         "default",
         &agistack_runtime::PrincipalContext::local_desktop(),
@@ -325,10 +328,16 @@ async fn session_writes_and_release_changes_cannot_cross() {
     pm.toggle_plugin(ID, false, false).await.unwrap();
     assert!(pm.try_session_write(ID, &digest).is_err());
     pm.toggle_plugin(ID, true, false).await.unwrap();
+    let policy = pm.patch_path.with_extension("policy-change");
+    fs::write(&policy, b"invalid policy recovery").unwrap();
+    assert!(pm.parallel_release(ID).await.is_err());
+    assert_eq!(fs::read(&policy).unwrap(), b"invalid policy recovery");
+    fs::remove_file(policy).unwrap();
     let marker = pm.patch_path.with_extension("cleanup");
     fs::write(&marker, b"invalid recovery").unwrap();
     assert!(pm.try_session_write(ID, &digest).is_err());
     assert!(pm.list_ui_leases(&owner).await.is_err());
+    assert!(pm.parallel_release(ID).await.is_err());
     assert_eq!(fs::read(marker).unwrap(), b"invalid recovery");
 }
 

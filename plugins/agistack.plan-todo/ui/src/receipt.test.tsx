@@ -28,6 +28,14 @@ function mount(current: PlanDocumentDto) {
   return {writes,refresh};
 }
 
+it('shows checklist progress without counting examples in code blocks or requiring feedback', async () => {
+  const content_markdown = '- [X] Ready\n  * [ ] Check\n1. [ ] Ship\n~~~md\r\n- [x] Example\r\n~~~';
+  const {refresh} = mount({...plan, status:'pending_approval', content_markdown});
+  await refresh();
+  expect(screen.getByRole('status').textContent).toContain('1/3');
+  expect((screen.getByTestId('plan-approve') as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('retries a committed operation once with its original decision and feedback', async () => {
   const {writes,refresh} = mount({...plan,receipt:{...receipt,status:'pending'}});
   await refresh();

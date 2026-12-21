@@ -29,7 +29,7 @@ impl PluginFactory for BotFactory {
         crate::manifest()
     }
     fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
-        if version != "0.2.3" {
+        if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
             return None;
         }
         // The previous coordinator only polled bridge receipts. It has
@@ -317,6 +317,7 @@ impl Ports for Providers {
         binding
             .run(async {
                 let result = match topic {
+                    "workspace.snapshot" => bot_ports::workspace_snapshot(h, &p, input).await,
                     "tools.inventory" => {
                         let folder = input["workspace"]
                             .as_str()
@@ -327,7 +328,14 @@ impl Ports for Providers {
                     "tools.catalog" => {
                         match input["workspace"].as_str().filter(|w| !w.is_empty()) {
                             Some(ws) if input["check_terminal"] == true => {
-                                bot_ports::checked_catalog(h, &p, ws, true).await
+                                bot_ports::resolve_catalog(
+                                    h,
+                                    &p,
+                                    ws,
+                                    true,
+                                    input["client_sandbox"] == true,
+                                )
+                                .await
                             }
                             Some(ws) => bot_ports::catalog_for(h, &p, ws).await,
                             None => bot_ports::catalog(h, &p).await,
@@ -599,7 +607,11 @@ async fn handle(
                 .await?
         ),
         "/history" if r.query.get("kind").is_some_and(|v| v == "tasks") => {
-            json!(rt.task_history(key, channel, before).await?)
+            if channel.is_empty() && r.query.get("scope").is_some_and(|v| v == "all") {
+                json!(rt.all_task_history(key, before).await?)
+            } else {
+                json!(rt.task_history(key, channel, before).await?)
+            }
         }
         "/history" if !channel.is_empty() => json!(rt.history(key, channel, task, before).await?),
         "/exchange" if !task.is_empty() => json!(rt.history(key, channel, task, before).await?),

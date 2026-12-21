@@ -10,11 +10,17 @@ use serde_json::json;
 
 pub(super) const MAX_SKILL_BYTES: usize = 256 * 1024;
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Copy, Default, Hash, Serialize)]
 pub(super) struct ScanReport {
     pub read_errors: usize,
     pub oversized: usize,
     pub truncated: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub invalid_frontmatter: usize,
 }
 
 pub(super) fn read_text(path: &Path, limit: usize, truncate: bool) -> io::Result<(String, bool)> {

@@ -18,6 +18,8 @@ export function activePackageProviders(active: string[], bindings: Bindings) {
   bind('agistack.dev-workspace', 5, bindings.workspace && WorkspaceProvider);
   bind('agistack.skills-rules', 7, bindings.skills?.SkillsProvider);
   bind('agistack.workflows', 8, bindings.workflows?.WorkflowProvider);
+  if (bindings.schedules) bind('agistack.orchestration', 8, undefined);
+  if (bindings.team) bind('agistack.subagent-team', 8, undefined);
   bind('agistack.plan-todo', 9, bindings.plan?.PlanProvider);
   bind('agistack.deliverables', 9, bindings.deliverables?.DeliverablesProvider);
   bind('agistack.llm-router', 9, bindings.llm?.LlmProvider);

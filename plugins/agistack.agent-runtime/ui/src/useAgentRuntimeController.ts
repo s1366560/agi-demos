@@ -12,11 +12,14 @@ import type { CreateSessionResponse } from '@agistack/plugin-contracts/generated
 import type { ForkSessionRequest } from '@agistack/plugin-contracts/generated/ForkSessionRequest';
 import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
 import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
-import type { HostRuntimeBridgeApi, PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { useI18n, type HostRuntimeBridgeApi, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+
+import { useReviewNotifications, type ReviewState } from './useReviewNotifications';
 
 type RestoreIssue = 'catalog' | 'history' | 'creation';
 
 export interface AgentRuntimeActions {
+  readonly reviews?: ReviewState;
   readonly waitingForSession?: boolean;
   readonly restoreIssue?: RestoreIssue;
   readonly retryRestore?: () => void;
@@ -33,8 +36,8 @@ export interface AgentRuntimeActions {
   ) => Promise<void>;
   readonly handleDeleteSession: (sessionId: string) => Promise<void>;
   readonly handleSendMessage: (message: string, attachmentIds?: string[], upload?: UploadStaged) => Promise<boolean | void>;
-  readonly handleSteer: (message: string) => Promise<boolean | void>;
-  readonly handleCancel: () => Promise<void>;
+  readonly handleSteer: (message: string, turn?: number) => Promise<boolean | void>;
+  readonly handleCancel: (turn?: number) => Promise<void>;
   readonly handleFork: (atSeq?: number) => Promise<void>;
   readonly handleResolveApproval: (
     callId: string,
@@ -64,6 +67,7 @@ export function useAgentRuntimeController(
   sdk: PluginUiSdk,
   hostRuntime: HostRuntimeBridgeApi,
 ): AgentRuntimeActions {
+  const zh = useI18n().locale === 'zh-CN';
   const { workspace, workspaceRevision, applyDraftMode, createSocket, restoreStage, defaultWorkspaceRoot, refreshByTool, onResume } = useAgentPorts();
   const {session, start, edit, restore, create, finish, sending} = useWorkspaceDraft(workspace,workspaceRevision);
   const wsRef = useRef<SessionSocket | null>(null);
@@ -224,7 +228,7 @@ export function useAgentRuntimeController(
   );
 
   const selectAndHydrate = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, ready?: () => void) => {
       const seq = ++selectSeqRef.current;
       const hydrateToken = beginSessionHydrate(sessionId);
       const cached = useSessionStore.getState().snapshotsBySession[sessionId];
@@ -247,6 +251,7 @@ export function useAgentRuntimeController(
           oldestSeq: page.oldestSeq,
         });
         setRestoreIssue(undefined);
+        ready?.();
       } catch {
         if (isStale()) return;
         setRestoreIssue('history');
@@ -266,6 +271,8 @@ export function useAgentRuntimeController(
       setActiveSession,
     ],
   );
+
+  const reviews = useReviewNotifications(sdk, hostRuntime, selectSeqRef, selectAndHydrate, handleLoadOlderEvents);
 
   // Targeted snapshot-transition hydration: 0 GETs for normal tools, targeted
   // fetches only for submit_plan / todo_write / present_deliverable / HITL / turn end.
@@ -524,11 +531,11 @@ export function useAgentRuntimeController(
       try {
         await client.renameSession(sessionId, { title });
         if (epoch === getSessionStoreResetEpoch()) updateSessionTitle(sessionId, title);
-      } catch (err) {
-        if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(`Rename failed: ${String(err)}`);
+      } catch {
+        if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(zh ? '未能重命名会话。' : 'Could not rename the session.');
       }
     },
-    [client, hostRuntime, updateSessionTitle],
+    [client, hostRuntime, zh, updateSessionTitle],
   );
 
   const handleUpdateSessionMeta = useCallback(
@@ -537,17 +544,17 @@ export function useAgentRuntimeController(
       try {
         await client.updateSessionMeta(sessionId, update);
         if (epoch === getSessionStoreResetEpoch()) updateSessionMetaLocal(sessionId, update);
-      } catch (err) {
-        if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(`Update session metadata failed: ${String(err)}`);
+      } catch {
+        if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(zh ? '未能更新会话。' : 'Could not update the session.');
       }
     },
-    [client, hostRuntime, updateSessionMetaLocal],
+    [client, hostRuntime, zh, updateSessionMetaLocal],
   );
 
   const handleDeleteSession = useCallback(
     async (sessionId: string): Promise<void> => {
+      const epoch = getSessionStoreResetEpoch();
       try {
-        const epoch = getSessionStoreResetEpoch();
         await client.deleteSession(sessionId);
         if (epoch !== getSessionStoreResetEpoch()) return;
         invalidateSessionPagination(sessionId);
@@ -556,11 +563,11 @@ export function useAgentRuntimeController(
         const next = useSessionStore.getState().activeSessionId;
         if (wasActive && next) await selectAndHydrate(next);
         else if (wasActive && workspace?.draft) beginDraft();
-      } catch (err) {
-        hostRuntime.notify(`Delete failed: ${String(err)}`);
+      } catch {
+        if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(zh ? '未能删除会话。' : 'Could not delete the session.');
       }
     },
-    [client, hostRuntime, invalidateSessionPagination, removeSessionLocal, selectAndHydrate, workspace, beginDraft],
+    [client, hostRuntime, zh, invalidateSessionPagination, removeSessionLocal, selectAndHydrate, workspace, beginDraft],
   );
 
   const handleSendMessage = useCallback(
@@ -587,8 +594,8 @@ export function useAgentRuntimeController(
             wsRef.current?.send({ type:'subscribe', session_id:sid });
           }
           finish(sid);
-        } catch (error) {
-          if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(String(error));
+        } catch {
+          if (epoch === getSessionStoreResetEpoch()) hostRuntime.notify(zh ? '未能启动会话，草稿已保留。' : 'Could not start the session. Your draft is still here.');
           return false;
         } finally {
           sending.current.delete(session.id);
@@ -620,7 +627,7 @@ export function useAgentRuntimeController(
       return send(sid, {id:crypto.randomUUID(),kind:'send',text:message,attachmentIds,preset:activeSessionId ? selectedPresetId : session?.preset ?? null});
     },
     [
-      activeSessionId, session, sending, create, finish, workspace, applyDraftMode, hostRuntime, setSessionSummaries,
+      activeSessionId, session, sending, create, finish, workspace, applyDraftMode, hostRuntime, zh, setSessionSummaries,
       send,
       addSession,
       client,
@@ -632,17 +639,17 @@ export function useAgentRuntimeController(
   );
 
   const handleSteer = useCallback(
-    async (message: string): Promise<boolean> => {
+    async (message: string, expectedTurn?: number): Promise<boolean> => {
       if (!activeSessionId) return false;
       return send(activeSessionId, {id:crypto.randomUUID(),kind:'steer',text:message,
-        turn:useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
+        turn:expectedTurn ?? useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
     },
     [activeSessionId, send],
   );
 
-  const handleCancel = useCallback(async (): Promise<void> => {
+  const handleCancel = useCallback(async (expectedTurn?: number): Promise<void> => {
     if (!activeSessionId) return;
-    const turn = useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn;
+    const turn = expectedTurn ?? useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn;
     if (turn === undefined) return;
     await send(activeSessionId, {id:crypto.randomUUID(),kind:'cancel',turn});
   }, [activeSessionId,send]);
@@ -668,6 +675,7 @@ export function useAgentRuntimeController(
       if (!approval || turn === undefined) { await refreshApprovals(sid); return; }
       const storage = owner(sid);
       const id = crypto.randomUUID();
+      const epoch = getSessionStoreResetEpoch();
       const toolName = approval.tool_name;
       markApprovalResolving(sid, callId, toolName, decision, text);
       try {
@@ -680,12 +688,15 @@ export function useAgentRuntimeController(
           decision, text: text ?? null, operation_id:id, expected_turn:turn, expected_approval_ms:approval.created_at_ms,
         });
         await storage.forget(id);
-      } catch (err) {
+      } catch {
+        if (epoch !== getSessionStoreResetEpoch()) return;
         clearApprovalResolving(sid, callId);
-        hostRuntime.notify(`Failed to resolve approval: ${String(err)}`);
+        hostRuntime.notify(zh ? '审批结果尚未确认，请核对回执。' : 'Approval outcome unknown. Check the receipt.');
       } finally {
-        await refreshApprovals(sid);
-        void refreshSummaries();
+        if (epoch === getSessionStoreResetEpoch()) {
+          await refreshApprovals(sid);
+          void refreshSummaries();
+        }
       }
     },
     [
@@ -694,6 +705,7 @@ export function useAgentRuntimeController(
       owner,
       client,
       hostRuntime,
+      zh,
       markApprovalResolving,
       refreshApprovals,
       refreshSummaries,
@@ -704,6 +716,7 @@ export function useAgentRuntimeController(
     () => ({
       // A selected session can accept input while history loads. Without the
       // workspace plugin a settled, empty catalog also supports first send.
+      reviews,
       waitingForSession: !activeSessionId && (workspace?.draft ? !session : restoring || !!restoreIssue),
       localSession: !activeSessionId && workspace?.draft ? session ?? undefined : undefined,
       editDraft: edit,
@@ -727,7 +740,7 @@ export function useAgentRuntimeController(
     }),
     [
       activeSessionId, workspace, session, edit, copyEnvironment,
-      restoreIssue, restoring,
+      reviews, restoreIssue, restoring,
       handleCancel,
       handleDeleteSession,
       handleFork,

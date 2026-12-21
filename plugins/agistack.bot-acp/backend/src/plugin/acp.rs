@@ -381,6 +381,10 @@ impl Client {
         .await?;
         let result = self.response(id, worker).await?;
         match result["stopReason"].as_str() {
+            Some("awaiting_human" | "awaitinghuman") => Ok(agistack_bot_bridge::intervention(
+                result["pauseCode"].as_str(),
+                true,
+            )),
             Some("end_turn" | "completed") => self.prompt_receipt(&result).await,
             Some("cancelled" | "aborted") => Ok(update("cancelled", "Agent cancelled the turn")),
             Some("max_tokens" | "max_turn_requests" | "refusal" | "error" | "maxsteps") => Ok(
@@ -499,7 +503,11 @@ impl Client {
                     && frame.get("error").is_none()
                     && frame["result"].is_object() =>
                 {
-                    if self.agistack && agi::paused(&frame, self.prompt_id) {
+                    if self.agistack
+                        && agi::paused(&frame, self.prompt_id)
+                        && self.approvals.detached()
+                        && frame["result"]["pauseCode"].is_null()
+                    {
                         id = self.resume_agi()?;
                     } else {
                         return Ok(frame["result"].clone());

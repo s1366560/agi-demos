@@ -24,7 +24,51 @@ use super::{authorize, error, principal, text, FILE_GRANT, ROOT, WORKSPACE};
 
 pub(super) use agistack_bot_protocol::WORKSPACE_TOOLS as NAMES;
 
-fn fingerprint(root: &Path, def: &ToolDefinition, image: &str) -> RuntimeResult<String> {
+// Managed accounts and legacy grants keep the Docker contract. Only the
+// desktop owner may use the configured client backend for autonomous jobs.
+// Never switch backends because an availability check failed.
+#[derive(Clone)]
+struct Terminal {
+    backend: SandboxBackendMode,
+    image: String,
+}
+
+impl Terminal {
+    fn resolve(
+        tools: &BuiltinToolsHost,
+        roots: &Roots,
+        actor: &PrincipalContext,
+        request: &Value,
+    ) -> Self {
+        let backend = if request["client_sandbox"] == true
+            && roots.system_folders(actor)
+            && actor.is_platform_superadmin()
+        {
+            tools.sandbox_backend()
+        } else {
+            SandboxBackendMode::Docker
+        };
+        Self {
+            backend,
+            image: tools.docker_image(),
+        }
+    }
+
+    async fn available(&self, host: &ScopedHostApi, actor: &PrincipalContext) -> bool {
+        match self.backend {
+            SandboxBackendMode::Docker => host
+                .sandbox_image_available(actor, &self.image)
+                .await
+                .unwrap_or(false),
+            SandboxBackendMode::Local => host
+                .sandbox_availability(actor)
+                .await
+                .is_ok_and(|v| v.os_confinement_available),
+        }
+    }
+}
+
+fn fingerprint(root: &Path, def: &ToolDefinition, terminal: &Terminal) -> RuntimeResult<String> {
     let metadata = root
         .metadata()
         .map_err(|_| error("Workspace unavailable"))?;
@@ -35,9 +79,16 @@ fn fingerprint(root: &Path, def: &ToolDefinition, image: &str) -> RuntimeResult<
     };
     #[cfg(not(unix))]
     let id = metadata.created().ok();
-    let image = if def.name == "bash" { image } else { "" };
-    let bytes =
-        serde_json::to_vec(&(root, id, def, image)).map_err(|_| error("Cannot identify tool"))?;
+    // Keep existing Docker and file approvals byte-compatible. A local
+    // terminal approval must never authorize Docker, or vice versa.
+    let bytes = match (def.name.as_str(), terminal.backend) {
+        ("bash", SandboxBackendMode::Local) => serde_json::to_vec(&(root, id, def, ("local",))),
+        ("bash", SandboxBackendMode::Docker) => {
+            serde_json::to_vec(&(root, id, def, &terminal.image))
+        }
+        _ => serde_json::to_vec(&(root, id, def, "")),
+    }
+    .map_err(|_| error("Cannot identify tool"))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -103,6 +154,28 @@ pub(crate) fn register_workspace(
             Box::pin(async move {
                 authorize(&h, &env, FILE_GRANT)?;
                 let actor = folder_actor(&env)?;
+                if env.payload["bot_workspaces"] == true {
+                    // Resolve the registry through the existing workspace grant.
+                    // A managed root must never expose the desktop owner's other projects.
+                    if !allowed.system_folders(&actor) || !actor.is_platform_superadmin() {
+                        return Err(error("Desktop workspace unavailable"));
+                    }
+                    h.check_principal_permission(&actor, "agistack.dev-workspace:read")?;
+                    let mut request = json!({"bot_workspaces":true});
+                    if let Some(binding) = env.payload.get("binding") {
+                        request["binding"] = binding.clone();
+                    }
+                    let result = h
+                        .events_request_to(
+                            &actor,
+                            "agistack.dev-workspace",
+                            "workspace.snapshot",
+                            request,
+                        )
+                        .await?;
+                    authorize(&h, &env, FILE_GRANT)?;
+                    return Ok(result);
+                }
                 let directory = if env.payload.get("directory").is_some() {
                     Some(text(&env.payload, "directory")?.to_string())
                 } else {
@@ -119,9 +192,9 @@ pub(crate) fn register_workspace(
                 let folder = env.payload["workspace"].as_str().unwrap_or(".").to_string();
                 let system = env.payload["system"] == true;
                 let resolve_only = env.payload["resolve"] == true;
-                let image = tools.docker_image();
-                let probe =
-                    (env.payload["check_terminal"] == true).then(|| (actor.clone(), image.clone()));
+                let terminal = Terminal::resolve(&tools, &allowed, &actor, &env.payload);
+                let probe = (env.payload["check_terminal"] == true)
+                    .then(|| (actor.clone(), terminal.clone()));
                 let mut result = tokio::task::spawn_blocking(move || {
                     if let Some(dir) = directory {
                         return Ok(json!(allowed.browse(&actor, &dir, system, resolve_only)?));
@@ -138,7 +211,7 @@ pub(crate) fn register_workspace(
                     let mut bindings = json!({});
                     for &name in NAMES {
                         if let Some(def) = published.iter().find(|d| d.name == name) {
-                            bindings[name] = json!(fingerprint(&root, def, &image)?);
+                            bindings[name] = json!(fingerprint(&root, def, &terminal)?);
                         }
                     }
                     if inventory {
@@ -148,13 +221,11 @@ pub(crate) fn register_workspace(
                 })
                 .await
                 .map_err(|_| error("Workspace directory worker unavailable"))??;
-                if let Some((actor, image)) =
+                if let Some((actor, terminal)) =
                     probe.filter(|_| result["bindings"]["bash"].is_string())
                 {
-                    result["terminal_available"] = json!(h
-                        .sandbox_image_available(&actor, &image)
-                        .await
-                        .unwrap_or(false));
+                    result["allow_network"] = json!(tools.allow_network());
+                    result["terminal_available"] = json!(terminal.available(&h, &actor).await);
                 }
                 if snapshot && env.payload.get("directory").is_none() {
                     let root = PathBuf::from(text(&result, "root")?);
@@ -187,6 +258,7 @@ pub(crate) fn register_workspace(
             Box::pin(async move {
                 authorize(&h, &env, FILE_GRANT)?;
                 let actor = folder_actor(&env)?;
+                let terminal = Terminal::resolve(&config, &roots, &actor, &env.payload);
                 let granted = actor.clone();
                 let folder = text(&env.payload, "workspace")?.to_owned();
                 let root = tokio::task::spawn_blocking(move || roots.workspace(&granted, &folder))
@@ -199,18 +271,17 @@ pub(crate) fn register_workspace(
                 authorize(&h, &env, FILE_GRANT)?;
                 // Bot writes always carry an observation or use create-if-absent.
                 let config = policy::guarded(&h, &config, &env.tenant_id, WORKSPACE, true);
-                let image = config.docker_image();
                 let scoped = ScopedHostSubprocessAdapter::new(
                     h,
                     actor,
-                    SandboxBackendMode::Docker.as_str(),
-                    image.clone(),
+                    terminal.backend.as_str(),
+                    terminal.image.clone(),
                 );
                 dispatch(
                     &root,
                     &config,
                     payload,
-                    &image,
+                    &terminal,
                     Some(&scoped),
                     &definitions,
                     Some(plan),
@@ -225,7 +296,7 @@ async fn dispatch(
     root: &Path,
     config: &BuiltinToolsHost,
     payload: Value,
-    image: &str,
+    terminal: &Terminal,
     subprocess: Option<&dyn SubprocessPort>,
     definitions: &[ToolDefinition],
     plan: Option<policy::Plan>,
@@ -247,11 +318,11 @@ async fn dispatch(
     .map_err(|_| error("Invalid tool arguments"))?;
     let workspace = root.to_path_buf();
     let binding = text(&payload, "binding")?.to_string();
-    let approved_image = image.to_string();
+    let approved = terminal.clone();
     let workspace = tokio::task::spawn_blocking(move || {
         validate_mounted_root(&workspace)
             .map_err(|_| error("Bot workspace unavailable or denied"))?;
-        if binding != fingerprint(&workspace, &tool, &approved_image)? {
+        if binding != fingerprint(&workspace, &tool, &approved)? {
             return Err(error("Tool or workspace changed since approval"));
         }
         Ok(workspace)
@@ -281,10 +352,10 @@ async fn dispatch(
             &args.to_string(),
             BashExecOptions {
                 allow_network: network,
-                backend: SandboxBackendMode::Docker,
+                backend: terminal.backend,
                 sandbox_mode: mode,
                 subprocess: Some(scoped),
-                docker_image: image,
+                docker_image: &terminal.image,
                 cancel: None,
             },
         )
@@ -350,6 +421,37 @@ async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_the_terminal_backend_invalidates_only_terminal_grants() {
+        let path = std::env::temp_dir();
+        let tools = BuiltinToolsHost::new(&path, "default");
+        let local = Terminal {
+            backend: SandboxBackendMode::Local,
+            image: String::new(),
+        };
+        let docker = Terminal {
+            backend: SandboxBackendMode::Docker,
+            image: "local".into(),
+        };
+        let pin = |name, t: &Terminal| {
+            fingerprint(&path, &tools.tool_definition(name).unwrap(), t).unwrap()
+        };
+        assert_ne!(pin("bash", &local), pin("bash", &docker));
+        assert_eq!(pin("list", &local), pin("list", &docker));
+        let actor = PrincipalContext::local_desktop();
+        let cloud = Roots::new(path.clone(), "cloud");
+        let requested = json!({"client_sandbox": true});
+        assert_eq!(
+            Terminal::resolve(&tools, &cloud, &actor, &requested).backend,
+            SandboxBackendMode::Docker
+        );
+        let desktop = Roots::new(path, "desktop");
+        assert_eq!(
+            Terminal::resolve(&tools, &desktop, &actor, &json!({})).backend,
+            SandboxBackendMode::Docker
+        );
+    }
+
     #[tokio::test]
     async fn switches_never_retarget_granted_files() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -360,16 +462,20 @@ mod tests {
         std::fs::write(root.join("other/data"), "switched").unwrap();
         let config = BuiltinToolsHost::new(&root, "default");
         let defs = [config.tool_definition("read").unwrap()];
-        let binding = fingerprint(&root, &defs[0], "").unwrap();
+        let t = Terminal {
+            backend: SandboxBackendMode::Docker,
+            image: String::new(),
+        };
+        let binding = fingerprint(&root, &defs[0], &t).unwrap();
         let mut payload =
             json!({"workspace":".","tool":"read","arguments":{"path":"data"},"binding":binding});
         config.set_workspace_root(root.join("other"));
-        let output = dispatch(&root, &config, payload.clone(), "", None, &defs, None)
+        let output = dispatch(&root, &config, payload.clone(), &t, None, &defs, None)
             .await
             .unwrap();
         assert!(output["output"].as_str().unwrap().contains("initial"));
         payload["binding"] = json!("stale");
-        assert!(dispatch(&root, &config, payload, "", None, &defs, None)
+        assert!(dispatch(&root, &config, payload, &t, None, &defs, None)
             .await
             .is_err());
         std::fs::remove_dir_all(root).unwrap();

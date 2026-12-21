@@ -66,6 +66,7 @@ pub enum DispatchedTaskStatus {
     Dispatched,
     Running,
     WaitingApproval,
+    WaitingIntervention,
     Completed,
     Failed,
     Cancelled,
@@ -206,6 +207,11 @@ pub enum DeviceTunnelFrame {
     TaskAck {
         task_id: String,
         remote_session_id: String,
+    },
+    TaskPaused {
+        task_id: String,
+        remote_session_id: String,
+        code: String,
     },
     TaskSteer {
         task_id: String,

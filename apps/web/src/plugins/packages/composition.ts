@@ -5,7 +5,7 @@ import { useSessionLease } from '@/host/sessionLease';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
-import type { ClientPluginProviderProps, ClientUiContributions } from '@agistack/plugin-ui-sdk';
+import type { ClientPluginProviderProps, ClientUiContributions, ClientPluginProviderEntry } from '@agistack/plugin-ui-sdk';
 
 export type Bindings = {
   messages?: PackageMessages;
@@ -18,6 +18,8 @@ export type Bindings = {
   llm?: typeof import('@agistack/llm-router-ui').agistackUi.ports.bindings;
   deliverables?: typeof import('@agistack/deliverables-ui').agistackUi.ports.bindings;
   bot?: typeof import('@agistack/bot-ui').agistackUi.ports.bindings;
+  schedules?: { SchedulesProvider: ClientPluginProviderEntry['provider'] };
+  team?: { TeamProvider: ClientPluginProviderEntry['provider'] };
   workflows?: typeof import('@agistack/workflows-ui').agistackUi.ports.bindings;
   skills?: typeof import('@agistack/skills-rules-ui').agistackUi.ports.bindings;
   mcp?: typeof import('@agistack/mcp-ui').agistackUi.ports.bindings;
@@ -48,11 +50,14 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   const current = entry && active ? url : undefined;
   const scoped = !!assembly.session_plugins?.includes(id);
   const page = !scoped && !!options?.page && active && !!assembly.parallel_plugins?.includes(id);
+  // Skills and workflows shipped without UI before their first slot. Keep
+  // absent slots unmounted, but report denied or broken declared entries.
+  const backendOnly = !!options?.slot && !page && !scoped && !view && !assembly.slots.some(row => row.plugin_id === id);
   const ticket = useSessionLease(id,scoped || page ? current : undefined,session,authority,page);
   const lease = ticket.lease;
   const loaded = useClientModule(id, page || (scoped && session) ? lease?.entry : current,
     viewOnly ? key : undefined, undefined, viewOnly ? 'views' : 'adapter', lease?.generation ?? assembly.plugin_generations?.[id],lease,false);
-  return { id, active, entry, scoped, page, lease, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
+  return { id, active, entry, scoped, page, lease, backendOnly, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
     denied: active && !current };
 }
 
@@ -114,7 +119,7 @@ export function usePackageComposition(
   const s = useEntry(assembly, session, authority, 'skills-rules', 'skills', {page:true,slot:'workspace.resources'});
   const flow = useEntry(assembly, session, authority, 'workflows', 'workflows', {page:true, slot:'orchestration.workflows'});
   const schedule = useEntry(assembly, session, authority, 'orchestration', 'schedules', {
-    page: true, viewOnly: true, enabled: shouldLoadView('agistack.orchestration:schedules'),
+    page: true, viewOnly: true,
   });
   const graph = useEntry(assembly, session, authority, 'memory-graph', 'memory', {
     page: true, viewOnly: true, enabled: shouldLoadView('agistack.memory-graph:memory'),
@@ -123,9 +128,13 @@ export function usePackageComposition(
     page: true, viewOnly: true, enabled: shouldLoadView('agistack.cua:computer-use'),
   });
   const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {
-    page: true, viewOnly: true, enabled: shouldLoadView('agistack.subagent-team:team'),
+    page: true, viewOnly: true,
   });
   const assistant = useEntry(assembly, session, authority, 'bot', 'workspace', {page:true});
+  // Older signed views do not expose these optional ports. The view's own
+  // authorization and compatibility remain independent from background reads.
+  const schedules = !!schedule.loaded?.component ? compatible<NonNullable<Bindings['schedules']>>(schedule, ['SchedulesProvider']) : undefined;
+  const teamPorts = !!team.loaded?.component ? compatible<NonNullable<Bindings['team']>>(team, ['TeamProvider']) : undefined;
   const bot = compatible<NonNullable<Bindings['bot']>>(assistant, ['RecoveryProvider']);
   const audit = useEntry(assembly, session, authority, 'observability', 'observability', {
     page: true, viewOnly: true, enabled: shouldLoadView('agistack.observability:observability'),
@@ -147,7 +156,7 @@ export function usePackageComposition(
   // module before mounting Agent. Profiles without a workspace boot normally.
   const waitingForWorkspace = w.active && !w.denied && !workspace;
   const agent = waitingForWorkspace ? undefined : agentModule;
-  const agentEntry = waitingForWorkspace && agentModule ? { ...a, loaded: undefined } : a;
+  const agentEntry = waitingForWorkspace && agentModule ? { ...a, loaded: undefined, blockedBy: w.id } : a;
   const llm = compatible<NonNullable<Bindings['llm']>>(l, ['LlmProvider', 'ActiveModelSelector']);
   const deliverables = deliverablesPorts(d);
   const skills = compatible<NonNullable<Bindings['skills']>>(s, ['SkillsProvider','SkillsPanel','useListSkills']);
@@ -159,7 +168,8 @@ export function usePackageComposition(
     [flow,workflows], [schedule,schedule.loaded?.component], [graph,graph.loaded?.component],
     [cua,cua.loaded?.component], [team,team.loaded?.component], [audit,audit.loaded?.component], [assistant,bot],
   ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
-  const unavailable = status.filter(({ active, bound }) => active && !bound);
+  const unbound = status.filter(({ active, bound }) => active && !bound);
+  const unavailable = unbound.filter(item => !item.backendOnly);
   const pages = useMemo(() => {
     const live = new Map<string,UiLeaseDto>();
     for (const { page, bound, id, lease } of status) {
@@ -177,12 +187,12 @@ export function usePackageComposition(
     return values;
   },[pages,assembly.plugin_generations]);
   const bindings = useMemo(() => ({
-    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, team: teamPorts,
     messages: {
       [a.id]: agent && a.loaded?.messages, [w.id]: workspace && w.loaded?.messages, [l.id]: llm && l.loaded?.messages,
       [d.id]: deliverables && d.loaded?.messages, [p.id]: plan && p.loaded?.messages,
     },
-  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, teamPorts,
     a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
   const sections = assembly.settings_sections.filter(section => {
     const owner = status.find(row => row.id === section.plugin_id && row.page);
@@ -190,7 +200,7 @@ export function usePackageComposition(
   });
   // A session module can load, fail or change without rebuilding the shell's
   // provider tree. Its ports remain empty until the module is authorized.
-  const blocked = unavailable.filter(item => !item.scoped).map(item => item.id).join(',');
+  const blocked = unbound.filter(item => !item.scoped).map(item => item.id).join(',');
   const visible = useMemo(() => {
     const hidden = new Set(blocked.split(','));
     return assembly.active_plugins.filter(id => !hidden.has(id));
@@ -198,6 +208,6 @@ export function usePackageComposition(
   // This optional provider wraps only its selector. Adding or losing the model
   // capability must not tear down the agent transport and the rest of the UI.
   const embedded = pages.has(l.id) ? l.id : undefined;
-  return { bindings, visible, pages, embedded, generations, sections, sources, unavailable,
+  return { bindings, visible, pages, embedded, generations, sections, sources, unavailable, status,
     sessionEntries:status.filter(item => item.scoped) };
 }

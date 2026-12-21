@@ -12,13 +12,14 @@ export function useHostPluginSdk(
   versions?: Record<string, string>, sources?: ScopeSources,
   readNavigation?: import('./rightbar/assembly').NavigationReader,
   pages?: ReadonlyMap<string,UiLeaseDto>, messages?: PackageMessages,
+  notices?: import('./notifications/store').NotificationStore,
 ) {
   const state = useRef({ active, principal, navigate, notify, refresh, messages });
   state.current = { active, principal, navigate, notify, refresh, messages };
   // Old subscriptions and cached permissions must not survive a change in authority.
   const authority = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id,
     principal?.role, principal?.permissions.slice().sort()]);
-  const cache = useMemo(() => new Map<string, PluginUiSdk>(), [authority, sources]);
+  const cache = useMemo(() => new Map<string, PluginUiSdk>(), [authority, sources, notices]);
 
   const keyFor = useCallback((id: string) => {
     const page = pages?.get(id);
@@ -66,9 +67,10 @@ export function useHostPluginSdk(
       getMessages: () => state.current.messages,
       navigate: view => state.current.navigate(view),
       notify: message => state.current.notify(message),
+      notices,
       onSettingsUpdated: () => void state.current.refresh(),
     });
     if (!surface) cache.set(keyFor(pluginId), sdk);
     return sdk;
-  }, [cache, keyFor, versions, sources, readNavigation, pages]);
+  }, [cache, keyFor, versions, sources, readNavigation, pages, notices]);
 }

@@ -21,15 +21,15 @@ export interface PluginInstalledTabProps extends PluginEditorOptions {
   plugins: InstalledPluginDto[];
   updates?: PluginUpdateCandidateDto[];
   checkingUpdates?: boolean;
+  batchState?: 'previewing' | 'review' | 'applying';
   patchRevision?: number;
   refreshing?: boolean;
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
   onUpdatePermissions: (pluginId: string, grantedPermissions: string[], revision: number) => Promise<void>;
-  onUpdate: (pluginId: string) => Promise<void>;
+  onUpdate: (pluginId: string, targetVersion?: string) => Promise<void>;
   onRollback?: (pluginId: string, revision: string) => Promise<void>;
   onCheckUpdates?: () => Promise<void>;
-  onUpdateAll?: () => Promise<void>;
-  onReviewUpdate?: (pluginId: string, targetVersion: string) => Promise<void>;
+  onUpdateAll?: (updates: PluginUpdateCandidateDto[]) => Promise<void>;
   onUninstall: (pluginId: string) => Promise<void>;
 }
 
@@ -57,7 +57,7 @@ function sourceLabel(t: PluginTranslate, source: string): string {
 }
 
 export function PluginInstalledTab({
-  plugins, updates = [], checkingUpdates = false, patchRevision, refreshing,
+  plugins, updates: candidates = [], checkingUpdates = false, batchState, patchRevision, refreshing,
   access, sections = [], onConfigure,
   onToggle,
   onUpdatePermissions,
@@ -65,7 +65,6 @@ export function PluginInstalledTab({
   onRollback,
   onCheckUpdates,
   onUpdateAll,
-  onReviewUpdate,
   onUninstall,
 }: PluginInstalledTabProps): React.JSX.Element {
   const [filter, setFilter] = useState<KindFilter>('all');
@@ -82,12 +81,16 @@ export function PluginInstalledTab({
     run: () => Promise<void>;
   } | null>(null);
 
+  const visible = plugins.filter(p => filter === 'all' || p.kind === filter);
+  const versions = new Map(visible.map(p => [p.id, p.version]));
+  const updates = candidates.filter(u => versions.get(u.plugin_id) === u.current_version);
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
+  const updatesBusy = !!batchState || checkingUpdates || refreshing || busyId !== null;
 
-  const visible = plugins.filter((p) => {
-    if (filter === 'all') return true;
-    return p.kind === filter;
-  });
+  const reviewUpdate = (id: string) => {
+    setBusyId(id);
+    void onUpdate(id, updatesById.get(id)?.latest_version).finally(() => setBusyId(null));
+  };
 
   const filters: { id: KindFilter; label: string }[] = [
     { id: 'all', label: t('plugin.installedTab.all') },
@@ -120,6 +123,7 @@ export function PluginInstalledTab({
               key={btn.id}
               type="button"
               className={`btn sm ${filter === btn.id ? 'primary' : 'ghost'}`}
+              disabled={!!batchState}
               onClick={() => setFilter(btn.id)}
             >
               {t('plugin.installedTab.filter', { kind: btn.label, count: btn.count })}
@@ -132,7 +136,7 @@ export function PluginInstalledTab({
               <button
                 type="button"
                 className="btn sm"
-                disabled={checkingUpdates || refreshing}
+                disabled={updatesBusy}
                 onClick={() => void onCheckUpdates()}
               >
                 <RefreshCw size={12} />
@@ -143,8 +147,9 @@ export function PluginInstalledTab({
               <button
                 type="button"
                 className="btn primary sm"
-                disabled={checkingUpdates || refreshing}
-                onClick={() => void onUpdateAll()}
+                data-testid="plugin-update-all"
+                disabled={updatesBusy}
+                onClick={() => void onUpdateAll(updates)}
               >
                 {t('plugin.installedTab.updateAll', { count: updates.length })}
               </button>
@@ -153,7 +158,7 @@ export function PluginInstalledTab({
         )}
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} inert={!!batchState}>
         {visible.map((plugin) => {
           const open = plugin.id === expanded;
           const release = plugin.release;
@@ -178,14 +183,8 @@ export function PluginInstalledTab({
                     type="button"
                     className="btn primary sm"
                     data-testid={`update-available-${plugin.id}`}
-                    disabled={busyId != null}
-                    onClick={() => {
-                      setBusyId(plugin.id);
-                      const action = onReviewUpdate
-                        ? onReviewUpdate(plugin.id, pendingUpdate.latest_version)
-                        : onUpdate(plugin.id);
-                      void action.finally(() => setBusyId(null));
-                    }}
+                    disabled={updatesBusy}
+                    onClick={() => reviewUpdate(plugin.id)}
                   >
                     <RefreshCw size={12} />
                     {t('plugin.installedTab.updateVersion', {
@@ -254,7 +253,7 @@ export function PluginInstalledTab({
                 </div>}
                 {!!preconfigure && <small>{t('settings.inactive')}</small>}
                 {!plugin.enabled && plugin.has_settings_view && !preconfigure && <small>{t('plugin.needsActive')}</small>}
-                {plugin.last_error && <div role="alert">{plugin.last_error}</div>}
+                {plugin.last_error && <div role="alert" className="host-issue">{t('notice.pluginIssue')}</div>}
                 <div className="plugin-summary">
                   <strong>{t('settings.privileges')}</strong>
                   <span>{plugin.permissions_granted.length}/{plugin.permissions_required.length}</span>
@@ -320,11 +319,8 @@ export function PluginInstalledTab({
                   <button
                     type="button"
                     className="btn ghost sm"
-                    disabled={busyId != null}
-                    onClick={() => {
-                      setBusyId(plugin.id);
-                      void onUpdate(plugin.id).finally(() => setBusyId(null));
-                    }}
+                    disabled={updatesBusy}
+                    onClick={() => reviewUpdate(plugin.id)}
                   >
                     <RefreshCw size={12} />
                     {t('plugin.installedTab.update')}

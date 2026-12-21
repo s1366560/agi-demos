@@ -17,6 +17,10 @@ fn working(phase: Phase) -> (Account, Job) {
     let j = a.claim().unwrap().unwrap();
     (a, j)
 }
+
+#[path = "worker/policy_tests.rs"]
+mod policy;
+
 #[test]
 fn only_confirmed_sandbox_non_start_returns_to_review() {
     for (execution, expected) in [

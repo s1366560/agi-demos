@@ -5,7 +5,7 @@ import type {
 import {
   Blocks, FileCode2, FileDiff, FileText, FolderTree, ListChecks, Terminal, type LucideIcon,
 } from 'lucide-react';
-import type { RightbarEntry, RightbarLayoutProps } from '@agistack/plugin-ui-sdk';
+import type { PluginUiSdk, RightbarEntry, RightbarLayoutProps } from '@agistack/plugin-ui-sdk';
 import type { DockModel } from './model';
 import type { Layout, Region, Tab } from './layout';
 import type { Preferences } from './storage';
@@ -20,8 +20,10 @@ export interface Popup {
 
 export interface Workspace {
   model: DockModel;
+  issues: ReturnType<typeof import('./useLayoutIssues').useLayoutIssues>;
   layout: Layout;
   port: RightbarLayoutProps;
+  sdk: PluginUiSdk;
   entries: ReadonlyMap<string, RightbarEntry>;
   nodes: Map<string, HTMLElement>;
   t: Copy;

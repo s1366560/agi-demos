@@ -8,7 +8,9 @@ use agistack_contracts::{
     wire::valid_operation_id,
     ClientWireCommand as Command,
 };
-use agistack_core::agent::session::{SessionEventPayload as Event, TurnEndReason};
+use agistack_core::agent::session::{
+    SessionEventEnvelope, SessionEventPayload as Event, TurnEndReason,
+};
 use agistack_harness::{runtime::InputFence, HarnessRuntime};
 use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult, SessionSender};
 use sha2::{Digest, Sha256};
@@ -17,7 +19,10 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::{parse_approval_decision, policy};
 use serde_json::json;
+mod attempts;
+mod automation;
 mod endpoints;
+mod pending;
 mod recovery;
 mod remote;
 mod resume;
@@ -25,11 +30,83 @@ mod review;
 mod schedule;
 mod session;
 mod store;
+mod supervision;
 mod tool_origin;
 use store::{Record, Store};
 
+/// The journal is per user, but a session can have concurrent writers with
+/// the same client message ID and event floor. A foreign binding also rules
+/// out falling back to the UserMessage that follows it.
+#[derive(Default)]
+struct OperationBinding {
+    present: bool,
+    modern: bool,
+    ambiguous: bool,
+    owned_turn: Option<u32>,
+}
+
+impl OperationBinding {
+    fn read<'a>(
+        record: &Record,
+        events: impl IntoIterator<Item = &'a SessionEventEnvelope>,
+    ) -> Self {
+        let mut binding = Self::default();
+        let Some(message) = record.receipt.message_id.as_deref() else {
+            return binding;
+        };
+        for event in events {
+            if event.seq < record.floor {
+                continue;
+            }
+            let Event::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } = &event.payload
+            else {
+                continue;
+            };
+            if plugin_id != "agistack.agent-runtime"
+                || event_type != "operation.bound.v1"
+                || payload["message"] != message
+            {
+                continue;
+            }
+            binding.bind(record, message, payload);
+        }
+        binding
+    }
+
+    // Only accept a continuation linked to the previous turn of this same
+    // attempt. A modern binding supersedes any earlier legacy inference.
+    fn bind(&mut self, record: &Record, message: &str, payload: &serde_json::Value) -> bool {
+        self.present = true;
+        if let Some(attempt) = payload.get("operation_attempt") {
+            if !self.modern {
+                self.modern = true;
+                self.owned_turn = None;
+                self.ambiguous = false;
+            }
+            if attempt != &record.attempt {
+                return false;
+            }
+        } else if self.modern {
+            return false;
+        }
+        if let Some(previous) = self.owned_turn {
+            self.ambiguous |=
+                payload["parent"]["message"] != message || payload["parent"]["turn"] != previous;
+        }
+        let turn = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+        self.ambiguous |= turn.is_none();
+        self.owned_turn = turn.filter(|_| !self.ambiguous);
+        self.owned_turn.is_some()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Operations {
+    device_local: bool,
     rt: Arc<HarnessRuntime>,
     live: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -62,6 +139,7 @@ impl Operations {
     pub(super) fn new(rt: Arc<HarnessRuntime>) -> Self {
         Self {
             rt,
+            device_local: false,
             live: Default::default(),
         }
     }
@@ -107,7 +185,7 @@ impl Operations {
     }
 
     async fn submit(&self, store: Store, cmd: Command) -> RuntimeResult<OperationReceipt> {
-        Box::pin(self.submit_scoped(store, cmd, None, None)).await
+        Box::pin(self.submit_scoped(store, cmd, None, None, None)).await
     }
     async fn submit_scoped(
         &self,
@@ -115,6 +193,7 @@ impl Operations {
         cmd: Command,
         sender: Option<(SessionSender, u64)>,
         required_session: Option<u64>,
+        output: Option<&mut remote::FinalText>,
     ) -> RuntimeResult<OperationReceipt> {
         let id = cmd
             .operation_id()
@@ -230,7 +309,7 @@ impl Operations {
                 sid,
                 &store.journal,
                 // Keep the full turn out of the nested sender and task-local frames.
-                Box::pin(self.run(&store, &prepared, &mut record, sender, admission)),
+                Box::pin(self.run(&store, &prepared, &mut record, sender, admission, output)),
             );
             match sender {
                 Some(origin) => origin.run_operation(id, turn).await,
@@ -297,6 +376,7 @@ impl Operations {
         record: &mut Record,
         sender: Option<&SessionSender>,
         admission: Option<agistack_harness::runtime::AgentAdmission>,
+        output: Option<&mut remote::FinalText>,
     ) -> Status {
         let sid = cmd.session_id();
         let session_owner = record.session_owner.clone();
@@ -310,8 +390,8 @@ impl Operations {
             return Status::Rejected;
         }
         // Session-signed senders and scheduler identities are local-only.
-        if sender.is_none() && store.principal.auth_method != "schedule" {
-            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record)).await {
+        if !self.device_local && sender.is_none() && store.principal.auth_method != "schedule" {
+            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record, output)).await {
                 return outcome;
             }
             if !authorized() {
@@ -319,6 +399,7 @@ impl Operations {
             }
         }
         let fence = InputFence {
+            operation_attempt: Some(&record.attempt),
             admission: recovery::track(admission, store, record),
             message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
             session_created_at_ms: record.session_created,
@@ -463,8 +544,11 @@ impl Operations {
                 return Err(error("OPERATION_CONFLICT"));
             }
         }
-        let direct = record.sender.is_none();
+        let direct = record.sender.is_none() && !record.remote;
         let mut result = self.reconcile(store, record).await?;
+        if direct && supervision::is_pause(&result) {
+            self.supervision_actions(store, &mut result).await?;
+        }
         if direct && resume::resumable(&result) {
             let child = resume::successor(&result)?;
             let next = store.lookup(&child).await?;
@@ -476,7 +560,7 @@ impl Operations {
             }
             let unstarted = next.is_none()
                 || (reserved && next.is_some_and(|n| n.receipt.status == Status::Accepted));
-            if unstarted && self.checkpoint(&result).await.is_ok() {
+            if unstarted && self.checkpoint(store, &result).await.is_ok() {
                 if let Some(f) = result.failure.as_mut() {
                     if !f
                         .actions
@@ -500,17 +584,24 @@ impl Operations {
         if record.remote {
             return remote::query(store, record).await;
         }
-        let mut r = record.receipt;
-        if !matches!(
-            r.status,
-            Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
-        ) {
-            return Ok(r);
-        }
-        let sid = r
+        let sid = record
+            .receipt
             .session_id
             .as_deref()
             .ok_or_else(|| error("OPERATION_STORAGE"))?;
+        let candidate = attempts::candidate(&record);
+        if !matches!(
+            record.receipt.status,
+            Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
+        ) {
+            if candidate {
+                let results = self.attempts(store, sid, &[&record]).await?.remove(0);
+                if results.unknown {
+                    return self.current_reviews(store, &record, results).await;
+                }
+            }
+            return Ok(record.receipt);
+        }
         let live = self
             .live
             .lock()
@@ -520,29 +611,21 @@ impl Operations {
             .load_events_range(sid, record.floor, None)
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
+        let binding = OperationBinding::read(&record, &rows);
+        if candidate {
+            let results = attempts::from_events(&record, &rows);
+            if results.unknown {
+                return self.current_reviews(store, &record, results).await;
+            }
+        }
+        let mut r = record.receipt;
         let mut current = None;
-        let mut target = None;
+        let mut target = binding.owned_turn;
         let mut cause = None;
         let mut pause = None;
         let mut upgrade_pending = false;
         for event in rows {
             match event.payload {
-                Event::PluginCustom {
-                    plugin_id,
-                    event_type,
-                    payload,
-                } if (record.parent.is_some()
-                    || (payload["message"].is_string()
-                        && payload["parent"]["message"] == payload["message"]))
-                    && plugin_id == "agistack.agent-runtime"
-                    && event_type == "operation.bound.v1"
-                    && payload["message"].as_str() == r.message_id.as_deref() =>
-                {
-                    target = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
-                    upgrade_pending = false;
-                    cause = None;
-                    pause = None;
-                }
                 Event::PluginCustom {
                     plugin_id,
                     event_type,
@@ -578,13 +661,12 @@ impl Operations {
                 }
                 Event::TurnStart { turn } => current = Some(turn),
                 Event::UserMessage { message_id, .. }
-                    if Some(&message_id) == r.message_id.as_ref() =>
+                    if !binding.present && Some(&message_id) == r.message_id.as_ref() =>
                 {
                     target = current
                 }
                 Event::ToolResult {
                     turn,
-                    call_id,
                     error: Some(e),
                     ..
                 } if (target == Some(turn) || record.cancel_turn == Some(turn))
@@ -600,11 +682,6 @@ impl Operations {
                                 .operation(&r.operation_id);
                         failure.diagnostic_id = record.attempt;
                         r.failure = Some(failure);
-                    }
-                    // Only the originating input can review a durable unknown
-                    // attempt. A cancel or a blocked repeat has no new effect.
-                    if target == Some(turn) && e.code != "TOOL_OUTCOME_UNKNOWN" {
-                        store.restore_review(&mut r, call_id).await?;
                     }
                     return Ok(r);
                 }
@@ -638,6 +715,10 @@ impl Operations {
             }
         }
         let cancelling = if let Some(turn) = record.cancel_turn {
+            let sid = r
+                .session_id
+                .as_deref()
+                .ok_or_else(|| error("OPERATION_STORAGE"))?;
             self.rt
                 .active_turn_token_for_tenant(sid, &record.session_owner, turn)
                 .await

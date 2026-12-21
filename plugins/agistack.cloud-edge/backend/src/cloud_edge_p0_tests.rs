@@ -298,6 +298,7 @@ async fn cloud_turn_ws_bridge_streams_canonical_wire_frames_and_persists_receipt
             RemoteTurn::Query {
                 operation_id: "op-stream-1",
                 task_id,
+                include_final_text: true,
             },
         )
         .await

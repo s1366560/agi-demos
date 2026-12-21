@@ -58,10 +58,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it('shows partial setup even with a mounted view and opens the selected recovery tab', async () => {
+it('keeps partial setup off a mounted view and follows the badge to the selected recovery tab', async () => {
   vi.mocked(hostApiClient.getUiAssembly).mockResolvedValue(mounted);
   mount();
   await screen.findByText('First view loaded');
+  const bell = await screen.findByRole('button', { name: /Notifications, items/ });
+  expect(screen.queryByTestId('first-boot-setup-overlay')).toBeNull();
+  fireEvent.click(bell);
+  fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
   const banner = await screen.findByTestId('first-boot-setup-overlay');
   // The market panel is lazy. Wait for the real import to settle before
   // checking the selected tab, independently of cold transform latency.

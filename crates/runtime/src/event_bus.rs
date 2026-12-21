@@ -57,6 +57,10 @@ pub struct EventEnvelope {
     tool_request: Option<request::ToolRequest>,
     #[serde(skip)]
     pub(crate) metadata_only: bool,
+    // Set only by the native task pipeline. Never accepted from a guest,
+    // event payload or a (possibly user-chosen) Agent session identifier.
+    #[serde(skip)]
+    pub(crate) task_policy: bool,
     pub event_id: String,
     pub seq: u64,
     pub topic: String,
@@ -114,6 +118,7 @@ impl EventEnvelope {
             request_scope: None,
             tool_request: None,
             metadata_only: false,
+            task_policy: false,
             event_id: String::new(),
             seq: 0,
             topic: topic.into(),

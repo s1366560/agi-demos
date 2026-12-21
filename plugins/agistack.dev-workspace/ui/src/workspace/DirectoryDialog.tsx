@@ -1,5 +1,6 @@
+import { useFeedbackCopy } from '../feedback';
 import { useWorkspacePorts } from '../ports';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -42,11 +43,11 @@ export function DirectoryDialog({
   onPick,
   onSwitched,
   onWorkspaceUpdated,
-  onNotify,
 }: MillerDirectoryModalProps): React.JSX.Element | null {
   const scope = useWorkspaceStore((s) => s.workspaceInfo);
   const { files: workspaceClient } = useWorkspacePorts();
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
   const [revision] = useState(scope?.revision);
   const isAddFolder = mode === 'add-folder' || !!onPick;
   const [tab, setTab] = useState<ModalTab>('local');
@@ -80,25 +81,28 @@ export function DirectoryDialog({
     }
   }, [open, mode]);
 
+  const listing = useRef(0);
   const loadDirectoryPair = useCallback(
     async (targetPath?: string) => {
+      const version = ++listing.current;
       setError(null);
       try {
         const current = await workspaceClient.listDirectory(targetPath, showHidden);
+        if (version !== listing.current) return;
         setRightCol(current);
         setSelectedPath(current.path);
         setPathDraft(current.path);
         if (current.parent_path) {
           const parent = await workspaceClient.listDirectory(current.parent_path, showHidden).catch(() => current);
-          setLeftCol(parent);
+          if (version === listing.current) setLeftCol(parent);
         } else {
           setLeftCol(current);
         }
-      } catch (err) {
-        setError(String(err));
+      } catch {
+        if (version === listing.current) setError(copy.folder);
       }
     },
-    [showHidden, workspaceClient],
+    [showHidden, workspaceClient, copy],
   );
 
   useEffect(() => {
@@ -106,6 +110,7 @@ export function DirectoryDialog({
     if (tab === 'local') {
       void loadDirectoryPair(initialPath || targetWorkspaceRoot || undefined);
     }
+    return () => { listing.current++; };
   }, [open, tab, initialPath, targetWorkspaceRoot, loadDirectoryPair]);
 
   useEffect(() => {
@@ -124,13 +129,14 @@ export function DirectoryDialog({
 
   const handleSelectLeftDir = async (dirPath: string): Promise<void> => {
     setError(null);
+    const version = ++listing.current;
     setSelectedPath(dirPath);
     setPathDraft(dirPath);
     try {
       const listed = await workspaceClient.listDirectory(dirPath, showHidden);
-      setRightCol(listed);
-    } catch (err) {
-      setError(String(err));
+      if (version === listing.current) setRightCol(listed);
+    } catch {
+      if (version === listing.current) setError(copy.folder);
     }
   };
 
@@ -154,8 +160,8 @@ export function DirectoryDialog({
       setNewDirName('');
       setCreatingDir(false);
       await loadDirectoryPair(res.path);
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(copy.directory);
     }
   };
 
@@ -178,8 +184,8 @@ export function DirectoryDialog({
       if (result.switched) onSwitched?.(result.switched);
       onWorkspaceUpdated?.(result.info);
       onClose();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(copy.check);
     } finally {
       setBusy(false);
     }
@@ -189,8 +195,8 @@ export function DirectoryDialog({
     try {
       const res = await workspaceClient.removeRecent(path);
       setRecentList(res.recent_workspaces);
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(copy.recent);
     }
   };
 
@@ -253,7 +259,7 @@ export function DirectoryDialog({
           </div>
         </header>
 
-        {error && <div className="miller-error">{error}</div>}
+        {error && <div className="miller-error" role="alert">{error}</div>}
 
         {tab === 'local' && (
           <>
@@ -544,7 +550,7 @@ export function DirectoryDialog({
           <div className="miller-alt-body">
             <WorkspaceWorktrees existingOnly={!!onPick || existingOnly} targetWorkspaceRoot={targetWorkspaceRoot} revision={revision}
               busy={busy} mounted={isAddFolder ? mountedSet : undefined}
-              onOpen={path => commitFolders([path])} onNotify={onNotify} />
+              onOpen={path => commitFolders([path])} />
           </div>
         )}
       </div>

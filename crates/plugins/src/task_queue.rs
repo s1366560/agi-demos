@@ -4,7 +4,7 @@
 //! preventing concurrent filesystem corruption, enforcing monotonic progress
 //! (`0..=100`), exposing bounded log tails, and supporting cooperative cancellation.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -113,6 +113,51 @@ impl TaskContext {
 type TaskRunner =
     Box<dyn FnOnce(TaskContext) -> BoxFuture<'static, Result<TaskCompletion, String>> + Send>;
 
+pub(crate) struct PreparedTask {
+    snapshot: PluginTaskSnapshot,
+    runner: TaskRunner,
+}
+
+impl PreparedTask {
+    pub(crate) fn new<F, Fut>(
+        kind: PluginTaskKind,
+        plugin_id: impl Into<String>,
+        spec: impl Into<String>,
+        runner: F,
+    ) -> Self
+    where
+        F: FnOnce(TaskContext) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<TaskCompletion, String>> + Send + 'static,
+    {
+        let plugin_id = plugin_id.into();
+        let spec = spec.into();
+        let id = format!("ptask-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let now_ms = Utc::now().timestamp_millis();
+
+        let snapshot = PluginTaskSnapshot {
+            id,
+            kind,
+            plugin_id: plugin_id.clone(),
+            spec,
+            status: PluginTaskStatus::Pending,
+            progress: 0,
+            stage: "queued".to_string(),
+            lines: vec![format!("Queued {:?} task for '{}'", kind, plugin_id)],
+            error: None,
+            needs_restart: false,
+            needs_reload: false,
+            created_at_ms: now_ms,
+            started_at_ms: None,
+            finished_at_ms: None,
+        };
+
+        Self {
+            snapshot,
+            runner: Box::new(move |ctx| Box::pin(runner(ctx))),
+        }
+    }
+}
+
 struct TaskEntry {
     seq: u64,
     snapshot: PluginTaskSnapshot,
@@ -184,57 +229,66 @@ impl PluginTaskQueue {
         F: FnOnce(TaskContext) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<TaskCompletion, String>> + Send + 'static,
     {
-        let plugin_id = plugin_id.into();
-        let spec = spec.into();
-        let id = format!("ptask-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let now_ms = Utc::now().timestamp_millis();
+        self.enqueue_prepared(PreparedTask::new(kind, plugin_id, spec, runner))
+    }
 
-        let snapshot = PluginTaskSnapshot {
-            id: id.clone(),
-            kind,
-            plugin_id: plugin_id.clone(),
-            spec,
-            status: PluginTaskStatus::Pending,
-            progress: 0,
-            stage: "queued".to_string(),
-            lines: vec![format!("Queued {:?} task for '{}'", kind, plugin_id)],
-            error: None,
-            needs_restart: false,
-            needs_reload: false,
-            created_at_ms: now_ms,
-            started_at_ms: None,
-            finished_at_ms: None,
-        };
+    pub(crate) fn enqueue_prepared(
+        &self,
+        task: PreparedTask,
+    ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_batch(vec![task])?
+            .pop()
+            .ok_or_else(|| "missing queued task".into())
+    }
 
+    /// Check every target and insert the entire selection under the same lock, so
+    /// a concurrent operation cannot leave a rejected batch partially queued.
+    pub(crate) fn enqueue_batch(
+        &self,
+        batch: Vec<PreparedTask>,
+    ) -> Result<Vec<PluginTaskSnapshot>, String> {
+        let mut snapshots = Vec::with_capacity(batch.len());
+        if batch.is_empty() {
+            return Ok(snapshots);
+        }
         let should_spawn = {
             let mut guard = self
                 .inner
                 .state
                 .lock()
                 .map_err(|_| "task queue lock poisoned".to_string())?;
-            if guard
-                .active_tasks
-                .values()
-                .any(|t| t.snapshot.plugin_id == plugin_id)
             {
-                return Err(format!(
-                    "a plugin operation is already in progress for '{plugin_id}'"
-                ));
+                let mut active: BTreeSet<&str> = guard
+                    .active_tasks
+                    .values()
+                    .map(|t| t.snapshot.plugin_id.as_str())
+                    .collect();
+                for task in &batch {
+                    let plugin_id = &task.snapshot.plugin_id;
+                    if !active.insert(plugin_id.as_str()) {
+                        return Err(format!(
+                            "a plugin operation is already in progress for '{plugin_id}'"
+                        ));
+                    }
+                }
             }
-            guard.next_seq = guard.next_seq.saturating_add(1);
-            let seq = guard.next_seq;
-            guard.active_tasks.insert(
-                id.clone(),
-                TaskEntry {
-                    seq,
-                    snapshot: snapshot.clone(),
-                    cancelled: Arc::new(AtomicBool::new(false)),
-                },
-            );
-            guard.pending_jobs.push_back(QueuedJob {
-                id,
-                runner: Box::new(move |ctx| Box::pin(runner(ctx))),
-            });
+            for PreparedTask { snapshot, runner } in batch {
+                guard.next_seq = guard.next_seq.saturating_add(1);
+                let seq = guard.next_seq;
+                guard.pending_jobs.push_back(QueuedJob {
+                    id: snapshot.id.clone(),
+                    runner,
+                });
+                guard.active_tasks.insert(
+                    snapshot.id.clone(),
+                    TaskEntry {
+                        seq,
+                        snapshot: snapshot.clone(),
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+                snapshots.push(snapshot);
+            }
             if !guard.worker_running {
                 guard.worker_running = true;
                 true
@@ -255,7 +309,7 @@ impl PluginTaskQueue {
             });
         }
 
-        Ok(snapshot)
+        Ok(snapshots)
     }
 
     pub fn list(&self) -> Vec<PluginTaskSnapshot> {
@@ -458,7 +512,17 @@ async fn run_worker_loop(mut worker_guard: WorkerRunningGuard) {
             cancelled: Arc::clone(&cancelled),
             queue: Arc::clone(&inner),
         };
-        let outcome = (job.runner)(ctx).await;
+        let mut run = (job.runner)(ctx);
+        // A single poll can synchronously verify an entire signed package.
+        // Let Tokio hand off the HTTP worker for that poll. Do not park a
+        // blocking thread across async waits (including nested I/O jobs).
+        let outcome = if tokio::runtime::Handle::current().runtime_flavor()
+            == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            std::future::poll_fn(|cx| tokio::task::block_in_place(|| run.as_mut().poll(cx))).await
+        } else {
+            run.await
+        };
         let finished_ms = Utc::now().timestamp_millis();
 
         let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -503,3 +567,85 @@ async fn run_worker_loop(mut worker_guard: WorkerRunningGuard) {
 #[cfg(test)]
 #[path = "task_queue_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod batch_scheduling_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn synchronous_install_step_keeps_progress_and_cancellation_schedulable() {
+        let queue = PluginTaskQueue::new();
+        let (started, verifying) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let first = PreparedTask::new(
+            PluginTaskKind::Update,
+            "first",
+            "v2",
+            move |ctx| async move {
+                tokio::task::yield_now().await;
+                ctx.report(60, "verifying", None);
+                started.send(()).unwrap();
+                // Model synchronous verification. Bound the wait so a starved
+                // request fails the test instead of hanging the test runtime.
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .map_err(|_| "worker did not service the cancellation request")?;
+                ctx.check_cancelled()?;
+                Ok(TaskCompletion::default())
+            },
+        );
+        let second = PreparedTask::new(PluginTaskKind::Update, "second", "v2", |_| async {
+            Ok(TaskCompletion::default())
+        });
+        let jobs = queue.enqueue_batch(vec![first, second]).unwrap();
+
+        // Like an HTTP handler, this must run on the runtime worker, not
+        // the test's block_on thread.
+        let client = queue.clone();
+        tokio::spawn(async move {
+            verifying.await.unwrap();
+            let tasks = client.list();
+            let active = tasks.iter().find(|task| task.plugin_id == "first").unwrap();
+            let next = tasks
+                .iter()
+                .find(|task| task.plugin_id == "second")
+                .unwrap();
+            assert_eq!(active.status, PluginTaskStatus::Running);
+            assert_eq!(active.progress, 60);
+            assert_eq!(next.status, PluginTaskStatus::Pending);
+            client.cancel(&active.id).unwrap();
+            release.send(()).unwrap();
+        })
+        .await
+        .unwrap();
+
+        let done = queue.wait_for(&jobs[1].id, 2_000).await.unwrap();
+        assert_eq!(done.status, PluginTaskStatus::Done);
+        let cancelled = queue.get(&jobs[0].id).unwrap();
+        assert_eq!(cancelled.status, PluginTaskStatus::Cancelled);
+        assert_eq!(cancelled.error.as_deref(), Some("task cancelled by user"));
+    }
+
+    #[tokio::test]
+    async fn batch_conflicts_reject_every_task_before_the_worker_can_start() {
+        let q = PluginTaskQueue::new();
+        let job = |id| {
+            PreparedTask::new(PluginTaskKind::Update, id, "release", |_| async {
+                Ok(TaskCompletion::default())
+            })
+        };
+        let existing = q.enqueue_prepared(job("busy")).unwrap();
+        assert!(q.enqueue_batch(vec![job("first"), job("busy")]).is_err());
+        assert!(q.enqueue_batch(vec![job("first"), job("first")]).is_err());
+        assert_eq!(q.list(), vec![existing]);
+        let accepted = q.enqueue_batch(vec![job("first"), job("second")]).unwrap();
+        assert_eq!(
+            q.wait_for(&accepted[1].id, 2_000).await.unwrap().status,
+            PluginTaskStatus::Done
+        );
+        assert_eq!(
+            q.get(&accepted[0].id).unwrap().status,
+            PluginTaskStatus::Done
+        );
+    }
+}

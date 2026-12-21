@@ -529,6 +529,7 @@ async fn r2_g6_3_compaction_seam_pre_progress_flush_no_duplicate_inbox_spliced()
             target_tokens: 20,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 1024,
+            ..CompactionPolicy::default()
         };
         let mut builder = HarnessRuntime::new(
             cfg,

@@ -1,6 +1,7 @@
 //! One typed lease per mount. Workspace notifications are invalidations only.
 //! Roots are always obtained directly from the active workspace authority.
 use super::*;
+use std::{collections::BTreeMap, sync::Weak};
 
 const CAP_DEV_WORKSPACE: &str = "capability:dev-workspace";
 const CONNECT: &str = "mcp.server.connect";
@@ -10,18 +11,114 @@ const DISCONNECT: &str = "mcp.server.disconnect";
 struct Connection {
     cleanup_registered: bool,
     error: Option<&'static str>,
-    revision: Option<u64>,
+    // Only a confirmed empty catalog or an already spawned peer closing
+    // during the handshake can represent an unchanged offline installation.
+    offline: bool,
+    workspace: Option<(String, u64)>,
     workspace_provider: Option<String>,
+}
+
+// Each manager tracks its own published mount. Only a singleton optional
+// server can be compared without dropping a sibling's readiness constraint.
+#[derive(Clone, Default)]
+pub(crate) struct PublishedSidecars(Arc<std::sync::Mutex<BTreeMap<String, Weak<LiveSidecar>>>>);
+
+impl PublishedSidecars {
+    pub(super) async fn prepare(
+        &self,
+        server: &Arc<LiveSidecar>,
+        replacing: bool,
+        required: bool,
+    ) -> RuntimeResult<()> {
+        let manifest = server.host.manifest();
+        let optional = !required
+            && manifest.runtime.kind == PluginRuntimeKind::Mcp
+            && manifest.runtime.mcp_servers.len() == 1;
+        let id = server.host.plugin_id().to_owned();
+        let current = server.state.lock().await;
+        let mut held = None;
+        if let Some(code) = current.error.filter(|_| required || replacing) {
+            if optional && current.offline {
+                let old = self.0.lock().ok().and_then(|map| map.get(&id)?.upgrade());
+                held = old
+                    .filter(|old| server.same_target(old))
+                    .and_then(|old| old.state.clone().try_lock_owned().ok())
+                    .filter(|prior| {
+                        prior.offline
+                            && prior.error == current.error
+                            && prior.workspace == current.workspace
+                            && prior.workspace_provider == current.workspace_provider
+                    });
+            }
+            if held.is_none() {
+                let action = if replacing {
+                    "replacement deferred"
+                } else {
+                    "activation failed"
+                };
+                return Err(agistack_runtime::RuntimeError::Other(format!(
+                    "MCP sidecar '{}' not ready ({code}): {action}",
+                    server.lease.name
+                )));
+            }
+        }
+        if !optional {
+            return Ok(());
+        }
+        // Keep a workspace refresh from restoring the old connection between
+        // comparison and cutover. A discarded draft drops this guard as well.
+        let published = self.clone();
+        let weak = Arc::downgrade(server);
+        server.host.on_published(move || async move {
+            drop(held);
+            let mut entries = published.0.lock().unwrap_or_else(|e| e.into_inner());
+            entries.retain(|_, value| value.strong_count() != 0);
+            entries.insert(id, weak);
+        })
+    }
 }
 
 pub(super) struct LiveSidecar {
     host: ScopedHostApi,
     resolved: ResolvedMcpServer,
     lease: McpSidecarRequest,
-    state: Mutex<Connection>,
+    state: Arc<Mutex<Connection>>,
 }
 
 impl LiveSidecar {
+    fn same_target(&self, old: &Self) -> bool {
+        if old.host.effects().state() != agistack_runtime::EffectState::Active
+            || old.host.has_published_replacement()
+            || !self.host.manifest().runtime.parallel
+            || !self.resolved.config["program_sha256"].is_string()
+        {
+            return false;
+        }
+        let new = &self.host.manifest().runtime.mcp_servers[0];
+        let before = &old.host.manifest().runtime.mcp_servers[0];
+        let Some(program) = new["program"].as_str() else {
+            return false;
+        };
+        if before["sidecar_bin"] != program
+            || before["workspace_snapshot"] != new["workspace_snapshot"]
+            || (!old.resolved.config["program_sha256"].is_string()
+                && old.resolved.command.as_deref() != Some(&resolve_sidecar_bin("", program)))
+        {
+            return false;
+        }
+        // Compare the effective invocation after settings expansion. A signed
+        // program has a new private pathname and digest for every release.
+        let target = |server: &Self| {
+            let mut config = server.resolved.config.clone();
+            if let Some(object) = config.as_object_mut() {
+                object.remove("program_sha256");
+                object.remove("command");
+            }
+            config
+        };
+        target(self) == target(old)
+    }
+
     pub(super) async fn mount(
         host: &ScopedHostApi,
         plugin_id: &str,
@@ -39,7 +136,7 @@ impl LiveSidecar {
                 config: None,
             },
             resolved,
-            state: Mutex::default(),
+            state: Default::default(),
         });
         if scoped {
             for topic in [
@@ -79,23 +176,9 @@ impl LiveSidecar {
         Ok(this)
     }
 
-    pub(super) async fn ensure_ready(&self, replacing: bool) -> RuntimeResult<()> {
-        if let Some(code) = self.state.lock().await.error {
-            let action = if replacing {
-                "replacement deferred"
-            } else {
-                "activation failed"
-            };
-            return Err(agistack_runtime::RuntimeError::Other(format!(
-                "MCP sidecar '{}' not ready ({code}): {action}",
-                self.lease.name
-            )));
-        }
-        Ok(())
-    }
-
     async fn refresh(&self, scoped: bool, replacing: bool) {
         let mut state = self.state.lock().await;
+        state.offline = false;
         let system = PrincipalContext::system();
         let mut config = self.resolved.config.clone();
         let host = &self.host;
@@ -103,7 +186,8 @@ impl LiveSidecar {
             state.error = Some("program_override_denied");
             return;
         }
-        state.revision = None;
+        state.workspace = None;
+        state.workspace_provider = None;
         if scoped {
             let Some(ws_provider) = host.primary_provider_for(CAP_DEV_WORKSPACE) else {
                 state.workspace_provider = None;
@@ -123,7 +207,7 @@ impl LiveSidecar {
                 self.invalidate(&mut state, "workspace_unavailable").await;
                 return;
             };
-            state.revision = Some(revision);
+            state.workspace = Some((root.to_owned(), revision));
             config["cwd"] = json!(root);
             config["workspace_revision"] = json!(revision);
         }
@@ -152,7 +236,16 @@ impl LiveSidecar {
             Ok(reply) if reply["connected"] == true && reply["tool_count"].is_u64() => {
                 (reply["tool_count"] == 0).then_some("no_tools")
             }
-            Ok(reply) if reply["error"] == "no_tools" => Some("no_tools"),
+            Ok(reply) if reply["error"] == "no_tools" => {
+                state.offline = reply["connected"] == false && reply["tool_count"] == 0;
+                Some("no_tools")
+            }
+            Err(agistack_runtime::RuntimeError::Other(s))
+                if s == "MCP sidecar closed during handshake" =>
+            {
+                state.offline = true;
+                Some("connection_failed")
+            }
             Err(agistack_runtime::RuntimeError::PermissionDenied { .. }) => {
                 Some("permission_denied")
             }
@@ -177,6 +270,7 @@ impl LiveSidecar {
                 .await
                 .is_err()
         {
+            state.offline = false;
             state.error = Some("disconnect_denied");
         }
     }
@@ -205,7 +299,7 @@ impl LiveSidecar {
             "error": error,
             "retryable": error.is_some() && error != Some("permission_denied"),
             "tool_count": tool_count,
-            "workspace_revision": state.revision,
+            "workspace_revision": state.workspace.as_ref().map(|(_, revision)| revision),
             "program_sha256": self.resolved.config.get("program_sha256"),
         })
     }

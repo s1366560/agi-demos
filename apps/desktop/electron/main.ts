@@ -50,6 +50,9 @@ interface DesktopInfo {
   safeMode: boolean;
 }
 
+let activeBridge: { token: string; close(): Promise<void> } | null = null;
+let pendingBridgeClose: Promise<void> | null = null;
+let activeBridgeToken = '';
 let mainWindow: BrowserWindow | null = null;
 let activeHandshake: HostHandshake | null = null;
 let activeIpcSecret = '';
@@ -63,6 +66,9 @@ const hostManager = new DesktopHostProcessManager({
   logBuffer: hostLogBuffer,
   isAppQuitting: () => appQuitting,
   onUnexpectedExit: (info) => {
+    const secretsToRedact = activeBridgeToken
+      ? [...info.secretsToRedact, activeBridgeToken]
+      : info.secretsToRedact;
     void getRecoveryController().handleFailure({
       phase: 'runtime',
       safeMode: info.safeMode,
@@ -70,7 +76,7 @@ const hostManager = new DesktopHostProcessManager({
       exitCode: info.exitCode,
       signal: info.signal,
       recentLogs: info.recentLogs,
-      secretsToRedact: info.secretsToRedact,
+      secretsToRedact,
       appVersion: app.getVersion(),
     });
   },
@@ -158,8 +164,29 @@ async function ensureHostEnv(): Promise<NodeJS.ProcessEnv> {
   return cachedHostEnv;
 }
 
+function closeActiveBridge(): Promise<void> {
+  const bridge = activeBridge;
+  activeBridge = null;
+  if (!bridge) {
+    return pendingBridgeClose ?? Promise.resolve();
+  }
+  const previousClose = pendingBridgeClose;
+  const closePromise = Promise.all([
+    bridge.close().catch(() => undefined),
+    previousClose,
+  ])
+    .then(() => {})
+    .finally(() => {
+      if (pendingBridgeClose === closePromise) {
+        pendingBridgeClose = null;
+      }
+    });
+  pendingBridgeClose = closePromise;
+  return closePromise;
+}
+
 function stopHost(): Promise<void> {
-  return hostManager.stop();
+  return Promise.all([hostManager.stop(), closeActiveBridge()]).then(() => {});
 }
 
 function attachIpcSecretInjector(
@@ -395,20 +422,63 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
   await stopHost();
   session.defaultSession.webRequest.onBeforeSendHeaders(null);
   hostLogBuffer.clear();
+  activeBridgeToken = '';
 
   const baseEnv = await ensureHostEnv();
   const dataDir = resolveDataDir();
   const workspace = resolveInitialWorkspace();
   const ipcSecret = crypto.randomBytes(32).toString('hex');
 
+  const hostEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  delete hostEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN;
+  delete hostEnv.AGISTACK_DESKTOP_BRIDGE_PORT;
+  const bridge =
+    app.isPackaged || opts.disableExternalPlugins
+      ? null
+      : await import('./desktopBridge')
+          .then((m) => m.startDevelopmentBridge(hostEnv))
+          .catch(() => {
+            hostLogBuffer.pushLine('DESKTOP_BROWSER_BRIDGE_UNAVAILABLE');
+            return null;
+          });
+  if (bridge) {
+    hostEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN = bridge.token;
+    hostEnv.AGISTACK_DESKTOP_BRIDGE_PORT = String(bridge.port);
+    activeBridgeToken = bridge.token;
+  }
+  activeBridge = bridge;
+
   const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
-  const handshake = await hostManager.spawn(ipcSecret, {
-    disableExternalPlugins: opts.disableExternalPlugins,
-    baseEnv,
-    dataDir,
-    workspace,
-    readyTimeoutMs,
-  });
+  let handshake: HostHandshake;
+  try {
+    const spawnPromise = hostManager.spawn(ipcSecret, {
+      disableExternalPlugins: opts.disableExternalPlugins,
+      baseEnv: hostEnv,
+      dataDir,
+      workspace,
+      readyTimeoutMs,
+    });
+    const spawnedChild = hostManager.child;
+    if (bridge && spawnedChild) {
+      spawnedChild.once('close', () => {
+        if (activeBridge === bridge) {
+          void closeActiveBridge();
+        } else {
+          void bridge.close().catch(() => undefined);
+        }
+      });
+    }
+    handshake = await spawnPromise;
+  } catch (err) {
+    if (bridge) {
+      if (activeBridge === bridge) {
+        await closeActiveBridge();
+      } else {
+        await bridge.close().catch(() => undefined);
+      }
+    }
+    throw err;
+  }
 
   activeHandshake = handshake;
   activeIpcSecret = ipcSecret;
@@ -567,14 +637,19 @@ if (!gotSingleInstanceLock) {
     try {
       await startAndConnectHost({ disableExternalPlugins: initialSafeMode });
     } catch {
+      const secretsToRedact = [...hostManager.activeSecrets];
+      if (activeIpcSecret) {
+        secretsToRedact.push(activeIpcSecret);
+      }
+      if (activeBridgeToken) {
+        secretsToRedact.push(activeBridgeToken);
+      }
       await getRecoveryController().handleFailure({
         phase: 'startup',
         safeMode: initialSafeMode,
         errorMessage: 'HOST_START_FAILED',
         recentLogs: hostLogBuffer.snapshot(),
-        secretsToRedact: activeIpcSecret
-          ? [...hostManager.activeSecrets, activeIpcSecret]
-          : hostManager.activeSecrets,
+        secretsToRedact,
         appVersion: app.getVersion(),
       });
     }
@@ -591,7 +666,12 @@ installProcessSignalHandlers(
 
 app.on('before-quit', (event) => {
   if (appQuitting) return;
-  if (hostManager.isAlive() || hostManager.hasPendingStop) {
+  if (
+    hostManager.isAlive() ||
+    hostManager.hasPendingStop ||
+    activeBridge !== null ||
+    pendingBridgeClose !== null
+  ) {
     event.preventDefault();
     appQuitting = true;
     void stopHost().finally(() => {

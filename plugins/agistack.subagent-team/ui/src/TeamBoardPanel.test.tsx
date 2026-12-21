@@ -50,6 +50,7 @@ describe('TeamBoardPanel', () => {
     expect(screen.getByText('1 active')).toBeInTheDocument();
     expect(screen.getByText('1 blocked')).toBeInTheDocument();
     expect(screen.getByText('1 completed')).toBeInTheDocument();
+    expect(screen.getByText('0 ready')).toBeInTheDocument();
     expect(screen.getByText('blocked by: t-3')).toBeInTheDocument();
     expect(screen.getByText('scopes: apps/web/src/styles/**')).toBeInTheDocument();
 

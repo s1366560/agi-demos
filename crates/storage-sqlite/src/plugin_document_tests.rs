@@ -1,4 +1,5 @@
 use crate::SqliteStore;
+use agistack_core::agent::session::SessionVisibility;
 use agistack_core::ports::session_document::{
     DocumentAddress, DocumentMutation, DocumentPurpose, PluginDocument,
     SessionDocumentError as Error, SessionDocumentStore,
@@ -7,6 +8,7 @@ use serde_json::json;
 
 fn address(plugin: &str, purpose: &str) -> DocumentAddress {
     DocumentAddress {
+        visibility: SessionVisibility::Tenant,
         plugin: plugin.into(),
         session_id: "same".into(),
         tenant: Some("org".into()),
@@ -62,7 +64,30 @@ async fn session_and_plugin_fences_survive_restart_replacement_and_competing_wri
             .await,
         Err(Error::NotFound)
     );
+    let mut private = key.clone();
+    private.visibility = SessionVisibility::PluginPrivate {
+        plugin_id: "example.bridge".into(),
+        user_id: "owner".into(),
+    };
+    assert_eq!(docs.read(private.clone()).await, Err(Error::NotFound));
+    visibility(&agistack_storage_migrations::encode(&private.visibility));
+    assert_eq!(docs.read(key.clone()).await, Err(Error::NotFound));
+    assert_eq!(docs.read(private.clone()).await.unwrap(), first);
+    for (bridge, user) in [("example.other", "owner"), ("example.bridge", "stranger")] {
+        let mut wrong = private.clone();
+        wrong.visibility = SessionVisibility::PluginPrivate {
+            plugin_id: bridge.into(),
+            user_id: user.into(),
+        };
+        assert_eq!(docs.read(wrong.clone()).await, Err(Error::NotFound));
+        assert_eq!(
+            docs.compare_exchange(wrong, change(&first, "a", Some(true)))
+                .await,
+            Err(Error::NotFound)
+        );
+    }
     visibility("");
+    assert_eq!(docs.read(private).await, Err(Error::NotFound));
     assert_eq!(docs.read(foreign.clone()).await, Err(Error::Forbidden));
     assert_eq!(
         docs.compare_exchange(foreign, change(&first, "a", Some(true)))

@@ -118,6 +118,7 @@ function fixtures(t) {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const versions = [1,2,3].map(v=>pack(kit,v));
+  const layoutUpdate = floatingLayout(kit);
   const feed = join(kit.stage,'notes.agipkg');
   const layout = join(kit.stage,'layout.agipkg');
   copyFileSync(kit.pack('rightbar'),layout);
@@ -139,7 +140,7 @@ function fixtures(t) {
     } else assert.equal(task.status,'done',task.error);
   }
   async function publishLayout(api) {
-    copyFileSync(floatingLayout(kit),layout);
+    copyFileSync(layoutUpdate,layout);
     const task = await finish(api,await api('POST',layoutRoot+'/update',options));
     assert.equal(task.status,'done',task.error);
   }

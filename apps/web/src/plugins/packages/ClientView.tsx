@@ -23,7 +23,7 @@ export function ClientView({ Component, id, ...props }: ClientPluginViewProps & 
   const { bot } = usePackageBindings();
   if (id === 'agistack.bot:workspace') {
     const recovery = bot?.RecoveryProvider;
-    return <PackageRecovery sdk={props.sdk} Provider={recovery}>
+    return <PackageRecovery sdk={props.sdk} Provider={recovery} scoped={false}>
       <Component {...props} {...{ pickWorkspace: window.agistackDesktop?.pickWorkspace }} />
     </PackageRecovery>;
   }

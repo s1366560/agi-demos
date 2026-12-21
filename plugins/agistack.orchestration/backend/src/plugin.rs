@@ -166,6 +166,35 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                 continue;
             }
             let (plugin, host_c, tname) = (self.clone(), host.clone(), tool_name.to_string());
+            if *tool_name == "schedule_create" {
+                host.events_handle_with_journal(
+                    &tool_invoke_topic(tool_name),
+                    "agistack.orchestration:write",
+                    move |env, j| {
+                        let (p, h) = (plugin.clone(), host_c.clone());
+                        async move {
+                            let user = j
+                                .and_then(|j| j.bound_principal())
+                                .ok()
+                                .filter(|a| a.tenant_id == env.tenant_id)
+                                .map(|a| a.user_id);
+                            let sid = env.payload["session_id"].as_str().unwrap_or("default");
+                            let output = handle_schedule_tool(
+                                &p.schedules,
+                                &p.schedule_owners,
+                                &h,
+                                &env,
+                                ("schedule_create", user),
+                                sid,
+                                env.payload["arguments"].clone(),
+                            )
+                            .await?;
+                            Ok(json!({"output":output}))
+                        }
+                    },
+                )?;
+                continue;
+            }
             host.events_handle(
                 tool_invoke_topic(tool_name),
                 Arc::new(move |env| {
@@ -178,12 +207,7 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             .unwrap_or("default");
                         // Session IDs are ordinary data. Verify current visibility even
                         // for superadmins before serving cached tool results.
-                        let owner = if name == "schedule_create" {
-                            // Scheduled scopes use their own authorization below.
-                            normalize_tenant_id(&env.tenant_id)
-                        } else {
-                            request_session_owner(&h, &env.to_principal(), sid).await?
-                        };
+                        let owner = request_session_owner(&h, &env.to_principal(), sid).await?;
                         let args = env
                             .payload
                             .get("arguments")
@@ -198,7 +222,7 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                                 &p.schedule_owners,
                                 &h,
                                 &env,
-                                &name,
+                                (&name, None),
                                 sid,
                                 args,
                             )
@@ -363,10 +387,21 @@ impl OrchestrationPlugin {
             }
         };
         if let Err(resp) = authorize_session_via_bus(&host, &req.principal, sid).await {
-            if resp.status == 404 && req.principal.is_platform_superadmin() {
+            if resp.status == 404
+                && req.principal.is_platform_superadmin()
+                && req.query_param("view") != Some("attention")
+            {
                 return PluginHttpResponse::ok_json(&json!([]));
             }
             return resp;
+        }
+        if req.query_param("view") == Some("attention") {
+            return match self.jobs.issues_for_session(sid) {
+                Ok(rows) => {
+                    PluginHttpResponse::ok_json(&rows).with_header("Cache-Control", "no-store")
+                }
+                Err(_) => PluginHttpResponse::error(503, "job state unavailable"),
+            };
         }
         PluginHttpResponse::ok_json(&self.jobs.list_for_session(sid))
     }

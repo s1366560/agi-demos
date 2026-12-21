@@ -87,9 +87,7 @@ impl Mailbox {
             content: vec![ContentBlock::Text {
                 text: text.to_owned(),
             }],
-            source: MessageSource::Injected {
-                producer: "private-delegation".into(),
-            },
+            source: MessageSource::injected("private-delegation"),
         });
         live.seen.insert(id.to_owned(), message_id.to_owned());
         LiveInput::Queued
@@ -135,6 +133,7 @@ mod tests {
         let queue = Mailbox::default();
         let cancel = LoopCancellation::new();
         let mut request = InputFence {
+            operation_attempt: None,
             admission: None,
             message_id: "run",
             session_created_at_ms: 1,
@@ -156,6 +155,7 @@ mod tests {
         let queue = Mailbox::default();
         let cancel = LoopCancellation::new();
         let mut fence = InputFence {
+            operation_attempt: None,
             admission: None,
             message_id: "run-1",
             session_created_at_ms: 1,
@@ -165,6 +165,7 @@ mod tests {
         queue.open(Some(&fence), &cancel);
         let submit = |run, proof| {
             let request = InputFence {
+                operation_attempt: None,
                 admission: None,
                 message_id: run,
                 session_created_at_ms: 1,

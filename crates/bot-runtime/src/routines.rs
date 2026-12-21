@@ -359,6 +359,7 @@ impl Account {
             return Ok(());
         }
         let objective = if r.report {
+            host.autonomous = Some(false);
             host.tools.clear();
             host.preapproved.clear();
             host.max_depth = 0;

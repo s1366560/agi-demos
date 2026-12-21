@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -21,6 +21,8 @@ help:
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
 	@echo "  make test-plugin-desktop-dual - Mount two signed UI and Wasm releases in Electron"
+	@echo "  make test-plugin-desktop-public - Verify signed public upgrades and rollback in Electron"
+	@echo "  make test-plugin-cloud-public - Verify signed public upgrades in Chrome with PostgreSQL and MinIO"
 	@echo "  make test-plugin-standalone - Check standalone Wasm without native continuations"
 	@echo "  make test-plugin-history - Verify signed historical GitHub releases and their UI"
 	@echo "  make test-plugin-soak - Run repeated signed upgrades and rollbacks in Chrome"
@@ -119,30 +121,44 @@ test-plugin-process-native: plugin-test-host
 	AGISTACK_TEST_NATIVE_PROGRAM_DIR="$${CARGO_TARGET_DIR:-target}/release" node --test tests/e2e/plugin_process_upgrade.mjs
 
 .PHONY: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+.PHONY: test-plugin-tools-rust test-plugin-tools-e2e
 test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
 
 test-plugin-catalog: plugin-test-host
 	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
 
-test-plugin-tools: plugin-test-host
+test-plugin-tools: test-plugin-tools-rust test-plugin-tools-e2e
+
+test-plugin-tools-rust:
+	# Both guest builds run offline. The native host build omits wasm-only crates.
+	cargo fetch --locked --target wasm32-unknown-unknown
 	cargo test --locked -p agistack-plugins --test parallel_tools -- --ignored
 	cargo test --locked -p agistack-host --bin agistack-host guest_idle_timeout_does_not_stall_a_second_call_or_fall_back -- --ignored
-	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs
+
+test-plugin-tools-e2e: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs tests/e2e/plugin_bot_workspace.mjs
 
 test-plugin-sessions: plugin-test-host
 	node --test --test-concurrency=2 tests/e2e/plugin_stream_upgrade.mjs tests/e2e/plugin_plan_upgrade.mjs tests/e2e/plugin_workflow_upgrade.mjs tests/e2e/plugin_cloud_state.mjs tests/e2e/plugin_memory_upgrade.mjs tests/e2e/plugin_deliverables.mjs
 
 test-plugin-automation: plugin-test-host
-	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
+	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_autonomy.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
 
 test-plugin-clients: plugin-test-host plugin-test-web
 	pnpm --filter @agistack/desktop build
-	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_local_market_ui.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs tests/e2e/plugin_parallel_ui.mjs tests/e2e/plugin_plan_upgrade_ui.mjs tests/e2e/plugin_stream_upgrade_ui.mjs tests/e2e/plugin_workspace_upgrade_ui.mjs tests/e2e/plugin_records_upgrade_ui.mjs tests/e2e/plugin_bot_upgrade_ui.mjs tests/e2e/plugin_bot_desktop_upgrade.mjs tests/e2e/plugin_signed_ui.mjs
+	node --test --test-concurrency=1 apps/web/scripts/plugin-browser.mjs tests/e2e/plugin_ui_upgrade.mjs tests/e2e/plugin_local_market_ui.mjs tests/e2e/plugin_first_boot_ui.mjs tests/e2e/plugin_rightbar.mjs tests/e2e/plugin_parallel_ui.mjs tests/e2e/plugin_plan_upgrade_ui.mjs tests/e2e/plugin_stream_upgrade_ui.mjs tests/e2e/plugin_supervision_ui.mjs tests/e2e/plugin_workspace_upgrade_ui.mjs tests/e2e/plugin_records_upgrade_ui.mjs tests/e2e/plugin_bot_upgrade_ui.mjs tests/e2e/plugin_bot_desktop_upgrade.mjs tests/e2e/plugin_bot_task_center.mjs tests/e2e/plugin_desktop_lease_pressure.mjs tests/e2e/plugin_signed_ui.mjs tests/e2e/plugin_notifications.mjs
 
 test-plugin-desktop-dual: plugin-test-host
 	pnpm --filter @agistack/desktop build
 	node --test tests/e2e/plugin_desktop_dual_mount.mjs
+
+test-plugin-desktop-public: plugin-test-host
+	pnpm --filter @agistack/desktop build
+	AGISTACK_DESKTOP_PUBLIC=1 node --test tests/e2e/plugin_desktop_dual_mount.mjs
+
+test-plugin-cloud-public: plugin-test-host
+	node --test tests/e2e/plugin_cloud_dual_mount.mjs
 
 test-plugin-standalone:
 	@set -eu; deps="$$(cargo tree --locked -p agistack-host --no-default-features -e normal --prefix none)"; \
@@ -170,8 +186,8 @@ test: test-rust test-web test-quickjs
 
 wasm:
 	cargo build -p agistack-observability --features in-host
-	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi --target wasm32-unknown-unknown
-	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
+	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi -p agistack-skill-core --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-rightbar -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 	AGISTACK_TEST_RECORDS="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_deliverables.wasm" cargo test -p agistack-plugins --test parallel_records -- --ignored
@@ -189,11 +205,18 @@ bench:
 	cargo build -p agistack-bench-guest --release --target wasm32-unknown-unknown --no-default-features
 	AGISTACK_BENCH_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_bench_guest.wasm" cargo test -p agistack-bench --release -- --include-ignored --nocapture
 
-ci: lint wasm test bench
-	pnpm --filter @agistack/web build
-	@total_gz=$$(gzip -c apps/web/dist/assets/*.js | wc -c); \
+.PHONY: ci-web-bundle
+# Both CI entry points run the workspace typecheck before bundling.
+ci-web-bundle: SHELL := /bin/bash
+ci-web-bundle:
+	pnpm --filter @agistack/web exec vite build
+	@set -eo pipefail; \
+	total_gz=$$(gzip -c apps/web/dist/assets/*.js | wc -c); \
 	echo "Total gzipped JS bytes: $$total_gz"; \
 	test "$$total_gz" -lt 512000
+
+ci: lint wasm test bench
+	$(MAKE) ci-web-bundle
 
 disk-usage:
 	df -h .

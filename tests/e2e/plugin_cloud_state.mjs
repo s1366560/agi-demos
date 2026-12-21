@@ -98,6 +98,7 @@ async function cloudState(t, storage) {
   };
   // Keep two independently signed layouts in use while the session has work
   // pending. Re-authenticate into the same profile after restarting the host.
+  const layoutUpdate = floatingLayout(kit);
   await kit.install(host,['rightbar'],auth);
   const layout = '/api/v1/plugins/agistack.rightbar';
   async function panel(scope, expected_lease_id, status = 200) {
@@ -111,7 +112,7 @@ async function cloudState(t, storage) {
   }
   const first = await panel(sid);
   const before = await get(layout+'/release');
-  const updated = await installLocalPluginAndWait(host,floatingLayout(kit),{auth,acceptRisk:false});
+  const updated = await installLocalPluginAndWait(host,layoutUpdate,{auth,acceptRisk:false});
   assert.equal(updated.status,'done',updated.error);
   const secondPanel = await panel(sessions[1].sid);
   const after = await get(layout+'/release');

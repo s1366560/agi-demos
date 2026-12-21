@@ -34,6 +34,10 @@ vocabulary!(EffectStatus {
     Unknown
 });
 vocabulary!(RecoveryAction {
+    Reassess,
+    SkipOnce,
+    Guide,
+    EndTask,
     RetrySafe,
     Reconcile,
     Resume,
@@ -43,6 +47,12 @@ vocabulary!(RecoveryAction {
     ReviewEvidence,
     StopTracking,
     CopyDiagnostic
+});
+vocabulary!(SupervisionAction {
+    Reassess,
+    SkipOnce,
+    Guide,
+    EndTask
 });
 vocabulary!(OperationStatus {
     Accepted,
@@ -81,6 +91,10 @@ pub struct AgentToolReviewRequest {
     #[ts(type = "number")]
     pub expected_revision: u64,
     pub call_id: String,
+    // The original tool result sequence. Legacy requests must match one call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub seq: Option<u64>,
     pub action: AgentToolReviewAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -103,6 +117,57 @@ pub struct AgentToolReview {
     #[ts(optional)]
     pub outcome: Option<AgentToolOutcome>,
     pub evidence_chars: u32,
+}
+
+/// Identity is the result's immutable position within a specific session instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentToolReviewItem {
+    pub turn: u32,
+    pub step: u32,
+    #[ts(type = "number")]
+    pub seq: u64,
+    #[serde(flatten)]
+    pub summary: AgentToolReview,
+}
+
+/// Discovery returns only the fields required for reauthorization and navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PendingToolReview {
+    pub session_id: String,
+    #[ts(type = "number")]
+    pub session_created_at_ms: u64,
+    pub operation_id: String,
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub turn: u32,
+    pub step: u32,
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<AgentToolOutcome>,
+}
+
+/// A cursor counts scanned receipts, so an empty page may have a successor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PendingToolReviewPage {
+    pub items: Vec<PendingToolReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -200,6 +265,32 @@ impl FailureInfo {
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
+pub struct SupervisionTarget {
+    pub provider: String,
+    pub model: String,
+    pub binding: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub enum SupervisionRestriction {
+    History,
+    Budget,
+    Effects,
+    Binding,
+    Access,
+    Approval,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct OperationReceipt {
     pub operation_id: String,
     pub status: OperationStatus,
@@ -227,6 +318,21 @@ pub struct OperationReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_review: Option<AgentToolReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supervision_target: Option<SupervisionTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supervision_restriction: Option<SupervisionRestriction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reserved_supervision_action: Option<SupervisionAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool_reviews: Option<Vec<AgentToolReviewItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub session_created_at_ms: Option<u64>,
 }
 
 impl OperationReceipt {
@@ -242,6 +348,11 @@ impl OperationReceipt {
             revision: None,
             failure: None,
             tool_review: None,
+            supervision_target: None,
+            supervision_restriction: None,
+            reserved_supervision_action: None,
+            tool_reviews: None,
+            session_created_at_ms: None,
         }
     }
 }
@@ -257,6 +368,27 @@ pub struct AgentResumeRequest {
     pub request_id: String,
     #[ts(type = "number")]
     pub expected_revision: u64,
+}
+
+/// One decision against an immutable, authenticated supervisor pause.
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentSupervisionRequest {
+    pub session_id: String,
+    pub request_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u64,
+    pub action: SupervisionAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guidance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirmed_binding: Option<String>,
 }
 
 #[cfg(test)]

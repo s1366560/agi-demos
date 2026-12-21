@@ -69,6 +69,18 @@ pub trait WorkflowExecutorPort: Send + Sync {
         ))
     }
 
+    fn tracks_operations(&self) -> bool {
+        false
+    }
+    fn intervention(&self) -> Option<&super::WorkflowIntervention> {
+        None
+    }
+    async fn agent_operation(&self, _command: serde_json::Value) -> CoreResult<serde_json::Value> {
+        Err(agistack_core::ports::CoreError::Storage(
+            "workflow journal unavailable".into(),
+        ))
+    }
+
     async fn run_agent_prompt(
         &self,
         session_id: &str,
@@ -101,6 +113,12 @@ pub trait WorkflowStore: Send + Sync {
     ) -> CoreResult<bool>;
     fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()>;
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>>;
+    /// Visit all current checkpoints in one session without the history list limit.
+    fn visit_session_workflow_runs(
+        &self,
+        session_id: &str,
+        visit: &mut dyn FnMut(WorkflowRunResult) -> CoreResult<()>,
+    ) -> CoreResult<()>;
     /// Load the current checkpoint, or the exact reply to a particular approval.
     fn load_workflow_run(
         &self,

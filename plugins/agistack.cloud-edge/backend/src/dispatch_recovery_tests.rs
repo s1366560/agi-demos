@@ -146,6 +146,37 @@ async fn check(port: Arc<dyn ScopedJournalPort>) {
     })
     .await
     .unwrap();
+    for remote in ["wrong-id", "remote-id"] {
+        tx.send_frame(WsFrame::Text(
+            json!({"type":"task_paused","task_id":id,"remote_session_id":remote,"code":"SUPERVISOR_UNAVAILABLE"}).to_string()
+        )).await.unwrap();
+        tx.send_frame(WsFrame::Text(
+            json!({"type":"heartbeat","device_id":"node","active_tasks":0,"ts_ms":1}).to_string(),
+        ))
+        .await
+        .unwrap();
+        let pulse = timeout(Duration::from_secs(5), rx.next_frame())
+            .await
+            .unwrap();
+        assert!(matches!(pulse,Some(WsFrame::Text(s)) if s.contains("heartbeat_ack")));
+        // Each heartbeat on a receipts-v1 tunnel also queues a read-only
+        // lookup while a task is outstanding. It must never enqueue a write.
+        let query = timeout(Duration::from_secs(5), rx.next_frame())
+            .await
+            .unwrap();
+        assert!(
+            matches!(query,Some(WsFrame::Text(s)) if s.contains("task_receipt_query") && s.contains(id))
+        );
+        let paused = request(&d, &alice, &path, Value::Null).await.1;
+        if remote == "wrong-id" {
+            assert_eq!(paused["status"], "running");
+        } else {
+            assert_eq!(paused["status"], "waiting_intervention");
+            assert_eq!(paused["error"], "SUPERVISOR_UNAVAILABLE");
+            assert_eq!(paused["remote_session_id"], remote);
+            assert!(paused["final_text"].is_null());
+        }
+    }
     tx.send_frame(WsFrame::Text(
         json!({"type":"task_completed","task_id":id,"final_text":"done"}).to_string(),
     ))

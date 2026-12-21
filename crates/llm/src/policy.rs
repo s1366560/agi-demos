@@ -137,8 +137,28 @@ pub(crate) async fn body(
     token: &CancellationToken,
     native: impl FnOnce() -> Value,
 ) -> CoreResult<Value> {
+    // The resolved endpoint (which may be an AutoBroker target) owns the
+    // output budget. Never expand a truncated review above its advertised
+    // limit, including when a guest produced the request body.
+    let limit_review = |mut output: Value| {
+        if matches!(req.tools, [tool] if tool.exclusive && tool.name == "submit_supervisor_verdict")
+        {
+            let field = match cfg.protocol() {
+                Protocol::Responses => "max_output_tokens",
+                Protocol::Anthropic | Protocol::Chat => "max_tokens",
+            };
+            let cap = req
+                .header
+                .max_tokens
+                .unwrap_or(512)
+                .min(cfg.default_max_tokens.unwrap_or(4096));
+            let max = u64::from(cap);
+            output[field] = json!(output[field].as_u64().unwrap_or(max).min(max));
+        }
+        output
+    };
     let Some(policy) = &cfg.policy else {
-        return Ok(native());
+        return Ok(limit_review(native()));
     };
     let mut header = req.header.clone();
     if header.model.trim().is_empty() {
@@ -179,7 +199,7 @@ pub(crate) async fn body(
         return Err(invalid());
     }
     media.restore(&mut output, cfg.protocol(), resolver)?;
-    Ok(output)
+    Ok(limit_review(output))
 }
 
 pub(crate) enum Event {

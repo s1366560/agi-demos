@@ -26,7 +26,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
         arr.push(json!({
             "plugin_id": TEAM_PLUGIN_ID,
             "name": SPAWN_SUBAGENT_TOOL,
-            "description": "Spawn or zero-copy fork an isolated child subagent (supports wait=false and external_backend).",
+            "description": "Spawn or fork an isolated child. Preserve its child_session_id. An active child is still running even when wait was requested. A child awaiting human input is unfinished. Do not respawn it or treat its pause as a success.",
             "input_schema": {
                 "type": "object",
                 "required": ["prompt"],
@@ -51,7 +51,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
     arr.push(json!({
         "plugin_id": TEAM_PLUGIN_ID,
         "name": WAIT_SUBAGENT_TOOL,
-        "description": "Wait for a background subagent to settle and return its summary.",
+        "description": "Return a child result or a pending human decision. For pending, wait again on the original target. For awaiting_human, show the child_session_id and stop_reason to its owner. Do not repeat the task.",
         "input_schema": {
             "type": "object",
             "required": ["target"],
@@ -74,7 +74,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
     arr.push(json!({
         "plugin_id": TEAM_PLUGIN_ID,
         "name": CANCEL_SUBAGENT_TOOL,
-        "description": "Cancel an active subagent and all of its descendants.",
+        "description": "Cancel an active subtree or end a direct child paused for supervision. Use its original child_session_id.",
         "input_schema": {
             "type": "object",
             "required": ["target"],
@@ -102,9 +102,29 @@ impl AgiStackPlugin for SubagentTeamPlugin {
     async fn handle_route(
         &self,
         req: PluginHttpRequest,
-        _host: &GuestHostApi,
+        host: &GuestHostApi,
     ) -> Result<PluginHttpResponse, PluginError> {
         if req.method == "GET" && req.relative_path == "/status" {
+            if req.query.get("view").is_some_and(|v| v == "failures") {
+                let Some(sid) = req.query.get("session_id").filter(|s| !s.trim().is_empty()) else {
+                    return Ok(PluginHttpResponse::not_found());
+                };
+                // Reuse the tenant-fenced, read-only Agent request. Do not expose
+                // child identities, prompts, paths or output to the notification.
+                let rows = host
+                    .events_request(TOPIC_AGENT_SUBAGENT_LIST, json!({"session_id":sid}))
+                    .await;
+                let result = rows.as_ref().ok().and_then(failure_count);
+                return Ok(PluginHttpResponse {
+                    status: if result.is_some() { 200 } else { 403 },
+                    headers: [
+                        ("content-type".into(), "application/json".into()),
+                        ("cache-control".into(), "no-store".into()),
+                    ]
+                    .into(),
+                    body: json!(result).to_string().into_bytes(),
+                });
+            }
             return Ok(PluginHttpResponse {
                 status: 200,
                 headers: [("content-type".into(), "application/json".into())].into(),
@@ -183,6 +203,16 @@ impl AgiStackPlugin for SubagentTeamPlugin {
             format!("unsupported topic '{}'", env.topic),
         ))
     }
+}
+
+fn failure_count(rows: &Value) -> Option<usize> {
+    Some(
+        rows["subagents"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["status"] == "failed")
+            .count(),
+    )
 }
 
 // Treat both session identity and argument shape as part of the tool contract.
@@ -287,6 +317,13 @@ mod tests {
             env.source_plugin = "unrelated.plugin".into();
             assert!(checked_request(tool, &env).is_err());
         }
+    }
+
+    #[test]
+    fn failure_count_excludes_active_and_settled_agents_and_all_content() {
+        let rows = json!({"subagents":[{"status":"failed","summary":"private"},{"status":"active"},{"status":"settled"}]});
+        assert_eq!(failure_count(&rows), Some(1));
+        assert_eq!(failure_count(&json!({})), None);
     }
 
     #[test]

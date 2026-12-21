@@ -54,6 +54,23 @@ pub(crate) fn deterministic_remote_session_id(
     format!("cloud-{}", stable_id(json!(pair)))
 }
 
+fn pause_reason(code: Option<&str>) -> &'static str {
+    match code {
+        Some("SUPERVISOR_UNAVAILABLE") => "supervisor_unavailable",
+        Some("LOOP_PAUSED") => "loop_paused",
+        _ => "awaiting_human",
+    }
+}
+
+fn pending_reply(local_session_id: &str, operation_id: Option<&str>, task_id: &str) -> Value {
+    json!({
+        "session_id": local_session_id,
+        "operation_id": operation_id,
+        "reason": "unknown",
+        "task": { "task_id": task_id },
+    })
+}
+
 struct DeviceTurnParams<'a> {
     binding: &'a CloudBinding,
     local_session_id: &'a str,
@@ -76,9 +93,29 @@ struct CloudTurnParams<'a> {
     operation_id: Option<&'a str>,
     remote_op: Option<String>,
     query_task: Option<&'a str>,
+    include_final_text: bool,
 }
 
 impl CloudEdgeClient {
+    async fn receipt_get<T: serde::de::DeserializeOwned>(
+        &self,
+        binding: &CloudBinding,
+        url: String,
+    ) -> Option<T> {
+        let (client, validated_url) = self.prepare_http(&url, PROXY_HTTP_TIMEOUT).await.ok()?;
+        let resp = client
+            .get(validated_url)
+            .bearer_auth(&binding.token)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        read_response_json_strict::<T>(resp, MAX_CLOUD_JSON_BYTES)
+            .await
+            .ok()
+    }
+
     /// Proxy a local session's turn to the bound Cloud Host (or remote device via Cloud)
     /// and relay its canonical wire frames onto the local HostEventBus (Goal 1).
     pub async fn proxy_turn_to_cloud(
@@ -101,16 +138,23 @@ impl CloudEdgeClient {
                 )
             })?;
 
-        let (message, preset_id, operation_id, query_task) = match turn {
+        let (message, preset_id, operation_id, query_task, include_final_text) = match turn {
             RemoteTurn::Dispatch {
                 message,
                 preset_id,
                 operation_id,
-            } => (message, preset_id, operation_id, None),
+            } => (message, preset_id, operation_id, None, false),
             RemoteTurn::Query {
                 operation_id,
                 task_id,
-            } => ("", None, Some(operation_id), Some(task_id)),
+                include_final_text,
+            } => (
+                "",
+                None,
+                Some(operation_id),
+                Some(task_id),
+                include_final_text,
+            ),
         };
         if operation_id.is_some_and(|id| {
             !(1..=128).contains(&id.len())
@@ -123,7 +167,6 @@ impl CloudEdgeClient {
         let pair = session_key(&binding, local_session_id);
         let remote_op =
             operation_id.map(|id| format!("edge-{}", stable_id(json!([pair, target, id]))));
-
         match target {
             ExecutionTarget::Local => Err(RuntimeError::Other(
                 "local target should not be proxied to cloud".into(),
@@ -153,6 +196,7 @@ impl CloudEdgeClient {
                     operation_id,
                     remote_op,
                     query_task,
+                    include_final_text,
                 })
                 .await
             }
@@ -219,21 +263,16 @@ impl CloudEdgeClient {
         let task = if let Some(task) = response {
             task
         } else {
-            let get_url = format!("{url}/{id}");
-            let (client, validated_url) = self
-                .prepare_http(&get_url, PROXY_HTTP_TIMEOUT)
+            let Some(task) = self
+                .receipt_get::<DispatchedTaskDto>(binding, format!("{url}/{id}"))
                 .await
-                .map_err(|_| unconfirmed())?;
-            let resp = client
-                .get(validated_url)
-                .bearer_auth(&binding.token)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|_| unconfirmed())?;
-            read_response_json_strict::<DispatchedTaskDto>(resp, MAX_CLOUD_JSON_BYTES)
-                .await
-                .map_err(|_| unconfirmed())?
+            else {
+                if operation_id.is_some() {
+                    return Ok(pending_reply(local_session_id, operation_id, &id));
+                }
+                return Err(unconfirmed());
+            };
+            task
         };
         if task.task_id != id
             || task.idempotency_key != key
@@ -252,6 +291,7 @@ impl CloudEdgeClient {
             {
                 "completed"
             }
+            DispatchedTaskStatus::WaitingIntervention => pause_reason(task.error.as_deref()),
             DispatchedTaskStatus::Failed => "error",
             DispatchedTaskStatus::Cancelled => "aborted",
             DispatchedTaskStatus::Running | DispatchedTaskStatus::WaitingApproval
@@ -286,6 +326,7 @@ impl CloudEdgeClient {
             operation_id,
             remote_op,
             query_task,
+            include_final_text,
         } = params;
         let remote_session_id = format!("cloud-{}", stable_id(json!(pair)));
         let base = format!("{}/api/v1/p/agistack.agent-runtime", binding.cloud_url);
@@ -321,6 +362,9 @@ impl CloudEdgeClient {
                         local_rec.status.as_str(),
                         "completed" | "cancelled" | "failed"
                     )
+                    && (!include_final_text
+                        || local_rec.status != "completed"
+                        || local_rec.final_text.is_some())
                 {
                     let reason = match local_rec.status.as_str() {
                         "completed" => "completed",
@@ -380,47 +424,63 @@ impl CloudEdgeClient {
 
         if let Some(op) = remote_op {
             // A lost reply is reconciled by query only. Never retry the write.
-            let receipt = match response {
+            let output = if include_final_text {
+                "&include_final_text=true"
+            } else {
+                ""
+            };
+            let query_url = |key: &str| {
+                format!("{base}/operations/{key}?session_id={remote_session_id}{output}")
+            };
+            let mut receipt = match response {
                 Some(receipt) => receipt,
-                None => {
-                    let query_url =
-                        format!("{base}/operations/{op}?session_id={remote_session_id}");
-                    let (client, validated_url) = self
-                        .prepare_http(&query_url, PROXY_HTTP_TIMEOUT)
-                        .await
-                        .map_err(|_| unconfirmed())?;
-                    let resp = client
-                        .get(validated_url)
-                        .bearer_auth(&binding.token)
-                        .send()
-                        .await
-                        .and_then(reqwest::Response::error_for_status)
-                        .map_err(|_| unconfirmed())?;
-                    read_response_json_strict::<Value>(resp, MAX_CLOUD_JSON_BYTES)
-                        .await
-                        .map_err(|_| unconfirmed())?
-                }
+                None => match self.receipt_get::<Value>(binding, query_url(&op)).await {
+                    Some(value) => value,
+                    None => return Ok(pending_reply(local_session_id, operation_id, &op)),
+                },
             };
             if receipt["operation_id"] != op || receipt["session_id"] != remote_session_id {
                 return Err(unconfirmed());
             }
-            let reason = match receipt["status"].as_str() {
-                Some("completed") => "completed",
-                Some("accepted" | "running" | "pending" | "awaiting_user" | "cancelling") => {
-                    "accepted"
+            // Only follow validated receipt links under the same binding. No new POST.
+            let mut seen = std::collections::BTreeSet::from([op.clone()]);
+            while let Some(next) = receipt["successor_id"].as_str().map(str::to_owned) {
+                if !next.strip_prefix("resume-").is_some_and(|hex| {
+                    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                }) || seen.len() >= 64
+                    || !seen.insert(next.clone())
+                {
+                    return Err(unconfirmed());
                 }
+                let Some(linked) = self.receipt_get::<Value>(binding, query_url(&next)).await
+                else {
+                    return Ok(pending_reply(local_session_id, operation_id, &op));
+                };
+                receipt = linked;
+                if receipt["operation_id"] != next || receipt["session_id"] != remote_session_id {
+                    return Err(unconfirmed());
+                }
+            }
+            let reason = match receipt["status"].as_str() {
+                Some("awaiting_user") => pause_reason(receipt["failure"]["code"].as_str()),
+                Some("completed") => "completed",
+                Some("accepted" | "running" | "pending" | "cancelling") => "accepted",
                 Some("cancelled") => "aborted",
                 Some("failed" | "rejected") => "error",
                 _ => "unknown",
             };
-            return Ok(json!({
+            let mut reply = json!({
                 "session_id": local_session_id,
                 "operation_id": operation_id,
                 "remote_session_id": remote_session_id,
                 "execution_target": "cloud",
                 "reason": reason,
                 "task": { "task_id": op },
-            }));
+            });
+            if include_final_text && reason == "completed" {
+                reply["final_text"] = receipt["final_text"].take();
+            }
+            return Ok(reply);
         }
 
         let mut answer = response.ok_or_else(unconfirmed)?;

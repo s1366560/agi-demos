@@ -11,8 +11,8 @@ import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope'
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { BotControl } from '@agistack/bot-contracts/generated/BotControl';
 
-const host = { ...draftBot(), id: 'host', name: 'Host' };
-const peer = { ...draftBot(), id: 'peer', name: 'Peer' };
+const host = { ...draftBot(), autonomous:false, id: 'host', name: 'Host' };
+const peer = { ...draftBot(), autonomous:false, id: 'peer', name: 'Peer' };
 function mount(tasks: BotTask[], messages: BotEnvelope[], options?: {
   post?: (value: BotControl) => Promise<void>;
   connections?: string[];
@@ -80,6 +80,22 @@ describe('Bot collaboration and recovery', () => {
       approval:{kind:'unknown',target:child.target}}], []);
     expect((await screen.findAllByRole('button',{name:'Approve once'}))[0]).toBeDisabled();
     expect(screen.getAllByRole('button',{name:'Deny'})[0]).toBeEnabled();
+  });
+
+  it('previews the exact write only in the decision card and names its destination in activity', async () => {
+    const args = {path:'reports/current.md',content:'Draft report\nReviewed locally'};
+    const raw = JSON.stringify({tool:'write',workspace:'.',arguments:args});
+    mount([{...owner,state:'waiting_approval',workspace:'.',approval_id:'check',approval_text:raw,
+      approval:{kind:'tool',target:owner.target,tool:'write',workspace:'.',arguments:JSON.stringify(args)}}],[]);
+    const panel = within(await screen.findByRole('complementary'));
+    expect(panel.getByText('Write file · reports/current.md')).toBeVisible();
+    expect(panel.queryByText(/Draft report/)).toBeNull();
+    fireEvent.click(panel.getByText(owner.objective));
+    expect(panel.getByText('Write file · Default workspace')).toBeVisible();
+    expect(panel.getByText(args.path)).toBeVisible();
+    expect(panel.getByText(/Draft report/, {selector:'pre.bot-write-preview'})).toBeVisible();
+    fireEvent.click(panel.getByText('Full request'));
+    expect(panel.getByText(raw)).toBeVisible();
   });
 
   it('keeps idle questions separate from background work, without a task bar or acknowledgements', async () => {
@@ -460,4 +476,27 @@ describe('Bot evidence and recovery controls', () => {
     await waitFor(() => expect(document.activeElement?.id).toBe('bot-event-msg'));
     expect(fetch.mock.calls.some(([path]) => path.startsWith('/exchange'))).toBe(false);
   });
+});
+
+it('offers a single policy recheck across chat, task details and the global center', async () => {
+  const post = vi.fn(async (_command: BotControl) => {});
+  mount([task({state:'waiting_input',revision:9,blocked_tool:'list',workspace:'/src/portal',
+    failure:{domain:'permission',code:'POLICY_UNAVAILABLE',severity:'error',effect:'none',diagnostic_id:'trace',actions:[]}})],
+    [{...message,type:'task.input_required',visible:true}], {post});
+  const chat = within(await screen.findByRole('log'));
+  expect(chat.getByText(/POLICY_UNAVAILABLE/)).toBeVisible();
+  fireEvent.click(chat.getByRole('button',{name:'Task details'}));
+  const panel = within(await screen.findByRole('complementary'));
+  fireEvent.click(panel.getByRole('button',{name:'Review permissions'}));
+  expect(await screen.findByRole('button',{name:'Workspace & permissions'})).toHaveAttribute('aria-pressed','true');
+  await act(async () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Cancel'})));
+  const recheck = {name:'Recheck and continue'};
+  fireEvent.click(chat.getByRole('button',recheck));
+  expect(panel.getByRole('button',recheck)).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Task center'}));
+  const center = within(screen.getByRole('region',{name:'Task center'}));
+  fireEvent.click(center.getByText('Review'));
+  expect(center.getByRole('button',recheck)).toBeDisabled();
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({action:'recheck_policy',task_id:'task',expected_revision:9,operation_id:expect.any(String)}));
 });

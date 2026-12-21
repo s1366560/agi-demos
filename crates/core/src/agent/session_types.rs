@@ -58,6 +58,10 @@ pub enum MessageSource {
     User,
     Injected {
         producer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<Value>,
     },
     CompactionCheckpoint {
         compaction_id: String,
@@ -70,6 +74,28 @@ pub enum MessageSource {
         summary: String,
         stop_reason: String,
     },
+}
+
+impl MessageSource {
+    pub fn injected(producer: impl Into<String>) -> Self {
+        Self::Injected {
+            producer: producer.into(),
+            form: None,
+            metadata: None,
+        }
+    }
+
+    pub fn injected_structured(
+        producer: impl Into<String>,
+        form: impl Into<String>,
+        metadata: Value,
+    ) -> Self {
+        Self::Injected {
+            producer: producer.into(),
+            form: Some(form.into()),
+            metadata: Some(metadata),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +174,23 @@ pub struct SessionWorkspaceBinding {
     pub workspace_id: String,
     pub revision: u32,
     pub folders: Vec<SessionWorkspaceFolder>,
+}
+
+impl SessionWorkspaceBinding {
+    /// An explicit empty grant is durable. An absent grant permits legacy
+    /// sessions to use the current mounts. Real selections require a
+    /// nonempty ID, a nonzero revision and at least one verified folder.
+    pub fn no_workspace() -> Self {
+        Self {
+            workspace_id: String::new(),
+            revision: 0,
+            folders: Vec::new(),
+        }
+    }
+
+    pub fn is_no_workspace(&self) -> bool {
+        self.workspace_id.is_empty() && self.revision == 0 && self.folders.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +327,14 @@ pub struct QueuedInput {
     pub message_id: String,
     pub content: Vec<ContentBlock>,
     pub source: MessageSource,
+}
+
+impl QueuedInput {
+    /// A managed child pause is a notice for the parent, not a user prompt.
+    pub fn is_subagent_pause_notice(&self) -> bool {
+        matches!(&self.source, MessageSource::Injected { producer, .. } if producer == "runtime-subagent")
+            && self.message_id.starts_with("sub-pause-v1:")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

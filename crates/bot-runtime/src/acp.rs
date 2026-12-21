@@ -29,6 +29,51 @@ fn endpoint<'a>(b: &'a BotDefinition, r: &BotAcpPaths) -> Result<&'a BotEndpoint
 }
 
 impl Runtime {
+    /// A configured ACP file grant is scoped to its original Bot directory.
+    /// Resolve relative grants through the workspace provider, then verify the
+    /// selected checkout and each authorized file operation before exporting.
+    pub(super) async fn check_acp_workspace(
+        &self,
+        c: &Caller,
+        a: &Account,
+        j: &Job,
+        grant: &BotEndpoint,
+    ) -> Result<()> {
+        if !j.autonomous() || grant.workspace == "none" {
+            return Ok(());
+        }
+        let changed = workspace::CHANGED;
+        let live = a.active(&j.task.bot_id)?;
+        let folder = j
+            .workspace_scope
+            .as_ref()
+            .and_then(|s| s.binding.folders.first())
+            .ok_or(changed)?;
+        if live.workspace.is_empty() || !j.workspace_pinned {
+            return Err(changed.into());
+        }
+        let catalog = self
+            .ports
+            .request(c, "tools.catalog", json!({"workspace":live.workspace}))
+            .await
+            .map_err(|_| changed)?;
+        let granted = |name: &str| {
+            live.tools.iter().any(|n| n == name)
+                && catalog["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t["name"] == name && j.binding_matches(name, &t["binding"]))
+        };
+        if catalog["root"] != folder.path
+            || !granted("read")
+            || (grant.workspace == "changes" && !granted("write"))
+        {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
+
     pub async fn acp_files(&self, c: &Caller, bot_id: &str) -> Result<Vec<String>> {
         let a = self.store.read(&c.owner).await?;
         let b = a.active(bot_id)?;

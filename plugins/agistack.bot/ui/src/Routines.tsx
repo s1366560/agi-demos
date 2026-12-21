@@ -1,3 +1,4 @@
+import { FailureNotice } from './FailureNotice';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, CalendarPlus, ChevronRight, ListChecks, Pause, PenLine, Play, RotateCw, Trash2 } from 'lucide-react';
 
@@ -194,7 +195,8 @@ function RunHistory({ item, sdk, history, inspect }: {
         </button>
         {expanded && <div className="bot-stack bot-run-detail">
           <strong className="bot-text">{task.objective}</strong>
-          {task.result && <p className="bot-text">{task.result}</p>}
+          {task.state === 'failed' ? <FailureNotice compact failure={task.failure} />
+            : task.result && <p className="bot-text">{task.result}</p>}
           <small>{bt('bot.routines.archivedRun')} · {task.tokens} tokens</small>
         </div>}
       </div>;
@@ -225,7 +227,7 @@ function RoutineCard({ item, history, edit, act, inspect, busy, sdk }: {
     <p>{item.enabled && next
       ? bt('bot.routines.nextRun', { when: nextLabel(item, locale) })
       : done ? bt('bot.routines.ended') : bt('bot.routines.paused')}</p>
-    {item.last_error && <div className="bot-banner">{item.last_error}</div>}
+    {item.last_error && <div className="bot-banner" role="status">{bt('bot.routines.lastRunIncomplete')}</div>}
     <div className="bot-row bot-wrap">
       <button className="btn sm" disabled={busy || running} onClick={() => act('run')}>
         <Play size={13} />{running ? bt('bot.routines.inProgress') : bt('bot.routines.runNow')}

@@ -304,8 +304,19 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
     }
 
+    let review = json!({
+        "plugin_id": "demo.notes", "current_version": "1.0.0", "target_version": "1.1.0",
+        "missing_permissions": ["storage:journal:self"], "expected_sha256": "a".repeat(64),
+        "previous_signer_key_id": "b".repeat(32), "signer_key_id": "c".repeat(32),
+        "review_token": "d".repeat(64),
+    });
+    let reviewed_update = json!({
+        "approved_review": review,
+        "target_version": review["target_version"],
+        "expected_sha256": review["expected_sha256"],
+    });
     // 2. Both tenant Owner and tenant Admin must receive 403 on superadmin assignment,
-    // tenant creation, all 11 global plugin mutations, and all 10 global plugin reads.
+    // tenant creation, and all global plugin reads and mutations.
     for key in [&owner_key.plaintext_once, &admin_key.plaintext_once] {
         let (status, _, _) = send_req(
             "POST",
@@ -363,8 +374,7 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
-        let forbidden_plugin_calls: [(&'static str, &'static str, Option<Value>); 21] = [
-            // 11 global mutations
+        let forbidden_plugin_calls = [
             (
                 "POST",
                 "/api/v1/plugins/install",
@@ -389,6 +399,21 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
                 "POST",
                 "/api/v1/plugins/agistack-plugin-json-tools/update",
                 None,
+            ),
+            (
+                "POST",
+                "/api/v1/plugins/updates/preview",
+                Some(json!({"plugin_ids": ["demo.notes"]})),
+            ),
+            (
+                "POST",
+                "/api/v1/plugins/updates/apply",
+                Some(json!({"reviewed_updates": [review]})),
+            ),
+            (
+                "POST",
+                "/api/v1/plugins/demo.notes/update",
+                Some(reviewed_update.clone()),
             ),
             ("DELETE", "/api/v1/plugins/agistack-plugin-json-tools", None),
             ("POST", "/api/v1/plugins/tasks/t-1/cancel", None),
@@ -481,6 +506,67 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
     assert_eq!(minted_sa["role"], "superadmin");
     let sa_api_key = minted_sa["plaintext_key"].as_str().unwrap().to_string();
 
+    // A missing body still requests ordinary updates. An explicit review must
+    // never fall through to that path when forged or mixed with a selection.
+    let post = |uri, body| send_req("POST", uri, None, Some(sa_api_key.clone()), body);
+    let apply = "/api/v1/plugins/updates/apply";
+    let preview = "/api/v1/plugins/updates/preview";
+    for body in [None, Some(json!({"plugin_ids": []}))] {
+        let (status, _, tasks) = post(apply, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(tasks, json!([]));
+    }
+    for body in [
+        json!({}),
+        json!({"plugin_ids": [], "reviewed_updates": [review]}),
+    ] {
+        let (status, _, _) = post(preview, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, _, _) = post(preview, Some(json!({"plugin_ids": ["demo.notes"]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = post(apply, Some(json!({"reviewed_updates": null}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    for body in [
+        json!({"reviewed_updates": [review]}),
+        json!({"plugin_ids": [], "reviewed_updates": [review]}),
+    ] {
+        let (status, _, _) = post(apply, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let single = "/api/v1/plugins/demo.notes/update";
+    for body in [
+        json!({"approved_review": null}),
+        json!({"reviewed_updates": [review]}),
+    ] {
+        let (status, _, _) = post(single, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, _, _) = post(single, Some(reviewed_update.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, err) = post(
+        "/api/v1/plugins/demo.other/update",
+        Some(reviewed_update.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "update does not match the reviewed release");
+    for (field, value) in [
+        ("target_version", Value::Null),
+        ("expected_sha256", Value::Null),
+        ("target_version", json!("1.0.1")),
+        ("expected_sha256", json!("f".repeat(64))),
+        ("session_document_migration", json!("e".repeat(64))),
+        ("ui_module_migration", json!("e".repeat(64))),
+    ] {
+        let mut body = reviewed_update.clone();
+        body[field] = value;
+        let (status, _, err) = post(single, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(err["error"], "update does not match the reviewed release");
+    }
+    assert!(pm.tasks().list().is_empty());
+
     for uri in [
         "/api/v1/plugins",
         "/api/v1/plugins/diagnostics",
@@ -522,6 +608,37 @@ async fn cloud_superadmin_plugin_rbac_and_desktop_local_ipc_regression() {
         "install task failed: {:?}",
         done.error
     );
+
+    // Both legacy migration paths still demand platform authorization.
+    // A superadmin can queue the task but cannot bypass package verification.
+    let spec = "agistack-plugin-json-tools";
+    let (_, _, installed) = post("/api/v1/plugins/inspect", Some(json!({"spec": spec}))).await;
+    let digest = installed["package_sha256"].as_str().unwrap();
+    for migration in ["session_document_migration", "ui_module_migration"] {
+        for (uri, mut body) in [
+            ("/api/v1/plugins/install", json!({"spec":spec})),
+            (
+                "/api/v1/plugins/agistack-plugin-json-tools/update",
+                json!({}),
+            ),
+        ] {
+            body[migration] = json!("0".repeat(64));
+            body["expected_sha256"] = json!(digest);
+            for key in [&owner_key.plaintext_once, &admin_key.plaintext_once] {
+                let (status, _, _) =
+                    send_req("POST", uri, None, Some(key.clone()), Some(body.clone())).await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+            }
+            let (status, _, queued) = post(uri, Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+            let task = pm
+                .tasks()
+                .wait_for(queued["id"].as_str().unwrap(), 10_000)
+                .await
+                .unwrap();
+            assert_eq!(task.status, agistack_plugins::PluginTaskStatus::Failed);
+        }
+    }
 
     // 4. Authenticated Cloud viewer can still read UI assembly and sandboxed static UI assets.
     let (status, _, _) = send_req(

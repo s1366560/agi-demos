@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useRecovery } from './recovery';
+import { remotePause } from './supervision';
 import type { LocalOperation } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { ClientWireCommand } from '@agistack/plugin-contracts/generated/ClientWireCommand';
@@ -9,6 +10,7 @@ import type { SessionEventDto } from '@agistack/plugin-contracts/generated/Sessi
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
 import type { SessionSocket } from './ports';
 import { useSessionStore } from './sessionStore';
+import { discardedSteerId } from './sessionStreamHelpers';
 import type { AgentRuntimeClient } from './agentRuntimeClient';
 
 const state = useSessionStore.getState;
@@ -32,6 +34,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     retry: (failure?: FailureInfo) => boolean;
   }>());
   const syncing = useRef(new Set<string>());
+  const stopping = useRef(new Set<string>());
   const timers = useRef(new Set<() => void>());
   const watch = useCallback((sid: string, id: string, stop: () => void) => {
     const dispose = () => {
@@ -74,6 +77,11 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         if (p?.type === 'user_message' && p.data?.message_id?.startsWith('op-')) {
           void owner(sid).forget(p.data.message_id.slice(3));
         }
+        const discarded = discardedSteerId(frame.event);
+        if (discarded && state().pendingInputsBySession[sid]?.some(item =>
+            item.placement === 'steering' && item.operationId === discarded)) {
+          void owner(sid).forget(discarded);
+        }
         if (last !== undefined && frame.event.seq > last + 1) void refresh(sid);
       } else if (frame.snapshot.event_count > events.length) void refresh(sid);
     }
@@ -82,35 +90,38 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
 
   const reconcile = useCallback(async (sid: string, op: LocalOperation, currentRun: () => boolean) => {
     const storage = owner(sid);
-    const echoed = () => state().eventsBySession[sid]?.some(e => e.payload.type === 'user_message'
-      && e.payload.data.message_id === 'op-' + op.id);
-    if (echoed()) return storage.forget(op.id);
+    const resolved = () => state().eventsBySession[sid]?.some(e =>
+      (e.payload.type === 'user_message' && e.payload.data.message_id === 'op-' + op.id) ||
+      (op.kind === 'steer' && discardedSteerId(e) === op.id));
+    if (resolved()) return storage.forget(op.id);
     let receipt: OperationReceipt | undefined;
     try {
       receipt = await sdk.routes.fetch<OperationReceipt>(
         '/operations/' + encodeURIComponent(op.id) + '?session_id=' + encodeURIComponent(sid));
     } catch { /* A failed lookup cannot prove non-delivery. */ }
     if (!currentRun()) return;
-    if (echoed()) return storage.forget(op.id);
+    if (resolved()) return storage.forget(op.id);
     if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
         ['accepted','running','completed','cancelled','failed','awaiting_user'].includes(receipt.status)) {
       await refresh(sid);
       if (!currentRun()) return;
-      if (echoed() || (['cancel','approval'].includes(op.kind) &&
+      if (resolved() || (['cancel','approval'].includes(op.kind) &&
           ['failed','cancelled','completed'].includes(receipt.status))) {
         state().clearPendingInput(sid, op.id);
         return storage.forget(op.id);
       }
     }
+    const remoteTask = receipt?.operation_id === op.id && receipt.session_id === sid && remotePause(receipt)
+      ? receipt.task_id : undefined;
     const current = state().pendingInputsBySession[sid] ?? [];
     if (!current.some(p => p.id === op.id)) {
       state().addPendingInput(sid, {
         id:op.id, operationId:op.id, text:op.text ?? '', attachmentIds:op.attachmentIds ?? [],
-        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, createdAtMs:Date.now(),
+        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, remoteTask, createdAtMs:Date.now(),
       });
     } else {
       useSessionStore.setState(s => ({pendingInputsBySession:{...s.pendingInputsBySession,
-        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true} : p)}}));
+        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true,remoteTask:remoteTask ?? p.remoteTask} : p)}}));
     }
   }, [owner, refresh, sdk]);
 
@@ -146,10 +157,19 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const storage = owner(sid);
     const ws = socket.current;
     const pending = attempts.current;
-    if (op.kind === 'cancel') {
+    // Double clicks must not queue distinct cancellations for the same live turn.
+    const stopKey = op.kind === 'cancel' ? JSON.stringify([sid,op.turn]) : undefined;
+    if (stopKey) {
+      if (stopping.current.has(stopKey)) return false;
+      stopping.current.add(stopKey);
       for (const attempt of pending.values()) if (attempt.sid === sid) attempt.stop();
     }
-    if (!await storage.remember(op, true)) return false;
+    let saved = false;
+    try { saved = await storage.remember(op, true); }
+    finally {
+      if (stopKey && (!saved || !mounted.current)) stopping.current.delete(stopKey);
+    }
+    if (!saved) return false;
     if (!mounted.current) return true;
     if (op.kind !== 'cancel') state().addPendingInput(sid, {
       id:op.id, operationId:op.id, text:op.text ?? '', placement:op.kind === 'steer' ? 'steering' : 'turn',
@@ -168,6 +188,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const clear = watch(sid,op.id,() => {
       clearTimeout(timer);
       pending.delete(op.id);
+      if (stopKey) stopping.current.delete(stopKey);
     });
     if (sent && (op.kind === 'send' || op.kind === 'steer')) {
       const rejected = new Set<string>();

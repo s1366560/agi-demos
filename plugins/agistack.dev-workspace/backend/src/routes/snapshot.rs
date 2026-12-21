@@ -51,10 +51,12 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
             *self.state.write().map_err(|_| poison())? = state;
         }
         let registry = self.state.clone();
+        let api = host.clone();
         host.events_handle(
             SNAPSHOT,
             Arc::new(move |env| {
                 let registry = registry.clone();
+                let api = api.clone();
                 Box::pin(async move {
                     if !env.caller_superadmin || env.tenant_id != "default" {
                         return Err(RuntimeError::PermissionDenied {
@@ -62,6 +64,24 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                             capability: SNAPSHOT.into(),
                             reason: "desktop workspace requires platform authorization".into(),
                         });
+                    }
+                    if env.payload["bot_workspaces"] == true {
+                        if env.source_plugin != "agistack.tools-workspace" {
+                            return Err(RuntimeError::PermissionDenied {
+                                plugin: env.source_plugin,
+                                capability: SNAPSHOT.into(),
+                                reason: "workspace candidate caller denied".into(),
+                            });
+                        }
+                        api.check_principal_permission(
+                            &env.to_principal(),
+                            "agistack.dev-workspace:read",
+                        )?;
+                        return super::selection::bot_snapshot(
+                            &registry,
+                            env.payload.get("binding"),
+                        )
+                        .await;
                     }
                     if let Some(value) = env.payload.get("selection") {
                         if !matches!(

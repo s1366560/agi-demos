@@ -76,3 +76,36 @@ describe('retry safety without fee prompts', () => {
     expect(control).not.toHaveBeenCalled();
   });
 });
+
+describe('policy decisions', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  it('rechecks only a known unexecuted operation, pinned to its revision', async () => {
+    const {control} = mount({state:'waiting_input',blocked_tool:'list',workspace:'/my/project',
+      failure:{code:'POLICY_UNAVAILABLE',domain:'permission',severity:'error',diagnostic_id:'check',actions:[],effect:'none'}});
+    expect(screen.getByText(/POLICY_UNAVAILABLE/)).toBeVisible();
+    expect(screen.getByText('/my/project')).toBeVisible();
+    expect(screen.getByRole('button',{name:'Cancel task'})).toBeEnabled();
+    const button = screen.getByRole('button',{name:'Recheck and continue'});
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(control).toHaveBeenCalledTimes(1));
+    expect(control).toHaveBeenCalledWith(expect.objectContaining({action:'recheck_policy',task_id:'task',expected_revision:9}));
+    expect(screen.getByRole('button',{name:'Cancel task'})).toBeDisabled();
+  });
+
+  it('never offers to recheck when the effect is unknown', () => {
+    mount({state:'waiting_input',blocked_tool:'bash',
+      failure:{code:'POLICY_UNAVAILABLE',domain:'permission',severity:'error',diagnostic_id:'check',actions:[],effect:'unknown'}});
+    expect(screen.queryByText(/Recheck and continue|did not run/)).toBeNull();
+    expect(screen.getByRole('button',{name:'Cancel task'})).toBeEnabled();
+  });
+});
+
+it('submits only the offered workspace handle for this exact task revision', async () => {
+  const {control} = mount({state:'waiting_input',workspace_choices:[{id:'a',label:'Portal'},{id:'b',label:'Library'}]});
+  fireEvent.click(screen.getByRole('button',{name:'Portal'}));
+  fireEvent.click(screen.getByRole('button',{name:'Library'}));
+  await waitFor(() => expect(control).toHaveBeenCalledTimes(1));
+  expect(control).toHaveBeenCalledWith(expect.objectContaining({action:'select_workspace',task_id:'task',text:'a',expected_revision:9}));
+  vi.restoreAllMocks();
+});

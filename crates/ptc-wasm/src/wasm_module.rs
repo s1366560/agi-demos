@@ -196,16 +196,43 @@ impl Mount {
         kind: u32,
         request: &T,
     ) -> Result<R> {
+        self.invoke_with_slot(principal, kind, request, false).await
+    }
+
+    async fn invoke_with_slot<T: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        principal: PrincipalContext,
+        kind: u32,
+        request: &T,
+        allow_isolation: bool,
+    ) -> Result<R> {
         tokio::time::timeout(self.code.limits.wall(), async {
-            let _permit = self
-                .invoke_slots
-                .acquire()
-                .await
-                .map_err(|_| Error::msg("guest concurrency pool closed"))?;
+            let permit = if allow_isolation {
+                self.invoke_slots.try_acquire().ok()
+            } else {
+                Some(
+                    self.invoke_slots
+                        .acquire()
+                        .await
+                        .map_err(|_| Error::msg("guest concurrency pool closed"))?,
+                )
+            };
             if self.host.effects().state() != EffectState::Active {
                 return Err(Error::msg("guest is no longer active"));
             }
             let settings = self.code.guest_config(&self.host);
+            // A waiting tool may occupy the invoke pool while its child discovers
+            // and invokes tools on the same mount. Never queue the child behind it.
+            let Some(_permit) = permit else {
+                let _session_permit = self
+                    .session_slots
+                    .try_acquire()
+                    .map_err(|_| Error::msg("session guest busy"))?;
+                let mut guest = self.code.start(settings).await?;
+                let result = guest.invoke(&self.host, principal, kind, request).await;
+                guest.dispose().await;
+                return result;
+            };
             // Never reuse another principal's linear memory, and never hold the pool
             // mutex across `guest.invoke(...).await` so concurrent requests run in parallel.
             let mut evicted = Vec::new();
@@ -446,17 +473,37 @@ impl GuestCallbacks for Mount {
                     .await;
             }
         }
-        self.invoke(principal, 3, &abi::EventEnvelope::from(env))
-            .await
-            .map_err(|e| {
-                RuntimeError::Other(
-                    if e.downcast_ref::<GuestConflict>().is_some() {
-                        "conflict: operation identifier reused with different arguments"
-                    } else {
-                        "wasm guest event failed"
-                    }
-                    .into(),
-                )
+        let allow_isolation = self.code.manifest.runtime.parallel
+            && self.code.artifact.is_none()
+            && !env.caller_superadmin
+            && env.caller_auth_method == "session_tool"
+            && (env.topic == "tools.catalog" || env.topic.starts_with("tools.invoke."))
+            && env.payload["session_id"].as_str().is_some_and(|sid| {
+                !sid.is_empty() && env.user_id.strip_prefix("session:") == Some(sid)
             })
+            && self
+                .code
+                .manifest
+                .events
+                .intercepts
+                .iter()
+                .any(|i| i.topic == "tools.catalog");
+        self.invoke_with_slot(
+            principal,
+            3,
+            &abi::EventEnvelope::from(env),
+            allow_isolation,
+        )
+        .await
+        .map_err(|e| {
+            RuntimeError::Other(
+                if e.downcast_ref::<GuestConflict>().is_some() {
+                    "conflict: operation identifier reused with different arguments"
+                } else {
+                    "wasm guest event failed"
+                }
+                .into(),
+            )
+        })
     }
 }

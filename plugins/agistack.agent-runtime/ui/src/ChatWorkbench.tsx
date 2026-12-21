@@ -21,8 +21,11 @@ import { MarkdownBody } from '@agistack/ui-primitives';
 import { useComposerDraft } from './composer/useComposerDraft';
 import { ActionPopover } from './ActionPopover';
 import { useAgentRuntime } from './AgentRuntimeContext';
+import { useVisibleReviews } from './useReviewNotifications';
 import { ToolReview } from './ToolReview';
 import { TurnProgress } from './ResumeTurn';
+import { ReviewProgress, SupervisionPanel } from './SupervisionPanel';
+import { reviewHistory } from './supervision';
 import { DeliveryNotice } from './DeliveryNotice';
 import { download } from './media';
 import { useI18n } from '@agistack/plugin-ui-sdk';
@@ -51,9 +54,11 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 export interface ChatWorkbenchProps {
   sdk: PluginUiSdk;
+  notificationButton?: React.ReactNode;
+  storageWarning?: React.ReactNode;
   onSend: (message: string, attachmentIds?: string[], upload?: UploadStaged) => void | Promise<boolean | void>;
-  onSteer: (message: string) => void | Promise<boolean | void>;
-  onCancel: () => void;
+  onSteer: (message: string, turn?: number) => void | Promise<boolean | void>;
+  onCancel: (turn?: number) => void;
   onFork: (atSeq?: number) => void;
   onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
   onOpenPermissionsSettings?: () => void;
@@ -80,6 +85,8 @@ const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
 
 export function ChatWorkbench({
   sdk,
+  notificationButton,
+  storageWarning,
   onSend,
   onSteer,
   onCancel,
@@ -101,7 +108,7 @@ export function ChatWorkbench({
   onToggleBottom,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
-  const { waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
+  const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
   const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, TodoDock, workspace } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
@@ -184,11 +191,6 @@ export function ChatWorkbench({
     [resolvingIds, snapshot?.pending_hitl_calls],
   );
   const hasResolvingApprovals = resolvingIds.size > 0;
-  const awaitingHuman =
-    effectiveApprovals.length > 0 ||
-    unresolvedHitlCalls.length > 0 ||
-    (snapshot?.last_turn_end_reason === 'awaiting_human' && !hasResolvingApprovals);
-
   const turnPendingInputs = useMemo(
     () => pendingInputs.filter((p) => p.placement === 'turn' && !p.deferred),
     [pendingInputs],
@@ -216,6 +218,7 @@ export function ChatWorkbench({
     [activeSessionId, events, resolvingApprovals, snapshot, streaming, turnPendingInputs],
   );
 
+  const toolReviews = useVisibleReviews(reviewInbox, activeSessionId, timelineTurns, routes);
   const attachmentMetaById = useMemo(() => {
     const map = new Map<string, AttachmentMetaDto>();
     for (const att of sessionAttachments) {
@@ -225,6 +228,18 @@ export function ChatWorkbench({
   }, [sessionAttachments]);
 
   const lastTurn = timelineTurns[timelineTurns.length - 1];
+  const {bindings, reviews} = useMemo(() => reviewHistory(events), [events]);
+  const operationFor = (turn: typeof lastTurn) => bindings.get(turn.turn) ?? turn.userMessages[0]?.operationId;
+  const currentTurn = Math.max(snapshot?.current_turn ?? 0, lastTurn?.turn ?? 0);
+  const review = reviews.get(currentTurn);
+  const operationId = bindings.get(currentTurn) ??
+    (lastTurn?.turn === currentTurn ? lastTurn.userMessages[0]?.operationId : undefined);
+  const checking = review?.phase === 'checking' && lastTurn?.status === 'running';
+  const awaitingHuman =
+    effectiveApprovals.length > 0 ||
+    unresolvedHitlCalls.length > 0 ||
+    (!checking && !hasResolvingApprovals && (lastTurn?.status === 'awaiting_human' ||
+      (snapshot?.current_turn === currentTurn && snapshot.last_turn_end_reason === 'awaiting_human')));
   const isTurnActivelyRunning =
     !awaitingHuman &&
     (isStreaming ||
@@ -331,15 +346,16 @@ export function ChatWorkbench({
   ]);
   const text = draft.trim();
   const key = text.startsWith('/') ? text.toLowerCase() : '';
-  const steer = isTurnActivelyRunning && !stagedAttachments.length;
+  const steer = isTurnActivelyRunning && (checking || !stagedAttachments.length);
   const ready = activeSessionId || !workspace?.draft || (localSession?.selection?.folders.length &&
     localSession.selection.folders.every(f=>!f.mode || !!f.branch?.trim()));
   const canSubmit = !!ready && !sending && !uploading && (!!text || !!stagedAttachments.length)
+    && !(checking && stagedAttachments.length)
     && (slashCommands.has(key) ? !!slashCommands.get(key) : steer || !unavailablePreset);
   const submit = () => {
     if (!canSubmit) return;
     if (slashCommands.has(key)) return slashCommands.get(key)?.();
-    void send(() => steer ? onSteer(text) : stagedAttachments.length
+    void send(() => steer ? (checking ? onSteer(text, currentTurn) : onSteer(text)) : stagedAttachments.length
       ? stagedAttachments.some(a=>a.id.startsWith('local-'))
         ? onSend(text, stagedAttachments.map(a => a.id), uploadStaged)
         : onSend(text, stagedAttachments.map(a => a.id))
@@ -388,7 +404,8 @@ export function ChatWorkbench({
     ? `${activeSummary.title} (${activeSessionId})`
     : (activeSessionId ?? 'Local Workspace');
 
-  const hasHitlGate = effectiveApprovals.length > 0 || awaitingHuman || hasPendingPlan;
+  const hasHitlGate =
+    effectiveApprovals.length > 0 || (awaitingHuman && Boolean(activeSessionId)) || hasPendingPlan;
 
   const composerElement = (
     <SlotHost
@@ -410,24 +427,40 @@ export function ChatWorkbench({
               />
             ))}
 
-            {awaitingHuman && effectiveApprovals.length === 0 && (
-              <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
-                <div className="hitl-header">
+            {awaitingHuman && effectiveApprovals.length === 0 && activeSessionId && !hasPendingPlan && (
+              unresolvedHitlCalls.length > 0 ? (
+                <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
                   <div className="hitl-title-group">
                     <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
-                    <strong>
-                      {t('hitl.fallbackTitle', {
-                        calls: unresolvedHitlCalls.join(', ') || 'hitl',
-                      })}
-                    </strong>
+                    <strong>{t('hitl.fallbackTitle', { calls: unresolvedHitlCalls.join(', ') })}</strong>
+                    <button className="btn sm" type="button" onClick={() => onSelectSession?.(activeSessionId)}>
+                      {t('hitl.reload')}
+                    </button>
                   </div>
-                  <span className="hitl-status">
-                    <span className="status-dot warn" />
-                    {t('hitl.awaitingHuman')}
-                  </span>
                 </div>
-                <div className="hitl-reason">{t('hitl.fallbackHint')}</div>
-              </div>
+              ) : operationId && !lastTurn?.uncertainTool ? (
+                <SupervisionPanel
+                  key={activeSessionId + '/' + operationId + '/' + currentTurn}
+                  routes={routes}
+                  sessionId={activeSessionId}
+                  operationId={operationId}
+                  review={review}
+                  onReload={onSelectSession}
+                  onOpenModelsSettings={onOpenModelsSettings}
+                />
+              ) : (
+                <div className="hitl-actions">
+                  <span role="status">{t('supervision.unknown')}</span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={loadingOlderEvents}
+                    onClick={hasMoreEvents ? onLoadOlderEvents : () => onSelectSession?.(activeSessionId)}
+                  >
+                    {t('supervision.inspect')}
+                  </button>
+                </div>
+              )
             )}
 
             {hasPendingPlan && (
@@ -439,6 +472,7 @@ export function ChatWorkbench({
             key={activeSessionId ?? localSession?.id}
             canSubmit={canSubmit}
             steer={steer}
+            reviewing={checking}
             unavailablePreset={unavailablePreset}
             activeSessionId={activeSessionId}
             draft={draft}
@@ -449,7 +483,7 @@ export function ChatWorkbench({
             permissionPreset={permissionPreset}
             presets={presets}
             selectedPresetId={selectedPresetId}
-            onSelectPreset={localSession ? preset => editDraft?.({preset}) : setSelectedPresetId}
+            onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
             onOpenPermissionsSettings={onOpenPermissionsSettings}
             onChangeExecutionMode={onChangeExecutionMode}
             onOpenModelsSettings={onOpenModelsSettings}
@@ -461,7 +495,7 @@ export function ChatWorkbench({
             snapshot={snapshot}
             slashCommands={slashCommands}
             onSubmit={submit}
-            onCancel={onCancel}
+            onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
             textareaRef={textareaRef}
           />
         )}
@@ -516,6 +550,7 @@ export function ChatWorkbench({
           </ActionPopover>}
 
           <SlotHost name="header.actions" props={{}} />
+          {notificationButton}
           {onOpenCommandPalette && (
             <button
               type="button"
@@ -585,25 +620,34 @@ export function ChatWorkbench({
                     className="timeline-list"
                     data-testid="agent-timeline"
                   >
-                    {timelineTurns.map((turn, idx) => (
-                      <TimelineTurnView
+                    {timelineTurns.map((turn, idx) => {
+                      const boundId = operationFor(turn);
+                      return <TimelineTurnView
                         key={`turn-${turn.turn}`}
                         turn={turn}
-                        toolReview={turn.uncertainTool && activeSessionId && turn.userMessages[0]?.operationId
-                          ? <ToolReview key={turn.userMessages[0].operationId} routes={routes}
-                              sessionId={activeSessionId} operationId={turn.userMessages[0].operationId} />
+                        reviewTarget={toolReviews.target?.turn === turn.turn ? toolReviews.target : undefined}
+                        reviewPending={turn.uncertainTool ? toolReviews.reviewPending(turn) : undefined}
+                        toolReview={turn.uncertainTool && activeSessionId
+                          ? turn.reviewOperationIds?.map(id => <ToolReview key={id} routes={routes}
+                              receipt={toolReviews.receipt(id)} onReceipt={toolReviews.receive}
+                              sessionId={activeSessionId} operationId={id} />)
+                          : undefined}
+                        progress={activeSessionId && turn === lastTurn && !turn.uncertainTool
+                          ? <TurnProgress events={events} turn={turn.turn} status={turn.status}
+                              sessionId={activeSessionId} operationId={boundId} routes={routes} />
                           : undefined}
                         isLatestTurn={idx === timelineTurns.length - 1}
                         attachmentMetaById={attachmentMetaById}
                         onOpenFile={onOpenFile}
                         onOpenChanges={onOpenChanges}
                         onFork={() => onFork(turnForkBoundarySeq(turn))}
-                        onRetry={handleRetryTurn}
+                        onRetry={turn.uncertainTool || (turn.status === 'failed' && boundId)
+                          ? undefined : handleRetryTurn}
                         onOpenModelsSettings={onOpenModelsSettings}
                         onEditPrompt={handleEditPrompt}
-                      />
-                    ))}
-                    {activeSessionId && lastTurn && !lastTurn.uncertainTool && <TurnProgress events={events} turn={lastTurn.turn} status={lastTurn.status} sessionId={activeSessionId} operationId={lastTurn.userMessages[0]?.operationId} routes={routes} />}
+                      />;
+                    })}
+                    {review && (checking || review.phase === 'guided') && <ReviewProgress review={review} />}
                   </div>
 
                   {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>
@@ -628,7 +672,8 @@ export function ChatWorkbench({
                       <article className="message-card user">
                         <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
                       </article>
-                      <span className="pending-input-hint">{t('timeline.sending')}</span>
+                      <span className="pending-input-hint">{t(review && awaitingHuman
+                        ? 'supervision.queued' : checking ? 'supervision.pending' : 'timeline.sending')}</span>
                     </div>
                   ))}
                 </div>
@@ -653,6 +698,7 @@ export function ChatWorkbench({
               )}
             </div>
           )}
+          {storageWarning}
           {waitingForSession ? !restoreIssue && (
             <p className="welcome-subtitle" role="status">{t('timeline.loadingSession')}</p>
           ) : composerElement}

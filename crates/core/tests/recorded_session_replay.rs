@@ -297,9 +297,7 @@ fn canonical_recorded_session_replays_deterministically_without_keys() {
             content: vec![ContentBlock::Text {
                 text: "env_hint=portable".into(),
             }],
-            source: MessageSource::Injected {
-                producer: "system".into(),
-            },
+            source: MessageSource::injected("system"),
         },
         3,
     )

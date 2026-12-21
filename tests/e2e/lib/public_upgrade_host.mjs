@@ -81,6 +81,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     const { id, version, signer } = pkg;
     const record = records()[id];
     assert.equal(record.version, version);
+    if (pkg.artifact) assert.equal(record.sha256, pkg.artifact, pkg.spec);
     assert.equal(record.source, 'market:agistack-github');
     assert.ok(record.package_trust.trusted && !record.package_trust.risk_accepted);
     assert.equal(record.package_trust.signer_key_id, signer);

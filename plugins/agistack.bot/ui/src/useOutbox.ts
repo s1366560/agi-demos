@@ -16,7 +16,7 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [pending, setPending] = useState<Pending[]>([]);
   const draft = drafts[conversation] ?? { text: '' };
-  const { operation, refresh } = client;
+  const { operation, refresh, notices } = client;
   const sending = useRef(new Set<string>());
   const lastSubmitted = useRef<Draft | undefined>(undefined);
   const alive = useRef(true);
@@ -30,17 +30,21 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
     if (change.text != null) void store.saveDraft(change.text);
     // Consent is ephemeral and specific to this exact draft. An edit, reply,
     // account change or recovered draft always needs a new selection.
-    setDrafts(prev => ({ ...prev, [conversation]: { ...prev[conversation], nonce: undefined, remember: undefined, ...change } }));
+    setDrafts(prev => ({ ...prev, [conversation]: { ...(prev[conversation] ?? {text:''}), nonce: undefined, remember: undefined, ...change } }));
   }
 
   const settle = useCallback((message: BotMessage, status: Pending['status']) => {
     const id = message.message_id;
     setPending(list => list.map(item => item.message.message_id === id ? { ...item, status } : item));
+    if (!known.current.has(id) && (status === 'unknown' || status === 'absent')) {
+      notices?.delivery(conversation,id,true);
+    }
     if (status === 'delivered') {
+      notices?.delivery(conversation,id,false);
       void store.forget(id);
       setDrafts(prev => prev[conversation]?.nonce === id ? { ...prev, [conversation]: { text: '' } } : prev);
     }
-  }, [conversation, store]);
+  }, [conversation, store, notices]);
 
   const check = useCallback(async (message: BotMessage, restoreAcp = false) => {
     const id = message.message_id;
@@ -97,8 +101,13 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
     });
   }, [events]);
 
-  function discard(id: string) {
-    void store.forget(id);
+  async function discard(id: string) {
+    if (!await store.forget(id)) {
+      client.setError(document.documentElement.lang === 'zh-CN'
+        ? '未能移除本机的投递记录。' : 'Could not remove the local delivery record.');
+      return;
+    }
+    notices?.delivery(conversation,id,false,true);
     setPending(list => list.filter(item => item.message.message_id !== id));
     if (draft.nonce === id) setDraft({ text: '', reply: undefined });
   }

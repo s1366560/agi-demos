@@ -110,7 +110,8 @@ impl HarnessRuntime {
             provider,
             model: model_name,
             reasoning_effort: None,
-            max_tokens: Some(512),
+            // Start at 512 and expand only after observed truncation.
+            max_tokens: Some(4096),
             tool_names: vec!["submit_supervisor_verdict".into()],
         };
         let audit = self.audit.clone();

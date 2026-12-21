@@ -250,6 +250,12 @@ impl AgentLoopDriver<'_> {
         generation_digest: &str,
     ) -> CoreResult<()> {
         for (turn, step, call) in helpers::pending_calls(session) {
+            let code =
+                if code == "TOOL_CALL_INTERRUPTED" && supervision::unissued(session, turn, step) {
+                    "TOOL_BATCH_SKIPPED"
+                } else {
+                    code
+                };
             let verified = if code == "TOOL_CALL_INTERRUPTED" {
                 self.verified_effect(session, turn, step, &call).await
             } else {

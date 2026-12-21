@@ -22,12 +22,12 @@ fn unavailable<E>(_: E) -> Error {
 
 fn snapshot(conn: &Connection, key: &DocumentAddress) -> Result<PluginDocument, Error> {
     let sql =
-        "SELECT h.tenant_id,h.created_at_ms,i.generation,d.revision,d.payload,b.artifact,b.revision
+        "SELECT h.tenant_id,h.created_at_ms,i.generation,d.revision,d.payload,b.artifact,b.revision,h.visibility
          FROM session_headers h INNER JOIN session_document_instances i USING(session_id)
          LEFT JOIN session_documents d ON d.generation=i.generation AND d.purpose=?2
          LEFT JOIN session_document_bindings b ON b.generation=i.generation AND b.plugin_id=?3
-         WHERE h.session_id=?1 AND h.visibility=''";
-    let (mut document, payload) = conn
+         WHERE h.session_id=?1";
+    let (mut document, payload, visibility) = conn
         .query_row(
             sql,
             params![key.session_id, key.storage_key(), key.plugin],
@@ -43,12 +43,13 @@ fn snapshot(conn: &Connection, key: &DocumentAddress) -> Result<PluginDocument, 
                     artifact: r.get(5)?,
                     binding_revision: r.get::<_, Option<i64>>(6)?.unwrap_or_default(),
                 };
-                Ok((row, r.get::<_, Option<String>>(4)?))
+                Ok((row, r.get::<_, Option<String>>(4)?, r.get::<_, String>(7)?))
             },
         )
         .optional()
         .map_err(unavailable)?
         .ok_or(Error::NotFound)?;
+    key.verify_visibility(&agistack_storage_migrations::decode(&visibility))?;
     key.verify_owner(&document.owner)?;
     document.value = payload
         .map(|v| serde_json::from_str(&v))

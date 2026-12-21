@@ -2,13 +2,14 @@ import React, { Suspense, useCallback, useLayoutEffect, useRef, useState } from 
 import { ArrowUpRight, Boxes, Cpu, FolderCog, Globe, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
-import { NetworkSecurityPane } from '@/host/settings/NetworkSecurityPane';
 import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
 import { UnifiedSettingsAssembler, type UnifiedSettingsAssemblerProps } from '@/host/UnifiedSettingsAssembler';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
 import type { UiAssemblySettingsSectionDto as Section } from '@/generated/UiAssemblySettingsSectionDto';
 
+const NetworkSecurityPane = React.lazy(() =>
+  import('@/host/settings/NetworkSecurityPane').then(mod => ({ default: mod.NetworkSecurityPane })));
 const Security = React.lazy(() =>
   import('@/host/HostSecurityAdminPanel').then(mod => ({ default: mod.HostSecurityAdminPanel })));
 const Inspector = React.lazy(() =>
@@ -18,6 +19,8 @@ export type SettingsCloseGuard = () => boolean | string;
 
 interface Props extends Omit<UnifiedSettingsAssemblerProps, 'section' | 'inactive' | 'canManageConfig'> {
   open: boolean;
+  identity?: React.ReactNode;
+  feedback?: string;
   initialCategory?: string;
   sections: Section[];
   generations?: Record<string, string>;
@@ -33,7 +36,7 @@ export function SettingsModal(props: Props) {
   return <SettingsDialog key={JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id])} {...props} />;
 }
 
-function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, generations, principal,
+function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, generations, principal, identity, feedback,
   access = {}, profile = 'local', onClose, onNavigateView, onNotify, onRefreshAssembly, makeSdk }: Props) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
@@ -191,12 +194,13 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
         <section className="settings-content">
           <header className="settings-content-header">
             <h2>{title}</h2>
+            {feedback && <span role="status" className="host-settings-feedback">{feedback}</span>}
             <button type="button" className="btn ghost icon-only" aria-label={t('common.close')}
               onClick={close} data-testid="settings-close-btn"><X size={16} /></button>
           </header>
+          {identity}
           <div className="settings-content-scroll" key={category}>
             {category === 'general' && <><GeneralSettingsPane /><SlotHost name="settings.section" props={{}} /></>}
-            {category === 'network' && <NetworkSecurityPane registerCloseGuard={registerCloseGuard} onNotify={onNotify} />}
             {selected && <>
               {category !== 'plugin' && group.length > 1 && !term && <div className="settings-targets">
                 {group.map(s => <button key={s.plugin_id} className={'btn sm ' + (s === selected ? 'primary' : 'ghost')}
@@ -209,11 +213,13 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
                 onNavigateView={navigate} onNotify={onNotify} onRefreshAssembly={onRefreshAssembly} />
               {!!related.length && <details><summary>{t('settings.more')}</summary>{related.map(link)}</details>}
             </>}
-            {(category === 'security' || category === 'inspector') &&
-              <SlotEntryBoundary entryId={'settings:' + category} onAbdicate={() => onNotify(t('shell.viewIsolated'))}
-                key={JSON.stringify(access)} fallback={<div className="card">{t('shell.viewIsolated')}</div>}>
-                <Suspense fallback={t('common.loading')}>
-                  {category === 'security' ? <Security access={access} principal={principal} /> : <Inspector access={access} />}
+            {(category === 'network' || category === 'security' || category === 'inspector') &&
+              <SlotEntryBoundary entryId={'settings:' + category}
+                key={JSON.stringify(access)} fallback={<div role="alert" className="card">{t('shell.viewIsolated')}</div>}>
+                <Suspense fallback={<span role="status">{t('common.loading')}</span>}>
+                  {category === 'network' && <NetworkSecurityPane registerCloseGuard={registerCloseGuard} />}
+                  {category === 'security' && <Security access={access} principal={principal} />}
+                  {category === 'inspector' && <Inspector access={access} />}
                 </Suspense>
               </SlotEntryBoundary>}
           </div>

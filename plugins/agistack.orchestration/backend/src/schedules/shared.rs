@@ -21,12 +21,30 @@ struct Entry {
     session_id: String,
     pending: Option<i64>,
     #[serde(default)]
+    operation: Option<Occurrence>,
+    #[serde(default)]
     probe_at: Option<i64>,
     #[serde(default)]
     attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_due: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Occurrence {
+    schedule_id: String,
+    due_ms: i64,
+    operation_id: String,
 }
 
 impl Entry {
+    fn key(&self, due: i64) -> Option<&str> {
+        self.operation
+            .as_ref()
+            .filter(|o| o.schedule_id == self.schedule.id && o.due_ms == due)
+            .map(|o| o.operation_id.as_str())
+    }
+
     fn due(&self) -> Option<i64> {
         if let Some(occurrence) = self.pending {
             return Some(self.probe_at.unwrap_or(occurrence));
@@ -53,6 +71,11 @@ impl State {
         }
         record.next_fire_at_ms = crate::service::next_after_occurrence(&record.spec, now)?;
         entry.pending = Some(due);
+        entry.operation = Some(Occurrence {
+            schedule_id: id.into(),
+            due_ms: due,
+            operation_id: format!("sched-{}", uuid::Uuid::new_v4()),
+        });
         entry.probe_at = Some(now.saturating_add(30_000));
         entry.attempts = 0;
         record.active = record.next_fire_at_ms.is_some();
@@ -206,8 +229,10 @@ pub(super) async fn create(
         session_id: sid,
         session_identity,
         pending: None,
+        operation: None,
         probe_at: None,
         attempts: 0,
+        failed_due: None,
     };
     change(j, p, |state| {
         state.entries.insert(schedule.id.clone(), entry.clone());
@@ -237,6 +262,7 @@ pub(super) async fn cancel(
         let e = state.entries.get_mut(id)?;
         let active = e.schedule.active;
         e.schedule.active = false;
+        e.failed_due = None;
         e.schedule.next_fire_at_ms = None;
         Some(active)
     })
@@ -269,17 +295,38 @@ pub(super) async fn unconfirmed(
     host: &ScopedHostApi,
     j: &ScopedJournal,
     p: &PrincipalContext,
+    view: delivery::ReadView,
 ) -> RuntimeResult<Vec<Value>> {
     let mut result = Vec::new();
-    for e in inspect(j, p).await?.entries.into_values() {
-        if let Some(due) = e.pending {
+    // Background reads must not repair indexes, schedule probes or start work.
+    let attention = view == delivery::ReadView::Attention;
+    let state = if attention {
+        read(j, p).await?.1
+    } else {
+        inspect(j, p).await?
+    };
+    for e in state.entries.into_values() {
+        let due = e.pending.or(if attention { e.failed_due } else { None });
+        if let Some(due_ms) = due {
             if identity(host, p, &e.session_id, false)
                 .await
                 .is_ok_and(|v| v == e.session_identity)
             {
-                result.push(
-                    json!({"schedule_id":e.schedule.id,"session_id":e.session_id,"due_ms":due}),
+                let mut row = json!(
+                    agistack_orchestration_contracts::ScheduleDeliveryNoticeDto {
+                        schedule_id: e.schedule.id.clone(),
+                        session_id: e.session_id.clone(),
+                        due_ms,
+                        failed: e.pending.is_none().then_some(true)
+                    }
                 );
+                if let Some(op) = e.key(due_ms).filter(|_| view == delivery::ReadView::Review) {
+                    row["operation_id"] = json!(op);
+                    if let Ok(reply) = command(host, p, &e, due_ms, None, None).await {
+                        delivery::project(&mut row, &reply);
+                    }
+                }
+                result.push(row);
             }
         }
     }
@@ -330,6 +377,7 @@ async fn fire(
                 return None;
             }
             if row.attempts >= MAX_SHARED_PROBE_ATTEMPTS {
+                row.failed_due = Some(due);
                 row.pending = None;
                 row.probe_at = None;
                 row.attempts = 0;
@@ -362,6 +410,10 @@ async fn fire(
             }
             Some(false) => {}
         }
+        if entry.key(due).is_some() {
+            let reply = command(&host, &p, &entry, due, None, None).await?;
+            return settle(&host, &j, &p, &entry, due, &reply).await;
+        }
         let response=host.events_request_to(&p,AGENT_RUNTIME_PLUGIN_ID,TOPIC_AGENT_CMD_AUTHORIZE,json!({
             "session_id":entry.session_id,"expected_session_identity":entry.session_identity,
             "occurrence_id":format!("schedule:{id}:{due}")
@@ -381,12 +433,67 @@ async fn fire(
         return Ok(());
     };
     j.check(&p.tenant_id, &p.user_id)?;
-    let reply=host.events_request_to(&p,AGENT_RUNTIME_PLUGIN_ID,TOPIC_AGENT_CMD_SEND,json!({
-        "session_id":claim.session_id, "require_existing":true,
-        "message":format!("[Scheduled Trigger: {}]\n[Occurrence {}@{}]\n{}",claim.schedule.title,id,due,claim.schedule.prompt),
-        "expected_session_identity":claim.session_identity, "occurrence_id":format!("schedule:{id}:{due}"),
-    })).await?;
+    let message = format!(
+        "[Scheduled Trigger: {}]\n[Occurrence {}@{}]\n{}",
+        claim.schedule.title, id, due, claim.schedule.prompt
+    );
+    let reply = command(&host, &p, &claim, due, Some(message), None).await?;
     settle(&host, &j, &p, &claim, due, &reply).await
+}
+
+async fn command(
+    host: &ScopedHostApi,
+    p: &PrincipalContext,
+    e: &Entry,
+    due: i64,
+    message: Option<String>,
+    request: Option<&delivery::Intervention>,
+) -> RuntimeResult<Value> {
+    let op = e.key(due).ok_or_else(unavailable)?;
+    let reply = host
+        .events_request_to(
+            p,
+            AGENT_RUNTIME_PLUGIN_ID,
+            TOPIC_AGENT_CMD_SEND,
+            json!({
+                "session_id":e.session_id, "require_existing":true,
+                "query_only":message.is_none(),"message":message,"supervision":request.map(|r| &r.supervision),
+                "current_operation_id":request.and_then(|r| r.current_operation_id.as_deref()),
+                "expected_session_identity":e.session_identity, "operation_id":op,
+            }),
+        )
+        .await?;
+    if reply["session_id"] != e.session_id || reply["operation_id"] != op {
+        return Err(unavailable());
+    }
+    Ok(reply)
+}
+
+pub(super) async fn intervene(
+    host: &ScopedHostApi,
+    j: &ScopedJournal,
+    p: &PrincipalContext,
+    req: &delivery::Intervention,
+) -> RuntimeResult<Value> {
+    let entry = read(j, p)
+        .await?
+        .1
+        .entries
+        .remove(&req.schedule_id)
+        .filter(|e| {
+            e.schedule.id == req.schedule_id
+                && e.pending == Some(req.due_ms)
+                && e.key(req.due_ms) == Some(req.operation_id.as_str())
+                && req.supervision["session_id"] == e.session_id
+        })
+        .ok_or_else(unavailable)?;
+    if entry.session_identity != identity(host, p, &entry.session_id, false).await? {
+        return Err(unavailable());
+    }
+    j.check(&p.tenant_id, &p.user_id)?;
+    let reply = command(host, p, &entry, req.due_ms, None, Some(req)).await?;
+    settle(host, j, p, &entry, req.due_ms, &reply).await?;
+    Ok(reply)
 }
 
 async fn settle(
@@ -398,16 +505,34 @@ async fn settle(
     reply: &Value,
 ) -> RuntimeResult<()> {
     let id = &claim.schedule.id;
-    let confirmed =
-        delivery::confirmed_reply(reply, &claim.session_id) && reply["effect_unconfirmed"] == false;
-    if confirmed || delivery::conclusive_failure(reply, &claim.session_id) {
+    let (confirmed, failed) = if let Some(op) = claim.key(due) {
+        if reply["operation_id"] != op || reply["session_id"] != claim.session_id {
+            return Err(unavailable());
+        }
+        (
+            reply["status"] == "completed",
+            matches!(
+                reply["status"].as_str(),
+                Some("failed" | "rejected" | "cancelled")
+            ),
+        )
+    } else {
+        (
+            delivery::confirmed_reply(reply, &claim.session_id)
+                && reply["effect_unconfirmed"] == false,
+            delivery::conclusive_failure(reply, &claim.session_id),
+        )
+    };
+    if confirmed || failed {
         if change(j, p, |s| {
             let row = s.entries.get_mut(id)?;
-            if row.pending != Some(due) {
+            if row.pending != Some(due) || row.operation != claim.operation {
                 return None;
             }
+            row.failed_due = (!confirmed && reply["status"] != "cancelled").then_some(due);
             row.pending = None;
             row.probe_at = None;
+            row.attempts = 0;
             Some(())
         })
         .await?
@@ -517,6 +642,7 @@ pub(super) async fn claim_reviewed(
             id.clone(),
             ScheduleOwnerMeta {
                 owner_tenant_id: p.tenant_id.clone(),
+                owner_user_id: Some(p.user_id.clone()),
                 scope_id: scope.into(),
                 purged: false,
                 tenant_wide: Some(false),
@@ -534,8 +660,10 @@ pub(super) async fn claim_reviewed(
         session_id: scope.into(),
         session_identity,
         pending: None,
+        operation: None,
         probe_at: None,
         attempts: 0,
+        failed_due: None,
     };
     let row = change(j, &p, |s| {
         Some(

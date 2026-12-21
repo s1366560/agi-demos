@@ -85,6 +85,12 @@ pub trait StatePersistencePort: Send + Sync {
     ) -> CoreResult<bool>;
     fn save_workflow_run(&self, run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<()>;
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>>;
+    /// Visit all current checkpoints in one session without the history list limit.
+    fn visit_session_workflow_runs(
+        &self,
+        session_id: &str,
+        visit: &mut dyn FnMut(WorkflowRunResult) -> CoreResult<()>,
+    ) -> CoreResult<()>;
     /// Load the current checkpoint, or the exact reply to a particular approval.
     fn load_workflow_run(
         &self,
@@ -184,5 +190,12 @@ impl agistack_workflows_contracts::WorkflowStore for WorkflowStorage {
     }
     fn load_workflow_runs(&self, limit: usize) -> CoreResult<Vec<WorkflowRunResult>> {
         self.0.load_workflow_runs(limit)
+    }
+    fn visit_session_workflow_runs(
+        &self,
+        session_id: &str,
+        visit: &mut dyn FnMut(WorkflowRunResult) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        self.0.visit_session_workflow_runs(session_id, visit)
     }
 }

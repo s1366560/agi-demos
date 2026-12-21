@@ -1,91 +1,19 @@
 //! Exercise real signed UI graphs and late publication failures. The path
 //! itself and its lock fit NAME_MAX. The atomic writer's UUID suffix does not.
+use super::test_support::*;
 use super::*;
-use crate::{agipkg, PluginInstallRequest, PluginTaskStatus};
-use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::HostKernel;
-use serde_json::json;
 use std::fs;
 
-const ID: &str = "demo.panel";
-
-fn manager(root: &Path) -> Arc<PluginManager> {
-    PluginManager::new(
-        "cloud",
-        root,
-        HostKernel::new("cloud"),
-        Arc::new(WasmtimePtcRuntime::new()),
-    )
-}
-
-async fn install(root: &Path, pm: &Arc<PluginManager>, version: &str) {
-    let stage = root.join("stage");
-    fs::create_dir_all(stage.join("ui")).unwrap();
-    fs::write(
-        stage.join("ui/main.mjs"),
-        format!("export const version = '{version}'"),
-    )
-    .unwrap();
-    let spec = json!({
-        "schema_version":"2.1", "id":ID, "name":"Panel", "version":version,
-        "runtime":{"kind":"declarative", "parallel":true},
-        "permissions":{"required":["ui:client_module","ui:slot:header.actions"]},
-        "ui":{"slots":[{"slot":"header.actions","id":"panel",
-            "title":"Panel", "renderer":"client_module","scope":"session_maybe",
-            "entry":"ui/main.mjs","export_name":"Panel","match_key":"test"}]},
-        "assets":{"ui_dir":"ui"}
-    });
-    fs::write(stage.join("agistack-plugin.json"), spec.to_string()).unwrap();
-    let pack = root.join("panel.agipkg");
-    agipkg::pack(&stage, &pack).unwrap();
-    agipkg::sign(&pack, &root.join("publisher.key")).unwrap();
-    let job = pm
-        .enqueue_install(PluginInstallRequest {
-            spec: pack.display().to_string(),
-            allow_incompatible: false,
-            accept_risk: false,
-            risk_reason: None,
-        })
-        .unwrap();
-    let done = pm.tasks().wait_for(&job.id, 10_000).await.unwrap();
-    assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
-}
-
-async fn acquire(pm: &PluginManager, owner: &UiLeaseOwner, scope: &str) -> UiLeaseSnapshot {
-    let rev = pm.client_modules(ID).unwrap().revision;
-    let entry = format!("/api/v1/plugins/{ID}/assets/ui/main.mjs?rev={rev}");
-    pm.acquire_ui_lease(
-        owner,
-        &PrincipalContext::local_desktop(),
-        UiLeaseRequest {
-            plugin_id: ID,
-            scope,
-            entry: &entry,
-            expected_lease_id: None,
-            session_id: None,
-        },
-    )
-    .await
-    .unwrap()
-}
-
 async fn windows(root: &Path) -> (Arc<PluginManager>, UiLeaseOwner, [String; 2]) {
-    let pm = manager(root);
-    let key = root.join("publisher.key");
-    agipkg::keygen(&key).unwrap();
-    let public = fs::read_to_string(key.with_extension("pub")).unwrap();
-    fs::write(
-        pm.profile_dir.join("trusted_publishers.json"),
-        json!([public.trim()]).to_string(),
-    )
-    .unwrap();
+    let pm = manager(root, "cloud");
+    trust_publisher(root, &pm);
     let owner = UiLeaseOwner::new("project", &PrincipalContext::local_desktop(), "login");
     install(root, &pm, "1.0.0").await;
-    let old = acquire(&pm, &owner, "old").await;
+    let old = acquire(&pm, &owner, "old").await.unwrap();
     install(root, &pm, "2.0.0").await;
-    let current = acquire(&pm, &owner, "current").await;
+    let current = acquire(&pm, &owner, "current").await.unwrap();
     drop(pm);
-    let mut pm = Arc::try_unwrap(manager(root)).ok().unwrap();
+    let mut pm = Arc::try_unwrap(manager(root, "cloud")).ok().unwrap();
     let blocked = pm.profile_dir.join(format!("{}.yaml", "a".repeat(230)));
     fs::copy(&pm.patch_path, &blocked).unwrap();
     pm.patch_path = blocked;
@@ -142,7 +70,7 @@ async fn uninstall_restores_leases_after_ledger_write_fails_and_patch_is_undone(
     let root = tempfile::tempdir().unwrap();
     let (first, owner, _) = windows(root.path()).await;
     drop(first);
-    let mut pm = Arc::try_unwrap(manager(root.path())).ok().unwrap();
+    let mut pm = Arc::try_unwrap(manager(root.path(), "cloud")).ok().unwrap();
     let blocked = pm.profile_dir.join(format!("{}.json", "b".repeat(230)));
     fs::copy(&pm.ledger_path, &blocked).unwrap();
     pm.ledger_path = blocked;

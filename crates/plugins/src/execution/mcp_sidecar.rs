@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 mod live;
 use live::LiveSidecar;
+pub(crate) use live::PublishedSidecars;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedMcpServer {
@@ -188,6 +189,7 @@ pub(crate) async fn activate_mcp_servers(
     plugin_id: &str,
     replacing: bool,
     root: &std::path::Path,
+    published: &PublishedSidecars,
 ) -> RuntimeResult<()> {
     let settings = host.settings_get();
     let mut servers = Vec::new();
@@ -205,11 +207,9 @@ pub(crate) async fn activate_mcp_servers(
             host.on_dispose_sync(move || drop(program));
         }
         let scoped = raw.get("workspace_snapshot") == Some(&Value::Bool(true));
-        let required = replacing || raw.get("required") == Some(&Value::Bool(true));
+        let required = raw.get("required") == Some(&Value::Bool(true));
         let server = LiveSidecar::mount(host, plugin_id, resolved, scoped, replacing).await?;
-        if required {
-            server.ensure_ready(replacing).await?;
-        }
+        published.prepare(&server, replacing, required).await?;
         servers.push(server);
     }
 
@@ -335,3 +335,6 @@ mod tests {
         assert!(resolved.config.get("args_from_settings").is_none());
     }
 }
+
+#[cfg(test)]
+mod replacement_tests;

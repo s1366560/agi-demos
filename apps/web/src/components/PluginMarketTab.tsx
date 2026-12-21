@@ -32,6 +32,7 @@ export interface PluginMarketTabProps extends PluginMarketSearchProps {
   onBatchInstall?: PluginMarketPacksProps['onBatchInstall'];
   onInstall: InstallPlugin;
   profile?: string;
+  canManageGrants?: boolean;
   onUpdate: UpdatePlugin;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
 }
@@ -63,6 +64,7 @@ export function PluginMarketTab({
   market,
   packs = [],
   profile,
+  canManageGrants,
   page = 1,
   onPageChange,
   onListVersions,
@@ -196,12 +198,13 @@ export function PluginMarketTab({
             {t(`plugin.action.${pending.mode}`)} {pending.report.name} (
             {pending.report.id} v{pending.report.version})
           </div>
-          {pending.report.entry_error && <p role="alert">{pending.report.entry_error}</p>}
+          {pending.report.entry_error && <p role="alert" className="host-issue">{t('notice.reviewAction')}</p>}
           <PluginInstallReview
             key={pending.spec}
             spec={pending.spec}
             report={pending.report}
             profile={profile}
+            canManageGrants={canManageGrants}
             mode={pending.mode}
             onInstall={onInstall}
             onUpdate={onUpdate}

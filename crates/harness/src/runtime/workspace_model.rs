@@ -47,7 +47,7 @@ impl WorkspaceModel {
                 matches!(
                     session.event(*seq).map(|event| &event.payload),
                     Some(SessionEventPayload::UserMessage {
-                        source: MessageSource::Injected { producer }, ..
+                        source: MessageSource::Injected { producer, .. }, ..
                     }) if producer == RUNTIME_REMINDER_PRODUCER
                 )
             })
@@ -80,14 +80,18 @@ impl WorkspaceModel {
                     strip_legacy_rules(text);
                 } else if self.legacy_reminders.contains(&message.seq) {
                     // Only change previously injected reminders, never user-authored content.
-                    const SKILLS: &str =
-                        "Available Skills (call `load_skill` to read full instructions when relevant):";
-                    if let Some((prefix, tail)) = text.split_once(SKILLS) {
-                        let suffix = tail
-                            .split_once("\n\n")
-                            .map(|(_, section)| section)
-                            .unwrap_or("</system-reminder>");
-                        *text = format!("{prefix}{suffix}");
+                    const LEGACY_SKILLS: [&str; 2] = [
+                        "Available Skills (call `load_skill` to read full instructions when relevant):",
+                        "Available Skills (call `skill` to read full instructions when relevant):",
+                    ];
+                    for marker in LEGACY_SKILLS {
+                        if let Some((prefix, tail)) = text.split_once(marker) {
+                            let suffix = tail
+                                .split_once("\n\n")
+                                .map(|(_, section)| section)
+                                .unwrap_or("</system-reminder>");
+                            *text = format!("{prefix}{suffix}");
+                        }
                     }
                 }
             }
@@ -143,6 +147,10 @@ fn strip_legacy_rules(text: &mut String) {
 
 #[async_trait]
 impl SurfaceModelPort for WorkspaceModel {
+    fn supervision_binding(&self) -> Option<String> {
+        self.inner.supervision_binding()
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,
@@ -168,6 +176,14 @@ impl SurfaceModelPort for WorkspaceModel {
         cancel: Option<&LoopCancellation>,
         route: &StepRoute,
     ) -> CoreResult<ModelStepOutput> {
+        if route.supervisor_target.is_some() {
+            // Supervision receives only the bounded transcript, even if this
+            // adapter wraps a supervised port at the time of a rebind.
+            return self
+                .inner
+                .stream_attempt(request, on_frame, cancel, route)
+                .await;
+        }
         let view = self
             .scoped(request.messages, request.turn, request.step)
             .await;

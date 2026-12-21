@@ -143,11 +143,20 @@ async fn invoke(
     let peer = peer.as_deref();
     check(host, env, peer, bot)?;
     let manager = peer.map(|p| &p.manager).unwrap_or(&instance.managed);
-    let args = env
+    let mut args = env
         .payload
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    // The signed Chrome-only sidecar also probes an unsupported IAB backend
+    // for unqualified tab lists. Resolve the only backend before policy checks.
+    if peer.is_some_and(|p| p.isolated_chrome)
+        && name == "mcp__agistack_browser__browser_list_tabs"
+        && args.is_object()
+        && args.get("backend").is_none()
+    {
+        args["backend"] = json!("chrome");
+    }
     if bot {
         crate::bot::validate(manager, name, binding, &args).await?;
     }

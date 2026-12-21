@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Monitor, RefreshCw, Send, Square, Trash2, X } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 import { useI18n, type ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
@@ -24,27 +24,40 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
   const [tasks, setTasks] = useState<DispatchedTaskDto[]>([]);
   const [selectedDevice, setSelectedDevice] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<'read' | 'dispatch' | 'forget' | null>(null);
+  const [busy, setBusy] = useState(true);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const locked = busy || error !== null;
+  const request = useRef(0);
 
   const loadAll = useCallback(async () => {
+    const seq = ++request.current;
+    setBusy(true);
     try {
-      setError(null);
       const [d, tResp] = await Promise.all([
         sdk.routes.fetch<{ devices?: UserDeviceDto[] }>('/devices'),
         sdk.routes.fetch<{ tasks?: DispatchedTaskDto[] }>('/tasks'),
       ]);
-      const list: UserDeviceDto[] = Array.isArray(d?.devices) ? d.devices : [];
+      if (seq !== request.current) return;
+      if (!Array.isArray(d?.devices) || !Array.isArray(tResp?.tasks)) {
+        throw new Error('Incomplete device list');
+      }
+      const list = d.devices;
       setDevices(list);
       setSelectedDevice((prev) => {
-        if (prev) return prev;
-        const online = list.find((x) => x.status !== 'offline');
-        return online ? online.device_id : '';
+        const online = list.filter((x) => x.status !== 'offline');
+        if (prev) return online.some((x) => x.device_id === prev) ? prev : '';
+        return online[0]?.device_id ?? '';
       });
-      setTasks(Array.isArray(tResp?.tasks) ? tResp.tasks : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setTasks(tResp.tasks);
+      setError(null);
+    } catch {
+      if (seq === request.current) {
+        setError((prev) => prev ?? 'read');
+      }
+    } finally {
+      if (seq === request.current) setBusy(false);
     }
   }, [sdk]);
 
@@ -57,14 +70,15 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
       void loadAll();
     });
     return () => {
+      request.current++;
       unsubTask();
       unsubDevice();
     };
   }, [loadAll, sdk.events]);
 
   const handleDispatch = async () => {
-    if (!selectedDevice || !prompt.trim()) return;
-    setError(null);
+    if (locked || !selectedDevice || !prompt.trim()) return;
+    setBusy(true);
     try {
       await sdk.routes.fetch('/tasks', {
         method: 'POST',
@@ -73,38 +87,42 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
       });
       setPrompt('');
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('dispatch');
+      setBusy(false);
     }
   };
 
   const handleForget = async (deviceId: string) => {
+    if (locked) return;
+    setBusy(true);
     try {
       await sdk.routes.fetch(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('forget');
+      setBusy(false);
     }
   };
 
   const handleCancelTask = async (taskId: string) => {
+    if (locked) return;
     setBusyTaskId(taskId);
-    setError(null);
     try {
       await sdk.routes.fetch(`/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: 'POST',
       });
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('dispatch');
     } finally {
       setBusyTaskId(null);
     }
   };
 
   const resolveApproval = async (taskId: string, decision: 'approve_once' | 'deny') => {
+    if (locked) return;
     setBusyTaskId(taskId);
-    setError(null);
     try {
       await sdk.routes.fetch(`/tasks/${encodeURIComponent(taskId)}/approve`, {
         method: 'POST',
@@ -112,8 +130,8 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
         body: JSON.stringify({ decision }),
       });
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('dispatch');
     } finally {
       setBusyTaskId(null);
     }
@@ -126,14 +144,18 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
           <Monitor size={18} />
           <h3 style={{ margin: 0 }}>{tr('cloudEdge.devicesTitle')}</h3>
         </div>
-        <button type="button" className="btn sm" onClick={() => void loadAll()}>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void loadAll()}>
           <RefreshCw size={14} /> {tr('cloudEdge.refresh')}
         </button>
       </div>
 
       {error && (
-        <div role="alert" style={{ color: 'var(--danger-text)', fontSize: 13 }}>
-          {error}
+        <div role="alert" className="pill err">
+          {error === 'dispatch'
+            ? tr('cloudEdge.dispatchUnconfirmed')
+            : error === 'forget'
+              ? tr('cloudEdge.forgetUnconfirmed')
+              : tr('cloudEdge.devicesLoadFailed')}
         </div>
       )}
 
@@ -169,6 +191,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
                 <button
                   type="button"
                   className="btn sm danger"
+                  disabled={locked}
                   title={tr('cloudEdge.forgetDevice')}
                   aria-label={tr('cloudEdge.forgetDevice')}
                   onClick={() => setPendingConfirm({ kind: 'forget', device: d })}
@@ -208,6 +231,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
         </select>
         <textarea
           className="text-input"
+          disabled={busy}
           rows={3}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
@@ -217,7 +241,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
           type="button"
           className="btn primary"
           onClick={() => void handleDispatch()}
-          disabled={!selectedDevice || !prompt.trim()}
+          disabled={locked || !selectedDevice || !prompt.trim()}
         >
           <Send size={14} /> {tr('cloudEdge.dispatchBtn')}
         </button>
@@ -228,7 +252,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
           {tr('cloudEdge.tasksTitle', { count: tasks.length })}
         </h4>
         {tasks.map((task) => {
-          const isBusy = busyTaskId === task.task_id;
+          const isBusy = busyTaskId === task.task_id || locked;
           return (
             <div
               key={task.task_id}
@@ -302,7 +326,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
                 </pre>
               )}
               {task.error && (
-                <div style={{ color: 'var(--danger-text)', fontSize: 12 }}>{task.error}</div>
+                <div className="pill warn">{tr('cloudEdge.taskIssue')}</div>
               )}
             </div>
           );

@@ -246,6 +246,7 @@ impl Operations {
             return Err(storage());
         }
         let cp = ResumeCheckpoint {
+            intervention: None,
             upgrade: Some(id),
             parent_message: message,
             tail,
@@ -254,6 +255,7 @@ impl Operations {
             revision: record.receipt.revision.ok_or_else(storage)?,
         };
         let fence = InputFence {
+            operation_attempt: Some(&record.attempt),
             admission: track(Some(admission), store, &record),
             message_id: message,
             session_created_at_ms: created,

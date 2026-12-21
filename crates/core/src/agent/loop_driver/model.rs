@@ -28,7 +28,11 @@ pub(super) fn already_started(event: &Event, turn: u32) -> bool {
             plugin_id,
             event_type,
             payload,
-        } => plugin_id == RUNTIME && event_type == ATTEMPT && payload["turn"] == turn,
+        } => {
+            plugin_id == RUNTIME
+                && matches!(event_type.as_str(), ATTEMPT | "supervisor.attempt.v1")
+                && payload["turn"] == turn
+        }
         _ => false,
     }
 }

@@ -66,6 +66,22 @@ interface Props {
   change: (fields: Partial<BotDefinition>, confirmAuto: boolean) => void;
 }
 
+export function Autonomy({ value, change }: Pick<Props, 'value' | 'change'>) {
+  const { bt } = useBotI18n();
+  const hint = useId();
+  const label = bt('bot.permissions.autonomousMode');
+  return <div className="bot-proposal bot-stack">
+    <label className="bot-check">
+      <input type="checkbox" aria-label={label} aria-describedby={hint} checked={!!value.autonomous}
+        onChange={e => change({ autonomous: e.target.checked }, false)} />
+      <strong>{label}</strong>
+    </label>
+    <p id={hint}>{value.autonomous
+      ? bt('bot.permissions.autonomousDesc')
+      : bt('bot.permissions.customDesc')}</p>
+  </div>;
+}
+
 export function Permissions({ value, root, system, list, change }: Props) {
   const { bt } = useBotI18n();
   const id = useId();
@@ -85,6 +101,8 @@ export function Permissions({ value, root, system, list, change }: Props) {
   }
 
   return <>
+    <Autonomy value={value} change={change} />
+    {value.autonomous ? <p>{bt('bot.permissions.turnOffAutonomousHint')}</p> : <>
     <WorkspaceFolder workspace={value.workspace} root={root} system={system} list={list} choose={choose} />
     <fieldset className="bot-permission bot-modes" disabled={!value.workspace}>
       <legend>{bt('bot.permissions.approvalMode')}</legend>
@@ -101,5 +119,6 @@ export function Permissions({ value, root, system, list, change }: Props) {
         </label>;
       })}
     </fieldset>
+    </>}
   </>;
 }

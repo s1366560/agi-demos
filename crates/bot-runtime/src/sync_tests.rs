@@ -294,6 +294,41 @@ async fn archived_task_pages_are_scoped_and_recover_evicted_results() {
     assert_eq!(history.len(), 99);
     assert_eq!(history.last().unwrap().task.objective, "0");
     assert!(rt.task_history(&key, "", 0).await.is_err());
+    let mut before = 0;
+    let mut all = Vec::new();
+    loop {
+        let page = rt.all_task_history(&key, before).await.unwrap();
+        let Some(last) = page.last() else { break };
+        assert!(before == 0 || last.seq < before);
+        before = last.seq;
+        all.extend(page);
+    }
+    assert_eq!(all.len(), 100);
+    assert_eq!(all[89].task.conversation_id, "room:B");
+    // A renderer can retain the last 256 completed tasks while the scheduler
+    // has already evicted all but the most recent 64.
+    let old = &all[89].task;
+    let previous = rt.snapshot(&key, 0).await.unwrap();
+    assert!(previous.tasks.iter().all(|t| t.task_id != old.task_id));
+    let revision = old.revision.unwrap();
+    rt.read_activity(&key, &old.task_id, revision)
+        .await
+        .unwrap();
+    let updated = rt.snapshot(&key, 0).await.unwrap();
+    assert_eq!(updated.activity_reads.unwrap()[&old.task_id], revision);
+    assert_eq!(updated.tasks.len(), previous.tasks.len());
+    assert_eq!(rt.task_history(&key, "room:B", 0).await.unwrap().len(), 1);
+    assert!(rt
+        .all_task_history(
+            &Owner {
+                user: "another".into(),
+                ..key.clone()
+            },
+            0
+        )
+        .await
+        .unwrap()
+        .is_empty());
     assert!(rt
         .task_history(
             &Owner {
@@ -306,4 +341,60 @@ async fn archived_task_pages_are_scoped_and_recover_evicted_results() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn activity_read_is_owner_and_revision_scoped_and_never_consumes_chat() {
+    use crate::{BotState, Phase};
+    let store = sqlite::open(Path::new(":memory:")).unwrap();
+    let key = owner();
+    let (id, revision) = store
+        .update(&key, |a| {
+            let mut job = Job::new(source("one"), Value::Null, "bot:one".into(), "write".into());
+            job.set(BotState::Failed, Phase::Idle);
+            a.emit(&mut job, BotKind::Result, "failed");
+            let id = job.task.task_id.clone();
+            a.save(job);
+            Ok((id, a.seq))
+        })
+        .await
+        .unwrap();
+    let rt = Runtime::new(store.clone(), Arc::new(Offline));
+    let unread = rt.status(&key).await.unwrap().unread;
+    assert!(unread > 0);
+    assert!(rt.read_activity(&key, &id, revision + 1).await.is_err());
+    let other = Owner {
+        user: "other".into(),
+        ..key.clone()
+    };
+    assert!(rt.read_activity(&other, &id, revision).await.is_err());
+    rt.read_activity(&key, &id, revision).await.unwrap();
+    rt.read_activity(&key, &id, revision).await.unwrap();
+    let rt = Runtime::new(store.clone(), Arc::new(Offline));
+    let delta = rt.changes(&key, revision).await.unwrap();
+    assert_eq!(delta.activity_reads.unwrap()[&id], revision);
+    assert_eq!(delta.revision, revision + 1);
+    assert!(delta.tasks.is_empty());
+    assert_eq!(rt.status(&key).await.unwrap().unread, unread);
+    assert_eq!(
+        rt.snapshot(&key, 0).await.unwrap().tasks[0].revision,
+        Some(revision)
+    );
+    assert_eq!(rt.all_task_history(&key, 0).await.unwrap().len(), 1);
+    store
+        .update(&key, |a| {
+            let job = a.jobs.remove(&id).unwrap();
+            a.save(job);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(rt
+        .changes(&key, revision + 1)
+        .await
+        .unwrap()
+        .activity_reads
+        .unwrap()
+        .is_empty());
+    assert!(rt.read_activity(&key, &id, revision).await.is_err());
 }

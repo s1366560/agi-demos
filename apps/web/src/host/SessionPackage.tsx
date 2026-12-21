@@ -5,6 +5,7 @@ import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { usePackageComposition } from '@/plugins/packages/composition';
 import { SlotEntryBoundary } from '@/slots/SlotRegistry';
 import { disposePluginUiSdk } from './PluginUiSdk';
+import { BackgroundFailure } from './notifications/NotificationCenter';
 import type { SdkFactory } from './rightbar/panelLeases';
 
 type Item = ReturnType<typeof usePackageComposition>['sessionEntries'][number];
@@ -47,7 +48,7 @@ export function SessionPackage({item, makeSdk, session, runtime, children}: {
   const entries = useMemo(() => version ? new Map(outer).set(id,version) : outer,[version,id,outer]);
   const controller = version && provider && (
     <SlotEntryBoundary key={version.lease?.lease_id ?? 'draft'} entryId={'session:'+id}
-      onAbdicate={() => runtime.notify('Session UI unavailable')} fallback={null}>
+      renderFailure={reset => <BackgroundFailure source={id} retry={reset} />}>
       <PluginSdkProvider sdk={version.sdk} sessionId={session}>
         <Controller provider={provider} runtime={runtime}/>
       </PluginSdkProvider>

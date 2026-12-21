@@ -1,12 +1,16 @@
-import { useI18n, usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Eye, GitBranch, RotateCcw, ShieldCheck, Square, X } from 'lucide-react';
-import { translateTeam, type TeamI18nKey } from './locale';
-
+import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { TeamTaskDto } from '@agistack/plugin-contracts/generated/TeamTaskDto';
+import { translateTeam } from './locale';
+import type { TeamI18nKey } from './locale';
+import { failureMessage, useTeamStatus } from './TeamProvider';
 
 export interface TeamBoardPanelProps {
   tasks: TeamTaskDto[];
+  zh?: boolean;
+  blocked?: boolean;
   onCancelSubagent?: (task: TeamTaskDto) => void;
   onRetryTask?: (task: TeamTaskDto) => void;
 }
@@ -22,26 +26,28 @@ const COLUMNS: { key: string; labelKey: TeamI18nKey; dot: string }[] = [
 
 export function TeamBoardPanel({
   tasks,
+  zh,
+  blocked = false,
   onCancelSubagent,
   onRetryTask,
 }: TeamBoardPanelProps): React.JSX.Element {
-  const { t, locale } = useI18n();
+  const { t, locale: i18nLocale } = useI18n();
+  const isZh = zh ?? i18nLocale.startsWith('zh');
+  const activeLocale = isZh ? 'zh-CN' : i18nLocale;
   const tr = (key: TeamI18nKey, params?: Record<string, string | number>) =>
-    translateTeam(key, locale, t, params);
-  const [filter, setFilter] = useState<DagFilter>('all');
+    translateTeam(key, activeLocale, t, params);
+
+  const [filter, setFilter] = useState<DagFilter>(blocked ? 'blocked' : 'all');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const selectedTask = useMemo(
-    () => (selectedTaskId ? tasks.find((item) => item.id === selectedTaskId) ?? null : null),
+    () => (selectedTaskId ? (tasks.find((item) => item.id === selectedTaskId) ?? null) : null),
     [selectedTaskId, tasks],
   );
 
   const downstreamDependents = useMemo(
-    () =>
-      selectedTask
-        ? tasks.filter((item) => item.blocked_by.includes(selectedTask.id))
-        : [],
+    () => (selectedTask ? tasks.filter((item) => item.blocked_by.includes(selectedTask.id)) : []),
     [selectedTask, tasks],
   );
 
@@ -61,7 +67,10 @@ export function TeamBoardPanel({
 
   const activeCount = tasks.filter((item) => item.status === 'in_progress').length;
   const blockedCount = tasks.filter((item) => item.status === 'blocked').length;
-  const completedCount = tasks.filter((item) => item.status === 'completed').length;
+  const completed = new Set(tasks.filter((item) => item.status === 'completed').map((item) => item.id));
+  const readyCount = tasks.filter(
+    (item) => item.status === 'pending' && item.blocked_by.every((id) => completed.has(id)),
+  ).length;
 
   const triggerCancel = (task: TeamTaskDto): void => {
     onCancelSubagent?.(task);
@@ -85,6 +94,10 @@ export function TeamBoardPanel({
         <div className="dag-summary">
           <span>{tr('team.tasksCount', { count: tasks.length })}</span>
           <span>·</span>
+          <span>
+            {readyCount} {isZh ? '项就绪' : 'ready'}
+          </span>
+          <span>·</span>
           <span style={{ color: 'var(--warning-text)' }}>
             {tr('team.activeCount', { count: activeCount })}
           </span>
@@ -94,13 +107,14 @@ export function TeamBoardPanel({
           </span>
           <span>·</span>
           <span style={{ color: 'var(--success-text)' }}>
-            {tr('team.completedCount', { count: completedCount })}
+            {tr('team.completedCount', { count: completed.size })}
           </span>
         </div>
         <div className="dag-filters" role="group" aria-label={tr('team.filterAria')}>
           <button
             type="button"
             className={`mode-switch-btn ${filter === 'all' ? 'execute-active' : ''}`}
+            aria-pressed={filter === 'all'}
             onClick={() => setFilter('all')}
           >
             {tr('team.filter.all')}
@@ -108,6 +122,7 @@ export function TeamBoardPanel({
           <button
             type="button"
             className={`mode-switch-btn ${filter === 'scoped' ? 'execute-active' : ''}`}
+            aria-pressed={filter === 'scoped'}
             onClick={() => setFilter('scoped')}
           >
             {tr('team.filter.scoped')}
@@ -115,9 +130,10 @@ export function TeamBoardPanel({
           <button
             type="button"
             className={`mode-switch-btn ${filter === 'blocked' ? 'plan-active' : ''}`}
+            aria-pressed={filter === 'blocked'}
             onClick={() => setFilter('blocked')}
           >
-            {tr('team.filter.blocked')}
+            {isZh ? '受阻' : tr('team.filter.blocked')}
           </button>
         </div>
       </div>
@@ -145,7 +161,10 @@ export function TeamBoardPanel({
                 {selectedTask.description}
               </p>
             )}
-            <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12 }}>
+            <div
+              className="mono"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12 }}
+            >
               <span>
                 {tr('team.status')}: {selectedTask.status}
               </span>
@@ -153,7 +172,8 @@ export function TeamBoardPanel({
                 {tr('team.revision')}: {selectedTask.revision}
               </span>
               <span>
-                {tr('team.owner')}: {selectedTask.owner_name ?? selectedTask.owner_id ?? tr('team.unassigned')}
+                {tr('team.owner')}:{' '}
+                {selectedTask.owner_name ?? selectedTask.owner_id ?? tr('team.unassigned')}
               </span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
@@ -301,6 +321,33 @@ export function TeamBoardPanel({
 }
 
 export function TeamBoardView({ sdk }: { sdk: PluginUiSdk }) {
-  const tasks = usePluginScope(sdk).projections.team_tasks;
-  return <TeamBoardPanel tasks={Array.isArray(tasks) ? tasks : []} />;
+  const { projections, sessionId, locale } = usePluginScope(sdk);
+  const tasks = projections.team_tasks;
+  const state = useTeamStatus(sessionId);
+  const blocked = !!state?.blocked;
+  const zh = locale.startsWith('zh');
+  return (
+    <div className="panel-stack">
+      {state && (state.failures > 0 || state.unavailable) && (
+        <div className="dag-toolbar">
+          <span role="status">
+            {state.unavailable
+              ? zh
+                ? '暂时无法检查子代理状态。'
+                : 'Could not check subagent status.'
+              : failureMessage(state.failures, zh)}
+          </span>
+          <button className="btn sm" type="button" onClick={state.refresh}>
+            {zh ? '重新检查' : 'Check again'}
+          </button>
+        </div>
+      )}
+      <TeamBoardPanel
+        key={JSON.stringify([sessionId, blocked])}
+        blocked={blocked}
+        zh={zh}
+        tasks={Array.isArray(tasks) ? tasks : []}
+      />
+    </div>
+  );
 }

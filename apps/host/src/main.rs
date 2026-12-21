@@ -479,6 +479,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
+    // The exclusive desktop profile lock is held and no renderer can connect yet.
+    if cli.profile == HostProfile::Desktop && desktop_ipc_secret.is_some() {
+        match plugin_manager
+            .reclaim_desktop_renderer_leases(&project_id)
+            .await
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "reclaimed previous desktop renderer leases"),
+            Err(_) => tracing::warn!("could not reclaim previous desktop renderer leases"),
+        }
+    }
+
     if !cli.disable_external_plugins {
         plugin_manager
             .provision_missing(&cli.plugin_packages)

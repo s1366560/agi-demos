@@ -1,3 +1,4 @@
+import { useFeedbackCopy } from './feedback';
 import { useEffect, useRef, useState } from 'react';
 import { FolderGit2, Plus, RefreshCw } from 'lucide-react';
 import type { CreateWorktreeRequest } from '@agistack/dev-workspace-contracts/generated/CreateWorktreeRequest';
@@ -51,16 +52,17 @@ export function WorkspaceWorktrees(props: WorktreeProps) {
 }
 
 function RepositoryWorktrees({
-  workspaceId, revision, root, onOpen, onNotify, mounted, busy, existingOnly,
+  workspaceId, revision, root, onOpen, mounted, busy, existingOnly,
 }: WorktreeProps & {workspaceId?: string; revision: number; root: string}) {
   const { files: { routes } } = useWorkspacePorts();
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
   const [branch, setBranch] = useState('');
   const [directory, setDirectory] = useState('');
   const [base, setBase] = useState('HEAD');
   const [options, setOptions] = useState<GitOptionsDto>();
   const [refresh, setRefresh] = useState(0);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<'git' | 'tree'>();
   const [saving, setSaving] = useState(false);
   const version = useRef(0);
   useEffect(() => {
@@ -73,8 +75,8 @@ function RepositoryWorktrees({
     void routes.fetch<GitOptionsDto>('/worktrees?' + params, {signal:controller.signal})
       .then(result => {
         if (version.current === current) setOptions(result);
-      }).catch(err => {
-        if (version.current === current) setError(String(err));
+      }).catch(() => {
+        if (version.current === current) setError('git');
       });
     return () => {
       ++version.current;
@@ -100,11 +102,10 @@ function RepositoryWorktrees({
       setBranch('');
       setDirectory('');
       setBase('HEAD');
-      onNotify?.(created.path);
       await onOpen?.(created.path);
       if (current === version.current) setRefresh(n => n + 1);
-    } catch (err) {
-      if (current === version.current) setError(String(err));
+    } catch {
+      if (current === version.current) setError('tree');
     } finally {
       if (current === version.current) setSaving(false);
     }
@@ -121,7 +122,7 @@ function RepositoryWorktrees({
         <RefreshCw size={13} />
       </button>
     </div>
-    {error && <div role="alert" className="miller-error">{error}</div>}
+    {error && <div role="alert" className="miller-error">{copy[error]}</div>}
     {!options && !error && <div role="status">{t('common.loading')}</div>}
     {options && (options.worktrees.length === 0 ? (
       <div className="empty-state">{t('workspace.noRepository')}</div>

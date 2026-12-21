@@ -30,7 +30,16 @@ fn packed(ptr: u64, len: usize) -> u64 {
 
 // Tiny wasm32 modules exercise the real engine without a Rust cross-compiler.
 fn fixture(activation: &str, invocation: &str, request: Value) -> Vec<u8> {
-    let manifest = serde_json::to_string(&manifest()).unwrap();
+    fixture_for(&manifest(), activation, invocation, request)
+}
+
+fn fixture_for(
+    manifest: &PluginManifestV2,
+    activation: &str,
+    invocation: &str,
+    request: Value,
+) -> Vec<u8> {
+    let manifest = serde_json::to_string(manifest).unwrap();
     let request = request.to_string();
     let wat = format!(
         r#"
@@ -188,6 +197,81 @@ async fn guest_cannot_supply_a_caller_or_return_out_of_bounds_buffers() {
         assert!(invoke(&kernel, "a").await.is_err());
         kernel.dispose().await;
     }
+}
+
+#[tokio::test]
+async fn waiting_session_tool_allows_child_catalog_on_the_same_parallel_guest() {
+    let mut expected = manifest();
+    expected.runtime.parallel = true;
+    expected.permissions.required.extend([
+        "event:handle:tools.invoke.delegate".into(),
+        "event:intercept:tools.catalog".into(),
+    ]);
+    expected
+        .events
+        .handles
+        .push(serde_json::from_value(json!({"topic":"tools.invoke.delegate"})).unwrap());
+    expected
+        .events
+        .intercepts
+        .push(serde_json::from_value(json!({"topic":"tools.catalog","priority":30})).unwrap());
+    let bytes = fixture_for(
+        &expected,
+        "",
+        "call $request",
+        json!({"topic":"service.read","payload":{}}),
+    );
+    let code = WasmModuleHost::compile(&bytes, expected).unwrap();
+    let kernel = HostKernel::new("test");
+    kernel
+        .mount_plugin(Arc::new(code), None, None)
+        .await
+        .unwrap();
+    let session = |id: &str| PrincipalContext {
+        user_id: format!("session:{id}"),
+        auth_method: "session_tool".into(),
+        ..PrincipalContext::anonymous("a")
+    };
+    let bus = kernel.events().clone();
+    kernel
+        .events()
+        .handle(
+            "service",
+            "service.read",
+            Arc::new(move |env| {
+                let bus = bus.clone();
+                Box::pin(async move {
+                    if env.user_id == "session:child" {
+                        return Ok(json!({"caller":env.user_id}));
+                    }
+                    assert_eq!(env.user_id, "session:parent");
+                    bus.run_intercept(
+                        EventEnvelope::new(
+                            "tools.catalog",
+                            "agent",
+                            &session("child"),
+                            json!({"session_id":"child"}),
+                        ),
+                        Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+                    )
+                    .await
+                })
+            }),
+            kernel.context().effects(),
+        )
+        .unwrap();
+    let result = kernel
+        .events()
+        .request(EventEnvelope::new(
+            "tools.invoke.delegate",
+            "agent",
+            &session("parent"),
+            json!({"session_id":"parent"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"caller":"session:child"}));
+    kernel.dispose().await;
 }
 
 #[tokio::test]

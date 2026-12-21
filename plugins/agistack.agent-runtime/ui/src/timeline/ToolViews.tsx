@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +14,7 @@ import {
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { SlotHost } from '@agistack/plugin-ui-sdk';
+import { useReviewFocus } from './reviewFocus';
 import { TextShimmer } from './MessagePrimitives';
 import {
   extractPartialByteSize,
@@ -22,6 +23,7 @@ import {
   formatByteSize,
   scanTopLevelPartialStrings,
 } from './partialJson';
+import { SkillToolRow } from './SkillTimelineViews';
 import {
   DiffBlockBody,
   GenericToolBody,
@@ -226,8 +228,27 @@ export function SpecializedToolRow({
 }: ToolRowProps): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const focus = useReviewFocus();
+  const token = focus?.selected === tool ? focus.token : undefined;
+  const row = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!token) return;
+    setExpanded(true);
+    const header = row.current?.querySelector<HTMLElement>('.disclosure-header');
+    if (!header) return;
+    header.focus({preventScroll:true});
+    // Wait for the expanded row, paged-history anchoring and initial session
+    // scroll restoration to commit. Do not steal focus after another selection.
+    const scroll = () => {
+      if (document.activeElement === header) header.scrollIntoView?.({block:'center'});
+    };
+    if (typeof requestAnimationFrame === 'undefined') return scroll();
+    const frame = requestAnimationFrame(scroll);
+    return () => cancelAnimationFrame(frame);
+  }, [token]);
 
-  const view = tool.card?.view;
+  const skipped = tool.status === 'skipped';
+  const view = skipped ? undefined : tool.card?.view;
   const isPreparing = tool.status === 'preparing';
   const isRunning = tool.status === 'running' || isPreparing;
   const isAwaitingHuman = tool.status === 'awaiting_human';
@@ -345,6 +366,7 @@ export function SpecializedToolRow({
   }, [command, filePath, onOpenChanges, onOpenFile, parsedFields, startLine, t, tool, view]);
 
   const trailingNode = useMemo<React.ReactNode>(() => {
+    if (skipped) return <span className="stopped-inline-pill">{t('timeline.tool.skipped')}</span>;
     const items: React.ReactNode[] = [];
 
     if (isPreparing && partialByteSize) {
@@ -407,7 +429,7 @@ export function SpecializedToolRow({
     }
 
     return items.length > 0 ? <>{items}</> : null;
-  }, [isAwaitingHuman, isPreparing, isStopped, partialByteSize, t, tool.hitlDecision, tool.name, view]);
+  }, [skipped, isAwaitingHuman, isPreparing, isStopped, partialByteSize, t, tool.hitlDecision, tool.name, view]);
 
   const isProgramCall = tool.category === 'code' || tool.subCalls.length > 0;
   const activeSubCall =
@@ -416,6 +438,7 @@ export function SpecializedToolRow({
       : null;
 
   const renderExpandedBody = (): React.ReactNode => {
+    if (skipped) return <pre className="mono">{command ?? tool.rawArguments}</pre>;
     if (isProgramCall) {
       return (
         <ProgramCallBranchBody
@@ -454,38 +477,41 @@ export function SpecializedToolRow({
     return <GenericToolBody tool={tool} />;
   };
 
-  const defaultRow = (
-    <div className="tool-item-wrap">
-      <DisclosureRow
-        icon={pickToolIcon(tool)}
-        title={view?.title && !filePath ? view.title : tool.name}
-        summary={summaryNode}
-        trailing={trailingNode}
-        running={isRunning}
-        failed={isFailed}
-        awaiting={isAwaitingHuman}
-        expandable={!isPreparing}
-        open={!isPreparing && expanded}
-        onToggle={() => setExpanded((v) => !v)}
-        testId={`timeline-tool-${tool.callId}`}
-        ariaLabel={`${t('timeline.inspectRaw')} ${tool.name}`}
-      >
-        <div className="disclosure-indent-body">{renderExpandedBody()}</div>
-      </DisclosureRow>
+  const defaultRow =
+    tool.name === 'skill' ? (
+      <SkillToolRow tool={tool} onOpenFile={onOpenFile} />
+    ) : (
+      <div className="tool-item-wrap" ref={row} data-review-target={token ? true : undefined}>
+        <DisclosureRow
+          icon={pickToolIcon(tool)}
+          title={view?.title && !filePath ? view.title : tool.name}
+          summary={summaryNode}
+          trailing={trailingNode}
+          running={isRunning}
+          failed={isFailed && !tool.unknownOutcome}
+          awaiting={isAwaitingHuman}
+          expandable={!isPreparing}
+          open={!isPreparing && expanded}
+          onToggle={() => setExpanded((v) => !v)}
+          testId={`timeline-tool-${tool.callId}`}
+          ariaLabel={`${t('timeline.inspectRaw')} ${tool.name}`}
+        >
+          <div className="disclosure-indent-body">{renderExpandedBody()}</div>
+        </DisclosureRow>
 
-      {activeSubCall && (
-        <div className="current-subcall-row" aria-hidden="true">
-          <span className="current-subcall-dot" />
-          <TextShimmer active className="mono">
-            {activeSubCall.name}
-            {extractPartialField(activeSubCall.rawArguments)
-              ? ` · ${extractPartialField(activeSubCall.rawArguments)}`
-              : ''}
-          </TextShimmer>
-        </div>
-      )}
-    </div>
-  );
+        {activeSubCall && (
+          <div className="current-subcall-row" aria-hidden="true">
+            <span className="current-subcall-dot" />
+            <TextShimmer active className="mono">
+              {activeSubCall.name}
+              {extractPartialField(activeSubCall.rawArguments)
+                ? ` · ${extractPartialField(activeSubCall.rawArguments)}`
+                : ''}
+            </TextShimmer>
+          </div>
+        )}
+      </div>
+    );
 
   return (
     <SlotHost

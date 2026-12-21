@@ -17,6 +17,7 @@ import {
   extractToolCardViewFromMeta,
   extractToolErrorInfo,
   extractUserContent,
+  isUnknownToolOutcome,
   mergeUsage,
   parseHitlResolution,
   parseTokenUsage,
@@ -94,7 +95,7 @@ export function applyTimelineEvent(
     resolvedCallIds,
     turnHasExplicitLifecycle,
     userMessageTextsBySeq,
-    committedMessageIds,
+    settledMessageIds,
     cursor,
   } = state;
 
@@ -104,7 +105,19 @@ export function applyTimelineEvent(
   const evStep = typeof data.step === 'number' ? data.step : 0;
 
   switch (ev.event_type) {
+      // A resume binding can precede turn_start and supersede the original prompt.
+      case 'plugin_custom': {
+        if (data.plugin_id !== 'agistack.agent-runtime' || data.event_type !== 'operation.bound.v1') break;
+        const p = data.payload;
+        if (p && typeof p === 'object' && 'turn' in p && typeof p.turn === 'number' && 'message' in p) {
+          const id = typeof p.message === 'string' && p.message.startsWith('op-') ? p.message.slice(3) : null;
+          const previous = state.operationByTurn.get(p.turn);
+          state.operationByTurn.set(p.turn, previous === undefined || previous === id ? id : null);
+        }
+        break;
+      }
       case 'turn_start': {
+        state.legacyOwnerTurn = state.operationByTurn.has(evTurn) ? undefined : evTurn;
         const lastTurn = turns[turns.length - 1];
         if (lastTurn && lastTurn.status === 'awaiting_human') {
           const hasPendingResolving = Boolean(
@@ -145,6 +158,7 @@ export function applyTimelineEvent(
       }
       case 'turn_end':
       case 'turn_ended': {
+        state.legacyOwnerTurn = undefined;
         const turn =
           (evTurn > 0 ? absorbedTurnMap.get(evTurn) : undefined) ??
           ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
@@ -208,6 +222,15 @@ export function applyTimelineEvent(
           break;
         }
 
+        if (sourceKind === 'user' && state.legacyOwnerTurn !== undefined) {
+          if (!state.operationByTurn.has(state.legacyOwnerTurn)) {
+            const id = typeof data.message_id === 'string' && data.message_id.startsWith('op-')
+              ? data.message_id.slice(3) : null;
+            state.operationByTurn.set(state.legacyOwnerTurn, id);
+          }
+          state.legacyOwnerTurn = undefined;
+        }
+
         const hitlResolution = parseHitlResolution(source, text);
         if (hitlResolution) {
           const lastTurn = turns[turns.length - 1];
@@ -241,12 +264,29 @@ export function applyTimelineEvent(
 
         if (sourceKind === 'injected') {
           const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
+          const producer = typeof source?.producer === 'string' ? source.producer : 'system';
+          const form = typeof source?.form === 'string' ? source.form : undefined;
+          const metadata =
+            source?.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
+              ? (source.metadata as Record<string, unknown>)
+              : null;
+          if (producer === 'skill-invocation' && typeof metadata?.name === 'string' && metadata.name) {
+            const latestUser = turn.userMessages[turn.userMessages.length - 1];
+            if (latestUser) {
+              if (!latestUser.invokedSkills) latestUser.invokedSkills = [];
+              if (!latestUser.invokedSkills.includes(metadata.name)) {
+                latestUser.invokedSkills.push(metadata.name);
+              }
+            }
+          }
           if (text) {
             const group = ensureProcessGroup(turn, ev.seq);
             const ctxItem: TimelineContextItem = {
               id: `ctx-${ev.seq}`,
               seq: ev.seq,
-              producer: typeof source?.producer === 'string' ? source.producer : 'system',
+              producer,
+              form,
+              metadata,
               text,
             };
             group.contexts.push(ctxItem);
@@ -367,7 +407,7 @@ export function applyTimelineEvent(
         const uncommitted = inserted.filter((item) => {
           if (!item || typeof item !== 'object') return false;
           const mid = (item as Record<string, unknown>).message_id;
-          return !(typeof mid === 'string' && committedMessageIds.has(mid));
+          return !(typeof mid === 'string' && settledMessageIds.has(mid));
         });
         const txt = uncommitted.map(extractQueuedInputText).filter(Boolean).join('\n');
         if (!txt) break;
@@ -414,7 +454,8 @@ export function applyTimelineEvent(
         const name = String(data.name ?? 'tool');
         const rawArguments =
           typeof data.raw_arguments === 'string' ? data.raw_arguments : undefined;
-        const card = cardByCallId.get(callId);
+        const candidate = cardByCallId.get(callId);
+        const card = candidate?.step === evStep && candidate.turn === evTurn ? candidate : undefined;
         if (card) attachedCardIds.add(callId);
 
         const group = ensureProcessGroup(turn, ev.seq);
@@ -446,17 +487,43 @@ export function applyTimelineEvent(
         const callId = String(data.call_id ?? '');
         const isError = Boolean(data.is_error);
         const errInfo = extractToolErrorInfo(data);
-        if (isError && ev.payload.type === 'tool_result' &&
-          (ev.payload.data.error?.effect === 'unknown' || errInfo.code === 'TOOL_CALL_INTERRUPTED')) {
-          const owner = toolOwnerTurnByCallId.get(callId) ?? turns.find(t => t.turn === evTurn);
-          if (owner) owner.uncertainTool = true;
-        }
+        const unknown = ev.payload.type === 'tool_result' && isUnknownToolOutcome(ev.payload.data.error);
         const isHitlPause =
           errInfo.code === 'APPROVAL_REQUIRED' || errInfo.code === 'AWAITING_HUMAN';
         const outputPreview = extractTextFromBlocks(data.content) || (ev.text ?? '');
-        const existing = toolByCallId.get(callId);
+        let existing = toolByCallId.get(callId);
+        if (unknown) {
+          const owner = absorbedTurnMap.get(evTurn) ?? turns.find(t => t.turn === evTurn) ??
+            (!evTurn ? toolOwnerTurnByCallId.get(callId) : undefined) ??
+            ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
+          owner.uncertainTool = true;
+          if (!existing || existing.turn !== owner.turn || existing.step !== evStep || existing.unknownOutcome) {
+            // A paged session may begin with the result. Keep it inspectable, and
+            // never attach an uncertain result to a different use of its call id.
+            const name = ev.payload.type === 'tool_result' ? ev.payload.data.error?.name ?? 'tool' : 'tool';
+            existing = {callId, name, category: classifyToolCategory(name), turn:owner.turn, step:evStep,
+              status:'failed', isError:true, subCalls:[]};
+            const group = ensureProcessGroup(owner, ev.seq);
+            group.tools.push(existing);
+            group.entries.push({kind:'tool',item:existing});
+          }
+          // A prevented retry is a reference to the original attempt, never a new task.
+          existing.replayPrevented = errInfo.code === 'TOOL_OUTCOME_UNKNOWN';
+          const id = !existing.replayPrevented && callId.trim() && state.operationByTurn.get(evTurn);
+          existing.unknownOutcome = true;
+          existing.resultSeq = ev.seq;
+          existing.resultTurn = evTurn;
+          if (id) {
+            existing.reviewOperationId = id;
+            owner.reviewOperationIds ??= [];
+            if (!owner.reviewOperationIds.includes(id)) owner.reviewOperationIds.push(id);
+          }
+        }
         if (existing) {
-          if (isHitlPause) {
+          if (errInfo.code === 'TOOL_BATCH_SKIPPED') {
+            existing.status = 'skipped';
+            existing.isError = false;
+          } else if (isHitlPause) {
             existing.status = 'awaiting_human';
             existing.isError = false;
             existing.hitlReason = errInfo.reason || outputPreview || undefined;
@@ -470,7 +537,7 @@ export function applyTimelineEvent(
           }
           if (outputPreview) existing.outputPreview = outputPreview;
           const card = cardByCallId.get(callId);
-          if (card) {
+          if (card && card.turn === evTurn && card.step === evStep) {
             existing.card = card;
             attachedCardIds.add(callId);
           } else {
@@ -597,8 +664,5 @@ export function assembleTimeline(
   mergeActiveStreamState(state, streaming, resolvingList);
   finalizeTimelineTurns(state, streaming, snapshot, resolvingList.length > 0);
 
-  for (const turn of state.turns) {
-    if (turn.uncertainTool && turn.status === 'completed') turn.status = 'stopped';
-  }
   return state.turns;
 }

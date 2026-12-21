@@ -145,8 +145,26 @@ impl<'a> AgentLoopDriver<'a> {
         let mut step = 1u32;
         let turn_started_ms = self.now_ms();
         let mut tracker = CostTracker::new(options.budget.clone());
-        let mut detector = DoomLoopDetector::new(8, 3);
+        let mut detector = supervision::detector(session, continuation);
         let mut final_text: Option<String> = None;
+
+        if continuation {
+            if let Some(signal) = supervision::reassessment(session, turn)? {
+                let review = self
+                    .review_progress(session, &options, 1, signal, &mut tracker)
+                    .await?;
+                self.hooks.on_session_progress(session, turn, 1).await?;
+                match review {
+                    Review::Stop(reason) => {
+                        return self.finish_turn(session, turn, 0, reason, None, generation_digest)
+                    }
+                    Review::Correct(advice) => {
+                        supervision::advice(session, &options, 1, &advice, self.now_ms())?
+                    }
+                    Review::Continue | Review::Guided => (),
+                }
+            }
+        }
 
         loop {
             // Claim the admitted input even if stop interrupts tool discovery.
@@ -405,15 +423,15 @@ impl<'a> AgentLoopDriver<'a> {
                         doom_tripped = true;
                     }
                 }
+                let signal = if tracker.batch_denied() {
+                    Signal::Budget
+                } else {
+                    Signal::Batch {
+                        repeated: doom_tripped,
+                    }
+                };
                 let review = self
-                    .review_progress(
-                        session,
-                        &options,
-                        step,
-                        Signal::Batch {
-                            repeated: doom_tripped,
-                        },
-                    )
+                    .review_progress(session, &options, step, signal, &mut tracker)
                     .await?;
                 if !matches!(review, Review::Continue) {
                     self.skip_tools(
@@ -428,24 +446,9 @@ impl<'a> AgentLoopDriver<'a> {
                         Review::Correct(advice)
                             if !cancel.is_some_and(LoopCancellation::is_cancelled) =>
                         {
-                            let text = format!(
-                                "[Runtime supervisor advice, no new permissions] Replan within the original task. {advice}"
-                            );
-                            session.append(
-                                SessionEventPayload::UserMessage {
-                                    message_id: format!("supervisor-{turn}-{step}"),
-                                    content: vec![ContentBlock::Text { text }],
-                                    source: MessageSource::Injected {
-                                        producer: "runtime-supervisor".into(),
-                                    },
-                                },
-                                self.now_ms(),
-                                Some(SurfaceOp::Append),
-                                vec![],
-                                generation_digest,
-                                false,
-                            )?;
+                            supervision::advice(session, &options, step, &advice, self.now_ms())?;
                         }
+                        Review::Guided => (),
                         Review::Stop(reason) => blocked = Some(reason),
                         _ => blocked = Some(TurnEndReason::Aborted),
                     }
@@ -558,9 +561,7 @@ impl<'a> AgentLoopDriver<'a> {
                 if !wants_continuation {
                     if let Some(cont) = self.hooks.on_turn_stopping(session, turn).await? {
                         let msg_id = format!("hook-cont-{turn}-{step}");
-                        let source = MessageSource::Injected {
-                            producer: "loop_hook".into(),
-                        };
+                        let source = MessageSource::injected("loop_hook");
                         enqueue_session_input(
                             session,
                             InboxTarget::NextStep,
@@ -589,7 +590,7 @@ impl<'a> AgentLoopDriver<'a> {
             if step >= self.max_steps_per_turn || tracker.over_budget() {
                 // A supervisor can explain a ceiling, never extend a hard grant.
                 let reason = match self
-                    .review_progress(session, &options, step, Signal::Budget)
+                    .review_progress(session, &options, step, Signal::Budget, &mut tracker)
                     .await?
                 {
                     Review::Stop(reason) => reason,

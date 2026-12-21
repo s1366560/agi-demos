@@ -9,7 +9,7 @@ import { findToolResults } from './scenario_helpers.mjs';
 const api = '/api/v1/p/';
 const policy = 'backend/src/policy.rs';
 
-async function invoke({get, post, mock, sessionId}, name, args) {
+export async function invoke({get, post, mock, sessionId}, name, args) {
   const path = api + 'agistack.agent-runtime/sessions/' + sessionId;
   const id = randomUUID();
   mock.enqueueTurns([
@@ -35,8 +35,8 @@ export const variants = {
     edits: [
       [policy, 'let title = input["title"].as_str()?.trim();',
         'let title = input["title"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");'],
-      ['ui/src/MemoryGraphPanel.tsx', '<button type="submit" className="btn primary">',
-        '<button type="submit" className="btn primary" data-dual="next" disabled={!title.trim() || !content.trim()}>'],
+      ['ui/src/MemoryGraphPanel.tsx', 'disabled={!title.trim() || !content.trim()}',
+        'data-dual="next" disabled={!title.trim() || !content.trim() || !tags.trim()}'],
     ],
     async probe({id, stage, post, get, next, state}) {
       const path = api + id + '/memories';
@@ -55,7 +55,9 @@ export const variants = {
     },
     async verify(root, next) {
       const save = await control(root.getByRole('button', {name: 'Save', exact: true}), next);
-      assert.equal(await save.isDisabled(), next, 'empty memory form');
+      await root.getByPlaceholder('Title', {exact: true}).fill('Review');
+      await root.getByPlaceholder('Memory content...').fill('Check the totals');
+      assert.equal(await save.isDisabled(), next, 'memory without tags');
       return save;
     },
   },
@@ -164,7 +166,8 @@ export const variants = {
       }
     },
     async verify(root, next) {
-      const gate = await control(root.locator('label').filter({hasText: 'Add HITL Approval Gate'}), next);
+      const zh = await root.evaluate(el => el.ownerDocument.documentElement.lang.startsWith('zh'));
+      const gate = await control(root.locator('label').filter({hasText: zh ? '添加人工审批步骤' : 'Add HITL Approval Gate'}), next);
       assert.equal(await gate.locator('input').isChecked(), next);
       return gate;
     },
@@ -172,12 +175,10 @@ export const variants = {
   'subagent-team': {
     edits: [
       ['backend/src/team_tasks.rs', 'view["provider_version"] = json!(crate::manifest().version);',
-        '$&\n        let ready = view["tasks"].as_array().into_iter().flatten().filter(|row| row["ready"] == true).count();' +
-        '\n        view["ready_count"] = json!(ready);'],
-      ['ui/src/TeamBoardPanel.tsx', 'return <TeamBoardPanel tasks={Array.isArray(tasks) ? tasks : []} />;',
-        'const rows = Array.isArray(tasks) ? tasks : [];\n' +
-        '  return <><output data-dual="next">Ready · {rows.filter(t => t.status === "pending" && !t.blocked_by.length).length}</output>' +
-        '<TeamBoardPanel tasks={rows} /></>;'],
+        '$&\n        let ready: Vec<_> = view["tasks"].as_array().into_iter().flatten().filter(|row| row["ready"] == true).map(|row| row["id"].clone()).collect();' +
+        '\n        view["ready_ids"] = json!(ready);'],
+      ['ui/src/TeamBoardPanel.tsx', '<div className="dag-summary">',
+        '$&<output data-dual="next">Ready · {tasks.filter(t => t.status === "pending" && !t.blocked_by.length).length}</output>'],
     ],
     async probe(ctx) {
       const task = await invoke(ctx, 'team_task_create', {id: 'first', subject: 'Read'});
@@ -186,11 +187,12 @@ export const variants = {
       const board = await invoke(ctx, 'team_task_list', {});
       assert.equal(board.tasks.length, 2);
       assert.deepEqual(board.tasks.filter(t => t.ready).map(t => t.id), ['first']);
-      assert.equal(board.ready_count, ctx.next ? 1 : undefined);
+      assert.deepEqual(board.ready_ids, ctx.next ? ['first'] : undefined);
     },
     async verify(root, next) {
-      const board = root.locator('.panel-stack').filter({hasText: /No Team DAG tasks|Write Scopes/});
-      await board.waitFor({state: 'visible'});
+      const zh = await root.evaluate(el => el.ownerDocument.documentElement.lang.startsWith('zh'));
+      const board = root.locator('.panel-stack:has(> .dag-board)');
+      await board.getByRole('button', {name: zh ? '写入范围' : 'Write Scopes', exact: true}).waitFor({state:'visible'});
       const ready = board.locator('.dag-column').first().locator('.dag-task-card:not(:has(.dag-blocked-callout))');
       const count = await ready.count();
       const badge = root.locator('output[data-dual="next"]');
@@ -202,10 +204,8 @@ export const variants = {
   },
   'skills-rules': {
     edits: [
-      [policy, 'format!("{SKILL_PREFIX}{}", input.as_str()?)',
-        'format!("{SKILL_PREFIX}{}", input.as_str()?.replace(\'\\t\', "    "))'],
-      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">{skills.length}</span>',
-        '<span className="count-badge" data-dual="next">{skills.filter(sk => sk.enabled).length} enabled / {skills.length}</span>'],
+      [policy, '.replace("\\r\\n", "\\n")', '.replace("\\r\\n", "\\n").replace(\'\\t\', "    ")'],
+      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">', '<span className="count-badge" data-dual="next">'],
     ],
     async probe(ctx) {
       const name = 'dual-skill';
@@ -216,8 +216,9 @@ export const variants = {
         '---', 'name: ' + name, 'description: Review the totals', '---', body,
       ].join('\n'));
       await ctx.post(api + ctx.id + '/reload', {});
-      const result = await invoke(ctx, 'load_skill', {name});
-      assert.equal(result.instructions, ctx.next ? body.replace('\t', '    ') : body);
+      const result = await invoke(ctx, 'skill', {name});
+      const expected = ctx.next ? body.replace('\t', '    ') : body;
+      assert.ok(String(result).includes(expected), String(result));
     },
     async verify(root, next) {
       const panel = root.locator('section').filter({hasText: 'Progressive Skills (SKILL.md)'});
@@ -226,7 +227,7 @@ export const variants = {
       const total = await panel.locator('article').count();
       const count = await panel.locator('article input:checked').count();
       assert.ok(count > 0);
-      assert.equal(await badge.innerText(), next ? count + ' enabled / ' + total : String(total));
+      assert.equal(await badge.innerText(), count + ' enabled / ' + total);
       return badge;
     },
   },

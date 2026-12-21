@@ -378,6 +378,30 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     broker.stream_step(&req, &|_| {}, None).await.unwrap();
     assert_eq!(audited.load(Ordering::SeqCst), 2);
 
+    // A review consumes only the previously authorized target. It must
+    // not send transcript data to the router or fallback on lookup failure.
+    let review = |provider: &str| agistack_core::agent::loop_driver::StepRoute {
+        supervisor_target: Some(agistack_core::agent::session::RequestContext {
+            provider: provider.into(),
+            model: "claude-sonnet-4".into(),
+            context_window: Some(200_000),
+        }),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        broker
+            .stream_attempt(&req, &|_| {}, None, &review("anthropic"))
+            .await
+            .unwrap();
+    }
+    assert!(broker
+        .stream_attempt(&req, &|_| {}, None, &review("retired"))
+        .await
+        .is_err());
+    assert_eq!(audited.load(Ordering::SeqCst), 2);
+    assert_eq!(target_a_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 6);
+
     // Untrusted model output must supply one unambiguous, bounded decision.
     let mut broker = broker;
     for calls in [
@@ -409,7 +433,32 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     }
     assert_eq!(audited.load(Ordering::SeqCst), 2);
     assert_eq!(target_a_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(target_b_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(target_b_calls.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn supervisor_binding_changes_with_protocol_or_endpoint_but_never_credentials() {
+    let direct = |path: &str, key: &str| {
+        let mut config = LlmProviderConfig::openai(key, "test");
+        config.base_url = format!("https://api.example.org/{path}");
+        OpenAiCompatibleClient::new(config)
+            .unwrap()
+            .supervision_binding()
+            .unwrap()
+    };
+    let first = direct("v1", "dummy1");
+    assert_eq!(first.len(), 64);
+    assert_eq!(first, direct("v1", "dummy2"));
+    assert_ne!(first, direct("v2", "dummy1"));
+    let mut config = LlmProviderConfig::openai_responses("dummy1", "test");
+    config.base_url = "https://api.example.org/v1".into();
+    assert_ne!(
+        first,
+        OpenAiResponsesClient::new(config)
+            .unwrap()
+            .supervision_binding()
+            .unwrap()
+    );
 }
 
 #[tokio::test]

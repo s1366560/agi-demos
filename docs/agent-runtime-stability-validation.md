@@ -1,5 +1,43 @@
 # Agent 运行恢复验收记录
 
+## 监督暂停与人工接管
+
+本轮使用隔离的 macOS 工作区、临时签名密钥、客户端用户目录和独立数据库。原桌面会话只做只读核对。原日志只证明第 8 步触发进度检查且未收到有效裁决，两条待执行命令各有一条未派发记录。旧版没有记录故障子码，无法据此判断供应商具体返回了什么。
+
+| 阶段 | 复现方法与判断依据 |
+| --- | --- |
+| 1　原因与回执 | [监督器](../crates/harness/src/supervisor.rs)检查零次、重复、错误工具和非法裁决。[宿主用例](../apps/host/src/plugins/agent_supervision_tests.rs)构造缺少失败细节、模型指纹及重试记录的旧事件，允许重评，禁止直接跳过。 |
+| 2　有界重试 | [第 8 步样例](../crates/core/src/agent/loop_driver/supervision/retry_tests.rs)使用受控时钟和工具计数器核对首次加 5 次、总计 120 秒、退避取消、指导、迟到裁决和重启。重试只访问原评估目标。迟到的指导和子任务通知不能唤醒暂停的任务，指导在接管后生效一次，也不能重置已用的纠偏次数。 |
+| 3　接管 | SQLite 重启后并发提交同一决定，核对唯一后继和丢回执恢复。PostgreSQL 两个独立宿主竞争结束和跳过，只有一个决定生效。旧版本、其他用户及未经确认的模型变更均不能越过核对。同一会话两名用户即使提供相同操作编号，服务端也只允许实际发起者接管。 |
+| 4　原会话 | [签名客户端测试](../tests/e2e/plugin_supervision_ui.mjs)通过真实 Chrome 和 Electron 运行受控模型，检查重试时停止、补充指导、切换会话、刷新、键盘操作和接管。逐条比对派发事件、工具结果、原始目标、两次指导和实际文件内容。另测重评后要求人工指导、提交指导与直接结束任务。有效的暂停裁决没有跳过按钮。桌面批准新命令后写入一次，云端拒绝新命令后由获准的文件工具写入一次。 |
+| 5　委派 | 子任务重启后按原父子绑定核对。真实 Wasmtime 测试覆盖父工具持有实例、子任务同时发现工具。签名包测试将裁决延迟至两次等待结束后，核对 `active`、`pending`、`awaiting_human` 指向同一任务且只有一条创建记录。Bot 和 ACP 无真实审批时保留待处理状态。设备丢回执、断开、错配和重连均按原任务查询，不切回本地执行。 |
+| 6　后台 | [工作流联测](../apps/host/src/plugins/workflow_intervention_tests.rs)与[定时任务联测](../apps/host/src/plugins/shared_recovery_tests.rs)核对 SQLite 重启、双宿主交接和原触发编号。签名工作流在已批准的 Agent 步骤内退出，重启后重交原决定和主动核对均未增加模型请求，成功分支保持原值。另用隔离 PostgreSQL 延迟写入，观察同一次运行的回执版本由 3 变为 4。旧请求返回 409，核对后显式结束，原消息仍只有一条。 |
+| 7　发行兼容 | 逐包比较 22 个 Wasm 产物，其中 8 个变化，另为 Browser 和 LSP 两个原生程序包更新版本。安装、升级和回退均使用临时签名包。未发布到插件市场，也未替换在用客户端。 |
+
+### 本轮客户端验收结果
+
+- 取旧会话的两份隔离快照，用受控模型验证。首次暂停时，确认全局模型后重评两次只产生一次续跑。后续已有独立输入和工具超时记录时，旧重评返回 409，最新操作可核实结果，独立新消息能正常完成。两条路径均未重放旧命令。
+- 补充并发回归，覆盖同一会话中两位用户从同一日志位置提交同名操作、旧格式 SQLite 重启、结束或停止时的迟到指导、子任务通知与独立输入的归属。结束后的旧指导在重新打开会话后也不会出现在新任务中。
+- `make build` 和 `make ci` 通过。严格 Clippy、TypeScript、8 项架构检查、348 个生成类型、Wasm、QuickJS 和编译基准均通过。Web 共 753 项通过，另跑 Agent Runtime UI 共 64 项通过。生产 JavaScript 压缩后为 279,767 字节，200 轮 SQLite 回放中位耗时为 1.36 毫秒。
+- `make test-plugin-sessions` 最后一轮 8/8，含真实 PostgreSQL、MinIO 和 SQLite。早先一次 PostgreSQL 计划升级用例在查询安装版本时收到版本冲突，独立空库全套复跑通过。自动化早先一次 ACP 控制请求遇到旧版本拒绝，单独复跑和整组复跑均通过。两种冲突的保护逻辑均保留。
+- 真实 Chrome 和 macOS Electron 分别验证已加载 LLM Router 0.3.3、Agent Runtime 0.3.4 和 Tools Workspace 0.3.1。两端均从第 8 步开始，重试期间停止时没有新一轮生成，耗尽后可跳过一次。另一路径重评收到有效暂停，填写指导后继续。直接结束并重新加载后，仍显示「任务已结束」。
+- `make test-plugin-clients` 首轮通过 28/30，首次安装和多面板升级在类型尚未同步时编译失败。完成导出后，分别复跑 `plugin_first_boot_ui.mjs` 和 `plugin_records_upgrade_ui.mjs`，均通过。这里是分次验收结果。
+- `make test-plugin-automation` 最后一轮 8/8。覆盖 ACP 同一审批重复提交、Bot 与委派、定时任务、子任务和工作流。定时任务的旧版接口仍限制管理员，本人核对入口只显示获授权的运行。SQLite 与 PostgreSQL 各重复核对了 20 次定时任务接管。
+
+### 复跑与边界
+
+- 运行 `make build`、`make ci`、`make test-plugin-clients`、`make test-plugin-sessions`、`make test-plugin-automation`。只复跑截图路径可用 `node --test --test-concurrency=1 tests/e2e/plugin_supervision_ui.mjs`。
+- 宿主数据库联测使用独立空库 `AGISTACK_AGENT_TEST_DATABASE_URL`，运行 `cargo test --locked -p agistack-host --bin agistack-host -- --ignored --test-threads=1 postgres_receipts_survive_host_restart shared_recovery_tests postgres_supervision_contention`。本轮真实 PostgreSQL 16 共 7 项通过。对另一空库设置 `TEST_DATABASE_URL`，运行 `cargo test --locked -p agistack-storage-pg --test scoped_journal --test pg_contract_parity -- --ignored --test-threads=1`，共 13 项通过。Cloud Edge 使用独立 `AGISTACK_EDGE_TEST_DATABASE_URL`，含 PostgreSQL 的 12 项通过。
+- 真实供应商验证独立于客户端故障注入。用 `live_supervisor_structured_synthetic_verdict` 向 `deepseek/deepseek-flash` 发送合成的 8 步记录，首次即收到合法结构化裁决，输出 200 tokens。该测试没有发送原用户会话，单次成功也不能说明旧请求失败的具体原因。
+
+长历史测试 `supervision_reads_only_the_owned_tail_of_long_history` 在 20,004 条事件中读取末尾停点 1,000 次，调试构建一次实测用时约 14 毫秒。此数据只包含已载入日志的停点识别，不含磁盘、网络或完整接口耗时。
+
+### 安装与回退
+
+先部署兼容旧回执的宿主，再成套更新前端与签名插件。Agent Runtime、Orchestration、Subagent Team、Workflows、Browser、LSP 为 0.3.4，LLM Router 为 0.3.3，Bot ACP、Bot Agent Bridge 为 0.3.2，Cloud Edge 为 0.2.3。确认加载版本后，在原会话核对回执并按[恢复说明](recovery.md#监督评估和人工接管)操作。没有可验证的任务归属或旧宿主没有授权动作时，只能核对。
+
+回退时停止新增接管，等执行者退出或释放租约，先核对在途写入。成套恢复能够读取现有数据的宿主、前端和插件，保留 SQLite v12、工作流决定回执、会话日志、安装账本、Vault 和升级凭据。旧版本不认识的暂停继续保留为待核实，不自动重发。
+
 ## 混跑与安装提交中断
 
 - [旧协议并发写入](../crates/storage-pg/tests/pg_contract_parity/mixed_workflow.rs)用独立 PostgreSQL 连接池发送缺少准入字段的请求，检查首次写入与淘汰只能有一个成功，失败不推进归属版本。另测无项目记录、其他项目隔离、迟到的旧安装和原发布者断开连接。

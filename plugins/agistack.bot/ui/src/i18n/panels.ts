@@ -107,6 +107,7 @@ export const panelsEn = {
   'bot.routines.newRoutine': 'New routine',
   'bot.routines.newReport': 'New report',
   'bot.routines.emptyHint': 'Schedule work or ask this Bot for a daily or weekly report.',
+  'bot.routines.lastRunIncomplete': 'Last run incomplete. Check run history and schedule settings.',
 
   'bot.memory.suggestedTurn': 'Memory suggested this turn',
   'bot.memory.savedTurn': 'Memory saved this turn',
@@ -128,7 +129,7 @@ export const panelsEn = {
 
   'bot.archive.unavailable': 'Task history unavailable.',
   'bot.archive.title': 'Task history',
-  'bot.archive.empty': 'No closed tasks on this page.',
+  'bot.archive.empty': 'No additional matching tasks on this page.',
   'bot.archive.olderTasks': 'Older tasks',
   'bot.archive.latestTasks': 'Latest tasks',
 
@@ -259,6 +260,7 @@ export const panelsZh: Record<keyof typeof panelsEn, string> = {
   'bot.routines.newRoutine': '新建例行任务',
   'bot.routines.newReport': '新建主动汇报',
   'bot.routines.emptyHint': '安排定期工作，或让 Bot 每天、每周主动汇报。',
+  'bot.routines.lastRunIncomplete': '上次运行未完成。请查看运行历史和日程设置。',
 
   'bot.memory.suggestedTurn': '本轮记忆建议',
   'bot.memory.savedTurn': '本轮已保存记忆',
@@ -280,7 +282,7 @@ export const panelsZh: Record<keyof typeof panelsEn, string> = {
 
   'bot.archive.unavailable': '无法读取任务历史。',
   'bot.archive.title': '任务历史',
-  'bot.archive.empty': '本页没有已结束的任务。',
+  'bot.archive.empty': '本页没有更多匹配的历史任务。',
   'bot.archive.olderTasks': '更早的任务',
   'bot.archive.latestTasks': '最新任务',
 

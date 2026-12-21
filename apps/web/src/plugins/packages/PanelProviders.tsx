@@ -44,7 +44,7 @@ export function PanelProviders({ sdk, loaded, children }: {
   // independently follows the workspace through its own authorized SDK.
   if (!Provider || !hostRuntime) return null;
   return <PackageBindings value={ports}>
-    <Provider sdk={sdk} hostRuntime={hostRuntime}>
+    <Provider sdk={sdk} hostRuntime={hostRuntime} panel>
       <ReadyWorkspace>
         <WorkspaceBindings sdk={sdk}>{children}</WorkspaceBindings>
       </ReadyWorkspace>

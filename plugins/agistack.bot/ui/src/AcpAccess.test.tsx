@@ -18,7 +18,7 @@ const endpoint: BotEndpoint = {
   allow_network:true, available:true, binding:'image-v1',
 };
 const initial = {
-  ...draftBot(), id:'host', name:'Host', workspace:'notes',
+  ...draftBot(), autonomous:false, id:'host', name:'Host', workspace:'notes',
   tools:['read','write'], targets:[endpoint.target], acp_grants:[endpoint],
 };
 function edit(bot: BotDefinition, advertised = endpoint, access = true, opening?: Promise<BotEndpoint>) {
@@ -121,7 +121,8 @@ describe('Docker ACP workspace permissions', () => {
     const {saved} = edit(initial, {...endpoint, binding:'image-v2'}, false);
     fireEvent.change(screen.getByLabelText('Bot name'), {target:{value:'New name'}});
     fireEvent.click(screen.getByText('Workspace & permissions'));
-    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('checkbox',{name:'Autonomous mode'})).not.toBeChecked();
+    expect(screen.queryByRole('checkbox',{name:endpoint.target})).toBeNull();
     fireEvent.click(await screen.findByText('Manage connections'));
     fireEvent.click(screen.getByText('Reauthorize'));
     save();
@@ -146,11 +147,30 @@ describe('Docker ACP workspace permissions', () => {
     expect(network()).toBeDisabled();
   });
 
-  it('never copies Docker access grants to a duplicate', async () => {
-    const {saved} = edit({...initial, approval_mode:'auto', memory:'private', allow_network:true, allow_public_links:true, preapproved:['bash']}, endpoint, false);
+  it('starts a duplicate in autonomous mode without the original memory, project or explicit grants', async () => {
+    const {saved} = edit({...initial, approval_mode:'auto', memory:'private', allow_network:true, allow_public_links:true,
+      tools:['write','bash','mcp__notes__create'], preapproved:['bash','mcp__notes__create'],
+      targets:[endpoint.target,'agent:private','bot:peer'],role:'Reviewer',skills:['Read reports']}, endpoint, false);
     fireEvent.click(screen.getByRole('button', {name:'Duplicate'}));
+    expect(screen.getByRole('checkbox',{name:'Autonomous mode'})).toBeChecked();
     fireEvent.click(screen.getByRole('button', {name:'Create Bot'}));
-    await waitFor(() => expect(saved[0]).toMatchObject({targets:[], acp_grants:[], approval_mode:'ask_before_action', workspace:'', memory:'', tools:[], preapproved:[], allow_network:false, allow_public_links:false}));
+    await waitFor(() => expect(saved[0]).toMatchObject({...draftBot(),name:'Host copy',role:'Reviewer',
+      skills:['Read reports'],autonomous:true,acp_grants:[]}));
+  });
+
+  it('lets a user opt out of autonomous execution on a copy of unsaved edits', async () => {
+    const {saved} = edit(initial, endpoint, false);
+    fireEvent.change(screen.getByLabelText('Bot name'), {target:{value:'Edited'}});
+    fireEvent.click(screen.getByRole('button', {name:'Duplicate'}));
+    expect(screen.getByText(/autonomous mode by default/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Create copy'}));
+    const mode = screen.getByRole('checkbox',{name:'Autonomous mode'});
+    expect(mode).toBeChecked();
+    fireEvent.click(mode);
+    fireEvent.click(screen.getByRole('button',{name:'Create Bot'}));
+    await waitFor(() => expect(saved[0]).toMatchObject({name:'Edited copy',id:'',autonomous:false,
+      targets:[],workspace:'',tools:[],acp_grants:[]}));
+    expect(saved).toHaveLength(1);
   });
 });
 

@@ -73,9 +73,8 @@ pub trait BridgeEndpoint: Send + Sync + 'static {
     /// Issue one bridge request, returning the JSON-RPC `result` payload.
     async fn request(&self, method: &str, params: Value) -> CoreResult<Value>;
     /// Issue one bridge request against a named non-default backend (e.g.
-    /// `"iab"`). The default implementation ignores the backend and
-    /// delegates to [`BridgeEndpoint::request`]; multi-backend endpoints
-    /// (the sidecar) override it.
+    /// `"iab"`). The default implementation supports Chrome only.
+    /// Multi-backend endpoints override it.
     async fn request_on(&self, backend: &str, method: &str, params: Value) -> CoreResult<Value> {
         if matches!(backend, "chrome" | "chrome-extension") {
             self.request(method, params).await
@@ -135,6 +134,12 @@ pub(crate) fn backend_of(input: &Value) -> CoreResult<Backend> {
 
 #[async_trait]
 impl BridgeEndpoint for crate::ws_client::BridgeWsClient {
+    // A direct WebSocket has a single Chrome transport. Do not probe IAB
+    // when aggregating tabs, or silently reroute an explicit IAB request.
+    fn scoped_browsers(&self) -> Option<Value> {
+        Some(json!([{"id":"chrome","type":"chrome","backend":"chrome"}]))
+    }
+
     async fn request(&self, method: &str, params: Value) -> CoreResult<Value> {
         self.request(method, params).await
     }

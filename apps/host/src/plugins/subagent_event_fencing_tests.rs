@@ -258,6 +258,24 @@ async fn topic_agent_subagent_list_wait_cancel_fenced_across_reclaim_toctou() {
         .create_session_header_if_absent_for_tenant(sid, "tenant-a", None, None, None)
         .await
         .unwrap());
+    // Login alone does not authorize the team's read-only status check.
+    let mut no_read = principal(&kernel, "tenant-a");
+    no_read.role = "unassigned".into();
+    no_read.permissions.clear();
+    let denied = kernel
+        .events()
+        .request(EventEnvelope::new(
+            TOPIC_AGENT_SUBAGENT_LIST,
+            "agistack.subagent-team",
+            &no_read,
+            json!({ "session_id": sid }),
+        ))
+        .await;
+    assert!(matches!(
+        denied,
+        Err(RuntimeError::PermissionDenied { ref capability, .. })
+            if capability == "agistack.agent-runtime:read"
+    ));
     barrier.pause_after.store(3, Ordering::SeqCst);
 
     let p_a = principal(&kernel, "tenant-a");

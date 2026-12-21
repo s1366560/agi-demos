@@ -58,7 +58,10 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - name: Install JS workspace dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -88,7 +91,7 @@ jobs:
           printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/publisher.key"
           chmod 600 "$RUNNER_TEMP/publisher.key"
 
-          "$HOST" plugin check "$PLUGIN_DIR" --strict
+          # pack already runs the strict source checks and builds the guest and UI.
           "$HOST" plugin pack "$PLUGIN_DIR" --out-dir dist
           files=(dist/*.agipkg)
           test "${#files[@]}" = 1 && test -f "${files[0]}" || exit 1

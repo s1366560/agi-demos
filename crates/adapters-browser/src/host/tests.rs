@@ -643,3 +643,40 @@ async fn list_tabs_propagates_other_iab_errors() {
         .unwrap_err();
     assert!(err.to_string().contains("is not connected"), "{err}");
 }
+
+#[tokio::test]
+async fn websocket_tab_list_only_uses_its_single_chrome_backend() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "ws://{}/api/v1/browser-bridge/ws",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let frame = ws.next().await.unwrap().unwrap();
+        let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(request["method"], METHOD_GET_TABS);
+        let reply =
+            json!({"jsonrpc": "2.0", "id": request["id"], "result": {"tabs":[{"tabId":7}]}});
+        ws.send(Message::Text(reply.to_string())).await.unwrap();
+        ws.next().await
+    });
+    let client = crate::BridgeWsClient::connect(&url, "").await.unwrap();
+    let host = BrowserToolHost::new(client);
+    let result = host.call(TOOL_LIST_TABS, "{}").await;
+    let explicit = host.call(TOOL_LIST_TABS, r#"{"backend":"iab"}"#).await;
+    host.endpoint.shutdown().await;
+    server.await.unwrap();
+    let tabs: Value = serde_json::from_str(&result.unwrap()).unwrap();
+    assert_eq!(tabs["tabs"], json!([{"tabId":7,"backend":"chrome"}]));
+    assert!(explicit
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported backend"));
+}

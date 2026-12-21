@@ -120,6 +120,23 @@ fn files(log: &SessionLog, turn: u32) -> CoreResult<BTreeMap<String, Snapshot>> 
 impl FsObservationPolicy {
     /// Compare each canonical target once, using the latest successful result
     /// across the resume chain. Never seed write permissions from a receipt.
+    /// Read-only preflight uses current grants without touching the active
+    /// caller's observations or changing its mounted workspace.
+    pub(crate) async fn preflight_checkpoint(
+        &self,
+        log: &SessionLog,
+        turn: u32,
+        roots: Vec<PathBuf>,
+    ) -> CoreResult<()> {
+        let probe = Self {
+            inner: Default::default(),
+            observer: None,
+            ..self.clone()
+        };
+        probe.set_session_workspaces(log.id(), roots);
+        probe.verify_checkpoint(log, turn).await
+    }
+
     pub(crate) async fn verify_checkpoint(&self, log: &SessionLog, turn: u32) -> CoreResult<()> {
         for (key, snapshot) in files(log, turn)? {
             for (i, path) in snapshot.paths.into_iter().enumerate() {

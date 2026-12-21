@@ -121,6 +121,21 @@ describe('useChatScroll', () => {
     expect(pane).toHaveAttribute('data-following', 'true');
   });
 
+  it('keeps a notification target in view when new output arrives during the jump', () => {
+    const props = {mounted:true,sessionId:'sess-review',turnCount:4,isStreaming:true};
+    const {rerender} = render(<ScrollHarness {...props} contentSignal={100} />);
+    const pane = screen.getByTestId('scroll-pane');
+    Object.defineProperty(pane, 'scrollHeight', {value:2400,configurable:true});
+    Object.defineProperty(pane, 'clientHeight', {value:600,configurable:true});
+    const target = screen.getByTestId('inline-timeline-btn');
+    target.setAttribute('data-review-target','true');
+    fireEvent.focusIn(target);
+    pane.scrollTop = 320;
+    rerender(<ScrollHarness {...props} contentSignal={101} />);
+    expect(pane.scrollTop).toBe(320);
+    expect(pane).toHaveAttribute('data-following','false');
+  });
+
   it('restores saved scroll position when returning to a session after visiting an empty Welcome session', () => {
     const { rerender } = render(
       <ScrollHarness

@@ -309,6 +309,7 @@ export function mockPluginPanel() {
       priority: 0,
     },
   ]);
+  vi.spyOn(hostApiClient, 'listTrustedPublishers').mockResolvedValue([]);
   vi.spyOn(hostApiClient, 'listPluginExemptions').mockResolvedValue([]);
   vi.spyOn(hostApiClient, 'listPluginLogs').mockResolvedValue([
     {

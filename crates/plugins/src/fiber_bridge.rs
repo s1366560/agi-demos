@@ -67,6 +67,8 @@ pub struct InstalledPluginView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInspectResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_review: Option<PluginUpdateReviewDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_document_migration: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_module_migration: Option<String>,
@@ -141,6 +143,34 @@ pub struct PluginUpdateRequest {
     pub allow_downgrade: bool,
     #[serde(default)]
     pub force: bool,
+}
+
+/// Exact signed release and the required capabilities absent from the installed grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(
+    test,
+    ts(
+        export,
+        export_to = "../../../packages/plugin-contracts/src/generated/"
+    )
+)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUpdateReviewDto {
+    pub plugin_id: String,
+    pub current_version: String,
+    pub target_version: String,
+    pub previous_signer_key_id: String,
+    pub signer_key_id: String,
+    pub expected_sha256: String,
+    pub missing_permissions: Vec<String>,
+    pub review_token: String,
+}
+
+impl PluginUpdateReviewDto {
+    pub fn requires_consent(&self) -> bool {
+        !self.missing_permissions.is_empty() || self.signer_key_id != self.previous_signer_key_id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

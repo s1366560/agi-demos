@@ -2,7 +2,7 @@
 //! A missing process is handled by the same transition on the next mount.
 use super::*;
 
-pub(super) struct Running<'a> {
+pub(in crate::service::checkpoint) struct Running<'a> {
     service: &'a WorkflowService,
     id: String,
     armed: bool,
@@ -10,7 +10,7 @@ pub(super) struct Running<'a> {
 }
 
 impl Running<'_> {
-    pub(super) fn arm(&mut self) {
+    pub(in crate::service::checkpoint) fn arm(&mut self) {
         self.armed = true;
     }
 }
@@ -25,13 +25,23 @@ impl Drop for Running<'_> {
 }
 
 fn interrupted(current: &WorkflowRunResult) -> CoreResult<WorkflowRunResult> {
-    let checkpoint = current.checkpoint.as_ref().ok_or_else(stale)?;
-    if checkpoint.progress_digest != progress(current)? {
-        return Err(stale());
+    if let Some(checkpoint) = &current.checkpoint {
+        if checkpoint.progress_digest != progress(current)? {
+            return Err(stale());
+        }
     }
     let mut stopped = current.clone();
-    stopped.status = "interrupted".into();
-    seal(&mut stopped)?;
+    stopped.status = if operations::tracked(current)
+        && !current.steps.iter().any(|s| s.status == "unconfirmed")
+    {
+        RESUME
+    } else {
+        "interrupted"
+    }
+    .into();
+    if stopped.checkpoint.is_some() {
+        seal(&mut stopped)?;
+    }
     Ok(stopped)
 }
 
@@ -51,7 +61,7 @@ fn interrupt_store(store: &dyn WorkflowStore, id: &str) -> CoreResult<()> {
 }
 
 impl WorkflowService {
-    pub(super) fn claim(&self, id: &str) -> CoreResult<Running<'_>> {
+    pub(in crate::service::checkpoint) fn claim(&self, id: &str) -> CoreResult<Running<'_>> {
         let guard = self.inner.read().map_err(|_| stale())?;
         let lease = match &guard.persistence {
             Some(store) => Some(store.claim_workflow_run(id)?.ok_or_else(stale)?),

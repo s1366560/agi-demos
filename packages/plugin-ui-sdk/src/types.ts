@@ -99,10 +99,30 @@ export interface PluginUiSdk {
     Markdown: React.ComponentType<{text: string; onOpenFile?: (path: string, line?: number) => void}>;
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
+    /** Upsert by opaque ID, scoped to the lifetime of this SDK. */
+    publishNotice?: (notice: PluginNotice) => void;
+    /** Removed issues leave no history. Resolved ones retain text only. */
+    withdrawNotice?: (id: string, reason?: 'resolved' | 'removed') => void;
   };
   readonly auth: {
     getPrincipal: () => PrincipalDto | null;
   };
+}
+
+/** A current issue owned by the publishing SDK. Only provide safe user-facing text.
+ * Actions run locally and are discarded when the issue or SDK is retired. */
+export interface PluginNotice {
+  readonly id: string;
+  readonly title: string;
+  readonly detail?: string;
+  /** Safe context for the group, such as the session creation time. */
+  readonly context?: string;
+  readonly sessionId?: string;
+  readonly viewId?: string;
+  readonly suppressWhenVisible?: boolean;
+  /** A visible panel already presents the issue in place. Update when the panel is hidden. */
+  readonly inline?: boolean;
+  readonly action?: { readonly label: string; readonly run: () => void | Promise<void> };
 }
 
 /**
@@ -110,6 +130,9 @@ export interface PluginUiSdk {
  * `ClientPluginProvider` components. Contains zero business-domain concepts.
  */
 export interface HostRuntimeBridgeApi {
+  readonly onReconnect?: (listener: () => void) => () => void;
+  /** Checks the visible host catalog without attempting navigation. */
+  readonly isViewAvailable?: (viewId: string) => boolean;
   readonly isViewActive?: () => boolean;
   readonly onMenuCommand?: (callback: (command: string) => void) => () => void;
   readonly setConnectionStatus: (connected: boolean) => void;
@@ -137,6 +160,8 @@ export interface ClientPluginProviderEntry {
  * zero business-plugin domain callbacks.
  */
 export interface HostViewContext {
+  notificationButton?: React.ReactNode;
+  storageWarning?: React.ReactNode;
   principal: PrincipalDto | null;
   sidebarOpen: boolean;
   rightbarOpen: boolean;
@@ -182,6 +207,8 @@ export interface PluginSettingsTarget {
 }
 
 export interface PluginSettingsViewProps {
+  /** Tracks an inline configuration issue after leaving this editor. Never pass a payload. */
+  reportIssue?: (issue: 'read' | 'write', active: boolean) => void;
   canManageConfig?: boolean;
   onPatch?: (changes: Record<string, unknown>) => Promise<void>;
   onReloadConfig?: () => Promise<Record<string, unknown>>;

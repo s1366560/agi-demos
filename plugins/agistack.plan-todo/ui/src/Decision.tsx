@@ -51,3 +51,36 @@ export function PlanDecision() {
     </div>
   );
 }
+
+export function ModeIssue({ compact = false }: { compact?: boolean }) {
+  const { sdk, modeUnconfirmed, verifyMode } = usePlan();
+  const i18n = useI18n();
+  if (!modeUnconfirmed || !sdk) return null;
+  const tr = (key: PlanMessageKey): string => {
+    const hostVal = i18n.t(key);
+    if (hostVal !== key) return hostVal;
+    const sdkVal = sdk.ui.translate(key);
+    if (sdkVal && sdkVal !== key) return sdkVal;
+    return lookupPlanMessage(i18n.locale, key);
+  };
+  if (compact) {
+    return (
+      <Button
+        type="button"
+        className="btn ghost sm"
+        title={tr('plan.modeUnconfirmed')}
+        onClick={() => void verifyMode()}
+      >
+        {tr('plan.checkMode')}
+      </Button>
+    );
+  }
+  return (
+    <div role="alert" className="plan-dispatch">
+      <span>{tr('plan.modeUnconfirmed')}</span>
+      <Button type="button" className="btn sm" onClick={() => void verifyMode()}>
+        {tr('plan.checkMode')}
+      </Button>
+    </div>
+  );
+}

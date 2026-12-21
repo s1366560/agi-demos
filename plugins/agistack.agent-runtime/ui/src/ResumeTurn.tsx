@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { latestReceipt, operationPath } from './supervision';
 import type { AgentResumeRequest } from '@agistack/plugin-contracts/generated/AgentResumeRequest';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
@@ -15,7 +16,7 @@ interface Props {
 export function ResumeTurn({sessionId, operationId, routes}: Props) {
   const { t, locale } = useI18n();
   const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
-  const path = '/operations/' + encodeURIComponent(operationId);
+  const path = operationPath(operationId);
   const [receipt, setReceipt] = useState<OperationReceipt>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -24,17 +25,11 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
   useEffect(() => {
     let stopped = false;
     setError(false);
-    routes.fetch<OperationReceipt>(path + '?session_id=' + encodeURIComponent(sessionId))
-      .then(async r => {
-        if (stopped || r.operation_id !== operationId || r.session_id !== sessionId) return;
-        if (r.successor_id && !r.failure?.actions.includes('resume')) {
-          const next = await routes.fetch<OperationReceipt>('/operations/' +
-            encodeURIComponent(r.successor_id) + '?session_id=' + encodeURIComponent(sessionId));
-          if (!stopped && next.operation_id === r.successor_id && next.session_id === sessionId) setReceipt(next);
-        } else setReceipt(r);
-      }).catch(() => { if (!stopped) setError(true); });
+    latestReceipt(routes, sessionId, operationId)
+      .then(r => { if (!stopped) setReceipt(r); })
+      .catch(() => { if (!stopped) setError(true); });
     return () => { stopped = true; };
-  }, [sessionId, operationId, path, routes, refresh]);
+  }, [sessionId, operationId, routes, refresh]);
 
   async function resume() {
     if (busy || receipt?.revision == null) return;
@@ -61,8 +56,8 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
   if (!receipt || receipt.operation_id !== operationId || receipt.status !== 'failed' ||
       !receipt.failure?.actions.includes('resume')) return null;
   const partial = receipt.failure.code === 'PARTIAL_RESPONSE';
-  return <div role="status" className="turn-terminal-notice warn">
-    {partial ? tr('resume.partialInterrupted') : tr('resume.checkpointSaved')} · {receipt.failure.code}
+  return <div role="status" className="turn-resume">
+    {partial ? tr('resume.partialInterrupted') : tr('resume.checkpointSaved')}
     <button type="button" className="btn sm" disabled={busy} onClick={() => void resume()}>
       {partial ? tr('resume.confirmRegeneration') : tr('resume.continue')}
     </button>
@@ -87,11 +82,7 @@ export function TurnProgress({events, turn, status, sessionId, operationId, rout
     }
     if (status === 'running' && e.data.event_type === 'model.retry.v1' &&
         'attempt' in data && typeof data.attempt === 'number' && 'code' in data && typeof data.code === 'string') {
-      return <p role="status">{tr('resume.modelRetry')} · {data.attempt}/6 · {data.code}</p>;
-    }
-    if (status === 'awaiting_human' && e.data.event_type === 'supervisor.review.v1' && 'decision' in data) {
-      if (data.decision === 'unavailable') return <p>{tr('resume.supervisorUnavailable')}</p>;
-      if (data.decision === 'paused') return <p>{tr('resume.supervisorPaused')}</p>;
+      return <p role="status">{tr('resume.modelRetry')} · {data.attempt}/6</p>;
     }
   }
   return status === 'failed' && operationId

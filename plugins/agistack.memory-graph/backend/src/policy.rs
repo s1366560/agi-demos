@@ -16,6 +16,13 @@ pub(crate) fn dispatch(op: &str, input: Value) -> Option<Value> {
                 return None;
             }
             let title = input["title"].as_str()?.trim();
+            // Titles appear in single-line navigation. Keep spacing within each line.
+            let title = title
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
             let content = input["content"].as_str()?.trim();
             let mut tags = Vec::new();
             if let Some(list) = args.get("tags") {
@@ -67,6 +74,13 @@ mod tests {
             dispatch("memory.list", json!({"limit":700})).unwrap()["limit"],
             500
         );
+        let note = dispatch(
+            "memory.prepare",
+            json!({"title":" Daily  check\r\n  \n review ", "content":"one\ntwo"}),
+        )
+        .unwrap();
+        assert_eq!(note["title"], "Daily  check review");
+        assert_eq!(note["content"], "one\ntwo");
         let plan: DistillPlan =
             serde_json::from_value(dispatch("memory.distill", json!({})).unwrap()).unwrap();
         assert!(plan.valid());

@@ -3,7 +3,7 @@ use super::{format_plugin_kind, CompatibilityReportDto};
 use agistack_plugins::{
     MarketIndexConfig, MarketIndexKind, MarketIndexRefreshResult, MarketPluginSummary,
     MarketSearchResponse, MarketVersionEntry, PluginUpdateCandidate, PluginUpdateRequest,
-    TrustedPublisherEntry,
+    PluginUpdateReviewDto, TrustedPublisherEntry,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -140,11 +140,22 @@ pub struct AddTrustedPublisherRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginUpdateRequestDto {
+    #[serde(
+        default,
+        deserialize_with = "present_review",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(
+        optional,
+        type = "import('./PluginUpdateReviewDto').PluginUpdateReviewDto"
+    )]
+    pub approved_review: Option<PluginUpdateReviewDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_document_migration: Option<String>,
@@ -188,7 +199,26 @@ impl From<PluginUpdateRequestDto> for PluginUpdateRequest {
     }
 }
 
+// A missing field selects the legacy update path. A null review must not
+// accidentally select that path, especially when the default means all plugins.
+fn present_review<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct PluginUpdatePreviewRequest {
+    pub plugin_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
@@ -197,6 +227,16 @@ pub struct PluginBatchUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub plugin_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present_review",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(
+        optional,
+        type = "Array<import('./PluginUpdateReviewDto').PluginUpdateReviewDto>"
+    )]
+    pub reviewed_updates: Option<Vec<PluginUpdateReviewDto>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

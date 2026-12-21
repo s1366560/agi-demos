@@ -5,7 +5,7 @@ import { isActive, nameFor, type BotClient } from './client';
 import { contextBlocked } from './budget';
 import { useDecision } from './ActionSessions';
 import { useBotI18n } from './i18n';
-import { StateLabel } from './shared';
+import { formatWorkspace, StateLabel } from './shared';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { BotReviewObligation } from '@agistack/bot-contracts/generated/BotReviewObligation';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
@@ -17,7 +17,8 @@ interface Props {
   tasks: BotTask[];
   control: BotClient['control'];
   bots: BotDefinition[];
-  settings: (bot: BotDefinition) => void;
+  settings: (bot: BotDefinition, area?: 'model' | 'permissions') => void;
+  inspect?: (task: BotTask) => void;
   reply: (task: BotTask) => void;
 }
 
@@ -25,7 +26,7 @@ type PendingConfirmation =
   | { kind: 'retry'; scope: string; review?: BotReviewObligation }
   | { kind: 'cancel_target'; target: BotTask };
 
-export function RecoveryActions({ task, tasks, control, bots, settings, reply, compact, checkpointRevision }: Props) {
+export function RecoveryActions({ task, tasks, control, bots, settings, reply, compact, checkpointRevision, inspect }: Props) {
   const { bt } = useBotI18n();
   const { submit, working } = useDecision(task, control);
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
@@ -44,8 +45,43 @@ export function RecoveryActions({ task, tasks, control, bots, settings, reply, c
   };
   if (task.successor_id || !['waiting_input', 'failed'].includes(task.state)) return null;
   const waiting = task.state === 'waiting_input';
+  if (waiting && (task.blocked_tool || task.workspace_choices?.length)) {
+    const safe = task.failure?.effect === 'none';
+    const reason = task.failure?.code === 'BOT_POLICY_TIMEOUT'
+      ? bt('bot.recovery.policyTimeout')
+      : task.failure?.code === 'BOT_POLICY_UNAVAILABLE'
+        ? bt('bot.recovery.policyUnavailable')
+        : task.failure?.code === 'BOT_GRANT'
+          ? bt('bot.recovery.policyGrant')
+          : bt('bot.recovery.policyDenied');
+    return <section className="bot-recovery bot-stack">
+      {task.blocked_tool ? <>
+        <strong>{bt('bot.recovery.checkToolPermissions')} · <code>{task.blocked_tool}</code></strong>
+        {task.workspace && <code className="bot-text">{formatWorkspace(task.workspace, bt)}</code>}
+        <span className="bot-text">{safe
+          ? reason + bt('bot.recovery.operationDidNotRun')
+          : bt('bot.recovery.checkHistoryFirst')}</span>
+        {task.failure && <code className="bot-text">{task.failure.code} · {task.failure.diagnostic_id}</code>}
+      </> : <strong>{bt('bot.recovery.chooseWorkspaceForTask')}</strong>}
+      <div className="bot-row bot-wrap">
+        {task.blocked_tool ? <>
+          {safe && task.revision != null && <button className="btn primary sm" disabled={working}
+            onClick={() => void submit('recheck_policy')}>{bt('bot.recovery.recheckAndContinue')}</button>}
+          {bot && <button className="btn sm" disabled={working} onClick={() => settings(bot, 'permissions')}>
+            {bt('bot.recovery.reviewPermissions')}</button>}
+        </> : task.workspace_choices?.map(choice =>
+          <button key={choice.id} className="btn sm" disabled={working || !choice.id || task.revision == null}
+            onClick={() => void submit('select_workspace', choice.id)}>{choice.label}</button>)}
+        <button className="btn danger sm" disabled={working} onClick={() => void submit('cancel')}>
+          {bt('bot.inspector.cancelTask')}</button>
+        {inspect && <button className="btn ghost sm" onClick={() => inspect(task)}>{bt('bot.inspector.taskDetails')}</button>}
+      </div>
+      {working && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
+    </section>;
+  }
   const pending = compact && checkpoint ? [] : task.pending_reviews ?? [];
   if (!waiting && task.once_workspace) return <small className="bot-text">{bt('bot.recovery.onceEnded')}</small>;
+  if (!waiting && task.failure?.effect === 'unknown') return null;
   const canRetry = !waiting && !task.parent_task_id && !task.control;
   const kind = task.pending_control;
   const select = waiting && (kind === 'status' || kind === 'cancel' || kind === 'append');
@@ -104,6 +140,12 @@ export function RecoveryActions({ task, tasks, control, bots, settings, reply, c
     </div>)}
     {canRetry && <button className="btn sm" disabled={working} onClick={() => retry()}>
       <RotateCcw size={13} />{bt('bot.common.retry')}</button>}
+    {canRetry && bot && (task.failure?.domain === 'tool' || task.failure?.domain === 'permission') &&
+      <div className="bot-row bot-wrap">
+        <button className="btn sm" disabled={working} onClick={() => settings(bot, 'permissions')}>
+          {bt('bot.recovery.reviewPermissions')}</button>
+        {inspect && <button className="btn ghost sm" onClick={() => inspect(task)}>{bt('bot.inspector.taskDetails')}</button>}
+      </div>}
     {working && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
     <ConfirmDialog
       open={confirmation !== null}

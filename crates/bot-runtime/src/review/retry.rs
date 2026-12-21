@@ -157,7 +157,11 @@ impl Account {
         {
             return Err("Review no longer available".into());
         }
-        let mut child = self.prepare_child(j, &plan.target, objective)?;
+        let mut child = if let Some(previous) = self.jobs.get(plan.prior_task().unwrap_or(&old)) {
+            self.replacement_child(j, previous, &plan.target, objective)?
+        } else {
+            self.prepare_child(j, &plan.target, objective)?
+        };
         if !self.valid(&child) {
             return Err("Review permission changed".into());
         }

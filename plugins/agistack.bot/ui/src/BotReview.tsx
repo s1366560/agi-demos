@@ -6,7 +6,7 @@ import { useBotI18n } from './i18n';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 
 const permissions = [
-  'workspace', 'approval_mode', 'tools', 'preapproved', 'allow_network', 'allow_public_links',
+  'autonomous', 'workspace', 'approval_mode', 'tools', 'preapproved', 'allow_network', 'allow_public_links',
   'targets', 'acp_grants', 'archived', 'disabled',
 ] as const;
 
@@ -75,7 +75,8 @@ function same(a: string[], b: string[]) {
 }
 
 export function needsReview(base: BotDefinition, value: BotDefinition) {
-  return base.workspace !== value.workspace || base.approval_mode !== value.approval_mode ||
+  return (!!base.id && !!base.autonomous !== !!value.autonomous) ||
+    base.workspace !== value.workspace || base.approval_mode !== value.approval_mode ||
     base.disabled !== value.disabled || base.archived !== value.archived ||
     base.allow_network !== value.allow_network || !!base.allow_public_links !== !!value.allow_public_links ||
     !same(base.targets, value.targets) || !same(base.tools.filter(isMcp), value.tools.filter(isMcp)) ||
@@ -102,6 +103,7 @@ export function BotReview({ base, value, bots, root }: {
       if (!before.includes(target)) changes.push(bt('bot.review.allow') + ' · ' + label + ' · ' + nameFor(target, bots));
     }
   }
+  toggle(bt('bot.permissions.autonomousMode'), base.autonomous, value.autonomous);
   list(bt('bot.review.delegation'), base.targets, value.targets);
   list('MCP', base.tools.filter(isMcp), value.tools.filter(isMcp));
   list(bt('bot.review.automaticMcp'), base.preapproved.filter(isMcp), value.preapproved.filter(isMcp));
@@ -118,9 +120,10 @@ export function BotReview({ base, value, bots, root }: {
   toggle(bt('bot.fields.archiveBot'), base.archived, value.archived);
   return <div className="bot-form bot-stack">
     <strong className="bot-text">{value.name}</strong>
-    {(base.workspace !== value.workspace || base.approval_mode !== value.approval_mode) &&
+    {value.autonomous && !base.autonomous && <p>{bt('bot.review.autonomousSummary')}</p>}
+    {!value.autonomous && (base.autonomous || base.workspace !== value.workspace || base.approval_mode !== value.approval_mode) &&
       <PermissionSummary value={value} root={root} />}
-    {value.workspace && modeOf(value) === 'auto' && <p>{bt('bot.review.autoWarning')}</p>}
+    {!value.autonomous && value.workspace && modeOf(value) === 'auto' && <p>{bt('bot.review.autoWarning')}</p>}
     {!!changes.length && <ul className="bot-text">{changes.map((text, index) => <li key={index}>{text}</li>)}</ul>}
     <p>{bt('bot.review.restrictionsApply')}</p>
     {(value.disabled || value.archived) && <p>{bt('bot.fields.cancelActiveTasksHint')}</p>}

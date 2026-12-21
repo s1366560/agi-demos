@@ -72,8 +72,12 @@ permissions:
   id-token: write
 
 concurrency:
-  group: plugin-market-pages
-  cancel-in-progress: false
+  # Only publishers share the Pages queue. A read-only run must never displace a pending publish.
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('plugin-market-pr-{0}', github.event.pull_request.number)
+        || github.ref == 'refs/heads/main' && !inputs.read_only && 'plugin-market-pages'
+        || format('plugin-market-read-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   programs:
@@ -115,6 +119,8 @@ jobs:
         run: node scripts/check-market-publication.mjs keys
 
       - name: Install JS workspace dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: pnpm install --frozen-lockfile
 
       - name: Cache Cargo artifacts
@@ -138,8 +144,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/plugin-programs.mjs "$RUNNER_TEMP/mcp-artifacts"
+          # pack performs a strict source build. Sign these exact archives when publishing.
           for dir in plugins/agistack.browser plugins/agistack.lsp; do
-            ./target/debug/agistack-host plugin check "$dir" --strict
             ./target/debug/agistack-host plugin pack "$dir" --out-dir "$RUNNER_TEMP/program-check"
           done
 
@@ -215,14 +221,17 @@ jobs:
             tag="${pkg_id}@${pkg_ver}"
             pkg_file="${pkg_id}-${pkg_ver}.agipkg"
 
-            if [[ "$PROGRAM_SOURCE" == published && "$pkg_id" =~ ^agistack\.(browser|lsp)$ ]]; then
-              gh release download "$tag" --pattern "$pkg_file" --dir "$DIST"
-              "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
-              continue
+            if [[ "$pkg_id" =~ ^agistack\.(browser|lsp)$ ]]; then
+              if [[ "$PROGRAM_SOURCE" == published ]]; then
+                gh release download "$tag" --pattern "$pkg_file" --dir "$DIST"
+                "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
+                continue
+              fi
+              mv "$RUNNER_TEMP/program-check/$pkg_file" "$DIST/"
+            else
+              "$HOST" plugin pack "$dir" --out-dir "$DIST"
             fi
 
-            "$HOST" plugin check "$dir" --strict
-            "$HOST" plugin pack "$dir" --out-dir "$DIST"
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
             publish_release "$tag" "$pkg_file" "$pkg_ver"

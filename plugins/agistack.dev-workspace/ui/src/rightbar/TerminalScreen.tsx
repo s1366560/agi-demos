@@ -5,7 +5,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { useWorkspacePorts } from '../ports';
 
 /** Each attachment starts with the server replay. Never keep terminal text in layout storage. */
-export default function TerminalScreen({ terminalId, sessionId, focusRequested, onExit }: {
+export default function TerminalScreen({ terminalId, sessionId, focusRequested, onExit, onOffline }: {
+  onOffline?: (value:boolean) => void;
   terminalId: string;
   sessionId: string | null;
   focusRequested: RefObject<boolean>;
@@ -42,12 +43,14 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
         exited = true;
         emulator.options.disableStdin = true;
         setStatus('exited');
+        onOffline?.(false);
         onExit(terminalId);
       }
     }, online => {
       if (disposed) return;
       connected = online;
       if (online) hadConnected = true;
+      onOffline?.(!connected && !exited);
       emulator.options.disableStdin = !connected || exited;
       setStatus(exited ? 'exited' : connected ? 'online' : hadConnected ? 'reconnecting' : 'offline');
       if (connected) {
@@ -82,7 +85,7 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
       socket.close();
       emulator.dispose();
     };
-  }, [terminalId, sessionId, terminal, attempt, focusRequested, onExit]);
+  }, [terminalId, sessionId, terminal, attempt, focusRequested, onExit, onOffline]);
 
   return <>
     <div className="pty-screen" ref={container} data-testid="pty-output" data-status={status} />

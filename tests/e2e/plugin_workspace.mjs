@@ -157,6 +157,8 @@ function project(root, name) {
 
 async function catalogCapacity(host, root, revision) {
   const base = api+'skills-rules/';
+  const existingSkills = (await host.json('GET', base + 'skills')).length;
+  assert.ok(existingSkills >= 1);
   const skillRoot = join(root,'.agents/skills');
   const rules = join(root,'.agistack/rules');
   mkdirSync(rules,{recursive:true});
@@ -193,7 +195,7 @@ async function catalogCapacity(host, root, revision) {
     return firstCursor;
   }
   await pages('rules',507,{oversized:0,read_errors:1,truncated:1});
-  return pages('skills',131,{oversized:1,read_errors:0,truncated:0});
+  return pages('skills',existingSkills+130,{oversized:1,read_errors:0,truncated:0});
 }
 
 async function terminal(host, revision) {

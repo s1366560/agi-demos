@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PanelFeedback } from '@/host/notifications/panels';
+import { NotificationStore } from '@/host/notifications/store';
 import { PluginsPanel } from '@/components/PluginsPanel';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { HttpError } from '@/services/httpBase';
@@ -12,6 +14,23 @@ import { admin, mockPluginPanel, sampleDiag, sampleInspection, sampleMarket, sam
 
 describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
   beforeEach(mockPluginPanel);
+
+  it('keeps an unconfirmed publisher removal after an empty index form and a successful log clear', async () => {
+    vi.mocked(hostApiClient.listTrustedPublishers).mockResolvedValue([{key_id:'one', public_key_ed25519:'public'}]);
+    const remove = vi.spyOn(hostApiClient,'removeTrustedPublisher').mockRejectedValue(Error('private'));
+    const clear = vi.spyOn(hostApiClient,'clearPluginLogs').mockResolvedValue({ cleared:true });
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(screen.getByRole('tab',{name:'Indexes, Logs & Diagnostics'}));
+    fireEvent.click(await screen.findByRole('button',{name:'Remove publisher one'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Change unconfirmed');
+    await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Add Index'})); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Change unconfirmed');
+    await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Clear'})); });
+    expect(clear).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert')).toHaveTextContent('Change unconfirmed');
+    expect(document.body.textContent).not.toContain('private');
+    expect(remove).toHaveBeenCalledOnce();
+  });
 
   it('updates the selected tab and existing notices without reloading plugin data on locale changes', async () => {
     vi.spyOn(hostApiClient, 'listTrustedPublishers').mockResolvedValue([]);
@@ -324,6 +343,31 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     }));
   });
 
+  it('keeps an unverified permission change when its editor closes without resubmitting', async () => {
+    const plugin = sampleOverview.plugins[1]!;
+    const write = vi.spyOn(hostApiClient,'updatePluginPermissions').mockRejectedValue(new Error('private diagnostic'));
+    const store = new NotificationStore();
+    const {container, unmount}=render(<PanelFeedback store={store}
+      assembly={{settings_sections:[],views:[],commands:[],slots:[],active_plugins:[],host_access:{
+        ...admin, can_admin_tenants:false,can_create_tenants:false,can_manage_users:false,
+        can_inspect_events:false,can_publish_events:false,can_inspect_routes:false,can_manage_network_policy:false,
+      }}} openSettings={vi.fn()} select={vi.fn()}>
+      <PluginsPanel access={admin}/>
+    </PanelFeedback>);
+    fireEvent.click(await screen.findByTestId('details-'+plugin.id));
+    fireEvent.click(screen.getByTestId('edit-perms-'+plugin.id));
+    fireEvent.click(screen.getByText('Save Permissions'));
+    await screen.findByText('Merge my edits with latest');
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(await screen.findByText(/Change unconfirmed/)).toBeVisible();
+    expect(container.textContent).not.toContain('private diagnostic');
+    fireEvent.click(screen.getByText('Mark as checked'));
+    expect(write).toHaveBeenCalledOnce();
+    expect(store.read().recent).toHaveLength(1);
+    await act(async () => unmount());
+    expect(store.read().recent).toHaveLength(0);
+  });
+
   const pack = {
     id: 'core-agent', name: 'Core Agent Essentials', description: 'Core plugins', category: 'runtime',
     plugin_ids: ['demo.agent', 'demo.router'], installed_count: 1, total_count: 2,
@@ -445,38 +489,35 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     await screen.findByText(/missing.router/);
     expect(screen.getByRole('button', { name: /Confirm & Install/ })).toBeDisabled();
     fireEvent.click(screen.getByText('Install Pack'));
-    await screen.findByText(/index offline/);
+    await screen.findByText(/Could not check this operation/);
+    expect(screen.queryByText(/index offline/)).toBeNull();
     expect(screen.queryByTestId('pack-install-plan-preview')).toBeNull();
     expect(install).not.toHaveBeenCalled();
   });
 
-  it('routes Update All through PluginInstallReview instead of calling applyPluginUpdates directly', async () => {
+  it('routes Update All through server preview review instead of calling applyPluginUpdates directly', async () => {
     vi.spyOn(hostApiClient, 'checkPluginUpdates').mockResolvedValue([
       {
         plugin_id: 'agistack-plugin-json-tools',
         name: 'JSON Tools',
-        current_version: '0.1.0',
-        latest_version: '0.2.0',
+        current_version: '1.0.0',
+        latest_version: '1.1.0',
         index_id: 'official',
         source: 'market:official',
         is_major_update: false,
         signer_matches_installed: true,
         compatibility: sampleOverview.plugins[1]!.compatibility,
-        available_versions: ['0.2.0'],
+        available_versions: ['1.1.0'],
       },
     ]);
-    const inspectSpy = vi.spyOn(hostApiClient, 'inspectPlugin').mockResolvedValue({
-      ...sampleInspection,
-      id: 'agistack-plugin-json-tools',
-      name: 'JSON Tools',
-      version: '0.2.0',
-    });
+    const previewSpy = vi.spyOn(hostApiClient, 'previewPluginUpdates').mockResolvedValue([]);
     const applyAllSpy = vi.spyOn(hostApiClient, 'applyPluginUpdates');
     render(<PluginsPanel access={admin} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Check Updates' }));
     fireEvent.click(await screen.findByRole('button', { name: /Update All/ }));
-    expect(await screen.findByTestId('installed-update-review-card')).toBeInTheDocument();
-    expect(inspectSpy).toHaveBeenCalledWith({ spec: 'agistack-plugin-json-tools@0.2.0' });
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledTimes(1);
+    });
     expect(applyAllSpy).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronRight, ChevronUp, Ellipsis, Eye, EyeOff, GripVertical, PanelBottom, PanelRight,
   RotateCcw, SlidersHorizontal,
@@ -9,8 +9,8 @@ import { defaults } from './storage';
 import { EntryIcon, suffix, Tool, useSize, useWorkspace } from './ui';
 
 function Settings({ items, done }: { items: RightbarEntry[]; done: () => void }) {
-  const { t, prefs, setPrefs, port, layout } = useWorkspace();
-  const [switching, setSwitching] = useState<'pending' | 'error'>();
+  const { t, prefs, setPrefs, port, layout, issues } = useWorkspace();
+  const { switching } = issues;
   const drag = useRef<string | null>(null);
   const move = (index: number, step: number) => {
     const local = items.map(item => item.id);
@@ -27,6 +27,11 @@ function Settings({ items, done }: { items: RightbarEntry[]; done: () => void })
       <h3>{t.settings}</h3>
       <button type="button" className="rb-link" onClick={done}>{t.done}</button>
     </div>
+    {issues.dirty && <div className="rb-line">
+      <small role="alert">{t.unsaved}</small>
+      <button type="button" className="rb-link" disabled={issues.saving}
+        onClick={issues.saveAgain}>{t.saveAgain}</button>
+    </div>}
     <label className="rb-line">
       <span>{t.rows}</span>
       <input type="number" min={1} max={12} value={prefs.rows}
@@ -72,12 +77,9 @@ function Settings({ items, done }: { items: RightbarEntry[]; done: () => void })
     {port.usePublishedLayout && <>
       <button type="button" className="rb-link" data-testid="rightbar-use-published"
         disabled={layout.tabs.length > 0 || switching === 'pending'}
-        onClick={() => {
-          setSwitching('pending');
-          void port.usePublishedLayout?.().then(() => setSwitching(undefined), () => setSwitching('error'));
-        }}>{t.published}</button>
+        onClick={issues.usePublished}>{t.published}</button>
       {layout.tabs.length > 0 && <small>{t.busy}</small>}
-      {switching === 'error' && <small role="alert">{t.failed}</small>}
+      {switching === 'failed' && <small role="alert">{t.failed}</small>}
     </>}
   </div>;
 }
@@ -98,36 +100,52 @@ function Card({ entry, region }: { entry: RightbarEntry; region: Region }) {
   </button>;
 }
 
+function useColumns(width: number) {
+  const { sdk } = useWorkspace();
+  const [layout, setLayout] = useState<{ width: number; count: number }>();
+  useEffect(() => {
+    if (width <= 0) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void sdk.routes.fetch<number>('/layout?width=' + width).then(count => {
+        if (active && Number.isInteger(count) && count >= 1 && count <= 3) setLayout({ width, count });
+      }).catch(() => { /* Keep the local layout during a temporary outage. */ });
+    }, 100);
+    return () => { active = false; clearTimeout(timer); };
+  }, [sdk, width]);
+  return layout?.width === width ? layout.count : (width >= 552 ? 2 : 1);
+}
+
 export function Guide({ region }: { region: Region }) {
-  const { t, prefs, port } = useWorkspace();
+  const { t, prefs, port, issues } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
   const { width, height } = useSize(ref);
   const [expanded, setExpanded] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const editing = issues.editing === region;
   const rank = new Map(prefs.order.map((id, i) => [id, i]));
   const sorted = [...port.entries].sort((a, b) =>
     (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) ||
     a.order - b.order || a.id.localeCompare(b.id));
   const available = region === 'right' ? sorted : sorted.filter(item => item.locations.includes('bottom'));
   const items = available.filter(item => !prefs.hidden.includes(item.id));
-  const columns = width >= 552 ? 2 : 1;
+  const columns = useColumns(width);
   const capacity = columns * prefs.rows;
   const shown = items.slice(0, expanded ? undefined : capacity);
   const RegionIcon = region === 'right' ? PanelRight : PanelBottom;
   return <div ref={ref} className="rb-guide" data-testid="rightbar-guide" data-short={height > 0 && height < 190}>
-    {!available.length ? <div className="rb-start rb-empty" role="status">
+    {editing ? <Settings items={available} done={() => issues.edit(undefined)} /> : !available.length ? <div className="rb-start rb-empty" role="status">
       <RegionIcon size={24} aria-hidden="true" />
       <h3>{t.empty}</h3>
       <p>{t.install}</p>
-    </div> : editing ? <Settings items={available} done={() => setEditing(false)} /> :
+    </div> :
       <div className="rb-start">
         <div className="rb-kicker">
           <RegionIcon size={15} />
           {region === 'right' ? t.workspace : t.bottomWorkspace}
         </div>
         <div className="rb-line">
-          <h3>{t.cardTitle}</h3>
-          <Tool title={t.settings} data-testid="rightbar-settings-btn" onClick={() => setEditing(true)}>
+          <h3>{t.cardTitle} <small>({shown.length} / {items.length})</small></h3>
+          <Tool title={t.settings} data-testid="rightbar-settings-btn" onClick={() => issues.edit(region)}>
             <SlidersHorizontal size={15} />
           </Tool>
         </div>

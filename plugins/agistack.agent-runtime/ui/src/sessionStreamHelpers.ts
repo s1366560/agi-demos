@@ -22,6 +22,7 @@ export interface ActiveStreamState {
 }
 
 export interface PendingUserInput {
+  remoteTask?: string;
   operationId?: string;
   deferred?: boolean;
   id: string;
@@ -199,6 +200,20 @@ export function isHumanUserMessage(event: SessionEventDto): boolean {
     return false;
   }
   return true;
+}
+
+export function discardedSteerMessageId({payload}: SessionEventDto): string | undefined {
+  if (payload?.type !== 'plugin_custom' || payload.data?.plugin_id !== 'agistack.agent-runtime' ||
+      payload.data.event_type !== 'supervisor.steering_discarded.v1') return;
+  const data = payload.data.payload;
+  if (data && typeof data === 'object' && 'message' in data && typeof data.message === 'string') {
+    return data.message;
+  }
+}
+
+export function discardedSteerId(event: SessionEventDto): string | undefined {
+  const mid = discardedSteerMessageId(event);
+  if (mid?.startsWith('op-') && mid.length > 3) return mid.slice(3);
 }
 
 export interface SessionEventsPaginationMeta {

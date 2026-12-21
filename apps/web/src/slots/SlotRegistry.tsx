@@ -318,7 +318,8 @@ function RetryView({reset}: {reset:()=>void}) {
 
 interface SlotBoundaryProps {
   entryId: string;
-  onAbdicate: (entryId: string, error?: Error) => void;
+  onAbdicate?: (entryId: string, error?: Error) => void;
+  renderFailure?: (reset: () => void) => React.ReactNode;
   fallback?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -335,13 +336,16 @@ export class SlotEntryBoundary extends React.Component<SlotBoundaryProps, SlotBo
   }
 
   componentDidCatch(error: Error): void {
-    this.props.onAbdicate(this.props.entryId, error);
+    this.props.onAbdicate?.(this.props.entryId, error);
   }
+
+  private reset = () => this.setState({ crashed:false });
 
   render(): React.ReactNode {
     if (this.state.crashed) {
+      if (this.props.renderFailure) return this.props.renderFailure(this.reset);
       return <>{this.props.fallback}
-        <RetryView reset={() => this.setState({crashed:false})} />
+        <RetryView reset={this.reset} />
       </>;
     }
     return this.props.children;

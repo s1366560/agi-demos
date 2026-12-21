@@ -208,6 +208,7 @@ impl Store {
             None => Ok((
                 0,
                 Account {
+                    policy_version: crate::autonomy::VERSION,
                     unread: Some(Unread::default()),
                     ..Default::default()
                 },
@@ -217,7 +218,10 @@ impl Store {
     }
     pub(crate) async fn read(&self, key: &Owner) -> Result<Account> {
         let (_, a) = self.load(key).await?;
-        if (a.journal_seq == 0 && !a.events.is_empty()) || a.unread.is_none() {
+        if (a.journal_seq == 0 && !a.events.is_empty())
+            || a.unread.is_none()
+            || a.needs_policy_upgrade()
+        {
             self.update(key, |_| Ok(())).await?;
             return Ok(self.load(key).await?.1);
         }
@@ -343,10 +347,20 @@ impl Store {
                         .insert(id.to_owned(), serde_json::from_str(&row).map_err(sql)?);
                 }
             }
+            let upgrading = a.needs_policy_upgrade();
+            if upgrading {
+                a.upgrade_policy();
+            }
             let previous_read = a.read.clone();
             let result = mutate(&mut a)?;
             if replay {
-                return Ok(result);
+                if !upgrading {
+                    return Ok(result);
+                }
+                // A replay is read-only, including when a closed task was loaded
+                // for conflict checking. Persist only the migration.
+                a = self.load(key).await?.1;
+                a.upgrade_policy();
             }
             let seen: Vec<_> = a
                 .read

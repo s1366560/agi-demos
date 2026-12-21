@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{LoopCancellation, LoopTurnResult};
 use agistack_core::agent::session::{MessageSource, TurnEndReason};
-use agistack_core::agent::subagent::{SubagentRecordSummary, SubagentSettledEvent};
+use agistack_core::agent::subagent::SubagentRecordSummary;
 use agistack_core::ports::{CoreError, CoreResult};
 
 use crate::runtime::actor_registry::{ActiveTurnGuard, SessionSlot, SlotLockGuard};
@@ -309,12 +309,10 @@ impl HarnessRuntime {
             ),
         };
 
-        let source = MessageSource::Injected {
-            producer: format!(
-                "hitl_resolution|{}|{}|{}",
-                decision_tag, pending.call_id, pending.tool_name
-            ),
-        };
+        let source = MessageSource::injected(format!(
+            "hitl_resolution|{}|{}|{}",
+            decision_tag, pending.call_id, pending.tool_name
+        ));
         self.execute_turn_with_post_unlock_drain(
             TurnInput {
                 session_id,
@@ -503,6 +501,19 @@ impl HarnessRuntime {
         self.check_pending_delete_pre_lock(req.session_id, req.expected_tenant)
             .await?;
         let (slot, turn_guard) = self.acquire_live_slot_for_turn(req.session_id).await?;
+        if let Some(fence) = &req.operation {
+            let header = self
+                .persistence
+                .read_header(req.session_id)
+                .await?
+                .ok_or(CoreError::NotFound)?;
+            if header.created_at_ms != fence.session_created_at_ms
+                || !matches!(&req.source,MessageSource::AgentMessage{sender_session_id}
+                    if header.parent_session_id.as_deref()==Some(sender_session_id.as_str()))
+            {
+                return Err(CoreError::Storage("child owner changed".into()));
+            }
+        }
         self.execute_turn_with_post_unlock_drain(req, slot, turn_guard, Some(child_cancel))
             .await
     }
@@ -577,7 +588,7 @@ impl HarnessRuntime {
         }
         let is_hitl_resolution = matches!(
             &req.source,
-            MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
+            MessageSource::Injected { producer, .. } if producer.starts_with("hitl_resolution|")
         );
         if req.resume.is_some() {
             if !self.approvals.allows_resume(session_id) {
@@ -602,13 +613,13 @@ impl HarnessRuntime {
                 "session '{session_id}' was deleted"
             )));
         }
-        let turn = self.run_locked_turn(req, &slot, &cancel);
+        let turn = Box::pin(self.run_locked_turn(req, &slot, &cancel));
         let turn_out = if let Some(bus) = self.event_bus() {
             let scope = agistack_runtime::ScopePath::for_session(&resolved_tenant, session_id);
             let principal =
                 crate::event_bridge::session_tool_principal(&resolved_tenant, session_id);
             match bus.bind_session_turn(&scope, &principal) {
-                Ok(execution) => execution.run(Box::pin(turn)).await,
+                Ok(execution) => execution.run(turn).await,
                 Err(err) => Err(CoreError::Tool(err.to_string())),
             }
         } else {
@@ -726,71 +737,5 @@ impl HarnessRuntime {
             Some(active) if active == target.as_str() => cancel,
             _ => None,
         }
-    }
-
-    pub async fn wait_subagent(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        cancel: Option<&LoopCancellation>,
-    ) -> CoreResult<SubagentSettledEvent> {
-        self.wait_subagent_for_tenant(caller_session_id, target, cancel, None)
-            .await
-    }
-
-    pub async fn wait_subagent_for_tenant(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        cancel: Option<&LoopCancellation>,
-        expected_tenant: Option<&str>,
-    ) -> CoreResult<SubagentSettledEvent> {
-        let active_cancel = if cancel.is_none() {
-            match expected_tenant {
-                Some(exp) => {
-                    self.active_cancel_token_for_tenant(caller_session_id, exp)
-                        .await
-                }
-                None => self.active_cancel_token(caller_session_id).await,
-            }
-        } else {
-            None
-        };
-        let token = cancel.or(active_cancel.as_ref());
-        let result = self
-            .subagents
-            .wait_subagent_for_tenant(caller_session_id, target, token, expected_tenant)
-            .await;
-        if matches!(result, Err(CoreError::Plan(_)))
-            && !token.is_some_and(LoopCancellation::is_cancelled)
-        {
-            if let Some(receipt) = self
-                .stored_child_receipt(caller_session_id, target, expected_tenant)
-                .await?
-            {
-                return Ok(receipt);
-            }
-        }
-        result
-    }
-
-    pub async fn cancel_subagent(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-    ) -> CoreResult<Vec<String>> {
-        self.cancel_subagent_for_tenant(caller_session_id, target, None)
-            .await
-    }
-
-    pub async fn cancel_subagent_for_tenant(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        expected_tenant: Option<&str>,
-    ) -> CoreResult<Vec<String>> {
-        self.subagents
-            .cancel_subagent_for_tenant(self, caller_session_id, target, expected_tenant)
-            .await
     }
 }

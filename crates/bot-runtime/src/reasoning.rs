@@ -115,7 +115,12 @@ impl Account {
             .config
             .targets
             .iter()
-            .filter(|t| live.targets.contains(t))
+            .filter(|t| {
+                live.targets.contains(t)
+                    || j.autonomous()
+                        && live.autonomous == Some(true)
+                        && (t.starts_with("bot:") || t.as_str() == "agent:default")
+            })
             .cloned()
             .collect::<Vec<_>>();
         if let Some(r) = j
@@ -124,16 +129,59 @@ impl Account {
             .strip_prefix("room:")
             .and_then(|id| self.rooms.get(id))
         {
-            if !r.archived && r.members.contains(&j.task.bot_id) {
+            if r.archived || !r.members.contains(&j.task.bot_id) {
+                return vec![];
+            }
+            if !j.autonomous() {
                 targets.extend(r.members.iter().map(|s| bot(s)));
             }
+            targets.retain(|t| {
+                t.strip_prefix("bot:")
+                    .is_none_or(|id| r.members.iter().any(|m| m == id))
+            });
         }
-        targets.retain(|t| !j.trail.contains(t));
+        targets.retain(|t| {
+            !j.trail.contains(t)
+                && t.strip_prefix("bot:")
+                    .is_none_or(|id| id != j.task.bot_id && self.active(id).is_ok())
+        });
         targets.sort();
         targets.dedup();
         targets
     }
     pub(super) fn prepare_child(&self, j: &Job, target: &str, objective: String) -> Result<Job> {
+        self.prepare_assignment(j, target, objective, Some(j))
+    }
+    /// An independent Bot may have chosen a different repository than its
+    /// coordinator. A retry of that same assignment must preserve the choice.
+    pub(super) fn replacement_child(
+        &self,
+        j: &Job,
+        prior: &Job,
+        target: &str,
+        objective: String,
+    ) -> Result<Job> {
+        if prior.task.target != target || !prior.autonomous() {
+            return self.prepare_child(j, target, objective);
+        }
+        let child = self.prepare_assignment(j, target, objective, Some(prior))?;
+        if prior.workspace_scope.is_some()
+            && !child.workspace_matches(self.active(&child.task.bot_id)?)
+        {
+            return Err("Review workspace changed".into());
+        }
+        if prior.workspace_scope.is_some() && child.workspace_scope.is_none() {
+            return Err("Review workspace unavailable".into());
+        }
+        Ok(child)
+    }
+    fn prepare_assignment(
+        &self,
+        j: &Job,
+        target: &str,
+        objective: String,
+        workspace_source: Option<&Job>,
+    ) -> Result<Job> {
         if !self.targets(j).iter().any(|t| t == target)
             || j.depth >= j.config.max_depth
             || self
@@ -163,6 +211,12 @@ impl Account {
                 return Err("ACP recipient changed".into());
             }
             child.acp_selection = Some(selection.clone());
+        }
+        if let Some(source) = workspace_source {
+            child.inherit_workspace(source, target)?;
+        } else if !target.starts_with("bot:") || !child.autonomous() || j.workspace_scope.is_none()
+        {
+            return Err("Independent workspace selection unavailable".into());
         }
         child.depth = j.depth + 1;
         child.config.max_depth = child.config.max_depth.min(j.config.max_depth);
@@ -215,7 +269,12 @@ impl Account {
             if !allowed.iter().any(|t| t == target) {
                 return Err("target not granted or cycle".into());
             }
-            let child = self.prepare_child(j, target, objective)?;
+            let child = self.prepare_assignment(
+                j,
+                target,
+                objective,
+                (item["choose_workspace"] != true).then_some(j),
+            )?;
             let required = item["required"] != false
                 || target
                     .strip_prefix("bot:")
@@ -281,28 +340,34 @@ impl Account {
         let mut call = json!({"observation":observation,"tool":name,"arguments":d["arguments"],"workspace":j.config.workspace,
             "allow_network":j.config.allow_network,"binding":tool["binding"],"task_id":j.task.task_id,
             "call_id":id(),"timeout_ms":120_000});
+        if name == "bash" && j.autonomous() {
+            call["client_sandbox"] = json!(true);
+        }
         let live = self.active(&j.task.bot_id)?;
         if !j.permits_tool(live, name) {
             return Err("tool grant revoked".into());
         }
         let read = is_workspace_read(name);
-        let pinned = self
-            .approvals
-            .get(&j.config.id)
-            .and_then(|v| v.get(name))
-            .is_some_and(|saved| {
-                tool["binding"] == *saved
-                    && match &j.approval_bindings {
-                        Some(original) => original.get(name) == Some(saved),
-                        None => live.version == j.config.version,
-                    }
-            });
+        let pinned = if j.autonomous() {
+            j.binding_matches(name, &tool["binding"])
+        } else {
+            self.approvals
+                .get(&j.config.id)
+                .and_then(|v| v.get(name))
+                .is_some_and(|saved| {
+                    tool["binding"] == *saved
+                        && match &j.approval_bindings {
+                            Some(original) => original.get(name) == Some(saved),
+                            None => live.version == j.config.version,
+                        }
+                })
+        };
         let external = name.starts_with("mcp__") || name == "bash" && j.config.allow_network;
         let allowed = read
             || !(j.tainted_for_tool() || external && j.context.guarded)
                 && pinned
                 && j.config.preapproved.iter().any(|x| x == name)
-                && live.preapproved.iter().any(|x| x == name);
+                && (j.autonomous() || live.preapproved.iter().any(|x| x == name));
         call["automatic"] = json!(allowed && !read);
         self.announce_step(j, d);
         if allowed {
@@ -353,7 +418,7 @@ impl Account {
                 a @ ("answer" | "repository_review" | "continue" | "draft" | "read_evidence"
                 | "ask" | "fail" | "delegate" | "message" | "tool" | "append" | "status"
                 | "cancel" | "steer" | "update" | "wait" | "read_history" | "read_material"
-                | "schedule" | "propose_memory"),
+                | "schedule" | "propose_memory" | "select_workspace"),
             ) => a,
             _ => {
                 j.audit
@@ -387,6 +452,16 @@ impl Account {
                 "at":now(),"usage":used}),
             );
             return Err("Keep private memory separate from other actions.".into());
+        }
+        // A project handle attached to a final answer is not a valid choice
+        // and provides no evidence of a read. Keep the original task open.
+        if action == "answer"
+            && j.choosing_workspace()
+            && d["workspace_id"].as_str().is_some_and(|v| !v.is_empty())
+        {
+            j.audit
+                .push(json!({"action":"mixed_workspace_answer","at":now(),"usage":used}));
+            return self.select_workspace(j, &Value::Null);
         }
         // Never invent recipients or send an incomplete delegation.
         if matches!(j.phase, Phase::Decide | Phase::Review)
@@ -426,6 +501,7 @@ impl Account {
             return Ok(());
         }
         match action {
+            "select_workspace" => self.select_workspace(j, d)?,
             "repository_review" => self.start_repository(j, d, tools)?,
             "continue" => {
                 self.progress(j, text, !text.trim().is_empty());

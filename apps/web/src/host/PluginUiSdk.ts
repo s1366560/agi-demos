@@ -41,6 +41,7 @@ export function createPluginUiSdk(
     sources?: import('@/plugins/packages/uiServices').ScopeSources;
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
+    notices?: import('./notifications/store').NotificationStore;
     onSettingsUpdated?: () => void;
   },
 ): PluginUiSdk {
@@ -198,6 +199,7 @@ export function createPluginUiSdk(
       ...ui,
       navigate: view => { if (!lifetime.signal.aborted) opts.navigate(view); },
       notify: message => { if (!lifetime.signal.aborted) opts.notify(message); },
+      ...opts.notices?.connect(pluginId, lifetime.signal),
     },
     auth: {
       getPrincipal: () => lifetime.signal.aborted ? null : opts.getPrincipal(),

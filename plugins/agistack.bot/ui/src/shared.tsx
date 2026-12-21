@@ -2,10 +2,28 @@ import { useEffect, useRef } from 'react';
 import { Bot, Users, X } from 'lucide-react';
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
-import { stateKey, useBotI18n } from './i18n';
+import { lookupBotMessage, stateKey, useBotI18n, type BotTranslate } from './i18n';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotState } from '@agistack/bot-contracts/generated/BotState';
+
+export function formatWorkspace(directory: string, bt: BotTranslate) {
+  return directory === '.' ? bt('bot.workspace.defaultWorkspace') : directory;
+}
+
+export function useCopy() {
+  const { locale } = useI18n();
+  return (zh: string, en: string) => (locale === 'zh-CN' ? zh : en);
+}
+
+export function workspaceLabel(directory: string, copy: ReturnType<typeof useCopy>) {
+  return directory === '.'
+    ? copy(
+        lookupBotMessage('zh-CN', 'bot.workspace.defaultWorkspace'),
+        lookupBotMessage('en', 'bot.workspace.defaultWorkspace'),
+      )
+    : directory;
+}
 
 export function StateLabel({ state }: { state: BotState }) {
   const { bt } = useBotI18n();

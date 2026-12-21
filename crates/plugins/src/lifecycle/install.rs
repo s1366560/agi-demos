@@ -1,10 +1,12 @@
 //! Serialized FIFO install, update, uninstall, staging, and atomic rollback
 //! routines for [`PluginManager`].
 
+mod approval;
 mod intent;
 mod missing;
 mod parallel;
 mod session_approval;
+mod updates;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, Task
 
 #[derive(Default)]
 struct UpdateExecutionOptions {
+    approval: Option<approval::Approval>,
     expected_release: Option<u64>,
     session_document_migration: Option<String>,
     ui_module_migration: Option<String>,
@@ -111,137 +114,6 @@ impl PluginManager {
                 .await
             },
         )
-    }
-
-    pub fn enqueue_update(self: &Arc<Self>, plugin_id: &str) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_update_with_request(plugin_id, PluginUpdateRequest::default())
-    }
-
-    pub fn enqueue_update_with_request(
-        self: &Arc<Self>,
-        plugin_id: &str,
-        update_req: PluginUpdateRequest,
-    ) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_reviewed_update(plugin_id, update_req, None)
-    }
-
-    pub fn enqueue_update_with_review(
-        self: &Arc<Self>,
-        plugin_id: &str,
-        update_req: PluginUpdateRequest,
-        session_document_migration: Option<String>,
-        ui_module_migration: Option<String>,
-    ) -> Result<PluginTaskSnapshot, String> {
-        session_approval::validate(
-            &session_document_migration,
-            &ui_module_migration,
-            &update_req.expected_sha256,
-        )?;
-        if self.external_plugins_disabled() {
-            return Err("external plugins disabled".into());
-        }
-        let pid = plugin_id.trim().to_string();
-        if !self
-            .packages
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(&pid))
-        {
-            return Err(format!("plugin '{pid}' is not a disk-installed package"));
-        }
-        let source = self
-            .ledger
-            .read()
-            .ok()
-            .and_then(|l| l.packages.get(&pid).map(|r| r.source.clone()))
-            .unwrap_or_else(|| pid.clone());
-        let preferred_index_id = source.strip_prefix("market:").map(str::to_owned);
-        let target_ver = update_req
-            .target_version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let spec = if let Some(local) = update_req.local_spec {
-            let (id, version) = self
-                .market()
-                .local_selection(&local, update_req.expected_sha256.as_deref())?;
-            if id != pid || target_ver.is_some_and(|v| v != version) {
-                return Err("local market update target does not match selected release".into());
-            }
-            local
-        } else if preferred_index_id.as_deref() == Some(LOCAL_INDEX_ID) {
-            return Err("select and inspect a release in the local market before updating".into());
-        } else if let Some(ver) = target_ver {
-            format!("{pid}@{ver}")
-        } else if let Some(local) = source.strip_prefix("local:") {
-            local.to_string()
-        } else if let Some(url) = source.strip_prefix("url:") {
-            url.to_string()
-        } else {
-            pid.clone()
-        };
-        let mgr = Arc::clone(self);
-        let expected_sha256 = update_req.expected_sha256.clone();
-        let req = PluginInstallRequest {
-            spec: spec.clone(),
-            allow_incompatible: update_req.allow_incompatible,
-            accept_risk: update_req.accept_risk,
-            risk_reason: update_req.risk_reason,
-        };
-        let options = UpdateExecutionOptions {
-            session_document_migration,
-            ui_module_migration,
-            preferred_index_id,
-            allow_downgrade: update_req.allow_downgrade,
-            force: update_req.force,
-            ..Default::default()
-        };
-        self.tasks.enqueue(
-            PluginTaskKind::Update,
-            pid.clone(),
-            spec.clone(),
-            move |ctx| async move {
-                mgr.execute_install_task(
-                    ctx,
-                    req,
-                    &spec,
-                    agipkg::InstallBinding {
-                        expected_sha256: expected_sha256.as_deref(),
-                        update_id: Some(&pid),
-                    },
-                    options,
-                )
-                .await
-            },
-        )
-    }
-
-    /// Queue updates for all (or a selected subset of) installed plugins that have
-    /// newer versions available in enabled market indexes.
-    pub async fn enqueue_batch_update(
-        self: &Arc<Self>,
-        plugin_ids: Option<Vec<String>>,
-    ) -> Result<Vec<PluginTaskSnapshot>, String> {
-        let candidates = self.check_updates(false).await;
-        let filter: Option<std::collections::BTreeSet<String>> =
-            plugin_ids.map(|ids| ids.into_iter().map(|s| s.trim().to_owned()).collect());
-        let mut tasks = Vec::new();
-        for cand in candidates {
-            if let Some(allowed) = &filter {
-                if !allowed.contains(&cand.plugin_id) {
-                    continue;
-                }
-            }
-            let task = self.enqueue_update_with_request(
-                &cand.plugin_id,
-                PluginUpdateRequest {
-                    target_version: Some(cand.latest_version),
-                    ..PluginUpdateRequest::default()
-                },
-            )?;
-            tasks.push(task);
-        }
-        Ok(tasks)
     }
 
     pub fn enqueue_uninstall(
@@ -359,14 +231,22 @@ impl PluginManager {
                     .await?
             }
         } {
-            ctx.report(
-                18,
-                "downloading",
-                Some("Downloading remote plugin archive".into()),
-            );
             ctx.check_cancelled()?;
-            let archive_bytes =
-                download_remote_archive(&remote.url, remote.expected_sha256.as_deref()).await?;
+            let archive_bytes = match options
+                .approval
+                .as_ref()
+                .and_then(|_| self.reviewed_archives.take(&remote))
+            {
+                Some(bytes) => bytes,
+                None => {
+                    ctx.report(
+                        18,
+                        "downloading",
+                        Some("Downloading remote plugin archive".into()),
+                    );
+                    download_remote_archive(&remote.url, remote.expected_sha256.as_deref()).await?
+                }
+            };
             ctx.report(
                 24,
                 "extracting",
@@ -400,6 +280,11 @@ impl PluginManager {
         };
         let result = self.finalize_staged_install(&ctx, &staging_dir, meta).await;
         staging_guard.cleanup_now();
+        if result.is_ok() {
+            if let Some(approval) = &options.approval {
+                approval.committed();
+            }
+        }
         result
     }
 
@@ -464,7 +349,9 @@ impl PluginManager {
         } else {
             Some(super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?)
         };
-        let serial = self.lock_profile().await?;
+        let serial = self
+            .lock_install_profile(binding.update_id.is_some())
+            .await?;
         ctx.check_cancelled()?;
         if let Some(state) = &guard {
             state.revalidate()?;
@@ -501,8 +388,11 @@ impl PluginManager {
         self.prevent_downgrade(&manifest.id, &trust)?;
 
         self.check_release_transition(&manifest, options.expected_release)?;
-        let approved =
-            self.verify_migrations(&manifest, &trust, binding.expected_sha256, options)?;
+        let approved = if let Some(approval) = &options.approval {
+            self.verify_approval(&manifest, &trust, binding.expected_sha256, approval)?
+        } else {
+            self.verify_migrations(&manifest, &trust, binding.expected_sha256, options)?
+        };
         if compute_dir_sha256(staging_dir)? != sha256 {
             return Err("package changed while awaiting checkpoint".into());
         }
@@ -581,6 +471,11 @@ impl PluginManager {
                 sha256,
                 staging_dir,
                 intent,
+                approved: if options.approval.is_some() {
+                    &approved
+                } else {
+                    &[]
+                },
                 package_binding,
             };
             let publication = Box::pin(self.install_parallel(ctx, tx, pending)).await;
@@ -671,11 +566,8 @@ impl PluginManager {
                     } else {
                         self.kernel.permissions().revoke_plugin_grants(&manifest.id);
                     }
-                    let mut ledger = self
-                        .ledger
-                        .write()
-                        .map_err(|_| "package ledger unavailable")?;
-                    let mut next = ledger.clone();
+                    let mut publication = self.lock_install_publication()?;
+                    let mut next = publication.ledger.clone();
                     let now = Utc::now().timestamp_millis();
                     let previous_entry = next.packages.get(&manifest.id);
                     let installed_at_ms = previous_entry.map(|r| r.installed_at_ms).unwrap_or(now);
@@ -699,47 +591,41 @@ impl PluginManager {
                             package_trust: Some(trust),
                         },
                     );
-                    if let Err(error) = self.publish_install_patch(tx, &next) {
+                    if let Err(error) = publication.publish(tx, next) {
                         if error == crate::config::commit::RECOVERY_PENDING {
-                            ledger.save(&self.ledger_path)?;
+                            publication.ledger.save(&self.ledger_path)?;
                         }
                         return Err(error);
                     }
-                    *ledger = next;
-                    Ok::<_, String>(candidate)
+                    publication.packages.insert(manifest.id.clone(), candidate);
+                    Ok::<_, String>(())
                 }
                 .await;
-                let pkg_state = match activation {
-                    Ok(installed) => installed,
-                    Err(error) => {
-                        if self.runtime().plugin_registry().is_active(&manifest.id) {
-                            self.kernel
-                                .unload_plugin(&manifest.id, true)
-                                .await
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        if target_dir.exists() {
-                            std::fs::remove_dir_all(&target_dir)
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        if had_previous {
-                            std::fs::rename(&backup_dir, &target_dir)
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        change.rollback().await;
-                        if error != crate::config::commit::RECOVERY_PENDING {
-                            quiescence.restored();
-                        }
-                        return Err(format!("mount failed (rolled back cleanly): {error}"));
+                if let Err(error) = activation {
+                    if self.runtime().plugin_registry().is_active(&manifest.id) {
+                        self.kernel
+                            .unload_plugin(&manifest.id, true)
+                            .await
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
                     }
-                };
+                    if target_dir.exists() {
+                        std::fs::remove_dir_all(&target_dir)
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+                    }
+                    if had_previous {
+                        std::fs::rename(&backup_dir, &target_dir)
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+                    }
+                    change.rollback().await;
+                    if error != crate::config::commit::RECOVERY_PENDING {
+                        quiescence.restored();
+                    }
+                    return Err(format!("mount failed (rolled back cleanly): {error}"));
+                }
                 if had_previous {
                     TempDirCleanup::new(backup_dir).cleanup_now();
                 }
 
-                if let Ok(mut guard) = self.packages.write() {
-                    guard.insert(manifest.id.clone(), pkg_state);
-                }
                 self.artifact_cache.invalidate_plugin(&manifest.id);
                 let needs_restart = intent.enabled && manifest.assets.patch_file.is_some();
                 if needs_restart {

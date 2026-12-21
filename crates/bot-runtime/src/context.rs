@@ -418,6 +418,22 @@ impl Account {
             "updates":updates,"history":required_history,"active_tasks":[],"targets":targets,"tools":tools,
             "review":j.phase==Phase::Review,"observe":observe,"routine":j.task.routine_id.is_some(),
             "output":"Call bot_decide exactly once."});
+        if !recovery && !observe && !personal {
+            if j.autonomous() {
+                restrict_collaboration(&mut tool, &targets);
+                if !targets.is_empty()
+                    && tools
+                        .iter()
+                        .any(|t| matches!(t["name"].as_str(), Some("write" | "edit" | "patch")))
+                {
+                    system.push_str("\nVerify simple file changes using your own read-back. Never delegate a completed write for verification. For an independent review, share only a read-only objective and the permitted inputs.");
+                }
+            }
+            j.offer_workspace(&mut ctx, &mut system, &mut tool);
+            if targets.iter().any(|t| t["target"] == "agent:default") {
+                system.push_str("\nDelegate to agent:default for session-based client capabilities such as web tools, computer use, skills, memory, retrieval, subagents and workflows. Select the workspace first for project work. Use only currently authorized capabilities. Only real receipts establish availability and results.");
+            }
+        }
         if recovery {
             ctx["targets"] = json!([]);
             ctx["review"] = json!(true);
@@ -499,6 +515,18 @@ impl Account {
             return Err(meter.block(fixed, j.task.tokens));
         }
         let presentation = pages.pack(&mut ctx, &meter, fixed, j)?;
+        if presentation.pending() == 0 && ctx.get("evidence_policy").is_some() {
+            // The model cannot request a page that was already shown in full.
+            let props = &mut tool["parameters"]["properties"];
+            if let Some(actions) = props["action"]["enum"].as_array_mut() {
+                actions.retain(|v| v != "read_evidence");
+            }
+            if let Some(fields) = props.as_object_mut() {
+                fields.remove("evidence_id");
+                fields.remove("evidence_offset");
+            }
+            overhead = meter.overhead(&system, &tool);
+        }
         // Optional data is added in whole records only. Keep the most recent
         // records in chronological order. Never split UTF-8 or a JSON document.
         let optional_limit = meter
@@ -639,6 +667,31 @@ impl Account {
         self.prepare_context(j, tools, reference.into(), vec![])
             .map(|v| v.payload)
             .unwrap_or(Value::Null)
+    }
+}
+
+// Only expose actions supported by the current task's live collaborators.
+// The runtime independently rechecks membership when applying the proposal.
+fn restrict_collaboration(tool: &mut Value, targets: &[Value]) {
+    let props = &mut tool["parameters"]["properties"];
+    let has_bot = targets
+        .iter()
+        .any(|t| t["target"].as_str().is_some_and(|s| s.starts_with("bot:")));
+    if let Some(actions) = props["action"]["enum"].as_array_mut() {
+        actions.retain(|v| match v.as_str() {
+            Some("message") => has_bot,
+            Some("delegate") => !targets.is_empty(),
+            _ => true,
+        });
+    }
+    if targets.is_empty() {
+        if let Some(fields) = props.as_object_mut() {
+            fields.remove("assignments");
+            fields.remove("report_first");
+        }
+    } else if let Some(assignments) = props.get_mut("assignments") {
+        assignments["items"]["properties"]["target"]["enum"] =
+            Value::Array(targets.iter().map(|t| t["target"].clone()).collect());
     }
 }
 

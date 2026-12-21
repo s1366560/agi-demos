@@ -5,7 +5,7 @@ import { ModelSettings, useModelSummary } from './ModelSettings';
 import { PrivateMemory } from './PrivateMemory';
 import { Purpose } from './Purpose';
 import { changedEndpoints, updateAccess } from './AcpAccess';
-import { Permissions, moveWorkspace } from './Permissions';
+import { Autonomy, Permissions, moveWorkspace } from './Permissions';
 import { Connections } from './Connections';
 import { Advanced, Skills, type SkillDraft } from './BotFields';
 import { BotConflict, BotReview, needsReview, type Verification } from './BotReview';
@@ -107,6 +107,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
   const [catalogError, setCatalogError] = useState('');
   const model = useModelSummary(value, catalog?.models);
   const create = bt('bot.workspace.createBot');
+  const copyPolicy = bt('bot.editor.copyPolicy');
   const saveLabel = value.id ? bt('bot.common.save') : create;
   const sections: [BotSection, string][] = [
     ['general', bt('bot.editor.sectionGeneral')],
@@ -229,7 +230,8 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
 
   if (confirm && confirm !== 'access') return <Modal title={bt('bot.editor.unsavedTitle')} close={dismiss}>
     <div className="bot-form">
-      {confirm === 'duplicate' ? bt('bot.editor.duplicateConfirm') : bt('bot.editor.discardConfirm')}
+      {confirm === 'duplicate' ? <>{bt('bot.editor.duplicateConfirm')} <p>{copyPolicy}</p></>
+        : bt('bot.editor.discardConfirm')}
     </div>
     <footer className="bot-row">
       <button autoFocus className="btn" onClick={dismiss}>{bt('bot.editor.backToEditing')}</button>
@@ -268,6 +270,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
             placeholder={bt('bot.editor.purposeQuickPlaceholder')}
             onChange={e => patch({ description: e.target.value })} />
         </label>
+        <Autonomy value={value} change={patch} />
         <p>{bt('bot.editor.quickHint')}</p>
       </div>
       {feedback}
@@ -289,8 +292,9 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
         {catalogError && <p role="alert">{catalogError}</p>}
         {section === 'general' && <>
           {identity}
+          {!value.id && <Autonomy value={value} change={patch} />}
           <small className="bot-text">{model}</small>
-          <Purpose key={JSON.stringify([value.provider, value.model, value.reasoning])}
+          <Purpose key={JSON.stringify([value.id, value.provider, value.model, value.reasoning])}
             value={value} patch={patch} suggest={client.suggest} recommend={setSuggested} />
           <label>{bt('bot.editor.role')}<input className="text-input" aria-describedby={roleHint}
             value={value.role} onChange={e => patch({ role: e.target.value })} /></label>
@@ -326,6 +330,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
               {bt('bot.conversation.readOnlyForRequest')}</button>
           </div>}
         {section === 'connections' && <Connections value={value} catalog={catalog} patch={patch} bots={bots}
+          permissions={() => show('permissions')}
           moved={!!base.id && base.workspace !== value.workspace} suggested={suggested} />}
         {section === 'memory' && <>
           <Skills skills={value.skills} update={skills => patch({ skills })} draft={skill} setDraft={setSkill} />
@@ -346,7 +351,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
     {feedback}
     <footer className="bot-row">
       {value.id && <button className="btn ghost" onClick={() => dirty ? prompt('duplicate') : duplicate()} disabled={saving || !!verify}
-        title={bt('bot.editor.duplicateTitle')}>
+        title={copyPolicy}>
         <Copy size={14} />{bt('bot.editor.duplicate')}</button>}
       <button className="btn ghost" disabled={saving} onClick={dismiss}>{bt('bot.common.cancel')}</button>
       <button className="btn primary" disabled={saveDisabled} onClick={() => void save()}>

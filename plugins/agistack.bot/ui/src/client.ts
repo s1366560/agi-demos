@@ -2,6 +2,8 @@ import { checkpointHintKeys } from './budget';
 import { lookupBotMessage } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { botNotices } from './botNotices';
+import { acknowledgedControl, useControlReceipts } from './useControlReceipts';
 import { useRecoveryStore } from './recovery';
 import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureInfo';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
@@ -26,7 +28,7 @@ export function draftBot(): BotDefinition {
   return {
     id: '', version: 0, name: '', avatar: '', description: '', role: '', instructions: '', greeting: '',
     provider: '', model: '', reasoning: '', context_tokens: 16000, memory: '', skills: [],
-    workspace: '', approval_mode: 'ask_before_action', tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], concurrency: 3,
+    autonomous: true, workspace: '', approval_mode: 'ask_before_action', tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], concurrency: 3,
     max_depth: 3, timeout_seconds: 0, token_budget: 0, disabled: false, archived: false, introduce: true, muted: false,
   };
 }
@@ -348,29 +350,24 @@ export function useBotClient(sdk: PluginUiSdk) {
     return receipt;
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    void controlStore.load().then(async ({operations}) => {
-      for (const op of operations) {
-        if (!active || op.kind !== 'control') continue;
-        try {
-          const receipt = await operation(op.id);
-          if (!active) return;
-          if (receipt.status !== 'not_found') void refresh();
-          else setError(lookupBotMessage(sdk.scope.getSnapshot().locale, 'bot.error.controlNotAck'));
-          await controlStore.forget(op.id);
-        } catch { /* Never repost a decision after reconnect. */ }
-      }
-    });
-    return () => { active = false; };
-  }, [controlStore, operation, refresh, reconnected, sdk]);
+  const notices = botNotices(sdk);
+  const { mark, inFlight, count, checkControls, missing, setMissing } = useControlReceipts(
+    controlStore, operation, refresh, reconnected, notices,
+  );
 
   const control = useCallback(async (request: BotControl) => {
-    const read = request.action === 'read';
+    const read = request.action === 'read' || request.action === 'read_activity';
     const id = read ? undefined : request.operation_id ?? crypto.randomUUID();
     if (id) {
       setError('');
-      if (!await controlStore.remember({ kind: 'control', id })) return false;
+      inFlight.current.add(id);
+      if (!await controlStore.remember({ kind: 'control', id })) {
+        inFlight.current.delete(id);
+        const locale = sdk.scope?.getSnapshot().locale
+          ?? (typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'en');
+        setError(lookupBotMessage(locale, 'bot.error.localSaveFailed'));
+        return false;
+      }
     }
     try {
       await post('/control', { ...request, operation_id: id });
@@ -380,10 +377,17 @@ export function useBotClient(sdk: PluginUiSdk) {
       if (id && ![400, 401, 403, 409].includes(statusOf(e))) {
         try {
           const receipt = await operation(id);
+          if (acknowledgedControl(receipt)) {
+            await controlStore.forget(id);
+            void refresh();
+            return true;
+          }
+          if (receipt.status !== 'not_found') { mark(id, true); return false; }
           await controlStore.forget(id);
-          if (receipt.status !== 'not_found') { void refresh(); return true; }
+          setMissing(true);
+          return false;
         } catch {
-          setError(lookupBotMessage(sdk.scope.getSnapshot().locale, 'bot.error.noReceipt'));
+          mark(id, true);
           return false;
         }
       }
@@ -391,16 +395,22 @@ export function useBotClient(sdk: PluginUiSdk) {
         await controlStore.forget(id);
         if (statusOf(e) === 409) void refresh(true);
         setError(errorText(e));
+      } else if (request.action === 'read_activity') {
+        if (statusOf(e) === 409) void refresh(true);
+        setError(errorText(e));
       }
       return false;
+    } finally {
+      if (id) inFlight.current.delete(id);
     }
-  }, [post, operation, refresh, controlStore, sdk]);
+  }, [post, operation, refresh, controlStore, inFlight, mark, setMissing, sdk]);
 
   const page = useCallback((query: string, before?: number, signal?: AbortSignal) => {
     const path = query + (before == null ? '' : '&before=' + before);
     return http.current.fetch<BotEnvelope[]>(path, { signal, cache: 'no-store' });
   }, []);
   return {
+    notices, checkControls, unchecked:count, missing, setMissing,
     page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),

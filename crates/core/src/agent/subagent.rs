@@ -321,8 +321,7 @@ impl SubagentTree {
         }
     }
 
-    /// Transition a managed child to `Settled` or `Failed` (releasing its active
-    /// capacity slot) without mutating a parent `&mut SessionLog` directly.
+    /// Release the active slot for a pause, failure, or confirmed completion.
     pub fn settle_detached(
         &mut self,
         target_path: &str,
@@ -336,7 +335,9 @@ impl SubagentTree {
             .records
             .get_mut(target_path)
             .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
-        rec.status = if failed {
+        rec.status = if SubagentSettledEvent::is_pause(&stop_reason) {
+            SubagentStatus::AwaitingHuman
+        } else if failed {
             SubagentStatus::Failed
         } else {
             SubagentStatus::Settled
@@ -390,9 +391,9 @@ impl SubagentTree {
             let rec = self.records.get(req.target_path).ok_or_else(|| {
                 CoreError::Plan(format!("unknown subagent path: {}", req.target_path))
             })?;
-            if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
+            if !rec.status.can_execute() {
                 return Err(CoreError::Plan(format!(
-                    "cannot execute terminal subagent: {}",
+                    "cannot execute paused or terminal subagent: {}",
                     req.target_path
                 )));
             }
@@ -503,10 +504,10 @@ impl SubagentTree {
                 .await
             {
                 Ok(res) => {
-                    let failed = matches!(
-                        res.reason,
-                        TurnEndReason::Error | TurnEndReason::Refusal | TurnEndReason::Aborted
-                    );
+                    let failed = res.reason != TurnEndReason::Completed;
+                    if res.reason == TurnEndReason::AwaitingHuman {
+                        return self.settle_detached(req.target_path, "", "awaiting_human", false);
+                    }
                     let summary = res
                         .final_text
                         .unwrap_or_else(|| format!("subagent {} finished", req.target_path));
@@ -634,9 +635,9 @@ impl SubagentTree {
             .records
             .get_mut(slash_path)
             .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {slash_path}")))?;
-        if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
+        if !rec.status.can_execute() {
             return Err(CoreError::Plan(format!(
-                "cannot mark terminal subagent idle: {slash_path}"
+                "cannot mark paused or terminal subagent idle: {slash_path}"
             )));
         }
         rec.status = SubagentStatus::Idle;
@@ -658,9 +659,9 @@ impl SubagentTree {
                 .records
                 .get(target_path)
                 .ok_or_else(|| CoreError::Plan(format!("unknown subagent path: {target_path}")))?;
-            if matches!(rec.status, SubagentStatus::Settled | SubagentStatus::Failed) {
+            if !rec.status.can_execute() {
                 return Err(CoreError::Plan(format!(
-                    "cannot message settled subagent: {target_path}"
+                    "cannot message paused or terminal subagent: {target_path}"
                 )));
             }
             rec.status == SubagentStatus::Idle
@@ -710,6 +711,9 @@ impl SubagentTree {
         }
         let settled =
             self.settle_detached(req.target_path, req.summary, req.stop_reason, req.failed)?;
+        if settled.waiting() {
+            return Ok(settled);
+        }
         enqueue_session_input(
             parent,
             InboxTarget::NextTurn,

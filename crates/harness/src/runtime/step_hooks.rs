@@ -1,7 +1,8 @@
 //! Per-step dynamic EventBus `ToolStepProvider` (`DynamicEventBusToolStepProvider`),
 //! delegating `DynamicCompositeToolHost`, and `BroadcastLoopHook`.
 
-use std::collections::BTreeMap;
+use agistack_skills_rules_contracts::{SKILL_INVOCATION_PRODUCER, SKILL_TOOL};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -15,7 +16,8 @@ use agistack_core::agent::projections::{
 };
 use agistack_core::agent::ptc::{record_ptc_dispatches, PtcRuntimePort};
 use agistack_core::agent::session::{
-    InboxTarget, QueuedInput, SessionEventPayload, SessionLog, SessionPersistencePort,
+    InboxTarget, MessageSource, QueuedInput, SessionEventPayload, SessionLog,
+    SessionPersistencePort, SessionWorkspaceBinding,
 };
 use agistack_core::agent::spill::SpillStorePort;
 use agistack_core::agent::tool_pipeline::{ToolExecutionPipeline, ToolRiskMetadata, ToolStep};
@@ -28,7 +30,7 @@ use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::attachments::SessionQueryTools;
 use crate::composite_tools::CompositeToolHost;
-use crate::event_bridge::EventBusToolHost;
+use crate::event_bridge::{with_binding, EventBusToolHost};
 use crate::event_contracts::TOPIC_AGENT_PRE_STEP;
 use crate::fs_observation::FsObservationPolicy;
 use crate::runtime::actor_registry::{InboxSyncState, SessionInbox};
@@ -39,6 +41,126 @@ use crate::runtime::durable_inbox::{
 use crate::runtime::prompt_assembler::SystemPromptAssembler;
 use crate::runtime_types::HarnessEvent;
 use crate::subagent_tools::CoordinationTools;
+
+#[derive(Debug, Default)]
+struct SessionSkillState {
+    injected_history: BTreeMap<String, Value>,
+    active_skills: Vec<String>,
+    active_skills_compacted: Vec<String>,
+    all_activated_skills: Vec<String>,
+}
+
+fn collect_session_skill_state(session: &SessionLog) -> SessionSkillState {
+    let mut skill_call_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut all_activated: BTreeSet<String> = BTreeSet::new();
+
+    for ev in session.iter_events() {
+        match &ev.payload {
+            SessionEventPayload::AssistantMessage { tool_calls, .. } => {
+                for call in tool_calls {
+                    if call.name == SKILL_TOOL {
+                        if let Ok(args) = serde_json::from_str::<Value>(&call.raw_arguments) {
+                            if let Some(name) = args
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                skill_call_names.insert(call.call_id.clone(), name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            SessionEventPayload::ToolResult {
+                call_id,
+                is_error: false,
+                ..
+            } => {
+                if let Some(name) = skill_call_names.get(call_id) {
+                    all_activated.insert(name.clone());
+                }
+            }
+            SessionEventPayload::UserMessage {
+                source:
+                    MessageSource::Injected {
+                        producer, metadata, ..
+                    },
+                ..
+            } if producer == SKILL_INVOCATION_PRODUCER => {
+                if let Some(name) = metadata
+                    .as_ref()
+                    .and_then(|m| m.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    all_activated.insert(name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut injected_history = BTreeMap::new();
+    let mut surface_active: BTreeSet<String> = BTreeSet::new();
+    for &seq in session.surface().nodes() {
+        let Some(ev) = session.event(seq) else {
+            continue;
+        };
+        match &ev.payload {
+            SessionEventPayload::UserMessage {
+                source:
+                    MessageSource::Injected {
+                        producer,
+                        form,
+                        metadata,
+                    },
+                ..
+            } => {
+                if producer == SKILL_INVOCATION_PRODUCER {
+                    if let Some(name) = metadata
+                        .as_ref()
+                        .and_then(|m| m.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        surface_active.insert(name.to_string());
+                    }
+                }
+                injected_history.insert(
+                    producer.clone(),
+                    json!({
+                        "seq": seq,
+                        "form": form,
+                        "metadata": metadata,
+                    }),
+                );
+            }
+            SessionEventPayload::ToolResult {
+                call_id,
+                is_error: false,
+                ..
+            } => {
+                if let Some(name) = skill_call_names.get(call_id) {
+                    surface_active.insert(name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let active_skills_compacted = all_activated.difference(&surface_active).cloned().collect();
+    let active_skills = surface_active.into_iter().collect();
+    let all_activated_skills = all_activated.into_iter().collect();
+    SessionSkillState {
+        injected_history,
+        active_skills,
+        active_skills_compacted,
+        all_activated_skills,
+    }
+}
 
 /// Delegating [`ToolHost`] wrapping the current step's freshly discovered
 /// `Arc<CompositeToolHost>` so per-step EventBus tool catalog changes take effect
@@ -157,7 +279,7 @@ pub(crate) struct DynamicEventBusToolStepProvider {
     pub tool_principal: PrincipalContext,
     pub effective_workspace_root: Option<String>,
     pub workspace_snapshot: Option<String>,
-    pub workspace_binding: Option<Arc<agistack_core::agent::session::SessionWorkspaceBinding>>,
+    pub workspace_binding: Option<Arc<SessionWorkspaceBinding>>,
     pub can_spawn_subagents: bool,
     pub allowed_patterns: Vec<String>,
     pub concurrency_safe_tools: Vec<String>,
@@ -192,12 +314,14 @@ impl DynamicEventBusToolStepProvider {
 
         let mut event_host_arc = None;
         if let Some(bus) = &self.event_bus {
-            let eb = EventBusToolHost::discover_with_spawn_allowed(
+            let skill_state = collect_session_skill_state(session);
+            let eb = Box::pin(EventBusToolHost::discover_for_step(
                 &self.session_id,
                 bus.clone(),
                 self.tool_principal.clone(),
                 self.can_spawn_subagents,
-            )
+                &skill_state.all_activated_skills,
+            ))
             .await
             .with_workspace_root(self.effective_workspace_root.clone())
             .with_workspace_snapshot(self.workspace_snapshot.clone())
@@ -298,11 +422,23 @@ impl ToolStepProvider for DynamicEventBusToolStepProvider {
     }
 }
 
+/// Workspace and preset skill-policy metadata passed into `TOPIC_AGENT_PRE_STEP`.
+#[derive(Clone, Default)]
+pub(crate) struct PreStepContext {
+    pub workspace_root: Option<String>,
+    pub workspace_snapshot: Option<String>,
+    pub workspace_binding: Option<Arc<SessionWorkspaceBinding>>,
+    pub preset_id: String,
+    pub allowed_skills: Vec<String>,
+    pub excluded_skills: Vec<String>,
+}
+
 pub(crate) struct BroadcastLoopHook {
     pub fs_effects: FsObservationPolicy,
     pub session_id: String,
     pub tenant_id: Option<String>,
     pub tool_principal: PrincipalContext,
+    pub pre_step_ctx: PreStepContext,
     pub tx: broadcast::Sender<HarnessEvent>,
     pub journal: SyncedSessionJournal,
     pub broadcasted_len: Arc<AtomicUsize>,
@@ -390,7 +526,7 @@ impl LoopHookPort for BroadcastLoopHook {
 
     async fn on_pre_step(
         &self,
-        _session: &SessionLog,
+        session: &SessionLog,
         turn: u32,
         step: u32,
         batch: &[QueuedInput],
@@ -402,27 +538,44 @@ impl LoopHookPort for BroadcastLoopHook {
         if !bus.has_interceptors(TOPIC_AGENT_PRE_STEP) {
             return Ok(PreStepAdmission::enter());
         }
-        let payload = json!({
+        let skill_state = collect_session_skill_state(session);
+        let mut payload = json!({
             "session_id": self.session_id,
             "turn": turn,
             "step": step,
             "messages": batch,
             "tool_names": tool_step.tool_names(),
+            "preset_id": self.pre_step_ctx.preset_id,
+            "allowed_skills": self.pre_step_ctx.allowed_skills,
+            "excluded_skills": self.pre_step_ctx.excluded_skills,
+            "injected_history": skill_state.injected_history,
+            "active_skills": skill_state.active_skills,
+            "active_skills_compacted": skill_state.active_skills_compacted,
             "reject": false,
             "starts_series": false,
         });
-        let res = bus
-            .run_intercept(
-                EventEnvelope::new(
-                    TOPIC_AGENT_PRE_STEP,
-                    agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
-                    &self.tool_principal,
-                    payload,
-                ),
-                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
-            )
-            .await
-            .map_err(|e| CoreError::Harness(format!("pre_step intercept failed: {e}")))?;
+        if let Some(root) = &self.pre_step_ctx.workspace_root {
+            payload["workspace_root"] = json!(root);
+        }
+        if let Some(digest) = &self.pre_step_ctx.workspace_snapshot {
+            payload["workspace_snapshot"] = json!(digest);
+        }
+        let intercept = bus.run_intercept(
+            EventEnvelope::new(
+                TOPIC_AGENT_PRE_STEP,
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                &self.tool_principal,
+                payload,
+            ),
+            Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+        );
+        let res = with_binding(
+            &self.session_id,
+            self.pre_step_ctx.workspace_binding.as_ref(),
+            intercept,
+        )
+        .await
+        .map_err(|e| CoreError::Harness(format!("pre_step intercept failed: {e}")))?;
 
         if res.get("reject").and_then(Value::as_bool).unwrap_or(false) {
             let reason = res

@@ -45,6 +45,7 @@ pub(super) async fn resolve<P: WorkspaceFolderPort>(
                 return Err((400, "duplicate workspace folder".into()));
             }
             P::mounted(source).map_err(|e| (403, e))?;
+            P::mounted(target).map_err(|e| (403, e))?;
             if source != target && folder.branch.is_none() && folder.head.is_none() {
                 return Err((400, "select a worktree branch or detached HEAD".into()));
             }
@@ -90,4 +91,32 @@ pub(crate) async fn selection_roots<P: WorkspaceFolderPort>(
         .into_iter()
         .map(|f| PathBuf::from(f.path))
         .collect())
+}
+
+/// A task pins one repository checkout, not the global UI's current profile.
+/// Resolve the original source membership and checkout at the latest revision.
+pub(crate) async fn bot_snapshot<P: WorkspaceFolderPort>(
+    state: &Arc<RwLock<WorkspaceRegistryState<P>>>,
+    binding: Option<&serde_json::Value>,
+) -> agistack_plugin_sdk::native::RuntimeResult<serde_json::Value> {
+    use agistack_plugin_sdk::native::RuntimeError;
+    use serde_json::json;
+    let stale = || RuntimeError::Other("Bot workspace unavailable or changed".into());
+    if let Some(input) = binding {
+        let mut selected: SessionWorkspaceBindingDto =
+            serde_json::from_value(input.clone()).map_err(|_| stale())?;
+        selected.revision = state.read().map_err(|_| stale())?.revision();
+        let checked = resolve(state, selected).await.map_err(|_| stale())?;
+        let id = crate::registry::bot::checkout_id(&checked).ok_or_else(stale)?;
+        return Ok(json!({"id":id, "binding":checked}));
+    }
+    let snapshot = state.read().map_err(|_| stale())?.clone();
+    let revision = snapshot.revision();
+    let candidates = tokio::task::spawn_blocking(move || snapshot.bot_choices())
+        .await
+        .map_err(|_| stale())?;
+    if state.read().map_err(|_| stale())?.revision() != revision {
+        return Err(stale());
+    }
+    Ok(candidates)
 }

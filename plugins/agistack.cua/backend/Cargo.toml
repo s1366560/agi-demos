@@ -17,6 +17,7 @@ in-host = [
     "dep:agistack-core",
     "dep:agistack-cua-contracts",
     "dep:agistack-ptc-wasm",
+    "dep:agistack-skills-rules-contracts",
     "dep:async-trait",
     "dep:base64",
     "dep:image",
@@ -31,6 +32,7 @@ agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = t
 agistack-cua-contracts = { version = "0.2.0", path = "../contracts", optional = true }
 agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
 agistack-ptc-wasm = { version = "0.2.0", path = "../../../crates/ptc-wasm", optional = true }
+agistack-skills-rules-contracts = { version = "0.2.0", path = "../../agistack.skills-rules/contracts", optional = true }
 async-trait = { version = "0.1", optional = true }
 base64 = { version = "0.22", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }

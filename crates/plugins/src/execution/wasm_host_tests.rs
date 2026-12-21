@@ -239,6 +239,7 @@ async fn wasm_host_api_enforces_capabilities_tenant_isolation_and_blocks_bridge_
     kernel.attach_secret_port(Arc::new(InMemorySecretPort::default()));
 
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        sidecars: Default::default(),
         replacing: false,
         signed_js: None,
         compiled: None,
@@ -394,6 +395,7 @@ async fn wasm_prelude_isolates_globals_lexical_scope_and_resists_prototype_tampe
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        sidecars: Default::default(),
         replacing: false,
         signed_js: None,
         compiled: None,

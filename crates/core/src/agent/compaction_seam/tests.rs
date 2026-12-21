@@ -204,6 +204,7 @@ fn two_stage_compaction_prunes_tool_results_then_compacts_balanced_prefix() {
             target_tokens: 40,
             protect_recent_nodes: 2,
             stage1_inline_bytes: 128,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer: Arc::new(ExtractiveCompactionSummarizer),
@@ -344,6 +345,7 @@ fn anchored_token_meter_signed_delta_shrinks_after_atomic_multi_block_stage1_spi
             target_tokens: 7_500,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 128,
+            ..CompactionPolicy::default()
         },
         meter: meter.clone(),
         summarizer: Arc::new(ExtractiveCompactionSummarizer),
@@ -441,6 +443,7 @@ fn stage1_multi_block_spill_emits_single_surface_replace_and_single_flush() {
             target_tokens: 5_000,
             protect_recent_nodes: 1,
             stage1_inline_bytes: 64,
+            ..CompactionPolicy::default()
         },
         meter: Arc::new(CharEstimateTokenMeter),
         summarizer: Arc::new(ExtractiveCompactionSummarizer),
@@ -465,4 +468,115 @@ fn stage1_multi_block_spill_emits_single_surface_replace_and_single_flush() {
     assert_eq!(session.surface().replace_generation(), 1);
     assert_eq!(session.events().len(), events_before + 1);
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn stage1_respects_per_tool_inline_byte_overrides() {
+    let mut session = SessionLog::new("s-skill-inline");
+    let store = Arc::new(MemPersistence::default());
+    let mut ts = 1u64;
+    let mut push = |payload: SessionEventPayload| {
+        let ev = session
+            .append(payload, ts, Some(SurfaceOp::Append), vec![], "gen-1", false)
+            .unwrap();
+        ts += 1;
+        ev.seq
+    };
+    push(SessionEventPayload::SystemMessage {
+        turn: 0,
+        step: 0,
+        content: vec![ContentBlock::Text { text: "sys".into() }],
+        reset: false,
+        source_id: String::new(),
+    });
+    push(SessionEventPayload::UserMessage {
+        message_id: "u1".into(),
+        content: vec![ContentBlock::Text {
+            text: "load skill".into(),
+        }],
+        source: MessageSource::User,
+    });
+    push(SessionEventPayload::AssistantMessage {
+        turn: 1,
+        step: 1,
+        content: vec![],
+        tool_calls: vec![
+            ToolCallSpec {
+                call_id: "c-skill".into(),
+                name: "skill".into(),
+                raw_arguments: r#"{"name":"rust-perf"}"#.into(),
+            },
+            ToolCallSpec {
+                call_id: "c-bash".into(),
+                name: "bash".into(),
+                raw_arguments: r#"{"command":"ls"}"#.into(),
+            },
+        ],
+        usage: Some(TokenUsage::default()),
+        stream: Vec::new(),
+        interrupted: false,
+    });
+    let skill_seq = push(SessionEventPayload::ToolResult {
+        turn: 1,
+        step: 1,
+        call_id: "c-skill".into(),
+        is_error: false,
+        content: vec![ContentBlock::Text {
+            text: "S".repeat(512),
+        }],
+        error: None,
+        meta: None,
+    });
+    let bash_seq = push(SessionEventPayload::ToolResult {
+        turn: 1,
+        step: 1,
+        call_id: "c-bash".into(),
+        is_error: false,
+        content: vec![ContentBlock::Text {
+            text: "B".repeat(512),
+        }],
+        error: None,
+        meta: None,
+    });
+    push(SessionEventPayload::UserMessage {
+        message_id: "u2".into(),
+        content: vec![ContentBlock::Text {
+            text: "tail".into(),
+        }],
+        source: MessageSource::User,
+    });
+
+    let spills = Arc::new(MemSpill::default());
+    let journal = SyncedSessionJournal::new(store, 0);
+    let seam = CompactionSeam {
+        policy: CompactionPolicy {
+            max_context_tokens: 10_000,
+            pressure_threshold_tokens: 50,
+            target_tokens: 5_000,
+            protect_recent_nodes: 1,
+            stage1_inline_bytes: 64,
+            ..CompactionPolicy::default()
+        }
+        .with_tool_inline_limit("skill", 16_384),
+        meter: Arc::new(CharEstimateTokenMeter),
+        summarizer: Arc::new(ExtractiveCompactionSummarizer),
+        spills: Some(spills),
+        image_authority: None,
+        provider: "local".into(),
+        model: "test".into(),
+        generation_digest: "gen-1".into(),
+    };
+
+    let report = futures::executor::block_on(seam.compact_if_needed(
+        &mut session,
+        &journal,
+        Some(1),
+        10,
+        false,
+    ))
+    .unwrap();
+    // Only `bash` spills; `skill` stays inline intact!
+    assert_eq!(report.stage1.spilled_tool_results, 1);
+    assert!(session.surface().nodes().contains(&skill_seq));
+    assert!(!session.surface().nodes().contains(&bash_seq));
 }

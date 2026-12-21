@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Cloud, Unplug } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Cloud, RefreshCw, Unplug } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 import { useI18n, type PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import type { CloudConnectionStatusDto } from '@agistack/cloud-edge-contracts/generated/CloudConnectionStatusDto';
@@ -10,7 +10,13 @@ import { translateCloudEdge, type CloudEdgeI18nKey } from './locale';
  * Settings view (`cloud-edge-settings`): connects Desktop client to a Cloud Host
  * via token or email+password login and configures remote task dispatch policy.
  */
-export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsViewProps) {
+export function CloudEdgeSettingsView({
+  sdk,
+  section,
+  onSave,
+  registerCloseGuard,
+  reportIssue,
+}: PluginSettingsViewProps) {
   const { t, locale } = useI18n();
   const tr = (key: CloudEdgeI18nKey, params?: Record<string, string | number>) =>
     translateCloudEdge(key, locale, t, params);
@@ -25,30 +31,53 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
     section?.value?.allow_remote_dispatch !== false,
   );
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<'read' | 'write' | null>(null);
+  const locked = loading || busy || error !== null;
+  const request = useRef(0);
+
+  useEffect(() => registerCloseGuard?.(() => !busy), [registerCloseGuard, busy]);
 
   const loadStatus = useCallback(async () => {
+    const seq = ++request.current;
     try {
+      setLoading(true);
       const st = await sdk.routes.fetch<CloudConnectionStatusDto>('/cloud/status');
-      if (st) {
-        setStatus(st);
-        if (st.cloud_url) setCloudUrl(st.cloud_url);
-        if (st.device_name) setDeviceName(st.device_name);
-        if (st.user_email) setEmail(st.user_email);
+      if (seq !== request.current) return;
+      if (typeof st?.connected !== 'boolean') {
+        throw new Error('Incomplete cloud status');
+      }
+      reportIssue?.('read', false);
+      reportIssue?.('write', false);
+      setError(null);
+      setStatus(st);
+      if (st.cloud_url) setCloudUrl(st.cloud_url);
+      if (st.device_name) setDeviceName(st.device_name);
+      if (st.user_email) setEmail(st.user_email);
+      if (typeof st.allow_remote_dispatch === 'boolean') {
         setAllowRemoteDispatch(st.allow_remote_dispatch);
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      if (seq !== request.current) return;
+      reportIssue?.('read', true);
+      setError((previous) => (previous === 'write' ? previous : 'read'));
+    } finally {
+      if (seq === request.current) setLoading(false);
     }
-  }, [sdk]);
+  }, [sdk, reportIssue]);
 
   useEffect(() => {
     void loadStatus();
+    return () => {
+      request.current++;
+    };
   }, [loadStatus]);
 
   const handleToggleRemoteDispatch = async (next: boolean) => {
+    if (locked) return;
     setAllowRemoteDispatch(next);
+    setBusy(true);
     setError(null);
     try {
       if (section && onSave) {
@@ -59,13 +88,18 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
       } else {
         await sdk.settings.update({ allow_remote_dispatch: next });
       }
-    } catch (e) {
+      reportIssue?.('write', false);
+    } catch {
       setAllowRemoteDispatch(!next);
-      setError(e instanceof Error ? e.message : String(e));
+      reportIssue?.('write', true);
+      setError('write');
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleConnect = async () => {
+    if (locked) return;
     setBusy(true);
     setError(null);
     try {
@@ -84,21 +118,23 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
       setToken('');
       setPassword('');
       await loadStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setBusy(false);
     }
   };
 
   const handleDisconnect = async () => {
+    if (locked) return;
     setBusy(true);
-    setError(null);
     try {
       await sdk.routes.fetch('/cloud/disconnect', { method: 'POST' });
       await loadStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setBusy(false);
     }
@@ -106,9 +142,19 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Cloud size={18} />
-        <h3 style={{ margin: 0 }}>{tr('cloudEdge.settingsTitle')}</h3>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Cloud size={18} />
+          <h3 style={{ margin: 0 }}>{tr('cloudEdge.settingsTitle')}</h3>
+        </div>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={busy || loading}
+          onClick={() => void loadStatus()}
+        >
+          <RefreshCw size={14} /> {tr('cloudEdge.refresh')}
+        </button>
       </div>
 
       {status && (
@@ -133,15 +179,19 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
               {status.tenant_id})
             </div>
           )}
-          {status.last_error && (
-            <div style={{ color: 'var(--danger-text)' }}>{status.last_error}</div>
+          {status.last_error && !error && (
+            <div role="status" className="pill warn">
+              {tr('cloudEdge.connectionIssue')}
+            </div>
           )}
         </div>
       )}
 
       {error && (
-        <div role="alert" style={{ color: 'var(--danger-text)', fontSize: 13 }}>
-          {error}
+        <div role="alert" className="pill err">
+          {error === 'write'
+            ? tr('cloudEdge.statusWriteUnconfirmed')
+            : tr('cloudEdge.statusLoadFailed')}
         </div>
       )}
 
@@ -225,7 +275,7 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
         <input
           type="checkbox"
           checked={allowRemoteDispatch}
-          disabled={busy}
+          disabled={locked}
           onChange={(e) => void handleToggleRemoteDispatch(e.target.checked)}
         />
         <span>{tr('cloudEdge.allowRemoteDispatch')}</span>
@@ -235,7 +285,7 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
         <button
           type="button"
           className="btn primary"
-          disabled={busy || !cloudUrl.trim()}
+          disabled={locked || !cloudUrl.trim()}
           onClick={() => void handleConnect()}
         >
           {busy ? tr('cloudEdge.connecting') : tr('cloudEdge.connect')}
@@ -244,7 +294,7 @@ export function CloudEdgeSettingsView({ sdk, section, onSave }: PluginSettingsVi
           <button
             type="button"
             className="btn danger"
-            disabled={busy}
+            disabled={locked}
             onClick={() => setConfirmDisconnect(true)}
           >
             <Unplug size={14} /> {tr('cloudEdge.disconnect')}

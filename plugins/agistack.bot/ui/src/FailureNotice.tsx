@@ -2,7 +2,7 @@ import { checkpointHintKeys } from './budget';
 import { createContext, useContext, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
 
-import { useBotI18n, type BotMessageKey } from './i18n';
+import { lookupBotMessage, useBotI18n, type BotMessageKey } from './i18n';
 import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureInfo';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 
@@ -34,26 +34,39 @@ const failureKeys: Record<string, BotMessageKey> = {
   CONTEXT_WINDOW_EXCEEDED: 'bot.failure.CONTEXT_WINDOW_EXCEEDED',
 };
 
-export function FailureNotice({ failure, fallback, compact }: { failure: FailureInfo; fallback: string; compact?: boolean }) {
+export function failureHintKey(failure?: FailureInfo): BotMessageKey {
+  if (failure?.effect === 'unknown') return 'bot.failure.unknownEffect';
+  return failure && Object.hasOwn(failureKeys, failure.code)
+    ? failureKeys[failure.code]
+    : 'bot.failure.defaultIncomplete';
+}
+
+export function failureHint(failure?: FailureInfo): readonly [string, string] {
+  const key = failureHintKey(failure);
+  return [lookupBotMessage('zh-CN', key), lookupBotMessage('en', key)];
+}
+
+export function FailureNotice({ failure, compact }: { failure?: FailureInfo; compact?: boolean }) {
   const { bt } = useBotI18n();
   const settings = useContext(BotSettings);
-  const [copied, setCopied] = useState(false);
-  const network = failure.code === 'SSRF_DENIED';
-  const messageKey = failureKeys[failure.code];
-  return <section className="bot-alert bot-stack" role="status">
-    <strong className="bot-row"><CircleAlert size={16} />{bt('bot.failure.taskIncomplete')}</strong>
-    <span className="bot-text">{messageKey ? bt(messageKey) : fallback}</span>
-    <div className="bot-row bot-wrap">
-      {settings && failure.actions.includes('open_settings') && <button className="btn sm"
-        onClick={() => settings(network ? 'network' : 'models')}>{network ? bt('bot.failure.checkNetworkSettings') : bt('bot.failure.modelSettings')}</button>}
-      {!compact && <details>
-        <summary>{bt('bot.failure.viewDiagnostic')}</summary>
-        <code className="bot-text">{failure.code} · {failure.diagnostic_id}</code>
-        {navigator.clipboard && <button className="btn sm" onClick={() => {
-          void navigator.clipboard.writeText(failure.code + ' ' + failure.diagnostic_id)
-            .then(() => setCopied(true)).catch(() => setCopied(false));
-        }}>{copied ? bt('bot.failure.copied') : bt('bot.failure.copyDiagnosticId')}</button>}
-      </details>}
-    </div>
+  const [copied, setCopied] = useState<'ok' | 'failed'>();
+  const network = failure?.code === 'SSRF_DENIED';
+  const known = failure && Object.hasOwn(failureKeys, failure.code);
+  const open = known && settings && (network || failure.domain === 'model') && failure.actions.includes('open_settings');
+  const diagnostic = known && /^(NET-[A-F0-9]{16}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(failure.diagnostic_id)
+    ? failure.code + ' ' + failure.diagnostic_id : undefined;
+  return <section className="bot-failure bot-row bot-wrap" role="status">
+    <CircleAlert size={15} aria-hidden="true" />
+    <span className="bot-text">{bt(failureHintKey(failure))}</span>
+    {open && <button className="btn sm" onClick={() => settings(network ? 'network' : 'models')}>
+      {network ? bt('bot.failure.checkNetworkSettings') : bt('bot.failure.modelSettings')}</button>}
+    {!compact && diagnostic && <details>
+      <summary>{bt('bot.failure.viewDiagnostic')}</summary>
+      <code className="bot-text">{diagnostic}</code>
+      {navigator.clipboard && <button className="btn sm" onClick={() => {
+        void navigator.clipboard.writeText(diagnostic).then(() => setCopied('ok')).catch(() => setCopied('failed'));
+      }}>{copied === 'ok' ? bt('bot.failure.copied') : bt('bot.failure.copyDiagnosticId')}</button>}
+      {copied === 'failed' && <span role="alert">{bt('bot.failure.copyFailed')}</span>}
+    </details>}
   </section>;
 }

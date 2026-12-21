@@ -151,6 +151,9 @@ pub struct Request {
     pub binding: String,
     #[serde(default)]
     pub workspace: WorkspaceAccess,
+    /// Provider-validated desktop selection for private Agent sessions only.
+    /// Forwarded unchanged to the Agent's workspace authority for validation.
+    pub workspace_binding: Option<Value>,
     #[serde(default)]
     pub allow_network: bool,
     #[serde(default)]
@@ -234,6 +237,24 @@ pub fn update(status: &str, text: &str) -> Value {
         return json!({"status":"unknown","text":"Agent response exceeds limit"});
     }
     json!({"status":status,"text":text})
+}
+
+/// Preserve an unresolved owner decision on transports without a supervision
+/// command. No approval ID or replay permission may be synthesized here.
+pub fn intervention(code: Option<&str>, external: bool) -> Value {
+    let code = code
+        .filter(|c| matches!(*c, "SUPERVISOR_UNAVAILABLE" | "LOOP_PAUSED"))
+        .unwrap_or("AWAITING_HUMAN");
+    let (location, note) = if external {
+        (
+            "original_endpoint",
+            "Check the original session at the configured ACP endpoint with its owner.",
+        )
+    } else {
+        ("owner_task","Check the delegated task with its owner in Bot task details. Do not resend the request.")
+    };
+    json!({"status":"waiting_intervention","text":format!("{code}. {note}"),"code":code,
+        "handling_location":location,"side_effects_possible":true})
 }
 
 /// The harness has distinct typed question and permission records. A bare

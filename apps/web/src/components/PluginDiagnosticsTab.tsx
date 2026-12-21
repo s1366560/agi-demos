@@ -35,7 +35,7 @@ export function PluginDiagnosticsTab({
   exemptions,
   logs,
   diagnostics,
-  onSaveIndexes,
+  canEditIndexes = true, onFailure, onSuccess, onSaveIndexes,
   onRefreshIndexes,
   onAddPublisher,
   onRemovePublisher,
@@ -47,6 +47,9 @@ export function PluginDiagnosticsTab({
   exemptions: CompatibilityExemptionDto[];
   logs: PluginLogEntryDto[];
   diagnostics: PluginDiagnosticsDto | null;
+  canEditIndexes?: boolean;
+  onFailure?: (id: string, label: string) => void;
+  onSuccess?: (id: string) => void;
   onSaveIndexes: (next: MarketIndexConfigDto[]) => Promise<void>;
   onRefreshIndexes?: (indexId?: string) => Promise<void>;
   onAddPublisher?: (publicKeyEd25519: string, label?: string) => Promise<void>;
@@ -55,6 +58,21 @@ export function PluginDiagnosticsTab({
   onClearLogs: () => Promise<void>;
 }): React.JSX.Element {
   const { t, locale } = useI18n();
+  const [editing, setEditing] = useState(false);
+  async function run(id: string, label: string, request: () => Promise<void>) {
+    if (editing) return;
+    setEditing(true);
+    try {
+      await request();
+      // Trusting a different key cannot verify an earlier request. Keep the
+      // warning until checked, without retaining publisher input.
+      if (id !== 'trust') onSuccess?.(id);
+    } catch {
+      onFailure?.(id, label);
+    } finally {
+      setEditing(false);
+    }
+  }
   const [original, setOriginal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
@@ -185,12 +203,13 @@ export function PluginDiagnosticsTab({
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <input
                     type="checkbox"
+                    disabled={!canEditIndexes || editing}
                     aria-label={t('plugin.diag.enableIndex', { name })}
                     checked={idx.enabled}
                     onChange={(e) =>
-                      void onSaveIndexes(
+                      void run('indexes', t('plugin.marketIndexes'), () => onSaveIndexes(
                         indexes.map((x) => (x.id === idx.id ? { ...x, enabled: e.target.checked } : x)),
-                      )
+                      ))
                     }
                   />
                   {t('plugin.diag.enabled')}
@@ -199,8 +218,9 @@ export function PluginDiagnosticsTab({
                   <button
                     type="button"
                     className="btn ghost sm"
+                    disabled={!canEditIndexes || editing}
                     aria-label={t('plugin.diag.removeIndex', { name })}
-                    onClick={() => void onSaveIndexes(indexes.filter((x) => x.id !== idx.id))}
+                    onClick={() => void run('indexes', t('plugin.marketIndexes'), () => onSaveIndexes(indexes.filter((x) => x.id !== idx.id)))}
                   >
                     <Trash2 size={12} />
                   </button>
@@ -244,7 +264,9 @@ export function PluginDiagnosticsTab({
             <option value="dsh_v1">{t('plugin.diag.dsh')}</option>
             <option value="dsh_hub_api">{t('plugin.diag.hub')}</option>
           </select>
-          <button type="button" className="btn sm" onClick={() => void handleAddIndex()}>
+          <button type="button" className="btn sm" disabled={!canEditIndexes || editing} onClick={() => {
+            if (newName.trim() && newUrl.trim()) void run('indexes', t('plugin.diag.addIndex'), handleAddIndex);
+          }}>
             <Plus size={12} /> {t('plugin.diag.addIndex')}
           </button>
         </div>
@@ -281,7 +303,8 @@ export function PluginDiagnosticsTab({
                   type="button"
                   className="btn ghost sm"
                   aria-label={t('plugin.diag.removePublisher', { id: pub.key_id })}
-                  onClick={() => void onRemovePublisher(pub.key_id)}
+                  disabled={editing}
+                  onClick={() => void run('remove:' + pub.key_id, t('plugin.publisherKey'), () => onRemovePublisher(pub.key_id))}
                 >
                   <Trash2 size={12} />
                 </button>
@@ -305,7 +328,9 @@ export function PluginDiagnosticsTab({
               value={pubKeyInput}
               onChange={(e) => setPubKeyInput(e.target.value)}
             />
-            <button type="button" className="btn sm" onClick={() => void handleAddPublisher()}>
+            <button type="button" className="btn sm" disabled={editing} onClick={() => {
+              if (pubKeyInput.trim()) void run('trust', t('plugin.diag.trust'), handleAddPublisher);
+            }}>
               <Plus size={12} /> {t('plugin.diag.trust')}
             </button>
           </div>
@@ -332,7 +357,8 @@ export function PluginDiagnosticsTab({
               <button
                 type="button"
                 className="btn ghost sm"
-                onClick={() => void onRevokeExemption(ex.plugin_id)}
+                disabled={editing}
+                onClick={() => void run('revoke:' + ex.plugin_id, t('plugin.diag.revoke'), () => onRevokeExemption(ex.plugin_id))}
               >
                 {t('plugin.diag.revoke')}
               </button>
@@ -349,7 +375,8 @@ export function PluginDiagnosticsTab({
               {t(original ? 'plugin.diag.translated' : 'plugin.diag.original')}
             </button>
           )}
-          <button type="button" className="btn ghost sm" onClick={() => void onClearLogs()}>
+          <button type="button" className="btn ghost sm" disabled={editing}
+            onClick={() => void run('logs', t('plugin.diag.clear'), onClearLogs)}>
             {t('plugin.diag.clear')}
           </button>
         </div>

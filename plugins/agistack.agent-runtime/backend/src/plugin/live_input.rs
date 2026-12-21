@@ -39,6 +39,7 @@ pub(crate) async fn run_fence<'a>(
             .filter(|v| v.starts_with("schedule:shared-") && v.len() < 128)
             .ok_or_else(invalid)?;
         return Ok(Some(InputFence {
+            operation_attempt: None,
             admission: None,
             sender: None,
             message_id,
@@ -62,6 +63,7 @@ pub(crate) async fn run_fence<'a>(
         .ok_or_else(invalid)?;
     check_visibility(&header, Some(private)).map_err(|e| e.into_runtime_error())?;
     Ok(Some(InputFence {
+        operation_attempt: None,
         admission: None,
         message_id: run,
         session_created_at_ms: header.created_at_ms,
@@ -147,7 +149,7 @@ async fn handle(
         }
         if let Some(input) = inserted.iter().find(|i| i.message_id.starts_with(&prefix)) {
             if input.message_id != key
-                || !matches!(&input.source, MessageSource::Injected {producer} if producer=="private-delegation")
+                || !matches!(&input.source, MessageSource::Injected {producer, ..} if producer=="private-delegation")
                 || !matches!(input.content.as_slice(), [ContentBlock::Text{text}] if hash(text)==digest)
             {
                 return Ok(reply("rejected", None));

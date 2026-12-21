@@ -16,7 +16,7 @@ tokio::task_local! {
     static WORKSPACE: Option<Grant>;
 }
 
-pub(super) async fn with_binding<T>(
+pub(crate) async fn with_binding<T>(
     session_id: &str,
     binding: Option<&Arc<SessionWorkspaceBinding>>,
     request: impl Future<Output = T>,

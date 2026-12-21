@@ -1,35 +1,104 @@
 //! Supervisor judgments are part of the durable session, independent of model retries.
+mod retry;
 use super::*;
-use crate::agent::doom_loop::Health;
+use crate::agent::{doom_loop::Health, session::RequestContext};
+use retry::{Evaluation, Evidence};
 
+pub(super) const ATTEMPT: &str = "supervisor.attempt.v1";
+const INTERVENTION: &str = "supervisor.intervention.v1";
 const REVIEW: &str = "supervisor.review.v1";
 const RUNTIME: &str = "agistack.agent-runtime";
 
+/// A supervisor reservation is written before any middleware can be entered.
+/// A legacy call without this evidence, or a step which crossed the dispatch
+/// fence, must retain the ordinary unknown-effect recovery path.
+pub(super) fn unissued(session: &SessionLog, turn: u32, step: u32) -> bool {
+    let mut reserved = false;
+    for event in session.iter_events().rev() {
+        match &event.payload {
+            SessionEventPayload::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } if plugin_id == RUNTIME && payload["turn"] == turn && payload["step"] == step => {
+                match event_type.as_str() {
+                    "tool.dispatch.v1" => return false,
+                    REVIEW if payload["decision"] == "continue" => return false,
+                    ATTEMPT => reserved = true,
+                    _ => (),
+                }
+            }
+            SessionEventPayload::AssistantMessage {
+                turn: t, step: s, ..
+            } if *t == turn && *s == step => return reserved,
+            _ => (),
+        }
+    }
+    false
+}
+
 pub(super) enum Signal {
-    Batch { repeated: bool },
+    Batch {
+        repeated: bool,
+    },
     Budget,
+    Reassess {
+        trigger: TriggerReason,
+        original_turn: u32,
+        original_step: u32,
+        confirmed_target: Option<RequestContext>,
+    },
 }
 
 pub(super) enum Review {
     Continue,
     Correct(String),
+    Guided,
     Stop(TurnEndReason),
 }
 
-/// Walk the durable history rather than the compacted model surface. Injected
-/// messages (including continuation markers) do not buy a new adjustment.
+/// A queued user steer belongs to the current task, including one delivered
+/// on the first step of a continuation. Bound operations carry the parent
+/// link. Legacy turns without a binding end at their initiating user turn.
+fn task_history(session: &SessionLog) -> impl Iterator<Item = &SessionEventPayload> {
+    let mut received_user = false;
+    session
+        .iter_events()
+        .rev()
+        .map(|e| &e.payload)
+        .take_while(move |event| {
+            match event {
+                SessionEventPayload::UserMessage {
+                    source: MessageSource::User,
+                    ..
+                } => {
+                    received_user = true;
+                }
+                SessionEventPayload::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == RUNTIME && event_type == "operation.bound.v1" => {
+                    if payload["parent"].is_null() {
+                        return false;
+                    }
+                    received_user = false;
+                }
+                SessionEventPayload::TurnEnd { .. } if received_user => return false,
+                _ => (),
+            }
+            true
+        })
+}
+
 fn correction_state(session: &SessionLog) -> (bool, bool, u32) {
     let mut steps = 0;
     let mut reviewed = false;
-    for event in session.iter_events().rev() {
-        match &event.payload {
+    for event in task_history(session) {
+        match event {
             SessionEventPayload::AssistantMessage {
                 interrupted: false, ..
             } if !reviewed => steps += 1,
-            SessionEventPayload::UserMessage {
-                source: MessageSource::User,
-                ..
-            } => break,
             SessionEventPayload::PluginCustom {
                 plugin_id,
                 event_type,
@@ -46,6 +115,138 @@ fn correction_state(session: &SessionLog) -> (bool, bool, u32) {
     (false, false, steps)
 }
 
+/// Follow a server-admitted continuation back to the original proposal.
+/// Never treat ordinary chat or a raw approval reply as a supervisor decision.
+pub(super) fn reassessment(session: &SessionLog, turn: u32) -> CoreResult<Option<Signal>> {
+    let invalid = || crate::ports::CoreError::Checkpoint("SUPERVISOR_HISTORY_UNAVAILABLE".into());
+    let Some(input) = session.iter_events().rev().find_map(|e| match &e.payload {
+        SessionEventPayload::PluginCustom {
+            plugin_id,
+            event_type,
+            payload,
+        } if plugin_id == RUNTIME && event_type == INTERVENTION && payload["turn"] == turn => {
+            Some(payload)
+        }
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    if input["action"] != "reassess" {
+        return Ok(None);
+    }
+    let previous = |value: &serde_json::Value| {
+        value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+    };
+    let parent = previous(&input["parent_turn"])
+        .or_else(|| previous(&input["original_turn"]))
+        .filter(|n| *n < turn)
+        .ok_or_else(invalid)?;
+    let step = previous(&input["parent_step"])
+        .or_else(|| previous(&input["original_step"]))
+        .ok_or_else(invalid)?;
+    let review = session
+        .iter_events()
+        .rev()
+        .find_map(|e| match &e.payload {
+            SessionEventPayload::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } if plugin_id == RUNTIME
+                && event_type == REVIEW
+                && payload["turn"] == parent
+                && payload["step"] == step =>
+            {
+                Some(payload)
+            }
+            _ => None,
+        })
+        .ok_or_else(invalid)?;
+    let trigger: TriggerReason =
+        serde_json::from_value(review["trigger"].clone()).map_err(|_| invalid())?;
+    if review["trigger"] != input["trigger"]
+        || review["decision"] != "unavailable"
+        || trigger == TriggerReason::CostCeiling
+    {
+        return Err(invalid());
+    }
+    let original_turn = previous(&review["original_turn"]).unwrap_or(parent);
+    let original_step = previous(&review["original_step"]).unwrap_or(step);
+    if original_turn > parent
+        || input["original_turn"] != original_turn
+        || input["original_step"] != original_step
+    {
+        return Err(invalid());
+    }
+    // Propagate an explicit endpoint change across failed re-evaluations,
+    // which do not themselves generate an ordinary model RequestContext.
+    let confirmed = if input["confirmed_target"].is_null() {
+        &review["confirmed_target"]
+    } else {
+        &input["confirmed_target"]
+    };
+    let confirmed_target = if confirmed.is_null() {
+        None
+    } else {
+        Some(serde_json::from_value(confirmed.clone()).map_err(|_| invalid())?)
+    };
+    Ok(Some(Signal::Reassess {
+        confirmed_target,
+        trigger,
+        original_turn,
+        original_step,
+    }))
+}
+
+pub(super) fn detector(session: &SessionLog, continuation: bool) -> DoomLoopDetector {
+    let mut detector = DoomLoopDetector::new(8, 3);
+    if continuation {
+        let recent: Vec<_> = task_history(session)
+            .filter_map(|event| match event {
+                SessionEventPayload::ToolCall {
+                    name,
+                    raw_arguments,
+                    ..
+                } => Some(canonical_call_fingerprint(name, raw_arguments)),
+                _ => None,
+            })
+            .take(8)
+            .collect();
+        for key in recent.iter().rev() {
+            detector.observe(key);
+        }
+    }
+    detector
+}
+
+pub(super) fn advice(
+    session: &mut SessionLog,
+    options: &TurnRunOptions<'_>,
+    step: u32,
+    advice: &str,
+    now: u64,
+) -> CoreResult<()> {
+    let text = format!(
+        "[Runtime supervisor advice, no new permissions] Replan within the original task. {advice}"
+    );
+    session.append(
+        SessionEventPayload::UserMessage {
+            message_id: format!("supervisor-{}-{step}", options.turn),
+            content: vec![ContentBlock::Text { text }],
+            source: MessageSource::injected("runtime-supervisor"),
+        },
+        now,
+        Some(SurfaceOp::Append),
+        vec![],
+        options.generation_digest,
+        false,
+    )?;
+    Ok(())
+}
+
 impl AgentLoopDriver<'_> {
     pub(super) async fn review_progress(
         &self,
@@ -53,62 +254,126 @@ impl AgentLoopDriver<'_> {
         options: &TurnRunOptions<'_>,
         step: u32,
         signal: Signal,
+        tracker: &mut CostTracker,
     ) -> CoreResult<Review> {
-        let Some(supervisor) = self.supervisor else {
-            return Ok(Review::Continue);
-        };
+        if self.supervisor.is_none() && !matches!(signal, Signal::Reassess { .. }) {
+            return Ok(if matches!(signal, Signal::Budget) {
+                Review::Stop(TurnEndReason::MaxSteps)
+            } else {
+                Review::Continue
+            });
+        }
         let (corrected, follow_up, unreviewed_steps) = correction_state(session);
-        let trigger = if matches!(signal, Signal::Budget) {
-            TriggerReason::CostCeiling
-        } else if follow_up {
-            TriggerReason::AfterCorrection
-        } else if matches!(signal, Signal::Batch { repeated: true }) {
-            TriggerReason::DoomLoop
-        } else if unreviewed_steps >= 8 {
-            TriggerReason::ProgressCheck
-        } else {
-            return Ok(Review::Continue);
+        // A progress check on the final step already consumed this decision's
+        // request window. A hard ceiling can stop it but cannot open another.
+        if matches!(signal, Signal::Budget) && session.iter_events().rev().any(|event| {
+            matches!(&event.payload, SessionEventPayload::PluginCustom { plugin_id, event_type, payload }
+                if plugin_id == RUNTIME && event_type == REVIEW && payload["turn"] == options.turn && payload["step"] == step)
+        }) {
+            return Ok(Review::Stop(TurnEndReason::MaxSteps));
+        }
+        let trigger = match signal {
+            Signal::Budget => TriggerReason::CostCeiling,
+            Signal::Reassess { trigger, .. } => trigger,
+            Signal::Batch { .. } if follow_up => TriggerReason::AfterCorrection,
+            Signal::Batch { repeated: true } => TriggerReason::DoomLoop,
+            Signal::Batch { .. } if unreviewed_steps >= 8 => TriggerReason::ProgressCheck,
+            _ => return Ok(Review::Continue),
         };
         let turn = options.turn;
-        self.hooks.on_session_progress(session, turn, step).await?;
-        let transcript = build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
-        let review = async {
-            self.hooks.check_model_attempt()?;
-            let deadline = self.now_ms().saturating_add(30_000);
-            let review = supervisor.review(trigger, u64::from(step), &transcript);
-            if let Some(timer) = self.clock.timer_ms(30_000) {
-                use futures::future::{select, Either};
-                match select(review, timer).await {
-                    Either::Left((out, _)) if self.now_ms() < deadline => out,
-                    _ => Err(crate::ports::CoreError::Llm("SUPERVISOR_TIMEOUT".into())),
-                }
-            } else {
-                review.await
+        let mut state = Evaluation::new(self.now_ms());
+        let reassess = matches!(signal, Signal::Reassess { .. });
+        let (original_turn, original_step) = match signal {
+            Signal::Reassess {
+                original_turn,
+                original_step,
+                ..
+            } => (original_turn, original_step),
+            _ => (turn, step),
+        };
+        let through = reassess
+            .then(|| {
+                session.iter_events().rev().find_map(|e| match &e.payload {
+                    SessionEventPayload::AssistantMessage {
+                        turn,
+                        step,
+                        interrupted: false,
+                        tool_calls,
+                        ..
+                    } if *turn == original_turn
+                        && *step == original_step
+                        && !tool_calls.is_empty() =>
+                    {
+                        Some(e.seq)
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
+        let transcript =
+            build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW, through);
+        let confirmed_target = match &signal {
+            Signal::Reassess {
+                confirmed_target, ..
+            } => confirmed_target.as_ref(),
+            _ => None,
+        };
+        let target = match confirmed_target {
+            Some(t) if t.provider != options.header.provider || t.model != options.header.model => {
+                None
             }
+            Some(t) if t.provider != "auto" => Some(t.clone()),
+            _ => session.fold_request_context(),
         };
-        let result = match options.cancel {
-            Some(token) => token.until_cancelled(review).await,
-            None => Some(review.await),
-        };
-        let cancelled = match &result {
-            None => true,
-            Some(Err(error)) => error.is_cancelled(),
-            Some(Ok(_)) => false,
-        };
-        let verdict = result.as_ref().and_then(|r| r.as_ref().ok());
+        if transcript.is_empty() || reassess && through.is_none() {
+            state.stop("SUPERVISOR_HISTORY_UNAVAILABLE", false);
+        } else if let (Some(supervisor), Some(target)) = (self.supervisor, target.as_ref()) {
+            self.evaluate(
+                session,
+                options,
+                Evidence {
+                    supervisor,
+                    transcript: &transcript,
+                    target,
+                    trigger,
+                    step,
+                    original_step,
+                },
+                &mut state,
+                tracker,
+            )
+            .await?;
+        } else {
+            state.stop("SUPERVISOR_ROUTE_UNAVAILABLE", false);
+        }
+        // Live steer is drained by the host hook. Do not dispatch a proposal
+        // that predates a new user instruction, even after a healthy verdict.
+        let mut guided = false;
+        if state.verdict.is_some() && matches!(signal, Signal::Batch { .. }) {
+            self.hooks.on_after_model(session, turn, step).await?;
+            guided = fold_session_inbox(session)?
+                .next_step
+                .iter()
+                .any(|item| matches!(item.source, MessageSource::User));
+            self.review_allowed(options.cancel, &mut state);
+        }
+        let verdict = state.verdict.as_ref();
+        let final_round = !reassess && (step >= self.max_steps_per_turn || tracker.final_round());
+        let ceiling = trigger == TriggerReason::CostCeiling
+            || tracker.batch_denied()
+            || (final_round && verdict.is_none());
         let (decision, action) = match verdict {
-            None if cancelled => ("cancelled", Review::Stop(TurnEndReason::Aborted)),
+            _ if state.cancelled() => ("cancelled", Review::Stop(TurnEndReason::Aborted)),
+            _ if ceiling => ("budget_exhausted", Review::Stop(TurnEndReason::MaxSteps)),
             None => ("unavailable", Review::Stop(TurnEndReason::AwaitingHuman)),
-            Some(_) if trigger == TriggerReason::CostCeiling => {
-                ("budget_exhausted", Review::Stop(TurnEndReason::MaxSteps))
-            }
             Some(v) if matches!(v.health, Health::Looping | Health::Stalled) => {
-                if corrected || step >= self.max_steps_per_turn {
+                if corrected || final_round {
                     ("paused", Review::Stop(TurnEndReason::AwaitingHuman))
                 } else {
                     ("corrected", Review::Correct(v.rationale.clone()))
                 }
             }
+            Some(v) if v.next == NextAction::Continue && guided => ("guided", Review::Guided),
             Some(v) if v.next == NextAction::Continue => ("continue", Review::Continue),
             Some(_) => ("paused", Review::Stop(TurnEndReason::AwaitingHuman)),
         };
@@ -118,15 +383,17 @@ impl AgentLoopDriver<'_> {
                 event_type: REVIEW.into(),
                 payload: serde_json::json!({
                     "turn":turn, "step":step, "trigger":trigger, "decision":decision,
-                    "tool":"submit_supervisor_verdict", "verdict":verdict,
-                    "transcript_entries":transcript.len()
+                    "original_turn":original_turn, "original_step":original_step,
+                    "confirmed_target":confirmed_target,
+                    "tool":"submit_supervisor_verdict",
+                    "verdict":verdict.map(|v|serde_json::json!({"health":v.health,"next":v.next})), "usage":state.usage,
+                    "transcript_entries":transcript.len(), "code":state.code,
+                    "exhausted":state.exhausted && !ceiling, "attempt":state.attempt,
+                    "deadline_ms":state.deadline_ms, "started_ms":state.started_ms,
+                    "elapsed_ms":self.now_ms().saturating_sub(state.started_ms),
+                    "truncations":state.truncations, "format_errors":state.format_errors,
                 }),
-            },
-            self.now_ms(),
-            None,
-            vec![],
-            options.generation_digest,
-            true,
+            },self.now_ms(),None,vec![],options.generation_digest,true,
         )?;
         Ok(action)
     }
@@ -158,7 +425,7 @@ mod tests {
             self.elapsed.load(Ordering::SeqCst) as i64
         }
         fn timer_ms(&self, ms: u64) -> Option<BoxFuture<'_, ()>> {
-            (ms == 30_000).then(|| Box::pin(async {}) as BoxFuture<'_, ()>)
+            (ms == 60_000).then(|| Box::pin(async {}) as BoxFuture<'_, ()>)
         }
     }
 
@@ -261,7 +528,7 @@ mod tests {
                 "provider_cancel" => Err(CoreError::Cancelled("ABORTED".into())),
                 "timeout" => pending().await,
                 "late" => {
-                    self.elapsed.store(30_001, Ordering::SeqCst);
+                    self.elapsed.fetch_add(60_001, Ordering::SeqCst);
                     Ok(SupervisorVerdict::new(
                         Health::Healthy,
                         NextAction::Continue,
@@ -382,3 +649,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod retry_tests;

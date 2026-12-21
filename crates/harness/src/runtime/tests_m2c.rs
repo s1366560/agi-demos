@@ -593,7 +593,7 @@ async fn dynamic_event_bus_tool_provider_pre_step_prompt_dedup_lru_eviction_and_
             matches!(
                 &e.payload,
                 SessionEventPayload::UserMessage {
-                    source: MessageSource::Injected { producer },
+                    source: MessageSource::Injected { producer, .. },
                     ..
                 } if producer == "runtime_reminder"
             )

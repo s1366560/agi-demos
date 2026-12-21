@@ -8,6 +8,7 @@ default_plugins:
   - agistack.cloud-edge
   - agistack.rightbar
   - agistack.dev-workspace
+  - agistack.skills-rules
 host:
   bind: "127.0.0.1:0"
   require_ipc_secret: true

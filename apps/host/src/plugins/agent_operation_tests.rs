@@ -73,6 +73,29 @@ async fn one_input_per_operation_after_lost_ack_and_restart() {
         let mut other = p.clone();
         other.user_id = "other".into();
         assert_eq!(lookup(&kernel, &other).await.1["status"], "not_found");
+        assert!(data.get("final_text").is_none());
+        for requester in [&p, &other] {
+            let (status, reply) = call_route(
+                &kernel,
+                AGENT_RUNTIME_PLUGIN_ID,
+                "GET",
+                "/operations/op123",
+                BTreeMap::from([
+                    ("session_id".into(), "demo".into()),
+                    ("include_final_text".into(), "true".into()),
+                ]),
+                requester.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200);
+            if requester.user_id == p.user_id {
+                assert!(reply["final_text"].as_str().is_some_and(|s| !s.is_empty()));
+            } else {
+                assert_eq!(reply["status"], "not_found");
+                assert!(reply.get("final_text").is_none());
+            }
+        }
         assert_eq!(
             lookup(&kernel, &make_principal("tenant-b", "member"))
                 .await
@@ -539,6 +562,9 @@ async fn supervision_pause_reason_survives_restart_without_disclosing_evidence()
     struct Repeated(bool);
     #[async_trait::async_trait]
     impl SurfaceModelPort for Repeated {
+        fn supervision_binding(&self) -> Option<String> {
+            Some("test-endpoint".into())
+        }
         async fn generate_step(
             &self,
             h: &EpochHeader,
@@ -578,16 +604,22 @@ async fn supervision_pause_reason_survives_restart_without_disclosing_evidence()
                 boot_cloud_agent_stack(&dir, &dir.join("test.db")).await;
             kernel.attach_journal_port(Arc::new(sqlite.journal()));
             kernel.attach_identity_port(Arc::new(Members));
+            rt.rebind_model("test", "test", Arc::new(Repeated(failure)), true);
             let (status, receipt) = if restart {
                 lookup(&kernel, &p).await
             } else {
-                rt.rebind_model("test", "test", Arc::new(Repeated(failure)), true);
                 submit(&kernel, &p, "hello").await
             };
             assert_eq!(status, 200, "{receipt}");
             assert_eq!(receipt["status"], "awaiting_user", "{receipt}");
             assert_eq!(receipt["failure"]["code"], code, "{receipt}");
             assert!(!receipt.to_string().contains("private-evidence"));
+            if restart {
+                let actions = receipt["failure"]["actions"].as_array().unwrap();
+                assert!(actions.contains(&json!("end_task")), "{receipt}");
+                assert!(actions.contains(&json!(if failure { "reassess" } else { "guide" })));
+                assert!(!actions.contains(&json!("resume")));
+            }
             kernel.dispose().await;
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -749,3 +781,9 @@ async fn signed_session_operation_reconciles_after_restart_without_recreating_th
 
 #[path = "agent_operation_remote_tests.rs"]
 mod remote;
+
+#[path = "agent_supervision_tests.rs"]
+mod supervision;
+
+#[path = "agent_tool_review_tests.rs"]
+mod multi_review;

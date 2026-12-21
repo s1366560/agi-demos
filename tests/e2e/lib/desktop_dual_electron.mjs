@@ -67,45 +67,57 @@ export async function launch(t, kit, web, mock, gates) {
   try {
     const page = await app.firstWindow({timeout:90000});
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1640, 1024));
-    const responses = new Map(), errors = [], sockets = [], frames = [];
-    page.on('pageerror', e=>errors.push(e.name + ' ' + e.message.slice(0,140)));
-    page.on('response', response=>{
-      const path = new URL(response.url()).pathname;
-      if (path.endsWith('/ui/client.mjs') && response.ok() && response.request().resourceType()==='script')
-        responses.set(path,response.body().then(sha256).catch(()=>null));
-    });
-    page.on('websocket', ws=>{
-      if (new URL(ws.url()).pathname!=='/api/v1/ws') return;
-      sockets.push(ws);
-      ws.on('framereceived', ({payload})=>frames.push(JSON.parse(String(payload))));
-    });
+    const {responses, errors, sockets, frames} = observePage(page);
     page.setDefaultTimeout(12000);
     await page.locator('.composer-textarea').waitFor({timeout:90000});
     const host = transport(page,app);
     const api = publicHost({t,host,profile:'desktop',dataDir});
-    await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-    await page.getByTestId('session-item-'+session).locator('.session-item-hit, .ws-session-main').first().click();
-    await page.locator('[data-session-id="'+session+'"]').first().waitFor();
-    const input = page.locator('.composer-textarea');
-    await input.fill('never sent');
-    const document = await page.evaluateHandle(()=>window.document);
-    const draft = await input.elementHandle();
-    let navigations = 0;
-    page.on('framenavigated', frame=>{if(frame===page.mainFrame()) navigations++;});
-    const check = async () => {
-      api.running();
-      host.alive();
-      assert.equal(navigations,0);
-      assert.deepEqual(errors,[]);
-      assert.ok(await document.evaluate(d=>d===window.document));
-      assert.ok(await draft.evaluate(el=>el.isConnected && el.value==='never sent'));
-    };
-    await check();
+    await kit.firstInstall?.(api);
+    host.alive();
+    const {input, check} = await openChat(page, api, errors, host.alive);
     return { ...api, api, host, app, mock, page, workspaceDir, responses, gates, check, frames, sockets, input };
   } catch (error) {
     await app.close();
     throw error;
   }
+}
+
+export function observePage(page) {
+  const responses = new Map(), errors = [], sockets = [], frames = [];
+  page.on('pageerror', e=>errors.push(e.name + ' ' + e.message.slice(0,140)));
+  page.on('response', response=>{
+    const path = new URL(response.url()).pathname;
+    if (path.endsWith('/ui/client.mjs') && response.ok() && response.request().resourceType()==='script')
+      responses.set(path,response.body().then(sha256).catch(()=>null));
+  });
+  page.on('websocket', ws=>{
+    if (new URL(ws.url()).pathname!=='/api/v1/ws') return;
+    sockets.push(ws);
+    ws.on('framereceived', ({payload})=>frames.push(JSON.parse(String(payload))));
+  });
+  return {responses, errors, sockets, frames};
+}
+
+export async function openChat(page, api, errors, alive) {
+  await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+  await page.getByTestId('session-item-'+session).locator('.session-item-hit, .ws-session-main').first().click();
+  await page.locator('[data-session-id="'+session+'"]').first().waitFor();
+  const input = page.locator('.composer-textarea');
+  await input.fill('never sent');
+  const document = await page.evaluateHandle(()=>window.document);
+  const draft = await input.elementHandle();
+  let navigations = 0;
+  page.on('framenavigated', frame=>{if(frame===page.mainFrame()) navigations++;});
+  const check = async () => {
+    api.running();
+    alive();
+    assert.equal(navigations,0);
+    assert.deepEqual(errors,[]);
+    assert.ok(await document.evaluate(d=>d===window.document));
+    assert.ok(await draft.evaluate(el=>el.isConnected && el.value==='never sent'));
+  };
+  await check();
+  return {input, check};
 }
 
 export async function liveTurn({page,api,sockets,mock,frames,gates,input}, id) {

@@ -1,0 +1,48 @@
+.bot-center-switch { width: calc(100% - 8px); flex: none; }
+.bot-center-switch .count-badge { position: absolute; inset: 1px 2px auto auto; background: var(--warning-soft); color: var(--warning-text); }
+.bot-center { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.bot-center-head, .bot-center .bot-tabs, .bot-center .bot-inspector-content {
+  width: min(100%, 820px); margin-inline: auto; padding-inline: var(--bot-gutter);
+}
+.bot-center-head { flex-wrap: wrap; justify-content: space-between; padding-block: 26px 12px; }
+.bot-center-head h1 { font-size: 23px; line-height: 1.3; font-weight: 620; letter-spacing: -.02em; }
+.bot-center-head span { color: var(--text-secondary); font-size: 13px; }
+.bot-center .bot-tabs { gap: 24px; }
+.bot-center .bot-tabs button { flex: none; padding: 10px 5px; font-size: 14px; }
+.bot-center .bot-inspector-content { flex: 1; padding-block: 18px 48px; scrollbar-gutter: stable; }
+.bot-center .bot-section h2, .bot-task-count { font-size: 13px; padding: 8px 0; margin-bottom: 4px; font-weight: 600; color: var(--text-secondary); }
+.bot-center .bot-section + .bot-section { margin-top: 23px; }
+.bot-feed { padding-block: 6px; border-radius: var(--radius-md); }
+.bot-feed + .bot-feed { margin-top: 6px; }
+.bot-feed .bot-entry { padding: 4px 10px 6px; gap: 6px; }
+.bot-feed .bot-entry > span.bot-open-task { color: var(--text-primary); font-weight: 550; }
+.bot-feed .bot-entry .bot-row:empty { display: none; }
+.bot-feed .bot-entry .bot-row > strong { line-height: 1.5; }
+.bot-feed-meta { padding: 0 10px; flex-wrap: wrap; min-height: 24px; }
+.bot-feed-meta .btn { padding: 2px 6px; font-size: 11.5px; color: var(--text-secondary); }
+.bot-feed-attention { border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.bot-feed-attention .bot-entry > .bot-row:first-child > strong { color: var(--text-primary); }
+.bot-center .bot-feed-attention { padding: 10px 8px; }
+.bot-center .bot-feed .bot-entry .bot-row > strong { font-size: 15px; }
+.bot-center .bot-feed .bot-entry > small { font: 12px/1.55 var(--font-sans); }
+.bot-center .bot-tree .bot-tree { padding-inline-start: 10px; margin-inline-start: 10px; border-inline-start: 1px solid var(--border-subtle); }
+.bot-center .bot-inspector-content > .bot-stack { max-width: 100%; }
+.bot-inspector-content .bot-stack > .bot-row, .bot-recovery .bot-row { flex-wrap: wrap; }
+.bot-inspector-content .bot-stack .btn, .bot-recovery .btn { white-space: normal; height: auto; overflow-wrap: anywhere; }
+.bot-milestones {
+  list-style: none; margin: 2px 0 0; padding: 8px 12px; font-size: 12px;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
+}
+.bot-milestones > li { display: flex; align-items: baseline; gap: 12px; padding: 5px 0; }
+.bot-milestones time { flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bot-milestones small { margin-inline-start: auto; }
+.bot-milestones span { flex-shrink: 0; max-width: 60%; }
+@container bot-main (max-width: 420px) {
+  .bot-center-head { padding-block: 14px 4px; }
+  .bot-center-head h1 { font-size: 19px; }
+  .bot-center .bot-feed-attention { padding: 6px 0; }
+  .bot-center .bot-tree .bot-tree { margin-inline-start: 4px; padding-inline-start: 4px; }
+}
+@media (pointer: coarse) {
+  .bot-feed-meta .btn, .bot-center .bot-tabs button, .bot-recovery .btn { min-height: 44px; }
+}

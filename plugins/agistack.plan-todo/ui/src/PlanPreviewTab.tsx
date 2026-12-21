@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { usePluginScope, type HostViewContext, type PluginUiSdk, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
-import { PlanDecision } from './Decision';
+import { ModeIssue, PlanDecision } from './Decision';
+import { en, zhCN } from './locale';
 import { usePlan } from './provider';
 
 function PlanHeading({ sdk }: { sdk: PluginUiSdk }) {
@@ -48,22 +49,35 @@ function PlanHeading({ sdk }: { sdk: PluginUiSdk }) {
   );
 }
 
-export function PlanPreviewTab({ host, sdk }: { host: Pick<HostViewContext, 'onOpenFile'>; sdk: PluginUiSdk }): React.JSX.Element {
+export function PlanPreviewTab({ host, sdk }: { host?: Pick<HostViewContext, 'onOpenFile'>; sdk: PluginUiSdk }): React.JSX.Element {
   const { translate: t, Markdown } = sdk.ui;
-  const { sessionId } = usePluginScope(sdk);
-  const { plan, todos, mode, changeMode, sdk: provider } = usePlan();
+  const { sessionId, locale } = usePluginScope(sdk);
+  const { plan, todos, mode, modeUnconfirmed, changeMode, sdk: provider } = usePlan();
   const canPlan = !!sessionId && !!provider;
   const [switching, setSwitching] = useState(false);
+  const [fileFailure, setFileFailure] = useState<typeof plan>();
+  const text = locale.startsWith('zh') ? zhCN : en;
+  async function openFile(path: string, line?: number) {
+    setFileFailure(undefined);
+    try {
+      if (host) await host.onOpenFile(path, line);
+      else await sdk.commands.execute('workspace.openFile', { path, line });
+    } catch {
+      if (sdk.scope.getSnapshot().sessionId === sessionId) setFileFailure(plan);
+    }
+  }
 
   return (
     <div className="plan-preview-tab" data-testid="rightbar-plan-tab">
       {plan && <PlanHeading sdk={sdk} key={JSON.stringify([sessionId, plan.version])} />}
       <PlanDecision />
+      <ModeIssue />
+      {plan && fileFailure === plan && <div role="alert" className="plan-dispatch">{text['plan.openFileFailed']}</div>}
       <div className="plan-preview-scroll">
         {plan ? (
           <Markdown text={plan.content_markdown}
-            onOpenFile={sdk.commands.available('workspace.openFile') ? host.onOpenFile : undefined} />
-        ) : (
+            onOpenFile={sdk.commands.available('workspace.openFile') ? openFile : undefined} />
+        ) : !modeUnconfirmed && (
           <div className="rightbar-empty">
             <ClipboardList size={20} />
             <p role="status">{!canPlan ? t('rightbar.plan.sessionRequired')
@@ -102,8 +116,5 @@ export function PlanPreviewTab({ host, sdk }: { host: Pick<HostViewContext, 'onO
 }
 
 export function PlanTabSlot({ sdk }: PluginSlotProps<RightbarTabProps>) {
-  return <PlanPreviewTab sdk={sdk} host={{
-    onOpenFile: (path, line) => void sdk.commands.execute('workspace.openFile', { path, line })
-      .catch(error => sdk.ui.notify(String(error))),
-  }} />;
+  return <PlanPreviewTab sdk={sdk} />;
 }

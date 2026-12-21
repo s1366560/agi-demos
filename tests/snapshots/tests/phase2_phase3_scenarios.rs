@@ -334,36 +334,21 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
     let sqlite = SqliteStore::open(&tmp.path().join("agistack.db")).unwrap();
     let ws = tmp.path().join("ws");
     let skill_dir = ws.join(".agents/skills/db-tuning");
-    std::fs::create_dir_all(skill_dir.join("references")).unwrap();
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: db-tuning\ndescription: Tune SQLite WAL & FTS5 safely\n---\n# DB Tuning\nAlways benchmark queries.",
-    )
-    .unwrap();
-    std::fs::write(
-        skill_dir.join("references/pragma.sql"),
-        "PRAGMA journal_mode=WAL;",
-    )
-    .unwrap();
-    std::fs::write(ws.join("outside.txt"), "forbidden").unwrap();
+    let manual_dir = ws.join(".agents/skills/prod-deploy");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::create_dir_all(&manual_dir).unwrap();
+    let db_md = "---\nname: db-tuning\ndescription: Tune SQLite WAL & FTS5 safely\n---\n# DB Tuning\nAlways benchmark queries.";
+    let deploy_md = "---\nname: prod-deploy\ndescription: Deploy to production\ndisable-model-invocation: true\n---\nManual deploy steps.";
+    std::fs::write(skill_dir.join("SKILL.md"), db_md).unwrap();
+    std::fs::write(manual_dir.join("SKILL.md"), deploy_md).unwrap();
 
     let model = Arc::new(ScriptedModel::new(vec![
-        tool_step("c-sk-1", "load_skill", json!({"name": "db-tuning"})),
-        tool_step(
-            "c-sk-2",
-            "read_skill_resource",
-            json!({"name": "db-tuning", "path": "references/pragma.sql"}),
-        ),
-        tool_step(
-            "c-sk-3",
-            "read_skill_resource",
-            json!({"name": "db-tuning", "path": "../../../outside.txt"}),
-        ),
-        text_step("Skill loaded and traversal blocked."),
+        tool_step("c-sk-1", "skill", json!({"name": "db-tuning"})),
+        tool_step("c-sk-2", "skill", json!({"name": "prod-deploy"})),
+        tool_step("c-sk-3", "skill", json!({"name": "nonexistent-skill"})),
+        text_step("Skill loaded and invocation policy enforced."),
     ]));
 
-    // Read-only classification and the reminder come from the same mounted
-    // provider. A raw handler with the same name has no capability grant.
     let kernel = agistack_runtime::HostKernel::new("desktop");
     let ws = ws.canonicalize().unwrap();
     let plugin = SkillsRulesPlugin::new(
@@ -374,7 +359,6 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
         .mount_plugin(Arc::new(plugin), None, None)
         .await
         .unwrap();
-    let bus = kernel.events().clone();
 
     let harness = HarnessRuntime::new(
         HarnessConfig {
@@ -384,43 +368,47 @@ async fn snapshot_12_progressive_skill_md_discovery_load_and_containment() {
         Arc::new(sqlite.sessions()),
         Arc::clone(&model) as Arc<dyn SurfaceModelPort>,
     )
-    .with_event_bus(bus)
+    .with_event_bus(kernel.events().clone())
     .into_arc();
     harness
         .create_session_header("s-skill", None, None, None)
         .await
         .unwrap();
-
     let res = harness
         .send_message("s-skill", "Tune our database", None)
         .await
         .unwrap();
     assert_eq!(
         res.final_text.as_deref(),
-        Some("Skill loaded and traversal blocked.")
+        Some("Skill loaded and invocation policy enforced.")
     );
 
-    // The workspace provider scopes the skill index to the model request.
+    // Durable KV-cache-safe `skill-catalog` carries `db-tuning` (NOT `messages[0]`, NOT `prod-deploy`).
     let captured = model.captured_messages();
-    assert!(captured[0].iter().any(|m| {
-        m.content
+    let msg_has = |content: &[ContentBlock], needle: &str| {
+        content
             .iter()
-            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("db-tuning")))
-    }));
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(needle)))
+    };
+    assert!(!msg_has(&captured[0][0].content, "db-tuning"));
+    assert!(captured[0]
+        .iter()
+        .skip(1)
+        .any(|m| msg_has(&m.content, "db-tuning") && !msg_has(&m.content, "prod-deploy")));
 
     let snap = harness.snapshot("s-skill").await.unwrap();
-    assert!(snap
-        .tool_cards
-        .iter()
-        .any(|c| c.call_id == "c-sk-1" && !c.is_error));
-    assert!(snap
-        .tool_cards
-        .iter()
-        .any(|c| c.call_id == "c-sk-2" && !c.is_error));
-    assert!(snap
-        .tool_cards
-        .iter()
-        .any(|c| c.call_id == "c-sk-3" && c.is_error));
+    let has_card = |id, err| {
+        snap.tool_cards
+            .iter()
+            .any(|c| c.call_id == id && c.is_error == err)
+    };
+    assert!(has_card("c-sk-1", false) && has_card("c-sk-2", true) && has_card("c-sk-3", true));
+    let log = harness.load_session("s-skill").await.unwrap();
+    assert!(log.iter_events().any(|ev| {
+        serde_json::to_string(&ev.payload).is_ok_and(|s| {
+            s.contains("c-sk-1") && s.contains("<skill_content name=\\\"db-tuning\\\">")
+        })
+    }));
 }
 
 #[tokio::test]
@@ -505,6 +493,7 @@ async fn snapshot_14_local_attachment_store_and_stage1_image_offload_compaction(
         target_tokens: 500,
         protect_recent_nodes: 1,
         stage1_inline_bytes: 1024,
+        ..CompactionPolicy::default()
     };
 
     let model = Arc::new(ScriptedModel::new(vec![

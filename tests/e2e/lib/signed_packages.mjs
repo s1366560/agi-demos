@@ -2,21 +2,55 @@
 // Keys live only in a new private temporary directory. Never replace a keyring.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {assertBinaryExists} from './env.mjs';
+import {assertBinaryExists, REPO_ROOT} from './env.mjs';
 import {installLocalPluginAndWait} from './scenario_helpers.mjs';
 
 export function packageVersion(archive) {
   return JSON.parse(execFileSync('tar', ['-xzOf', archive, 'agistack-plugin.json'], {encoding:'utf8'})).version;
 }
 
-export function signedPackages() {
+function hostCli() {
   const binary = assertBinaryExists('host');
+  return (...args) => execFileSync(binary, ['plugin', ...args], {stdio: 'pipe', timeout: 300000});
+}
+
+function archiveName(dir) {
+  const archives = readdirSync(dir).filter(x => x.endsWith('.agipkg'));
+  assert.equal(archives.length, 1);
+  return archives[0];
+}
+
+// One empty directory per CI job. Concurrent misses may build in parallel,
+// but readers can only see a complete, unsigned package from one publisher.
+function copyUnsigned(cache, id, out, build) {
+  const ready = join(cache, id);
+  if (!existsSync(ready)) {
+    const pending = mkdtempSync(join(cache, '.build-'));
+    try {
+      build(pending);
+      archiveName(pending);
+      try {
+        renameSync(pending, ready);
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+      }
+    } finally {
+      rmSync(pending, {recursive:true, force:true});
+    }
+  }
+  const name = archiveName(ready);
+  copyFileSync(join(ready, name), join(out, name));
+}
+
+export function signedPackages({cli = hostCli(), unsignedCache = process.env.AGISTACK_E2E_UNSIGNED_CACHE} = {}) {
   const stage = mkdtempSync(join(tmpdir(), 'agistack-package-'));
   const key = join(stage, 'publisher.key');
-  const cli = (...args) => execFileSync(binary, ['plugin', ...args], {stdio: 'pipe', timeout: 300000});
   const options = {
     profile: 'desktop', workspaceDir: join(stage,'workspace'), dataDir: join(stage,'data'),
     env: {HOME: stage, PATH: '/usr/bin:/bin', LLM_PROVIDER: 'local', LLM_MODEL: 'echo'},
@@ -37,14 +71,22 @@ export function signedPackages() {
     return file;
   }
 
-  function pack(id, source = resolve('plugins', 'agistack.' + id), { prebuilt = false, cacheKey = source } = {}) {
+  function pack(id, source = resolve('plugins', 'agistack.' + id), {
+    prebuilt = false, cacheKey = prebuilt ? 'prebuilt:' + source : source,
+  } = {}) {
     if (packs.has(cacheKey)) return packs.get(cacheKey);
     const out = mkdtempSync(join(stage,'build-'));
-    if (!prebuilt) cli('check',source,'--strict');
-    cli('pack',source,...(prebuilt ? ['--prebuilt'] : []),'--out-dir',out);
-    const archives = readdirSync(out).filter(x => x.endsWith('.agipkg'));
-    assert.equal(archives.length,1);
-    const pkg = join(out,archives[0]);
+    // Source packing already performs strict validation. Only pack(id)
+    // uses the immutable checkout. Upgrade fixtures pass a path or options.
+    const build = dir => cli('pack',source,...(prebuilt ? ['--prebuilt'] : []),'--out-dir',dir);
+    if (unsignedCache && arguments.length === 1 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)
+        && source === join(REPO_ROOT, 'plugins', 'agistack.' + id)
+        && existsSync(join(source, 'agistack-plugin.toml'))) {
+      copyUnsigned(unsignedCache, id, out, build);
+    } else {
+      build(out);
+    }
+    const pkg = join(out, archiveName(out));
     cli('sign',pkg,'--key',key);
     cli('verify',pkg,'--trusted-keys',trusted);
     packs.set(cacheKey,pkg);
