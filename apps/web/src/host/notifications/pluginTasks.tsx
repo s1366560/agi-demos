@@ -36,10 +36,9 @@ export class PluginTaskWatch {
     if (this.active.size) this.panel.report('task-read', 'notice.tasksRead');
   };
 
-  submitted = (tasks: PluginTaskDto[]) => {
-    for (const task of tasks) this.active.add(task.id);
-    this.observe(tasks, false);
-  };
+  // An enqueue reply can arrive after the queue already returned a terminal
+  // result. Only observe may register a still-running job, after checking finished.
+  submitted = (tasks: PluginTaskDto[]) => this.observe(tasks, false);
 
   observe = (tasks: PluginTaskDto[], snapshot = true) => {
     this.revision++;
@@ -52,7 +51,7 @@ export class PluginTaskWatch {
       }
       const followed = this.active.delete(task.id);
       this.finished.add(task.id);
-      if (task.status === 'failed' && (followed || !this.first)) {
+      if (task.status === 'failed' && (!snapshot || followed || !this.first)) {
         const { id, kind, plugin_id, created_at_ms } = task;
         this.failed.set(id, { id, kind, plugin_id, created_at_ms });
         const label = /^[a-z0-9][a-z0-9._-]{0,100}$/i.test(plugin_id)

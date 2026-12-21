@@ -75,3 +75,26 @@ it('follows the live queue when an overview misses a newly submitted batch', () 
   lateOverview([]);
   expect([...panel.read().keys()]).toEqual(['task:one']);
 });
+
+it.each(['done', 'failed'])('keeps a fast %s result when the enqueue reply arrives late', (status) => {
+  const panel = new PanelIssues(new NotificationStore(), vi.fn()).for('plugins:tasks');
+  const run = new PluginTaskWatch(panel);
+  run.observe([]);
+  const terminal = { ...sample, status };
+  run.observe([terminal]);
+  run.submitted([{ ...sample, status: 'pending' }]);
+  run.observe([terminal]);
+  run.readFailed();
+  expect(panel.read().has('task-read')).toBe(false);
+  expect(panel.read().has('task:one')).toBe(status === 'failed');
+  run.beginRead()([terminal, { ...sample, id: 'two', status: 'failed' }]);
+  expect(panel.read().has('task:two')).toBe(true);
+});
+
+it('tracks an immediately failed submission even before the first background read', () => {
+  const panel = new PanelIssues(new NotificationStore(), vi.fn()).for('plugins:tasks');
+  const run = new PluginTaskWatch(panel);
+  run.submitted([{ ...sample, status: 'failed' }]);
+  run.readFailed();
+  expect([...panel.read().keys()]).toEqual(['task:one']);
+});
