@@ -4,7 +4,7 @@
 //! preventing concurrent filesystem corruption, enforcing monotonic progress
 //! (`0..=100`), exposing bounded log tails, and supporting cooperative cancellation.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -118,9 +118,63 @@ impl TaskContext {
 type TaskRunner =
     Box<dyn FnOnce(TaskContext) -> BoxFuture<'static, Result<TaskCompletion, String>> + Send>;
 
+pub(crate) struct PreparedTask {
+    snapshot: PluginTaskSnapshot,
+    runner: TaskRunner,
+}
+
+impl PreparedTask {
+    pub(crate) fn new<F, Fut>(
+        kind: PluginTaskKind,
+        plugin_id: impl Into<String>,
+        spec: impl Into<String>,
+        runner: F,
+    ) -> Self
+    where
+        F: FnOnce(TaskContext) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<TaskCompletion, String>> + Send + 'static,
+    {
+        let plugin_id = plugin_id.into();
+        let spec = spec.into();
+        let id = format!("ptask-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let now_ms = Utc::now().timestamp_millis();
+
+        let snapshot = PluginTaskSnapshot {
+            id,
+            kind,
+            plugin_id: plugin_id.clone(),
+            spec,
+            status: PluginTaskStatus::Pending,
+            progress: 0,
+            stage: "queued".to_string(),
+            lines: vec![format!("Queued {:?} task for '{}'", kind, plugin_id)],
+            error: None,
+            needs_restart: false,
+            needs_reload: false,
+            created_at_ms: now_ms,
+            started_at_ms: None,
+            finished_at_ms: None,
+        };
+
+        Self {
+            snapshot,
+            runner: Box::new(move |ctx| Box::pin(runner(ctx))),
+        }
+    }
+}
+
 struct TaskEntry {
     snapshot: PluginTaskSnapshot,
     cancelled: Arc<AtomicBool>,
+}
+
+impl TaskEntry {
+    fn active(&self) -> bool {
+        matches!(
+            self.snapshot.status,
+            PluginTaskStatus::Pending | PluginTaskStatus::Running
+        )
+    }
 }
 
 struct QueuedJob {
@@ -174,59 +228,77 @@ impl PluginTaskQueue {
         F: FnOnce(TaskContext) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<TaskCompletion, String>> + Send + 'static,
     {
-        let plugin_id = plugin_id.into();
-        let spec = spec.into();
-        let id = format!("ptask-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let now_ms = Utc::now().timestamp_millis();
+        self.enqueue_prepared(PreparedTask::new(kind, plugin_id, spec, runner))
+    }
 
-        let snapshot = PluginTaskSnapshot {
-            id: id.clone(),
-            kind,
-            plugin_id: plugin_id.clone(),
-            spec,
-            status: PluginTaskStatus::Pending,
-            progress: 0,
-            stage: "queued".to_string(),
-            lines: vec![format!("Queued {:?} task for '{}'", kind, plugin_id)],
-            error: None,
-            needs_restart: false,
-            needs_reload: false,
-            created_at_ms: now_ms,
-            started_at_ms: None,
-            finished_at_ms: None,
-        };
+    pub(crate) fn enqueue_prepared(
+        &self,
+        task: PreparedTask,
+    ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_batch(vec![task])?
+            .pop()
+            .ok_or_else(|| "missing queued task".into())
+    }
 
+    /// Check every target and insert the entire selection under the same lock, so
+    /// a concurrent operation cannot leave a rejected batch partially queued.
+    pub(crate) fn enqueue_batch(
+        &self,
+        batch: Vec<PreparedTask>,
+    ) -> Result<Vec<PluginTaskSnapshot>, String> {
+        let mut snapshots = Vec::with_capacity(batch.len());
+        if batch.is_empty() {
+            return Ok(snapshots);
+        }
         let should_spawn = {
             let mut guard = self
                 .inner
                 .state
                 .lock()
                 .map_err(|_| "task queue lock poisoned".to_string())?;
-            if guard.tasks.iter().any(|t| {
-                t.snapshot.plugin_id == plugin_id
-                    && matches!(
-                        t.snapshot.status,
-                        PluginTaskStatus::Pending | PluginTaskStatus::Running
-                    )
-            }) {
-                return Err(format!(
-                    "a plugin operation is already in progress for '{plugin_id}'"
-                ));
+            let mut active: BTreeSet<_> = guard
+                .tasks
+                .iter()
+                .filter(|t| t.active())
+                .map(|t| t.snapshot.plugin_id.as_str())
+                .collect();
+            for task in &batch {
+                let plugin_id = &task.snapshot.plugin_id;
+                if !active.insert(plugin_id) {
+                    return Err(format!(
+                        "a plugin operation is already in progress for '{plugin_id}'"
+                    ));
+                }
             }
-            guard.tasks.insert(
-                0,
-                TaskEntry {
-                    snapshot: snapshot.clone(),
-                    cancelled: Arc::new(AtomicBool::new(false)),
-                },
-            );
-            if guard.tasks.len() > MAX_TASK_HISTORY {
-                guard.tasks.truncate(MAX_TASK_HISTORY);
-            }
-            guard.pending_jobs.push_back(QueuedJob {
-                id,
-                runner: Box::new(move |ctx| Box::pin(runner(ctx))),
+            let mut history = MAX_TASK_HISTORY
+                .checked_sub(active.len())
+                .ok_or("plugin task queue is full")?;
+            // Only completed entries may be dropped. The worker needs a snapshot
+            // to find the cancellation token of every pending job.
+            guard.tasks.retain(|task| {
+                if task.active() {
+                    return true;
+                }
+                if history == 0 {
+                    return false;
+                }
+                history -= 1;
+                true
             });
+            for PreparedTask { snapshot, runner } in batch {
+                guard.pending_jobs.push_back(QueuedJob {
+                    id: snapshot.id.clone(),
+                    runner,
+                });
+                guard.tasks.insert(
+                    0,
+                    TaskEntry {
+                        snapshot: snapshot.clone(),
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+                snapshots.push(snapshot);
+            }
             if !guard.worker_running {
                 guard.worker_running = true;
                 true
@@ -244,7 +316,7 @@ impl PluginTaskQueue {
             self.inner.notify.notify_one();
         }
 
-        Ok(snapshot)
+        Ok(snapshots)
     }
 
     pub fn list(&self) -> Vec<PluginTaskSnapshot> {
@@ -398,6 +470,51 @@ async fn run_worker_loop(inner: Arc<PluginTaskQueueInner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batch_conflicts_reject_every_task_before_the_worker_can_start() {
+        let q = PluginTaskQueue::new();
+        let job = |id| {
+            PreparedTask::new(PluginTaskKind::Update, id, "release", |_| async {
+                Ok(TaskCompletion::default())
+            })
+        };
+        let existing = q.enqueue_prepared(job("busy")).unwrap();
+        assert!(q.enqueue_batch(vec![job("first"), job("busy")]).is_err());
+        assert!(q.enqueue_batch(vec![job("first"), job("first")]).is_err());
+        assert_eq!(q.list(), vec![existing]);
+        let accepted = q.enqueue_batch(vec![job("first"), job("second")]).unwrap();
+        assert_eq!(
+            q.wait_for(&accepted[1].id, 2_000).await.unwrap().status,
+            PluginTaskStatus::Done
+        );
+        assert_eq!(
+            q.get(&accepted[0].id).unwrap().status,
+            PluginTaskStatus::Done
+        );
+    }
+
+    #[tokio::test]
+    async fn filling_the_queue_never_evicts_pending_jobs() {
+        let q = PluginTaskQueue::new();
+        for n in 0..MAX_TASK_HISTORY {
+            q.enqueue(
+                PluginTaskKind::Update,
+                format!("plug-{n}"),
+                "release",
+                |_| async { Ok(TaskCompletion::default()) },
+            )
+            .unwrap();
+        }
+        let before = q.list();
+        let extra = q.enqueue(PluginTaskKind::Update, "extra", "release", |_| async {
+            Ok(TaskCompletion::default())
+        });
+        assert!(extra.is_err());
+        assert_eq!(q.list(), before);
+        let last = q.wait_for(&before[0].id, 2_000).await.unwrap();
+        assert_eq!(last.status, PluginTaskStatus::Done);
+    }
 
     #[tokio::test]
     async fn serialized_fifo_queue_prevents_duplicates_and_tracks_progress() {

@@ -12,8 +12,10 @@ export function PluginCustomInstallTab({
   onInspect,
   onInstall,
   profile,
+  canManageGrants,
 }: {
   profile?: string;
+  canManageGrants?: boolean;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
   onInstall: InstallPlugin;
 }): React.JSX.Element {
@@ -108,6 +110,7 @@ export function PluginCustomInstallTab({
             spec={spec.trim()}
             report={preview}
             profile={profile}
+            canManageGrants={canManageGrants}
             onInstall={onInstall}
           />
         </div>

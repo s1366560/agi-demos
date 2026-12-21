@@ -1,7 +1,9 @@
 //! The same DNS-pinned, bounded GET transport is used by the generator and installer.
 use agistack_net_guard::{
-    read_response_bytes_strict, reqwest::header, url::Url, validate_url_static, NetGuardPolicy,
-    ValidatedHttpClient,
+    read_response_bytes_strict,
+    reqwest::{self, header},
+    url::Url,
+    validate_url_static, NetGuardPolicy, ValidatedHttpClient,
 };
 
 pub(crate) struct Reply {
@@ -89,6 +91,28 @@ pub(super) fn approved_cdn(origin: &Url, target: &Url) -> bool {
     })
 }
 
+// Only retry idempotent archive GETs. Reuse the validated client and pinned
+// destination. Redirect, body, signature and digest checks stay outside the loop.
+async fn send_get(
+    request: reqwest::RequestBuilder,
+    archive: bool,
+) -> Result<reqwest::Response, reqwest::Error> {
+    if archive {
+        for delay in [250, 750] {
+            let Some(attempt) = request.try_clone() else {
+                break;
+            };
+            match attempt.send().await {
+                Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {}
+                Ok(r) if matches!(r.status().as_u16(), 502..=504) => {}
+                result => return result,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+    }
+    request.send().await
+}
+
 #[async_trait::async_trait]
 impl Fetch for Client {
     async fn get(
@@ -114,11 +138,11 @@ impl Fetch for Client {
             value.set_sensitive(true);
             request = request.header(header::AUTHORIZATION, value);
         }
-        let mut reply = request
-            .send()
+        let archive = auth.is_none() && accept == "application/octet-stream";
+        let mut reply = send_get(request, archive)
             .await
             .map_err(|e| e.without_url().to_string())?;
-        // Make one fresh DNS-pinned request, without the source credentials.
+        // Pin the CDN separately and omit the source credentials.
         if reply.status().is_redirection() {
             let redirect = reply
                 .headers()
@@ -133,9 +157,7 @@ impl Fetch for Client {
                 .prepare_url(cdn.as_str())
                 .await
                 .map_err(|_| "invalid release CDN")?;
-            reply = http
-                .get(target)
-                .send()
+            reply = send_get(http.get(target), archive)
                 .await
                 .map_err(|_| "release CDN request failed")?;
         }

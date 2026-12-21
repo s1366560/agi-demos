@@ -1,4 +1,5 @@
 use super::*;
+mod approved;
 mod policy_crash;
 mod retention;
 use crate::{agipkg, PluginInstallRequest, PluginTaskStatus, PluginUpdateRequest};

@@ -32,6 +32,7 @@ export interface PluginMarketTabProps extends PluginMarketSearchProps {
   onBatchInstall?: PluginMarketPacksProps['onBatchInstall'];
   onInstall: InstallPlugin;
   profile?: string;
+  canManageGrants?: boolean;
   onUpdate: UpdatePlugin;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
 }
@@ -63,6 +64,7 @@ export function PluginMarketTab({
   market,
   packs = [],
   profile,
+  canManageGrants,
   page = 1,
   onPageChange,
   onListVersions,
@@ -202,6 +204,7 @@ export function PluginMarketTab({
             spec={pending.spec}
             report={pending.report}
             profile={profile}
+            canManageGrants={canManageGrants}
             mode={pending.mode}
             onInstall={onInstall}
             onUpdate={onUpdate}

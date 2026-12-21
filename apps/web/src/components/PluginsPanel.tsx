@@ -4,6 +4,7 @@ import { Boxes, RefreshCw } from 'lucide-react';
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
 import { PluginInstallReview } from '@/components/PluginInstallReview';
 import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
+import { matchesSelection, needsApproval, PluginBatchUpdateReview } from './PluginUpdateReview';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
 import { PluginCustomInstallTab, PluginTasksTab } from '@/components/PluginOpsTabs';
 import { PluginDiagnosticsTab } from '@/components/PluginDiagnosticsTab';
@@ -24,9 +25,20 @@ import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDt
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
 import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
 import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
+import type { PluginUpdateReviewDto } from '@/generated/PluginUpdateReviewDto';
 import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 
 type PanelMessage = { key: I18nKey; params?: TranslationParams };
+
+function reviewError(error: unknown): PanelMessage | string {
+  if (!(error instanceof HttpError)) return String(error);
+  if (error.status === 400 || error.status === 409) {
+    return { key: 'plugin.update.reviewFailed', params: { detail: error.message } };
+  }
+  return String(error);
+}
+
+type BatchUpdate = { phase: 'previewing' | 'applying' } | { phase: 'review'; rows: PluginUpdateReviewDto[] };
 type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagnostics';
 
 export type PluginNavigation = { tab: PluginSubTab; select: (tab: PluginSubTab) => void };
@@ -60,6 +72,8 @@ export function PluginsPanel({
   const [updates, setUpdates] = useState<PluginUpdateCandidateDto[]>([]);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<{ spec: string; report: PluginInspectDto } | null>(null);
+  const [batch, setBatch] = useState<BatchUpdate | null>(null);
+  const previewRequest = useRef<AbortController | null>(null);
   const [exemptions, setExemptions] = useState<CompatibilityExemptionDto[]>([]);
   const [logs, setLogs] = useState<PluginLogEntryDto[]>([]);
   const [diagnostics, setDiagnostics] = useState<PluginDiagnosticsDto | null>(null);
@@ -292,18 +306,21 @@ export function PluginsPanel({
   const handleUpdate = async (
     pluginId: string, req?: PluginUpdateRequestDto, rollbackRevision?: string,
   ): Promise<void> => {
+    const request = previewRequest.current;
     try {
       setError(null);
       const task = rollbackRevision
         ? await hostApiClient.rollbackPlugin(pluginId, rollbackRevision)
         : await hostApiClient.updatePlugin(pluginId, req);
+      if (request && previewRequest.current !== request) return;
       setPendingUpdate(null);
       setNotice({ key: 'plugin.hub.updateQueued', params: { task: task.id, id: pluginId } });
       setSubTab('tasks');
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
-      setError(String(err));
+      if (request && previewRequest.current !== request) return;
+      setError(req?.approved_review ? reviewError(err) : String(err));
     }
   };
 
@@ -323,24 +340,93 @@ export function PluginsPanel({
     }
   };
 
-  const handleUpdateAll = async (): Promise<void> => {
+  const cancelPreview = () => {
+    previewRequest.current?.abort();
+    previewRequest.current = null;
+    setBatch(null);
+  };
+
+  // A preview is valid only in the tab and permission context that requested it.
+  useEffect(() => {
+    setBatch(null);
+    setPendingUpdate(null);
+    return () => {
+      previewRequest.current?.abort();
+      previewRequest.current = null;
+    };
+  }, [selectedTab, manage, access.can_manage_grants, overview?.patchRevision]);
+
+  const applyReviewedUpdates = async (rows: PluginUpdateReviewDto[]) => {
+    if (!manage || (rows.some(needsApproval) && !access.can_manage_grants)) return;
+    setBatch({ phase: 'applying' });
     try {
       setError(null);
-      const tasks = await hostApiClient.applyPluginUpdates();
+      const tasks = await hostApiClient.applyPluginUpdates({ reviewed_updates: rows });
       setNotice({ key: 'plugin.hub.allQueued', params: { count: tasks.length } });
       setSubTab('tasks');
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
-      setError(String(err));
+      setError(reviewError(err));
+    } finally {
+      setBatch(null);
     }
   };
 
-  const handleReviewUpdate = async (pluginId: string, targetVersion: string): Promise<void> => {
-    const spec = `${pluginId}@${targetVersion}`;
-    const report = await handleInspect(spec);
-    if (report) {
+  const handleUpdateAll = async (selected: PluginUpdateCandidateDto[]) => {
+    if (batch || !manage || !selected.length) return;
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    setError(null);
+    setNotice(null);
+    setPendingUpdate(null);
+    setBatch({ phase: 'previewing' });
+    try {
+      const rows = await hostApiClient.previewPluginUpdates(selected.map(p => p.plugin_id), controller.signal);
+      if (controller.signal.aborted) return;
+      if (!matchesSelection(selected, rows)) {
+        setBatch(null);
+        setError({ key: 'plugin.update.stale' });
+      } else if (rows.some(needsApproval)) {
+        setBatch({ phase: 'review', rows });
+      } else {
+        await applyReviewedUpdates(rows);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setBatch(null);
+        setError(reviewError(err));
+      }
+    }
+  };
+
+  const handleReviewUpdate = async (pluginId: string, targetVersion?: string): Promise<void> => {
+    if (batch || !manage) return;
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    const current = () => previewRequest.current === controller && activeTab.current === 'installed';
+    setError(null);
+    setPendingUpdate(null);
+    try {
+      // Advanced Update is available before Check Updates. A successful check
+      // with no market release is the only fallback to the original source.
+      if (!targetVersion) {
+        const found = await hostApiClient.checkPluginUpdates(true);
+        if (!current()) return;
+        const candidate = found.find(item => item.plugin_id === pluginId);
+        if (!candidate) return handleUpdate(pluginId);
+        targetVersion = candidate.latest_version;
+      }
+      const spec = `${pluginId}@${targetVersion}`;
+      const report = await hostApiClient.inspectPlugin({ spec });
+      if (!current()) return;
+      if (report.id !== pluginId || report.version !== targetVersion) {
+        setError({ key: 'plugin.update.stale' });
+        return;
+      }
       setPendingUpdate({ spec, report });
+    } catch (err) {
+      if (current()) setError(reviewError(err));
     }
   };
 
@@ -506,12 +592,28 @@ export function PluginsPanel({
           profile={profile ?? diagnostics?.profile}
           onInstall={handleInstall}
           onUpdate={handleUpdate}
+          canManageGrants={access.can_manage_grants}
           onInspect={handleInspect}
         />
       )}
 
       {selectedTab === 'installed' && (
         <>
+          {batch && (batch.phase === 'review' ? (
+            <PluginBatchUpdateReview
+              reviews={batch.rows}
+              canManageGrants={!!access.can_manage_grants}
+              onConfirm={() => void applyReviewedUpdates(batch.rows)}
+              onCancel={cancelPreview}
+            />
+          ) : (
+            <div className="card" role="status" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {t(batch.phase === 'previewing' ? 'plugin.update.previewing' : 'plugin.update.applying')}
+              {batch.phase === 'previewing' && (
+                <button type="button" className="btn ghost sm" onClick={cancelPreview}>{t('common.cancel')}</button>
+              )}
+            </div>
+          ))}
           {pendingUpdate && (
             <div className="card" data-testid="installed-update-review-card">
               <div className="card-title">
@@ -524,6 +626,7 @@ export function PluginsPanel({
                 report={pendingUpdate.report}
                 profile={profile ?? diagnostics?.profile}
                 mode="update"
+                canManageGrants={access.can_manage_grants}
                 onInstall={handleInstall}
                 onUpdate={handleUpdate}
                 onCancel={() => setPendingUpdate(null)}
@@ -534,6 +637,7 @@ export function PluginsPanel({
             plugins={overview?.plugins ?? []}
             updates={updates}
             checkingUpdates={checkingUpdates}
+            batchState={batch?.phase}
             refreshing={loading}
             patchRevision={overview?.patchRevision}
             access={access}
@@ -541,11 +645,10 @@ export function PluginsPanel({
             onConfigure={onConfigure}
             onToggle={handleToggle}
             onUpdatePermissions={handleUpdatePermissions}
-            onUpdate={(id) => handleUpdate(id)}
+            onUpdate={handleReviewUpdate}
             onRollback={(id, revision) => handleUpdate(id, undefined, revision)}
             onCheckUpdates={handleCheckUpdates}
             onUpdateAll={handleUpdateAll}
-            onReviewUpdate={handleReviewUpdate}
             onUninstall={handleUninstall}
           />
         </>
@@ -555,6 +658,7 @@ export function PluginsPanel({
         <PluginCustomInstallTab
           onInspect={handleInspect}
           profile={profile ?? diagnostics?.profile}
+          canManageGrants={access.can_manage_grants}
           onInstall={handleInstall}
         />
       )}
