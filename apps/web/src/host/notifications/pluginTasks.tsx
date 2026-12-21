@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, type ReactNode, type RefObject } from 'react';
 import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import { hostApiClient } from '@/services/hostApiClient';
 import type { PanelIssues } from './panels';
+
+export const inProgress = (task: PluginTaskDto) => task.status === 'pending' || task.status === 'running';
 
 type Panel = ReturnType<PanelIssues['for']>;
 type Handle = Pick<PluginTaskDto, 'id' | 'created_at_ms' | 'plugin_id' | 'kind'>;
@@ -20,11 +22,18 @@ export class PluginTaskWatch {
   constructor(private panel: Panel) {}
 
   // A slow overview request can predate a submission or a newer poll.
-  beginRead = () => {
+  beginRead = (source: 'overview' | 'queue' = 'overview') => {
     const revision = this.revision;
     return (tasks: PluginTaskDto[]) => {
-      if (revision === this.revision) this.observe(tasks);
+      // Pending jobs may not yet be present in the full profile. Only the
+      // independent queue can establish their terminal or missing status.
+      if (revision !== this.revision || (source === 'overview' && this.active.size)) return;
+      this.observe(tasks);
     };
+  };
+
+  readFailed = () => {
+    if (this.active.size) this.panel.report('task-read', 'notice.tasksRead');
   };
 
   submitted = (tasks: PluginTaskDto[]) => {
@@ -37,7 +46,7 @@ export class PluginTaskWatch {
     if (snapshot) this.panel.resolve('task-read');
     for (const task of tasks) {
       if (this.finished.has(task.id)) continue;
-      if (task.status === 'pending' || task.status === 'running') {
+      if (inProgress(task)) {
         this.active.add(task.id);
         continue;
       }
@@ -107,7 +116,7 @@ export class PluginTaskWatch {
         if (alive && revision === this.revision && Array.isArray(tasks)) this.observe(tasks);
       } catch {
         if (alive && this.active.size && revision === this.revision) {
-          this.panel.report('task-read', 'notice.tasksRead');
+          this.readFailed();
           schedule(8000);
         }
       } finally {
@@ -133,4 +142,53 @@ export function PluginTaskProvider({ panel, children }: { panel?: Panel; childre
   const tasks = useMemo(() => panel && new PluginTaskWatch(panel), [panel]);
   useEffect(() => tasks?.start(), [tasks]);
   return <Tasks.Provider value={tasks}>{children}</Tasks.Provider>;
+}
+
+/** The full profile waits for the install transaction. Keep progress, task
+ * failures and cancellation live using the independent queue until it settles. */
+export function usePluginTaskPolling({
+  running, taskRevision, setTasks, loadAll, onAssemblyChanged, panel,
+}: {
+  running: boolean;
+  taskRevision: RefObject<number>;
+  setTasks: (tasks: PluginTaskDto[]) => void;
+  loadAll: () => Promise<void>;
+  onAssemblyChanged?: () => Promise<void>;
+  panel: Panel;
+}) {
+  const tracking = usePluginTasks();
+  useEffect(() => {
+    if (!running) return;
+    let stopped = false;
+    const poll = async () => {
+      const revision = taskRevision.current;
+      const applyTasks = tracking?.beginRead('queue');
+      try {
+        const next = await hostApiClient.listPluginTasks();
+        if (stopped) return;
+        if (revision === taskRevision.current) {
+          taskRevision.current++;
+          applyTasks?.(next);
+          if (!tracking) panel.resolve('task-read');
+          setTasks(next);
+          if (!next.some(inProgress)) {
+            void loadAll();
+            void onAssemblyChanged?.();
+            return;
+          }
+        }
+      } catch {
+        if (!stopped && revision === taskRevision.current) {
+          if (tracking) tracking.readFailed();
+          else if (panel.target === 'plugins:tasks') panel.report('task-read', 'notice.tasksRead');
+        }
+      }
+      if (!stopped) timer = setTimeout(poll, 600);
+    };
+    let timer = setTimeout(poll, 600);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [running, loadAll, onAssemblyChanged, panel, setTasks, taskRevision, tracking]);
 }

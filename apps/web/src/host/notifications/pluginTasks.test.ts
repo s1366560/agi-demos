@@ -60,3 +60,18 @@ it('does not leak a local installation spec, or poll indefinitely after the task
   expect(store.read().current.some((item) => item.title.includes('Request unconfirmed'))).toBe(true);
   expect(store.read().recent).toHaveLength(0);
 });
+
+it('follows the live queue when an overview misses a newly submitted batch', () => {
+  const store = new NotificationStore();
+  const panel = new PanelIssues(store, vi.fn()).for('plugins:tasks');
+  const run = new PluginTaskWatch(panel);
+  run.observe([]);
+  run.submitted([sample]);
+  const lateOverview = run.beginRead();
+  const update = run.beginRead('queue');
+  run.beginRead()([]);
+  expect(store.read().current).toHaveLength(0);
+  update([{ ...sample, status: 'failed' }]);
+  lateOverview([]);
+  expect([...panel.read().keys()]).toEqual(['task:one']);
+});

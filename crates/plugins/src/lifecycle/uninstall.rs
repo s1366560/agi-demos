@@ -114,12 +114,9 @@ impl PluginManager {
                         );
                     }
                     leases = self.stage_ui_revocation([plugin_id])?;
-                    let mut ledger = self
-                        .ledger
-                        .write()
-                        .map_err(|_| "package ledger unavailable")?;
-                    self.publish_install_patch(tx, &next)?;
-                    *ledger = next;
+                    let mut publication = self.lock_install_publication()?;
+                    publication.publish(tx, next)?;
+                    publication.packages.remove(plugin_id);
                     Ok::<_, String>(())
                 })();
                 if let Err(error) = commit {
@@ -138,9 +135,6 @@ impl PluginManager {
                 self.kernel.permissions().revoke_plugin_grants(plugin_id);
                 self.purge_config_secrets(plugin_id, &manifest).await;
 
-                if let Ok(mut guard) = self.packages.write() {
-                    guard.remove(plugin_id);
-                }
                 if let Ok(mut pr) = self.pending_restarts.write() {
                     pr.retain(|item| item.plugin_id != plugin_id);
                 }
