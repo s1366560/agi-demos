@@ -2,7 +2,8 @@
 // installation run independently and must agree on the signed package digest.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { createEphemeralDirs } from './env.mjs';
 import { onlineProfileEnv, sha256, verifiedIndex, verifiedPackage } from './public_market.mjs';
 import { publicHost } from './public_upgrade_host.mjs';
@@ -43,7 +44,15 @@ export async function publicDesktop(t) {
       assert.deepEqual([...guest.subarray(0,4)], [0,97,115,109]);
       const client = unpack('ui/client.mjs');
       assert.ok(client.length > 0);
-      return { id, signer, version, spec:id+'@'+version, sha256:sha256(readFileSync(path)),
+      // The market hashes the compressed archive. The release ledger hashes
+      // each installed path and its contents (crates/plugins/src/diagnostics.rs).
+      // The inspection binding returned by the Host is used only for confirmation.
+      const entries = execFileSync('tar', ['-tzf', path], {encoding:'utf8'}).trimEnd().split('\n');
+      const digest = createHash('sha256');
+      for (const entry of entries.filter(e => !e.endsWith('/')).sort()) {
+        digest.update(entry).update('\0').update(unpack(entry)).update('\0');
+      }
+      return { id, signer, version, spec:id+'@'+version, artifact:digest.digest('hex'),
         backend:sha256(guest), client:sha256(client) };
     }
     const pairs = [];
@@ -62,7 +71,7 @@ export async function publicDesktop(t) {
         const pkg = packages.find(row => row.id === id);
         const row = pkg.versions.find(v => v.version === pkg.version);
         const item = {id, version:row.version, signer:row.signer_key_id,
-          sha256:row.sha256, spec:id+'@'+row.version};
+          spec:id+'@'+row.version};
         await api.install(item);
         await api.installed(item);
       }

@@ -77,13 +77,14 @@ test('guest has a single host import, enforces the ABI and propagates host denia
       query:{include_audit:'true',kind:'router'}}, 2).Ok;
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(res.body)));
   };
-  assert.deepEqual(refresh(),{source_instance:'1',version:manifest.version,summary,audit:[],failed_stage:null});
+  assert.deepEqual(refresh(),{source_instance:'1',version:manifest.version,summary,average_turns_per_session:2,audit:[],failed_stage:null});
   assert.equal(calls.at(-1).request.payload.kind,'router');
   drift = true;
   const rejected = refresh();
   assert.equal(rejected.failed_stage,'binding');
   assert.deepEqual(rejected.audit,[]);
   assert.equal(rejected.summary,null);
+  assert.equal(rejected.average_turns_per_session,undefined);
   allowed=false;
   assert.equal(refresh().failed_stage,'summary');
   guest.__agistack_dispose();
