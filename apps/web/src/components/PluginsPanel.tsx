@@ -138,8 +138,11 @@ export function PluginsPanel({
       const ov = await hostApiClient.getPluginsOverview();
       if (request !== overviewRequest.current) return;
       setOverview(ov);
-      // A full profile read can finish after a newer queue response.
-      if (revision === taskRevision.current) setTasks(ov.tasks);
+      // Once polling starts it owns the terminal transition and refreshes
+      // the assembly, even if an overview sees the completed batch first.
+      if (revision === taskRevision.current) {
+        setTasks(current => current.some(inProgress) ? current : ov.tasks);
+      }
       // The full Host assembly owns slots when this panel is embedded in the shell.
       if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
       // Diagnostics probes every remote index. Market discovery must stay offline.
@@ -218,7 +221,9 @@ export function PluginsPanel({
   const showQueuedTasks = (queued: PluginTaskDto[]) => {
     const ids = new Set(queued.map(task => task.id));
     taskRevision.current++;
-    setTasks(previous => [...queued, ...previous.filter(task => !ids.has(task.id))]);
+    // Enqueue returns FIFO order but the task feed displays newest first.
+    const newestFirst = [...queued].reverse();
+    setTasks(previous => [...newestFirst, ...previous.filter(task => !ids.has(task.id))]);
     setSubTab('tasks');
   };
 

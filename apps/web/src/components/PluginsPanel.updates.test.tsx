@@ -34,8 +34,8 @@ afterEach(() => {
   act(() => localeRuntime.setLocale('en'));
 });
 
-async function check(access = admin) {
-  const panel = render(<PluginsPanel access={access} />);
+async function check(access = admin, onAssemblyChanged?: () => Promise<void>) {
+  const panel = render(<PluginsPanel access={access} onAssemblyChanged={onAssemblyChanged} />);
   const checkUpdates = await screen.findByText('Check Updates');
   await waitFor(() => expect(checkUpdates).toBeEnabled());
   fireEvent.click(checkUpdates);
@@ -330,4 +330,27 @@ it('shows queued updates and polls progress while installation blocks the plugin
   await within(card).findByText(/100%/, {}, { timeout: 2500 });
   expect(screen.getByTestId('plugin-task-batch-1')).toBeVisible();
   expect(poll).toHaveBeenCalledTimes(2);
+});
+
+it('keeps cards in queue display order and refreshes the assembly for a fast batch', async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  await check(admin, refresh);
+  const done = reviews.map(({ plugin_id }, i) => ({
+    ...sampleOverview.tasks[0], id: 'fast-' + i, kind: 'update', plugin_id,
+  }));
+  const newestFirst = [...done].reverse();
+  vi.mocked(hostApiClient.previewPluginUpdates).mockResolvedValueOnce(reviews.map(row => ({
+    ...row, previous_signer_key_id: row.signer_key_id, missing_permissions: [],
+  })));
+  vi.mocked(hostApiClient.applyPluginUpdates).mockResolvedValueOnce(
+    done.map(task => ({ ...task, status: 'pending', progress: 0 })));
+  vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({
+    ...sampleOverview, patchRevision: 8, tasks: newestFirst,
+  });
+  vi.spyOn(hostApiClient, 'listPluginTasks').mockResolvedValue(newestFirst);
+  fireEvent.click(screen.getByTestId('plugin-update-all'));
+  const cards = await screen.findAllByTestId(/^plugin-task-fast-/);
+  expect(cards.map(card => card.dataset.testid)).toEqual(newestFirst.map(task => 'plugin-task-' + task.id));
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce(), { timeout: 2500 });
+  expect(within(cards[0]).getByText(/100%/)).toBeVisible();
 });
