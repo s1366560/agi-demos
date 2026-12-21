@@ -1,0 +1,86 @@
+# GitHub Actions 维护指南
+
+修改[工作流](../.github/workflows/ci.yml)、[Make 目标](../Makefile)或端到端测试时，先保证覆盖与失败条件不变，再缩短 PR 等待时间，同时对比 Runner 总分钟数。新增用例优先选用已具备所需依赖的作业。决定拆分前，检查同类 PR 最晚结束的作业、排队时间和重复构建成本。
+
+## 新检查放在哪里
+
+| 变更 | 入口和约束 |
+| --- | --- |
+| Rust、Wasm 和生成类型 | 在 `rust` 保留格式、严格 Clippy、`make wasm`、`make test-rust`、QuickJS 与生成文件检查。发布模式的 `make bench` 在 `bench` 独立运行。 |
+| 需要单独编译离线 Guest 的原生测试 | 放进 `make test-plugin-tools-rust`。先按锁文件预取 wasm32 依赖，显式运行被默认忽略的用例。不要让它依赖签名 Host、pnpm 或 clangd。 |
+| 签名包 E2E | 把测试加入对应的 `test-plugin-*` 目标。Catalog 覆盖目录、首装和 Profile，Sessions 覆盖会话和数据，Automation 覆盖 Bot 和调度，Tools E2E 覆盖工作区、进程和 MCP。仅 Tools E2E 安装 clangd。按实测耗时平衡分组，迁移后检查用例没有丢失或重复。 |
+| Web 与 Electron | 先运行架构检查。安装依赖时跳过不需要的 Electron 二进制下载。工作区类型检查只跑一次，随后执行 `make test-web` 和 `make ci-web-bundle`，保留 JS gzip 总量小于 512000 字节的限制。独立 Web 构建仍需类型检查。 |
+
+保留原有检查名称。`rust-check` 汇总 `rust` 和 `bench`，`tools-check` 汇总 `tools-rust` 和 `tools-e2e`。两个汇总作业都要在上游失败时运行，并逐项要求 `success`。新增依赖时同步检查 `needs` 和成功条件，避免跳过、取消或失败被当作通过。保留其他签名套件各自的结果。
+
+## 构建一次，隔离签名
+
+- 同一次运行由 `plugin-host` 编译 Host 与 Browser、CUA、LSP 三个 MCP。只对传输副本移除调试信息，归档保留可执行权限。消费方恢复到同一目录并检查四个文件的执行权限，成功后才用 `make -o plugin-test-host`。默认共享构建失败时必须报错。
+- 对照实验可将仓库变量 `CI_SHARE_PLUGIN_HOST` 设为 `false`，让每组在自己的 Runner 上构建。比较时计入共享构建、上传、下载、缓存写回与等待 Runner 的时间。实验后恢复原设置。共享与独立构建使用不同的 Cargo 缓存，签名套件中只由 Catalog 写回。
+- [签名助手](../tests/e2e/lib/signed_packages.mjs)只在单个作业的新临时目录 `AGISTACK_E2E_UNSIGNED_CACHE` 里共享官方源码 `pack(id)` 的未签名归档。每个发布者复制后独立签名和验签。自定义目录、修改后的测试包和预构建输入各自打包。不要在发布者之间共享私钥、信任配置、已签名副本或可变 Profile。
+- 普通源码 `plugin pack` 已执行严格检查。保留 [CLI 负例](../apps/host/tests/plugin_cli.rs)，避免每次打包前再执行一遍 `plugin check --strict`。单独测试检查命令以及 `--prebuilt` 输入时，分别遵循各自的校验流程。
+
+## 让只读检查与发布分开
+
+CI 和[市场工作流](../.github/workflows/plugin-market-index.yml)分别按 PR 编号取消同一 PR 的过期检查。手动只读运行与正式发布使用不同并发组。只有发布任务共用 `plugin-market-pages`，保留正在运行的发布。GitHub 仍可能替换同组中等待的运行，排查时核对事件和提交。
+
+市场工作流对 PR 和 `main` 使用不同路径过滤。手动验证市场时选择 `read_only=true`，在 `main` 上默认会发布。保留[六平台构建](../.github/workflows/plugin-programs.yml)和[市场签名验证](plugin-market.md)。Browser 与 LSP 构建成功后，签名使用同一作业内已经检查的包。只有定时刷新和 `repository_dispatch` 可在两个已发布包均存在时走复用路径，仍需验签。保留同版本内容一致性校验。
+
+## 如何验证改动
+
+从仓库根目录按变更选择检查。以下命令展示工作流、测试分组、报告和缓存的快速检查。
+
+```sh
+actionlint
+make -n test-plugin-packages
+node --test scripts/ci-timings.test.mjs scripts/signed-packages.test.mjs
+```
+
+`make -n` 只展示命令。实际运行受影响的目标，例如 `make test-plugin-tools` 同时覆盖原生测试和 Tools E2E。`make ci` 覆盖本地平台检查、编译基准和 Web 构建，四组签名测试另跑 `make test-plugin-packages`。修改工作流后查看 GitHub 上真实的作业依赖、失败传播和执行耗时。
+
+## 判断是否提效
+
+用已登录的 GitHub CLI 和[统计脚本](../scripts/ci-timings.mjs)读取 PR 样本。以下 UTC 窗口分别查询 #223 优化前的基线与合入后的最新样本。
+
+```sh
+node scripts/ci-timings.mjs --until 2026-12-21T08:55:01Z --limit 10
+node scripts/ci-timings.mjs --since 2026-12-21T10:06:39Z --limit 10
+```
+
+1. 比较其他改动时将分界点改为对应的 UTC 时间。按 PR 去重并用提交 SHA 配对 CI 与市场检查。查看 `withMarket` 和 `ciOnly` 两组，核对样本是否使用了目标工作流。单独统计主分支推送、定时发布和重跑。
+2. 等待时间从首个作业开始算到最后一个结束，包含作业之间的排队。首次启动延迟另看 `ciStartDelaySeconds` 和 `marketStartDelaySeconds`。Runner 分钟数为各执行作业时长之和，未经计费取整或平台倍率调整。
+3. 同时报告样本数、等待时间 P50/P90 和 Runner 分钟数。检查 `excluded`、`ciAttempt` 和 `marketAttempt`。报告只取最后一次尝试，失败、取消、局部重跑与已被替换的提交要另查。缓存字段 `false` 可能包含部分恢复，`null` 表示没有测量。
+4. 如果等待变长，先看最后结束的作业。下游开始时间减去最后一个依赖的结束时间，即为调度和排队耗时。若排队主导，先检查并发竞争，再考虑加分片。若总分钟数增加，排查重复编译、制品传输和缓存写入。用多个可比样本确认趋势，保留原有断言、超时和性能预算。
+
+用报告里的 `ci` 和 `ciAttempt` 查询各作业的时间。检查市场工作流时换成 `market` 和 `marketAttempt`。
+
+```sh
+run=50773554720
+attempt=1
+gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion != "skipped") | [.name,.started_at,.completed_at] | @tsv'
+```
+
+### 首次上线观察
+
+以下数据取自 2026-12-21 的 GitHub Actions 作业时间，用作排查示例。每组只有五个历史样本，P90 此时等于该组最大值。后续优化应重新取近期基线。
+
+| PR 样本 | 数量 | 等待 P50 | 等待 P90 | Runner 分钟 P50 |
+| --- | ---: | ---: | ---: | ---: |
+| #212–221，含市场验证 | 5 | 16 分 02 秒 | 19 分 01 秒 | 79.07 |
+| #212–221，仅 CI | 5 | 16 分 11 秒 | 16 分 59 秒 | 66.07 |
+
+[#223 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50773554720) 与[市场验证](https://github.com/s1366560/agi-demos/actions/runs/50773554676)合计用时 17 分 32 秒、74.10 Runner 分钟。相对同类 PR，Runner 分钟减少 6.3%，等待增加 90 秒。最后完成的是 Automation，耗时可拆为共享构建 5 分 26 秒、排队 5 分 57 秒、套件执行 6 分 09 秒。只看套件执行时间会漏掉大部分等待。
+
+### 主分支对照
+
+按 `push` 事件单独比较 `CI` 工作流，排除市场发布和定时任务。#212–221 对应的 10 次推送中，9 次首次成功，另一次有重跑。用这 9 次作为基线，对比优化后连续 3 次首次成功的推送。
+
+| 主分支 CI | 耗时 | Runner 分钟 | 最后结束的检查 |
+| --- | ---: | ---: | --- |
+| 优化前中位数 | 14 分 47 秒 | 61.75 | |
+| [#223](https://github.com/s1366560/agi-demos/actions/runs/50776725873) | 13 分 43 秒 | 58.77 | Sessions |
+| [#225](https://github.com/s1366560/agi-demos/actions/runs/50778681219) | 14 分 47 秒 | 54.17 | Rust 汇总 |
+| [#224](https://github.com/s1366560/agi-demos/actions/runs/50779392503) | 13 分 32 秒 | 48.45 | Rust 汇总 |
+
+这三次的中位数为 13 分 43 秒和 54.17 Runner 分钟，分别下降 7.2% 和 12.3%。其中 #223 的四组签名测试在共享构建完成后 6 到 14 秒内开始，PR 上的最长等待接近 6 分钟。#225 的 Rust 作业精确命中缓存，#224 改动了依赖锁文件，仍可能部分恢复缓存。待验证的改动、排队和缓存状态均不同，PR 提效仍需用后续同类 PR 判断。

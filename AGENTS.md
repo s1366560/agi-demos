@@ -28,8 +28,17 @@ make test          # Check generated DTOs and run Rust, Web, plugin and QuickJS 
 make lint          # Run rustfmt --check, strict clippy -D warnings, and TS typecheck
 make wasm          # Build the wasm32 core, runtime, ABI and SDK, then test the guest in Node and Wasmtime
 make bench         # Run compiled latency and RSS benchmarks against hard budgets
-make ci            # Run complete CI verification gate
+make ci            # Run local platform checks, benchmarks and the Web bundle budget
+make test-plugin-packages # Run the separate signed suites and offline Tools tests
 ```
+
+## GitHub Actions
+
+Follow the [CI maintenance guide](docs/ci-performance.md) when changing workflows, Make targets or test suites.
+
+- Place new checks in the existing job with the right dependencies. Keep independent benchmarks and offline Tools tests parallel. Preserve check names, failure propagation, test coverage and budgets.
+- Reuse the same run's Host and MCP executables. Share only unsigned checkout packages within a job. Keep each publisher's keys, signatures and verification separate.
+- Compare PR wait time first and summed runner minutes second. Separate PRs with and without market checks, and inspect queue delays, cache hits and reruns before changing parallelism.
 
 ## Architecture
 

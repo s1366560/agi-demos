@@ -80,7 +80,7 @@ sources:
 
 1. **制品分发**：插件作者使用 `.github/workflows/plugin-release.yml` 或本地执行 `agistack-host plugin publish` 将签名后的 `.agipkg` 发布到 **GitHub Releases** 或 **GHCR (`oci://ghcr.io/<org>/<repo>`)**。
 2. **注册表配置**：在 `market/sources.yaml` 中登记插件的 GitHub Releases 或 GHCR 源，并在 `market/trusted-publishers.json` 中登记受信任发布者的 Ed25519 公钥。
-3. **自动索引构建与签名**：`.github/workflows/plugin-market-index.yml` 在 PR 提交时执行校验，在合并到 `main`、每小时定时任务或收到 `repository_dispatch (plugin-released)` 时：
+3. [市场工作流](../.github/workflows/plugin-market-index.yml)对 PR 和 `main` 推送分别按路径触发。命中路径的 PR 只做验证。正式发布可由命中路径的 `main` 推送、每小时刷新、`repository_dispatch (plugin-released)` 或手动运行触发。手动在 `main` 上验证时请选 `read_only=true`，默认会发布。并发和构建复用规则见 [CI 维护指南](ci-performance.md)。
    - 自动向 `https://api.github.com` 请求注入 `GITHUB_TOKEN`（严格限制主机为 `api.github.com`，不会向任何第三方域名转发凭证）以规避匿名 API 限流，并自动抓取仓库 `stars` / `forks` / `repository` / `homepage`；
    - 正式发布前同时检查 `PLUGIN_SIGNING_KEY_B64` 和 `MARKET_SIGNING_KEY_B64`。PR 和手动 `read_only` 模式不发布。正式发布使用 `index-gen --sign-key` 生成 `site/index.json` 与旁路签名 `site/index.json.sig`。部署前执行 `index-verify`，再核对各第一方插件清单的版本和索引中的制品信息。
    - 将 `site/` 自动部署至 **GitHub Pages**。

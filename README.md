@@ -156,10 +156,14 @@ make test-plugin-delivery # Run standalone, CLI, package, native, client and soa
 make test-plugin-history # Check historical signed releases from the public index
 make test        # Full Rust workspace tests (auto-exports ts-rs contracts) + Web Vitest
 make bench       # Real compiled 200-turn replay, projection fold, zero-copy fork, and RSS budgets
-make ci          # Full CI gate including <500 KB gzipped JS bundle check
+make ci          # Local platform checks, benchmarks and <500 KB gzipped JS bundle check
 ```
 
 ### GitHub Actions timing
+
+See the [CI maintenance guide](docs/ci-performance.md) for test placement,
+cache and signing boundaries, and how to measure queue delays. The signed
+package suites run separately from `make ci` via `make test-plugin-packages`.
 
 The Rust check requires both the workspace and release benchmark jobs. The
 Tools check requires both `make test-plugin-tools-rust` and
