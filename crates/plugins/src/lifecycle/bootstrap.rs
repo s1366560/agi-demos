@@ -203,6 +203,7 @@ impl PluginManager {
                 json!({ "missing": missing }),
             );
         }
+        super::restart::recover(self);
     }
 
     /// Convenience alias for disk-only bootstrap in tests.

@@ -75,7 +75,7 @@ impl PluginManager {
         fs::rename(&tmp, &target).map_err(|e| format!("prepare artifact: {e}"))
     }
 
-    pub(super) fn open_artifact(
+    pub(crate) fn open_artifact(
         &self,
         id: &str,
         record: &InstalledVersionRecord,

@@ -40,6 +40,12 @@ impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
+
+    fn timer_ms(&self, millis: u64) -> Option<futures::future::BoxFuture<'_, ()>> {
+        Some(Box::pin(tokio::time::sleep(
+            std::time::Duration::from_millis(millis),
+        )))
+    }
 }
 
 /// Configuration for [`crate::HarnessRuntime`].

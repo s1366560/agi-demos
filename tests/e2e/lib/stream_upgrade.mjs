@@ -78,7 +78,7 @@ export function release(kit,id,edits,legacy) {
   // Reproduce the pre-stream delegation ABI with the current SDK.
   for (const [file] of edits) writeFileSync(join(dir,file),read(file));
   const [name,old]={
-    'agent-runtime':['AgentRuntimeGuest','0.2.5'],
+    'agent-runtime':['AgentRuntimeGuest','0.2.6'],
     'llm-router':['LlmRouterGuest','0.2.4'],
     'skills-rules':['SkillsRulesGuest','0.2.3'],
     'bot':['BotGuest','0.2.3'],
@@ -86,6 +86,10 @@ export function release(kit,id,edits,legacy) {
     'bot-acp':['AcpBridgeGuest','0.2.2'],
   }[id];
   let previous=read(manifest).replace('parallel = true\n','').replace(/^version = ".+"$/m,'version = "'+old+'"');
+  if (id==='agent-runtime') {
+    // The 0.2.6 signer never granted a dedicated continuation route.
+    assert.doesNotMatch(previous, /\/operations\/\{id\}\/resume/);
+  }
   if (id==='skills-rules'){
     previous=previous.replace(/^    "ui:.+",$\n/gm,'').replace(/\[\[ui.slots\]\][\s\S]*$/,'[assets]\n');
   }

@@ -359,7 +359,9 @@ async fn pg_session_store_full_20_method_and_lease_fencing_parity() {
             "host-1",
             lease1.epoch,
             now + 500,
-            15_000,
+            // Even when both statements run in one database millisecond,
+            // the renewal must have a strictly later deadline.
+            16_000,
         )
         .await
         .unwrap()
@@ -752,3 +754,11 @@ async fn ambiguous_session_ids_are_inaccessible_to_dynamic_project_stores() {
 
 #[path = "memory_revisions/mod.rs"]
 mod memory_revisions;
+#[path = "pg_contract_parity/takeover.rs"]
+mod takeover;
+
+#[path = "pg_contract_parity/policy_retention.rs"]
+mod policy_retention;
+
+#[path = "pg_contract_parity/mixed_workflow.rs"]
+mod mixed_workflow;

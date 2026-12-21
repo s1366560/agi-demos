@@ -7,6 +7,8 @@ use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
 
 mod publication;
+#[cfg(test)]
+mod service_tests;
 pub use publication::JournalPublication;
 
 pub const JOURNAL_CAPABILITY: &str = "storage:journal:self";
@@ -38,19 +40,8 @@ pub(crate) struct JournalPorts {
     identity: Arc<RwLock<Option<Arc<dyn ScopedIdentityPort>>>>,
 }
 
-impl HostKernel {
-    pub fn attach_journal_port(&self, port: Arc<dyn ScopedJournalPort>) {
-        if let Ok(mut slot) = self.journal.storage.write() {
-            *slot = Some(port);
-        }
-    }
-
-    pub fn attach_identity_port(&self, identity: Arc<dyn ScopedIdentityPort>) {
-        if let Ok(mut slot) = self.journal.identity.write() {
-            *slot = Some(identity);
-        }
-    }
-}
+mod storage;
+pub use storage::{JournalRetention, PolicyJournal, ScopedJournalPort};
 
 #[derive(Clone, Debug)]
 pub struct JournalEntry {
@@ -65,6 +56,9 @@ pub struct JournalEntry {
 pub struct JournalBatch {
     /// For background admission only. An existing lease is its own commit authority.
     pub publication: Option<JournalPublication>,
+    /// Project and signed artifact required for the first durable claim.
+    /// Continuations already have an active retention record.
+    pub policy_admission: Option<(Option<String>, String)>,
     pub expected_revision: i64,
     pub due: Option<i64>,
     pub body: String,
@@ -101,32 +95,6 @@ pub struct JournalScope {
     /// Native writers recheck this after waiting for the transaction lock
     /// and immediately before COMMIT, including for spawn_blocking operations.
     pub check: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-#[async_trait]
-pub trait ScopedJournalPort: Send + Sync {
-    /// Whether independent Host processes can compete for the same due work.
-    fn shared_scheduling(&self) -> bool {
-        false
-    }
-
-    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>>;
-    async fn page(
-        &self,
-        scope: JournalScope,
-        filter: JournalQuery,
-    ) -> RuntimeResult<Vec<JournalEntry>>;
-    async fn due(
-        &self,
-        plugin: &str,
-        now: i64,
-        after: Option<DueKey>,
-    ) -> RuntimeResult<Vec<DueKey>>;
-    async fn compare_and_append(
-        &self,
-        scope: JournalScope,
-        batch: JournalBatch,
-    ) -> RuntimeResult<bool>;
 }
 
 fn denied() -> RuntimeError {
@@ -304,12 +272,63 @@ impl ScopedHostApi {
                     if service(&env) {
                         journal.for_service(&env)
                     } else {
-                        journal.for_principal(&env.to_principal())
+                        journal.for_principal(&env.journal_principal().ok_or_else(denied)?)
                     }
                 });
                 Box::pin(handler(env, bound))
             }),
         )
+    }
+
+    /// Supply a bail hook with the journal of the original event principal.
+    /// A handler may ignore unavailable storage only for local-only paths.
+    pub fn events_handle_bail_with_journal<F, Fut>(
+        &self,
+        topic: &str,
+        priority: i32,
+        permission: &str,
+        handler: F,
+    ) -> RuntimeResult<()>
+    where
+        F: Fn(crate::EventEnvelope, RuntimeResult<ScopedJournal>) -> Fut + Send + Sync + 'static,
+        Fut:
+            std::future::Future<Output = RuntimeResult<Option<serde_json::Value>>> + Send + 'static,
+    {
+        let host = self.clone();
+        let permission = permission.to_owned();
+        self.events_handle_bail(
+            topic,
+            priority,
+            Arc::new(move |env| {
+                let bound = host
+                    .journal(&permission)
+                    .and_then(|j| j.for_principal(&env.journal_principal().ok_or_else(denied)?));
+                Box::pin(handler(env, bound))
+            }),
+        )
+    }
+
+    /// Bind the journal to an authenticated WebSocket before a handler can
+    /// see or modify its session. Recheck this binding on every journal use.
+    pub fn ws_register_with_journal<F, Fut>(&self, path: &str, handler: F) -> RuntimeResult<()>
+    where
+        F: Fn(crate::PluginWsSession, RuntimeResult<ScopedJournal>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let permission = self.route_journal_permission("WS", path)?.to_owned();
+        let host = self.clone();
+        self.ws_register(
+            path,
+            crate::RouteAuthMode::Required,
+            Some(permission.clone()),
+            Arc::new(move |session| {
+                let bound = host
+                    .journal(&permission)
+                    .and_then(|j| j.for_principal(&session.principal));
+                Box::pin(handler(session, bound))
+            }),
+        )?;
+        Ok(())
     }
 
     fn route_journal_permission(&self, method: &str, path: &str) -> RuntimeResult<&str> {
@@ -461,6 +480,58 @@ impl ScopedJournal {
         }
     }
 
+    /// Reauthorize the same authenticated caller for another permission
+    /// declared by this plugin. Neither tenant nor actor is caller-supplied.
+    pub fn with_permission(&self, permission: &str) -> RuntimeResult<Self> {
+        let Policy::Host { host, .. } = &self.policy else {
+            return Err(denied());
+        };
+        host.journal(permission)?
+            .for_principal(&self.bound_principal()?)
+    }
+
+    pub(crate) fn tool_principal(
+        &self,
+        env: &crate::EventEnvelope,
+        scope: &crate::ScopePath,
+        bus: &crate::HostEventBus,
+    ) -> RuntimeResult<Option<PrincipalContext>> {
+        let (host, principal, delegate) = match &self.policy {
+            Policy::Host {
+                host,
+                principal: Some(p),
+                ..
+            } => (host, p, true),
+            // A scheduled turn may still use ordinary session tools. Its
+            // private service namespace can never stand in for a human.
+            Policy::Service {
+                host, principal, ..
+            } => (host, principal, false),
+            _ => return Err(denied()),
+        };
+        self.check(&principal.tenant_id, &principal.user_id)?;
+        let sid = env.payload["session_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(denied)?;
+        if !host.kernel.events().same_instance(bus)
+            || env.source_plugin != host.resource_id
+            || env.tenant_id != principal.tenant_id
+            || env.user_id != format!("session:{sid}")
+            || env.caller_superadmin
+            || env.caller_auth_method != "session_tool"
+            || !env.topic.starts_with("tools.invoke.")
+            || *scope != crate::ScopePath::for_session(&principal.tenant_id, sid)
+        {
+            return Err(denied());
+        }
+        Ok(delegate.then(|| {
+            let mut p = principal.clone();
+            p.email.clear();
+            p
+        }))
+    }
+
     fn for_service(mut self, env: &crate::EventEnvelope) -> RuntimeResult<Self> {
         if env.caller_superadmin
             || env.caller_role != "member"
@@ -549,6 +620,39 @@ impl ScopedJournal {
             host.check_principal_permission(p, permission)?;
         }
         Ok(())
+    }
+
+    /// Return only the identity already authenticated by the route or due
+    /// scan. Standalone and unbound handles cannot mint an event principal.
+    pub fn bound_principal(&self) -> RuntimeResult<PrincipalContext> {
+        let Policy::Host {
+            principal: Some(p), ..
+        } = &self.policy
+        else {
+            return Err(denied());
+        };
+        self.check(&p.tenant_id, &p.user_id)?;
+        let mut principal = p.clone();
+        principal.email.clear();
+        Ok(principal)
+    }
+
+    /// Restart has no incoming HTTP request. Recheck the exact operation
+    /// against the currently installed guest using only the journal owner.
+    pub async fn verify_recovery_route(&self, path: &str) -> RuntimeResult<()> {
+        let principal = self.bound_principal()?;
+        let Policy::Host {
+            host, permission, ..
+        } = &self.policy
+        else {
+            return Err(denied());
+        };
+        if host.route_journal_permission("POST", path)? != permission {
+            return Err(denied());
+        }
+        host.check_operation(&principal, &format!("route:register:{path}"))
+            .await?;
+        self.check(&principal.tenant_id, &principal.user_id)
     }
 
     fn scope(&self, tenant: &str, user: &str) -> RuntimeResult<JournalScope> {

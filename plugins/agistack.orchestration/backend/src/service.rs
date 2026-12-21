@@ -283,21 +283,23 @@ impl ScheduleService {
     }
 
     pub fn mark_fired(&self, id: &str, observed_ms: i64) -> Option<ManagedSchedule> {
-        let observed = chrono::DateTime::<Utc>::from_timestamp_millis(observed_ms)?;
+        let due = self.records.read().ok()?.get(id)?.next_fire_at_ms?;
+        self.claim_occurrence(id, due, observed_ms)
+    }
+
+    pub(crate) fn claim_occurrence(
+        &self,
+        id: &str,
+        expected_due: i64,
+        observed_ms: i64,
+    ) -> Option<ManagedSchedule> {
         let mut guard = self.records.write().ok()?;
         let rec = guard.get_mut(id)?;
         let due = rec.next_fire_at_ms?;
-        if !rec.active || due > observed_ms {
+        if !rec.active || due != expected_due || due > observed_ms {
             return None;
         }
-        let next = if rec.spec.is_one_shot() {
-            None
-        } else {
-            rec.spec
-                .next_fire_after(observed)
-                .ok()?
-                .map(|next| next.timestamp_millis())
-        };
+        let next = next_after_occurrence(&rec.spec, observed_ms)?;
         if let Some(store) = &self.store {
             // A lost claim, a concurrent cancellation or a failed write must
             // never authorize dispatch. Keep transient storage failures retryable.
@@ -370,7 +372,24 @@ impl ScheduleService {
     }
 }
 
-fn parse_schedule_create_payload(payload: Value) -> CoreResult<(String, String, ScheduleSpec)> {
+/// Due timestamps are persisted at millisecond precision. An anchor may
+/// have a nanosecond fraction, so advance past the entire claimed millisecond.
+pub(crate) fn next_after_occurrence(spec: &ScheduleSpec, observed_ms: i64) -> Option<Option<i64>> {
+    if spec.is_one_shot() {
+        return Some(None);
+    }
+    let observed = chrono::DateTime::<Utc>::from_timestamp_millis(observed_ms)?
+        .checked_add_signed(chrono::Duration::nanoseconds(999_999))?;
+    let next = spec
+        .next_fire_after(observed)
+        .ok()?
+        .map(|t| t.timestamp_millis());
+    next.is_none_or(|t| t > observed_ms).then_some(next)
+}
+
+pub(crate) fn parse_schedule_create_payload(
+    payload: Value,
+) -> CoreResult<(String, String, ScheduleSpec)> {
     #[derive(Deserialize)]
     struct CanonicalArgs {
         title: String,
@@ -650,5 +669,34 @@ mod tests {
             tools.tool_risk("unknown_orch"),
             ToolRiskMetadata::fail_closed()
         );
+    }
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::*;
+
+    #[test]
+    fn stale_tick_never_claims_a_different_occurrence() {
+        let service = ScheduleService::new();
+        let item = service
+            .create(
+                "session",
+                "daily".into(),
+                "go".into(),
+                ScheduleSpec::Every {
+                    every_seconds: 600,
+                    anchor_utc: Utc::now(),
+                },
+            )
+            .unwrap();
+        let first = item.next_fire_at_ms.unwrap();
+        let second = service
+            .claim_occurrence(&item.id, first, first)
+            .unwrap()
+            .next_fire_at_ms
+            .unwrap();
+        assert!(service.claim_occurrence(&item.id, first, second).is_none());
+        assert!(service.claim_occurrence(&item.id, second, second).is_some());
     }
 }

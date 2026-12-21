@@ -2,6 +2,7 @@
 //! routines for [`PluginManager`].
 
 mod intent;
+mod missing;
 mod parallel;
 mod session_approval;
 
@@ -61,38 +62,6 @@ impl PluginManager {
         expected_sha256: Option<String>,
     ) -> Result<PluginTaskSnapshot, String> {
         self.enqueue_install_with_options(req, expected_sha256, UpdateExecutionOptions::default())
-    }
-
-    pub(crate) fn enqueue_missing_at_digest(
-        self: &Arc<Self>,
-        req: PluginInstallRequest,
-        expected_sha256: Option<String>,
-    ) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_install_with_options(
-            req,
-            expected_sha256,
-            UpdateExecutionOptions {
-                only_missing: true,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub(crate) fn enqueue_default_remote(
-        self: &Arc<Self>,
-        req: PluginInstallRequest,
-        remote: crate::ResolvedRemotePackage,
-        expected_sha256: Option<String>,
-    ) -> Result<PluginTaskSnapshot, String> {
-        self.enqueue_install_with_options(
-            req,
-            expected_sha256,
-            UpdateExecutionOptions {
-                only_missing: true,
-                pinned_remote: Some(remote),
-                ..Default::default()
-            },
-        )
     }
 
     fn enqueue_install_with_options(
@@ -487,7 +456,19 @@ impl PluginManager {
             "compatibility",
             Some("Evaluating SemVer & platform compatibility".into()),
         );
+        let sha256 = compute_dir_sha256(staging_dir)?;
+        // Parallel releases use their signed execution lease and drain in place.
+        // A serial install must first park its users outside the profile lock.
+        let guard = if manifest.runtime.parallel {
+            None
+        } else {
+            Some(super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?)
+        };
         let serial = self.lock_profile().await?;
+        ctx.check_cancelled()?;
+        if let Some(state) = &guard {
+            state.revalidate()?;
+        }
         if self.external_plugins_disabled() {
             return Err("external plugins disabled".into());
         }
@@ -518,10 +499,13 @@ impl PluginManager {
             }
         }
         self.prevent_downgrade(&manifest.id, &trust)?;
+
         self.check_release_transition(&manifest, options.expected_release)?;
         let approved =
             self.verify_migrations(&manifest, &trust, binding.expected_sha256, options)?;
-        let sha256 = compute_dir_sha256(staging_dir)?;
+        if compute_dir_sha256(staging_dir)? != sha256 {
+            return Err("package changed while awaiting checkpoint".into());
+        }
         if binding.update_id.is_some() {
             let current_record = self
                 .ledger
@@ -599,11 +583,15 @@ impl PluginManager {
                 intent,
                 package_binding,
             };
-            let (notify, result) = Box::pin(self.install_parallel(ctx, tx, pending)).await?;
+            let publication = Box::pin(self.install_parallel(ctx, tx, pending)).await;
+            let recovery = self.recover_policy_change().await;
             drop(serial);
+            let (notify, result) = publication?;
             notify.await;
+            recovery?;
             return Ok(result);
         }
+        let mut quiescence = guard.ok_or("missing serial upgrade barrier")?;
         let client_assets = crate::ui::ClientAssetIndex::build(staging_dir, &manifest)?;
         let target_dir = self.installed_dir.join(&manifest.id);
         let backup_dir = self.profile_dir.join("staging").join(format!(
@@ -631,6 +619,7 @@ impl PluginManager {
                 // Keep the complete previous package until the new instance, its
                 // dependents and the profile patch are committed. On a failed restore
                 // the backup must remain on disk for recovery.
+                quiescence.start_swap();
                 if had_previous {
                     ctx.report(
                         55,
@@ -639,6 +628,7 @@ impl PluginManager {
                     );
                     if let Err(error) = std::fs::rename(&target_dir, &backup_dir) {
                         change.rollback().await;
+                        quiescence.restored();
                         return Err(format!("stage previous package: {error}"));
                     }
                 }
@@ -737,6 +727,9 @@ impl PluginManager {
                                 .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
                         }
                         change.rollback().await;
+                        if error != crate::config::commit::RECOVERY_PENDING {
+                            quiescence.restored();
+                        }
                         return Err(format!("mount failed (rolled back cleanly): {error}"));
                     }
                 };
@@ -787,6 +780,7 @@ impl PluginManager {
                 ))
             })
             .await?;
+        quiescence.published();
         drop(serial);
         notify.await;
         Ok(result)

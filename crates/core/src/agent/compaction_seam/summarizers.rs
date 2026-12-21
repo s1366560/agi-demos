@@ -210,7 +210,7 @@ pub fn is_context_overflow_error(error: &CoreError) -> bool {
 
 /// A context diagnosis alone does not prove the provider refused admission.
 /// Keep the legacy exact rejection code used by in-process model adapters.
-pub(super) fn can_replan_before_generation(error: &CoreError) -> bool {
+pub(crate) fn can_replan_before_generation(error: &CoreError) -> bool {
     matches!(error, CoreError::Llm(code) if matches!(
         code.as_str(), "context_length_exceeded" | "CONTEXT_WINDOW_EXCEEDED: request rejected"
     ))

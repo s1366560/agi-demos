@@ -42,3 +42,5 @@ uuid = { version = "1", features = ["v4", "v5"], optional = true }
 agistack-runtime = { path = "../../../crates/runtime" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net"] }
+agistack-storage-sqlite = { path = "../../../crates/storage-sqlite" }
+agistack-storage-pg = { path = "../../../crates/storage-pg" }

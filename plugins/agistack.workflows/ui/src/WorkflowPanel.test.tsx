@@ -122,3 +122,20 @@ it('drops a delayed restore and refuses a different session or run returned by t
   expect(await screen.findByText('Could not load this run in the selected session.')).toBeInTheDocument();
   expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
 });
+
+it('resumes only the returned run without submitting a new input', async () => {
+  const requests: unknown[] = [];
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (!path.endsWith('/run')) return [{ id: 'wf', name: 'Workflow', step_count: 2 }];
+    requests.push(JSON.parse(String(init?.body)));
+    const status = requests.length === 1 ? 'resumable' : 'completed';
+    return { run_id: 'wf-1', workflow_id: 'wf', session_id: 'sid', status,
+      steps: [{step_id: 'b', kind: 'agent_prompt', status, output: ''}] };
+  });
+  const scope = createTestUiSdk('agistack.workflows', { fetch, scope: { sessionId: 'sid' } });
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+  expect(await screen.findByText('[completed]')).toBeInTheDocument();
+  expect(requests[1]).toEqual({ session_id: 'sid', resume_run_id: 'wf-1' });
+});

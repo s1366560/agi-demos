@@ -95,7 +95,7 @@ impl SqliteStateStore {
         self.db.read_sync(|conn| {
             conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM workflow_runs
-                 WHERE status IN ('running','awaiting_approval')
+                 WHERE status IN ('running','awaiting_approval','resumable')
                    AND json_extract(steps_json, '$.checkpoint.artifact') = ?1)",
                 [artifact],
                 |row| row.get(0),
@@ -133,8 +133,11 @@ impl SqliteStateStore {
             || expected.workflow_id != next.workflow_id
             || expected.session_id != next.session_id
             || approval_call_id.is_some_and(|call| call.trim().is_empty())
-            || (approval_call_id.is_none() && expected.status != "running")
-            || !matches!(expected.status.as_str(), "awaiting_approval" | "running")
+            || !match (approval_call_id, expected.status.as_str()) {
+                (_, "running") | (Some(_), "awaiting_approval") => true,
+                (None, "resumable") => next.status == "running",
+                _ => false,
+            }
         {
             return Ok(false);
         }
@@ -228,6 +231,20 @@ mod tests {
             steps_json: steps.into(),
             created_at_ms: 1,
         }
+    }
+
+    #[test]
+    fn only_one_resume_can_claim_a_recoverable_workflow() {
+        let store = SqliteStore::open_in_memory().unwrap().state();
+        let paused = row("resumable", r#"{"checkpoint":{"artifact":"a"},"steps":[]}"#);
+        let run = row("running", &paused.steps_json);
+        store.insert_workflow_run(&paused).unwrap();
+        assert!(store.workflow_policy_in_use("a").unwrap());
+        assert!(!store
+            .compare_and_set_workflow_run(&paused, &run, "approval")
+            .unwrap());
+        assert!(store.advance_workflow_run(&paused, &run).unwrap());
+        assert!(!store.advance_workflow_run(&paused, &run).unwrap());
     }
 
     #[test]

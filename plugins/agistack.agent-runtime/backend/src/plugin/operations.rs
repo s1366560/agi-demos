@@ -18,10 +18,14 @@ use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::{parse_approval_decision, policy};
 use serde_json::json;
 mod endpoints;
+mod recovery;
+mod remote;
+mod resume;
 mod review;
 mod schedule;
 mod session;
 mod store;
+mod tool_origin;
 use store::{Record, Store};
 
 #[derive(Clone)]
@@ -103,7 +107,7 @@ impl Operations {
     }
 
     async fn submit(&self, store: Store, cmd: Command) -> RuntimeResult<OperationReceipt> {
-        self.submit_scoped(store, cmd, None, None).await
+        Box::pin(self.submit_scoped(store, cmd, None, None)).await
     }
     async fn submit_scoped(
         &self,
@@ -118,6 +122,33 @@ impl Operations {
             .ok_or_else(|| error("INVALID_OPERATION"))?;
         let sid = cmd.session_id();
         let send = matches!(&cmd, Command::SendMessage { .. });
+        let input = serde_json::to_string(&cmd).map_err(|_| error("INVALID_OPERATION"))?;
+        let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
+        let admission = if send || matches!(&cmd, Command::Steer { .. }) {
+            match self.rt.reserve_plugin_input() {
+                Ok(ticket) => ticket,
+                Err(_) => {
+                    let old = store
+                        .lookup(id)
+                        .await?
+                        .ok_or_else(|| error("PLUGIN_UPDATING"))?;
+                    if old.digest != digest
+                        || old.sender != sender.as_ref().map(|(origin, _)| origin.key())
+                        || required_session.is_some_and(|created| created != old.session_created)
+                        || sender
+                            .as_ref()
+                            .is_some_and(|(_, created)| *created != old.session_created)
+                    {
+                        return Err(error("OPERATION_CONFLICT"));
+                    }
+                    return self
+                        .query_scoped(&store, sid, id, sender.as_ref().map(|(origin, _)| origin))
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
         if send {
             store
                 .host
@@ -137,8 +168,6 @@ impl Operations {
         {
             return Err(error("STALE_OPERATION"));
         }
-        let input = serde_json::to_string(&cmd).map_err(|_| error("INVALID_OPERATION"))?;
-        let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
         let mut receipt = OperationReceipt::new(id, Status::Accepted);
         receipt.session_id = Some(sid.into());
         if send || matches!(&cmd, Command::Steer { .. }) {
@@ -150,8 +179,14 @@ impl Operations {
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
         let mut record = Record {
+            remote: false,
             sender: sender.as_ref().map(|(origin, _)| origin.key()),
             receipt,
+            parent: None,
+            preset: match &cmd {
+                Command::SendMessage { preset_id, .. } => preset_id.clone(),
+                _ => None,
+            },
             digest,
             session_owner: owner,
             session_created: created,
@@ -191,7 +226,12 @@ impl Operations {
             Err(e) => return Err(e),
         };
         let mut outcome = if store.authorized() {
-            let turn = self.run(&store, &prepared, &mut record, sender);
+            let turn = agistack_harness::event_bridge::with_tool_owner(
+                sid,
+                &store.journal,
+                // Keep the full turn out of the nested sender and task-local frames.
+                Box::pin(self.run(&store, &prepared, &mut record, sender, admission)),
+            );
             match sender {
                 Some(origin) => origin.run_operation(id, turn).await,
                 None => turn.await,
@@ -199,10 +239,15 @@ impl Operations {
         } else {
             Status::Rejected
         };
-        if record.receipt.failure.is_none()
+        if !record.remote
+            && record.receipt.failure.is_none()
             && matches!(
                 outcome,
-                Status::Unknown | Status::Failed | Status::Cancelling | Status::Cancelled
+                Status::Unknown
+                    | Status::Failed
+                    | Status::Cancelling
+                    | Status::Cancelled
+                    | Status::AwaitingUser
             )
         {
             let durable = self.reconcile(&store, record.clone()).await?;
@@ -251,9 +296,11 @@ impl Operations {
         cmd: &Command,
         record: &mut Record,
         sender: Option<&SessionSender>,
+        admission: Option<agistack_harness::runtime::AgentAdmission>,
     ) -> Status {
         let sid = cmd.session_id();
-        let owner = &record.session_owner;
+        let session_owner = record.session_owner.clone();
+        let owner = &session_owner;
         let authorized = || {
             store.authorized()
                 && (!matches!(cmd, Command::SendMessage { .. })
@@ -262,7 +309,17 @@ impl Operations {
         if !authorized() {
             return Status::Rejected;
         }
+        // Session-signed senders and scheduler identities are local-only.
+        if sender.is_none() && store.principal.auth_method != "schedule" {
+            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record)).await {
+                return outcome;
+            }
+            if !authorized() {
+                return Status::Rejected;
+            }
+        }
         let fence = InputFence {
+            admission: recovery::track(admission, store, record),
             message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
             session_created_at_ms: record.session_created,
             sender,
@@ -406,7 +463,26 @@ impl Operations {
                 return Err(error("OPERATION_CONFLICT"));
             }
         }
-        let result = self.reconcile(store, record).await?;
+        let direct = record.sender.is_none();
+        let mut result = self.reconcile(store, record).await?;
+        if direct && result.status == Status::Failed && resume::retryable(&result) {
+            let child = resume::successor(&result)?;
+            let next = store.lookup(&child).await?;
+            let reserved = next
+                .as_ref()
+                .is_some_and(|n| n.parent.as_deref() == Some(id));
+            if reserved {
+                result.successor_id = Some(child);
+            }
+            let unstarted = next.is_none()
+                || (reserved && next.is_some_and(|n| n.receipt.status == Status::Accepted));
+            if unstarted && self.checkpoint(&result).await.is_ok() {
+                if let Some(f) = result.failure.as_mut() {
+                    f.actions
+                        .push(agistack_contracts::recovery::RecoveryAction::Resume);
+                }
+            }
+        }
         if !store.authorized() {
             return Err(error("OPERATION_STORAGE"));
         }
@@ -416,6 +492,9 @@ impl Operations {
     /// A cancelled client request and a confirmed cancelled turn are different.
     /// Recover from the exact message/turn pair only, never the latest assistant.
     async fn reconcile(&self, store: &Store, record: Record) -> RuntimeResult<OperationReceipt> {
+        if record.remote {
+            return remote::query(store, record).await;
+        }
         let mut r = record.receipt;
         if !matches!(
             r.status,
@@ -439,8 +518,59 @@ impl Operations {
         let mut current = None;
         let mut target = None;
         let mut cause = None;
+        let mut pause = None;
+        let mut upgrade_pending = false;
         for event in rows {
             match event.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if (record.parent.is_some()
+                    || (payload["message"].is_string()
+                        && payload["parent"]["message"] == payload["message"]))
+                    && plugin_id == "agistack.agent-runtime"
+                    && event_type == "operation.bound.v1"
+                    && payload["message"].as_str() == r.message_id.as_deref() =>
+                {
+                    target = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+                    upgrade_pending = false;
+                    cause = None;
+                    pause = None;
+                }
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "upgrade.checkpoint.v1"
+                    && target.is_some_and(|t| payload["turn"] == t) =>
+                {
+                    upgrade_pending = matches!(
+                        payload["state"].as_str(),
+                        Some("paused" | "verification_required")
+                    );
+                }
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "supervisor.review.v1"
+                    && target.is_some_and(|turn| payload["turn"] == turn) =>
+                {
+                    let code = match payload["decision"].as_str() {
+                        Some("paused") => "LOOP_PAUSED",
+                        Some("unavailable") => "SUPERVISOR_UNAVAILABLE",
+                        _ => continue,
+                    };
+                    // Reconcile only the machine reason. The audit rationale
+                    // stays inside the originating session.
+                    let mut info = FailureInfo::new(FailureDomain::Coordination, code)
+                        .operation(&r.operation_id);
+                    info.diagnostic_id = record.attempt.clone();
+                    pause = Some(info);
+                }
                 Event::TurnStart { turn } => current = Some(turn),
                 Event::UserMessage { message_id, .. }
                     if Some(&message_id) == r.message_id.as_ref() =>
@@ -492,10 +622,10 @@ impl Operations {
                 }
                 Event::TurnEnd { turn, reason } if target == Some(turn) => {
                     r.status = status(store, reason, false).await?;
-                    r.failure = if r.status == Status::Failed {
-                        cause
-                    } else {
-                        None
+                    r.failure = match r.status {
+                        Status::Failed => cause,
+                        Status::AwaitingUser => pause,
+                        _ => None,
                     };
                     return Ok(r);
                 }
@@ -520,9 +650,12 @@ impl Operations {
         )
         .await?;
         if r.status == Status::Unknown && r.failure.is_none() {
-            let mut failure =
+            let mut failure = if upgrade_pending {
+                FailureInfo::new(FailureDomain::Plugin, "PLUGIN_REVALIDATION_REQUIRED")
+            } else {
                 FailureInfo::new(FailureDomain::Coordination, "OPERATION_UNCONFIRMED")
-                    .operation(&r.operation_id);
+            }
+            .operation(&r.operation_id);
             failure.diagnostic_id = record.attempt;
             r.failure = Some(failure);
         }

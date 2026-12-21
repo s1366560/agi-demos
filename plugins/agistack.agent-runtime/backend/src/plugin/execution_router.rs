@@ -13,7 +13,7 @@ pub(super) const ROUTING_CAPABILITIES: [&str; 2] = [
 
 // Pre-routing guests only support local execution. An actual denial for a
 // declared operation must still propagate through the scoped API.
-fn local_only(scoped: &ScopedHostApi) -> bool {
+pub(super) fn local_only(scoped: &ScopedHostApi) -> bool {
     !scoped
         .manifest()
         .permissions

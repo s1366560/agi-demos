@@ -38,11 +38,22 @@ pub struct Receipts {
     user: String,
     key: String,
     launch: String,
+    run_id: Option<String>,
 }
 
 impl Receipts {
     pub fn new(journal: ScopedJournal, principal: &PrincipalContext, key: &str) -> Self {
+        Self::for_run(journal, principal, key, None)
+    }
+
+    pub fn for_run(
+        journal: ScopedJournal,
+        principal: &PrincipalContext,
+        key: &str,
+        run_id: Option<String>,
+    ) -> Self {
         Self {
+            run_id,
             journal,
             tenant: principal.tenant_id.clone(),
             user: principal.user_id.clone(),
@@ -66,21 +77,38 @@ impl Receipts {
             .await?
             .pop()
             .map(|row| {
-                serde_json::from_str(&row.body).map_err(|_| error("Invalid delegation receipt"))
+                let value: Value = serde_json::from_str(&row.body)
+                    .map_err(|_| error("Invalid delegation receipt"))?;
+                if !value["run_id"].is_null() && value["run_id"] != json!(self.run_id) {
+                    return Err(error("Delegation run mismatch"));
+                }
+                Ok(value)
             })
             .transpose()
     }
 
+    // An older receipt without a run ID can neither authorize a new
+    // launch nor confirm a pinned one. Only its private session may do so.
+    async fn observed(&self, decision: &str) -> RuntimeResult<Option<Value>> {
+        Ok(self
+            .latest(i64::MAX, decision)
+            .await?
+            .filter(|row| row["run_id"] == json!(self.run_id)))
+    }
+
     pub async fn recover(&self) -> RuntimeResult<Value> {
         Ok(self
-            .latest(i64::MAX, "")
+            .observed("")
             .await?
             .as_ref()
             .map_or_else(unknown, recovered))
     }
 
     pub async fn recover_request(&self, req: &Request) -> RuntimeResult<Value> {
-        let Some(row) = self.latest(i64::MAX, "").await? else {
+        if req.run_id != self.run_id {
+            return Err(error("Delegation run mismatch"));
+        }
+        let Some(row) = self.observed("").await? else {
             return Ok(unknown());
         };
         if req.action == "approve" {
@@ -111,7 +139,7 @@ impl Receipts {
                 // A single prompt may ask several questions. Resolve each
                 // retry against its own frame, never another decision.
                 let earlier = self
-                    .latest(i64::MAX, &digest)
+                    .observed(&digest)
                     .await?
                     .ok_or_else(|| error("stale or conflicting ACP approval"))?;
                 let mut result = recovered(&row);
@@ -216,6 +244,9 @@ impl Receipts {
             let Some(old) = self.latest(rev, "").await? else {
                 return Ok(());
             };
+            if old["run_id"] != json!(self.run_id) {
+                return Err(error("Delegation run mismatch"));
+            }
             if old["stage"] != "finished" {
                 return Ok(());
             }
@@ -258,12 +289,15 @@ impl Receipts {
                 .await?
                 .map_or(0, |row| row.0);
             let mut record = match (self.latest(rev, "").await?, launch) {
+                (Some(old), _) if old["run_id"] != json!(self.run_id) => {
+                    return Err(error("Delegation run mismatch"))
+                }
                 (Some(old), Some(digest)) if old["digest"] == digest => {
                     return Ok(Some(recovered(&old)))
                 }
                 (Some(_), Some(_)) => return Err(error("ACP operation id conflict")),
                 (None, Some(digest)) => {
-                    json!({"stage":"reserved","digest":digest,"launch":self.launch})
+                    json!({"stage":"reserved","digest":digest,"launch":self.launch,"run_id":self.run_id})
                 }
                 (Some(old), None)
                     if old["launch"] == self.launch

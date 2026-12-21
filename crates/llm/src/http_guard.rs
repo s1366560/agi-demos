@@ -112,6 +112,9 @@ fn transport_error(err: reqwest::Error) -> CoreError {
             None => error.source(),
         };
     }
+    if err.is_builder() || err.is_redirect() || err.is_decode() {
+        return CoreError::Llm("PROVIDER_FAILURE: invalid model request or response".into());
+    }
     if err.is_connect() {
         return CoreError::Llm("CONNECT_FAILED: model connection failed".into());
     }
@@ -156,5 +159,22 @@ pub async fn race_cancel<T>(
         biased;
         _ = token.cancelled() => Err(aborted_error()),
         val = fut => Ok(val),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_request_headers_do_not_consume_retry_budget() {
+        let error = reqwest::Client::new()
+            .post("http://127.0.0.1")
+            .header("x-test", "invalid\nheader")
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(transport_error(error),CoreError::Llm(code) if code.starts_with("PROVIDER_FAILURE:"))
+        );
     }
 }

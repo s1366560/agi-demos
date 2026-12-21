@@ -580,6 +580,7 @@ impl HarnessRuntime {
                     expected_tenant,
                     prompt: "",
                     operation: None,
+                    resume: None,
                     enqueue_user_prompt: false,
                     preset_id: None,
                     attachment_ids: &[],

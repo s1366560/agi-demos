@@ -193,8 +193,8 @@ impl AroundExecuteMiddleware for TimeoutAroundMiddleware {
             res = tokio::time::timeout(Duration::from_millis(limit_ms), next()) => {
                 match res {
                     Ok(result) => result,
-                    Err(_) => Err(CoreError::Tool(format!(
-                        "TOOL_TIMEOUT: '{}' exceeded {}ms execution budget",
+                    Err(_) => Err(CoreError::ToolTimeout(format!(
+                        "'{}' exceeded {}ms execution budget",
                         exec.name, limit_ms
                     ))),
                 }

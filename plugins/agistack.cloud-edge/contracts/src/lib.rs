@@ -198,6 +198,11 @@ pub enum DeviceTunnelFrame {
         #[serde(default)]
         timeout_ms: Option<u64>,
     },
+    /// Read a saved device receipt without scheduling another turn.
+    /// Negotiated through the task_receipts_v1 DeviceHello capability.
+    TaskReceiptQuery {
+        task_id: String,
+    },
     TaskAck {
         task_id: String,
         remote_session_id: String,

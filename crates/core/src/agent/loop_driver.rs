@@ -6,29 +6,32 @@
 //! tool execution via `buffer_unordered`.
 
 mod cancel;
+pub(crate) mod effects;
+pub use effects::{EffectAuthority, EffectCapture, EffectReporter, EffectWork};
 mod helpers;
+mod model;
 mod recovery;
+mod supervision;
+use supervision::{Review, Signal};
 mod types;
 
 pub use cancel::{CancelRegistration, LoopCancellation};
 pub use helpers::{drain_agent_inbox_to_session, recover_orphaned_tool_calls};
 pub use types::{
     LoopHookPort, LoopTurnResult, ModelStepOutput, ModelStepRequest, NoopLoopHook,
-    PreStepAdmission, ResolvedModelRoute, StaticToolStepProvider, StepErrorRecovery,
+    PreStepAdmission, ResolvedModelRoute, StaticToolStepProvider, StepErrorRecovery, StepRoute,
     SurfaceModelPort, ToolStepProvider, TurnRunOptions,
 };
-
-use futures::stream::{self, StreamExt};
 
 use crate::agent::doom_loop::{
     CostBudget, CostTracker, DoomLoopDetector, NextAction, SupervisorPort, TriggerReason,
 };
 use crate::agent::projections::{
-    claim_session_step_batch, enqueue_session_input, fold_session_inbox, AssistantStreamFrame,
+    claim_session_step_batch, enqueue_session_input, fold_session_inbox,
 };
 use crate::agent::session::{
-    CacheControlHint, CompactStreamFrame, ContentBlock, EpochHeader, InboxTarget, MessageSource,
-    QueuedInput, SessionEventPayload, SessionLog, StopReason, SurfaceOp, TurnEndReason,
+    ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
+    SessionLog, StopReason, SurfaceOp, TurnEndReason,
 };
 use crate::agent::spill::SpillStorePort;
 use crate::agent::tool_pipeline::{
@@ -39,11 +42,10 @@ use crate::ports::{Clock, CoreResult, ToolHost};
 
 use helpers::{
     build_supervisor_transcript, canonical_call_fingerprint, maybe_emit_request_context,
-    maybe_emit_request_header, reconstruct_partial_content,
+    maybe_emit_request_header,
 };
 
 pub const DEFAULT_MAX_PARALLEL_TOOL_CALLS: usize = 8;
-const MAX_STEP_ERROR_RETRIES: u32 = 2;
 const SUPERVISOR_TRANSCRIPT_WINDOW: usize = 16;
 
 pub struct AgentLoopDriver<'a> {
@@ -92,22 +94,44 @@ impl<'a> AgentLoopDriver<'a> {
         session: &mut SessionLog,
         options: TurnRunOptions<'_>,
     ) -> CoreResult<LoopTurnResult> {
+        self.run_admitted_turn(session, options, false).await
+    }
+
+    /// Only a fenced continuation may start without a new user message.
+    pub async fn run_admitted_turn(
+        &self,
+        session: &mut SessionLog,
+        options: TurnRunOptions<'_>,
+        continuation: bool,
+    ) -> CoreResult<LoopTurnResult> {
         let turn = options.turn;
         let cancel = options.cancel;
         let parallel_cap = options.max_parallel_tool_calls.max(1);
         let generation_digest = options.generation_digest;
 
+        // A replayed turn cannot mint a new model budget on process restart.
+        // An explicit user resume is a distinct successor turn in the journal.
+        if session
+            .iter_events()
+            .rev()
+            .any(|e| model::already_started(&e.payload, turn))
+        {
+            return Err(crate::ports::CoreError::Checkpoint(
+                "model attempt already recorded for this turn".into(),
+            ));
+        }
+
         // Repair any orphaned tool calls left over from an interrupted prior run.
-        recover_orphaned_tool_calls(
+        self.skip_tools(
             session,
             turn,
-            0,
-            "previous tool call was interrupted before completion",
-            self.now_ms(),
+            &ToolStep::default(),
+            "TOOL_CALL_INTERRUPTED",
             generation_digest,
-        )?;
+        )
+        .await?;
 
-        let unresolved = recovery::unresolved_calls(session);
+        let replay = recovery::ReplayIndex::build(session, turn);
         session.append(
             SessionEventPayload::TurnStart { turn },
             self.now_ms(),
@@ -119,11 +143,16 @@ impl<'a> AgentLoopDriver<'a> {
 
         let mut last_header_replace_gen = session.surface().replace_generation();
         let mut step = 1u32;
-        let mut tracker = CostTracker::new(options.budget);
+        let mut tracker = CostTracker::new(options.budget.clone());
         let mut detector = DoomLoopDetector::new(8, 3);
         let mut final_text: Option<String> = None;
 
         loop {
+            // Claim the admitted input even if stop interrupts tool discovery.
+            // Otherwise a cancelled message runs when the next turn begins.
+            let is_turn_start = step == 1;
+            let batch =
+                claim_session_step_batch(session, is_turn_start && !continuation, self.now_ms())?;
             if cancel.is_some_and(LoopCancellation::is_cancelled) {
                 return self.finish_turn(
                     session,
@@ -135,17 +164,44 @@ impl<'a> AgentLoopDriver<'a> {
                 );
             }
 
-            let step_tools = options
+            if !options
                 .tool_step_provider
-                .resolve_tool_step(session, turn, step)
-                .await?;
+                .before_step_checkpoint(session, turn, step)
+                .await?
+            {
+                let reason = if cancel.is_some_and(LoopCancellation::is_cancelled) {
+                    TurnEndReason::Aborted
+                } else {
+                    TurnEndReason::Error
+                };
+                return self.finish_turn(
+                    session,
+                    turn,
+                    step - 1,
+                    reason,
+                    final_text,
+                    generation_digest,
+                );
+            }
+            let Some(step_tools) = options
+                .tool_step_provider
+                .discover_with_cancel(session, turn, step, cancel)
+                .await?
+            else {
+                return self.finish_turn(
+                    session,
+                    turn,
+                    step - 1,
+                    TurnEndReason::Aborted,
+                    final_text,
+                    generation_digest,
+                );
+            };
             let mut step_header = options.header.clone();
             step_header.tool_names = step_tools.tool_names();
             let declared_tools = step_tools.definitions();
 
-            let is_turn_start = step == 1;
-            let batch = claim_session_step_batch(session, is_turn_start, self.now_ms())?;
-            if is_turn_start && batch.is_empty() {
+            if is_turn_start && batch.is_empty() && !continuation {
                 return self.finish_turn(
                     session,
                     turn,
@@ -156,11 +212,18 @@ impl<'a> AgentLoopDriver<'a> {
                 );
             }
 
-            let (effective_batch, hook_starts_series) = match self
+            let admission = self
                 .hooks
-                .on_pre_step(session, turn, step, &batch, &step_tools)
-                .await?
-            {
+                .on_pre_step(session, turn, step, &batch, &step_tools);
+            let admission = match cancel {
+                Some(token) => token
+                    .until_cancelled(admission)
+                    .await
+                    .transpose()?
+                    .unwrap_or_else(|| PreStepAdmission::reject(Some("cancelled".into()))),
+                None => admission.await?,
+            };
+            let (effective_batch, hook_starts_series) = match admission {
                 PreStepAdmission::Reject { .. } => {
                     return self.finish_turn(
                         session,
@@ -226,175 +289,53 @@ impl<'a> AgentLoopDriver<'a> {
                 self.now_ms(),
                 generation_digest,
             )?;
-            self.hooks.on_session_progress(session, turn, step).await?;
-
-            let mut attempt_retries = 0u32;
-            let model_out = loop {
-                if attempt_retries > 0
-                    && session.surface().replace_generation() > last_header_replace_gen
+            let model_out = match self
+                .generate_step(
+                    session,
+                    model::ModelStep {
+                        header: &step_header,
+                        tools: &declared_tools,
+                        turn,
+                        step,
+                        cancel,
+                        digest: generation_digest,
+                        header_generation: &mut last_header_replace_gen,
+                        final_text: &mut final_text,
+                    },
+                )
+                .await
+            {
+                Ok(out) => out,
+                Err(err)
+                    if err.is_cancelled() || cancel.is_some_and(LoopCancellation::is_cancelled) =>
                 {
-                    maybe_emit_request_header(
-                        session,
-                        &step_header,
-                        true,
-                        &mut last_header_replace_gen,
+                    session.append(
+                        SessionEventPayload::StepEnd { turn, step },
                         self.now_ms(),
+                        None,
+                        vec![],
                         generation_digest,
+                        false,
                     )?;
+                    return self.finish_turn(
+                        session,
+                        turn,
+                        step,
+                        TurnEndReason::Aborted,
+                        final_text,
+                        generation_digest,
+                    );
                 }
-                self.hooks
-                    .on_stream_frame(&AssistantStreamFrame::Start { turn, step });
-                let derived = session.derive_messages();
-                let req = ModelStepRequest {
-                    header: &step_header,
-                    messages: &derived,
-                    tools: &declared_tools,
-                    cache_hints: vec![
-                        CacheControlHint::SystemPrefix,
-                        CacheControlHint::ToolDefinitions,
-                        CacheControlHint::LastUserTurn,
-                    ],
-                    turn,
-                    step,
-                };
-                let captured_stream = std::sync::Mutex::new(Vec::<CompactStreamFrame>::new());
-                let on_frame = |delta: CompactStreamFrame| {
-                    if let Ok(mut guard) = captured_stream.lock() {
-                        guard.push(delta.clone());
-                    }
-                    self.hooks
-                        .on_stream_frame(&AssistantStreamFrame::Chunk { turn, step, delta });
-                };
-                match self.model.stream_step(&req, &on_frame, cancel).await {
-                    Ok(out) => {
-                        self.hooks.on_stream_frame(&AssistantStreamFrame::End {
-                            turn,
-                            step,
-                            interrupted: false,
-                        });
-                        break out;
-                    }
-                    Err(err) => {
-                        self.hooks.on_stream_frame(&AssistantStreamFrame::End {
-                            turn,
-                            step,
-                            interrupted: true,
-                        });
-                        let partial_stream = captured_stream.into_inner().unwrap_or_default();
-                        let (code, id) = helpers::attempt_diagnostic(
-                            &err,
-                            session.id(),
-                            (turn, step, attempt_retries),
-                            self.now_ms(),
-                        );
-                        session.append(
-                            SessionEventPayload::AssistantAttempt {
-                                failure_code: Some(code),
-                                diagnostic_id: Some(id),
-                                network_error: match &err {
-                                    crate::ports::CoreError::ModelNetwork(e) => Some(e.clone()),
-                                    _ => None,
-                                },
-                                turn,
-                                step,
-                                stream: partial_stream.clone(),
-                                usage: None,
-                            },
-                            self.now_ms(),
-                            None,
-                            vec![],
-                            generation_digest,
-                            false,
-                        )?;
-                        let is_aborted = cancel.is_some_and(LoopCancellation::is_cancelled)
-                            || err.is_cancelled();
-                        if is_aborted {
-                            let partial_content = reconstruct_partial_content(&partial_stream);
-                            if !partial_content.is_empty() {
-                                for block in &partial_content {
-                                    if let ContentBlock::Text { text } = block {
-                                        if !text.is_empty() {
-                                            final_text = Some(text.clone());
-                                        }
-                                    }
-                                }
-                                session.append(
-                                    SessionEventPayload::AssistantMessage {
-                                        turn,
-                                        step,
-                                        content: partial_content,
-                                        tool_calls: Vec::new(),
-                                        stream: partial_stream,
-                                        usage: None,
-                                        interrupted: true,
-                                    },
-                                    self.now_ms(),
-                                    Some(SurfaceOp::Append),
-                                    vec![],
-                                    generation_digest,
-                                    false,
-                                )?;
-                            }
-                            session.append(
-                                SessionEventPayload::StepEnd { turn, step },
-                                self.now_ms(),
-                                None,
-                                vec![],
-                                generation_digest,
-                                false,
-                            )?;
-                            return self.finish_turn(
-                                session,
-                                turn,
-                                step,
-                                TurnEndReason::Aborted,
-                                final_text,
-                                generation_digest,
-                            );
-                        }
-
-                        let recovery = if partial_stream.is_empty()
-                            && attempt_retries < MAX_STEP_ERROR_RETRIES
-                        {
-                            match self.hooks.on_request_error(session, turn, step, &err).await {
-                                Ok(rec) => rec,
-                                Err(hook_err) => {
-                                    let reason = if cancel
-                                        .is_some_and(LoopCancellation::is_cancelled)
-                                        || hook_err.is_cancelled()
-                                    {
-                                        TurnEndReason::Aborted
-                                    } else {
-                                        TurnEndReason::Error
-                                    };
-                                    self.close_open_step_and_turn(
-                                        session,
-                                        turn,
-                                        step,
-                                        reason,
-                                        final_text,
-                                        generation_digest,
-                                    );
-                                    return Err(hook_err);
-                                }
-                            }
-                        } else {
-                            StepErrorRecovery::Fail
-                        };
-                        if recovery == StepErrorRecovery::Retry {
-                            attempt_retries += 1;
-                            continue;
-                        }
-                        self.close_open_step_and_turn(
-                            session,
-                            turn,
-                            step,
-                            TurnEndReason::Error,
-                            final_text,
-                            generation_digest,
-                        );
-                        return Err(err);
-                    }
+                Err(err) => {
+                    self.close_open_step_and_turn(
+                        session,
+                        turn,
+                        step,
+                        TurnEndReason::Error,
+                        final_text,
+                        generation_digest,
+                    );
+                    return Err(err);
                 }
             };
 
@@ -463,170 +404,99 @@ impl<'a> AgentLoopDriver<'a> {
                         doom_tripped = true;
                     }
                 }
-                if doom_tripped {
-                    if let Some(sup) = self.supervisor {
-                        let transcript =
-                            build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
-                        let verdict = sup
-                            .review(TriggerReason::DoomLoop, step as u64, &transcript)
-                            .await?;
-                        if verdict.next != NextAction::Continue {
-                            recover_orphaned_tool_calls(
-                                session,
-                                turn,
-                                step,
-                                &format!("supervisor halted doom loop: {}", verdict.rationale),
-                                self.now_ms(),
-                                generation_digest,
-                            )?;
+                let review = self
+                    .review_progress(
+                        session,
+                        &options,
+                        step,
+                        Signal::Batch {
+                            repeated: doom_tripped,
+                        },
+                    )
+                    .await?;
+                if !matches!(review, Review::Continue) {
+                    self.skip_tools(
+                        session,
+                        turn,
+                        &step_tools,
+                        "TOOL_BATCH_SKIPPED",
+                        generation_digest,
+                    )
+                    .await?;
+                    match review {
+                        Review::Correct(advice)
+                            if !cancel.is_some_and(LoopCancellation::is_cancelled) =>
+                        {
+                            let text = format!(
+                                "[Runtime supervisor advice, no new permissions] Replan within the original task. {advice}"
+                            );
                             session.append(
-                                SessionEventPayload::StepEnd { turn, step },
+                                SessionEventPayload::UserMessage {
+                                    message_id: format!("supervisor-{turn}-{step}"),
+                                    content: vec![ContentBlock::Text { text }],
+                                    source: MessageSource::Injected {
+                                        producer: "runtime-supervisor".into(),
+                                    },
+                                },
                                 self.now_ms(),
-                                None,
+                                Some(SurfaceOp::Append),
                                 vec![],
                                 generation_digest,
                                 false,
                             )?;
-                            return self.finish_turn(
-                                session,
-                                turn,
-                                step,
-                                TurnEndReason::Aborted,
-                                final_text,
-                                generation_digest,
-                            );
                         }
+                        Review::Stop(reason) => blocked = Some(reason),
+                        _ => blocked = Some(TurnEndReason::Aborted),
                     }
-                }
-
-                self.hooks.on_session_progress(session, turn, step).await?;
-
-                let sid = session.id().to_string();
-                let mut aborted_mid_tools = false;
-                for (mode, group) in partition_tool_batch(&model_out.tool_calls, &step_tools) {
-                    if cancel.is_some_and(LoopCancellation::is_cancelled) {
-                        aborted_mid_tools = true;
-                        break;
-                    }
-                    let previously_uncertain = |call: &crate::agent::session::ToolCallSpec| {
-                        !unresolved.is_empty()
-                            && unresolved.contains(&canonical_call_fingerprint(
-                                &call.name,
-                                &call.raw_arguments,
-                            ))
-                    };
-                    if mode == ToolExecutionMode::Parallel
-                        && blocked.is_none()
-                        && !group.iter().any(|call| previously_uncertain(call))
-                    {
-                        let futs: Vec<_> = group
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, call)| {
-                                let ctx = ToolCallContext {
-                                    session_id: sid.as_str(),
-                                    step: &step_tools,
-                                    host: self.tools,
-                                    spill: self.spill,
-                                    parent_token: None,
-                                    cancel,
-                                };
-                                async move {
-                                    (
-                                        idx,
-                                        self.pipeline.execute_call_with_context(ctx, call).await,
-                                    )
-                                }
-                            })
-                            .collect();
-                        let mut indexed_outcomes: Vec<(usize, ToolPipelineOutcome)> =
-                            stream::iter(futs)
-                                .buffer_unordered(parallel_cap)
-                                .collect()
-                                .await;
-                        indexed_outcomes.sort_by_key(|(idx, _)| *idx);
-                        for (_, outcome) in indexed_outcomes {
-                            self.append_tool_outcome(
-                                session,
-                                turn,
-                                step,
-                                outcome,
-                                &mut blocked,
-                                generation_digest,
-                            )?;
-                        }
-                    } else {
-                        for call in group {
-                            if cancel.is_some_and(LoopCancellation::is_cancelled) {
-                                aborted_mid_tools = true;
-                                break;
-                            }
-                            let outcome = self
-                                .pipeline
-                                .execute_with_recovery(
-                                    ToolCallContext {
-                                        session_id: sid.as_str(),
-                                        step: &step_tools,
-                                        host: self.tools,
-                                        spill: self.spill,
-                                        parent_token: None,
-                                        cancel,
-                                    },
-                                    call,
-                                    if blocked == Some(TurnEndReason::Error) {
-                                        Some("TOOL_BATCH_SKIPPED")
-                                    } else if previously_uncertain(call) {
-                                        Some("TOOL_OUTCOME_UNKNOWN")
-                                    } else {
-                                        None
-                                    },
-                                )
-                                .await;
-                            self.append_tool_outcome(
-                                session,
-                                turn,
-                                step,
-                                outcome,
-                                &mut blocked,
-                                generation_digest,
-                            )?;
-                        }
-                    }
-                    if aborted_mid_tools || cancel.is_some_and(LoopCancellation::is_cancelled) {
-                        aborted_mid_tools = true;
-                        break;
-                    }
-                }
-
-                if aborted_mid_tools {
-                    recover_orphaned_tool_calls(
-                        session,
-                        turn,
-                        step,
-                        "tool execution cancelled by user",
-                        self.now_ms(),
-                        generation_digest,
-                    )?;
-                    self.hooks.on_after_tool_batch(session, turn, step).await?;
-                    session.append(
-                        SessionEventPayload::StepEnd { turn, step },
-                        self.now_ms(),
-                        None,
-                        vec![],
-                        generation_digest,
-                        false,
-                    )?;
+                } else {
                     self.hooks.on_session_progress(session, turn, step).await?;
-                    return self.finish_turn(
-                        session,
-                        turn,
-                        step,
-                        TurnEndReason::Aborted,
-                        final_text,
-                        generation_digest,
-                    );
-                }
 
+                    let (aborted_mid_tools, outcome) = self
+                        .dispatch_batch(
+                            session,
+                            recovery::ToolBatch {
+                                turn,
+                                step,
+                                calls: &model_out.tool_calls,
+                                step_tools: &step_tools,
+                                cancel,
+                                parallel_cap,
+                                generation_digest,
+                                replay: &replay,
+                            },
+                        )
+                        .await?;
+                    blocked = outcome;
+
+                    if aborted_mid_tools {
+                        self.skip_tools(
+                            session,
+                            turn,
+                            &step_tools,
+                            "TOOL_CANCELLED",
+                            generation_digest,
+                        )
+                        .await?;
+                        self.hooks.on_after_tool_batch(session, turn, step).await?;
+                        session.append(
+                            SessionEventPayload::StepEnd { turn, step },
+                            self.now_ms(),
+                            None,
+                            vec![],
+                            generation_digest,
+                            false,
+                        )?;
+                        self.hooks.on_session_progress(session, turn, step).await?;
+                        return self.finish_turn(
+                            session,
+                            turn,
+                            step,
+                            TurnEndReason::Aborted,
+                            final_text,
+                            generation_digest,
+                        );
+                    }
+                }
                 self.hooks.on_after_tool_batch(session, turn, step).await?;
             }
 
@@ -709,28 +579,22 @@ impl<'a> AgentLoopDriver<'a> {
             }
 
             if step >= self.max_steps_per_turn || tracker.over_budget() {
-                let reason = TurnEndReason::MaxSteps;
-                let stop = match self.supervisor {
-                    Some(sup) => {
-                        let transcript =
-                            build_supervisor_transcript(session, SUPERVISOR_TRANSCRIPT_WINDOW);
-                        sup.review(TriggerReason::CostCeiling, step as u64, &transcript)
-                            .await?
-                            .next
-                            != NextAction::Continue
-                    }
-                    None => true,
+                // A supervisor can explain a ceiling, never extend a hard grant.
+                let reason = match self
+                    .review_progress(session, &options, step, Signal::Budget)
+                    .await?
+                {
+                    Review::Stop(reason) => reason,
+                    _ => TurnEndReason::MaxSteps,
                 };
-                if stop {
-                    return self.finish_turn(
-                        session,
-                        turn,
-                        step,
-                        reason,
-                        final_text,
-                        generation_digest,
-                    );
-                }
+                return self.finish_turn(
+                    session,
+                    turn,
+                    step,
+                    reason,
+                    final_text,
+                    generation_digest,
+                );
             }
 
             step += 1;

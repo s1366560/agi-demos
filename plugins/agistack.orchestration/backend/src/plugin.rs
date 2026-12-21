@@ -151,7 +151,20 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
         )?;
 
         // 2. Handle tool invocations via Host Event Bus.
+        let shared = self.schedules.ledger.is_none()
+            && host
+                .journal("agistack.orchestration:write")
+                .is_ok_and(|j| j.shared_scheduling());
         for tool_name in ORCHESTRATION_TOOLS {
+            if shared
+                && matches!(
+                    *tool_name,
+                    "schedule_create" | "schedule_list" | "schedule_cancel"
+                )
+            {
+                crate::schedules::shared::register_tool(host, tool_name)?;
+                continue;
+            }
             let (plugin, host_c, tname) = (self.clone(), host.clone(), tool_name.to_string());
             host.events_handle(
                 tool_invoke_topic(tool_name),
@@ -331,7 +344,7 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
         )?;
 
         // 5. Register isolated HTTP routes `/api/v1/p/agistack.orchestration/*`.
-        self.register_routes(host)?;
+        self.register_routes(host, shared)?;
         Ok(())
     }
 }
@@ -400,63 +413,78 @@ impl OrchestrationPlugin {
         }
     }
 
-    fn register_routes(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+    fn schedule_route<F, Fut>(
+        &self,
+        host: &ScopedHostApi,
+        shared: bool,
+        method: &str,
+        path: &str,
+        handler: F,
+    ) -> RuntimeResult<()>
+    where
+        F: Fn(
+                ScheduleService,
+                ScheduleOwnersMap,
+                ScopedHostApi,
+                PluginHttpRequest,
+                Option<agistack_plugin_sdk::native::journal::ScopedJournal>,
+            ) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: std::future::Future<Output = PluginHttpResponse> + Send + 'static,
+    {
+        let schedules = self.schedules.clone();
+        let owners = self.schedule_owners.clone();
+        let h = host.clone();
+        let call = move |request, journal| {
+            handler(
+                schedules.clone(),
+                owners.clone(),
+                h.clone(),
+                request,
+                journal,
+            )
+        };
+        // Project ledgers have their own permission and publication checks.
+        // Only legacy standalone hosts need the caller-bound journal.
+        if !shared {
+            host.routes_register(method, path, route_handler(move |r| call(r, None)))?;
+            return Ok(());
+        }
+        host.routes_register_with_journal(method, path, move |r, j| {
+            let task = j
+                .ok()
+                .filter(|j| j.shared_scheduling())
+                .map(|j| call(r, Some(j)));
+            async move {
+                match task {
+                    Some(task) => task.await,
+                    None => PluginHttpResponse::error(403, "schedule journal denied"),
+                }
+            }
+        })
+    }
+
+    fn register_routes(&self, host: &ScopedHostApi, shared: bool) -> RuntimeResult<()> {
         for method in ["GET", "POST"] {
-            let (sc, ow, h) = (
-                self.schedules.clone(),
-                Arc::clone(&self.schedule_owners),
-                host.clone(),
-            );
-            host.routes_register(
+            self.schedule_route(
+                host,
+                shared,
                 method,
                 "/legacy",
-                route_handler(move |req| {
-                    crate::schedules::legacy::handle(sc.clone(), Arc::clone(&ow), h.clone(), req)
-                }),
+                crate::schedules::legacy::handle,
             )?;
         }
-        {
-            let (sc, ow, h) = (
-                self.schedules.clone(),
-                Arc::clone(&self.schedule_owners),
-                host.clone(),
-            );
-            host.routes_register(
-                "GET",
-                "/schedules",
-                route_handler(move |r| {
-                    handle_list_schedules(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
-        }
-        {
-            let (sc, ow, h) = (
-                self.schedules.clone(),
-                Arc::clone(&self.schedule_owners),
-                host.clone(),
-            );
-            host.routes_register(
-                "POST",
-                "/schedules",
-                route_handler(move |r| {
-                    handle_create_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
-        }
-        {
-            let (sc, ow, h) = (
-                self.schedules.clone(),
-                Arc::clone(&self.schedule_owners),
-                host.clone(),
-            );
-            host.routes_register(
-                "DELETE",
-                "/schedules/{id}",
-                route_handler(move |r| {
-                    handle_delete_schedule(sc.clone(), Arc::clone(&ow), h.clone(), r)
-                }),
-            )?;
-        }
+        self.schedule_route(host, shared, "GET", "/schedules", handle_list_schedules)?;
+        self.schedule_route(host, shared, "POST", "/schedules", handle_create_schedule)?;
+        self.schedule_route(
+            host,
+            shared,
+            "DELETE",
+            "/schedules/{id}",
+            handle_delete_schedule,
+        )?;
         {
             let (pl, h) = (self.clone(), host.clone());
             host.routes_register(
@@ -524,6 +552,22 @@ impl OrchestrationFactory {
 impl PluginFactory for OrchestrationFactory {
     fn manifest(&self) -> PluginManifestV2 {
         OrchestrationPlugin::build_manifest()
+    }
+    fn legacy_guest_contract(
+        &self,
+        _profile: &str,
+        base_version: &str,
+    ) -> Option<PluginManifestV2> {
+        if !matches!(base_version, "0.2.1" | "0.2.2" | "0.3.0" | "0.3.1") {
+            return None;
+        }
+        let mut old = self.guest_contract();
+        old.version = base_version.into();
+        old.runtime.parallel = matches!(base_version, "0.3.0" | "0.3.1");
+        old.permissions
+            .required
+            .retain(|cap| cap != "storage:journal:self");
+        Some(old)
     }
     fn guest_contract(&self) -> PluginManifestV2 {
         crate::manifest()

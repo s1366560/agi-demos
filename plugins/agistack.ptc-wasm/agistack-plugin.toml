@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.ptc-wasm"
 name = "QuickJS-NG WASM PTC Runtime"
-version = "0.3.1"
+version = "0.3.2"
 description = "Run JavaScript in QuickJS on Wasmtime and call only tools authorized for the session."
 category = "runtime"
 keywords = ["ptc", "wasm", "quickjs", "run_code", "sandbox"]

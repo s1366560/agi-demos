@@ -129,14 +129,7 @@ pub(crate) fn projected(
     spec: &agistack_schedule::ScheduleSpec,
     observed_ms: i64,
 ) -> Result<Option<i64>, &'static str> {
-    if spec.is_one_shot() {
-        return Ok(None);
-    }
-    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(observed_ms)
-        .ok_or("invalid time")?;
-    spec.next_fire_after(now)
-        .map_err(|_| "invalid recurrence")
-        .map(|next| next.map(|v| v.timestamp_millis()))
+    crate::service::next_after_occurrence(spec, observed_ms).ok_or("invalid recurrence")
 }
 
 #[cfg(feature = "in-host")]
@@ -161,6 +154,19 @@ mod tests {
     fn ms(at: &str) -> i64 {
         DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis()
     }
+    #[test]
+    fn every_interval_skips_the_already_claimed_millisecond() {
+        let anchor = DateTime::parse_from_rfc3339("2026-06-01T00:00:00.000901Z")
+            .unwrap()
+            .to_utc();
+        let spec = agistack_schedule::ScheduleSpec::Every {
+            every_seconds: 600,
+            anchor_utc: anchor,
+        };
+        let due = anchor.timestamp_millis();
+        assert_eq!(projected(&spec, due), Ok(Some(due + 600_000)));
+    }
+
     #[test]
     fn occurrence_keeps_original_due_and_handles_spring_gap_and_autumn_fold() {
         for (at, time, next) in [

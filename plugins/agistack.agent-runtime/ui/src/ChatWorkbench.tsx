@@ -22,6 +22,7 @@ import { useComposerDraft } from './composer/useComposerDraft';
 import { ActionPopover } from './ActionPopover';
 import { useAgentRuntime } from './AgentRuntimeContext';
 import { ToolReview } from './ToolReview';
+import { TurnProgress } from './ResumeTurn';
 import { DeliveryNotice } from './DeliveryNotice';
 import { download } from './media';
 import { useI18n } from '@agistack/plugin-ui-sdk';
@@ -580,11 +581,12 @@ export function ChatWorkbench({
                         onOpenFile={onOpenFile}
                         onOpenChanges={onOpenChanges}
                         onFork={onFork}
-                        onRetry={handleRetryTurn}
+                        onRetry={turn.status === 'failed' && turn.userMessages[0]?.operationId ? undefined : handleRetryTurn}
                         onOpenModelsSettings={onOpenModelsSettings}
                         onEditPrompt={handleEditPrompt}
                       />
                     ))}
+                    {activeSessionId && lastTurn && !lastTurn.uncertainTool && <TurnProgress events={events} turn={lastTurn.turn} status={lastTurn.status} sessionId={activeSessionId} operationId={lastTurn.userMessages[0]?.operationId} routes={routes} />}
                   </div>
 
                   {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>

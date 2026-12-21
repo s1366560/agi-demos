@@ -9,7 +9,8 @@ use agistack_core::ports::{CoreError, CoreResult};
 use sqlx::Row;
 
 use crate::session_store_leases::{
-    acquire_advisory_lock, check_scope_against_expected, lock_header_for_update, PgScope,
+    acquire_advisory_lock, check_scope_against_expected, lease_clock_ms, lock_header_for_update,
+    PgScope,
 };
 use crate::sql_util::{
     advisory_lock_key, canonical_advisory_lock_pair, effective_meta_pinned, extract_search_text,
@@ -52,7 +53,14 @@ pub(crate) async fn append_events_tx(
                     )));
                 }
             }
-            validate_write_lease(session_id, &row.lease, caller_lease, lease_now_ms)?;
+            let checked_at = if row.lease.owner.is_none() {
+                lease_now_ms
+            } else if caller_lease.is_some() {
+                lease_now_ms.max(lease_clock_ms(&mut tx).await?)
+            } else {
+                lease_now_ms.min(lease_clock_ms(&mut tx).await?)
+            };
+            validate_write_lease(session_id, &row.lease, caller_lease, checked_at)?;
             row.raw_tenant_id
         }
         None => {
@@ -128,17 +136,26 @@ pub(crate) async fn append_events_tx(
         .map_err(|e| CoreError::Storage(format!("pg insert event: {e}")))?;
     }
 
-    sqlx::query(
+    // A long batch can outlast its lease. Keep the row lock throughout
+    // and roll back every inserted event if the writer expired mid-batch.
+    let touched = sqlx::query(
         "UPDATE session_headers SET updated_at_ms = $4
-         WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3",
+         WHERE tenant_id = $1 AND project_id = $2 AND session_id = $3
+           AND ($5 OR lease_expires_at_ms >= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)",
     )
     .bind(&active_tenant)
     .bind(scope.project_id)
     .bind(session_id)
     .bind(now_ms)
+    .bind(caller_lease.is_none())
     .execute(&mut *tx)
     .await
     .map_err(|e| CoreError::Storage(format!("pg touch header: {e}")))?;
+    if touched.rows_affected() != 1 {
+        return Err(CoreError::Storage(
+            "lease expired while appending events".into(),
+        ));
+    }
 
     tx.commit()
         .await

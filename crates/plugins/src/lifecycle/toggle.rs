@@ -159,6 +159,11 @@ impl PluginManager {
                 ))
             })
             .await?;
+        if !enabled {
+            for id in &result.affected_plugins {
+                self.kernel.events().revoke_executions(id);
+            }
+        }
         drop(serial);
         notify.await;
         Ok(result)

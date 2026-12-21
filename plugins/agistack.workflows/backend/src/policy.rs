@@ -44,14 +44,20 @@ pub fn evaluate(op: &str, mut value: Value, prefix: &str) -> Result<Value, &'sta
         }
         "workflow.advance" => {
             let states = value["states"].as_array().ok_or("missing results")?;
-            let status = ["failed", "cancelled", "rejected", "awaiting_approval"]
-                .into_iter()
-                .find(|s| states.iter().any(|v| v == *s))
-                .unwrap_or(if value["more"] == true {
-                    "running"
-                } else {
-                    "completed"
-                });
+            let status = [
+                "failed",
+                "cancelled",
+                "rejected",
+                "resumable",
+                "awaiting_approval",
+            ]
+            .into_iter()
+            .find(|s| states.iter().any(|v| v == *s))
+            .unwrap_or(if value["more"] == true {
+                "running"
+            } else {
+                "completed"
+            });
             Ok(json!(status))
         }
         _ => Err("unknown workflow operation"),

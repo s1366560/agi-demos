@@ -318,6 +318,8 @@ struct AuditScope {
 /// topic catalog, and bounded audit history.
 #[derive(Clone, Default)]
 pub struct HostEventBus {
+    pub(crate) execution_grants: Arc<std::sync::OnceLock<crate::PermissionGrantTable>>,
+    pub(crate) upgrade_slots: Arc<std::sync::Mutex<crate::upgrade::Executions>>,
     executions: execution::Executions,
     pub(crate) model_source: std::sync::Weak<Registry<Option<crate::HostModelBinding>>>,
     next_id: Arc<AtomicU64>,
@@ -362,6 +364,9 @@ impl HostEventBus {
     }
 
     fn stamp_envelope(&self, mut env: EventEnvelope) -> EventEnvelope {
+        // A fresh dispatch (including bail and publish) cannot inherit
+        // another request's journal authority or proof of rejection.
+        env.tool_request = None;
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         // Session ownership accepts whitespace-padded tenant IDs. Normalize
         // the identity before lookup, without creating a broadcast sentinel.

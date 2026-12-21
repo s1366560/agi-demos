@@ -30,6 +30,18 @@ impl WorkflowExecutorPort for Recorder {
             tokio::task::yield_now().await;
         }
         match prompt {
+            "retry"
+                if self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|x| *x == "retry")
+                    .count()
+                    == 1 =>
+            {
+                Err(CoreError::ToolRejected("no dispatch".into()))
+            }
             "cancel" => Err(CoreError::Cancelled("stopped".into())),
             "fail" => Err(CoreError::Tool("failed".into())),
             _ => Ok(prompt.to_string()),
@@ -214,6 +226,11 @@ async fn approvals_outlive_display_history_and_replay_their_own_checkpoint() {
     let rejected = run("s", Some(&second)).await.unwrap();
     assert_eq!(rejected.status, "rejected");
     assert_eq!(run("s", Some(&first)).await.unwrap(), waiting);
+    // Replaying the first decision must never roll the run back to gate two.
+    assert_eq!(
+        svc.inner.read().unwrap().checkpoints.get(&first.run_id),
+        Some(&rejected)
+    );
     assert_eq!(run("s", Some(&second)).await.unwrap(), rejected);
     assert!(run("other", Some(&first)).await.is_err());
     let second = WorkflowDecision {
@@ -234,6 +251,50 @@ async fn failed_or_cancelled_parallel_branches_never_unlock_following_steps() {
         assert_eq!(run.steps.last().unwrap().status, expected);
         assert_eq!(*exec.0.lock().unwrap(), [prompt]);
     }
+}
+
+#[tokio::test]
+async fn retry_only_the_rejected_branch_and_preserve_its_completed_sibling() {
+    let svc = WorkflowService::new();
+    svc.register(
+        serde_json::from_value(json!({
+            "id":"two","name":"Two","steps":[
+                {"kind":"parallel","id":"batch","branches":[
+                    {"kind":"agent_prompt","id":"a","prompt":"write"},
+                    {"kind":"agent_prompt","id":"b","prompt":"retry"}
+                ]}
+            ]
+        }))
+        .unwrap(),
+    );
+    let exec = Recorder::default();
+    let first = svc
+        .run_as("two", "s", &[], ("t", "a"), None, &exec)
+        .await
+        .unwrap();
+    assert_eq!(first.status, "resumable");
+    let resume = |user| svc.resume_as("two", "s", &[], ("t", user), &first.run_id, &exec);
+    assert!(resume("b").await.is_err());
+    // The pending marker must stay attached to its original branch. A swapped
+    // pair of rows would otherwise resend the completed write instead of retrying B.
+    let mut swapped = first.clone();
+    swapped.steps.swap(0, 1);
+    let restore = |run| {
+        svc.inner
+            .write()
+            .unwrap()
+            .checkpoints
+            .insert(first.run_id.clone(), run);
+    };
+    restore(swapped);
+    assert!(resume("a").await.is_err());
+    restore(first.clone());
+    let (a, b) = tokio::join!(resume("a"), resume("a"));
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let last = a.or(b).unwrap();
+    assert_eq!(last.status, "completed");
+    assert_eq!(last.run_id, first.run_id);
+    assert_eq!(*exec.0.lock().unwrap(), ["write", "retry", "retry"]);
 }
 
 #[tokio::test]
@@ -502,4 +563,53 @@ async fn cancelling_a_signed_continuation_preserves_the_decision_without_replayi
     assert_eq!(run(req).await.unwrap(), interrupted);
     assert!(!svc.policy_in_use("v1").unwrap());
     assert_eq!(&*exec.0.lock().unwrap(), &["once", "after"]);
+}
+
+#[tokio::test]
+async fn signed_recovery_reuses_original_artifact_and_does_not_repeat_parallel_sibling() {
+    use agistack_workflows_contracts::RunWorkflowRequest;
+    let svc = WorkflowService::new();
+    svc.register(
+        serde_json::from_value(json!({
+            "id":"parallel","name":"Parallel","steps":[
+                {"kind":"parallel","id":"both","branches":[
+                    {"kind":"agent_prompt","id":"a","prompt":"write"},
+                    {"kind":"agent_prompt","id":"b","prompt":"retry"}
+                ]},
+                {"kind":"agent_prompt","id":"c","prompt":"after"}
+            ]
+        }))
+        .unwrap(),
+    );
+    let exec = Recorder::default();
+    let run = |version, req| {
+        svc.run_signed(
+            ("parallel", "s"),
+            &[],
+            ("t", "a").into(),
+            req,
+            version,
+            &exec,
+        )
+    };
+    let first = run("v1", RunWorkflowRequest::default()).await.unwrap();
+    assert_eq!(first.status, "resumable");
+    assert!(svc.policy_in_use("v1").unwrap());
+    let req = RunWorkflowRequest {
+        resume_run_id: Some(first.run_id.clone()),
+        ..Default::default()
+    };
+    let mut changed = req.clone();
+    changed.input = Some(Default::default());
+    assert!(run("v2", changed).await.is_err());
+    let (a, b) = tokio::join!(run("v2", req.clone()), run("v2", req));
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let end = a.or(b).unwrap();
+    assert_eq!(end.status, "completed");
+    assert_eq!(end.run_id, first.run_id);
+    assert!(!svc.policy_in_use("v1").unwrap());
+    assert_eq!(
+        *exec.0.lock().unwrap(),
+        ["write", "retry", "retry", "after"]
+    );
 }

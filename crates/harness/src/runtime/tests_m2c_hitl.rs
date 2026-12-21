@@ -53,6 +53,9 @@ async fn parallel_sibling_inline_approvals_resolve_without_deadlock_or_clobberin
     struct ParHost;
     #[async_trait]
     impl ToolHost for ParHost {
+        fn guarantees_read_only(&self, name: &str) -> bool {
+            name == "par_tool"
+        }
         fn list_tools(&self) -> Vec<String> {
             vec!["par_tool".into()]
         }

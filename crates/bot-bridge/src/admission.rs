@@ -149,6 +149,7 @@ async fn fast_completions_do_not_exhaust_admission() {
                 owner: Weak::new(),
                 decisions: BTreeMap::new(),
                 digest: String::new(),
+                run_id: None,
                 progress: watch::channel(update("completed", "done")).0,
                 controls: mpsc::channel(1).0,
                 stop: watch::channel(false).0,
@@ -184,6 +185,7 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
             owner: Weak::new(),
             decisions: BTreeMap::new(),
             digest: String::new(),
+            run_id: Some("original".into()),
             progress,
             controls,
             stop,
@@ -195,6 +197,10 @@ async fn cache_keeps_running_jobs_and_reclaims_finished_replies() {
     );
     jobs.prune(Instant::now() + Duration::from_secs(3600));
     let job = jobs.entries.get_mut("job").unwrap();
+    let stale: Request =
+        serde_json::from_value(json!({"action":"cancel","run_id":"stale"})).unwrap();
+    assert!(job.respond(stale, "").is_err());
+    assert!(!*job.stop.borrow());
     job.stop.send_replace(true);
     (&mut job.handle).await.unwrap();
     let expiry = *job.expires.get().unwrap();
@@ -209,6 +215,7 @@ async fn repeated_decisions_observe_progress_but_never_enqueue_or_reverse_an_app
     let (controls, mut queue) = mpsc::channel(4);
     let (progress, _) = watch::channel(approval("gate", "request", false));
     let mut job = Job {
+        run_id: None,
         owner: Weak::new(),
         decisions: BTreeMap::new(),
         digest: String::new(),

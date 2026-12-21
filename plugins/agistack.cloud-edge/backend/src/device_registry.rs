@@ -261,6 +261,20 @@ impl DeviceRegistry {
         Ok(by_id.into_values().collect())
     }
 
+    pub fn has_tunnel(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+        connection: Option<&str>,
+    ) -> bool {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        self.tunnels.read().is_ok_and(|t| {
+            t.get(&key).is_some_and(|live| {
+                !live.tx.is_closed() && connection.is_none_or(|c| c == live.connection_id)
+            })
+        })
+    }
+
     pub fn send_to_device(
         &self,
         principal: &PrincipalContext,

@@ -376,6 +376,7 @@ impl Store {
             let batch = JournalBatch {
                 expected_revision: rev,
                 publication: None,
+                policy_admission: None,
                 expires_at,
                 trim: seen
                     .into_iter()

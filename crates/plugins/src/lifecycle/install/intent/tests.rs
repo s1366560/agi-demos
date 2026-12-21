@@ -1,4 +1,6 @@
 use super::*;
+mod policy_crash;
+mod retention;
 use crate::{agipkg, PluginInstallRequest, PluginTaskStatus, PluginUpdateRequest};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{
@@ -94,6 +96,15 @@ impl PluginFactory for Durable {
 
     fn retains_policy(&self) -> bool {
         true
+    }
+
+    fn journal_retention(&self) -> Option<agistack_runtime::journal::JournalRetention> {
+        Some(agistack_runtime::journal::JournalRetention {
+            category: "demo.run",
+            project: None,
+            active: &["waiting"],
+            terminal: &["done"],
+        })
     }
 
     fn policy_in_use(&self, _: &str) -> agistack_runtime::RuntimeResult<bool> {

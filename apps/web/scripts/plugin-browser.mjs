@@ -11,7 +11,7 @@ import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
 import { exerciseSettings } from './settings-client.mjs';
 import { exerciseWorkspace } from './workspace-client.mjs';
-import { createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
+import { DEFAULT_TIMEOUT_MS, createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
 import { signedPackages } from '../../../tests/e2e/lib/signed_packages.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
 
@@ -123,7 +123,7 @@ async function inspectDevelopmentPackage(page, pkg, profile) {
   return { spec, inspect, preview };
 }
 
-test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS and live disable', { timeout: 90000 }, async t => {
+test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS and live disable', { timeout: Math.max(90000, 3 * DEFAULT_TIMEOUT_MS) }, async t => {
   const dirs = await createEphemeralDirs('agistack-browser-');
   t.after(() => dirs.cleanup());
   const pkg = await buildFixture(dirs.rootDir);
@@ -196,7 +196,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   assert.ok(await preview.getByRole('button', { name: 'Install', exact: true }).isEnabled());
 });
 
-test('Electron edits workspace folders atomically, restores session checkouts and verifies plugin consent and IPC', {timeout: 90000}, async t => {
+test('Electron edits workspace folders atomically, restores session checkouts and verifies plugin consent and IPC', {timeout: Math.max(90000, 3 * DEFAULT_TIMEOUT_MS)}, async t => {
   const dirs = await createEphemeralDirs('agistack-electron-');
   t.after(() => dirs.cleanup());
   const desktop = path.join(REPO_ROOT, 'apps/desktop');
@@ -219,13 +219,13 @@ test('Electron edits workspace folders atomically, restores session checkouts an
   } finally {
     await seed.stop({ keepDirs: true });
   }
-  const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot } = process.env;
+  const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE } = process.env;
   const app = await electron.launch({
     executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
     args: [path.join(desktop, 'dist/main.js'), '--user-data-dir=' + path.join(dirs.rootDir,'profile')],
     cwd: dirs.workspaceDir,
     env: {
-      PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot,
+      PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE,
       HOME: dirs.rootDir, ZDOTDIR: dirs.rootDir,
       AGISTACK_WORKSPACE: dirs.workspaceDir,
       AGISTACK_ALLOWED_WORKSPACE_ROOTS: dirs.workspaceDir,

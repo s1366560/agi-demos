@@ -142,11 +142,14 @@ async fn start(runtime: &Runtime, text: &str, budget: u32) -> BotDefinition {
     b
 }
 async fn settle(runtime: &Runtime) -> BotTask {
+    settle_with_limit(runtime, Duration::from_secs(10)).await
+}
+async fn settle_with_limit(runtime: &Runtime, limit: Duration) -> BotTask {
     let handle = tokio::spawn({
         let rt = runtime.clone();
         async move { rt.serve().await }
     });
-    let t = tokio::time::timeout(Duration::from_secs(10), async {
+    let t = tokio::time::timeout(limit, async {
         loop {
             let s = runtime.snapshot(&caller().owner, 0).await.unwrap();
             if let Some(t) = s
@@ -442,7 +445,9 @@ async fn long_review_corrects_bad_proposals_and_delivers_once_without_controls()
     let probe = Arc::new(Probe::default());
     let rt = Runtime::new(sqlite::open(":memory:".as_ref()).unwrap(), probe.clone());
     start(&rt, "long review", 64000).await;
-    let task = settle(&rt).await;
+    // This fixture processes 33 large files across 36 model calls in a
+    // debug build. Bound the whole scenario separately from single turns.
+    let task = settle_with_limit(&rt, Duration::from_secs(60)).await;
     assert_eq!(task.state, BotState::Completed);
     assert!(task.budget_block.is_none() && task.retry_of.is_none());
     assert_eq!(task.tokens, 35 * 9000);

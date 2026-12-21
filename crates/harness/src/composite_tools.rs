@@ -630,6 +630,19 @@ impl ToolHost for CompositeToolHost {
         None
     }
 
+    fn dispatch_provider(&self, name: &str) -> String {
+        if matches!(name, SPILL_READ_TOOL | SPILL_GREP_TOOL)
+            || (name == RUN_CODE_TOOL && self.ptc_runtime.is_some())
+        {
+            return std::any::type_name::<Self>().to_owned();
+        }
+        self.providers
+            .iter()
+            .find(|p| p.can_dispatch(name))
+            .map(|p| p.dispatch_provider(name))
+            .unwrap_or_default()
+    }
+
     fn guarantees_read_only(&self, name: &str) -> bool {
         if !self.permits(name) || name == RUN_CODE_TOOL {
             return false;

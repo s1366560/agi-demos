@@ -155,13 +155,36 @@ impl HostKernel {
             None => Ok(false),
         }
     }
-    pub fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
+    pub fn policy_journal(
+        &self,
+        m: &PluginManifestV2,
+    ) -> RuntimeResult<Option<crate::journal::PolicyJournal>> {
+        if !self.retains_policy(m)? {
+            return Ok(None);
+        }
+        let name =
+            service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
+        let factory = self.service_factory(m, name)?;
+        match factory.journal_retention() {
+            Some(spec) => self.shared_policy_journal(&m.id, spec),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn policy_in_use(&self, m: &PluginManifestV2, artifact: &str) -> RuntimeResult<bool> {
         if !self.retains_policy(m)? {
             return Ok(false);
         }
         let name =
             service_name(m)?.ok_or_else(|| RuntimeError::Other("missing guest contract".into()))?;
-        self.service_factory(m, name)?.policy_in_use(artifact)
+        let factory = self.service_factory(m, name)?;
+        if factory.policy_in_use(artifact)? {
+            return Ok(true);
+        }
+        match factory.journal_retention() {
+            Some(spec) => self.shared_policy_in_use(&m.id, &spec, artifact).await,
+            None => Ok(false),
+        }
     }
 
     pub fn effective_settings(
@@ -205,9 +228,10 @@ impl HostKernel {
         if matches_contract(manifest, &binding.contract) {
             return Ok(binding);
         }
-        // Only older, non-parallel guests can use a profile-specific contract.
+        // Older parallel contracts must be explicitly versioned by their
+        // adapter. Legacy serial factories often derive a profile contract
+        // from today's template, which cannot opt an old package into leases.
         if manifest.id == binding.contract.id
-            && !manifest.runtime.parallel
             && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
         {
             let version = manifest
@@ -215,11 +239,20 @@ impl HostKernel {
                 .split(['-', '+'])
                 .next()
                 .unwrap_or_default();
+            if manifest.runtime.parallel && !earlier_release(version, &binding.contract.version) {
+                return Err(RuntimeError::Other(format!(
+                    "incompatible guest service contract: {name}"
+                )));
+            }
             let factory = LazyLock::force(&binding.factory);
             if factory.guest_contract() == binding.contract
                 && factory
                     .legacy_guest_contract(self.context().label(), version)
-                    .is_some_and(|expected| matches_contract(manifest, &expected))
+                    .is_some_and(|expected| {
+                        (!manifest.runtime.parallel
+                            || (binding.contract.runtime.parallel && expected.version == version))
+                            && matches_contract(manifest, &expected)
+                    })
             {
                 return Ok(binding);
             }
@@ -228,6 +261,19 @@ impl HostKernel {
             "incompatible guest service contract: {name}"
         )))
     }
+}
+
+fn earlier_release(version: &str, current: &str) -> bool {
+    fn number(v: &str) -> Option<[u64; 3]> {
+        let mut parts = v.split(['-', '+']).next()?.split('.');
+        let fields = [
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ];
+        parts.next().is_none().then_some(fields)
+    }
+    matches!((number(version), number(current)), (Some(v), Some(c)) if v < c)
 }
 
 fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) -> bool {
@@ -445,7 +491,7 @@ impl ScopedHostApi {
                 .is_some_and(|s| s.capability == capability))
     }
 
-    pub(super) async fn check_operation(
+    pub(crate) async fn check_operation(
         &self,
         principal: &PrincipalContext,
         op: &str,

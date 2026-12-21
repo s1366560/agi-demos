@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { randomSecret, REPO_ROOT } from './lib/env.mjs';
+import { DEFAULT_TIMEOUT_MS, randomSecret, REPO_ROOT } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
@@ -110,13 +110,16 @@ test('Plugin diagnostics switch languages in place and retain the original audit
   await page.getByText(/Refreshed market indexes/).waitFor();
 });
 
-test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async t => {
+test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000, 6 * DEFAULT_TIMEOUT_MS) }, async t => {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const seeds = join(kit.stage, 'seeds');
   mkdirSync(seeds);
   const seed = id => join(seeds, 'agistack.' + id + '.agipkg');
-  for (const id of ['llm-router', 'agent-runtime', 'rightbar']) copyFileSync(kit.pack(id), seed(id));
+  // Seed the entire Cloud profile. Only tools-workspace is intentionally invalid.
+  for (const id of ['llm-router', 'agent-runtime', 'cloud-sandbox', 'cloud-edge', 'rightbar']) {
+    copyFileSync(kit.pack(id), seed(id));
+  }
   const workspace = kit.pack('tools-workspace');
   const browser = await launchChrome(t);
 
@@ -138,12 +141,14 @@ test('Cloud first boot and starter packs in Chrome', { timeout: 480000 }, async 
     const retry = page.waitForResponse(res => res.url().endsWith('/plugins/bootstrap/retry'));
     await setup.getByRole('button', { name: 'Retry Core Setup' }).click();
     assert.ok((await retry).ok());
-    await setup.waitFor({ state: 'detached' });
+    await setup.waitFor({ state: 'detached', timeout: DEFAULT_TIMEOUT_MS });
     await verify();
     const state = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
     assert.equal(state.status, 'completed');
     assert.deepEqual(state.failed_plugins, {});
-    assert.ok(state.installed_plugins.includes('agistack.rightbar'));
+    for (const id of ['cloud-sandbox', 'cloud-edge', 'rightbar']) {
+      assert.ok(state.installed_plugins.includes('agistack.' + id));
+    }
   });
 
   await t.test('installs all three signed packages from a reviewed plan on an empty profile', async child => {

@@ -1,7 +1,10 @@
 //! Cloud-to-Client task dispatcher and Agent-First tools (`list_user_devices`, `dispatch_device_task`).
 
+use agistack_plugin_sdk::native::journal::{
+    JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
+};
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use agistack_cloud_edge_contracts::{
     DeviceTunnelFrame, DispatchTaskRequest, DispatchedTaskDto, DispatchedTaskStatus,
@@ -14,48 +17,107 @@ use crate::device_registry::{now_ms, SharedDeviceRegistry};
 
 pub const TOPIC_TASK_UPDATED: &str = "cloud_edge.task.updated";
 
+const PENDING: &str = "edge.pending.v1";
+const CATEGORY: &str = "edge.task.v1";
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Receipt {
+    task: DispatchedTaskDto,
+    fingerprint: String,
+}
+fn missing() -> RuntimeError {
+    RuntimeError::Other("dispatch receipt unavailable".into())
+}
+fn invalid() -> RuntimeError {
+    RuntimeError::Other("dispatch receipt invalid".into())
+}
+
+fn decode(p: &PrincipalContext, row: &JournalEntry) -> RuntimeResult<Receipt> {
+    let r: Receipt = serde_json::from_str(&row.body).map_err(|_| invalid())?;
+    if r.task.tenant_id != p.tenant_id
+        || r.task.user_id != p.user_id
+        || r.task.task_id != row.channel
+        || r.task.target_device_id != row.item
+        || r.fingerprint.is_empty()
+    {
+        return Err(invalid());
+    }
+    Ok(r)
+}
+
+pub(crate) fn valid_task_id(id: &str) -> bool {
+    id.strip_prefix("ctask-")
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+pub(crate) fn terminal(s: &DispatchedTaskStatus) -> bool {
+    matches!(
+        s,
+        DispatchedTaskStatus::Completed
+            | DispatchedTaskStatus::Failed
+            | DispatchedTaskStatus::Cancelled
+    )
+}
+
+fn compute_idempotency_key(tenant: &str, user: &str, req: &DispatchTaskRequest) -> String {
+    if let Some(explicit) = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit.to_string();
+    }
+    let seed = json!([
+        tenant,
+        user,
+        req.device_id,
+        req.source_session_id,
+        req.prompt,
+        req.preset_id,
+        req.workspace_hint,
+        req.timeout_ms
+    ])
+    .to_string();
+    format!(
+        "edge-task-v1-{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, seed.as_bytes())
+    )
+}
+
+pub(crate) fn dispatch_identity(
+    tenant: &str,
+    user: &str,
+    req: &DispatchTaskRequest,
+) -> (String, String) {
+    let idempotency_key = compute_idempotency_key(tenant, user, req);
+    let identity = json!([tenant, user, idempotency_key]).to_string();
+    let task_id = format!(
+        "ctask-{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, identity.as_bytes()).simple()
+    );
+    (idempotency_key, task_id)
+}
+
 /// Manages Cloud-to-Device dispatched tasks with deterministic v5 idempotency keys.
 pub(crate) struct TaskDispatcher {
     host: ScopedHostApi,
     devices: SharedDeviceRegistry,
-    tasks: RwLock<BTreeMap<String, DispatchedTaskDto>>,
 }
 
 impl TaskDispatcher {
     pub fn new(host: ScopedHostApi, devices: SharedDeviceRegistry) -> Self {
-        Self {
-            host,
-            devices,
-            tasks: RwLock::new(BTreeMap::new()),
-        }
+        Self { host, devices }
     }
 
     fn task_storage_key(user_id: &str, task_id: &str) -> String {
         format!("tasks/{user_id}/{task_id}")
     }
 
-    fn compute_idempotency_key(principal: &PrincipalContext, req: &DispatchTaskRequest) -> String {
-        if let Some(explicit) = req
-            .idempotency_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return explicit.to_string();
-        }
-        let seed = format!(
-            "{}:{}:{}:{}",
-            principal.tenant_id, principal.user_id, req.device_id, req.prompt
-        );
-        format!(
-            "edge-task-v1-{}",
-            Uuid::new_v5(&Uuid::NAMESPACE_OID, seed.as_bytes())
-        )
-    }
-
     pub async fn dispatch_task(
         &self,
         principal: &PrincipalContext,
+        journal: &ScopedJournal,
         req: DispatchTaskRequest,
     ) -> RuntimeResult<DispatchedTaskDto> {
         if req.device_id.trim().is_empty() {
@@ -65,26 +127,64 @@ impl TaskDispatcher {
             return Err(RuntimeError::Other("prompt must not be empty".into()));
         }
 
-        let idempotency_key = Self::compute_idempotency_key(principal, &req);
-        let task_id = format!("ctask-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let (idempotency_key, task_id) =
+            dispatch_identity(&principal.tenant_id, &principal.user_id, &req);
+        let fingerprint = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            json!([
+                req.device_id,
+                req.source_session_id,
+                req.prompt,
+                req.preset_id,
+                req.workspace_hint,
+                req.timeout_ms
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+        .to_string();
         let now = now_ms();
-
-        let dto = DispatchedTaskDto {
-            task_id: task_id.clone(),
-            idempotency_key: idempotency_key.clone(),
-            tenant_id: principal.tenant_id.clone(),
-            user_id: principal.user_id.clone(),
-            target_device_id: req.device_id.clone(),
-            source_session_id: req.source_session_id.clone(),
-            remote_session_id: None,
-            prompt: req.prompt.clone(),
-            status: DispatchedTaskStatus::Dispatched,
-            final_text: None,
-            error: None,
-            created_at_ms: now,
-            updated_at_ms: now,
+        let intent = Receipt {
+            fingerprint,
+            task: DispatchedTaskDto {
+                task_id: task_id.clone(),
+                idempotency_key: idempotency_key.clone(),
+                tenant_id: principal.tenant_id.clone(),
+                user_id: principal.user_id.clone(),
+                target_device_id: req.device_id.clone(),
+                source_session_id: req.source_session_id.clone(),
+                remote_session_id: None,
+                prompt: req.prompt.clone(),
+                status: DispatchedTaskStatus::Queued,
+                final_text: None,
+                error: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
         };
 
+        // Only the CAS winner may enqueue. An intent left by a crash, even
+        // between commit and send, is not evidence that the device did nothing.
+        let (saved, won) = self
+            .update(principal, journal, &task_id, |prior| {
+                if let Some(previous) = prior {
+                    if previous.fingerprint != intent.fingerprint
+                        || previous.task.idempotency_key != idempotency_key
+                    {
+                        return Err(RuntimeError::Other("dispatch request conflict".into()));
+                    }
+                    return Ok(None);
+                }
+                if !self.devices.has_tunnel(principal, &req.device_id, None) {
+                    return Err(RuntimeError::Other("target device offline".into()));
+                }
+                Ok(Some(intent.clone()))
+            })
+            .await?;
+        if !won {
+            return Ok(saved);
+        }
+        journal.check(&principal.tenant_id, &principal.user_id)?;
         self.devices.send_to_device(
             principal,
             &req.device_id,
@@ -97,133 +197,260 @@ impl TaskDispatcher {
                 timeout_ms: req.timeout_ms,
             },
         )?;
-
-        if let Ok(mut guard) = self.tasks.write() {
-            guard.insert(task_id, dto.clone());
-        }
-        self.persist_task(&dto).await;
-        self.publish_task_updated(principal, &dto).await;
-        Ok(dto)
+        self.update(principal, journal, &task_id, |prior| {
+            let mut current = prior.cloned().ok_or_else(missing)?;
+            if current.task.status != DispatchedTaskStatus::Queued {
+                return Ok(None);
+            }
+            current.task.status = DispatchedTaskStatus::Dispatched;
+            Ok(Some(current))
+        })
+        .await
+        .map(|(task, _)| task)
     }
 
-    pub async fn handle_task_ack(
+    /// Read the owner revision *before* the task. On a competing update,
+    /// re-evaluate the transition against the new head, including terminality.
+    async fn update(
         &self,
-        principal: &PrincipalContext,
-        task_id: &str,
-        remote_session_id: String,
-    ) {
-        let updated = if let Ok(mut guard) = self.tasks.write() {
-            guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
-                    t.remote_session_id = Some(remote_session_id);
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
+        id: &str,
+        next: impl Fn(Option<&Receipt>) -> RuntimeResult<Option<Receipt>>,
+    ) -> RuntimeResult<(DispatchedTaskDto, bool)> {
+        for _ in 0..16 {
+            let (rev, body) = journal
+                .load(&p.tenant_id, &p.user_id)
+                .await?
+                .unwrap_or((0, "{}".into()));
+            let prior = self.receipt(p, journal, id).await?;
+            let Some(mut current) = next(prior.as_ref())? else {
+                return Ok((prior.ok_or_else(missing)?.task, false));
+            };
+            current.task.updated_at_ms = now_ms().max(current.task.updated_at_ms);
+            let mut batch = JournalBatch {
+                expected_revision: rev,
+                body,
+                append: vec![JournalEntry {
+                    category: CATEGORY.into(),
+                    seq: rev.checked_add(1).ok_or_else(invalid)?,
+                    channel: id.into(),
+                    item: current.task.target_device_id.clone(),
+                    body: serde_json::to_string(&current).map_err(|_| invalid())?,
+                }],
+                ..Default::default()
+            };
+            // A small transactional secondary index avoids replaying or
+            // scanning historical prompts on every device reconnect.
+            if terminal(&current.task.status) {
+                batch.trim.push((PENDING.into(), id.into(), rev));
+            } else if prior.is_none() {
+                batch.append.push(JournalEntry {
+                    category: PENDING.into(),
+                    seq: rev.checked_add(1).ok_or_else(invalid)?,
+                    channel: id.into(),
+                    item: current.task.target_device_id.clone(),
+                    body: "{}".into(),
+                });
+            }
+            if journal
+                .compare_and_append(&p.tenant_id, &p.user_id, batch)
+                .await?
+            {
+                if current.task.status != DispatchedTaskStatus::Queued {
+                    self.publish_task_updated(p, &current.task).await;
+                }
+                return Ok((current.task, true));
+            }
+        }
+        Err(RuntimeError::Other("dispatch journal busy".into()))
+    }
+
+    /// Send bounded, read-only receipt lookups exclusively to the registered
+    /// device. Resume the pending index scan on its next heartbeat.
+    pub async fn query_pending(
+        &self,
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
+        device: &str,
+        connection: &str,
+        after: i64,
+    ) -> RuntimeResult<i64> {
+        if device.is_empty() {
+            return Err(invalid());
+        }
+        let query = JournalQuery {
+            category: PENDING.into(),
+            item: device.into(),
+            after,
+            through: i64::MAX,
+            limit: 32,
+            ..Default::default()
+        };
+        let rows = journal.page(&p.tenant_id, &p.user_id, query).await?;
+        let mut cursor = 0;
+        for row in &rows {
+            if row.item != device || !self.devices.has_tunnel(p, device, Some(connection)) {
+                return Err(invalid());
+            }
+            self.devices.send_to_device(
+                p,
+                device,
+                DeviceTunnelFrame::TaskReceiptQuery {
+                    task_id: row.channel.clone(),
+                },
+            )?;
+            cursor = row.seq;
+        }
+        Ok(if rows.len() == 32 { cursor } else { 0 })
+    }
+
+    pub async fn apply_frame(
+        &self,
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
+        device: &str,
+        connection: &str,
+        frame: &DeviceTunnelFrame,
+    ) -> RuntimeResult<()> {
+        let (DeviceTunnelFrame::TaskAck { task_id, .. }
+        | DeviceTunnelFrame::TaskCompleted { task_id, .. }
+        | DeviceTunnelFrame::TaskFailed { task_id, .. }) = frame
+        else {
+            return Ok(());
+        };
+        self.update(p, journal, task_id, |prior| {
+            let mut current = prior.cloned().ok_or_else(missing)?;
+            let t = &mut current.task;
+            if t.target_device_id != device
+                || !self.devices.has_tunnel(p, device, Some(connection))
+                || terminal(&t.status)
+            {
+                return Ok(None);
+            }
+            match frame {
+                DeviceTunnelFrame::TaskAck {
+                    remote_session_id, ..
+                } if t.remote_session_id.is_none() && !remote_session_id.trim().is_empty() => {
+                    t.remote_session_id = Some(remote_session_id.clone());
                     t.status = DispatchedTaskStatus::Running;
-                    t.updated_at_ms = now_ms();
-                    Some(t.clone())
-                } else {
-                    None
                 }
-            })
-        } else {
-            None
-        };
-        if let Some(dto) = updated {
-            self.persist_task(&dto).await;
-            self.publish_task_updated(principal, &dto).await;
-        }
-    }
-
-    pub async fn handle_task_completed(
-        &self,
-        principal: &PrincipalContext,
-        task_id: &str,
-        final_text: String,
-    ) {
-        let updated = if let Ok(mut guard) = self.tasks.write() {
-            guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
+                DeviceTunnelFrame::TaskCompleted { final_text, .. } => {
                     t.status = DispatchedTaskStatus::Completed;
-                    t.final_text = Some(final_text);
-                    t.updated_at_ms = now_ms();
-                    Some(t.clone())
-                } else {
-                    None
+                    t.error = None;
+                    t.final_text = Some(final_text.clone());
                 }
-            })
-        } else {
-            None
-        };
-        if let Some(dto) = updated {
-            self.persist_task(&dto).await;
-            self.publish_task_updated(principal, &dto).await;
-        }
+                DeviceTunnelFrame::TaskFailed { error, .. }
+                    if error == "AGENT_COMPLETION_UNCONFIRMED" =>
+                {
+                    // Loss of the local Agent response leaves the outcome open.
+                    if t.error.as_ref() == Some(error) {
+                        return Ok(None);
+                    }
+                    t.error = Some(error.clone());
+                }
+                DeviceTunnelFrame::TaskFailed { error, .. } => {
+                    t.status = if error == "AGENT_ABORTED" {
+                        DispatchedTaskStatus::Cancelled
+                    } else {
+                        DispatchedTaskStatus::Failed
+                    };
+                    t.error = Some(error.clone());
+                }
+                _ => return Ok(None),
+            }
+            Ok(Some(current))
+        })
+        .await?;
+        Ok(())
     }
 
-    pub async fn handle_task_failed(
+    async fn receipt(
         &self,
-        principal: &PrincipalContext,
-        task_id: &str,
-        error: String,
-    ) {
-        let updated = if let Ok(mut guard) = self.tasks.write() {
-            guard.get_mut(task_id).and_then(|t| {
-                if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
-                    t.status = DispatchedTaskStatus::Failed;
-                    t.error = Some(error);
-                    t.updated_at_ms = now_ms();
-                    Some(t.clone())
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        if let Some(dto) = updated {
-            self.persist_task(&dto).await;
-            self.publish_task_updated(principal, &dto).await;
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
+        id: &str,
+    ) -> RuntimeResult<Option<Receipt>> {
+        if !valid_task_id(id) {
+            return Ok(None);
         }
+        let query = JournalQuery {
+            category: CATEGORY.into(),
+            channel: id.into(),
+            through: i64::MAX,
+            reverse: true,
+            limit: 1,
+            ..Default::default()
+        };
+        if let Some(row) = journal.page(&p.tenant_id, &p.user_id, query).await?.first() {
+            if row.channel != id {
+                return Err(invalid());
+            }
+            return decode(p, row).map(Some);
+        }
+        // Existing 0.2.0 receipts are replay barriers even when upgrading
+        // mid-dispatch. Never silently replace a partial or corrupt receipt.
+        let key = Self::task_storage_key(&p.user_id, id);
+        let Some(old) = self.host.storage_get(&p.tenant_id, &key).await? else {
+            return Ok(None);
+        };
+        let task: DispatchedTaskDto = serde_json::from_value(old).map_err(|_| invalid())?;
+        if task.task_id != id || task.tenant_id != p.tenant_id || task.user_id != p.user_id {
+            return Err(invalid());
+        }
+        let fingerprint = self
+            .host
+            .storage_get(&p.tenant_id, &format!("{key}/request"))
+            .await?
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(invalid)?;
+        journal.check(&p.tenant_id, &p.user_id)?;
+        Ok(Some(Receipt { task, fingerprint }))
     }
 
     pub async fn cancel_task(
         &self,
         principal: &PrincipalContext,
+        journal: &ScopedJournal,
         task_id: &str,
     ) -> RuntimeResult<DispatchedTaskDto> {
         let target = self
-            .get_task(principal, task_id)?
+            .get_task(principal, journal, task_id)
+            .await?
             .ok_or_else(|| RuntimeError::Other(format!("dispatched task '{task_id}' not found")))?;
-        let _ = self.devices.send_to_device(
-            principal,
-            &target.target_device_id,
-            DeviceTunnelFrame::TaskCancel {
-                task_id: task_id.to_string(),
-            },
-        );
-        let updated = if let Ok(mut guard) = self.tasks.write() {
-            guard.get_mut(task_id).map(|t| {
-                t.status = DispatchedTaskStatus::Cancelled;
-                t.updated_at_ms = now_ms();
-                t.clone()
-            })
-        } else {
-            None
+        if !matches!(
+            target.status,
+            DispatchedTaskStatus::Completed
+                | DispatchedTaskStatus::Cancelled
+                | DispatchedTaskStatus::Failed
+        ) {
+            self.devices.send_to_device(
+                principal,
+                &target.target_device_id,
+                DeviceTunnelFrame::TaskCancel {
+                    task_id: task_id.to_string(),
+                },
+            )?;
         }
-        .unwrap_or(target);
-        self.persist_task(&updated).await;
-        self.publish_task_updated(principal, &updated).await;
-        Ok(updated)
+        // The remote terminal frame, not a successful enqueue, confirms cancellation.
+        Ok(target)
     }
 
     pub async fn resolve_approval(
         &self,
         principal: &PrincipalContext,
+        journal: &ScopedJournal,
         task_id: &str,
         call_id: String,
         decision: String,
     ) -> RuntimeResult<()> {
         let target = self
-            .get_task(principal, task_id)?
+            .get_task(principal, journal, task_id)
+            .await?
             .ok_or_else(|| RuntimeError::Other(format!("dispatched task '{task_id}' not found")))?;
+        if terminal(&target.status) {
+            return Err(RuntimeError::Other("task already settled".into()));
+        }
         self.devices.send_to_device(
             principal,
             &target.target_device_id,
@@ -235,37 +462,42 @@ impl TaskDispatcher {
         )
     }
 
-    pub fn get_task(
+    pub async fn get_task(
         &self,
-        principal: &PrincipalContext,
-        task_id: &str,
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
+        id: &str,
     ) -> RuntimeResult<Option<DispatchedTaskDto>> {
-        let guard = self
-            .tasks
-            .read()
-            .map_err(|_| RuntimeError::Other("tasks lock poisoned".into()))?;
-        Ok(guard.get(task_id).and_then(|t| {
-            if t.tenant_id == principal.tenant_id && t.user_id == principal.user_id {
-                Some(t.clone())
-            } else {
-                None
-            }
-        }))
+        Ok(self.receipt(p, journal, id).await?.map(|r| r.task))
     }
 
-    pub fn list_tasks(
+    pub async fn list_tasks(
         &self,
-        principal: &PrincipalContext,
+        p: &PrincipalContext,
+        journal: &ScopedJournal,
     ) -> RuntimeResult<Vec<DispatchedTaskDto>> {
-        let guard = self
-            .tasks
-            .read()
-            .map_err(|_| RuntimeError::Other("tasks lock poisoned".into()))?;
-        let mut out: Vec<DispatchedTaskDto> = guard
-            .values()
-            .filter(|t| t.tenant_id == principal.tenant_id && t.user_id == principal.user_id)
-            .cloned()
-            .collect();
+        let mut current = BTreeMap::new();
+        let mut through = i64::MAX;
+        loop {
+            let query = JournalQuery {
+                category: CATEGORY.into(),
+                through,
+                reverse: true,
+                limit: 256,
+                ..Default::default()
+            };
+            let rows = journal.page(&p.tenant_id, &p.user_id, query).await?;
+            for row in &rows {
+                current
+                    .entry(row.channel.clone())
+                    .or_insert(decode(p, row)?.task);
+                through = row.seq.saturating_sub(1);
+            }
+            if rows.len() < 256 {
+                break;
+            }
+        }
+        let mut out: Vec<_> = current.into_values().collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
         Ok(out)
     }
@@ -305,19 +537,6 @@ impl TaskDispatcher {
                 "elevated": false
             }),
         ]
-    }
-
-    async fn persist_task(&self, dto: &DispatchedTaskDto) {
-        if let Ok(val) = serde_json::to_value(dto) {
-            let _ = self
-                .host
-                .storage_set(
-                    &dto.tenant_id,
-                    &Self::task_storage_key(&dto.user_id, &dto.task_id),
-                    val,
-                )
-                .await;
-        }
     }
 
     async fn publish_task_updated(&self, principal: &PrincipalContext, dto: &DispatchedTaskDto) {

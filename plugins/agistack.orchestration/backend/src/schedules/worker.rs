@@ -53,7 +53,16 @@ pub(crate) fn spawn_scheduler_loop(
     // Standalone ScheduleService clients can manage records manually. Only
     // the embedding Host can supply a transactional dispatch journal.
     if schedules.ledger.is_none() {
-        return Ok(());
+        let h = host.clone();
+        return host.on_published(move || async move {
+            let interval = h
+                .settings_get()
+                .get("poll_interval_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 300);
+            shared::spawn(&h, interval);
+        });
     }
     let h = host.clone();
     host.on_published(move || async move {
@@ -71,6 +80,7 @@ pub(crate) fn spawn_scheduler_loop(
         let handle = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut deliveries = Deliveries::default();
             loop {
                 ticker.tick().await;
                 if !background.is_current() {
@@ -80,19 +90,33 @@ pub(crate) fn spawn_scheduler_loop(
                     &schedules,
                     &owners,
                     &background,
+                    &mut deliveries,
                     chrono::Utc::now().timestamp_millis(),
                 )
                 .await;
             }
+            // Retirement closes admission. Keep the existing execution leases
+            // alive until their Agent receipts settle. Revocation or shutdown
+            // still aborts this owner (and the JoinSet) through on_dispose_sync.
+            while deliveries.workers.join_next().await.is_some() {}
         });
         h.on_dispose_sync(move || handle.abort());
     })
+}
+
+// Each activation owns its deliveries. Dropping the JoinSet on unload
+// aborts outstanding calls, leaving the journal available to the next owner.
+#[derive(Default)]
+struct Deliveries {
+    workers: tokio::task::JoinSet<()>,
+    active: std::collections::HashMap<String, tokio::task::AbortHandle>,
 }
 
 async fn tick(
     root: &ScheduleService,
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
+    deliveries: &mut Deliveries,
     now: i64,
 ) -> RuntimeResult<()> {
     if let Some(ledger) = &root.ledger {
@@ -111,22 +135,39 @@ async fn tick(
         if !host.is_current() {
             return Err(stale());
         }
-        let binding = host.bind_execution(&p)?;
+        let Ok(binding) = host.bind_execution(&p) else {
+            continue;
+        };
         let _ = binding.run(claim(root, owners, host, &p, item, now)).await;
     }
     let (view, _) = root
         .view(owners, host, super::ledger::system_scope(host))
         .await?;
     let revision = view.revision.ok_or_else(stale)?;
+    while deliveries.workers.try_join_next().is_some() {}
+    deliveries.active.retain(|_, task| !task.is_finished());
     for d in revision.pending.values().filter(|d| d.retry_at_ms <= now) {
+        if deliveries.active.len() >= 32 {
+            break;
+        }
+        if deliveries.active.contains_key(&d.operation_id) {
+            continue;
+        }
         if !host.is_current() {
             return Err(stale());
         }
         let p = principal(&d.tenant);
-        let binding = host.bind_execution(&p)?;
-        let _ = binding
-            .run(deliver(root, owners, host, &p, &d.operation_id, now))
-            .await;
+        let Ok(binding) = host.bind_execution(&p) else {
+            continue;
+        };
+        let (root, owners, host) = (root.clone(), owners.clone(), host.clone());
+        let id = d.operation_id.clone();
+        let task = deliveries.workers.spawn(async move {
+            let _ = binding
+                .run(deliver(&root, &owners, &host, &p, &id, now))
+                .await;
+        });
+        deliveries.active.insert(d.operation_id.clone(), task);
     }
     Ok(())
 }
@@ -140,6 +181,23 @@ async fn claim(
     now: i64,
 ) -> RuntimeResult<()> {
     let (mut view, metas) = root.view(owners, host, &p.tenant_id).await?;
+    // Guard the next occurrence using the same revision as the claim.
+    // Only terminal Agent receipts remove the preceding delivery.
+    if view
+        .revision
+        .as_ref()
+        .ok_or_else(stale)?
+        .pending
+        .values()
+        .any(|d| d.schedule_id == item.id && d.tenant == p.tenant_id)
+    {
+        return Ok(());
+    }
+    if root.ledger.as_ref().is_some_and(|ledger| !ledger.shared())
+        && delivery::unresolved_legacy(host, &p.tenant_id, &item.id).await?
+    {
+        return Ok(());
+    }
     let guard = metas.lock().await;
     let meta = guard
         .get(&item.id)

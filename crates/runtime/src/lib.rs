@@ -26,6 +26,7 @@ pub mod sandbox_duplex;
 pub mod scoped_api;
 pub mod security;
 mod session_artifact;
+pub mod upgrade;
 pub use session_artifact::{
     current_session_artifact, current_session_invocation, resume_operation_id, session_module,
     SessionArtifactPort, SessionInvocation, SessionModule, SessionSender, SESSION_DOCUMENT,

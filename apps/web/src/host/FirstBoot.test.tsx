@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
@@ -63,7 +63,12 @@ it('shows partial setup even with a mounted view and opens the selected recovery
   mount();
   await screen.findByText('First view loaded');
   const banner = await screen.findByTestId('first-boot-setup-overlay');
-  fireEvent.click(within(banner).getByText('Browse Market'));
+  // The market panel is lazy. Wait for the real import to settle before
+  // checking the selected tab, independently of cold transform latency.
+  await act(async () => {
+    fireEvent.click(within(banner).getByText('Browse Market'));
+    await vi.dynamicImportSettled();
+  });
   await screen.findByLabelText('Search plugin market');
   fireEvent.click(screen.getByText('Import Local .agipkg'));
   await screen.findByLabelText('Custom plugin spec or local path');
