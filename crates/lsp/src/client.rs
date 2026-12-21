@@ -8,7 +8,6 @@
 //! - Automatic initialization, document synchronization, request timeouts, and
 //!   transparent crash recovery on next request.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -21,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::BufReader;
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{mpsc, Mutex};
 use url::Url;
 
 use crate::framing::{read_message, write_message, FramingError};
@@ -35,6 +34,10 @@ pub enum LspError {
     WorkspaceChanged,
     #[error("LSP request timed out after {0}ms")]
     TimedOut(u64),
+    #[error("LSP content modified (-32801), retry the query")]
+    ContentModified,
+    #[error("LSP server is indexing, retry the query when indexing finishes")]
+    Indexing,
     #[error("LSP protocol error: {0}")]
     Protocol(String),
     #[error("LSP framing error: {0}")]
@@ -81,8 +84,100 @@ fn default_request_timeout_ms() -> u64 {
 struct RunningServer {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    opened_uris: BTreeSet<String>,
+    messages: mpsc::Receiver<Result<Value, FramingError>>,
+    reader: tokio::task::JoinHandle<()>,
+    indexing: bool,
+    document: Option<(String, String)>,
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl RunningServer {
+    // Each query reads the workspace file. Keep one exact snapshot so
+    // edits between queries cannot leave stale didOpen contents in the server.
+    async fn sync_document(
+        &mut self,
+        uri: &str,
+        language_id: &str,
+        text: &str,
+    ) -> Result<(), LspError> {
+        if let Some((open_uri, open_text)) = &self.document {
+            if open_uri == uri && open_text == text {
+                return Ok(());
+            }
+            write_message(
+                &mut self.stdin,
+                &json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didClose",
+                    "params": {"textDocument": {"uri": open_uri}},
+                }),
+            )
+            .await?;
+        }
+        write_message(
+            &mut self.stdin,
+            &json!({
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": text,
+                }},
+            }),
+        )
+        .await?;
+        self.document = Some((uri.to_owned(), text.to_owned()));
+        Ok(())
+    }
+
+    async fn wait_for_index(&mut self) -> Result<(), LspError> {
+        while self.indexing {
+            self.next_message().await?;
+        }
+        Ok(())
+    }
+
+    async fn next_message(&mut self) -> Result<Value, LspError> {
+        let msg = self.messages.recv().await.ok_or(FramingError::Eof)??;
+        if msg.get("id").is_none() && msg["method"] == "experimental/serverStatus" {
+            if let Some(ready) = msg["params"]["quiescent"].as_bool() {
+                self.indexing = !ready;
+            }
+        }
+        Ok(msg)
+    }
+
+    async fn read_response(&mut self, expected_id: i64) -> Result<Value, LspError> {
+        let mut during_indexing = self.indexing;
+        loop {
+            let msg = self.next_message().await?;
+            during_indexing |= self.indexing;
+            if msg.get("method").is_some() || msg["id"].as_i64() != Some(expected_id) {
+                continue;
+            }
+            if let Some(err) = msg.get("error") {
+                if err["code"].as_i64() == Some(-32801) {
+                    return Err(LspError::ContentModified);
+                }
+                return Err(LspError::Protocol(err.to_string()));
+            }
+            let result = msg
+                .get("result")
+                .ok_or_else(|| LspError::Protocol("response missing result".into()))?;
+            // Empty locations and hover results are legal. Only an explicit
+            // server notification can indicate an incomplete index.
+            if during_indexing && (result.is_null() || result.as_array().is_some_and(Vec::is_empty))
+            {
+                return Err(LspError::Indexing);
+            }
+            return Ok(result.clone());
+        }
+    }
 }
 
 /// Thread-safe stdio LSP host with lazy startup, workspace containment, and crash restart.
@@ -174,18 +269,42 @@ impl LspHost {
             .stdin
             .take()
             .ok_or_else(|| LspError::Protocol("missing server stdin".into()))?;
-        let stdout = BufReader::new(
+        let mut stdout = BufReader::new(
             child
                 .stdout
                 .take()
                 .ok_or_else(|| LspError::Protocol("missing server stdout".into()))?,
         );
 
+        // Keep frame parsing separate from query deadlines. An indexing
+        // notification may be only partially received when the wait expires.
+        let server_status = self.config.language_id == "rust";
+        let (tx, messages) = mpsc::channel(1);
+        let reader = tokio::spawn(async move {
+            loop {
+                let frame = read_message(&mut stdout).await;
+                if let Ok(msg) = &frame {
+                    // This client consumes only replies and negotiated status
+                    // updates. Do not let diagnostics block the reader at idle.
+                    if msg.get("id").is_none()
+                        && !(server_status && msg["method"] == "experimental/serverStatus")
+                    {
+                        continue;
+                    }
+                }
+                let failed = frame.is_err();
+                if tx.send(frame).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
         let mut srv = RunningServer {
             child,
             stdin,
-            stdout,
-            opened_uris: BTreeSet::new(),
+            messages,
+            reader,
+            indexing: false,
+            document: None,
         };
 
         let root_uri = Url::from_file_path(&self.workspace_canon)
@@ -193,7 +312,7 @@ impl LspHost {
             .to_string();
 
         let init_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let init_req = json!({
+        let mut init_req = json!({
             "jsonrpc": "2.0",
             "id": init_id,
             "method": "initialize",
@@ -210,8 +329,12 @@ impl LspHost {
                 }
             }
         });
+        if server_status {
+            init_req["params"]["capabilities"]["experimental"] =
+                json!({"serverStatusNotification": true});
+        }
         write_message(&mut srv.stdin, &init_req).await?;
-        let _ = self.read_response(&mut srv, init_id).await?;
+        srv.read_response(init_id).await?;
 
         let initialized = json!({
             "jsonrpc": "2.0",
@@ -222,30 +345,6 @@ impl LspHost {
         Ok(srv)
     }
 
-    async fn read_response(
-        &self,
-        srv: &mut RunningServer,
-        expected_id: i64,
-    ) -> Result<Value, LspError> {
-        let timeout = Duration::from_millis(self.config.request_timeout_ms.max(100));
-        tokio::time::timeout(timeout, async {
-            loop {
-                let msg = read_message(&mut srv.stdout).await?;
-                if msg.get("id").and_then(Value::as_i64) == Some(expected_id) {
-                    if let Some(err) = msg.get("error") {
-                        return Err(LspError::Protocol(err.to_string()));
-                    }
-                    return msg
-                        .get("result")
-                        .cloned()
-                        .ok_or_else(|| LspError::Protocol("response missing result".into()));
-                }
-            }
-        })
-        .await
-        .map_err(|_| LspError::TimedOut(self.config.request_timeout_ms))?
-    }
-
     /// Execute one of the 4 closed read-only LSP operations at 1-based `(line, character)`.
     pub async fn query(
         &self,
@@ -254,67 +353,86 @@ impl LspHost {
         line_1based: u32,
         character_1based: u32,
     ) -> Result<Value, LspError> {
-        let mut guard = self.state.lock().await;
-        let canon = self.resolve_workspace_file(file_path)?;
-        let uri = Url::from_file_path(&canon)
-            .map_err(|_| LspError::Protocol("cannot convert path to file URI".into()))?
-            .to_string();
-
-        let srv = self.ensure_started(&mut guard).await?;
-
-        if !srv.opened_uris.contains(&uri) {
+        let timeout_ms = self.config.request_timeout_ms.max(100);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        let mut guard = tokio::time::timeout_at(deadline, self.state.lock())
+            .await
+            .map_err(|_| LspError::TimedOut(timeout_ms))?;
+        let mut reading = false;
+        // Initialization, document synchronization and retries share one budget.
+        let work = async {
+            let canon = self.resolve_workspace_file(file_path)?;
+            let uri = Url::from_file_path(&canon)
+                .map_err(|_| LspError::Protocol("cannot convert path to file URI".into()))?
+                .to_string();
+            let srv = self.ensure_started(&mut guard).await?;
             let text = tokio::fs::read_to_string(&canon).await?;
             if self.resolve_workspace_file(file_path)? != canon {
                 return Err(LspError::WorkspaceChanged);
             }
-            let did_open = json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didOpen",
-                "params": {
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": self.config.language_id,
-                        "version": 1,
-                        "text": text,
-                    }
+            srv.sync_document(&uri, &self.config.language_id, &text)
+                .await?;
+
+            let mut params = json!({
+                "textDocument": { "uri": uri },
+                "position": {
+                    "line": line_1based.saturating_sub(1),
+                    "character": character_1based.saturating_sub(1),
                 }
             });
-            write_message(&mut srv.stdin, &did_open).await?;
-            srv.opened_uris.insert(uri.clone());
-        }
-
-        let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut params = json!({
-            "textDocument": { "uri": uri },
-            "position": {
-                "line": line_1based.saturating_sub(1),
-                "character": character_1based.saturating_sub(1),
+            if operation == LspOperation::FindReferences {
+                params["context"] = json!({ "includeDeclaration": true });
             }
-        });
-        if operation == LspOperation::FindReferences {
-            params["context"] = json!({ "includeDeclaration": true });
-        }
 
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": operation.method(),
-            "params": params,
-        });
-
-        if let Err(err) = write_message(&mut srv.stdin, &req).await {
-            *guard = None;
-            return Err(err.into());
-        }
-
-        match self.read_response(srv, req_id).await {
-            Ok(result) => {
-                self.check_workspace()?;
-                Ok(result)
+            let mut retries = 0;
+            loop {
+                let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": operation.method(),
+                    "params": params,
+                });
+                write_message(&mut srv.stdin, &req).await?;
+                // A busy analyzer may still produce useful results. Wait for
+                // readiness only after a transient error or incomplete result.
+                reading = true;
+                match srv.read_response(req_id).await {
+                    Err(LspError::ContentModified | LspError::Indexing) if retries < 2 => {
+                        retries += 1;
+                    }
+                    result => {
+                        self.check_workspace()?;
+                        return result;
+                    }
+                }
+                srv.wait_for_index().await?;
+                reading = false;
+                if self.resolve_workspace_file(file_path)? != canon {
+                    return Err(LspError::WorkspaceChanged);
+                }
+                if tokio::fs::read_to_string(&canon).await? != text {
+                    return Err(LspError::ContentModified);
+                }
             }
-            Err(err) => {
+        };
+
+        match tokio::time::timeout_at(deadline, work).await {
+            // Stdio I/O errors arrive through FramingError::Io. Local file
+            // errors leave a healthy server and its workspace index intact.
+            Ok(Err(err @ (LspError::Framing(_) | LspError::Protocol(_)))) => {
                 *guard = None;
                 Err(err)
+            }
+            Ok(result) => result,
+            // Once the request has been fully written it is safe to keep
+            // indexing. A late reply cannot match the next request's ID.
+            Err(_) if reading && guard.as_ref().is_some_and(|srv| srv.indexing) => {
+                Err(LspError::Indexing)
+            }
+            Err(_) => {
+                *guard = None;
+                Err(LspError::TimedOut(timeout_ms))
             }
         }
     }
@@ -322,7 +440,7 @@ impl LspHost {
     pub fn tool_definition() -> ToolDefinition {
         ToolDefinition::new(
             "lsp",
-            "Read-only code intelligence via LSP: goToDefinition, findReferences, goToImplementation, or hover (1-based line and character).",
+            "Read-only code intelligence via LSP: goToDefinition, findReferences, goToImplementation, or hover (1-based line and character). A response with completed=false is a temporary server status, not a symbol result.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -374,10 +492,23 @@ impl ToolHost for LspHost {
         }
         let args: LspToolArgs = serde_json::from_str(input_json)
             .map_err(|e| CoreError::Tool(format!("invalid lsp arguments: {e}")))?;
-        let result = self
+        // A pending index is an observed server state. A failed MCP call
+        // would instead fence this query as an unknown effect in the agent.
+        let result = match self
             .query(args.operation, &args.file_path, args.line, args.character)
             .await
-            .map_err(|e| CoreError::Tool(e.to_string()))?;
+        {
+            Ok(result) => result,
+            Err(LspError::Indexing) => json!({
+                "status": "indexing", "completed": false,
+                "message": "Indexing is in progress. Retry the query after indexing finishes."
+            }),
+            Err(LspError::ContentModified) => json!({
+                "status": "content_modified", "completed": false,
+                "message": "The document changed. Check the position before querying again."
+            }),
+            Err(err) => return Err(CoreError::Tool(err.to_string())),
+        };
         serde_json::to_string(&result).map_err(|e| CoreError::Tool(e.to_string()))
     }
 }
