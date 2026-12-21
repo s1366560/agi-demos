@@ -77,7 +77,7 @@ impl Operations {
                     (id, input.current_operation_id.as_deref()),
                     input.supervision,
                     None,
-                    false,
+                    None,
                 )
                 .await?;
             if receipt["status"] == "not_found" {
@@ -93,7 +93,7 @@ impl Operations {
             attachment_ids: vec![],
         };
         Ok(json!(
-            self.submit_scoped(store, cmd, None, input.session_created_at_ms)
+            self.submit_scoped(store, cmd, None, input.session_created_at_ms, None)
                 .await?
         ))
     }

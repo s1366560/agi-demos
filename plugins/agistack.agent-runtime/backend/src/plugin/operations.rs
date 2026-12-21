@@ -180,7 +180,7 @@ impl Operations {
     }
 
     async fn submit(&self, store: Store, cmd: Command) -> RuntimeResult<OperationReceipt> {
-        Box::pin(self.submit_scoped(store, cmd, None, None)).await
+        Box::pin(self.submit_scoped(store, cmd, None, None, None)).await
     }
     async fn submit_scoped(
         &self,
@@ -188,6 +188,7 @@ impl Operations {
         cmd: Command,
         sender: Option<(SessionSender, u64)>,
         required_session: Option<u64>,
+        output: Option<&mut remote::FinalText>,
     ) -> RuntimeResult<OperationReceipt> {
         let id = cmd
             .operation_id()
@@ -303,7 +304,7 @@ impl Operations {
                 sid,
                 &store.journal,
                 // Keep the full turn out of the nested sender and task-local frames.
-                Box::pin(self.run(&store, &prepared, &mut record, sender, admission)),
+                Box::pin(self.run(&store, &prepared, &mut record, sender, admission, output)),
             );
             match sender {
                 Some(origin) => origin.run_operation(id, turn).await,
@@ -370,6 +371,7 @@ impl Operations {
         record: &mut Record,
         sender: Option<&SessionSender>,
         admission: Option<agistack_harness::runtime::AgentAdmission>,
+        output: Option<&mut remote::FinalText>,
     ) -> Status {
         let sid = cmd.session_id();
         let session_owner = record.session_owner.clone();
@@ -384,7 +386,7 @@ impl Operations {
         }
         // Session-signed senders and scheduler identities are local-only.
         if !self.device_local && sender.is_none() && store.principal.auth_method != "schedule" {
-            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record)).await {
+            if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record, output)).await {
                 return outcome;
             }
             if !authorized() {

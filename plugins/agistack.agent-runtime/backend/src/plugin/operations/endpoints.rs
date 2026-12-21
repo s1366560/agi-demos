@@ -168,6 +168,28 @@ impl Operations {
         )
     }
 
+    // Read only the authenticated execution's answer. Do not put transcript
+    // content in the journal, default receipt, or an intermediate ancestor.
+    async fn completed_answer(
+        &self,
+        store: &Store,
+        sid: &str,
+        receipt: &OperationReceipt,
+    ) -> RuntimeResult<Value> {
+        let stale = || error("STALE_OPERATION");
+        let record = store
+            .lookup(&receipt.operation_id)
+            .await?
+            .ok_or_else(stale)?;
+        if record.receipt.revision != receipt.revision {
+            return Err(stale());
+        }
+        let text = self.local_final_text(store, sid, &record).await?;
+        let mut value = json!(receipt);
+        value["final_text"] = json!(text);
+        Ok(value)
+    }
+
     pub(crate) fn register_query(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let ops = self.clone();
         let provider = host.clone();
@@ -187,7 +209,19 @@ impl Operations {
                     principal: req.principal.clone(),
                     journal,
                 };
-                response(ops.query(&store, sid, id).await, Some(id))
+                match ops.query(&store, sid, id).await {
+                    Ok(receipt)
+                        if req.query_param("include_final_text") == Some("true")
+                            && receipt.status == Status::Completed
+                            && receipt.successor_id.is_none() =>
+                    {
+                        match ops.completed_answer(&store, sid, &receipt).await {
+                            Ok(value) => Response::ok_json(&value),
+                            Err(err) => response(Err(err), Some(id)),
+                        }
+                    }
+                    result => response(result, Some(id)),
+                }
             }
         })?;
         // Reuse the existing authenticated operation write grant. Adding a

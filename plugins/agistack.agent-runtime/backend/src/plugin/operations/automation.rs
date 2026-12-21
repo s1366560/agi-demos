@@ -56,6 +56,7 @@ impl Operations {
         {
             return Err(error("STALE_OPERATION"));
         }
+        let mut output = workflow.then(remote::FinalText::default);
         if let Some(message) = input.message {
             if message.trim().is_empty() {
                 return Err(invalid());
@@ -67,7 +68,8 @@ impl Operations {
                 preset_id: input.preset_id,
                 attachment_ids: vec![],
             };
-            Box::pin(self.submit_scoped(store.clone(), cmd, None, Some(created))).await?;
+            Box::pin(self.submit_scoped(store.clone(), cmd, None, Some(created), output.as_mut()))
+                .await?;
         }
         self.automation_receipt(
             &store,
@@ -75,7 +77,7 @@ impl Operations {
             (id, input.current_operation_id.as_deref()),
             input.supervision,
             input.resume,
-            workflow,
+            output,
         )
         .await
     }
@@ -87,7 +89,7 @@ impl Operations {
         (root, expected): (&str, Option<&str>),
         supervision: Option<AgentSupervisionRequest>,
         resume: Option<AgentResumeRequest>,
-        workflow: bool,
+        output: Option<remote::FinalText>,
     ) -> RuntimeResult<Value> {
         let mut r = self.latest_receipt(store, sid, root).await?;
         // Revisions may coincide on different descendants of the same run.
@@ -122,64 +124,92 @@ impl Operations {
         let mut reply = json!(r);
         reply["operation_id"] = json!(root);
         reply["current_operation_id"] = json!(r.operation_id);
-        if workflow && r.status == Status::Completed {
-            // Never transfer tool output or thoughts to the workflow. Match
-            // the operation marker (continuations have no new user message).
-            if let Some(mid) = r.message_id.as_deref() {
-                let record = store.lookup(&r.operation_id).await?.ok_or_else(invalid)?;
-                let events = self
-                    .rt
-                    .load_events_range(sid, record.floor, None)
-                    .await
-                    .map_err(|_| error("OPERATION_STORAGE"))?;
-                let mut turn = None;
-                let mut text = String::new();
-                for e in events {
-                    match e.payload {
-                        Event::PluginCustom {
-                            plugin_id,
-                            event_type,
-                            payload,
-                        } if plugin_id == "agistack.agent-runtime"
-                            && event_type == "operation.bound.v1"
-                            && payload["message"] == mid =>
-                        {
-                            turn = payload["turn"].as_u64();
-                            text.clear();
-                        }
-                        Event::AssistantMessage {
-                            turn: t,
-                            content,
-                            interrupted: false,
-                            ..
-                        } if turn == Some(t.into()) => {
-                            text = content
-                                .into_iter()
-                                .filter_map(|block| {
-                                    if let ContentBlock::Text { text } = block {
-                                        Some(text)
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect();
-                        }
-                        Event::TurnEnd {
-                            turn: t,
-                            reason: TurnEndReason::Completed,
-                        } if turn == Some(t.into()) => {
-                            reply["final_text"] = json!(text);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+        if let Some(output) = output.filter(|_| r.status == Status::Completed) {
+            let record = store.lookup(&r.operation_id).await?.ok_or_else(invalid)?;
+            let text = if record.remote {
+                self.verify_result_owner(store, sid, &record).await?;
+                let text = output.resolve(store, &record).await?;
+                self.verify_result_owner(store, sid, &record).await?;
+                text
+            } else {
+                self.local_final_text(store, sid, &record).await?
+            };
+            reply["final_text"] = json!(text);
         }
         if !store.authorized() {
             return Err(invalid());
         }
         Ok(reply)
+    }
+
+    async fn verify_result_owner(
+        &self,
+        store: &Store,
+        sid: &str,
+        record: &Record,
+    ) -> RuntimeResult<()> {
+        let (owner, created) = self.session(store, sid, false).await?;
+        if !store.authorized()
+            || record.sender.is_some()
+            || record.receipt.session_id.as_deref() != Some(sid)
+            || record.session_owner != owner
+            || record.session_created != created
+        {
+            return Err(error("STALE_OPERATION"));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn local_final_text(
+        &self,
+        store: &Store,
+        sid: &str,
+        record: &Record,
+    ) -> RuntimeResult<String> {
+        // The event floor can include a different writer with the same
+        // message ID. Only expose text from this exact completed turn.
+        if record.remote {
+            return Err(error("STALE_OPERATION"));
+        }
+        self.verify_result_owner(store, sid, record).await?;
+        let events = self
+            .rt
+            .load_events_range(sid, record.floor, None)
+            .await
+            .map_err(|_| error("OPERATION_STORAGE"))?;
+        let turn = OperationBinding::read(record, &events)
+            .owned_turn
+            .ok_or_else(|| error("STALE_OPERATION"))?;
+        let mut text = None;
+        let mut completed = false;
+        for e in events {
+            match e.payload {
+                Event::AssistantMessage {
+                    turn: t,
+                    content,
+                    interrupted: false,
+                    ..
+                } if t == turn => {
+                    text = Some(
+                        content
+                            .into_iter()
+                            .filter_map(|block| match block {
+                                ContentBlock::Text { text } => Some(text),
+                                _ => None,
+                            })
+                            .collect::<String>(),
+                    );
+                }
+                Event::TurnEnd { turn: t, reason } if t == turn => {
+                    completed = reason == TurnEndReason::Completed;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        self.verify_result_owner(store, sid, record).await?;
+        text.filter(|_| completed)
+            .ok_or_else(|| error("STALE_OPERATION"))
     }
 
     async fn latest_receipt(

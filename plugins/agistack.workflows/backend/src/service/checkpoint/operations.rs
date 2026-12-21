@@ -167,15 +167,16 @@ pub(super) async fn run(
         .ok()
         .filter(|v| v["operation_id"] == op && v["session_id"] == sid)
         .unwrap_or(Value::Null);
-    let status = reply["status"].as_str().unwrap_or("unknown");
+    // A remote task may have completed before its bound answer is readable.
+    // Keep the operation marker so a retry only queries that exact result.
+    let mut status = reply["status"].as_str().unwrap_or("unknown");
     let id = &prior.step_id;
     match status {
         "completed" => {
-            return leaf(
-                id,
-                "agent_prompt",
-                Ok(reply["final_text"].as_str().unwrap_or_default().into()),
-            )
+            if let Some(text) = reply["final_text"].as_str() {
+                return leaf(id, "agent_prompt", Ok(text.into()));
+            }
+            status = "unknown";
         }
         "cancelled" => {
             return leaf(

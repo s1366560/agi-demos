@@ -73,6 +73,29 @@ async fn one_input_per_operation_after_lost_ack_and_restart() {
         let mut other = p.clone();
         other.user_id = "other".into();
         assert_eq!(lookup(&kernel, &other).await.1["status"], "not_found");
+        assert!(data.get("final_text").is_none());
+        for requester in [&p, &other] {
+            let (status, reply) = call_route(
+                &kernel,
+                AGENT_RUNTIME_PLUGIN_ID,
+                "GET",
+                "/operations/op123",
+                BTreeMap::from([
+                    ("session_id".into(), "demo".into()),
+                    ("include_final_text".into(), "true".into()),
+                ]),
+                requester.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200);
+            if requester.user_id == p.user_id {
+                assert!(reply["final_text"].as_str().is_some_and(|s| !s.is_empty()));
+            } else {
+                assert_eq!(reply["status"], "not_found");
+                assert!(reply.get("final_text").is_none());
+            }
+        }
         assert_eq!(
             lookup(&kernel, &make_principal("tenant-b", "member"))
                 .await

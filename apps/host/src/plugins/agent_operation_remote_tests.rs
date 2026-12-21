@@ -187,3 +187,125 @@ async fn dropping_http_waiter_preserves_the_reserved_dispatch_and_its_final_rece
     effects.dispose_sync();
     kernel.dispose().await;
 }
+
+#[tokio::test]
+async fn workflow_reads_only_its_bound_remote_answer_without_redispatch() {
+    use agistack_harness::event_contracts::{
+        TOPIC_AGENT_EXECUTION_CONTROL, TOPIC_AGENT_EXECUTION_DISPATCH,
+    };
+    use agistack_runtime::{EffectStack, ScopePath};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("workflow.db");
+    let op = format!("wfstep-{}", uuid::Uuid::new_v4());
+    let dispatches = Arc::new(AtomicUsize::new(0));
+    for initial in [true, false] {
+        let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+        kernel.attach_journal_port(Arc::new(sqlite.journal()));
+        kernel.attach_identity_port(Arc::new(Members));
+        let p = make_principal("tenant-a", "member");
+        if initial {
+            assert_eq!(
+                submit(&kernel, &p, "local turn").await.1["status"],
+                "completed"
+            );
+        }
+        let created = rt
+            .read_session_header("demo")
+            .await
+            .unwrap()
+            .unwrap()
+            .created_at_ms;
+        let workflow = |principal: &PrincipalContext, message: Option<&str>| {
+            kernel.events().request(EventEnvelope::new(
+                TOPIC_AGENT_CMD_SEND,
+                "agistack.workflows",
+                principal,
+                json!({
+                    "session_id":"demo","operation_id":op,
+                    "expected_session_identity":format!("{}:{created}",rt.session_project_id()),
+                    "require_existing":true,"query_only":message.is_none(),"message":message
+                }),
+            ))
+        };
+        let effects = EffectStack::new();
+        let sent = dispatches.clone();
+        kernel.events().handle_bail_in(
+            &ScopePath::Global, "router", TOPIC_AGENT_EXECUTION_DISPATCH, 1,
+            Arc::new(move |event| {
+                assert_eq!(sent.fetch_add(1, Ordering::SeqCst), 0);
+                let answer = json!({
+                    "operation_id":event.payload["operation_id"],"session_id":"demo",
+                    "reason":"completed","task":{"task_id":"device123"},"final_text":"device answer"
+                });
+                Box::pin(async move { Ok(Some(answer)) })
+            }), &effects,
+        ).unwrap();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let observed = queries.clone();
+        let expected = op.clone();
+        kernel
+            .events()
+            .handle_bail_in(
+                &ScopePath::Global,
+                "router",
+                TOPIC_AGENT_EXECUTION_CONTROL,
+                1,
+                Arc::new(move |event| {
+                    assert_eq!(event.payload["action"], "query_operation");
+                    assert_eq!(event.payload["include_final_text"], true);
+                    assert_eq!(event.payload["task_id"], "device123");
+                    assert_eq!(event.payload["tenant_id"], "tenant-a");
+                    assert_eq!(event.payload["operation_id"], expected);
+                    assert!(event.payload.get("message").is_none());
+                    let mut answer = json!({
+                        "operation_id":expected,"session_id":"demo","reason":"completed",
+                        "task":{"task_id":"device123"},"final_text":"device answer"
+                    });
+                    match observed.fetch_add(1, Ordering::SeqCst) {
+                        0 => answer["task"]["task_id"] = json!("wrong"),
+                        1 => answer["session_id"] = json!("other"),
+                        2 => answer["operation_id"] = json!("wrong"),
+                        3 => answer["reason"] = json!("accepted"),
+                        4 => answer["final_text"] = Value::Null,
+                        _ => {}
+                    }
+                    Box::pin(async move { Ok(Some(answer)) })
+                }),
+                &effects,
+            )
+            .unwrap();
+        if initial {
+            let result = workflow(&p, Some("one remote prompt")).await.unwrap();
+            assert_eq!(result["final_text"], "device answer");
+            assert_eq!(queries.load(Ordering::SeqCst), 0);
+        } else {
+            let mut other = p.clone();
+            other.user_id = "other".into();
+            assert_eq!(workflow(&other, None).await.unwrap()["status"], "not_found");
+            assert_eq!(queries.load(Ordering::SeqCst), 0);
+            for _ in 0..5 {
+                assert!(workflow(&p, None).await.is_err());
+            }
+            let result = workflow(&p, None).await.unwrap();
+            assert_eq!(result["final_text"], "device answer");
+            assert_eq!(queries.load(Ordering::SeqCst), 6);
+        }
+        let (_, public) = call_route(
+            &kernel,
+            AGENT_RUNTIME_PLUGIN_ID,
+            "GET",
+            &format!("/operations/{op}"),
+            BTreeMap::from([("session_id".into(), "demo".into())]),
+            p.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(public["status"], "completed");
+        assert!(!public.to_string().contains("device answer"));
+        assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+        effects.dispose_sync();
+        kernel.dispose().await;
+    }
+}

@@ -539,10 +539,10 @@ impl<T: ScopedJournalPort> ScopedJournalPort for HoldReservation<T> {
         batch: JournalBatch,
     ) -> RuntimeResult<bool> {
         let hold = scope.user == "held-writer"
-            && batch
-                .append
-                .iter()
-                .any(|row| row.category == "operation.input.v1" && row.channel.ends_with(":op123"));
+            && batch.append.iter().any(|row| {
+                row.category == "operation.input.v1"
+                    && (row.channel.ends_with(":op123") || row.channel.contains(":wfstep-"))
+            });
         let committed = self.inner.compare_and_append(scope, batch).await?;
         if hold && committed {
             self.reserved.notify_one();
@@ -603,6 +603,9 @@ async fn overlapping_operation_ids_reconcile_only_their_own_turn() {
     assert_eq!(lookup(&kernel, &first).await.1["status"], "completed");
     kernel.dispose().await;
 }
+
+#[path = "agent_operation_origin_tests.rs"]
+mod origin;
 
 #[tokio::test]
 async fn legacy_supervision_binding_reassesses_only_after_confirmation() {

@@ -235,6 +235,9 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                                     RemoteTurn::Query {
                                         operation_id,
                                         task_id,
+                                        include_final_text: env.source_plugin
+                                            == "agistack.agent-runtime"
+                                            && env.payload["include_final_text"] == true,
                                     },
                                 )
                                 .await

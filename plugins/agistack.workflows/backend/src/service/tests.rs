@@ -620,6 +620,7 @@ async fn signed_agent_recovery_queries_the_reserved_operation_without_replaying_
     struct LostReply {
         service: WorkflowService,
         sends: Mutex<Vec<String>>,
+        missing_text: Mutex<bool>,
     }
     #[async_trait]
     impl WorkflowExecutorPort for LostReply {
@@ -647,6 +648,9 @@ async fn signed_agent_recovery_queries_the_reserved_operation_without_replaying_
             } else {
                 assert!(cmd["message"].is_null());
                 assert!(self.sends.lock().unwrap().contains(&op));
+                if std::mem::take(&mut *self.missing_text.lock().unwrap()) {
+                    return Ok(json!({"operation_id":op,"session_id":"s","status":"completed"}));
+                }
             }
             Ok(json!({"operation_id":op,"session_id":"s","status":"completed","final_text":"done"}))
         }
@@ -680,6 +684,7 @@ async fn signed_agent_recovery_queries_the_reserved_operation_without_replaying_
     let exec = LostReply {
         service: service.clone(),
         sends: Mutex::new(vec![]),
+        missing_text: Mutex::new(true),
     };
     let run = |request| {
         service.run_signed(
@@ -695,6 +700,17 @@ async fn signed_agent_recovery_queries_the_reserved_operation_without_replaying_
     assert_eq!(pending.status, "resumable");
     assert_eq!(pending.steps[0].status, "completed");
     assert_eq!(pending.steps[1].status, "resumable");
+    let incomplete = run(RunWorkflowRequest {
+        resume_run_id: Some(pending.run_id.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(incomplete.status, "resumable");
+    assert_eq!(incomplete.steps[1].status, "resumable");
+    let data: serde_json::Value = serde_json::from_str(&incomplete.steps[1].output).unwrap();
+    assert_eq!(data["status"], "unknown");
+    assert_eq!(exec.sends.lock().unwrap().len(), 2);
     let later = run(RunWorkflowRequest {
         resume_run_id: Some(pending.run_id.clone()),
         ..Default::default()

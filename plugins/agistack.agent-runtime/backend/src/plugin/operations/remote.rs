@@ -8,9 +8,45 @@ use super::{
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_EXECUTION_CONTROL, TOPIC_AGENT_EXECUTION_DISPATCH,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
-pub(super) async fn dispatch(store: &Store, cmd: &Command, record: &mut Record) -> Option<Status> {
+/// An answer may be returned directly to the calling workflow. It never enters
+/// the operation journal, public receipt, or another request's state.
+#[derive(Default)]
+pub(super) struct FinalText {
+    dispatch: Option<(String, String, String)>,
+}
+
+impl FinalText {
+    pub(super) async fn resolve(self, store: &Store, record: &Record) -> RuntimeResult<String> {
+        let stale = || super::error("STALE_OPERATION");
+        let receipt = &record.receipt;
+        let task = receipt.task_id.as_deref().ok_or_else(stale)?;
+        if !record.remote || receipt.status != Status::Completed || !store.authorized() {
+            return Err(stale());
+        }
+        if let Some((attempt, id, text)) = self.dispatch {
+            return (attempt == record.attempt && id == task)
+                .then_some(text)
+                .ok_or_else(stale);
+        }
+        let answer = read_remote(store, record, true).await.ok_or_else(stale)?;
+        if answer["reason"] != "completed" {
+            return Err(stale());
+        }
+        answer["final_text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(stale)
+    }
+}
+
+pub(super) async fn dispatch(
+    store: &Store,
+    cmd: &Command,
+    record: &mut Record,
+    output: Option<&mut FinalText>,
+) -> Option<Status> {
     let Command::SendMessage {
         session_id,
         message,
@@ -57,7 +93,15 @@ pub(super) async fn dispatch(store: &Store, cmd: &Command, record: &mut Record) 
         .as_str()
         .filter(|task| valid_operation_id(task))
         .map(str::to_owned);
-    Some(outcome(receipt, response["reason"].as_str()))
+    let status = outcome(receipt, response["reason"].as_str());
+    if status == Status::Completed {
+        if let (Some(output), Some(task), Some(text)) =
+            (output, &receipt.task_id, response["final_text"].as_str())
+        {
+            output.dispatch = Some((record.attempt.clone(), task.clone(), text.to_owned()));
+        }
+    }
+    Some(status)
 }
 
 fn outcome(receipt: &mut OperationReceipt, reason: Option<&str>) -> Status {
@@ -86,49 +130,55 @@ fn outcome(receipt: &mut OperationReceipt, reason: Option<&str>) -> Status {
     }
 }
 
+async fn read_remote(store: &Store, record: &Record, include_text: bool) -> Option<Value> {
+    let receipt = &record.receipt;
+    if !store.authorized() || super::super::execution_router::local_only(&store.host) {
+        return None;
+    }
+    let mut command = json!({
+        "action":"query_operation",
+        "tenant_id":record.session_owner,
+        "session_id":receipt.session_id.as_deref()?,
+        "operation_id":receipt.operation_id,
+        "task_id":receipt.task_id.as_deref()?,
+    });
+    if include_text {
+        command["include_final_text"] = json!(true);
+    }
+    let response = store
+        .host
+        .events_bail(&store.principal, TOPIC_AGENT_EXECUTION_CONTROL, command)
+        .await
+        .ok()??;
+    (response["session_id"].as_str() == receipt.session_id.as_deref()
+        && response["operation_id"] == receipt.operation_id
+        && response["task"]["task_id"].as_str() == receipt.task_id.as_deref()
+        && store.authorized())
+    .then_some(response)
+}
+
 pub(super) async fn query(store: &Store, mut record: Record) -> RuntimeResult<OperationReceipt> {
-    let receipt = &mut record.receipt;
     if !matches!(
-        receipt.status,
+        record.receipt.status,
         Status::Accepted | Status::Unknown | Status::AwaitingUser
-    ) || receipt.task_id.is_none()
-        || !store.authorized()
-        || super::super::execution_router::local_only(&store.host)
-    {
+    ) {
         return Ok(record.receipt);
     }
-    let answer = store
-        .host
-        .events_bail(
-            &store.principal,
-            TOPIC_AGENT_EXECUTION_CONTROL,
-            json!({
-                "action":"query_operation",
-                "tenant_id":record.session_owner,
-                "session_id":receipt.session_id,
-                "operation_id":receipt.operation_id,
-                "task_id":receipt.task_id,
-            }),
-        )
-        .await;
-    let Ok(Some(response)) = answer else {
+    let Some(response) = read_remote(store, &record, false).await else {
         return Ok(record.receipt);
     };
-    if response["session_id"].as_str() != receipt.session_id.as_deref()
-        || response["operation_id"] != receipt.operation_id
-        || response["task"]["task_id"].as_str() != receipt.task_id.as_deref()
-        || !matches!(
-            response["reason"].as_str(),
-            Some(
-                "completed"
-                    | "aborted"
-                    | "error"
-                    | "supervisor_unavailable"
-                    | "loop_paused"
-                    | "awaiting_human"
-            )
+    let receipt = &mut record.receipt;
+    if !matches!(
+        response["reason"].as_str(),
+        Some(
+            "completed"
+                | "aborted"
+                | "error"
+                | "supervisor_unavailable"
+                | "loop_paused"
+                | "awaiting_human"
         )
-    {
+    ) {
         return Ok(record.receipt);
     }
     let prior = receipt.failure.as_ref().map(|f| f.code.clone());
@@ -190,7 +240,14 @@ impl super::Operations {
             Some(true) if v["message"].is_null() => (),
             _ => return Err(invalid()),
         }
-        self.automation_receipt(&store, sid, (id, None), None, None, true)
-            .await
+        self.automation_receipt(
+            &store,
+            sid,
+            (id, None),
+            None,
+            None,
+            Some(FinalText::default()),
+        )
+        .await
     }
 }

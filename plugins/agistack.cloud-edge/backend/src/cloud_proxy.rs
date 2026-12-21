@@ -78,16 +78,23 @@ impl CloudEdgeClient {
                 )
             })?;
 
-        let (message, preset_id, operation_id, query_task) = match turn {
+        let (message, preset_id, operation_id, query_task, include_final_text) = match turn {
             RemoteTurn::Dispatch {
                 message,
                 preset_id,
                 operation_id,
-            } => (message, preset_id, operation_id, None),
+            } => (message, preset_id, operation_id, None, false),
             RemoteTurn::Query {
                 operation_id,
                 task_id,
-            } => ("", None, Some(operation_id), Some(task_id)),
+                include_final_text,
+            } => (
+                "",
+                None,
+                Some(operation_id),
+                Some(task_id),
+                include_final_text,
+            ),
         };
         if operation_id.is_some_and(|id| {
             !(1..=128).contains(&id.len())
@@ -243,8 +250,13 @@ impl CloudEdgeClient {
                 };
                 if let Some(op) = remote_op {
                     // A lost reply is reconciled by query only. Never retry the write.
+                    let output = if include_final_text {
+                        "&include_final_text=true"
+                    } else {
+                        ""
+                    };
                     let url = |key: &str| {
-                        format!("{base}/operations/{key}?session_id={remote_session_id}")
+                        format!("{base}/operations/{key}?session_id={remote_session_id}{output}")
                     };
                     let mut receipt = match response {
                         Some(receipt) => receipt,
@@ -285,9 +297,11 @@ impl CloudEdgeClient {
                         Some("failed" | "rejected") => "error",
                         _ => "unknown",
                     };
-                    return Ok(
-                        json!({"session_id":local_session_id,"operation_id":operation_id,"remote_session_id":remote_session_id,"execution_target":"cloud","reason":reason,"task":{"task_id":op}}),
-                    );
+                    let mut reply = json!({"session_id":local_session_id,"operation_id":operation_id,"remote_session_id":remote_session_id,"execution_target":"cloud","reason":reason,"task":{"task_id":op}});
+                    if include_final_text && reason == "completed" {
+                        reply["final_text"] = receipt["final_text"].take();
+                    }
+                    return Ok(reply);
                 }
                 let mut answer = response.ok_or_else(unconfirmed)?;
                 if answer["session_id"] != remote_session_id

@@ -383,15 +383,20 @@ Connection: close
             } else {
                 stages.push((op, "completed"));
             }
-            for (op, status) in stages {
+            for (i, (op, status)) in stages.into_iter().enumerate() {
                 let (mut second, _) = listener.accept().await.unwrap();
                 request.clear();
                 while !request.ends_with(b"\r\n\r\n") {
                     assert!(second.read_buf(&mut request).await.unwrap() > 0);
                 }
                 let text = std::str::from_utf8(&request).unwrap();
+                let output = if i > 0 && first_status != "accepted" {
+                    "&include_final_text=true"
+                } else {
+                    ""
+                };
                 assert!(text.starts_with(&format!(
-                    "GET /api/v1/p/agistack.agent-runtime/operations/{op}?session_id={sid} "
+                    "GET /api/v1/p/agistack.agent-runtime/operations/{op}?session_id={sid}{output} "
                 )));
                 if status == "lost" {
                     continue;
@@ -399,7 +404,7 @@ Connection: close
                 let reply=match status {
                     "awaiting_user"=>json!({"session_id":sid,"operation_id":op,"status":status,"failure":{"code":"SUPERVISOR_UNAVAILABLE"}}),
                     "linked"=>json!({"session_id":sid,"operation_id":op,"status":"awaiting_user","successor_id":child}),
-                    _=>json!({"session_id":sid,"operation_id":op,"status":status})
+                    _=>json!({"session_id":sid,"operation_id":op,"status":status,"final_text":"exact answer"})
                 }.to_string();
                 second.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).as_bytes()).await.unwrap();
             }
@@ -433,10 +438,12 @@ Connection: close
         assert_eq!(answer["reason"], reason);
         assert_eq!(answer["operation_id"], op);
         assert_eq!(answer["session_id"], "local");
+        assert!(answer["final_text"].is_null());
         client.paired_cloud_sessions.write().unwrap().clear();
         let query = RemoteTurn::Query {
             operation_id: op,
             task_id: answer["task"]["task_id"].as_str().unwrap(),
+            include_final_text: op != "a",
         };
         client.binding.write().unwrap().as_mut().unwrap().scope = "different".into();
         assert!(client
@@ -463,6 +470,10 @@ Connection: close
         .unwrap();
         assert_eq!(confirmed["reason"], "completed");
         assert_eq!(confirmed["task"], answer["task"]);
+        assert_eq!(
+            confirmed["final_text"].as_str(),
+            (op != "a").then_some("exact answer")
+        );
         assert!(client.paired_cloud_sessions.read().unwrap().is_empty());
     }
     server.await.unwrap();
