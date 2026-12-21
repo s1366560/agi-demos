@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub(super) const DOCUMENT: &str = "event:request:host.session.document";
 pub(super) const STALE: &str = "plugin migration requires a fresh authorized preview";
-fn ui_grants(candidate: &PluginManifestV2) -> Option<[&'static str; 2]> {
+fn ui_grants(candidate: &PluginManifestV2) -> Option<Vec<&'static str>> {
     let [slot] = candidate.ui.slots.as_slice() else {
         return None;
     };
@@ -17,7 +17,15 @@ fn ui_grants(candidate: &PluginManifestV2) -> Option<[&'static str; 2]> {
         "orchestration.workflows" => "ui:slot:orchestration.workflows",
         _ => return None,
     };
-    Some(["ui:client_module", permission])
+    let mut grants = vec!["ui:client_module", permission];
+    if let Some(sv) = &candidate.ui.settings_view {
+        if sv.renderer != agistack_runtime::PluginUiRenderer::ClientModule || sv.entry != slot.entry
+        {
+            return None;
+        }
+        grants.push("ui:view");
+    }
+    Some(grants)
 }
 const STORAGE: &str = "storage:kv:self";
 
@@ -95,7 +103,7 @@ impl PluginManager {
             {
                 return Err(STALE.into());
             }
-            return Ok(ui_grants(candidate).ok_or(STALE)?.to_vec());
+            return ui_grants(candidate).ok_or_else(|| STALE.to_string());
         }
         if let Some(key) = options.session_document_migration.as_deref() {
             if self
@@ -119,7 +127,6 @@ impl PluginManager {
         let grants = ui_grants(candidate)?;
         if !agistack_runtime::scoped_api::service::stream_service(candidate)
             || !candidate.ui.views.is_empty()
-            || candidate.ui.settings_view.is_some()
             || !grants
                 .iter()
                 .all(|grant| candidate.permissions.required.iter().any(|p| p == grant))

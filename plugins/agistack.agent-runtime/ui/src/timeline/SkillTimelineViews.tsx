@@ -249,3 +249,38 @@ export function UserInvokedSkillChips({
     </div>
   );
 }
+
+/**
+ * Derive a descriptive title and icon when a process group contains skill
+ * invocation or catalog disclosures without tool calls.
+ */
+export function summarizeSkillProcessGroup(
+  contexts: readonly TimelineContextItem[],
+  t: (key: string, params?: Record<string, string | number>) => string,
+): { title: string; icon: React.JSX.Element } | null {
+  const invokedNames: string[] = [];
+  for (const ctx of contexts) {
+    if (ctx.producer !== 'skill-invocation') continue;
+    const metaName = typeof ctx.metadata?.name === 'string' ? ctx.metadata.name : null;
+    const name = metaName || parseFrozenSkillContent(ctx.text).name || 'skill';
+    if (!invokedNames.includes(name)) invokedNames.push(name);
+  }
+  if (invokedNames.length > 0) {
+    return {
+      title: t('timeline.skill.invokedBadge', { name: invokedNames.join(', ') }),
+      icon: <Sparkles size={14} />,
+    };
+  }
+  const catalog = [...contexts].reverse().find((c) => c.producer === 'skill-catalog');
+  if (!catalog) return null;
+  const entries = readCatalogEntries(catalog.metadata);
+  const isUpdate =
+    Boolean(catalog.metadata?.update) || catalog.form === 'update' || catalog.form === 'tombstone';
+  const title =
+    entries.length === 0
+      ? t('timeline.skill.catalogCleared')
+      : isUpdate
+        ? t('timeline.skill.catalogUpdated', { count: entries.length })
+        : t('timeline.skill.catalogInitial', { count: entries.length });
+  return { title, icon: <BookOpen size={14} /> };
+}
