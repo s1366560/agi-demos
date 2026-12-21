@@ -16,6 +16,8 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
   return <AttachmentUrlProvider value={source}>
     <ChatWorkbench
       sdk={sdk}
+      notificationButton={host.notificationButton}
+      storageWarning={host.storageWarning}
       onSend={agentRuntime.handleSendMessage}
       onSteer={agentRuntime.handleSteer}
       onCancel={turn => void agentRuntime.handleCancel(turn)}

@@ -19,8 +19,10 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::{parse_approval_decision, policy};
 use serde_json::json;
+mod attempts;
 mod automation;
 mod endpoints;
+mod pending;
 mod recovery;
 mod remote;
 mod resume;
@@ -38,6 +40,8 @@ use store::{Record, Store};
 #[derive(Default)]
 struct OperationBinding {
     present: bool,
+    modern: bool,
+    ambiguous: bool,
     owned_turn: Option<u32>,
 }
 
@@ -50,8 +54,6 @@ impl OperationBinding {
         let Some(message) = record.receipt.message_id.as_deref() else {
             return binding;
         };
-        let mut modern = false;
-        let mut ambiguous = false;
         for event in events {
             if event.seq < record.floor {
                 continue;
@@ -70,32 +72,35 @@ impl OperationBinding {
             {
                 continue;
             }
-            binding.present = true;
-            if let Some(attempt) = payload.get("operation_attempt") {
-                if !modern {
-                    modern = true;
-                    binding.owned_turn = None;
-                    ambiguous = false;
-                }
-                if attempt != &record.attempt {
-                    continue;
-                }
-            } else if modern {
-                continue;
-            }
-            // A legacy log without attempts can identify only one binding
-            // or a linked upgrade chain. Repeated IDs alone are insufficient.
-            if let Some(previous) = binding.owned_turn {
-                ambiguous |= payload["parent"]["message"] != message
-                    || payload["parent"]["turn"] != previous;
-            }
-            binding.owned_turn = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
-            ambiguous |= binding.owned_turn.is_none();
-        }
-        if ambiguous {
-            binding.owned_turn = None;
+            binding.bind(record, message, payload);
         }
         binding
+    }
+
+    // Only accept a continuation linked to the previous turn of this same
+    // attempt. A modern binding supersedes any earlier legacy inference.
+    fn bind(&mut self, record: &Record, message: &str, payload: &serde_json::Value) -> bool {
+        self.present = true;
+        if let Some(attempt) = payload.get("operation_attempt") {
+            if !self.modern {
+                self.modern = true;
+                self.owned_turn = None;
+                self.ambiguous = false;
+            }
+            if attempt != &record.attempt {
+                return false;
+            }
+        } else if self.modern {
+            return false;
+        }
+        if let Some(previous) = self.owned_turn {
+            self.ambiguous |=
+                payload["parent"]["message"] != message || payload["parent"]["turn"] != previous;
+        }
+        let turn = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+        self.ambiguous |= turn.is_none();
+        self.owned_turn = turn.filter(|_| !self.ambiguous);
+        self.owned_turn.is_some()
     }
 }
 
@@ -574,17 +579,24 @@ impl Operations {
         if record.remote {
             return remote::query(store, record).await;
         }
-        if !matches!(
-            record.receipt.status,
-            Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
-        ) {
-            return Ok(record.receipt);
-        }
         let sid = record
             .receipt
             .session_id
             .as_deref()
             .ok_or_else(|| error("OPERATION_STORAGE"))?;
+        let candidate = attempts::candidate(&record);
+        if !matches!(
+            record.receipt.status,
+            Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
+        ) {
+            if candidate {
+                let results = self.attempts(store, sid, &[&record]).await?.remove(0);
+                if results.unknown {
+                    return self.current_reviews(store, &record, results).await;
+                }
+            }
+            return Ok(record.receipt);
+        }
         let live = self
             .live
             .lock()
@@ -595,6 +607,12 @@ impl Operations {
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
         let binding = OperationBinding::read(&record, &rows);
+        if candidate {
+            let results = attempts::from_events(&record, &rows);
+            if results.unknown {
+                return self.current_reviews(store, &record, results).await;
+            }
+        }
         let mut r = record.receipt;
         let mut current = None;
         let mut target = binding.owned_turn;
@@ -644,7 +662,6 @@ impl Operations {
                 }
                 Event::ToolResult {
                     turn,
-                    call_id,
                     error: Some(e),
                     ..
                 } if (target == Some(turn) || record.cancel_turn == Some(turn))
@@ -660,11 +677,6 @@ impl Operations {
                                 .operation(&r.operation_id);
                         failure.diagnostic_id = record.attempt;
                         r.failure = Some(failure);
-                    }
-                    // Only the originating input can review a durable unknown
-                    // attempt. A cancel or a blocked repeat has no new effect.
-                    if target == Some(turn) && e.code != "TOOL_OUTCOME_UNKNOWN" {
-                        store.restore_review(&mut r, call_id).await?;
                     }
                     return Ok(r);
                 }

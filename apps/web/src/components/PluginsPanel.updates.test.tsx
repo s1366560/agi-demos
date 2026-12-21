@@ -222,7 +222,7 @@ async function clickAdvancedUpdate() {
   fireEvent.click(screen.getByText('Advanced'));
   const button = screen.getByRole('button', { name: 'Update' });
   await waitFor(() => expect(button).toBeEnabled());
-  fireEvent.click(button);
+  await act(async () => { fireEvent.click(button); });
 }
 
 it('checks for a market release before Advanced Update and requires approval of a publisher change', async () => {
@@ -257,7 +257,8 @@ it('does not fall back to a direct update when the market check fails', async ()
   vi.mocked(hostApiClient.checkPluginUpdates).mockRejectedValueOnce(new Error('Index unavailable'));
   const update = vi.spyOn(hostApiClient, 'updatePlugin').mockResolvedValue(sampleOverview.tasks[0]);
   await clickAdvancedUpdate();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Index unavailable');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not check this operation');
+  expect(screen.queryByText(/Index unavailable/)).toBeNull();
   expect(update).not.toHaveBeenCalled();
 });
 
@@ -306,6 +307,22 @@ it('leaves the selected tab alone when the original-source request finishes afte
   fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
   await act(async () => finish(sampleOverview.tasks[0]));
   expect(screen.getByRole('tab', { name: 'Market' })).toHaveAttribute('aria-selected', 'true');
+});
+
+it('keeps an unconfirmed update on the submitting tab after leaving it', async () => {
+  vi.mocked(hostApiClient.checkPluginUpdates).mockResolvedValueOnce([]);
+  let reject!: (error: Error) => void;
+  const update = vi.spyOn(hostApiClient, 'updatePlugin').mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  await clickAdvancedUpdate();
+  await waitFor(() => expect(update).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
+  await act(async () => reject(Error('private diagnostics')));
+  expect(screen.getByRole('tab', { name: 'Market', selected: true })).toBeVisible();
+  expect(screen.queryByText(/Request unconfirmed/)).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: /Installed/ }));
+  expect(await screen.findByText(/Request unconfirmed/)).toBeVisible();
+  expect(document.body.textContent).not.toContain('private diagnostics');
+  expect(update).toHaveBeenCalledOnce();
 });
 
 it('polls queued updates without piling up profile reads on each assembly event', async () => {

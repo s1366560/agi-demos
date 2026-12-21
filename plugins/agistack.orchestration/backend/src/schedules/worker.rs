@@ -356,8 +356,8 @@ async fn deliver(
     let receipt = json!({"code":reply["failure"]["code"],"revision":reply["revision"],"tenant":d.tenant,"schedule_id":d.schedule_id,"session_id":d.session_id,"due_ms":d.due_ms,"operation_id":id,"status":status});
     for _ in 0..8 {
         let (mut latest, metas) = root.view(owners, host, &p.tenant_id).await?;
-        let pending = &mut latest.revision.as_mut().ok_or_else(stale)?.pending;
-        if pending.get(id).is_none_or(|row| {
+        let revision = latest.revision.as_mut().ok_or_else(stale)?;
+        if revision.pending.get(id).is_none_or(|row| {
             row.schedule_id != d.schedule_id
                 || row.due_ms != d.due_ms
                 || row.tenant != d.tenant
@@ -367,9 +367,12 @@ async fn deliver(
             return Err(stale());
         }
         if final_action == "done" || cancelled {
-            pending.remove(id).ok_or_else(stale)?;
+            let finished = revision.pending.remove(id).ok_or_else(stale)?;
+            revision
+                .failures
+                .record(&finished, status.as_str().ok_or_else(stale)?);
         } else {
-            let row = pending.get_mut(id).ok_or_else(stale)?;
+            let row = revision.pending.get_mut(id).ok_or_else(stale)?;
             if row.received {
                 return Ok(());
             }

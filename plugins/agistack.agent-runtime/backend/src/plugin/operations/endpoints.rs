@@ -197,7 +197,7 @@ impl Operations {
             let ops = ops.clone();
             let provider = provider.clone();
             async move {
-                let (Some(id), Some(sid)) = (req.param("id"), req.query_param("session_id")) else {
+                let Some(id) = req.param("id") else {
                     return Response::error(400, "operation_id and session_id required");
                 };
                 let Ok(journal) = journal else {
@@ -209,18 +209,32 @@ impl Operations {
                     principal: req.principal.clone(),
                     journal,
                 };
-                match ops.query(&store, sid, id).await {
-                    Ok(receipt)
-                        if req.query_param("include_final_text") == Some("true")
-                            && receipt.status == Status::Completed
-                            && receipt.successor_id.is_none() =>
-                    {
-                        match ops.completed_answer(&store, sid, &receipt).await {
-                            Ok(value) => Response::ok_json(&value),
-                            Err(err) => response(Err(err), Some(id)),
+                match (id, req.query_param("view"), req.query_param("session_id")) {
+                    ("pending", Some("tool-reviews"), None) => {
+                        match ops
+                            .pending(&store, req.query_param("cursor"), req.query_param("limit"))
+                            .await
+                        {
+                            Ok(page) => {
+                                Response::ok_json(&page).with_header("Cache-Control", "no-store")
+                            }
+                            Err(err) => response(Err(err), None),
                         }
                     }
-                    result => response(result, Some(id)),
+                    (_, None, Some(sid)) => match ops.query(&store, sid, id).await {
+                        Ok(receipt)
+                            if req.query_param("include_final_text") == Some("true")
+                                && receipt.status == Status::Completed
+                                && receipt.successor_id.is_none() =>
+                        {
+                            match ops.completed_answer(&store, sid, &receipt).await {
+                                Ok(value) => Response::ok_json(&value),
+                                Err(err) => response(Err(err), Some(id)),
+                            }
+                        }
+                        result => response(result, Some(id)),
+                    },
+                    _ => response(Err(error("INVALID_OPERATION")), None),
                 }
             }
         })?;

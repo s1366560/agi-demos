@@ -28,3 +28,19 @@ export function PlanDecision() {
     </Button>}
   </div>;
 }
+
+export function ModeIssue({ compact = false }: { compact?: boolean }) {
+  const { sdk, modeUnconfirmed, verifyMode } = usePlan();
+  if (!modeUnconfirmed || !sdk) return null;
+  const text = sdk.scope.getSnapshot().locale.startsWith('zh') ? zhCN : en;
+  if (compact) return <Button type="button" className="btn ghost sm"
+    title={text['plan.modeUnconfirmed']} onClick={() => void verifyMode()}>
+    {text['plan.checkMode']}
+  </Button>;
+  return <div role="alert" className="plan-dispatch">
+    <span>{text['plan.modeUnconfirmed']}</span>
+    <Button type="button" className="btn sm" onClick={() => void verifyMode()}>
+      {text['plan.checkMode']}
+    </Button>
+  </div>;
+}

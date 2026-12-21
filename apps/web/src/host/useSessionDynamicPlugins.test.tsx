@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionDynamicPlugins } from '@/host/useSessionDynamicPlugins';
+import { NotificationStore } from './notifications/store';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import {
   SlotHost,
@@ -26,15 +27,17 @@ vi.mock('@/services/hostApiClient', () => ({
 function Harness({
   registry,
   sessionId,
+  notices,
   onNotify,
   onAssemblyChanged,
 }: {
   registry: SlotRegistry;
   sessionId: string | null;
+  notices?: NotificationStore;
   onNotify: (msg: string) => void;
   onAssemblyChanged: () => Promise<void>;
 }) {
-  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged, false, 'default');
+  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged, false, 'default', notices);
   return (
     <SlotRegistryProvider registry={registry}>
       <SlotSessionProvider value={sessionId}>
@@ -93,6 +96,25 @@ function renderSessions() {
 describe('useSessionDynamicPlugins (Section 3.6.2 & 3.6.3)', () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('keeps background restore failures out of toasts and retires the retry after a session change', async () => {
+    const notices = new NotificationStore();
+    const props = { notices, registry:new SlotRegistry(), onNotify:vi.fn(), onAssemblyChanged:vi.fn() };
+    vi.mocked(hostApiClient.listSessionPlugins).mockRejectedValueOnce(new Error('private diagnostics'));
+    const {rerender} = render(<Harness {...props} sessionId="s1" />);
+    await waitFor(() => expect(notices.read().current).toHaveLength(1));
+    expect(props.onNotify).not.toHaveBeenCalled();
+    const current = notices.read().current[0];
+    expect(current.title).not.toContain('private diagnostics');
+    vi.mocked(hostApiClient.listSessionPlugins).mockResolvedValueOnce({ session_id:'s1', plugins:[] });
+    await act(async () => { await current.action?.run(); });
+    expect(notices.read().current).toHaveLength(0);
+    expect(notices.read().recent).toHaveLength(1);
+    rerender(<Harness {...props} sessionId="s2" />);
+    expect(notices.read().recent).toHaveLength(0);
+    await current.action?.run();
+    expect(hostApiClient.listSessionPlugins).toHaveBeenCalledTimes(3);
   });
 
   it('restores only active approvals and mounted panels for the current tenant and session on reload', async () => {

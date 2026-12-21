@@ -124,7 +124,7 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
     </div>
     {cancelling ? <span>{copy('已请求取消，等待确认。', 'Cancellation requested. Awaiting confirmation.')}</span>
       : event.type === 'task.input_required' && (task?.budget_block || task?.pending_control || task?.blocked_tool || task?.workspace_choices?.length) ? null
-      : event.type === 'task.failed' && task?.failure ? <FailureNotice compact failure={task.failure} fallback={text || copy(zh,en)} />
+      : event.type === 'task.failed' ? <FailureNotice compact failure={task?.failure} />
       : <MarkdownBody text={text || copy(zh, en)} allowImages={false} />}
     {controls}
   </article>;

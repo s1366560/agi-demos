@@ -63,9 +63,17 @@ async function setup() {
   expect(result.current.editor.text).toBe('');
   expect(result.current.editor.staged).toEqual([]);
   act(() => result.current.editor.setDraft('saved session input'));
-  return { result, draft, attachment, fetch, menu: () => command('new-session'),
+  return { result, draft, attachment, fetch, host, menu: () => command('new-session'),
     ports, connect, close, rerender, unmount };
 }
+
+it('reports the failed session action without copying a server diagnostic into the shell', async () => {
+  const { result, host, fetch } = await setup();
+  fetch.mockRejectedValueOnce(new Error('private server response'));
+  await act(() => result.current.actions.handleRenameSession('saved', 'new title'));
+  expect(host.notify).toHaveBeenCalledWith('Could not rename the session.');
+  expect(result.current.editor.text).toBe('saved session input');
+});
 
 it('keeps the active transport and composer when a hydration provider changes', async () => {
   const { ports, result, fetch, rerender, unmount, connect, close } = await setup();

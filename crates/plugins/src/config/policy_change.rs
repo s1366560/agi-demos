@@ -28,7 +28,7 @@ fn pending<T>(_: T) -> String {
 }
 
 impl PluginManager {
-    fn policy_marker(&self) -> std::path::PathBuf {
+    pub(super) fn policy_marker(&self) -> std::path::PathBuf {
         self.patch_path.with_extension("policy-change")
     }
 

@@ -4,12 +4,15 @@ import { createContext, useContext, useEffect, useMemo } from 'react';
 import type { ClientPluginProviderProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceInfoDto';
 import type { WorkspaceReloadNotificationDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceReloadNotificationDto';
-import { folderBasename } from './workspaceUtils';
+import { WorkspaceHealth } from './WorkspaceHealth';
+import { useFeedbackCopy } from './feedback';
 import { createWorkspaceClient, WORKSPACE_PLUGIN_ID } from './workspaceClient';
 import { createWorkspaceStore, type WorkspaceStore } from './workspaceStore';
 
 interface WorkspaceProviderProps extends ClientPluginProviderProps {
   store?: WorkspaceStore;
+  /** Leased panels own tool errors. The page owns shared workspace metadata errors. */
+  panel?: boolean;
   desktop?: {
     onWorkspacePicked?: (callback: (path: string, selected?:string[]) => void) => () => void;
     onFoldersAdded?: (callback: (paths: string[]) => void) => () => void;
@@ -44,12 +47,12 @@ function createRuntime(sdk: PluginUiSdk, store = createWorkspaceStore()) {
       store.getState().retire();
     },
     async reload() {
+      const epoch = store.getState().epoch;
       try {
         await sdk.routes.fetch<WorkspaceReloadNotificationDto>('/workspace/reload', { method: 'POST' });
-        await refresh();
-        sdk.ui.notify('Workspace reloaded');
-      } catch (error) {
-        sdk.ui.notify(String(error));
+        if (epoch === store.getState().epoch) await refresh();
+      } catch {
+        if (epoch === store.getState().epoch) store.getState().setCheck(true);
       }
     },
   };
@@ -70,7 +73,7 @@ export function useWorkspaceSelection(sdk: PluginUiSdk) {
 }
 
 export function WorkspaceProvider({
-  sdk, hostRuntime, children, store, desktop,
+  sdk, hostRuntime, children, store, desktop, panel,
 }: WorkspaceProviderProps) {
   const runtime = useMemo(() => createRuntime(sdk, store), [sdk, store]);
   useEffect(() => {
@@ -87,17 +90,16 @@ export function WorkspaceProvider({
   useEffect(() => {
     let active = true;
     const visible = () => active && hostRuntime.isViewActive?.() !== false;
-    const report = (error: unknown) => {
-      if (visible()) sdk.ui.notify(String(error));
+    const report = () => {
+      if (active) runtime.store.getState().setCheck(true);
     };
     const picked = desktop?.onWorkspacePicked?.((path, selected) => {
       if (!visible() || !path) return;
       void runtime.ensure().then(async (current) => {
         if (!current || !visible()) return;
-        const result = await commitWorkspaceSelection(runtime.client, selected ?? [path], {
+        await commitWorkspaceSelection(runtime.client, selected ?? [path], {
           mode:'workspace', revision:current.revision,
         });
-        if (result && visible()) sdk.ui.notify(folderBasename(result.info.current_root));
       }).catch(report);
     });
     const added = desktop?.onFoldersAdded?.((paths) => {
@@ -117,15 +119,23 @@ export function WorkspaceProvider({
     };
   }, [runtime, hostRuntime, sdk, desktop]);
 
-  return <Context.Provider value={runtime}>{children}</Context.Provider>;
+  return <Context.Provider value={runtime}>
+    {panel ? children :
+      <WorkspaceHealth sdk={sdk} store={runtime.store} refresh={runtime.refresh}>{children}</WorkspaceHealth>}
+  </Context.Provider>;
 }
 
 export function useWorkspaceRescan() {
   const runtime = useWorkspaceRuntime();
+  const copy = useFeedbackCopy();
   return useMemo(() => runtime ? async () => {
-    await runtime.sdk.routes.fetch<WorkspaceReloadNotificationDto>('/workspace/reload', { method: 'POST' });
+    try {
+      await runtime.sdk.routes.fetch<WorkspaceReloadNotificationDto>('/workspace/reload', { method: 'POST' });
+    } catch {
+      throw new Error(copy.rescan);
+    }
     await runtime.refresh();
-  } : undefined, [runtime]);
+  } : undefined, [runtime, copy]);
 }
 
 export function MountedWorkspaceProvider(props: Omit<WorkspaceProviderProps, 'store'>) {

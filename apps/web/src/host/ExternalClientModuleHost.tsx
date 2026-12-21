@@ -8,6 +8,7 @@ import {
 import { ClientView } from '@/plugins/packages/ClientView';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { useClientModule } from './useClientModule';
+import { useI18n } from '@/i18n/localeRuntime';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 export { isAllowedPluginModuleUrl } from './clientBootGraph';
 
@@ -41,46 +42,26 @@ export function ExternalClientModuleHost({
   const localId = fullViewId.slice(sdk.pluginId.length + 1);
   const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views',lease?.generation,lease);
   const Component = loaded?.component as ClientPluginViewComponent | undefined;
-  const error = loaded?.error?.message;
-
-  if (error) {
-    return (
-      <div className="workspace-body">
-        <div className="card" data-testid={`external-module-error-${fullViewId}`}>
-          <div className="card-title">{title}</div>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Failed to load external client module <code>{fullViewId}</code>: {error}
-            <button className="btn sm" onClick={loaded?.retry}>Retry</button>
-          </div>
-        </div>
-      </div>
-    );
+  const { t } = useI18n();
+  if (loaded?.error) {
+    const reason = new Map([
+      ['Blocked untrusted plugin module URL', 'notice.untrusted'],
+      ['Plugin entry is stale or unauthorized', 'notice.unauthorized'],
+      ['Expected a JavaScript module', 'notice.module'],
+    ]).get(loaded.error.message);
+    return <div className="workspace-body host-view-unavailable" data-testid={`external-module-error-${fullViewId}`}>
+      <strong>{title}</strong>
+      <span role="alert">{t(reason ?? 'notice.view')}</span>
+      <button type="button" className="btn sm" onClick={loaded.retry}>{t('auth.retry')}</button>
+      {host.onCloseView && <button type="button" className="btn sm" onClick={host.onCloseView}>{t('common.close')}</button>}
+    </div>;
   }
-
-  if (!Component) {
-    return (
-      <div className="workspace-body">
-        <div
-          className="card"
-          data-testid={`external-module-loading-${fullViewId}`}
-          style={{ fontSize: 12, color: 'var(--text-muted)' }}
-        >
-          Loading plugin view <code>{fullViewId}</code>...
-        </div>
-      </div>
-    );
-  }
+  const loading = <div role="status" className="workspace-body host-view-unavailable"
+    data-testid={`external-module-loading-${fullViewId}`}>{t('common.loading')}</div>;
+  if (!Component) return loading;
 
   return (
-    <Suspense
-      fallback={
-        <div className="workspace-body">
-          <div className="card" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Loading plugin view <code>{fullViewId}</code>...
-          </div>
-        </div>
-      }
-    >
+    <Suspense fallback={loading}>
       <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
         <PluginSdkProvider sdk={sdk}>
           <ClientView Component={Component} id={fullViewId} sdk={sdk} host={host}

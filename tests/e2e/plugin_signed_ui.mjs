@@ -147,7 +147,11 @@ test('production UI loads all signed packages from their authorized graphs and f
     await page.close();
 
     const rejected = await open(true);
-    await rejected.page.locator('[role="alert"]').filter({ hasText: agent }).first().waitFor();
+    await rejected.page.getByTestId('nav-view-' + agent + ':chat').click();
+    const unavailable = rejected.page.locator('.host-view-unavailable');
+    await unavailable.getByRole('alert').filter({ hasText: 'This view is unavailable.' }).waitFor();
+    await unavailable.getByRole('button', { name: 'Retry' }).waitFor();
+    assert.doesNotMatch(await unavailable.innerText(), /agistack\.|client\.mjs/);
     assert.ok(rejected.blocked() > 0);
     assert.equal(await rejected.page.getByTestId('session-item-' + session).count(), 0);
     assert.equal(await rejected.page.locator('link[data-plugin="' + agent + '"]').count(), 0);

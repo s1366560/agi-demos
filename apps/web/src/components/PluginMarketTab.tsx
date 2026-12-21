@@ -198,7 +198,7 @@ export function PluginMarketTab({
             {t(`plugin.action.${pending.mode}`)} {pending.report.name} (
             {pending.report.id} v{pending.report.version})
           </div>
-          {pending.report.entry_error && <p role="alert">{pending.report.entry_error}</p>}
+          {pending.report.entry_error && <p role="alert" className="host-issue">{t('notice.reviewAction')}</p>}
           <PluginInstallReview
             key={pending.spec}
             spec={pending.spec}

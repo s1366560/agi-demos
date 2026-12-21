@@ -1,4 +1,8 @@
 export const en = {
+  'plan.modeUnconfirmed': 'Mode change unconfirmed. Check the current mode before switching again.',
+  'plan.checkMode': 'Check mode',
+  'plan.openFileFailed': 'Could not open the file. Check that it is available in this workspace.',
+  'plan.openFailed': 'Could not open the plan panel.',
   'plan.checklistProgress': 'Plan tasks completed',
   'plan.decisionUnconfirmed': 'Could not confirm the decision. Check the current plan before retrying.',
   'plan.pending': 'Waiting to send to the agent',
@@ -19,6 +23,10 @@ export const en = {
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
+  'plan.modeUnconfirmed': '模式切换结果尚未确认。请先核对当前模式，再进行切换。',
+  'plan.checkMode': '核对模式',
+  'plan.openFileFailed': '无法打开文件。请确认当前工作区中有该文件。',
+  'plan.openFailed': '无法打开计划面板。',
   'plan.checklistProgress': '已完成的计划任务',
   'plan.decisionUnconfirmed': '未能确认审批结果，请检查当前计划后重试。',
   'plan.pending': '等待派发给智能体',

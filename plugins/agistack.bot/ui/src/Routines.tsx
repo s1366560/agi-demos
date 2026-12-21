@@ -1,3 +1,4 @@
+import { FailureNotice } from './FailureNotice';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, CalendarPlus, ChevronRight, ListChecks, Pause, PenLine, Play, RotateCw, Trash2 } from 'lucide-react';
 
@@ -184,7 +185,8 @@ function RunHistory({ item, sdk, history, inspect }: {
         </button>
         {expanded && <div className="bot-stack bot-run-detail">
           <strong className="bot-text">{task.objective}</strong>
-          {task.result && <p className="bot-text">{task.result}</p>}
+          {task.state === 'failed' ? <FailureNotice compact failure={task.failure} />
+            : task.result && <p className="bot-text">{task.result}</p>}
           <small>{copy('归档记录', 'Archived run')} · {task.tokens} tokens</small>
         </div>}
       </div>;
@@ -216,7 +218,8 @@ function RoutineCard({ item, history, edit, act, inspect, busy, sdk }: {
     <p>{item.enabled && next
       ? copy('下次运行 ', 'Next run ') + nextLabel(item, locale)
       : done ? copy('已结束', 'Ended') : copy('已暂停', 'Paused')}</p>
-    {item.last_error && <div className="bot-banner">{item.last_error}</div>}
+    {item.last_error && <div className="bot-banner" role="status">{copy(
+      '上次运行未完成。请查看运行历史和日程设置。', 'Last run incomplete. Check run history and schedule settings.')}</div>}
     <div className="bot-row bot-wrap">
       <button className="btn sm" disabled={busy || running} onClick={() => act('run')}>
         <Play size={13}/>{running ? copy('任务进行中', 'In progress') : copy('立即运行', 'Run now')}

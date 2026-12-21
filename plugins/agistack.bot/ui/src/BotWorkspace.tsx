@@ -7,6 +7,7 @@ import {
 import { FolderPicker } from './WorkspaceFolder';
 import { ResizeHandle } from '@agistack/ui-primitives';
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import type { BotTarget } from './botNotices';
 import { BotSettings } from './FailureNotice';
 import { Conversation } from './Conversation';
 import { BotEditor, RoomEditor, type BotSection } from './Editors';
@@ -31,7 +32,7 @@ type Editor = BotDefinition | BotRoom | 'manage' | 'search';
 type WorkspaceProps = {
   pickWorkspace?: () => Promise<string | null>;
   sdk: ClientPluginViewProps['sdk'];
-  host: Pick<ClientPluginViewProps['host'], 'onCloseView'> & Partial<Pick<ClientPluginViewProps['host'],'onOpenSettings'>>;
+  host: Pick<ClientPluginViewProps['host'], 'onCloseView'> & Partial<Pick<ClientPluginViewProps['host'],'onOpenSettings' | 'notificationButton'>>;
 };
 
 export default function BotWorkspace({ sdk, host, pickWorkspace }: WorkspaceProps) {
@@ -47,7 +48,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const copy = useCopy();
   const { t } = useI18n();
   const client = useBotClient(sdk);
-  const { data, control } = client;
+  const { data, control, notices } = client;
   const [selected, setSelected] = useState('');
   const [center, setCenter] = useState(false);
   const [centerMode, setCenterMode] = useState<InspectorMode>('activity');
@@ -87,7 +88,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     ...data?.bots.filter(b => !b.archived).map(b => ({ key: 'bot:' + b.id, bot: b, room: undefined })) ?? [],
     ...data?.rooms.filter(r => !r.archived).map(r => ({ key: 'room:' + r.id, room: r, bot: undefined })) ?? [],
   ], [data]);
-  const entry = entries.find(item => item.key === selected) ?? entries[0];
+  // A stale deep link must never open (or acknowledge reads in) another chat.
+  const entry = selected ? entries.find(item => item.key === selected) : entries[0];
   const key = entry?.key ?? '';
   const room = entry?.room;
   const bot = entry?.bot ?? data?.bots.find(item => item.id === room?.host_id);
@@ -193,6 +195,42 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setPendingReply(undefined);
     if (key === pendingReply.conversation_id && tasks.some(t => t.task_id === pendingReply.task_id)) reply(pendingReply);
   }, [center, key, pendingReply, tasks]);
+  const target = useRef<(notice: BotTarget) => void>(() => {});
+  target.current = notice => {
+    if (notice.kind === 'sync') {
+      if (client.offline) void client.refresh(true);
+      return;
+    }
+    if (notice.kind === 'control') {
+      client.checkControls();
+      return;
+    }
+    if (!notice.conversation) return;
+    select(notice.conversation);
+    if (notice.taskId) {
+      setMode('tasks');
+      setDetail(notice.taskId);
+      setGuide(true);
+    }
+  };
+  useLayoutEffect(() => notices.mount(notice => target.current(notice)),[notices]);
+  useEffect(() => {
+    notices.visible(center || editor || exchangeTarget ? '' : key);
+  }, [notices, key, center, editor, exchangeTarget]);
+  useEffect(() => {
+    if (client.offline) notices.sync(true,['auth','permission'].includes(client.offline));
+    else if (data) {
+      notices.sync(false);
+      notices.snapshot(data);
+    }
+  }, [notices, data, client.offline]);
+  useEffect(() => {
+    if (editor) return;
+    const shown = center ? data?.tasks.find(task => task.task_id === centerDetail)
+      : guide && tasks.find(task => task.task_id === detail);
+    if (shown) notices.viewed(shown.conversation_id, shown.task_id);
+  }, [notices, editor, center, centerDetail, data, guide, detail, tasks]);
+
   function reply(task: BotTask) {
     if (center) {
       if (openSource(task.conversation_id)) setPendingReply(task);
@@ -279,36 +317,45 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             {copy(`群聊 · ${members.length} 名成员`, `Group · ${members.length} ${members.length === 1 ? 'member' : 'members'}`)}
           </span> : bot && <span className="pill">{copy('私聊', 'Direct chat')}</span>}
         </div>
-        {key && <div className="bot-row">
-          {pending.length > 0 && <button className="btn sm" onClick={() => {
-            const index = pending.findIndex(task => guide && task.task_id === detail);
-            inspect(pending[(index + 1) % pending.length]);
-          }}>
-            <CircleAlert size={14} /> {copy(`${pending.length} 待审批 · ${affected} 个请求`,
-              `${pending.length} pending · ${affected} ${affected === 1 ? 'request' : 'requests'}`)}
-          </button>}
-          <button className="btn ghost icon-only" aria-label={settings} title={settings}
-            onClick={() => edit(room ?? bot)}><Settings2 size={16} /></button>
-          <button className="btn ghost icon-only" title={details} aria-label={details}
-            aria-expanded={guide} onClick={() => setGuide(!guide)}><PanelRight size={16} /></button>
-        </div>}
+        <div className="bot-row">
+          {host.notificationButton}
+          {key && <>
+            {pending.length > 0 && <button className="btn sm" onClick={() => {
+              const index = pending.findIndex(task => guide && task.task_id === detail);
+              inspect(pending[(index + 1) % pending.length]);
+            }}>
+              <CircleAlert size={14} /> {copy(`${pending.length} 待审批 · ${affected} 个请求`,
+                `${pending.length} pending · ${affected} ${affected === 1 ? 'request' : 'requests'}`)}
+            </button>}
+            <button className="btn ghost icon-only" aria-label={settings} title={settings}
+              onClick={() => edit(room ?? bot)}><Settings2 size={16} /></button>
+            <button className="btn ghost icon-only" title={details} aria-label={details}
+              aria-expanded={guide} onClick={() => setGuide(!guide)}><PanelRight size={16} /></button>
+          </>}
+        </div>
       </header>}
       {client.syncing && !client.offline && <div role="status" className="bot-banner">{copy('正在同步消息和任务…','Syncing messages and tasks…')}</div>}
-      {client.offline && <div role="alert" className="bot-banner">
+      {client.offline && <div role={data ? 'status' : 'alert'} className="bot-banner">
         <CloudOff size={17} /><span>{
           client.offline === 'auth' ? copy('请重新登录以恢复同步。','Sign in again to resume sync.')
           : client.offline === 'permission' ? copy('无权访问此 Bot。','Access to this Bot is denied.')
           : client.offline === 'rate' ? copy('请求过于频繁，请稍后重试。','Too many requests. Try again later.')
           : client.offline === 'reconnecting' ? copy('连接中断，正在重连。','Connection lost. Reconnecting.')
-          : client.offline === 'service' ? copy('服务暂时不可用，显示上次同步的数据。','Service unavailable. Showing the last synced data.')
+          : client.offline === 'service' && data ? copy('服务暂时不可用，显示上次同步的数据。','Service unavailable. Showing the last synced data.')
           : copy('无法同步，请检查连接。','Unable to sync. Check your connection.')}</span>
         <button className="btn sm" onClick={() => void client.refresh(true)}>{copy('重试', 'Retry')}</button>
+      </div>}
+      {(client.unchecked > 0 || client.missing) && <div role="status" className="bot-banner">
+        <CircleAlert size={16} /><span>{copy('未收到操作回执，请核对任务状态。','Control not acknowledged. Check task status.')}</span>
+        {client.unchecked > 0
+          ? <button type="button" className="btn sm" onClick={client.checkControls}>{copy('核对回执','Check receipts')}</button>
+          : <button className="btn ghost icon-only" aria-label={t('common.dismiss')} onClick={() => client.setMissing(false)}><X size={16} /></button>}
       </div>}
       {client.error && <div role="alert" className="bot-banner">
         <CircleAlert size={17} /><span>{client.error}</span>
         <button className="btn ghost icon-only" aria-label={t('common.dismiss')} onClick={() => client.setError('')}><X size={16} /></button>
       </div>}
-      {!data ? <p className="bot-empty">{copy('正在同步…', 'Syncing…')}</p>
+      {!data ? !client.offline && <p role="status" className="bot-empty">{copy('正在同步…', 'Syncing…')}</p>
         : center ? <section className="bot-center" aria-label={centerTitle}
           onKeyDown={e => {
             if (e.key === 'Escape' && centerDetail && !e.nativeEvent.isComposing && !e.defaultPrevented) {
@@ -319,8 +366,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           }}>
           <header className="bot-center-head bot-row">
             <div><h1>{centerTitle}</h1><span>{copy('全部机器人', 'All Bots')} · {data.bots.filter(b => !b.archived).length}</span></div>
-            {entry && <button className="btn ghost sm" onClick={() => setCenter(false)}>
-              <ArrowLeft size={14}/>{copy('返回对话','Back to chat')}</button>}
+            <div className="bot-row">
+              {host.notificationButton}
+              {entry && <button className="btn ghost sm" onClick={() => setCenter(false)}>
+                <ArrowLeft size={14}/>{copy('返回对话','Back to chat')}</button>}
+            </div>
           </header>
           <Inspector center sdk={sdk} conversation="" client={client} data={data} tasks={data.tasks} messages={data.messages}
             members={[]} mode={centerMode} change={next => { setCenterMode(next); setCenterDetail(''); }}
@@ -331,6 +381,10 @@ function Workspace({ sdk, host }: WorkspaceProps) {
               if (item && openSource(item.conversation_id)) exchange(target);
             }}/>
         </section>
+        : selected && !key ? <div className="bot-welcome">
+          <p role="status">{copy('这条会话已不可用。','This conversation is no longer available.')}</p>
+          <button className="btn sm" onClick={() => edit('manage')}>{manage}</button>
+        </div>
         : !key ? <div className="bot-welcome">
           <div className="bot-mark"><Bot size={30} /></div>
           <h1>{copy('创建你的第一位助手', 'Create your first Bot')}</h1>

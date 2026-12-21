@@ -1,1 +1,9 @@
 @import './styles/runs.css';
+
+.workflow-issues {
+  display: grid;
+  gap: 6px;
+  max-height: 14rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}

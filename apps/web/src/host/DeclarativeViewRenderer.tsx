@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useI18n } from '@/i18n/localeRuntime';
 import { Play } from 'lucide-react';
 
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
@@ -44,6 +45,7 @@ export function DeclarativeViewRenderer({
   spec,
   sdk,
 }: DeclarativeViewRendererProps): React.JSX.Element {
+  const { t } = useI18n();
   const parsed = (spec ?? {}) as DeclarativeSpec;
   const action = parsed.action;
   const fields = action?.fields ?? [];
@@ -61,18 +63,19 @@ export function DeclarativeViewRenderer({
 
   const handleRun = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!action?.path) return;
+    if (!action?.path || busy) return;
     setBusy(true);
     setError(null);
+    setResult(null);
+    const method = (action.method ?? 'POST').toUpperCase();
     try {
-      const method = (action.method ?? 'POST').toUpperCase();
       const res = await sdk.routes.fetch(action.path, {
         method,
         body: method === 'GET' ? undefined : JSON.stringify(values),
       });
       setResult(res);
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(t(method === 'GET' ? 'notice.failed' : 'notice.checkChange'));
     } finally {
       setBusy(false);
     }
@@ -176,7 +179,7 @@ export function DeclarativeViewRenderer({
         </form>
       )}
 
-      {error && <div className="pill err">{error}</div>}
+      {error && <div className="pill err" role="alert">{error}</div>}
       {result !== null && (
         <pre
           data-testid={`declarative-result-${pluginId}`}

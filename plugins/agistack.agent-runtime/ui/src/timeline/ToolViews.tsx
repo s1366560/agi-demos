@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +14,7 @@ import {
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { SlotHost } from '@agistack/plugin-ui-sdk';
+import { useReviewFocus } from './reviewFocus';
 import { TextShimmer } from './MessagePrimitives';
 import {
   extractPartialByteSize,
@@ -226,6 +227,24 @@ export function SpecializedToolRow({
 }: ToolRowProps): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const focus = useReviewFocus();
+  const token = focus?.selected === tool ? focus.token : undefined;
+  const row = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!token) return;
+    setExpanded(true);
+    const header = row.current?.querySelector<HTMLElement>('.disclosure-header');
+    if (!header) return;
+    header.focus({preventScroll:true});
+    // Wait for the expanded row, paged-history anchoring and initial session
+    // scroll restoration to commit. Do not steal focus after another selection.
+    const scroll = () => {
+      if (document.activeElement === header) header.scrollIntoView?.({block:'center'});
+    };
+    if (typeof requestAnimationFrame === 'undefined') return scroll();
+    const frame = requestAnimationFrame(scroll);
+    return () => cancelAnimationFrame(frame);
+  }, [token]);
 
   const skipped = tool.status === 'skipped';
   const view = skipped ? undefined : tool.card?.view;
@@ -458,14 +477,14 @@ export function SpecializedToolRow({
   };
 
   const defaultRow = (
-    <div className="tool-item-wrap">
+    <div className="tool-item-wrap" ref={row} data-review-target={token ? true : undefined}>
       <DisclosureRow
         icon={pickToolIcon(tool)}
         title={view?.title && !filePath ? view.title : tool.name}
         summary={summaryNode}
         trailing={trailingNode}
         running={isRunning}
-        failed={isFailed}
+        failed={isFailed && !tool.unknownOutcome}
         awaiting={isAwaitingHuman}
         expandable={!isPreparing}
         open={!isPreparing && expanded}

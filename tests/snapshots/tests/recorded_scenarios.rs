@@ -445,3 +445,136 @@ async fn snapshot_03_zero_copy_sqlite_fork_and_team_dag_isolation() {
     assert_eq!(c_snap.team_tasks.len(), 1);
     assert_eq!(c_snap.team_tasks[0].id, "t2");
 }
+
+#[tokio::test]
+async fn snapshot_04_sqlite_restart_preserves_partial_answer_and_two_unconfirmed_calls() {
+    use agistack_core::agent::loop_driver::recover_orphaned_tool_calls;
+    use agistack_core::agent::session::{MessageSource, SessionEventPayload as Event, SurfaceOp};
+
+    fn record(log: &mut SessionLog, payload: Event) {
+        let surface = payload.is_surface_event().then_some(SurfaceOp::Append);
+        log.append(payload, log.next_seq(), surface, vec![], "g0", false)
+            .expect("append recorded event");
+    }
+
+    const SID: &str = "interrupted-operation";
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("snap4.db");
+    let mut log = SessionLog::new(SID);
+    record(&mut log, Event::TurnStart { turn: 1 });
+    record(
+        &mut log,
+        Event::UserMessage {
+            message_id: "op-original".into(),
+            source: MessageSource::User,
+            content: vec![ContentBlock::Text {
+                text: "Save both drafts".into(),
+            }],
+        },
+    );
+    let calls = ["a", "b"].map(|id| ToolCallSpec {
+        call_id: id.into(),
+        name: "write".into(),
+        raw_arguments: json!({"path":id}).to_string(),
+    });
+    record(
+        &mut log,
+        Event::AssistantMessage {
+            turn: 1,
+            step: 1,
+            content: vec![],
+            tool_calls: calls.to_vec(),
+            stream: vec![],
+            usage: None,
+            interrupted: false,
+        },
+    );
+    for call in calls {
+        record(
+            &mut log,
+            Event::ToolCall {
+                turn: 1,
+                step: 1,
+                call_id: call.call_id,
+                name: call.name,
+                raw_arguments: call.raw_arguments,
+            },
+        );
+    }
+
+    // The process exited after dispatch, before either reply was recorded.
+    SqliteStore::open(&path)
+        .expect("sqlite")
+        .sessions()
+        .append_events(SID, log.events())
+        .await
+        .expect("persist calls");
+    let mut recovered = {
+        let store = SqliteStore::open(&path).expect("open after interruption");
+        let rows = store.sessions().load_events(SID).await.expect("load calls");
+        SessionLog::from_events(SID, rows, 0).expect("recover session")
+    };
+    assert_eq!(
+        recover_orphaned_tool_calls(&mut recovered, 1, 1, "interrupted", 5, "g0").unwrap(),
+        2
+    );
+    let partial = CompactStreamFrame::TextDelta {
+        text: "Both drafts need verification".into(),
+    };
+    record(
+        &mut recovered,
+        Event::AssistantAttempt {
+            turn: 1,
+            step: 2,
+            stream: vec![partial.clone()],
+            usage: None,
+            failure_code: Some("STREAM_INTERRUPTED".into()),
+            diagnostic_id: Some("attempt-2".into()),
+            network_error: None,
+        },
+    );
+    record(
+        &mut recovered,
+        Event::TurnEnd {
+            turn: 1,
+            reason: TurnEndReason::Error,
+        },
+    );
+    SqliteStore::open(&path)
+        .expect("sqlite")
+        .sessions()
+        .append_events(SID, &recovered.events()[log.events().len()..])
+        .await
+        .expect("persist recovery");
+
+    for _ in 0..2 {
+        let store = SqliteStore::open(&path).expect("reopen sqlite");
+        let rows = store
+            .sessions()
+            .load_events(SID)
+            .await
+            .expect("load recovery");
+        let mut replay = SessionLog::from_events(SID, rows, 0).expect("replay");
+        assert_eq!(
+            recover_orphaned_tool_calls(&mut replay, 1, 1, "interrupted", 9, "g0").unwrap(),
+            0
+        );
+        assert_eq!(replay.events(), recovered.events());
+        let reviews: Vec<_> = replay
+            .iter_events()
+            .filter_map(|event| match &event.payload {
+                Event::ToolResult {
+                    turn,
+                    step,
+                    call_id,
+                    error: Some(err),
+                    ..
+                } if err.outcome_unknown() => Some((*turn, *step, event.seq, call_id.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reviews, [(1, 1, 5, "a"), (1, 1, 6, "b")]);
+        assert!(replay.iter_events().any(|e| matches!(&e.payload,
+            Event::AssistantAttempt {stream, ..} if stream.as_slice() == std::slice::from_ref(&partial))));
+    }
+}

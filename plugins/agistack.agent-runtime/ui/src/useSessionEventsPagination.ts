@@ -158,10 +158,11 @@ export function useSessionEventsPagination({
           hasMore: page.hasMore,
           oldestSeq: page.oldestSeq,
         });
-      } catch (err) {
+      } catch {
         if (isStale()) return;
-        const label = translate?.('timeline.loadOlderEventsFailed') ?? 'Failed to load earlier messages';
-        hostRuntime.notify(`${label}: ${String(err)}`);
+        const key = 'timeline.loadOlderEventsFailed';
+        const label = translate?.(key);
+        hostRuntime.notify(label && label !== key ? label : 'Failed to load earlier messages');
       } finally {
         if (paginationGenBySessionRef.current.get(sid) === reqGen) {
           inFlightSessionsRef.current.delete(sid);

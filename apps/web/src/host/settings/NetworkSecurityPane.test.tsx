@@ -128,3 +128,14 @@ describe('NetworkSecurityPane', () => {
     expect(screen.getByTestId('network-toggle-allow_loopback')).toBeDisabled();
   });
 });
+
+it('keeps a read failure separate from policy values and never displays backend text', async () => {
+  mockedClient.getGlobalNetworkPolicy.mockRejectedValueOnce(new Error('private backend diagnostic'));
+  render(<NetworkSecurityPane />);
+  const message = await screen.findByRole('alert');
+  expect(message).not.toHaveTextContent('private backend diagnostic');
+  expect(screen.queryByRole('radio')).toBeNull();
+  mockedClient.getGlobalNetworkPolicy.mockResolvedValueOnce(makePolicy());
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByTestId('network-save-btn')).toBeDisabled();
+});

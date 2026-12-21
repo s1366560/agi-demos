@@ -5,7 +5,7 @@ import { useSessionLease } from '@/host/sessionLease';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
-import type { ClientPluginProviderProps, ClientUiContributions } from '@agistack/plugin-ui-sdk';
+import type { ClientPluginProviderProps, ClientUiContributions, ClientPluginProviderEntry } from '@agistack/plugin-ui-sdk';
 
 export type Bindings = {
   messages?: PackageMessages;
@@ -18,6 +18,8 @@ export type Bindings = {
   llm?: typeof import('@agistack/llm-router-ui').agistackUi.ports.bindings;
   deliverables?: typeof import('@agistack/deliverables-ui').agistackUi.ports.bindings;
   bot?: typeof import('@agistack/bot-ui').agistackUi.ports.bindings;
+  schedules?: { SchedulesProvider: ClientPluginProviderEntry['provider'] };
+  team?: { TeamProvider: ClientPluginProviderEntry['provider'] };
   workflows?: typeof import('@agistack/workflows-ui').agistackUi.ports.bindings;
   skills?: typeof import('@agistack/skills-rules-ui').agistackUi.ports.bindings;
   mcp?: typeof import('@agistack/mcp-ui').agistackUi.ports.bindings;
@@ -108,6 +110,10 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
   const cua = useEntry(assembly, session, authority, 'cua', 'computer-use', {page:true,viewOnly:true});
   const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {page:true,viewOnly:true});
   const assistant = useEntry(assembly, session, authority, 'bot', 'workspace', {page:true});
+  // Older signed views do not expose these optional ports. The view's own
+  // authorization and compatibility remain independent from background reads.
+  const schedules = !!schedule.loaded?.component ? compatible<NonNullable<Bindings['schedules']>>(schedule, ['SchedulesProvider']) : undefined;
+  const teamPorts = !!team.loaded?.component ? compatible<NonNullable<Bindings['team']>>(team, ['TeamProvider']) : undefined;
   const bot = compatible<NonNullable<Bindings['bot']>>(assistant, ['RecoveryProvider']);
   const audit = useEntry(assembly, session, authority, 'observability', 'observability', {page:true,viewOnly:true});
   const workflows = compatible<NonNullable<Bindings['workflows']>>(flow, [
@@ -127,7 +133,7 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
   // module before mounting Agent. Profiles without a workspace boot normally.
   const waitingForWorkspace = w.active && !w.denied && !workspace;
   const agent = waitingForWorkspace ? undefined : agentModule;
-  const agentEntry = waitingForWorkspace && agentModule ? { ...a, loaded: undefined } : a;
+  const agentEntry = waitingForWorkspace && agentModule ? { ...a, loaded: undefined, blockedBy: w.id } : a;
   const llm = compatible<NonNullable<Bindings['llm']>>(l, ['LlmProvider', 'ActiveModelSelector']);
   const deliverables = deliverablesPorts(d);
   const skills = compatible<NonNullable<Bindings['skills']>>(s, ['SkillsProvider','SkillsPanel','useListSkills']);
@@ -158,12 +164,12 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
     return values;
   },[pages,assembly.plugin_generations]);
   const bindings = useMemo(() => ({
-    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, team: teamPorts,
     messages: {
       [a.id]: agent && a.loaded?.messages, [w.id]: workspace && w.loaded?.messages, [l.id]: llm && l.loaded?.messages,
       [d.id]: deliverables && d.loaded?.messages, [p.id]: plan && p.loaded?.messages,
     },
-  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages,
+  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, teamPorts,
     a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
   const sections = assembly.settings_sections.filter(section => {
     const owner = status.find(row => row.id === section.plugin_id && row.page);
@@ -179,6 +185,6 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
   // This optional provider wraps only its selector. Adding or losing the model
   // capability must not tear down the agent transport and the rest of the UI.
   const embedded = pages.has(l.id) ? l.id : undefined;
-  return { bindings, visible, pages, embedded, generations, sections, sources, unavailable,
+  return { bindings, visible, pages, embedded, generations, sections, sources, unavailable, status,
     sessionEntries:status.filter(item => item.scoped) };
 }

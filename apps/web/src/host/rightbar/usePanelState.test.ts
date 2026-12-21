@@ -57,3 +57,18 @@ it('keeps browser storage available without IPC, when anonymous or after a faile
   await waitFor(() => expect(result.current).toBeUndefined());
   expect(read).toHaveBeenCalledTimes(1);
 });
+
+it('reports a failed desktop write without reverting live layout or suppressing a later explicit retry', async () => {
+  const bridge = vi.fn(async (_key:string, value?:string) => value ?? null);
+  const { result } = renderHook(() => usePanelState(bridge, 'owner', 'layout', 's1'));
+  await waitFor(() => expect(result.current?.layout).toBeNull());
+  const snapshot = result.current!;
+  bridge.mockRejectedValueOnce(Error('storage unavailable'));
+  await expect(snapshot.saveLayout('{"width":430}')).resolves.toBe(false);
+  expect(snapshot.layout).toEqual('{"width":430}');
+  expect(bridge).toHaveBeenCalledTimes(3);
+  await expect(snapshot.saveLayout('{"width":430}')).resolves.toBe(true);
+  expect(bridge).toHaveBeenCalledTimes(4);
+  await snapshot.saveLayout('{"width":430}');
+  expect(bridge).toHaveBeenCalledTimes(4);
+});

@@ -14,6 +14,7 @@ import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotEntryBoundary } from '@/slots/SlotRegistry';
+import { UnavailableView } from './notifications/NotificationCenter';
 
 const LazyPluginsPanel = React.lazy(() =>
   import('@/components/PluginsPanel').then((mod) => ({ default: mod.PluginsPanel })),
@@ -44,7 +45,6 @@ export function HostCanvasRenderer({
   profile, navigation, onConfigure,
   hostContext,
   makeSdk,
-  onNotify,
   onRefreshAssembly,
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
@@ -63,7 +63,7 @@ export function HostCanvasRenderer({
       <SlotEntryBoundary
         key="host:plugins"
         entryId="host:plugins"
-        onAbdicate={() => onNotify('Plugin Hub view encountered an error.')}
+        renderFailure={retry => <UnavailableView retry={retry} />}
       >
         <Suspense fallback={loadingFallback}>
           <div className="workspace-body">
@@ -137,17 +137,7 @@ export function HostCanvasRenderer({
         />
       );
     }
-    return (
-      <div className="workspace-body">
-        <div className="card">
-          <div className="card-title">{activePluginView.view.title}</div>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Client view module <code>{activePluginView.full_view_id}</code> is not registered in this
-            browser bundle.
-          </div>
-        </div>
-      </div>
-    );
+    return <UnavailableView retry={onRefreshAssembly} close={hostContext.onCloseView} />;
   })();
 
   return (
@@ -155,23 +145,9 @@ export function HostCanvasRenderer({
       key={JSON.stringify([activeViewId, lease?.entry ?? activePluginView.module_url,
         lease?.generation ?? assembly.plugin_generations?.[activePluginView.plugin_id]])}
       entryId={activePluginView.full_view_id}
-      onAbdicate={() =>
-        onNotify(`Plugin view '${activePluginView.full_view_id}' crashed and was isolated.`)
-      }
-      fallback={
-        <div className="workspace-body">
-          {hostContext.onCloseView && (
-            <button className="btn" onClick={hostContext.onCloseView}>{t('common.close')}</button>
-          )}
-          <div className="card" data-testid="plugin-view-crashed">
-            <div className="card-title">{t('shell.viewIsolated')}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              View <code>{activePluginView.full_view_id}</code> threw an error and was isolated by
-              the Host error boundary.
-            </div>
-          </div>
-        </div>
-      }
+      renderFailure={retry => <div data-testid="plugin-view-crashed" style={{ display:'contents' }}>
+        <UnavailableView retry={retry} close={hostContext.onCloseView} />
+      </div>}
     >
       <Suspense fallback={loadingFallback}>{content}</Suspense>
     </SlotEntryBoundary>

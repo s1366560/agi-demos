@@ -3,6 +3,7 @@
 use super::ledger::Delivery;
 use super::*;
 use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID;
+use agistack_orchestration_contracts::ScheduleDeliveryNoticeDto as Notice;
 
 pub(super) fn denied_write(reason: impl Into<String>) -> RuntimeError {
     RuntimeError::PermissionDenied {
@@ -14,11 +15,11 @@ pub(super) fn denied_write(reason: impl Into<String>) -> RuntimeError {
 
 const PREFIX: &str = "schedule_unconfirmed:";
 
-#[derive(Serialize, Deserialize)]
-struct Notice {
-    schedule_id: String,
-    session_id: String,
-    due_ms: i64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadView {
+    Legacy,
+    Attention,
+    Review,
 }
 
 #[derive(Deserialize)]
@@ -158,19 +159,19 @@ pub(super) async fn unconfirmed(
     host: &ScopedHostApi,
     principal: &PrincipalContext,
     journal: Option<&ScopedJournal>,
-    review: bool,
+    view: ReadView,
 ) -> PluginHttpResponse {
     let mut rows = Vec::new();
     if let Some(j) = journal {
-        let Ok(shared) = shared::unconfirmed(host, j, principal, review).await else {
+        let Ok(shared) = shared::unconfirmed(host, j, principal, view).await else {
             return PluginHttpResponse::error(503, "shared schedules unavailable");
         };
         rows = shared;
-        if review || !principal.is_platform_superadmin() {
+        if view == ReadView::Review || !principal.is_platform_superadmin() {
             return PluginHttpResponse::ok_json(&rows).with_header("Cache-Control", "no-store");
         }
     }
-    if !review {
+    if view != ReadView::Review {
         if !principal.is_platform_superadmin() {
             return PluginHttpResponse::error(
                 403,
@@ -193,6 +194,30 @@ pub(super) async fn unconfirmed(
             }
         }
         if let Some(revision) = &schedules.revision {
+            if view == ReadView::Attention {
+                let pending: BTreeSet<_> =
+                    revision.pending.values().map(|d| &d.schedule_id).collect();
+                for f in revision.failures.notices(tenant) {
+                    if pending.contains(&f.schedule_id) {
+                        continue;
+                    }
+                    if let Some(stamp) = f.session_created_at_ms {
+                        if worker::session_stamp(host, principal, &f.session_id)
+                            .await
+                            .ok()
+                            != Some(stamp)
+                        {
+                            continue;
+                        }
+                    }
+                    rows.push(json!(Notice {
+                        schedule_id: f.schedule_id.clone(),
+                        session_id: f.session_id.clone(),
+                        due_ms: f.due_ms,
+                        failed: Some(true)
+                    }));
+                }
+            }
             rows.extend(
                 revision
                     .pending
@@ -203,6 +228,7 @@ pub(super) async fn unconfirmed(
                             schedule_id: d.schedule_id.clone(),
                             session_id: d.session_id.clone(),
                             due_ms: d.due_ms,
+                            failed: None,
                         })
                     }),
             );

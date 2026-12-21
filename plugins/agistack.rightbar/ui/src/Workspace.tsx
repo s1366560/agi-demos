@@ -6,7 +6,8 @@ import { DockModel } from './model';
 import { minBottomHeight, type Layout, type Region, type Tab } from './layout';
 import { Floating, Menu } from './Overlay';
 import { Panel } from './Panels';
-import { loadPreferences, savePreferences, storeLayout } from './storage';
+import { loadPreferences } from './storage';
+import { useLayoutIssues } from './useLayoutIssues';
 import { Context, type Workspace } from './ui';
 
 interface ContentProps extends Pick<Tab, 'id' | 'entryId' | 'params' | 'revision'> {
@@ -31,8 +32,11 @@ const Content = memo(function Content({
   const update = useCallback<RightbarTabProps['update']>(patch => {
     if (live.current) model.patch(id, patch);
   }, [model, id]);
+  const focus = useCallback(() => {
+    if (live.current) model.focusTab(id);
+  }, [id, model]);
   if (!visited && !visible) return null;
-  return createPortal(renderTab(entryId, { id, visible, revision, params, update }), node);
+  return createPortal(renderTab(entryId, { id, visible, revision, params, update, focus }), node);
 });
 
 function useShortcuts(model: DockModel, mobile: boolean) {
@@ -119,12 +123,8 @@ export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutPro
     for (const tab of known.current) if (!alive.has(tab.id)) port.onTabClosed?.(tab.entryId, tab.id);
     known.current = layout.tabs;
   }, [layout.tabs, port.onTabClosed]);
-  const previous = useRef({ layout, prefs });
-  useEffect(() => {
-    if (previous.current.layout !== layout) storeLayout(storageKey, sessionId, layout, persisted?.saveLayout);
-    if (previous.current.prefs !== prefs) savePreferences(storageKey, prefs, persisted?.savePreferences);
-    previous.current = { layout, prefs };
-  }, [storageKey, sessionId, layout, prefs, persisted]);
+  const t = locale.startsWith('zh') ? zhCN : en;
+  const issues = useLayoutIssues(sdk, port, model, layout, prefs, show, mobile, t);
 
   const [nodes] = useState(() => new Map<string, HTMLElement>());
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -151,7 +151,7 @@ export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutPro
   }, [layout.tabs, nodes]);
 
   return <Context.Provider value={{
-    port, sdk, model, layout, entries: byId, prefs, setPrefs, t: locale.startsWith('zh') ? zhCN : en,
+    port, sdk, model, layout, entries: byId, prefs, setPrefs, t, issues,
     mobile, nodes, menu, dragging,
   }}>
     {show.right && right && surface(<Panel region="right" />, right, 'right')}

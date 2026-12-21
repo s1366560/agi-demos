@@ -180,7 +180,7 @@ impl PluginManager {
 
     /// Return a coherent pointer pair without disclosing local paths or signer information.
     pub async fn parallel_release(&self, id: &str) -> Result<PluginReleaseView, String> {
-        let _serial = self.lock_profile().await?;
+        let _serial = self.lock_release_read().await?;
         self.release_view(id)
             .ok_or_else(|| "no parallel release".into())
     }

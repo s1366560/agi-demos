@@ -21,6 +21,7 @@ import { MarkdownBody } from '@agistack/ui-primitives';
 import { useComposerDraft } from './composer/useComposerDraft';
 import { ActionPopover } from './ActionPopover';
 import { useAgentRuntime } from './AgentRuntimeContext';
+import { useVisibleReviews } from './useReviewNotifications';
 import { ToolReview } from './ToolReview';
 import { TurnProgress } from './ResumeTurn';
 import { ReviewProgress, SupervisionPanel } from './SupervisionPanel';
@@ -51,6 +52,8 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 export interface ChatWorkbenchProps {
   sdk: PluginUiSdk;
+  notificationButton?: React.ReactNode;
+  storageWarning?: React.ReactNode;
   onSend: (message: string, attachmentIds?: string[], upload?: UploadStaged) => void | Promise<boolean | void>;
   onSteer: (message: string, turn?: number) => void | Promise<boolean | void>;
   onCancel: (turn?: number) => void;
@@ -80,6 +83,8 @@ const EMPTY_PENDING_INPUTS: PendingUserInput[] = [];
 
 export function ChatWorkbench({
   sdk,
+  notificationButton,
+  storageWarning,
   onSend,
   onSteer,
   onCancel,
@@ -101,7 +106,7 @@ export function ChatWorkbench({
   onToggleBottom,
 }: ChatWorkbenchProps): React.JSX.Element {
   const { t, locale } = useI18n();
-  const { waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
+  const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
   const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
@@ -211,6 +216,7 @@ export function ChatWorkbench({
     [activeSessionId, events, resolvingApprovals, snapshot, streaming, turnPendingInputs],
   );
 
+  const toolReviews = useVisibleReviews(reviewInbox, activeSessionId, timelineTurns, routes);
   const attachmentMetaById = useMemo(() => {
     const map = new Map<string, AttachmentMetaDto>();
     for (const att of sessionAttachments) {
@@ -516,6 +522,7 @@ export function ChatWorkbench({
           </ActionPopover>}
 
           <SlotHost name="header.actions" props={{}} />
+          {notificationButton}
           {onOpenCommandPalette && (
             <button
               type="button"
@@ -590,21 +597,28 @@ export function ChatWorkbench({
                       return <TimelineTurnView
                         key={`turn-${turn.turn}`}
                         turn={turn}
-                        toolReview={turn.uncertainTool && activeSessionId && boundId
-                          ? <ToolReview key={boundId} routes={routes}
-                              sessionId={activeSessionId} operationId={boundId} />
+                        reviewTarget={toolReviews.target?.turn === turn.turn ? toolReviews.target : undefined}
+                        reviewPending={turn.uncertainTool ? toolReviews.reviewPending(turn) : undefined}
+                        toolReview={turn.uncertainTool && activeSessionId
+                          ? turn.reviewOperationIds?.map(id => <ToolReview key={id} routes={routes}
+                              receipt={toolReviews.receipt(id)} onReceipt={toolReviews.receive}
+                              sessionId={activeSessionId} operationId={id} />)
+                          : undefined}
+                        progress={activeSessionId && turn === lastTurn && !turn.uncertainTool
+                          ? <TurnProgress events={events} turn={turn.turn} status={turn.status}
+                              sessionId={activeSessionId} operationId={boundId} routes={routes} />
                           : undefined}
                         isLatestTurn={idx === timelineTurns.length - 1}
                         attachmentMetaById={attachmentMetaById}
                         onOpenFile={onOpenFile}
                         onOpenChanges={onOpenChanges}
                         onFork={onFork}
-                        onRetry={turn.status === 'failed' && boundId ? undefined : handleRetryTurn}
+                        onRetry={turn.uncertainTool || (turn.status === 'failed' && boundId)
+                          ? undefined : handleRetryTurn}
                         onOpenModelsSettings={onOpenModelsSettings}
                         onEditPrompt={handleEditPrompt}
                       />;
                     })}
-                    {activeSessionId && lastTurn && !lastTurn.uncertainTool && <TurnProgress events={events} turn={lastTurn.turn} status={lastTurn.status} sessionId={activeSessionId} operationId={operationFor(lastTurn)} routes={routes} />}
                     {review && (checking || review.phase === 'guided') && <ReviewProgress review={review} />}
                   </div>
 
@@ -656,6 +670,7 @@ export function ChatWorkbench({
               )}
             </div>
           )}
+          {storageWarning}
           {waitingForSession ? !restoreIssue && (
             <p className="welcome-subtitle" role="status">{t('timeline.loadingSession')}</p>
           ) : composerElement}

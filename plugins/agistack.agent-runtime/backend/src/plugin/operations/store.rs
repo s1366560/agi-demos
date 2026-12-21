@@ -8,7 +8,7 @@ use agistack_plugin_sdk::native::{
 };
 use serde::{Deserialize, Serialize};
 
-const RECEIPT: &str = "operation.v1";
+pub(super) const RECEIPT: &str = "operation.v1";
 const INPUT: &str = "operation.input.v1";
 
 #[derive(Clone, Serialize, Deserialize)]

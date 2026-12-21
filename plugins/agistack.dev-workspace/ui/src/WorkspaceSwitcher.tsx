@@ -1,3 +1,4 @@
+import { useFeedbackCopy } from './feedback';
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, Layers, RefreshCw } from 'lucide-react';
 
@@ -17,6 +18,7 @@ export function WorkspaceSwitcher({
   sdk, pickWorkspace, onSwitched, onError,
 }: WorkspaceSwitcherProps): React.JSX.Element {
   const { client: workspaceClient, store: useStore } = useWorkspaceSelection(sdk);
+  const copy = useFeedbackCopy();
   const info = useStore(state => state.workspaceInfo);
   const [open, setOpen] = useState(false);
   const [draftPath, setDraftPath] = useState('');
@@ -26,7 +28,11 @@ export function WorkspaceSwitcher({
     if (info) {
       setDraftPath(info.current_root);
     } else {
-      void workspaceClient.getWorkspaceInfo().then(useStore.getState().setWorkspaceInfo).catch(() => {});
+      let current = true;
+      void workspaceClient.getWorkspaceInfo().then(value => {
+        if (current) useStore.getState().setWorkspaceInfo(value);
+      }).catch(() => { if (current) onError(copy.load); });
+      return () => { current = false; };
     }
   }, [info, useStore, workspaceClient]);
 
@@ -39,8 +45,8 @@ export function WorkspaceSwitcher({
       setDraftPath(res.current_root);
       setOpen(false);
       onSwitched(res);
-    } catch (err) {
-      onError(`Workspace switch failed: ${String(err)}`);
+    } catch {
+      onError(copy.check);
     } finally {
       setBusy(false);
     }
@@ -48,7 +54,10 @@ export function WorkspaceSwitcher({
 
   const handleOpenClick = async (): Promise<void> => {
     if (pickWorkspace) {
-      const picked = await pickWorkspace();
+      const picked = await pickWorkspace().catch(() => {
+        onError(copy.folder);
+        return null;
+      });
       if (picked) {
         await performSwitch(picked);
       }

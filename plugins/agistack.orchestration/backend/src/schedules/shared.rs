@@ -24,6 +24,8 @@ struct Entry {
     operation: Option<Occurrence>,
     #[serde(default)]
     probe_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_due: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +228,7 @@ pub(super) async fn create(
         pending: None,
         operation: None,
         probe_at: None,
+        failed_due: None,
     };
     change(j, p, |state| {
         state.entries.insert(schedule.id.clone(), entry.clone());
@@ -255,6 +258,7 @@ pub(super) async fn cancel(
         let e = state.entries.get_mut(id)?;
         let active = e.schedule.active;
         e.schedule.active = false;
+        e.failed_due = None;
         e.schedule.next_fire_at_ms = None;
         Some(active)
     })
@@ -287,20 +291,34 @@ pub(super) async fn unconfirmed(
     host: &ScopedHostApi,
     j: &ScopedJournal,
     p: &PrincipalContext,
-    review: bool,
+    view: delivery::ReadView,
 ) -> RuntimeResult<Vec<Value>> {
     let mut result = Vec::new();
-    for e in inspect(j, p).await?.entries.into_values() {
-        if let Some(due) = e.pending {
+    // Background reads must not repair indexes, schedule probes or start work.
+    let attention = view == delivery::ReadView::Attention;
+    let state = if attention {
+        read(j, p).await?.1
+    } else {
+        inspect(j, p).await?
+    };
+    for e in state.entries.into_values() {
+        let due = e.pending.or(if attention { e.failed_due } else { None });
+        if let Some(due_ms) = due {
             if identity(host, p, &e.session_id, false)
                 .await
                 .is_ok_and(|v| v == e.session_identity)
             {
-                let mut row =
-                    json!({"schedule_id":e.schedule.id,"session_id":e.session_id,"due_ms":due});
-                if let Some(op) = e.key(due).filter(|_| review) {
+                let mut row = json!(
+                    agistack_orchestration_contracts::ScheduleDeliveryNoticeDto {
+                        schedule_id: e.schedule.id.clone(),
+                        session_id: e.session_id.clone(),
+                        due_ms,
+                        failed: e.pending.is_none().then_some(true)
+                    }
+                );
+                if let Some(op) = e.key(due_ms).filter(|_| view == delivery::ReadView::Review) {
                     row["operation_id"] = json!(op);
-                    if let Ok(reply) = command(host, p, &e, due, None, None).await {
+                    if let Ok(reply) = command(host, p, &e, due_ms, None, None).await {
                         delivery::project(&mut row, &reply);
                     }
                 }
@@ -475,6 +493,7 @@ async fn settle(
             if row.pending != Some(due) || row.operation != claim.operation {
                 return None;
             }
+            row.failed_due = (!confirmed && reply["status"] != "cancelled").then_some(due);
             row.pending = None;
             row.probe_at = None;
             Some(())
@@ -606,6 +625,7 @@ pub(super) async fn claim_reviewed(
         pending: None,
         operation: None,
         probe_at: None,
+        failed_due: None,
     };
     let row = change(j, &p, |s| {
         Some(

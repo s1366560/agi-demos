@@ -1,3 +1,5 @@
+import { usePanelRecords, type PanelIssues } from '@/host/notifications/panels';
+import { displayText } from '@/host/notifications/displayText';
 import React, { useState } from 'react';
 import { FileSearch, ListChecks, ShieldAlert, XCircle } from 'lucide-react';
 
@@ -76,7 +78,7 @@ export function PluginCustomInstallTab({
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
             {preview.description}
           </div>
-          {preview.entry_error && <div className="pill err">{preview.entry_error}</div>}
+          {preview.entry_error && <div className="host-issue" role="alert">{t('notice.reviewAction')}</div>}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <span className="pill">{pluginKindLabel(t, preview.kind)}</span>
             <span
@@ -122,13 +124,15 @@ export function PluginCustomInstallTab({
 export function PluginTasksTab({
   tasks,
   pendingRestarts,
-  onCancelTask,
+  onCancelTask, panel,
 }: {
+  panel?: ReturnType<PanelIssues['for']>;
   tasks: PluginTaskDto[];
   pendingRestarts: PendingRestartItemDto[];
   onCancelTask: (taskId: string) => Promise<void>;
 }): React.JSX.Element {
   const { t } = useI18n();
+  const records = usePanelRecords(panel);
   const taskLabel = (value: string): string => {
     const key = `plugin.ops.task.${value}`;
     const label = t(key);
@@ -213,9 +217,14 @@ export function PluginTasksTab({
               {!task.needs_restart && task.status === 'done' && <> · {t('plugin.ops.applied')}</>}
               {task.needs_reload && <> · {t('plugin.ops.reloaded')}</>}
             </div>
+            {records.has('task:'+task.id) && <button type="button" className="btn sm ghost"
+              onClick={()=>panel?.resolve('task:'+task.id)}>{t('notice.checked')}</button>}
             {task.error?.startsWith('plugin_manager/parallel_slots_busy:') ? (
               <div role="status">{t('plugin.releaseBusy')}</div>
-            ) : task.error && <div className="pill err">{task.error}</div>}
+            ) : task.error && <details>
+                <summary className="host-issue">{t('notice.pluginFailure')}</summary>
+                <p>{displayText(task.error) || t('notice.pluginIssue')}</p>
+              </details>}
             {task.kind === 'update' && task.error === 'parallel release requires additional permissions' && (
               <div>{t('plugin.ops.updatePermissions')}</div>
             )}
@@ -235,7 +244,7 @@ export function PluginTasksTab({
                   margin: 0,
                 }}
               >
-                {task.lines.join('\n')}
+                {task.lines.map(line => displayText(line) || t('notice.pluginIssue')).join('\n')}
               </pre>
             )}
           </div>

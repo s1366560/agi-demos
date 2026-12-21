@@ -20,29 +20,16 @@ const displayName = (file: WorkspaceChangeDto) =>
   file.folder_name ? `${file.folder_name}/${file.path}` : file.path;
 
 export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
-  const { changes, selectedKey: selectedPath, setSelectedKey: setSelectedPath, busyKey: busyPath,
-    load, revert, deliverables, inspection } = useChanges(sdk);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
-    const { path } = file;
-    try {
-      const res = await revert(file);
-      setStatusMsg(
-        res.reverted ? `Reverted "${path}" to HEAD.` : `No revert needed for "${path}".`,
-      );
-    } catch (err) {
-      setStatusMsg(`Revert failed: ${String(err)}`);
-
-    }
-  };
+  const { failure, copy, changes, selectedKey: selectedPath, setSelectedKey: setSelectedPath, busyKey: busyPath,
+    load, requestRevert, deliverables, inspection } = useChanges(sdk);
+  const [clipboard, setClipboard] = useState<'copy'|'copied'>();
 
   const handleCopyPath = async (path: string): Promise<void> => {
     try {
-      await navigator.clipboard?.writeText(path);
-      setStatusMsg(`Copied path "${path}".`);
+      await navigator.clipboard.writeText(path);
+      setClipboard('copied');
     } catch {
-      setStatusMsg(path);
+      setClipboard('copy');
     }
   };
 
@@ -52,11 +39,11 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
 
   return (
     <Panel className="workspace-body panel-stack">
-      {statusMsg && (
-        <div>
-          <span className="pill ok">{statusMsg}</span>
-        </div>
-      )}
+      {failure && failure !== 'changes' && <div role="alert" className="pill warn">{copy[failure]}</div>}
+      {!failure && clipboard && <div>
+        <span className={clipboard === 'copy' ? 'pill err' : 'pill ok'}
+          role={clipboard === 'copy' ? 'alert' : 'status'}>{copy[clipboard]}</span>
+      </div>}
 
       <section className="card">
         <div className="card-title">
@@ -73,7 +60,7 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                 <span className="diff-del">-{totalRemoved}</span>
               </span>
             )}
-            <Button type="button" className="btn sm" onClick={() => void load()}>
+            <Button type="button" className="btn sm" disabled={busyPath !== null} onClick={() => void load()}>
               <RefreshCw size={12} />
               Refresh
             </Button>
@@ -124,8 +111,8 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                         <Button
                           type="button"
                           className="btn sm danger"
-                          disabled={busyPath === fileKey(item)}
-                          onClick={() => void handleRevert(item)}
+                          disabled={busyPath !== null || failure === 'revert'}
+                          onClick={() => void requestRevert(item)}
                         >
                           <RotateCcw size={11} />
                           Revert

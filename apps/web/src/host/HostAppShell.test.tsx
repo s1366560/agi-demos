@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DeclarativeViewRenderer } from '@/host/DeclarativeViewRenderer';
 import { HostAppShell } from '@/host/HostAppShell';
+import { usePanel } from './notifications/panels';
 import {
   clientPluginRegistry,
   createPluginUiSdk,
@@ -15,7 +16,6 @@ import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { UnifiedSettingsAssembler } from '@/host/UnifiedSettingsAssembler';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
-
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 
@@ -169,6 +169,44 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       disposers.pop()?.();
     }
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
+  });
+
+  it('keeps a settings issue addressable after removing an unrelated provider', async () => {
+    disposers.push(clientPluginRegistry.registerProvider({ pluginId:'demo.declarative', order:1, provider:({children}) => <>{children}</> }));
+    disposers.push(clientPluginRegistry.registerView('demo.alpha:main', ({ host }) => {
+      const panel = usePanel('config:demo.alpha', false);
+      return <><button onClick={() => { panel.report('write','notice.checkChange'); void host.onAssemblyChanged(); }}>Change plugins</button>
+        <button onClick={() => panel.resolve('write')}>Verify change</button></>;
+    }));
+    const next = { ...baseAssembly, active_plugins:['demo.alpha'], views:[baseAssembly.views[0]] };
+    vi.mocked(hostApiClient.getUiAssembly).mockResolvedValueOnce(baseAssembly).mockResolvedValue(next);
+    render(<SlotRegistryProvider registry={new SlotRegistry()}><HostAppShell /></SlotRegistryProvider>);
+    fireEvent.click(await screen.findByText('Change plugins'));
+    await waitFor(() => expect(screen.queryByTestId('nav-view-demo.declarative:analyzer')).toBeNull());
+    expect(screen.getByRole('button', {name:/Notifications, items/})).toBeVisible();
+    fireEvent.click(screen.getByText('Verify change'));
+    expect(screen.getByRole('button', {name:'Notifications'})).toBeVisible();
+  });
+
+  it('opens notifications without the sidebar and keeps identity verification in the active layer', async () => {
+    disposers.push(clientPluginRegistry.registerView('demo.alpha:main', () => <div>Editor</div>));
+    render(<SlotRegistryProvider registry={new SlotRegistry()}><HostAppShell /></SlotRegistryProvider>);
+    const bell = await screen.findByRole('button', { name:'Notifications' });
+    fireEvent.click(screen.getByRole('button', { name:'Collapse sidebar' }));
+    fireEvent.keyDown(window, { ctrlKey:true, key:'k' });
+    const search = screen.getByLabelText('Filter commands');
+    fireEvent.change(search, { target:{ value:'notifications' } });
+    fireEvent.keyDown(search, { key:'Enter' });
+    const panel = screen.getByRole('dialog', { name:'Notifications' });
+    fireEvent.keyDown(panel, {key:'Escape'});
+    expect(bell).toHaveFocus();
+    act(() => window.dispatchEvent(new Event('agistack:identity-check')));
+    expect(screen.getByRole('alert')).toHaveTextContent('Writes are paused.');
+    fireEvent.keyDown(window, { ctrlKey:true, key:',' });
+    expect(screen.getByTestId('settings-modal')).toContainElement(screen.getByRole('alert'));
+    expect(screen.getAllByText(/Writes are paused/)).toHaveLength(1);
+    await act(async () => { window.dispatchEvent(new Event('agistack:identity-ok')); });
+    expect(screen.queryByText(/Writes are paused/)).toBeNull();
   });
 
   it('dynamically assembles plugin views, sandboxed iframes, declarative views, and sidebar widgets from /api/v1/ui/assembly', async () => {

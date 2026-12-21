@@ -33,7 +33,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('switches the diagnostics UI in place without translating custom data or changing request values', () => {
+it('switches the diagnostics UI in place without translating custom data or changing request values', async () => {
   render(<PluginDiagnosticsTab {...props} indexes={[index, { ...index, id: 'custom', name: 'Research' }]} />);
   fireEvent.change(screen.getByPlaceholderText('Index name'), { target: { value: 'My Index' } });
   act(() => localeRuntime.setLocale('zh-CN'));
@@ -49,7 +49,7 @@ it('switches the diagnostics UI in place without translating custom data or chan
   expect(screen.getByRole('button', { name: '全部刷新' })).toBeVisible();
   expect(screen.getByRole('button', { name: '信任发布者' })).toBeVisible();
   expect(screen.getByLabelText('发布者标签')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '移除索引 Research' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '移除索引 Research' })); });
   expect(props.onSaveIndexes).toHaveBeenCalledWith([index]);
   act(() => localeRuntime.setLocale('en'));
   expect(screen.getByText('Plugin Runtime Diagnostics')).toBeVisible();

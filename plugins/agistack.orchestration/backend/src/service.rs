@@ -186,6 +186,26 @@ impl JobsService {
         false
     }
 
+    pub(crate) fn issues_for_session(
+        &self,
+        session_id: &str,
+    ) -> CoreResult<Vec<agistack_orchestration_contracts::JobIssueDto>> {
+        let jobs = self
+            .jobs
+            .read()
+            .map_err(|_| CoreError::Storage("job state unavailable".into()))?;
+        Ok(jobs
+            .values()
+            .filter(|job| job.session_id == session_id && job.status == JobStatus::Failed)
+            .map(|job| agistack_orchestration_contracts::JobIssueDto {
+                job_id: job.job_id.clone(),
+                session_id: job.session_id.clone(),
+                status: "failed".into(),
+                created_at_ms: job.created_at_ms,
+            })
+            .collect())
+    }
+
     pub fn list_for_session(&self, session_id: &str) -> Vec<BackgroundJobInfo> {
         self.jobs
             .read()
@@ -640,6 +660,26 @@ impl ToolHost for OrchestrationTools {
 mod tests {
     use super::*;
     use agistack_core::agent::tool_pipeline::ToolRiskMetadata;
+
+    #[test]
+    fn attention_only_exposes_failed_jobs_in_the_requested_session() {
+        let jobs = JobsService::new();
+        jobs.register_job("current", "starting");
+        let failed = jobs.register_job("current", "private label");
+        let other = jobs.register_job("other", "private label");
+        for id in [&failed.job_id, &other.job_id] {
+            assert!(jobs.settle_job(id, JobStatus::Failed, "private output"));
+        }
+        let rows = jobs.issues_for_session("current").unwrap();
+        assert_eq!(
+            serde_json::to_value(rows).unwrap(),
+            json!([{
+                "session_id":"current","job_id":failed.job_id,"created_at_ms":failed.created_at_ms,"status":"failed"
+            }])
+        );
+        assert!(jobs.settle_job(&failed.job_id, JobStatus::Completed, "done"));
+        assert!(jobs.issues_for_session("current").unwrap().is_empty());
+    }
 
     #[test]
     fn orchestration_tools_classify_schedule_create_as_workspace_write() {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ClientPluginViewProps,
   ClientUiContributions,
@@ -149,34 +150,46 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
   const [tasks, setTasks] = useState<DispatchedTask[]>([]);
   const [selectedDevice, setSelectedDevice] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const zh = usePluginScope(sdk).locale.startsWith('zh');
+  const [error, setError] = useState<'read' | 'dispatch' | 'forget'>();
+  const [busy,setBusy] = useState(true);
+  const locked = busy || !!error;
+  const request = useRef(0);
 
   const loadAll = useCallback(async () => {
+    const token = ++request.current;
+    setBusy(true);
     try {
-      setError(null);
       const [d, t] = await Promise.all([
         sdk.routes.fetch<{ devices?: UserDevice[] }>('/devices'),
         sdk.routes.fetch<{ tasks?: DispatchedTask[] }>('/tasks'),
       ]);
-      const list: UserDevice[] = Array.isArray(d?.devices) ? d.devices : [];
+      if (request.current !== token) return;
+      if (!Array.isArray(d?.devices) || !Array.isArray(t?.tasks)) throw new Error('Incomplete device list');
+      const list = d.devices;
       setDevices(list);
-      if (!selectedDevice && list.length > 0) {
-        const online = list.find((x) => x.status !== 'offline');
-        if (online) setSelectedDevice(online.device_id);
-      }
-      setTasks(Array.isArray(t?.tasks) ? t.tasks : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSelectedDevice(previous => {
+        const online = list.filter(device => device.status !== 'offline');
+        if (previous) return online.some(device => device.device_id === previous) ? previous : '';
+        return online[0]?.device_id ?? '';
+      });
+      setTasks(t.tasks);
+      setError(undefined);
+    } catch {
+      if (request.current === token) setError(previous => previous ?? 'read');
+    } finally {
+      if (request.current === token) setBusy(false);
     }
-  }, [sdk, selectedDevice]);
+  }, [sdk]);
 
   useEffect(() => {
     void loadAll();
+    return () => { request.current++; };
   }, [loadAll]);
 
   const handleDispatch = async () => {
-    if (!selectedDevice || !prompt.trim()) return;
-    setError(null);
+    if (locked || !selectedDevice || !prompt.trim()) return;
+    setBusy(true);
     try {
       await sdk.routes.fetch('/tasks', {
         method: 'POST',
@@ -185,14 +198,22 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
       });
       setPrompt('');
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('dispatch');
+      setBusy(false);
     }
   };
 
   const handleForget = async (deviceId: string) => {
-    await sdk.routes.fetch(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
-    await loadAll();
+    if (locked) return;
+    setBusy(true);
+    try {
+      await sdk.routes.fetch(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
+      await loadAll();
+    } catch {
+      setError('forget');
+      setBusy(false);
+    }
   };
 
   return (
@@ -202,12 +223,18 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
           <Monitor size={18} />
           <h3 style={{ margin: 0 }}>Logged-In Devices & Remote Tasks</h3>
         </div>
-        <button type="button" onClick={() => void loadAll()}>
+        <button type="button" disabled={busy} onClick={() => void loadAll()}>
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
 
-      {error && <div style={{ color: '#ef4444', fontSize: 13 }}>{error}</div>}
+      {error && <div role="alert" className="pill err">
+        {error === 'dispatch'
+          ? zh ? '尚未确认任务是否已派发，请刷新后核对任务列表。' : 'Dispatch unconfirmed. Refresh to check the task list.'
+          : error === 'forget'
+            ? zh ? '尚未确认设备是否已移除，请刷新后核对设备列表。' : 'Removal unconfirmed. Refresh to check the device list.'
+            : zh ? '无法加载设备和任务，请刷新后重试。' : 'Could not load devices and tasks. Refresh to try again.'}
+      </div>}
 
       <div>
         <h4 style={{ margin: '4px 0 8px' }}>Your Devices ({devices.length})</h4>
@@ -225,7 +252,7 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
                     {d.kind} · {d.platform}/{d.arch} · ID: {d.device_id}
                   </div>
                 </div>
-                <button type="button" title="Forget device" onClick={() => void handleForget(d.device_id)}>
+                <button type="button" title="Forget device" disabled={locked} onClick={() => void handleForget(d.device_id)}>
                   <Trash2 size={14} />
                 </button>
               </div>
@@ -247,12 +274,13 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
             ))}
         </select>
         <textarea
+          disabled={busy}
           rows={3}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder="Describe the task to execute on the selected client device..."
         />
-        <button type="button" onClick={() => void handleDispatch()} disabled={!selectedDevice || !prompt.trim()}>
+        <button type="button" onClick={() => void handleDispatch()} disabled={locked || !selectedDevice || !prompt.trim()}>
           <Send size={14} /> Dispatch Task
         </button>
       </div>
@@ -266,7 +294,9 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
             </div>
             <div style={{ fontSize: 13, marginTop: 4 }}>{t.prompt}</div>
             {t.final_text && <pre style={{ fontSize: 12, marginTop: 6, whiteSpace: 'pre-wrap' }}>{t.final_text}</pre>}
-            {t.error && <div style={{ color: '#ef4444', fontSize: 12, marginTop: 4 }}>{t.error}</div>}
+            {t.error && <div className="pill warn">
+              {zh ? '任务异常，请核对目标设备上的执行记录。' : 'Task issue. Check the record on the target device.'}
+            </div>}
           </div>
         ))}
       </div>
@@ -278,32 +308,48 @@ export function DevicesAndTasksView({ sdk }: ClientPluginViewProps) {
  * Settings view (`cloud-edge-settings`): connects Desktop client to a Cloud Host
  * using encrypted ApplicationCredentialVault secret storage.
  */
-export function CloudEdgeSettingsView({ sdk }: PluginSettingsViewProps) {
+export function CloudEdgeSettingsView({ sdk, registerCloseGuard, reportIssue }: PluginSettingsViewProps) {
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [cloudUrl, setCloudUrl] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const zh = usePluginScope(sdk).locale.startsWith('zh');
+  const [error, setError] = useState<'read'|'write'|null>(null);
+  const [loading, setLoading] = useState(true);
+  const locked = loading || busy || !!error;
 
+  const request = useRef(0);
+  useEffect(() => registerCloseGuard?.(() => !busy), [registerCloseGuard, busy]);
   const loadStatus = useCallback(async () => {
+    const token = ++request.current;
     try {
+      setLoading(true);
       const st = await sdk.routes.fetch<CloudStatus>('/cloud/status');
-      if (st) {
-        setStatus(st);
-        if (st.cloud_url) setCloudUrl(st.cloud_url);
-        if (st.device_name) setDeviceName(st.device_name);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (token !== request.current) return;
+      if (typeof st?.connected !== 'boolean') throw new Error('Incomplete cloud status');
+      reportIssue?.('read', false);
+      reportIssue?.('write', false);
+      setError(null);
+      setStatus(st);
+      if (st.cloud_url) setCloudUrl(st.cloud_url);
+      if (st.device_name) setDeviceName(st.device_name);
+    } catch {
+      if (token !== request.current) return;
+      reportIssue?.('read', true);
+      setError(previous => previous === 'write' ? previous : 'read');
+    } finally {
+      if (token === request.current) setLoading(false);
     }
-  }, [sdk]);
+  }, [sdk,reportIssue]);
 
   useEffect(() => {
     void loadStatus();
+    return () => { request.current++; };
   }, [loadStatus]);
 
   const handleConnect = async () => {
+    if (locked) return;
     setBusy(true);
     setError(null);
     try {
@@ -318,18 +364,23 @@ export function CloudEdgeSettingsView({ sdk }: PluginSettingsViewProps) {
       });
       setToken('');
       await loadStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setBusy(false);
     }
   };
 
   const handleDisconnect = async () => {
+    if (locked) return;
     setBusy(true);
     try {
       await sdk.routes.fetch('/cloud/disconnect', { method: 'POST' });
       await loadStatus();
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setBusy(false);
     }
@@ -340,6 +391,9 @@ export function CloudEdgeSettingsView({ sdk }: PluginSettingsViewProps) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <Cloud size={18} />
         <h3 style={{ margin: 0 }}>Cloud-Edge Connection</h3>
+        <button type="button" disabled={busy || loading} onClick={() => void loadStatus()}>
+          <RefreshCw size={14}/> {zh ? '刷新' : 'Refresh'}
+        </button>
       </div>
 
       {status && (
@@ -347,11 +401,17 @@ export function CloudEdgeSettingsView({ sdk }: PluginSettingsViewProps) {
           <div>Profile: <strong>{status.runtime_profile}</strong> · Tunnel: <strong>{status.tunnel_state}</strong></div>
           <div>Device ID: <code>{status.device_id}</code> ({status.device_name})</div>
           {status.user_email && <div>Account: {status.user_email} (Tenant: {status.tenant_id})</div>}
-          {status.last_error && <div style={{ color: '#ef4444' }}>{status.last_error}</div>}
+          {status.last_error && !error && <div role="status" className="pill warn">
+            {zh ? '云端连接异常，请检查连接设置。' : 'Cloud connection issue. Check connection settings.'}
+          </div>}
         </div>
       )}
 
-      {error && <div style={{ color: '#ef4444', fontSize: 13 }}>{error}</div>}
+      {error && <div role="alert" className="pill err">
+        {error === 'write'
+          ? zh ? '尚未确认连接更改结果，请刷新并核对当前状态。' : 'Connection change unconfirmed. Refresh to check the current state.'
+          : zh ? '无法读取连接状态，请刷新后重试。' : 'Could not load connection status. Refresh to try again.'}
+      </div>}
 
       <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <span>Cloud Host URL</span>
@@ -367,11 +427,11 @@ export function CloudEdgeSettingsView({ sdk }: PluginSettingsViewProps) {
       </label>
 
       <div style={{ display: 'flex', gap: 8 }}>
-        <button type="button" disabled={busy || !cloudUrl.trim()} onClick={() => void handleConnect()}>
+        <button type="button" disabled={locked || !cloudUrl.trim()} onClick={() => void handleConnect()}>
           {busy ? 'Connecting...' : 'Connect to Cloud'}
         </button>
         {status?.connected && (
-          <button type="button" disabled={busy} onClick={() => void handleDisconnect()}>
+          <button type="button" disabled={locked} onClick={() => void handleDisconnect()}>
             <Unplug size={14} /> Disconnect
           </button>
         )}
