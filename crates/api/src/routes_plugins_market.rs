@@ -346,6 +346,27 @@ pub(super) async fn rollback_review(
         .map_err(bad_request)
 }
 
+// Legacy callers send either no bytes or an empty object. Ignore only JSON
+// whitespace around the two braces, never a partial review or malformed JSON.
+fn plain_rollback(body: &[u8]) -> bool {
+    body.is_empty()
+        || body
+            .iter()
+            .copied()
+            .filter(|byte| !matches!(*byte, b' ' | b'\t' | b'\n' | b'\r'))
+            .eq(*b"{}")
+}
+
+fn rollback_approval(body: &[u8]) -> Result<PluginUpdateReviewDto, (StatusCode, Json<Value>)> {
+    // Serde can also decode a struct from a positional array. Require an
+    // object and decode the original bytes to retain duplicate-field checks.
+    let invalid = || bad_request("invalid rollback approval".into());
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Err(invalid());
+    }
+    serde_json::from_slice(body).map_err(|_| invalid())
+}
+
 pub(super) async fn rollback(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
@@ -353,18 +374,86 @@ pub(super) async fn rollback(
     body: axum::body::Bytes,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
-    // Existing clients may send an empty body with a JSON content type.
-    // A malformed or unapproved body must never turn into a plain rollback.
-    let task = if body.is_empty() {
+    let task = if plain_rollback(&body) {
         state.plugin_manager.enqueue_rollback(&id, revision)
     } else {
         require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
-        let review = serde_json::from_slice::<PluginUpdateReviewDto>(&body)
-            .map_err(|_| bad_request("invalid rollback approval".into()))?;
+        let review = rollback_approval(&body)?;
         state
             .plugin_manager
             .enqueue_confirmed_rollback(&id, revision, review)
     }
     .map_err(bad_request)?;
     Ok(Json(task.into()))
+}
+
+#[cfg(test)]
+mod rollback_body_tests {
+    use super::*;
+
+    fn review() -> PluginUpdateReviewDto {
+        PluginUpdateReviewDto {
+            plugin_id: "agistack.skills-rules".into(),
+            current_version: "0.3.4".into(),
+            target_version: "0.3.0".into(),
+            previous_signer_key_id: "publisher".into(),
+            signer_key_id: "publisher".into(),
+            expected_sha256: "a".repeat(64),
+            missing_permissions: vec!["event:handle:tools.invoke.load_skill".into()],
+            review_token: "b".repeat(64),
+        }
+    }
+
+    #[test]
+    fn legacy_empty_body_and_empty_json_object_do_not_grant_permissions() {
+        for body in ["", "{}", " \r\n { \t }\n"] {
+            assert!(plain_rollback(body.as_bytes()), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_the_review_object_intact() {
+        let expected = review();
+        let body = serde_json::to_vec(&expected).unwrap();
+        assert!(!plain_rollback(&body));
+        assert_eq!(rollback_approval(&body).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_malformed_and_ambiguous_inputs_without_plain_fallback() {
+        let valid = serde_json::to_string(&review()).unwrap();
+        let positional = json!([
+            "agistack.skills-rules",
+            "0.3.4",
+            "0.3.0",
+            "publisher",
+            "publisher",
+            "a".repeat(64),
+            ["event:handle:tools.invoke.load_skill"],
+            "b".repeat(64)
+        ]);
+        let duplicate = valid.replacen('{', r#"{"review_token":"other","#, 1);
+        let extra = valid.replacen('{', r#"{"unknown":false,"#, 1);
+        for body in [
+            " ",
+            "null",
+            "[]",
+            "false",
+            "\"{}\"",
+            "{",
+            "{}{}",
+            "{\u{000c}}",
+            r#"{"approved_review":null}"#,
+            r#"{"plugin_id":"agistack.skills-rules"}"#,
+            &extra,
+            &duplicate,
+            &positional.to_string(),
+        ] {
+            assert!(!plain_rollback(body.as_bytes()), "{body:?}");
+            assert_eq!(
+                rollback_approval(body.as_bytes()).unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
 }
