@@ -45,7 +45,7 @@ async function openSseChecked(url, headers, cleanup, status) {
   return s;
 }
 async function restartDesktop(dirs, mockLlm, cleanup) {
-  const h = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
+  const h = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, env: { AGISTACK_HITL_INLINE_PARK_MS: '1500' } });
   cleanup.add(() => h.stop({ keepDirs: true }));
   if (mockLlm) await h.configureMockLlm(mockLlm, { provider_id: 'openai_compatible', model: 'mock-gpt-4', activate: true });
   return h;

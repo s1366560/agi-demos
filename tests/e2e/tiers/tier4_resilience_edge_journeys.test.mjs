@@ -434,7 +434,7 @@ test('T4-PJOURNEY-02: Long-running autonomous session with retries, compaction, 
   await sigkillExit;
   await inflight;
 
-  const host2 = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir });
+  const host2 = await startHost({ profile: 'desktop', dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, env: { AGISTACK_HITL_INLINE_PARK_MS: '1500' } });
   cleanup.add(() => host2.stop({ keepDirs: true }));
   await host2.configureMockLlm(mockLlm, { provider_id: 'openai_compatible', model: 'mock-gpt-4', activate: true });
   const receipt = await host2.json('GET', `${AGENT}/operations/${opId}`, { query: { session_id: sid } });

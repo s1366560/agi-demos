@@ -309,7 +309,7 @@ test('T3-PCOMB-09: Cloud SSE Last-Event-ID + UI leases renew-batch + 4-group nav
 test('T3-PCOMB-10: Multi-session HITL + at_seq fork + Automations runs/schedules + ChatWorkbench and Automations UI contracts', async (t) => {
   const { host, mockLlm } = await ensureHostWithPlugins(t, {
     profile: 'desktop', plugins: ['llm-router', 'dev-workspace', 'tools-workspace', 'agent-runtime', 'workflows', 'orchestration'],
-    withMockLlm: true, kit: sharedKit,
+    withMockLlm: true, env: { AGISTACK_HITL_INLINE_PARK_MS: '1500' }, kit: sharedKit,
   });
   await host.json('PUT', `${AGENT}/permissions`, { json: { preset: 'workspace_write' } });
 

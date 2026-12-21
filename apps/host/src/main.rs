@@ -321,7 +321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
     };
-    let hitl_park_ms = env_u64("AGISTACK_HITL_INLINE_PARK_MS").unwrap_or(1_500);
+    let hitl_park_ms = env_u64("AGISTACK_HITL_INLINE_PARK_MS").unwrap_or(300_000);
     let harness_cfg = HarnessConfig {
         default_provider: provider_name.clone(),
         default_model: model_name.clone(),

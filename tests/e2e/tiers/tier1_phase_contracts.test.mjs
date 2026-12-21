@@ -410,6 +410,7 @@ test('T1-PCONT-08: Durable HITL approval suspends awaiting_human across restart 
     profile: 'desktop',
     plugins: ['llm-router', 'dev-workspace', 'tools-workspace', 'agent-runtime'],
     withMockLlm: true,
+    env: { AGISTACK_HITL_INLINE_PARK_MS: '1500' },
     dataDir: dirs.dataDir,
     workspaceDir: dirs.workspaceDir,
     kit: sharedKit,

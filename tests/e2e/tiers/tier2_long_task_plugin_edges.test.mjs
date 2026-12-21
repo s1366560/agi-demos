@@ -240,7 +240,7 @@ test('T2-PEDGE-04: F2.2b-F2.2d HITL lock release for sibling sessions, durable s
 
   const { host, mockLlm } = await ensureHostWithPlugins(t, {
     profile: 'desktop', plugins: ['llm-router', 'dev-workspace', 'tools-workspace', 'agent-runtime'],
-    withMockLlm: true, dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, kit: sharedKit, cleanup,
+    withMockLlm: true, env: { AGISTACK_HITL_INLINE_PARK_MS: '1500' }, dataDir: dirs.dataDir, workspaceDir: dirs.workspaceDir, kit: sharedKit, cleanup,
   });
 
   await host.json('PUT', '/api/v1/p/agistack.agent-runtime/permissions', { json: { preset: 'workspace_write' } });
