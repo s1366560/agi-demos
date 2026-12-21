@@ -25,6 +25,7 @@ use crate::secret_store::{
 use crate::stdio::StdioMcpClient;
 
 mod catalog;
+mod reconnect;
 mod settings;
 mod sidecar;
 
@@ -111,6 +112,7 @@ pub struct McpManager {
     secret_store: RwLock<Option<Arc<dyn McpSecretStore>>>,
     persist_lock: tokio::sync::Mutex<()>,
     registration_lock: tokio::sync::Mutex<()>,
+    reconnect_backoff: RwLock<BTreeMap<String, reconnect::ReconnectState>>,
     has_unmigrated_legacy: AtomicBool,
     #[cfg(test)]
     net_guard_policy_override: RwLock<Option<agistack_net_guard::NetGuardPolicy>>,
@@ -419,6 +421,7 @@ impl McpManager {
             );
         }
         self.inactive_persisted.write().await.remove(&name);
+        self.reset_reconnect_backoff(&name);
         self.rebuild_cached_defs().await;
 
         if let Some(secret_store) = store.as_deref() {
@@ -440,6 +443,9 @@ impl McpManager {
     /// `mcp_servers.json` or deleting vaulted secrets (for host shutdown / plugin unload).
     pub async fn shutdown_all(&self) {
         self.servers.write().await.clear();
+        if let Ok(mut backoff) = self.reconnect_backoff.write() {
+            backoff.clear();
+        }
         if let Ok(mut cache) = self.cached_defs.write() {
             cache.clear();
         }
@@ -585,18 +591,41 @@ impl ToolHost for McpManager {
         let arguments: Value = serde_json::from_str(input_json)
             .map_err(|e| CoreError::Tool(format!("invalid MCP tool JSON args: {e}")))?;
 
-        let client = {
+        let (mut client, registration, ready, can_reconnect) = {
             let guard = self.servers.read().await;
-            guard
+            let entry = guard
                 .get(server)
-                .map(|e| Arc::clone(&e.client))
-                .ok_or_else(|| CoreError::Tool(format!("unknown MCP server: {server}")))?
+                .ok_or_else(|| CoreError::Tool(format!("unknown MCP server: {server}")))?;
+            (
+                Arc::clone(&entry.client),
+                entry.registration,
+                entry.ready(),
+                entry.sidecar_owners.is_empty(),
+            )
         };
 
-        let result = client
-            .call_tool(raw_tool, arguments, None)
-            .await
-            .map_err(|e| CoreError::Tool(e.to_string()))?;
+        if !ready && can_reconnect {
+            client = self
+                .try_lazy_reconnect(server, registration)
+                .await
+                .map_err(|e| CoreError::Tool(e.to_string()))?;
+        }
+
+        let result = match client.call_tool(raw_tool, arguments.clone(), None).await {
+            Ok(res) => res,
+            Err(McpError::Disconnected(_)) if can_reconnect && ready => {
+                // Only retry reconnect automatically if the initial call failed before reaching a dead transport.
+                let fresh = self
+                    .try_lazy_reconnect(server, registration)
+                    .await
+                    .map_err(|e| CoreError::Tool(e.to_string()))?;
+                fresh
+                    .call_tool(raw_tool, arguments, None)
+                    .await
+                    .map_err(|e| CoreError::Tool(e.to_string()))?
+            }
+            Err(e) => return Err(CoreError::Tool(e.to_string())),
+        };
         parse_mcp_call_result(&result)
     }
 }

@@ -137,10 +137,18 @@ impl PluginManager {
                 }
                 self.kernel.permissions().revoke_plugin_grants(plugin_id);
                 self.purge_config_secrets(plugin_id, &manifest).await;
+                if let Ok(storage) = self.kernel.storage_port() {
+                    let _ = storage.purge_plugin(plugin_id).await;
+                }
+                if let Some(secrets) = self.kernel.secret_port() {
+                    let _ = secrets.purge_plugin(plugin_id).await;
+                }
 
                 if let Ok(mut guard) = self.packages.write() {
                     guard.remove(plugin_id);
                 }
+                self.artifact_cache.invalidate_plugin(plugin_id);
+                self.artifact_cache.invalidate_dir(&target_dir);
                 if let Ok(mut pr) = self.pending_restarts.write() {
                     pr.retain(|item| item.plugin_id != plugin_id);
                 }

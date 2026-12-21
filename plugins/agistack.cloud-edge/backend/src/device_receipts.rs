@@ -1,8 +1,19 @@
 //! Device side of the read-only reconciliation protocol. A durable local
 //! intent precedes acceptance. Neither a duplicate nor a query starts work.
+use agistack_cloud_edge_contracts::DeviceTunnelFrame;
+use tokio::sync::mpsc;
+
 use super::*;
 
-pub(super) fn key(scope: &str, id: &str) -> String {
+pub(crate) struct DeviceTaskSpec {
+    pub task_id: String,
+    pub prompt: String,
+    pub preset_id: Option<String>,
+    pub workspace_hint: Option<String>,
+    pub timeout_ms: Option<u64>,
+}
+
+pub(crate) fn key(scope: &str, id: &str) -> String {
     let identity = json!([scope, id]).to_string();
     format!(
         "device_receipts/{}",
@@ -11,7 +22,7 @@ pub(super) fn key(scope: &str, id: &str) -> String {
 }
 
 impl CloudEdgeClient {
-    pub(super) async fn saved_receipt(
+    pub(crate) async fn saved_receipt(
         &self,
         key: &str,
         id: &str,
@@ -51,14 +62,19 @@ impl CloudEdgeClient {
         }
     }
 
-    pub(super) async fn start_device_task(
+    pub(crate) async fn start_device_task(
         self: &Arc<Self>,
         scope: &str,
-        task_id: String,
-        prompt: String,
-        preset_id: Option<String>,
+        spec: DeviceTaskSpec,
         out_tx: mpsc::Sender<DeviceTunnelFrame>,
     ) {
+        let DeviceTaskSpec {
+            task_id,
+            prompt,
+            preset_id,
+            workspace_hint,
+            timeout_ms,
+        } = spec;
         let key = key(scope, &task_id);
         // One inbound loop per connection. Serialize the short reservation
         // section across tunnel replacement, never the agent turn.
@@ -100,14 +116,53 @@ impl CloudEdgeClient {
         };
         sessions.insert(key.clone(), remote_session_id.clone());
         drop(sessions);
+        if let Ok(mut relays) = self.active_task_wire_relays.write() {
+            relays.insert(remote_session_id.clone(), (task_id.clone(), out_tx.clone()));
+        }
         drop(guard);
         let _ = out_tx.try_send(ack);
         let client = Arc::clone(self);
         tokio::spawn(async move {
-            let result=client.host.events_request(
-                &PrincipalContext::local_desktop(),TOPIC_AGENT_CMD_SEND,
-                json!({"session_id":remote_session_id,"message":prompt,"preset_id":preset_id,"bypass_execution_router":true}),
-            ).await;
+            let exec_principal = client.inbound_execution_principal();
+            let mut req_payload = json!({
+                "session_id": remote_session_id,
+                "message": prompt,
+                "preset_id": preset_id,
+                "bypass_execution_router": true,
+            });
+            if let Some(ws) = workspace_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                req_payload["workspace_root"] = json!(ws);
+            }
+            let send_fut =
+                client
+                    .host
+                    .events_request(&exec_principal, TOPIC_AGENT_CMD_SEND, req_payload);
+            let result = match timeout_ms.filter(|&ms| ms > 0) {
+                Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), send_fut).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        let _ = client
+                            .host
+                            .events_request(
+                                &exec_principal,
+                                agistack_harness::event_contracts::TOPIC_AGENT_CMD_CANCEL,
+                                json!({
+                                    "session_id": remote_session_id,
+                                    "bypass_execution_router": true,
+                                }),
+                            )
+                            .await;
+                        Err(RuntimeError::Other(format!(
+                            "dispatched task timed out after {ms}ms"
+                        )))
+                    }
+                },
+                None => send_fut.await,
+            };
             let frame = match result {
                 Ok(v)
                     if v["session_id"] == remote_session_id
@@ -129,6 +184,12 @@ impl CloudEdgeClient {
                         error: "AGENT_ABORTED".into(),
                     }
                 }
+                Err(RuntimeError::Other(msg)) if msg.contains("timed out") => {
+                    DeviceTunnelFrame::TaskFailed {
+                        task_id,
+                        error: msg,
+                    }
+                }
                 _ => DeviceTunnelFrame::TaskFailed {
                     task_id,
                     error: "AGENT_COMPLETION_UNCONFIRMED".into(),
@@ -142,6 +203,9 @@ impl CloudEdgeClient {
                 .is_err()
             {
                 tracing::warn!("could not persist local device result");
+            }
+            if let Ok(mut relays) = client.active_task_wire_relays.write() {
+                relays.remove(&remote_session_id);
             }
             if let Ok(mut sessions) = client.dispatched_task_sessions.write() {
                 sessions.remove(&key);

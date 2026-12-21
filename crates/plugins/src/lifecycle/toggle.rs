@@ -97,6 +97,28 @@ impl PluginManager {
                     tx.next
                         .set_enabled(id, enabled, self.is_default_enabled(id));
                 }
+                let next_cascade_deps = if cascade && (enabled || was_active) {
+                    let deps: Vec<String> = if enabled {
+                        Vec::new()
+                    } else {
+                        affected
+                            .iter()
+                            .rev()
+                            .filter(|id| id.as_str() != plugin_id)
+                            .cloned()
+                            .collect()
+                    };
+                    if deps.is_empty() {
+                        tx.next.cascade_disabled_dependents.remove(plugin_id);
+                    } else {
+                        tx.next
+                            .cascade_disabled_dependents
+                            .insert(plugin_id.to_string(), deps.clone());
+                    }
+                    Some(deps)
+                } else {
+                    None
+                };
                 let mut leases = None;
                 let commit = (|| {
                     if !enabled {
@@ -109,17 +131,7 @@ impl PluginManager {
                     self.restore_ui_revocation(leases, &error)?;
                     return Err(error);
                 }
-                if cascade && (enabled || was_active) {
-                    let deps = if enabled {
-                        Vec::new()
-                    } else {
-                        affected
-                            .iter()
-                            .rev()
-                            .filter(|id| id.as_str() != plugin_id)
-                            .cloned()
-                            .collect()
-                    };
+                if let Some(deps) = next_cascade_deps {
                     self.track_dependents(plugin_id, deps);
                 }
 

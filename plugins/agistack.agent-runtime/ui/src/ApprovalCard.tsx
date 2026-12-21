@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, CheckCheck, MessageCircleQuestion, ShieldAlert, X } from 'lucide-react';
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import { translateLocal } from './locale';
 
 import type { PendingApprovalDto } from '@agistack/plugin-contracts/generated/PendingApprovalDto';
 
@@ -42,8 +43,9 @@ export function ApprovalCard({
   busy = false,
   onResolve,
 }: ApprovalCardProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [reply, setReply] = useState('');
+  const [denyReason, setDenyReason] = useState('');
   const isQuestion = approval.kind === 'ask_user';
 
   const formattedArgs = useMemo(
@@ -60,6 +62,27 @@ export function ApprovalCard({
     onResolve(approval.call_id, 'answer', trimmed);
     setReply('');
   };
+
+  useEffect(() => {
+    if (isQuestion || busy) return undefined;
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const reason = denyReason.trim();
+        onResolve(approval.call_id, 'deny', reason || undefined);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        e.preventDefault();
+        onResolve(approval.call_id, 'approve_once');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [approval.call_id, busy, denyReason, isQuestion, onResolve]);
 
   return (
     <section
@@ -138,34 +161,52 @@ export function ApprovalCard({
           </div>
         </div>
       ) : (
-        <div className="hitl-actions">
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busy}
-            onClick={() => onResolve(approval.call_id, 'approve_once')}
-          >
-            <Check size={14} />
-            {t('hitl.approveOnce')}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() => onResolve(approval.call_id, 'approve_session')}
-          >
-            <CheckCheck size={14} />
-            {t('hitl.approveSession')}
-          </button>
-          <button
-            type="button"
-            className="btn danger"
-            disabled={busy}
-            onClick={() => onResolve(approval.call_id, 'deny', 'Denied in workbench')}
-          >
-            <X size={14} />
-            {t('hitl.deny')}
-          </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="hitl-actions">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy}
+              onClick={() => onResolve(approval.call_id, 'approve_once')}
+            >
+              <Check size={14} />
+              {t('hitl.approveOnce')}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => onResolve(approval.call_id, 'approve_session')}
+            >
+              <CheckCheck size={14} />
+              {t('hitl.approveSession')}
+            </button>
+            <input
+              type="text"
+              className="text-input"
+              style={{ flex: 1, minWidth: 180 }}
+              aria-label={translateLocal('hitl.denyReasonPlaceholder', locale, t)}
+              placeholder={translateLocal('hitl.denyReasonPlaceholder', locale, t)}
+              value={denyReason}
+              disabled={busy}
+              onChange={(e) => setDenyReason(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn danger"
+              disabled={busy}
+              onClick={() => {
+                const reason = denyReason.trim();
+                onResolve(approval.call_id, 'deny', reason || undefined);
+              }}
+            >
+              <X size={14} />
+              {t('hitl.deny')}
+            </button>
+          </div>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            {translateLocal('hitl.shortcutsHint', locale, t)}
+          </span>
         </div>
       )}
     </section>

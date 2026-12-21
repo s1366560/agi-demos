@@ -740,6 +740,7 @@ impl PluginManager {
                 if let Ok(mut guard) = self.packages.write() {
                     guard.insert(manifest.id.clone(), pkg_state);
                 }
+                self.artifact_cache.invalidate_plugin(&manifest.id);
                 let needs_restart = intent.enabled && manifest.assets.patch_file.is_some();
                 if needs_restart {
                     self.record_pending_restart(

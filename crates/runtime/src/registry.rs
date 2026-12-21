@@ -114,7 +114,10 @@ impl<T> Tables<T> {
 }
 
 #[derive(Default)]
-pub(crate) struct Registry<T>(RwLock<Tables<T>>);
+pub(crate) struct Registry<T> {
+    tables: RwLock<Tables<T>>,
+    generation: std::sync::atomic::AtomicU64,
+}
 
 pub(crate) struct Read<'a, T>(RwLockReadGuard<'a, Tables<T>>, bool);
 pub(crate) struct Write<'a, T>(RwLockWriteGuard<'a, Tables<T>>, bool);
@@ -161,26 +164,45 @@ impl<T> DerefMut for Write<'_, T> {
 }
 
 impl<T> Registry<T> {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     pub(crate) fn committed(&self) -> Read<'_, T> {
-        Read(self.0.read().unwrap_or_else(|e| e.into_inner()), false)
+        Read(self.tables.read().unwrap_or_else(|e| e.into_inner()), false)
     }
 
     pub(crate) fn read(&self) -> Result<Read<'_, T>, PoisonError<()>> {
-        let guard = self.0.read().map_err(|_| PoisonError::new(()))?;
+        let guard = self.tables.read().map_err(|_| PoisonError::new(()))?;
         let selected = guard.select();
         Ok(Read(guard, selected))
     }
 
     pub(crate) fn write(&self) -> Result<Write<'_, T>, PoisonError<()>> {
-        let guard = self.0.write().map_err(|_| PoisonError::new(()))?;
+        let guard = self.tables.write().map_err(|_| PoisonError::new(()))?;
         let selected = guard.select();
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(Write(guard, selected))
     }
 
     /// Non-transactional listeners and host-side revocations must survive a
     /// concurrent publication. An edit in the transaction touches only its draft.
     pub(crate) fn edit(&self, f: impl Fn(&mut T)) {
-        if let Ok(mut state) = self.0.write() {
+        if let Ok(mut state) = self.tables.write() {
+            if !state.select() {
+                f(&mut state.active);
+            }
+            if let Some((_, draft)) = &mut state.draft {
+                f(draft);
+            }
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// Edit metadata that does not affect routing topology (e.g. audit log) without
+    /// invalidating cached read-only execution views.
+    pub(crate) fn edit_untracked(&self, f: impl Fn(&mut T)) {
+        if let Ok(mut state) = self.tables.write() {
             if !state.select() {
                 f(&mut state.active);
             }
@@ -190,14 +212,40 @@ impl<T> Registry<T> {
         }
     }
 
+    /// Atomic fallible counterpart to [`Registry::edit`].
+    /// Validates `check` on every target table before mutating any table with `apply`.
+    pub(crate) fn try_edit<E>(
+        &self,
+        poisoned: impl FnOnce() -> E,
+        check: impl Fn(&T) -> Result<(), E>,
+        apply: impl Fn(&mut T),
+    ) -> Result<(), E> {
+        let mut state = self.tables.write().map_err(|_| poisoned())?;
+        let in_tx = state.select();
+        if !in_tx {
+            check(&state.active)?;
+        }
+        if let Some((_, draft)) = &state.draft {
+            check(draft)?;
+        }
+        if !in_tx {
+            apply(&mut state.active);
+        }
+        if let Some((_, draft)) = &mut state.draft {
+            apply(draft);
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
     pub(crate) fn current(&self) -> Option<Arc<Branch>> {
-        let guard = self.0.read().ok()?;
+        let guard = self.tables.read().ok()?;
         let (branch, _) = guard.draft.as_ref()?;
         branch.selected().then(|| Arc::clone(branch))
     }
 
     pub(crate) fn busy(&self) -> bool {
-        self.0.read().map_or(true, |state| {
+        self.tables.read().map_or(true, |state| {
             state.draft.as_ref().is_some_and(|(branch, _)| {
                 branch.enabled.load(Ordering::Acquire) && !state.select()
             })
@@ -209,7 +257,7 @@ impl<T> Registry<T> {
         T: Clone,
     {
         let mut state = self
-            .0
+            .tables
             .write()
             .map_err(|_| crate::RuntimeError::Other("registry poisoned".into()))?;
         if state.draft.is_some() {
@@ -222,7 +270,7 @@ impl<T> Registry<T> {
     }
 
     pub(crate) fn finish(&self, branch: &Arc<Branch>) {
-        let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.tables.write().unwrap_or_else(|e| e.into_inner());
         if !state
             .draft
             .as_ref()
@@ -233,6 +281,7 @@ impl<T> Registry<T> {
         if let Some((_, mut data)) = state.draft.take() {
             if branch.published.load(Ordering::Acquire) {
                 std::mem::swap(&mut state.active, &mut data);
+                self.generation.fetch_add(1, Ordering::Release);
             }
             drop(state);
             drop(data);

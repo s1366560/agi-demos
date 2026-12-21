@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { ArrowDownAZ, ArrowDownWideNarrow, ChevronRight, FileCheck2, FileDiff, FolderOpen, Plus, Search } from 'lucide-react';
 
-import { useI18n } from '@agistack/plugin-ui-sdk';
 import { MathText } from '@agistack/ui-primitives';
 import { useBotPage } from './useBotPage';
 import { FileChanges } from './FileChanges';
+import { useBotI18n } from './i18n';
 import { MaterialEditor, MaterialPreview, materialIcons } from './Materials';
-import { Modal, useCopy } from './shared';
+import { Modal } from './shared';
 import './Library.css';
 
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
@@ -41,15 +41,15 @@ function mergeItems(conversation: string, tasks: BotTask[], materials: BotMateri
     if (doc.conversation_id !== conversation) continue;
     const key = 'doc:' + doc.id;
     if ((items.get(key)?.doc?.version ?? 0) >= doc.version) continue;
-    items.set(key, {key, title: doc.title, excerpt: doc.excerpt, date: doc.created_at, doc});
+    items.set(key, { key, title: doc.title, excerpt: doc.excerpt, date: doc.created_at, doc });
   }
   // File proposals from delegated tasks have their own status. They must not
   // be counted as accepted deliveries from the coordinator.
   for (const task of tasks) {
     if (task.conversation_id !== conversation || task.control || !task.changes?.length) continue;
     const key = 'changes:' + task.task_id;
-    items.set(key, { key, task, changes:true, title:changeLabel + ' · ' + task.objective,
-      excerpt:task.changes.map(file => file.path).join(' · '), date:task.updated_at });
+    items.set(key, { key, task, changes: true, title: changeLabel + ' · ' + task.objective,
+      excerpt: task.changes.map(file => file.path).join(' · '), date: task.updated_at });
   }
   // Only a delivery record proves the coordinator accepted a root result.
   // A completed task may represent a control reply, a child, or onboarding.
@@ -60,15 +60,14 @@ function mergeItems(conversation: string, tasks: BotTask[], materials: BotMateri
       || task?.control || task?.parent_task_id || items.has(key)) continue;
     const excerpt = e.payload.text || e.payload.deliverables.join('\n');
     items.set(key, {
-      key, title:task?.objective || e.payload.objective || excerpt.slice(0,60), excerpt, date:e.created_at, task,
+      key, title: task?.objective || e.payload.objective || excerpt.slice(0, 60), excerpt, date: e.created_at, task,
     });
   }
   return [...items.values()];
 }
 
 export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
-  const copy = useCopy();
-  const { locale } = useI18n();
+  const { bt, locale } = useBotI18n();
   const bot = data.bots.find(b => 'bot:' + b.id === conversation);
   const allowLinks = !!bot?.allow_public_links;
   const query = '?conversation_id=' + encodeURIComponent(conversation);
@@ -80,16 +79,16 @@ export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
   const [alpha, setAlpha] = useState(false);
   const [preview, setPreview] = useState<Result>();
   const [draft, setDraft] = useState<BotMaterialInput>();
-  const changeLabel = copy('文件变更', 'File changes');
+  const changeLabel = bt('bot.files.title');
   const items = mergeItems(conversation, tasks, materials.entries, deliveries.entries, changeLabel);
   const currentChanges = preview?.changes ? items.find(item => item.key === preview.key)?.task : undefined;
   const matches = items.filter(item => (!filter || filter === (item.changes ? 'changes' : item.doc?.kind ?? 'result'))
     && [item.title, item.excerpt, item.doc?.source].join(' ').toLocaleLowerCase().includes(search.toLocaleLowerCase().trim()))
     .sort((a, b) => alpha ? a.title.localeCompare(b.title, locale) : b.date - a.date);
-  const add = copy('添加资料', 'Add material');
+  const add = bt('bot.library.addMaterial');
 
   async function save(input: BotMaterialInput) {
-    const item = await sdk.routes.fetch<BotMaterial>('/materials/save', {method:'POST', body:JSON.stringify(input)});
+    const item = await sdk.routes.fetch<BotMaterial>('/materials/save', { method: 'POST', body: JSON.stringify(input) });
     materials.prepend(item);
     setFilter('');
     setSearch('');
@@ -98,39 +97,39 @@ export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
 
   function edit(result?: Result) {
     setPreview(undefined);
-    setDraft({ conversation_id:conversation, kind:result ? 'page':'file',
-      title:result?.title.slice(0,120) ?? '', content:result?.excerpt ?? '', source:'' });
+    setDraft({ conversation_id: conversation, kind: result ? 'page' : 'file',
+      title: result?.title.slice(0, 120) ?? '', content: result?.excerpt ?? '', source: '' });
   }
 
   return <div className="bot-stack bot-library">
     <div className="bot-row">
       <label className="bot-row bot-search">
-        <Search size={15} /><input type="search" placeholder={copy('搜索已加载的资料', 'Search loaded items')}
+        <Search size={15} /><input type="search" placeholder={bt('bot.library.searchPlaceholder')}
           value={search} onChange={e => setSearch(e.target.value)} />
       </label>
       {bot && <button className="btn icon-only" aria-label={add} title={add} onClick={() => edit()}><Plus size={16} /></button>}
     </div>
     <div className="bot-row">
-      <select className="select-input" value={filter} aria-label={copy('资料类型', 'Type')} onChange={e => setFilter(e.target.value)}>
-        <option value="">{copy('全部', 'All items')}</option>
-        <option value="result">{copy('交付物', 'Results')}</option>
+      <select className="select-input" value={filter} aria-label={bt('bot.library.typeAria')} onChange={e => setFilter(e.target.value)}>
+        <option value="">{bt('bot.library.allItems')}</option>
+        <option value="result">{bt('bot.library.results')}</option>
         <option value="changes">{changeLabel}</option>
         {bot && <>
-          <option value="page">{copy('页面', 'Pages')}</option>
-          <option value="file">{copy('文件', 'Files')}</option>
-          <option value="link">{copy('链接', 'Links')}</option>
+          <option value="page">{bt('bot.library.pages')}</option>
+          <option value="file">{bt('bot.library.files')}</option>
+          <option value="link">{bt('bot.library.links')}</option>
         </>}
       </select>
       <button className="btn ghost sm" aria-pressed={alpha} onClick={() => setAlpha(!alpha)}>
         {alpha ? <ArrowDownAZ size={14} /> : <ArrowDownWideNarrow size={14} />}
-        {alpha ? copy('名称', 'Name') : copy('最近', 'Recent')}
+        {alpha ? bt('bot.library.sortName') : bt('bot.library.sortRecent')}
       </button>
     </div>
     {!matches.length && <div className="bot-empty"><FolderOpen size={22} />
-      {materials.busy || deliveries.busy ? copy('正在加载…', 'Loading…') :
-        items.length ? copy('未找到匹配的资料', 'No matching items') : bot
-          ? copy('添加文件、页面或公开链接，也可以在这里查看交付物。', 'Add files, pages or public links. Results appear here too.')
-          : copy('群组交付物会显示在这里。', 'Group results appear here.')}
+      {materials.busy || deliveries.busy ? bt('bot.common.loading') :
+        items.length ? bt('bot.library.noMatchingItems') : bot
+          ? bt('bot.library.emptyBot')
+          : bt('bot.library.emptyGroup')}
     </div>}
     <div>
       {matches.map(item => {
@@ -145,10 +144,10 @@ export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
     </div>
     {materials.error && <span role="alert">{materials.error}</span>}
     {materials.more && <button className="btn sm" disabled={materials.busy} onClick={materials.next}>
-      {materials.error ? copy('重试加载资料', 'Retry materials') : copy('更多资料', 'More materials')}</button>}
+      {materials.error ? bt('bot.library.retryMaterials') : bt('bot.library.moreMaterials')}</button>}
     {deliveries.error && <span role="alert">{deliveries.error}</span>}
     {deliveries.more && <button className="btn sm" disabled={deliveries.busy} onClick={deliveries.next}>
-      {deliveries.error ? copy('重试加载交付物', 'Retry results') : copy('更多交付物', 'More results')}</button>}
+      {deliveries.error ? bt('bot.library.retryResults') : bt('bot.library.moreResults')}</button>}
     {draft && <MaterialEditor initial={draft} close={() => setDraft(undefined)} allowLinks={allowLinks} save={save} />}
     {preview && (preview.doc
       ? <MaterialPreview item={preview.doc} sdk={sdk} allowLinks={allowLinks} save={save} close={() => setPreview(undefined)} />
@@ -160,9 +159,9 @@ export function Library({ sdk, conversation, data, tasks, inspect }: Props) {
             : <pre className="bot-material-text"><MathText text={preview.excerpt} /></pre>}
         </div>
         <footer className="bot-row">
-          {bot && !preview.changes && <button className="btn sm" onClick={() => edit(preview)}>{copy('另存为页面', 'Save as page')}</button>}
+          {bot && !preview.changes && <button className="btn sm" onClick={() => edit(preview)}>{bt('bot.library.saveAsPage')}</button>}
           {preview.task && <button className="btn sm" onClick={() => { if (preview.task) inspect(preview.task); }}>
-            {copy('查看任务', 'View task')}</button>}
+            {bt('bot.exchange.viewTask')}</button>}
         </footer>
       </Modal>)}
   </div>;

@@ -465,7 +465,7 @@ impl Operations {
         }
         let direct = record.sender.is_none();
         let mut result = self.reconcile(store, record).await?;
-        if direct && result.status == Status::Failed && resume::retryable(&result) {
+        if direct && resume::resumable(&result) {
             let child = resume::successor(&result)?;
             let next = store.lookup(&child).await?;
             let reserved = next
@@ -478,8 +478,13 @@ impl Operations {
                 || (reserved && next.is_some_and(|n| n.receipt.status == Status::Accepted));
             if unstarted && self.checkpoint(&result).await.is_ok() {
                 if let Some(f) = result.failure.as_mut() {
-                    f.actions
-                        .push(agistack_contracts::recovery::RecoveryAction::Resume);
+                    if !f
+                        .actions
+                        .contains(&agistack_contracts::recovery::RecoveryAction::Resume)
+                    {
+                        f.actions
+                            .push(agistack_contracts::recovery::RecoveryAction::Resume);
+                    }
                 }
             }
         }

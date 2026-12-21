@@ -56,7 +56,7 @@ function samePolicy(a: GlobalNetworkPolicyConfigDto, b: GlobalNetworkPolicyConfi
 }
 
 interface Props {
-  registerCloseGuard?: (guard: () => boolean) => () => void;
+  registerCloseGuard?: (guard: () => boolean | string) => () => void;
   onNotify?: (message: string) => void;
 }
 
@@ -110,7 +110,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
 
   useEffect(() => {
     if (!registerCloseGuard) return;
-    return registerCloseGuard(() => !saving && (!dirty || window.confirm(t('settings.network.discard'))));
+    return registerCloseGuard(() => (saving ? false : dirty ? t('settings.network.discard') : true));
   }, [registerCloseGuard, saving, dirty, t]);
 
   const selectMode = (mode: Mode) => {
@@ -259,8 +259,8 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
             gap: 8,
             padding: '10px 12px',
             borderRadius: 8,
-            border: '1px solid var(--danger, #e5484d)',
-            color: 'var(--danger, #e5484d)',
+            border: '1px solid var(--danger-border)',
+            color: 'var(--danger-text)',
             fontSize: 13,
           }}
         >
@@ -285,8 +285,8 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
             gap: 8,
             padding: '8px 12px',
             borderRadius: 8,
-            border: '1px solid var(--ok, #30a46c)',
-            color: 'var(--ok, #30a46c)',
+            border: '1px solid var(--success-border)',
+            color: 'var(--success-text)',
             fontSize: 13,
           }}
         >
@@ -335,8 +335,8 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
                   textAlign: 'left',
                   padding: 12,
                   cursor: canManage ? 'pointer' : 'default',
-                  borderColor: active ? 'var(--accent, #3b82f6)' : undefined,
-                  boxShadow: active ? '0 0 0 1px var(--accent, #3b82f6)' : undefined,
+                  borderColor: active ? 'var(--accent)' : undefined,
+                  boxShadow: active ? '0 0 0 1px var(--accent)' : undefined,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
@@ -470,7 +470,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
               className="settings-row"
               style={{
                 borderTop: '1px solid var(--border-subtle)',
-                color: testResult.allowed ? 'var(--ok, #30a46c)' : 'var(--danger, #e5484d)',
+                color: testResult.allowed ? 'var(--success-text)' : 'var(--danger-text)',
                 fontSize: 12,
               }}
             >

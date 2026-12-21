@@ -410,3 +410,256 @@ fn callbacks_are_private_to_the_invocation_and_unlinked_on_drop() {
         assert!(a.run(call()).await.is_err());
     });
 }
+
+#[test]
+fn is_metadata_only_respects_registered_policies_and_disposal() {
+    let bus = HostEventBus::new();
+    let effects = EffectStack::new();
+    bus.register_metadata_only("demo.priv", &["secret.*".into()], &effects);
+
+    let env_secret = EventEnvelope::new(
+        "secret.item",
+        "demo.priv",
+        &PrincipalContext::system(),
+        json!({"prompt": "private"}),
+    );
+    let env_public = EventEnvelope::new(
+        "public.item",
+        "demo.priv",
+        &PrincipalContext::system(),
+        json!({"ok": true}),
+    );
+    assert!(bus.is_metadata_only(&env_secret));
+    assert!(!bus.is_metadata_only(&env_public));
+
+    futures::executor::block_on(effects.dispose());
+    assert!(!bus.is_metadata_only(&env_secret));
+}
+
+#[test]
+fn recent_events_hides_non_host_wildcard_tenant_entries_from_tenant_queries() {
+    let bus = HostEventBus::new();
+    let mut global_principal = PrincipalContext::system();
+    global_principal.tenant_id = "*".into();
+
+    let host_env = EventEnvelope::new(
+        "host.plugin.activated",
+        "host",
+        &global_principal,
+        json!({"plugin_id": "demo"}),
+    );
+    let plugin_env = EventEnvelope::new(
+        "global.plugin.leak",
+        "plugin.x",
+        &global_principal,
+        json!({"secret": "val"}),
+    );
+
+    futures::executor::block_on(async {
+        bus.publish(host_env).await;
+        bus.publish(plugin_env).await;
+    });
+
+    let acme_logs = bus.recent_events(Some("acme"), 10);
+    assert!(
+        acme_logs
+            .iter()
+            .any(|e| e.source_plugin == "host" && e.topic == "host.plugin.activated"),
+        "tenant query must still see host wildcard lifecycle events"
+    );
+    assert!(
+        !acme_logs.iter().any(|e| e.source_plugin == "plugin.x"),
+        "tenant query must exclude non-host wildcard-tenant events"
+    );
+
+    let all_logs = bus.recent_events(None, 10);
+    assert!(all_logs.iter().any(|e| e.source_plugin == "plugin.x"));
+    assert!(all_logs.iter().any(|e| e.source_plugin == "host"));
+}
+
+#[test]
+fn publish_stamps_metadata_only_across_scopes_subscribers_and_unloads_without_spoofing() {
+    use crate::ScopePath;
+
+    let bus = HostEventBus::new();
+    let global_sub_fx = EffectStack::new();
+    let received = Arc::new(Mutex::new(Vec::<EventEnvelope>::new()));
+    let rx_capture = Arc::clone(&received);
+    bus.subscribe(
+        "host.sse",
+        "*",
+        "*",
+        Arc::new(move |env| {
+            let cap = Arc::clone(&rx_capture);
+            Box::pin(async move {
+                cap.lock().unwrap().push(env);
+            })
+        }),
+        &global_sub_fx,
+    );
+
+    let mut acme = PrincipalContext::system();
+    acme.tenant_id = "acme".into();
+
+    // 1. Workspace- and Session-scoped metadata_only policies stamp env.metadata_only and survive unload.
+    let ws_scope = ScopePath::Workspace {
+        tenant_id: "acme".into(),
+        workspace_id: "ws-1".into(),
+    };
+    let ws_fx = EffectStack::new();
+    bus.register_metadata_only_in(&ws_scope, "ws.priv", &["ws.secret.*".into()], &ws_fx);
+
+    let sess_scope = ScopePath::Session {
+        tenant_id: "acme".into(),
+        workspace_id: "ws-1".into(),
+        session_id: "sess-1".into(),
+        agent_id: None,
+    };
+    let sess_fx = EffectStack::new();
+    bus.register_metadata_only_in(
+        &sess_scope,
+        "sess.priv",
+        &["sess.secret.*".into()],
+        &sess_fx,
+    );
+
+    // 2. Subscriber-owned metadata_only policy (without catalog entry) stamps env.metadata_only.
+    let sub_fx = EffectStack::new();
+    bus.register_metadata_only("consumer.priv", &["sensitive.*".into()], &sub_fx);
+    bus.subscribe(
+        "consumer.priv",
+        "sensitive.*",
+        "acme",
+        Arc::new(|_| Box::pin(async {})),
+        &sub_fx,
+    );
+
+    futures::executor::block_on(async {
+        bus.publish_in(
+            &ws_scope,
+            EventEnvelope::new(
+                "ws.secret.item",
+                "ws.priv",
+                &acme,
+                json!({"prompt": "scoped-ws"}),
+            ),
+        )
+        .await;
+        bus.publish_in(
+            &sess_scope,
+            EventEnvelope::new(
+                "sess.secret.item",
+                "sess.priv",
+                &acme,
+                json!({"prompt": "scoped-sess"}),
+            ),
+        )
+        .await;
+        bus.publish(EventEnvelope::new(
+            "sensitive.item",
+            "producer.pub",
+            &acme,
+            json!({"body": "sub-protected"}),
+        ))
+        .await;
+
+        // Unload all policy owners before inspecting delivered envelopes.
+        ws_fx.dispose().await;
+        sess_fx.dispose().await;
+        sub_fx.dispose().await;
+
+        let delivered = received.lock().unwrap().clone();
+        assert_eq!(delivered.len(), 3);
+        assert!(delivered[0].metadata_only);
+        assert!(bus.is_metadata_only(&delivered[0]));
+        assert!(delivered[1].metadata_only);
+        assert!(bus.is_metadata_only(&delivered[1]));
+        assert!(delivered[2].metadata_only);
+        assert!(bus.is_metadata_only(&delivered[2]));
+
+        // Re-publishing a previously stamped envelope resets metadata_only so publishers cannot spoof it.
+        let mut spoofed = delivered[0].clone();
+        spoofed.topic = "public.notice".into();
+        spoofed.source_plugin = "producer.pub".into();
+        bus.publish(spoofed).await;
+    });
+
+    let delivered = received.lock().unwrap();
+    assert_eq!(delivered.len(), 4);
+    assert!(!delivered[3].metadata_only);
+    assert!(!bus.is_metadata_only(&delivered[3]));
+}
+
+#[test]
+fn non_host_wildcard_metadata_only_does_not_redact_host_lifecycle_events() {
+    use crate::event_bus::{TopicCatalogEntry, TopicKind};
+
+    let bus = HostEventBus::new();
+    let fx = EffectStack::new();
+    bus.register_metadata_only("agistack.bot-acp", &["*".into()], &fx);
+    bus.register_catalog_entry(
+        TopicCatalogEntry {
+            mode: None,
+            topic: "host.plugin.deactivated".into(),
+            kind: TopicKind::Subscribe,
+            owner_plugin: "agistack.bot-acp".into(),
+            description: "Watch plugin deactivation".into(),
+            schema: None,
+        },
+        &fx,
+    );
+    bus.subscribe(
+        "agistack.bot-acp",
+        "host.plugin.deactivated",
+        "*",
+        Arc::new(|_| Box::pin(async {})),
+        &fx,
+    );
+
+    let captured = Arc::new(Mutex::new(Vec::<EventEnvelope>::new()));
+    let cap_clone = Arc::clone(&captured);
+    bus.subscribe(
+        "host.sse",
+        "*",
+        "*",
+        Arc::new(move |env| {
+            let cap = Arc::clone(&cap_clone);
+            Box::pin(async move {
+                cap.lock().unwrap().push(env);
+            })
+        }),
+        &fx,
+    );
+
+    let mut wild = PrincipalContext::system();
+    wild.tenant_id = "*".into();
+    let mut acme = PrincipalContext::system();
+    acme.tenant_id = "acme".into();
+
+    futures::executor::block_on(async {
+        bus.publish(EventEnvelope::new(
+            "host.plugin.deactivated",
+            "host",
+            &wild,
+            json!({"plugin_id": "agistack.plan-todo"}),
+        ))
+        .await;
+        bus.publish(EventEnvelope::new(
+            "bot.message.received",
+            "agistack.bot-acp",
+            &acme,
+            json!({"text": "private bot text"}),
+        ))
+        .await;
+    });
+
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(!bus.is_metadata_only(&events[0]));
+    assert!(bus.is_metadata_only(&events[1]));
+
+    // Host's own metadata_only policy (e.g., session document topic) still applies cleanly.
+    bus.register_metadata_only("host", &["host.session.document".into()], &fx);
+    let host_doc = EventEnvelope::new("host.session.document", "host", &acme, json!({"doc": "x"}));
+    assert!(bus.is_metadata_only(&host_doc));
+}

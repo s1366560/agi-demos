@@ -393,8 +393,7 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       if (path === '/test') return new Promise(r => { probe = r; });
       throw new Error('Unexpected route');
     });
-    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
-    let guard!: () => boolean;
+    let guard!: () => boolean | string;
     render(<LlmModelsSettingsPanel sdk={createMockSdk(mock)} section={llmSettingsSection}
       onRefreshAssembly={vi.fn()} onSave={vi.fn()} registerCloseGuard={fn => {guard=fn; return () => {};}}/>);
     const configured = await screen.findByTestId('llm-provider-item-anthropic');
@@ -402,13 +401,17 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     expect(mock.mock.calls.filter(([p]) => p.startsWith('/catalog/providers/'))).toHaveLength(0);
     fireEvent.click(configured);
     fireEvent.change(screen.getByTestId('llm-api-key-input'), {target:{value:'transient'}});
-    expect(guard()).toBe(false);
+    expect(typeof guard()).toBe('string');
     fireEvent.click(screen.getByTestId('llm-test-btn'));
     const choose = () => fireEvent.change(screen.getByTestId('llm-provider-select'), {target:{value:'openrouter'}});
     choose();
+    const cancelDlg = screen.getByRole('dialog');
+    fireEvent.click(Array.from(cancelDlg.querySelectorAll('button'))[0]);
     expect(screen.getByTestId('llm-api-key-input')).toHaveValue('transient');
-    confirm.mockReturnValue(true);
     choose();
+    const confirmDlg = screen.getByRole('dialog');
+    const confirmBtns = Array.from(confirmDlg.querySelectorAll('button'));
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
     await screen.findByTestId('llm-model-row-anthropic/claude-sonnet-4.6');
     await act(async () => {
       older(anthropicDetail);
@@ -515,7 +518,6 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
   });
 
   it('requires a key for a different endpoint and does not forward a typed key there without consent', async () => {
-    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
     const sends = vi.fn();
     const sdk = createMockSdk(async path => {
       if (path === '/status') return {can_configure:true};
@@ -541,18 +543,24 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     expect(save).toBeEnabled();
     fireEvent.change(url,{target:{value:'https://second.example.org/v1'}});
     fireEvent.click(screen.getByTestId('llm-test-btn'));
+    const testDlg = screen.getByRole('dialog');
+    expect(testDlg.textContent).toContain('https://second.example.org');
+    expect(testDlg.textContent).not.toContain('ephemeral');
+    fireEvent.click(Array.from(testDlg.querySelectorAll('button'))[0]);
     fireEvent.click(save);
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(confirm.mock.calls[0][0]).toContain('https://second.example.org');
-    expect(confirm.mock.calls[0][0]).not.toContain('ephemeral');
+    const saveCancelDlg = screen.getByRole('dialog');
+    expect(saveCancelDlg.textContent).toContain('https://second.example.org');
+    expect(saveCancelDlg.textContent).not.toContain('ephemeral');
+    fireEvent.click(Array.from(saveCancelDlg.querySelectorAll('button'))[0]);
     expect(sends).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
     fireEvent.click(save);
+    const saveConfirmDlg = screen.getByRole('dialog');
+    const saveBtns = Array.from(saveConfirmDlg.querySelectorAll('button'));
+    fireEvent.click(saveBtns[saveBtns.length - 1]);
     await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith('/configure'));
   });
 
   it('can revoke an active compatible gateway key even without a catalog entry', async () => {
-    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
     const remove = vi.fn();
     const sdk = createMockSdk(async (path, init) => {
       if (path === '/status') return {can_configure:true, configured_providers:['openai_compatible']};
@@ -570,16 +578,19 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
     fireEvent.click(await screen.findByTestId('llm-provider-item-openai_compatible'));
     const forget = screen.getByTestId('llm-remove-key-btn');
     fireEvent.click(forget);
-    expect(confirm.mock.calls[0][0]).toContain('all saved keys');
+    const cancelDlg = screen.getByRole('dialog');
+    expect(cancelDlg.textContent).toContain('all saved keys');
+    fireEvent.click(Array.from(cancelDlg.querySelectorAll('button'))[0]);
     expect(remove).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
     fireEvent.click(forget);
+    const confirmDlg = screen.getByRole('dialog');
+    const btns = Array.from(confirmDlg.querySelectorAll('button'));
+    fireEvent.click(btns[btns.length - 1]);
     await waitFor(() => expect(remove).toHaveBeenCalledOnce());
   });
 
   it.each(['anthropic', 'openai_compatible'])(
     'can remove a custom key for inactive %s without treating it as a default endpoint key', async id => {
-      vi.spyOn(window, 'confirm').mockReturnValue(true);
       const remove = vi.fn();
       const sdk = createMockSdk(async (path, init) => {
         if (path === '/status') return {
@@ -600,6 +611,9 @@ describe('LlmModelsSettingsPanel (models.dev zero-friction API key setup)', () =
       expect(screen.getByTestId('llm-api-key-input')).not.toHaveAttribute('placeholder', 'Saved in Vault');
       expect(screen.getByTestId('llm-save-use-btn')).toBeDisabled();
       fireEvent.click(screen.getByTestId('llm-remove-key-btn'));
+      const dlg = screen.getByRole('dialog');
+      const btns = Array.from(dlg.querySelectorAll('button'));
+      fireEvent.click(btns[btns.length - 1]);
       await waitFor(() => expect(row).not.toBeInTheDocument());
       expect(remove).toHaveBeenCalledOnce();
     },

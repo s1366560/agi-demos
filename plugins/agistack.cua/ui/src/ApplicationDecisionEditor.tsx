@@ -1,14 +1,18 @@
 import { useState } from 'react';
+import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { CuaApplicationDecision } from '@agistack/cua-contracts/generated/CuaApplicationDecision';
 import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
+import { translateCua, type CuaI18nKey } from './locale';
 
 type Props = {
-  zh: boolean;
+  locale: string;
   busy: boolean;
   onDecision: (request: CuaApplicationDecisionRequest) => Promise<void>;
 };
 
-export function ApplicationDecisionEditor({ zh, busy, onDecision }: Props) {
+export function ApplicationDecisionEditor({ locale, busy, onDecision }: Props) {
+  const { t } = useI18n();
+  const tr = (key: CuaI18nKey) => translateCua(key, locale, t);
   const [id, setId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const disabled = busy || !id.trim();
@@ -26,14 +30,10 @@ export function ApplicationDecisionEditor({ zh, busy, onDecision }: Props) {
 
   return (
     <div className="cua-decision-editor">
-      <p className="cua-muted">
-        {zh
-          ? '从 cua.listApps() 复制完整的应用 ID。此决定适用于本机所有会话，直到你将其移除或更改。允许后，模型可读取并操作该应用。'
-          : 'Copy the exact ID from cua.listApps(). Your decision applies to all sessions on this desktop until changed or removed. Allowing an app lets the model read and control it.'}
-      </p>
+      <p className="cua-muted">{tr('cua.decisionHint')}</p>
       <div className="cua-decision-actions">
         <label>
-          {zh ? '应用 ID' : 'Bundle ID'}
+          {tr('cua.bundleIdLabel')}
           <input
             type="text"
             autoComplete="off"
@@ -49,10 +49,10 @@ export function ApplicationDecisionEditor({ zh, busy, onDecision }: Props) {
           />
         </label>
         <button type="button" disabled={disabled} onClick={() => void save('always_allow')}>
-          {zh ? '始终允许' : 'Always allow'}
+          {tr('cua.alwaysAllow')}
         </button>
         <button type="button" disabled={disabled} onClick={() => void save('always_deny')}>
-          {zh ? '始终拒绝' : 'Always deny'}
+          {tr('cua.alwaysDeny')}
         </button>
       </div>
       {error && <div role="alert" className="cua-error-banner">{error}</div>}

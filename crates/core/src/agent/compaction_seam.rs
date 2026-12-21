@@ -131,13 +131,12 @@ impl SyncedSessionJournal {
 
     pub async fn flush_pending(&self, session: &SessionLog) -> CoreResult<usize> {
         let already = self.persisted_len.load(Ordering::SeqCst);
-        let events = session.events();
-        if already < events.len() {
-            self.store
-                .append_events(session.id(), &events[already..])
-                .await?;
-            self.persisted_len.store(events.len(), Ordering::SeqCst);
-            Ok(events.len() - already)
+        let total = session.event_count();
+        if already < total {
+            let delta: Vec<_> = session.iter_events_from(already).cloned().collect();
+            self.store.append_events(session.id(), &delta).await?;
+            self.persisted_len.store(total, Ordering::SeqCst);
+            Ok(total - already)
         } else {
             Ok(0)
         }
@@ -254,7 +253,7 @@ impl CompactionSeam {
                 // `compact_balanced_region` persists `CompactionStart` (and `CompactionEnd`
                 // on summarizer failure) directly to `store` and mutates `session` before
                 // returning `Err`. Skipping this advance causes downstream sequence drift.
-                journal.advance_to(session.events().len());
+                journal.advance_to(session.event_count());
                 let outcome = outcome_res?;
                 stage2_outcome = Some(outcome);
             }
@@ -367,7 +366,7 @@ impl CompactionSeam {
                             },
                         )
                         .await;
-                        journal.advance_to(session.events().len());
+                        journal.advance_to(session.event_count());
                         if let Some(receipt) = receipt_res? {
                             active_seq = receipt.replacement_seq;
                             spilled_tool_results += receipt.spilled_blocks.len();
@@ -402,7 +401,7 @@ impl CompactionSeam {
                         },
                     )
                     .await;
-                    journal.advance_to(session.events().len());
+                    journal.advance_to(session.event_count());
                     if offload_res?.is_some() {
                         offloaded_images += image_indexes.len();
                     }

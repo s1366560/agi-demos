@@ -250,6 +250,17 @@ impl HarnessRuntime {
         child_id: &str,
         expected_tenant: &str,
     ) -> CoreResult<SessionLog> {
+        self.fork_session_at_for_tenant(parent_id, child_id, None, expected_tenant)
+            .await
+    }
+
+    pub async fn fork_session_at_for_tenant(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        boundary_seq: Option<u64>,
+        expected_tenant: &str,
+    ) -> CoreResult<SessionLog> {
         if parent_id == child_id || self.persistence.read_header(child_id).await?.is_some() {
             return Err(CoreError::Storage(format!(
                 "session_id '{child_id}' already exists"
@@ -265,7 +276,7 @@ impl HarnessRuntime {
             (p, c)
         };
         let res = self
-            .fork_session_at_inner(parent_id, child_id, None, Some(expected_tenant))
+            .fork_session_at_inner(parent_id, child_id, boundary_seq, Some(expected_tenant))
             .await;
         if res.is_err() {
             if self

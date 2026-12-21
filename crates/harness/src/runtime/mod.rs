@@ -17,6 +17,7 @@ pub mod dispatch;
 mod checkpoint;
 pub use checkpoint::{InputFence, ResumeCheckpoint};
 
+mod durable_hitl;
 pub mod durable_inbox;
 pub mod lease_fence;
 pub mod live_input;
@@ -30,6 +31,8 @@ pub mod step_hooks;
 pub mod subagent_coordinator;
 mod subagent_queries;
 mod subagent_storage;
+mod sweeper;
+pub use sweeper::IdleSweepReport;
 pub mod turn_executor;
 mod turn_flush;
 mod upgrade;
@@ -145,6 +148,10 @@ impl HarnessRuntime {
             config.max_subagent_depth,
         ));
 
+        let inline_park_timeout = config
+            .approval_inline_park_timeout_ms
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis);
         let mut base_pipeline = ToolExecutionPipeline::new(SpillPolicyConfig::default());
         attach_guardrails(
             &mut base_pipeline,
@@ -158,6 +165,7 @@ impl HarnessRuntime {
                 persistence: Arc::clone(&persistence),
                 actors: Arc::clone(&actors),
                 events_tx: events_tx.clone(),
+                inline_park_timeout,
             },
         );
 
@@ -219,6 +227,11 @@ impl HarnessRuntime {
     /// Attach the Host's [`HostEventBus`] for dynamic per-step tool discovery,
     /// `tools.pipeline` guards, `prompt.assemble` sections, and `agent.pre_step` admission.
     pub fn with_event_bus(mut self, bus: HostEventBus) -> Self {
+        let inline_park_timeout = self
+            .config
+            .approval_inline_park_timeout_ms
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis);
         let mut next = ToolExecutionPipeline::new(SpillPolicyConfig::default());
         attach_guardrails(
             &mut next,
@@ -232,6 +245,7 @@ impl HarnessRuntime {
                 persistence: Arc::clone(&self.persistence),
                 actors: Arc::clone(&self.actors),
                 events_tx: self.events_tx.clone(),
+                inline_park_timeout,
             },
         );
         self.pipeline = Arc::new(next);
@@ -303,6 +317,11 @@ impl HarnessRuntime {
     }
 
     pub fn with_pipeline(mut self, pipeline: Arc<ToolExecutionPipeline>) -> Self {
+        let inline_park_timeout = self
+            .config
+            .approval_inline_park_timeout_ms
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis);
         let mut next = (*pipeline).clone();
         attach_guardrails(
             &mut next,
@@ -316,6 +335,7 @@ impl HarnessRuntime {
                 persistence: Arc::clone(&self.persistence),
                 actors: Arc::clone(&self.actors),
                 events_tx: self.events_tx.clone(),
+                inline_park_timeout,
             },
         );
         self.pipeline = Arc::new(next);
@@ -635,6 +655,7 @@ struct GuardrailDeps {
     persistence: Arc<dyn SessionPersistencePort>,
     actors: Arc<SessionActorRegistry>,
     events_tx: broadcast::Sender<HarnessEvent>,
+    inline_park_timeout: Option<Duration>,
 }
 
 fn attach_guardrails(pipeline: &mut ToolExecutionPipeline, deps: GuardrailDeps) {
@@ -663,7 +684,8 @@ fn attach_guardrails(pipeline: &mut ToolExecutionPipeline, deps: GuardrailDeps) 
     });
     pipeline.set_approval_port(Arc::new(
         ApprovalBroker::new(deps.approvals, deps.persistence, Some(notifier))
-            .with_actors(broker_actors),
+            .with_actors(broker_actors)
+            .with_inline_park_timeout(deps.inline_park_timeout),
     ));
 }
 

@@ -35,3 +35,14 @@ export const zhCN: Record<keyof typeof en, string> = {
   'rightbar.plan.rejected': '已退回',
   'rightbar.plan.revisionNote': '请完善这份计划。',
 };
+
+export type PlanMessageKey = keyof typeof en;
+
+const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  en,
+  'zh-CN': zhCN,
+};
+
+export function lookupPlanMessage(locale: string, key: PlanMessageKey): string {
+  return DICTIONARIES[locale]?.[key] ?? en[key] ?? key;
+}

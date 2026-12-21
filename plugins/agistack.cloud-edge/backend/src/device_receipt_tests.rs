@@ -1,7 +1,16 @@
 use super::*;
+use agistack_cloud_edge_contracts::{DeviceTunnelFrame, ExecutionTarget};
+use agistack_net_guard::NetGuardPolicy;
 use agistack_plugin_sdk::native::{PluginManifestV2, ZeroPrivilegePlugin};
 use agistack_runtime::HostKernel;
 use async_trait::async_trait;
+use tokio::sync::mpsc;
+
+fn test_loopback_policy() -> NetGuardPolicy {
+    NetGuardPolicy::unrestricted()
+        .with_follow_redirects(false)
+        .with_allow_system_proxy(false)
+}
 
 #[derive(Default)]
 struct Capture(std::sync::OnceLock<ScopedHostApi>);
@@ -145,8 +154,8 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
         .await
         .unwrap();
     let host = probe.0.get().unwrap();
-    let mut client = CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap();
-    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
+    let client = CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap();
+    client.set_test_net_policy(Some(test_loopback_policy()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     *client.binding.write().unwrap() = Some(CloudBinding {
         cloud_url: format!("http://{}", listener.local_addr().unwrap()),
@@ -156,6 +165,10 @@ async fn lost_device_post_response_reconciles_by_get_without_posting_again() {
         tenant_id: Some("tenant".into()),
         user_id: "alice".into(),
         owner: ("default".into(), "local-owner".into()),
+        owner_role: "owner".into(),
+        owner_permissions: Default::default(),
+        device_token_key_id: None,
+        auth_required: false,
     });
     let mut outsider = PrincipalContext::local_desktop();
     outsider.user_id = "other".into();
@@ -247,9 +260,8 @@ async fn device_cancel_uses_the_original_task_and_waits_for_terminal_confirmatio
         .mount_plugin(probe.clone(), None, None)
         .await
         .unwrap();
-    let mut client =
-        CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
-    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
+    let client = CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
+    client.set_test_net_policy(Some(test_loopback_policy()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     *client.binding.write().unwrap() = Some(CloudBinding {
         cloud_url: format!("http://{}", listener.local_addr().unwrap()),
@@ -259,6 +271,10 @@ async fn device_cancel_uses_the_original_task_and_waits_for_terminal_confirmatio
         tenant_id: Some("tenant".into()),
         user_id: "alice".into(),
         owner: ("default".into(), "local-owner".into()),
+        owner_role: "owner".into(),
+        owner_permissions: Default::default(),
+        device_token_key_id: None,
+        auth_required: false,
     });
     let server = tokio::spawn(async move {
         let id = "ctask-1234567890abcdef1234567890abcdef";
@@ -328,7 +344,9 @@ async fn cloud_turn_queries_lost_receipt_without_promoting_acceptance_to_complet
         .unwrap();
     let mut client =
         CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
-    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
+    client.set_test_net_policy(Some(test_loopback_policy()));
+    // This legacy raw TCP mock speaks sequential HTTP-only (/sessions -> /operations) without WS.
+    client.cloud_ws_bridge_enabled = false;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     *client.binding.write().unwrap() = Some(CloudBinding {
         cloud_url: format!("http://{}", listener.local_addr().unwrap()),
@@ -338,6 +356,10 @@ async fn cloud_turn_queries_lost_receipt_without_promoting_acceptance_to_complet
         tenant_id: Some("tenant".into()),
         user_id: "alice".into(),
         owner: ("default".into(), "local-owner".into()),
+        owner_role: "owner".into(),
+        owner_permissions: Default::default(),
+        device_token_key_id: None,
+        auth_required: false,
     });
     let server = tokio::spawn(async move {
         let mut ids = Vec::new();

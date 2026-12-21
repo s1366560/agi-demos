@@ -22,6 +22,8 @@ struct Entry {
     pending: Option<i64>,
     #[serde(default)]
     probe_at: Option<i64>,
+    #[serde(default)]
+    attempts: u32,
 }
 
 impl Entry {
@@ -52,6 +54,7 @@ impl State {
         record.next_fire_at_ms = crate::service::next_after_occurrence(&record.spec, now)?;
         entry.pending = Some(due);
         entry.probe_at = Some(now.saturating_add(30_000));
+        entry.attempts = 0;
         record.active = record.next_fire_at_ms.is_some();
         Some(entry.clone())
     }
@@ -204,6 +207,7 @@ pub(super) async fn create(
         session_identity,
         pending: None,
         probe_at: None,
+        attempts: 0,
     };
     change(j, p, |state| {
         state.entries.insert(schedule.id.clone(), entry.clone());
@@ -303,6 +307,12 @@ pub(super) async fn list(
     Ok(result)
 }
 
+const MAX_SHARED_PROBE_ATTEMPTS: u32 = 12;
+
+fn shared_probe_backoff_ms(attempt: u32) -> i64 {
+    (30_000i64 << attempt.min(4)).min(300_000)
+}
+
 async fn fire(
     host: ScopedHostApi,
     j: ScopedJournal,
@@ -313,19 +323,44 @@ async fn fire(
     let id = &entry.schedule.id;
     if let Some(due) = entry.pending {
         // A lost reply is not permission to redispatch. Elect one observer
-        // each interval, even when multiple hosts see the same pending row.
-        if change(&j, &p, |state| {
+        // each interval with exponential backoff and a dead-letter ceiling.
+        let probe_state = change(&j, &p, |state| {
             let row = state.entries.get_mut(id)?;
             if row.pending != Some(due) || row.due()? > now {
                 return None;
             }
-            row.probe_at = Some(now.saturating_add(30_000));
-            Some(())
+            if row.attempts >= MAX_SHARED_PROBE_ATTEMPTS {
+                row.pending = None;
+                row.probe_at = None;
+                row.attempts = 0;
+                return Some(true);
+            }
+            let delay = shared_probe_backoff_ms(row.attempts);
+            row.attempts = row.attempts.saturating_add(1);
+            row.probe_at = Some(now.saturating_add(delay));
+            Some(false)
         })
-        .await?
-        .is_none()
-        {
-            return Ok(());
+        .await?;
+        match probe_state {
+            None => return Ok(()),
+            Some(true) => {
+                let _ = host
+                    .events_publish(
+                        &p,
+                        TOPIC_SCHEDULE_FIRED,
+                        json!({
+                            "schedule_id": id,
+                            "session_id": entry.session_id,
+                            "title": entry.schedule.title,
+                            "due_ms": due,
+                            "confirmed": false,
+                            "dead_letter": true,
+                        }),
+                    )
+                    .await;
+                return Ok(());
+            }
+            Some(false) => {}
         }
         let response=host.events_request_to(&p,AGENT_RUNTIME_PLUGIN_ID,TOPIC_AGENT_CMD_AUTHORIZE,json!({
             "session_id":entry.session_id,"expected_session_identity":entry.session_identity,
@@ -500,6 +535,7 @@ pub(super) async fn claim_reviewed(
         session_identity,
         pending: None,
         probe_at: None,
+        attempts: 0,
     };
     let row = change(j, &p, |s| {
         Some(

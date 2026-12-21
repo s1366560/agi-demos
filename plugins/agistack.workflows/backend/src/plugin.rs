@@ -465,11 +465,14 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 }),
             )?;
         }
+        let tracker = crate::plugin_runs::ActiveRunTracker::default();
+        crate::plugin_runs::register_run_routes(host, self.service.clone(), tracker.clone())?;
         {
             let svc = self.service.clone();
             let host_c = host.clone();
             let access = self.access.clone();
             let documents = self.documents.clone();
+            let tracker_c = tracker.clone();
             let durable = host
                 .journal("agistack.workflows:write")
                 .is_ok_and(|j| j.shared_scheduling());
@@ -481,8 +484,11 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                     let access = access.clone();
                     let h = host_c.clone();
                     let documents = documents.clone();
+                    let tracker = tracker_c.clone();
                     async move {
                         let id = req.param("id").unwrap_or("").to_string();
+                        let background =
+                            matches!(req.query_param("background"), Some("1" | "true" | "yes"));
                         let body: RunWorkflowRequest = match req.json_body_or_default() {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
@@ -530,6 +536,32 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Err(resp) => return resp,
                         };
                         let decision = body.decision.is_some() || resume_id.is_some();
+                        if background
+                            && !decision
+                            && !exec.host.has_stream_policy()
+                            && body.input.is_none()
+                        {
+                            let tracking_id =
+                                format!("bg-{}-{}", id, uuid::Uuid::new_v4().simple());
+                            let tid_inner = tracking_id.clone();
+                            let sid_resp = sid.clone();
+                            let id_resp = id.clone();
+                            let tracker_done = tracker.clone();
+                            let join = tokio::spawn(async move {
+                                let _ = s
+                                    .run_as(&id, &sid, &roots, exec.identity(), None, &exec)
+                                    .await;
+                                tracker_done.remove(&tid_inner);
+                            });
+                            tracker.register(tracking_id.clone(), join.abort_handle());
+                            return PluginHttpResponse::ok_json(&json!({
+                                "run_id": tracking_id,
+                                "workflow_id": id_resp,
+                                "session_id": sid_resp,
+                                "status": "running",
+                                "steps": [],
+                            }));
+                        }
                         let result = if exec.host.has_stream_policy() {
                             let Ok(_admission) = (!decision)
                                 .then(|| exec.host.admit_policy_run())

@@ -188,6 +188,21 @@ impl SessionLog {
         self.events.iter()
     }
 
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn last_event(&self) -> Option<&SessionEventEnvelope> {
+        self.events.last()
+    }
+
+    pub fn iter_events_from(
+        &self,
+        start_index: usize,
+    ) -> impl Iterator<Item = &SessionEventEnvelope> + '_ {
+        self.events.iter_from(start_index)
+    }
+
     pub fn event(&self, seq: SessionSeq) -> Option<&SessionEventEnvelope> {
         usize::try_from(seq)
             .ok()

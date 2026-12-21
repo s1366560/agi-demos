@@ -417,5 +417,131 @@ async fn bound_http_dispatch_rejects_cross_tenant_reentry() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn admin_reclaim_unblocks_parallel_upgrade_and_enforces_superadmin_rbac() {
+    let (state, dir) = make_api_state("cloud", true);
+    let member_jwt = session(&state);
+    let tenant_id = state.identity.list_tenants().unwrap()[0].id.clone();
+    let (sa_user, _) = state
+        .identity
+        .create_user(
+            "reclaim-sa@test",
+            "Reclaim SA",
+            "Passw0rd!123",
+            &tenant_id,
+            agistack_vault_auth::TenantRole::Superadmin,
+        )
+        .unwrap();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let sa_claims = agistack_vault_auth::AuthClaims {
+        user_id: sa_user.id.clone(),
+        tenant_id,
+        email: sa_user.email.clone(),
+        role: agistack_vault_auth::TenantRole::Superadmin,
+        session_id: format!("sa-reclaim-{}", uuid::Uuid::new_v4()),
+        issued_at_secs: now_secs,
+        expires_at_secs: now_secs + 3_600,
+    };
+    let sa_jwt = format!(
+        "Bearer {}",
+        agistack_vault_auth::sign_session_token(&sa_claims, &state.jwt_secret).unwrap()
+    );
+
+    let app = build_router(state.clone(), None);
+    // Install 1.0.0 and acquire a lease.
+    publish(&state, &dir, PANEL, "v1", &[], true).await;
+    let (_lease, _ticket) = open(&app, &member_jwt, "tab-1").await;
+
+    // Upgrade to v2 (same version label diff -> new sha256) moves v1 to previous; v3 is blocked!
+    publish(&state, &dir, PANEL, "v2", &[], true).await;
+    let v3_dir = stage_package(&dir, PANEL, "v3", &[], true);
+    let v3_pkg = dir.join("v3.agipkg");
+    let blocked = submit(&state, &v3_dir, &v3_pkg, &dir.join("ui.key")).await;
+    assert_eq!(blocked.status, PluginTaskStatus::Failed);
+
+    // Regular member is forbidden from reclaiming leases (403).
+    let denied = manage(
+        &app,
+        &member_jwt,
+        "POST",
+        "/reclaim",
+        json!({ "plugin_id": PANEL, "idle_ms": 0 }),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    // Superadmin reclaims idle lease -> 200 with reclaimed_idle == 1, remaining == 0.
+    let ok = manage(
+        &app,
+        &sa_jwt,
+        "POST",
+        "/reclaim",
+        json!({ "plugin_id": PANEL, "idle_ms": 0 }),
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let report = parse(ok).await;
+    assert_eq!(report["reclaimed_idle"], 1);
+    assert_eq!(report["remaining"], 0);
+
+    // Now v3 upgrade succeeds cleanly.
+    let unblocked = submit(&state, &v3_dir, &v3_pkg, &dir.join("ui.key")).await;
+    assert_eq!(unblocked.status, PluginTaskStatus::Done, "{unblocked:?}");
+
+    state.kernel.dispose().await;
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn renew_batch_renews_valid_and_reports_missing_leases_with_cookies() {
+    let (state, dir) = make_api_state("cloud", true);
+    let jwt = session(&state);
+    let app = build_router(state.clone(), None);
+    publish(&state, &dir, PANEL, "v1", &[], true).await;
+    let (lease_a, _) = open(&app, &jwt, "tab-a").await;
+    let (lease_b, _) = open(&app, &jwt, "tab-b").await;
+    let id_a = lease_a["lease_id"].as_str().unwrap().to_string();
+    let id_b = lease_b["lease_id"].as_str().unwrap().to_string();
+
+    let empty = manage(
+        &app,
+        &jwt,
+        "POST",
+        "/renew-batch",
+        json!({ "lease_ids": [] }),
+    )
+    .await;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
+    let resp = manage(
+        &app,
+        &jwt,
+        "POST",
+        "/renew-batch",
+        json!({ "lease_ids": [id_a, id_b, id_a, "missing-lease"] }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let set_cookies: Vec<_> = resp.headers().get_all(header::SET_COOKIE).iter().collect();
+    assert_eq!(set_cookies.len(), 2);
+    let body = parse(resp).await;
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["lease_id"], id_a);
+    assert_eq!(results[0]["status"], 200);
+    assert_eq!(results[0]["lease"]["lease_id"], id_a);
+    assert_eq!(results[1]["lease_id"], id_b);
+    assert_eq!(results[1]["status"], 200);
+    assert_eq!(results[2]["lease_id"], "missing-lease");
+    assert_eq!(results[2]["status"], 404);
+    assert!(results[2]["lease"].is_null());
+
+    state.kernel.dispose().await;
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[path = "client_lease_scope_tests.rs"]
 mod scopes;

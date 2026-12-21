@@ -34,7 +34,7 @@ import { TurnErrorNotice } from './TurnErrorNotice';
 
 import type { LlmNetworkErrorDto } from '@agistack/plugin-contracts/generated/LlmNetworkErrorDto';
 import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
-import type { I18nKey } from '../locale';
+import { translateLocal, type I18nKey } from '../locale';
 import type {
   ProcessCategory,
   TimelineBodyItem,
@@ -665,8 +665,7 @@ function TimelineTurnViewImpl({
       {turn.uncertainTool && (
         <div className="turn-terminal-notice warn" role="status">
           <AlertTriangle size={14} />
-          {locale === 'zh-CN' ? '工具执行结果待核实。请对照执行记录及实际文件或外部服务状态，避免重复操作。'
-            : 'Tool outcome unconfirmed. Check the execution record and the affected files or service before acting again.'}
+          {translateLocal('timeline.uncertainTool', locale, t)}
           {toolReview}
         </div>
       )}

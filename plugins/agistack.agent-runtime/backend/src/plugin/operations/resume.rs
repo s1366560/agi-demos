@@ -15,8 +15,18 @@ pub(super) fn retryable(r: &OperationReceipt) -> bool {
                     | "STREAM_IDLE_TIMEOUT"
                     | "STREAM_INTERRUPTED"
                     | "PARTIAL_RESPONSE"
+                    | "RATE_LIMITED"
+                    | "PROVIDER_FAILURE"
             )
     })
+}
+
+pub(super) fn resumable(r: &OperationReceipt) -> bool {
+    (r.status == Status::Failed && retryable(r))
+        || (r.status == Status::Unknown
+            && r.failure
+                .as_ref()
+                .is_some_and(|f| f.code == "OPERATION_UNCONFIRMED"))
 }
 
 fn successor_at(id: &str, revision: u64) -> String {
@@ -44,16 +54,25 @@ impl Operations {
             .load_session(sid)
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
-        let Some(Event::TurnEnd {
-            turn,
-            reason: TurnEndReason::Error,
-        }) = log.events().last().map(|e| &e.payload)
-        else {
-            return Err(stale());
+        let last_error_turn = match log.last_event().map(|e| &e.payload) {
+            Some(Event::TurnEnd {
+                turn,
+                reason: TurnEndReason::Error,
+            }) => Some(*turn),
+            _ => None,
         };
+        let is_crash_unknown = r.status == Status::Unknown
+            && r.failure
+                .as_ref()
+                .is_some_and(|f| f.code == "OPERATION_UNCONFIRMED");
+        if last_error_turn.is_none() && !is_crash_unknown {
+            return Err(stale());
+        }
         let mut pending = BTreeSet::new();
-        let mut bound = false;
+        let mut bound_turn: Option<u32> = None;
+        let mut saw_turn_end_for_bound = false;
         let mut failed = None;
+        let mut last_completed_step = 0u32;
         for e in log.iter_events() {
             match &e.payload {
                 Event::PluginCustom {
@@ -63,7 +82,21 @@ impl Operations {
                 } if plugin_id == "agistack.agent-runtime"
                     && event_type == "operation.bound.v1" =>
                 {
-                    bound = payload["message"] == parent_message && payload["turn"] == *turn;
+                    if payload["message"] == parent_message {
+                        bound_turn = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+                        saw_turn_end_for_bound = false;
+                        failed = None;
+                        last_completed_step = 0;
+                    } else if bound_turn.is_some() {
+                        // A later operation was bound after ours; this checkpoint is stale.
+                        return Err(stale());
+                    }
+                }
+                Event::TurnEnd { turn, .. } if bound_turn == Some(*turn) => {
+                    saw_turn_end_for_bound = true;
+                }
+                Event::TurnStart { turn } if bound_turn.is_some_and(|bt| *turn > bt) => {
+                    return Err(stale());
                 }
                 Event::ToolCall { call_id, .. } => {
                     pending.insert(call_id);
@@ -79,7 +112,7 @@ impl Operations {
                     step,
                     failure_code,
                     ..
-                } if t == turn => {
+                } if bound_turn == Some(*t) => {
                     failed =
                         if failure_code.as_deref() == r.failure.as_ref().map(|f| f.code.as_str()) {
                             Some(*step)
@@ -89,21 +122,37 @@ impl Operations {
                 }
                 Event::AssistantMessage {
                     turn: t,
+                    step,
                     interrupted: false,
                     ..
-                } if t == turn => failed = None,
+                } if bound_turn == Some(*t) => {
+                    failed = None;
+                    last_completed_step = last_completed_step.max(*step);
+                }
                 _ => {}
             }
         }
-        if !bound || !pending.is_empty() {
+        let turn = bound_turn.ok_or_else(stale)?;
+        if !pending.is_empty() {
             return Err(stale());
         }
+        let step = if let Some(err_turn) = last_error_turn {
+            if err_turn != turn {
+                return Err(stale());
+            }
+            failed.ok_or_else(stale)?
+        } else {
+            if saw_turn_end_for_bound {
+                return Err(stale());
+            }
+            last_completed_step.saturating_add(1).max(1)
+        };
         Ok(ResumeCheckpoint {
             upgrade: None,
             parent_message,
             tail: log.next_seq(),
-            turn: *turn,
-            step: failed.ok_or_else(stale)?,
+            turn,
+            step,
             revision: r.revision.ok_or_else(stale)?,
         })
     }
@@ -138,7 +187,7 @@ impl Operations {
         store.host.require_capability(&session_owner, "llm:use")?;
         let preset = parent.preset.clone();
         let r = self.reconcile(store, parent).await?;
-        if r.status != Status::Failed || !retryable(&r) || !store.authorized() {
+        if !resumable(&r) || !store.authorized() {
             return Err(error("STALE_OPERATION"));
         }
         let child = successor(&r)?;

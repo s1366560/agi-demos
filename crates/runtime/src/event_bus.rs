@@ -55,6 +55,8 @@ pub struct EventEnvelope {
     request_scope: Option<ScopePath>,
     #[serde(skip)]
     tool_request: Option<request::ToolRequest>,
+    #[serde(skip)]
+    pub(crate) metadata_only: bool,
     pub event_id: String,
     pub seq: u64,
     pub topic: String,
@@ -111,6 +113,7 @@ impl EventEnvelope {
         Self {
             request_scope: None,
             tool_request: None,
+            metadata_only: false,
             event_id: String::new(),
             seq: 0,
             topic: topic.into(),
@@ -290,6 +293,7 @@ struct EventLayer {
 pub(crate) struct EventBusInner {
     projections: BTreeMap<String, Arc<RegisteredProjection>>,
     layers: ScopedLayers<EventLayer>,
+    host_hooks: BTreeMap<u64, (String, EventSubscriber)>,
     audit_log: VecDeque<EventAuditEntry>,
 }
 
@@ -324,6 +328,7 @@ pub struct HostEventBus {
     pub(crate) model_source: std::sync::Weak<Registry<Option<crate::HostModelBinding>>>,
     next_id: Arc<AtomicU64>,
     emit_spawner: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
+    cleanup_spawner: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
     pub(crate) inner: Arc<Registry<EventBusInner>>,
     clock: Arc<std::sync::OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>>,
 }
@@ -365,8 +370,9 @@ impl HostEventBus {
 
     fn stamp_envelope(&self, mut env: EventEnvelope) -> EventEnvelope {
         // A fresh dispatch (including bail and publish) cannot inherit
-        // another request's journal authority or proof of rejection.
+        // another request's journal authority, proof of rejection, or privacy stamp.
         env.tool_request = None;
+        env.metadata_only = false;
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         // Session ownership accepts whitespace-padded tenant IDs. Normalize
         // the identity before lookup, without creating a broadcast sentinel.
@@ -437,7 +443,11 @@ impl HostEventBus {
         let filtered: Vec<EventAuditEntry> = guard
             .audit_log
             .iter()
-            .filter(|e| tenant_id.is_none_or(|t| e.tenant_id == t || e.tenant_id == "*"))
+            .filter(|e| {
+                tenant_id.is_none_or(|t| {
+                    e.tenant_id == t || (e.tenant_id == "*" && e.source_plugin == "host")
+                })
+            })
             .cloned()
             .collect();
         let skip = filtered.len().saturating_sub(limit);
@@ -484,7 +494,7 @@ impl HostEventBus {
         } else {
             raw
         };
-        self.inner.edit(|guard| {
+        self.inner.edit_untracked(|guard| {
             guard.audit_log.push_back(EventAuditEntry {
                 seq: env.seq,
                 event_id: env.event_id.clone(),

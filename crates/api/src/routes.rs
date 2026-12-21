@@ -5,6 +5,8 @@
 //! `/api/v1/permissions/*`, `/api/v1/plugins/*`, `/api/v1/events/*`, `/api/v1/routes`,
 //! `/api/v1/ui/assembly`) plus the dynamic isolated plugin router `/api/v1/p/{plugin_id}/*`.
 
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
@@ -28,6 +30,53 @@ use crate::state::ApiState;
 use crate::ws::{mint_ws_ticket, ws_handler};
 
 pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>) -> Router {
+    if state
+        .device_revoke_hook_attached
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let identity = Arc::clone(&state.identity);
+        state.kernel.events().subscribe_host_hook(
+            "cloud_edge.device.changed",
+            Arc::new(move |env| {
+                let identity = Arc::clone(&identity);
+                Box::pin(async move {
+                    if env.source_plugin != "agistack.cloud-edge" {
+                        return;
+                    }
+                    let is_forgotten = env
+                        .payload
+                        .get("action")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("forgotten");
+                    if !is_forgotten {
+                        return;
+                    }
+                    let Some(device_id) = env
+                        .payload
+                        .get("device_id")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    else {
+                        return;
+                    };
+                    if let Err(err) =
+                        identity.revoke_device_tokens(&env.tenant_id, &env.user_id, device_id)
+                    {
+                        tracing::warn!(
+                            tenant = %env.tenant_id,
+                            user = %env.user_id,
+                            device_id = %device_id,
+                            error = %err,
+                            "failed to revoke device tokens after device forget"
+                        );
+                    }
+                })
+            }),
+            state.kernel.context().effects(),
+        );
+    }
+
     let host_api_routes = Router::new()
         .route("/profile", get(get_profile))
         .route("/ws/ticket", post(mint_ws_ticket))

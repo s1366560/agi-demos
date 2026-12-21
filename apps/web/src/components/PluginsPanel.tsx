@@ -59,7 +59,9 @@ export function PluginsPanel({
   const [publishers, setPublishers] = useState<TrustedPublisherDto[]>([]);
   const [updates, setUpdates] = useState<PluginUpdateCandidateDto[]>([]);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [pendingUpdate, setPendingUpdate] = useState<{ spec: string; report: PluginInspectDto } | null>(null);
+  const [pendingUpdateQueue, setPendingUpdateQueue] = useState<Array<{ spec: string; report: PluginInspectDto }>>([]);
+  const [updateQueueTotal, setUpdateQueueTotal] = useState(0);
+  const pendingUpdate = pendingUpdateQueue[0] ?? null;
   const [exemptions, setExemptions] = useState<CompatibilityExemptionDto[]>([]);
   const [logs, setLogs] = useState<PluginLogEntryDto[]>([]);
   const [diagnostics, setDiagnostics] = useState<PluginDiagnosticsDto | null>(null);
@@ -297,9 +299,15 @@ export function PluginsPanel({
       const task = rollbackRevision
         ? await hostApiClient.rollbackPlugin(pluginId, rollbackRevision)
         : await hostApiClient.updatePlugin(pluginId, req);
-      setPendingUpdate(null);
+      const hasMoreQueued = pendingUpdateQueue.length > 1;
+      setPendingUpdateQueue((prev) => prev.slice(1));
+      if (!hasMoreQueued) {
+        setUpdateQueueTotal(0);
+      }
       setNotice({ key: 'plugin.hub.updateQueued', params: { task: task.id, id: pluginId } });
-      setSubTab('tasks');
+      if (!hasMoreQueued) {
+        setSubTab('tasks');
+      }
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
@@ -326,11 +334,23 @@ export function PluginsPanel({
   const handleUpdateAll = async (): Promise<void> => {
     try {
       setError(null);
-      const tasks = await hostApiClient.applyPluginUpdates();
-      setNotice({ key: 'plugin.hub.allQueued', params: { count: tasks.length } });
-      setSubTab('tasks');
-      await loadAll();
-      await onAssemblyChanged?.();
+      const candidates = updates.length > 0 ? updates : await hostApiClient.checkPluginUpdates(true);
+      if (candidates.length === 0) {
+        setNotice({ key: 'plugin.hub.upToDate' });
+        return;
+      }
+      const inspected: Array<{ spec: string; report: PluginInspectDto }> = [];
+      for (const candidate of candidates) {
+        const spec = `${candidate.plugin_id}@${candidate.latest_version}`;
+        const report = await handleInspect(spec);
+        if (report) {
+          inspected.push({ spec, report });
+        }
+      }
+      if (inspected.length > 0) {
+        setPendingUpdateQueue(inspected);
+        setUpdateQueueTotal(inspected.length);
+      }
     } catch (err) {
       setError(String(err));
     }
@@ -340,7 +360,8 @@ export function PluginsPanel({
     const spec = `${pluginId}@${targetVersion}`;
     const report = await handleInspect(spec);
     if (report) {
-      setPendingUpdate({ spec, report });
+      setPendingUpdateQueue([{ spec, report }]);
+      setUpdateQueueTotal(1);
     }
   };
 
@@ -515,9 +536,30 @@ export function PluginsPanel({
           {pendingUpdate && (
             <div className="card" data-testid="installed-update-review-card">
               <div className="card-title">
-                {t('plugin.hub.update', {
-                  name: pendingUpdate.report.name, id: pendingUpdate.report.id, version: pendingUpdate.report.version,
-                })}
+                <span>
+                  {t('plugin.hub.update', {
+                    name: pendingUpdate.report.name, id: pendingUpdate.report.id, version: pendingUpdate.report.version,
+                  })}
+                </span>
+                {updateQueueTotal > 1 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="pill" data-testid="update-queue-progress">
+                      {t('plugin.hub.updateQueueProgress', {
+                        current: updateQueueTotal - pendingUpdateQueue.length + 1,
+                        total: updateQueueTotal,
+                      })}
+                    </span>
+                    {pendingUpdateQueue.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => setPendingUpdateQueue((prev) => prev.slice(1))}
+                      >
+                        {t('plugin.hub.skipUpdate')}
+                      </button>
+                    )}
+                  </span>
+                )}
               </div>
               <PluginInstallReview
                 spec={pendingUpdate.spec}
@@ -526,7 +568,10 @@ export function PluginsPanel({
                 mode="update"
                 onInstall={handleInstall}
                 onUpdate={handleUpdate}
-                onCancel={() => setPendingUpdate(null)}
+                onCancel={() => {
+                  setPendingUpdateQueue([]);
+                  setUpdateQueueTotal(0);
+                }}
               />
             </div>
           )}

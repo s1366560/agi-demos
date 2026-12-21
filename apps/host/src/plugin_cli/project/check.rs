@@ -56,7 +56,44 @@ pub(super) fn source(dir: &Path, strict: bool) -> Result<PluginManifestV2, Strin
     }
     agistack_plugins::manifest::check_package_transport(&manifest)?;
     permissions(&manifest, strict)?;
+    if strict {
+        check_version_parity(dir, &manifest.version)?;
+    }
     Ok(manifest)
+}
+
+fn check_version_parity(dir: &Path, manifest_version: &str) -> Result<(), String> {
+    let ui_pkg = dir.join("ui/package.json");
+    if ui_pkg.is_file() {
+        let val: Value = serde_json::from_slice(&read(&ui_pkg)?).map_err(io)?;
+        if let Some(ui_ver) = val.get("version").and_then(Value::as_str) {
+            if ui_ver.trim() != manifest_version.trim() {
+                return Err(format!(
+                    "cross-layer version skew: ui/package.json version '{}' mismatches manifest version '{}'",
+                    ui_ver, manifest_version
+                ));
+            }
+        }
+    }
+    let backend_cargo = dir.join("backend/Cargo.toml");
+    if backend_cargo.is_file() {
+        let raw = String::from_utf8(read(&backend_cargo)?).map_err(io)?;
+        if let Ok(parsed) = toml::from_str::<Value>(&raw) {
+            if let Some(cargo_ver) = parsed
+                .get("package")
+                .and_then(|p| p.get("version"))
+                .and_then(Value::as_str)
+            {
+                if cargo_ver.trim() != manifest_version.trim() {
+                    return Err(format!(
+                        "cross-layer version skew: backend/Cargo.toml version '{}' mismatches manifest version '{}'",
+                        cargo_ver, manifest_version
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn permissions(m: &PluginManifestV2, strict: bool) -> Result<(), String> {

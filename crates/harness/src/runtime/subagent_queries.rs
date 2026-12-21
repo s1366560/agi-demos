@@ -321,3 +321,89 @@ impl SubagentCoordinator {
         }
     }
 }
+
+impl HarnessRuntime {
+    /// Return live subagents merged with persisted child subagent lineage from
+    /// durable session headers and `SubagentCatalogAdded` events so lineage survives restarts.
+    pub async fn list_subagents_for_tenant_durable(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+    ) -> Vec<SubagentRecordSummary> {
+        let mut out = self
+            .subagents
+            .list_for_session_for_tenant(session_id, expected_tenant);
+        let mut seen: std::collections::BTreeSet<String> =
+            out.iter().map(|r| r.child_session_id.clone()).collect();
+        let norm_expected = expected_tenant.map(normalize_tenant_id);
+
+        if let Ok(headers) = self.persistence.list_session_headers().await {
+            for hdr in headers {
+                if hdr.parent_session_id.as_deref() != Some(session_id) {
+                    continue;
+                }
+                if let Some(exp) = norm_expected.as_deref() {
+                    if normalize_tenant_id(&hdr.tenant_id) != exp {
+                        continue;
+                    }
+                }
+                if !seen.insert(hdr.session_id.clone()) {
+                    continue;
+                }
+                let label = hdr.title.clone().unwrap_or_else(|| hdr.session_id.clone());
+                out.push(SubagentRecordSummary {
+                    path: format!("lead/{}", hdr.session_id),
+                    child_session_id: hdr.session_id,
+                    parent_path: "lead".to_string(),
+                    parent_session_id: session_id.to_string(),
+                    label,
+                    mode: SubagentMode::Spawn,
+                    status: SubagentStatus::Settled,
+                    depth: 1,
+                    inherited_event_count: 0,
+                    preset_id: None,
+                    external_backend: None,
+                    summary: None,
+                    stop_reason: None,
+                });
+            }
+        }
+
+        if let Ok(session) = self.load_session(session_id).await {
+            for ev in session.iter_events() {
+                if let agistack_core::agent::session::SessionEventPayload::SubagentCatalogAdded {
+                    entry,
+                } = &ev.payload
+                {
+                    if entry.parent_session_id != session_id
+                        || !seen.insert(entry.child_session_id.clone())
+                    {
+                        continue;
+                    }
+                    let mode = match entry.mode.as_str() {
+                        "external" => SubagentMode::External,
+                        "fork" => SubagentMode::Fork,
+                        _ => SubagentMode::Spawn,
+                    };
+                    out.push(SubagentRecordSummary {
+                        path: format!("lead/{}", entry.name),
+                        child_session_id: entry.child_session_id.clone(),
+                        parent_path: "lead".to_string(),
+                        parent_session_id: entry.parent_session_id.clone(),
+                        label: entry.label.clone(),
+                        mode,
+                        status: SubagentStatus::Settled,
+                        depth: 1,
+                        inherited_event_count: 0,
+                        preset_id: None,
+                        external_backend: None,
+                        summary: None,
+                        stop_reason: None,
+                    });
+                }
+            }
+        }
+
+        out
+    }
+}

@@ -33,6 +33,11 @@ pub trait ScopedSecretPort: Send + Sync {
         plugin_id: &str,
         key: &str,
     ) -> RuntimeResult<bool>;
+
+    /// Purge all persisted secrets across all tenants owned by `plugin_id` (called on uninstall).
+    async fn purge_plugin(&self, _plugin_id: &str) -> RuntimeResult<u64> {
+        Ok(0)
+    }
 }
 
 /// Host-provided tenant-and-plugin-isolated KV storage port.
@@ -76,6 +81,11 @@ pub trait ScopedStoragePort: Send + Sync {
         plugin_id: &str,
         prefix: &str,
     ) -> RuntimeResult<Vec<String>>;
+
+    /// Purge all persisted KV entries across all tenants owned by `plugin_id` (called on uninstall).
+    async fn purge_plugin(&self, _plugin_id: &str) -> RuntimeResult<u64> {
+        Ok(0)
+    }
 }
 
 /// Structured command execution request passed across [`ScopedSandboxPort`].
@@ -510,6 +520,16 @@ impl ScopedStoragePort for InMemoryScopedStorage {
             .filter(|(t, p, k)| t == tenant_id && p == plugin_id && k.starts_with(prefix))
             .map(|(_, _, k)| k.clone())
             .collect())
+    }
+
+    async fn purge_plugin(&self, plugin_id: &str) -> RuntimeResult<u64> {
+        let mut guard = self
+            .data
+            .write()
+            .map_err(|_| RuntimeError::Other("kv store lock poisoned".into()))?;
+        let before = guard.len();
+        guard.retain(|(_, p, _), _| p != plugin_id);
+        Ok(before.saturating_sub(guard.len()) as u64)
     }
 }
 

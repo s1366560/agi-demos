@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, RwLock};
 
+use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::subagent::{
     SubagentActivationSpec, SubagentCapabilities, SubagentMode, SubagentProvider,
     SubagentSettledEvent, SubagentStatus, SubagentTree,
@@ -558,7 +559,27 @@ impl SubagentCoordinator {
             ));
         }
 
+        // If the parent's `spawn_subagent(wait=true)` tool future is dropped
+        // (e.g. tool timeout or caller abort), cancel the child subagent immediately
+        // instead of leaking a detached zombie subagent.
+        struct CancelChildOnDrop {
+            cancel: LoopCancellation,
+            armed: bool,
+        }
+        impl Drop for CancelChildOnDrop {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.cancel.cancel();
+                }
+            }
+        }
+        let mut drop_guard = CancelChildOnDrop {
+            cancel: child_cancel.clone(),
+            armed: true,
+        };
+
         let settled = await_settled_watch(settled_rx, ctx.active_parent_cancel.as_ref()).await?;
+        drop_guard.armed = false;
         let (turn, steps_executed) = outcome_rx.await.unwrap_or((1, 0));
         Ok(settled_spawn_outcome(
             child_session_id,
@@ -646,5 +667,71 @@ impl SubagentCoordinator {
                 let _ = tx.send_replace(Some(settled));
             }
         }
+    }
+
+    /// Reclaim a subagent tree for an evicted idle session strictly when zero children remain active.
+    pub(crate) fn prune_settled_tree(&self, root_id: &str) -> usize {
+        let Ok(mut guard) = self.state.lock() else {
+            return 0;
+        };
+        let is_fully_settled = guard.trees.get(root_id).is_some_and(|managed| {
+            managed
+                .tree
+                .summaries()
+                .iter()
+                .all(|rec| rec.status != SubagentStatus::Active)
+        });
+        if !is_fully_settled {
+            return 0;
+        }
+        let child_ids: Vec<String> = guard
+            .trees
+            .remove(root_id)
+            .map(|m| {
+                m.tree
+                    .summaries()
+                    .into_iter()
+                    .map(|r| r.child_session_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for cid in &child_ids {
+            guard.remove_child_entries_for_root(root_id, cid);
+        }
+        child_ids.len().max(1)
+    }
+
+    /// Prune finished `JoinHandle` entries and any settled trees whose root is not in `active_roots`.
+    pub(crate) fn prune_idle_trees(
+        &self,
+        active_roots: &std::collections::BTreeSet<String>,
+    ) -> usize {
+        let Ok(mut guard) = self.state.lock() else {
+            return 0;
+        };
+        guard.join_handles.retain(|_, handle| !handle.is_finished());
+        let removable: Vec<String> = guard
+            .trees
+            .iter()
+            .filter(|(root_id, managed)| {
+                !active_roots.contains(root_id.as_str())
+                    && managed
+                        .tree
+                        .summaries()
+                        .iter()
+                        .all(|rec| rec.status != SubagentStatus::Active)
+            })
+            .map(|(root_id, _)| root_id.clone())
+            .collect();
+        let mut pruned = 0usize;
+        for root_id in removable {
+            if let Some(managed) = guard.trees.remove(&root_id) {
+                for rec in managed.tree.summaries() {
+                    guard.remove_child_entries_for_root(&root_id, &rec.child_session_id);
+                }
+                pruned += 1;
+            }
+        }
+        pruned
     }
 }

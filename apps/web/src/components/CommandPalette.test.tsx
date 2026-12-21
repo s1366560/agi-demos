@@ -1,0 +1,42 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
+import { localeRuntime } from '@/i18n/localeRuntime';
+
+describe('CommandPalette', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    act(() => localeRuntime.setLocale('en'));
+  });
+
+  it('uses native dialog semantics, scrolls active item into view, localizes copy, and executes on Enter', () => {
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+    const runFirst = vi.fn();
+    const runSecond = vi.fn();
+    const onClose = vi.fn();
+    const actions: CommandAction[] = [
+      { id: 'a', group: 'Views', label: 'Agent Chat', run: runFirst },
+      { id: 'b', group: 'Settings', label: 'Workspace Settings', run: runSecond },
+    ];
+
+    render(<CommandPalette open onClose={onClose} actions={actions} />);
+
+    const dialog = screen.getByTestId('command-palette');
+    expect(dialog.tagName).toBe('DIALOG');
+
+    const input = screen.getByPlaceholderText(/Type a command/i);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(runSecond).toHaveBeenCalledTimes(1);
+    expect(runFirst).not.toHaveBeenCalled();
+
+    act(() => localeRuntime.setLocale('zh-CN'));
+    fireEvent.change(input, { target: { value: 'does-not-exist-xyz' } });
+    expect(screen.getByText('没有匹配的命令')).toBeInTheDocument();
+  });
+});

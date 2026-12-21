@@ -582,3 +582,200 @@ async fn ws_buffering_to_live_preserves_order_and_gates_resync_task_until_live()
     fx.dispose().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn ws_error_frames_route_strictly_to_subscribed_session_and_drop_unscoped_bus_errors() {
+    let (state, dir) = make_api_state();
+    let fx = EffectStack::new();
+
+    state
+        .kernel
+        .events()
+        .handle(
+            "agistack.agent-runtime",
+            "agent.command.authorize",
+            Arc::new(|env| {
+                Box::pin(async move {
+                    let sid = env.payload["session_id"].as_str().unwrap_or("");
+                    Ok(json!({ "session_id": sid, "tenant_id": env.tenant_id }))
+                })
+            }),
+            &fx,
+        )
+        .unwrap();
+
+    state
+        .kernel
+        .events()
+        .handle(
+            "agistack.agent-runtime",
+            "agent.command.snapshot",
+            Arc::new(|env| {
+                Box::pin(async move {
+                    let sid = env.payload["session_id"]
+                        .as_str()
+                        .unwrap_or("s")
+                        .to_string();
+                    Ok(serde_json::to_value(ServerWireFrame::Projection {
+                        session_id: sid.clone(),
+                        snapshot: sample_snapshot(&sid, 0),
+                    })
+                    .unwrap())
+                })
+            }),
+            &fx,
+        )
+        .unwrap();
+
+    let app = build_router(state.clone(), None);
+    let (addr, server) = spawn_router(app).await;
+    let ws_url = format!("ws://{addr}/api/v1/ws");
+
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let (mut ws_idle, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+    // Subscribe ws_a -> sess-a, ws_b -> sess-b, leave ws_idle unsubscribed.
+    ws_a.send(ClientMsg::Text(
+        serde_json::to_string(&ClientWireCommand::Subscribe {
+            session_id: "sess-a".into(),
+            after_seq: None,
+        })
+        .unwrap(),
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        recv_wire_frame(&mut ws_a).await,
+        ServerWireFrame::Projection { ref session_id, .. } if session_id == "sess-a"
+    ));
+
+    ws_b.send(ClientMsg::Text(
+        serde_json::to_string(&ClientWireCommand::Subscribe {
+            session_id: "sess-b".into(),
+            after_seq: None,
+        })
+        .unwrap(),
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        recv_wire_frame(&mut ws_b).await,
+        ServerWireFrame::Projection { ref session_id, .. } if session_id == "sess-b"
+    ));
+
+    let mut principal = PrincipalContext::local_desktop();
+    principal.tenant_id = "default".into();
+
+    // Case 1: Session-scoped Error on wire.error routes ONLY to ws_a.
+    let err_a = ServerWireFrame::Error {
+        session_id: Some("sess-a".into()),
+        operation_id: Some("op-1".into()),
+        failure: None,
+        message: "turn failed on a".into(),
+    };
+    state
+        .kernel
+        .events()
+        .publish(EventEnvelope::new(
+            "wire.error",
+            "agistack.agent-runtime",
+            &principal,
+            serde_json::to_value(&err_a).unwrap(),
+        ))
+        .await;
+
+    let got_a = recv_wire_frame(&mut ws_a).await;
+    assert!(
+        matches!(
+            &got_a,
+            ServerWireFrame::Error {
+                session_id: Some(sid),
+                message,
+                ..
+            } if sid == "sess-a" && message == "turn failed on a"
+        ),
+        "ws_a expected scoped error, got: {got_a:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_b.next())
+            .await
+            .is_err(),
+        "ws_b must NOT receive session-a error"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_idle.next())
+            .await
+            .is_err(),
+        "unsubscribed ws_idle must NOT receive session-a error"
+    );
+
+    // Case 2: Unscoped Error (session_id: None) on wire.error is dropped for ALL clients.
+    let err_unscoped = ServerWireFrame::Error {
+        session_id: None,
+        operation_id: None,
+        failure: None,
+        message: "unscoped leak".into(),
+    };
+    state
+        .kernel
+        .events()
+        .publish(EventEnvelope::new(
+            "wire.error",
+            "demo.rogue",
+            &principal,
+            serde_json::to_value(&err_unscoped).unwrap(),
+        ))
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_a.next())
+            .await
+            .is_err(),
+        "ws_a must NOT receive unscoped bus error"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_b.next())
+            .await
+            .is_err(),
+        "ws_b must NOT receive unscoped bus error"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_idle.next())
+            .await
+            .is_err(),
+        "ws_idle must NOT receive unscoped bus error"
+    );
+
+    // Case 3: Connection-local errors via WsConnCtx::send_error STILL work for ws_idle only.
+    ws_idle
+        .send(ClientMsg::Text("{not-valid-json".into()))
+        .await
+        .unwrap();
+    let local_err = recv_wire_frame(&mut ws_idle).await;
+    assert!(matches!(
+        local_err,
+        ServerWireFrame::Error {
+            session_id: None,
+            ..
+        }
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), ws_a.next())
+            .await
+            .is_err(),
+        "ws_a must NOT receive ws_idle local error"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), ws_b.next())
+            .await
+            .is_err(),
+        "ws_b must NOT receive ws_idle local error"
+    );
+
+    let _ = ws_a.close(None).await;
+    let _ = ws_b.close(None).await;
+    let _ = ws_idle.close(None).await;
+    server.abort();
+    fx.dispose().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

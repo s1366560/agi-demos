@@ -1,15 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Brain, Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
-import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { useI18n, usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { ConfirmDialog } from '@agistack/ui-primitives';
 
 import type { CreateMemoryRequest } from '@agistack/memory-graph-contracts/generated/CreateMemoryRequest';
 import type { DistillSessionResponse } from '@agistack/plugin-contracts/generated/DistillSessionResponse';
 import type { GraphSliceDto } from '@agistack/memory-graph-contracts/generated/GraphSliceDto';
 import type { MemoryWriteDto } from '@agistack/memory-graph-contracts/generated/MemoryWriteDto';
 import type { MemoryItemDto } from '@agistack/memory-graph-contracts/generated/MemoryItemDto';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { lookupMemoryGraphMessage, type MemoryGraphMessageKey } from './locale';
 
-function distillationError(error: unknown): string {
+type Translator = (key: MemoryGraphMessageKey, params?: Record<string, string | number>) => string;
+
+function distillationError(error: unknown, tr: Translator): string {
   if (
     error && typeof error === 'object'
     && 'status' in error && error.status === 503
@@ -17,18 +20,28 @@ function distillationError(error: unknown): string {
   ) {
     try {
       if (JSON.parse(error.bodyText)?.code === 'agent_unavailable') {
-        return 'Enable Agent Runtime to distill this session. Saved memories and graph data remain available.';
+        return tr('memory.distillAgentUnavailable');
       }
     } catch {
       // Do not display the raw response body.
     }
   }
-  return `Distillation failed: ${String(error)}`;
+  return tr('memory.distillFailed', { error: String(error) });
 }
 
 export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
-  const { routes } = sdk;
+  const { routes, auth } = sdk;
   const { sessionId: activeSessionId } = usePluginScope(sdk);
+  const i18n = useI18n();
+  const tr = useCallback<Translator>(
+    (key, params) => {
+      const hostVal = i18n.t(key, params);
+      if (hostVal !== key) return hostVal;
+      return lookupMemoryGraphMessage(i18n.locale, key, params);
+    },
+    [i18n],
+  );
+  const resolvedProjectId = auth.getPrincipal()?.tenant_id?.trim() || '';
   const [memories, setMemories] = useState<MemoryItemDto[]>([]);
   const [graph, setGraph] = useState<GraphSliceDto | null>(null);
   const [query, setQuery] = useState('');
@@ -36,19 +49,33 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
   const [content, setContent] = useState('');
   const [tags, setTags] = useState('');
   const [distilling, setDistilling] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<MemoryItemDto | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [indexNotice, setIndexNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const nodeById = useMemo(
+    () => new Map((graph?.nodes ?? []).map((n) => [n.uuid, n])),
+    [graph],
+  );
 
   const load = useCallback(
     async (search?: string) => {
       try {
         setError(null);
-        const params = new URLSearchParams({ project_id: 'default' });
-        if (search && search.trim()) params.set('q', search.trim());
+        const memParams = new URLSearchParams();
+        if (resolvedProjectId) memParams.set('project_id', resolvedProjectId);
+        if (search && search.trim()) memParams.set('q', search.trim());
+        const memQuery = memParams.toString();
+
+        const graphParams = new URLSearchParams();
+        if (resolvedProjectId) graphParams.set('project_id', resolvedProjectId);
+        const graphQuery = graphParams.toString();
+
         const [mems, g] = await Promise.all([
-          routes.fetch<MemoryItemDto[]>(`/memories?${params.toString()}`),
-          routes.fetch<GraphSliceDto>(`/graph?project_id=${encodeURIComponent('default')}`),
+          routes.fetch<MemoryItemDto[]>(memQuery ? `/memories?${memQuery}` : '/memories'),
+          routes.fetch<GraphSliceDto>(graphQuery ? `/graph?${graphQuery}` : '/graph'),
         ]);
         setMemories(mems);
         setGraph(g);
@@ -56,7 +83,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         setError(String(err));
       }
     },
-    [routes],
+    [routes, resolvedProjectId],
   );
 
   useEffect(() => {
@@ -70,7 +97,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
       const saved = await routes.fetch<MemoryWriteDto>('/memories', {
         method: 'POST',
         body: JSON.stringify({
-          project_id: 'default',
+          project_id: resolvedProjectId || graph?.project_id || '',
           title: title.trim(),
           content: content.trim(),
           tags: tags
@@ -79,9 +106,13 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
             .filter(Boolean),
         } satisfies CreateMemoryRequest),
       });
-      setIndexNotice(saved.index_status === 'embedding_failed' || saved.index_status === 'index_failed'
-        ? 'Memory saved. The vector index could not be updated.'
-        : saved.index_status === 'superseded' ? 'A newer change superseded this index update.' : null);
+      setIndexNotice(
+        saved.index_status === 'embedding_failed' || saved.index_status === 'index_failed'
+          ? tr('memory.indexUpdateFailed')
+          : saved.index_status === 'superseded'
+            ? tr('memory.indexSuperseded')
+            : null,
+      );
       setTitle('');
       setContent('');
       setTags('');
@@ -92,6 +123,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
   };
 
   const handleDelete = async (id: string): Promise<void> => {
+    setDeleting(true);
     try {
       await routes.fetch<{ deleted: boolean }>(`/memories/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -99,7 +131,15 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
       await load(query);
     } catch (err) {
       setError(String(err));
+    } finally {
+      setDeleting(false);
     }
+  };
+
+  const handleConfirmDelete = (): void => {
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (target) void handleDelete(target.id);
   };
 
   const handleDistill = async (): Promise<void> => {
@@ -112,15 +152,21 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         `/distill/${encodeURIComponent(activeSessionId)}`,
         { method: 'POST' },
       );
-      setIndexNotice(res.index_failures ? `${res.index_failures} vector index updates failed.` : null);
+      setIndexNotice(
+        res.index_failures ? tr('memory.distillIndexFailures', { count: res.index_failures }) : null,
+      );
       setNotice(
         res.skipped
-          ? `Distillation skipped: ${res.rationale}`
-          : `Distilled ${res.memories_saved} memories & ${res.graph_edges_upserted} graph facts (${res.latency_ms}ms).`,
+          ? tr('memory.distillSkipped', { rationale: res.rationale })
+          : tr('memory.distillSuccess', {
+              memories: res.memories_saved,
+              edges: res.graph_edges_upserted,
+              latency: res.latency_ms,
+            }),
       );
       await load(query);
     } catch (err) {
-      setError(distillationError(err));
+      setError(distillationError(err, tr));
     } finally {
       setDistilling(false);
     }
@@ -144,7 +190,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         <div className="card-title">
           <span className="card-title-left">
             <Brain size={15} />
-            Save Memory (Hybrid Vector + FTS5)
+            {tr('memory.saveCardTitle')}
           </span>
           <button
             type="button"
@@ -153,7 +199,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
             onClick={() => void handleDistill()}
           >
             <Sparkles size={12} />
-            {distilling ? 'Distilling...' : 'Distill Active Session'}
+            {distilling ? tr('memory.distilling') : tr('memory.distillActiveSession')}
           </button>
         </div>
         <form
@@ -162,14 +208,14 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         >
           <input
             className="text-input"
-            placeholder="Title"
+            placeholder={tr('memory.titlePlaceholder')}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
             className="text-area"
             rows={2}
-            placeholder="Memory content..."
+            placeholder={tr('memory.contentPlaceholder')}
             value={content}
             onChange={(e) => setContent(e.target.value)}
           />
@@ -177,13 +223,13 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
             <input
               className="text-input"
               style={{ flex: 1, minWidth: 0 }}
-              placeholder="Tags (comma-separated)"
+              placeholder={tr('memory.tagsPlaceholder')}
               value={tags}
               onChange={(e) => setTags(e.target.value)}
             />
             <button type="submit" className="btn primary">
               <Plus size={14} />
-              Save
+              {tr('memory.save')}
             </button>
           </div>
         </form>
@@ -195,7 +241,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
           <input
             className="text-input"
             style={{ width: '100%', paddingLeft: 32 }}
-            placeholder="Full-text search memories..."
+            placeholder={tr('memory.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -205,7 +251,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
         </div>
         <button type="button" className="btn" onClick={() => void load(query)}>
           <Search size={13} />
-          Search
+          {tr('memory.search')}
         </button>
       </div>
 
@@ -214,12 +260,12 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
           <div className="card-title">
             <span className="card-title-left">
               <Brain size={15} />
-              Memories
+              {tr('memory.memoriesTitle')}
             </span>
             <span className="count-badge">{memories.length}</span>
           </div>
           {memories.length === 0 ? (
-            <div className="empty-state">No memories recorded yet.</div>
+            <div className="empty-state">{tr('memory.noMemories')}</div>
           ) : (
             memories.map((m) => (
               <article key={m.id} className="sub-card">
@@ -235,8 +281,9 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
                   <button
                     type="button"
                     className="btn sm danger"
-                    onClick={() => void handleDelete(m.id)}
-                    aria-label={`Delete memory ${m.title}`}
+                    disabled={deleting}
+                    onClick={() => setPendingDelete(m)}
+                    aria-label={tr('memory.deleteAriaLabel', { title: m.title })}
                   >
                     <Trash2 size={12} />
                   </button>
@@ -260,14 +307,17 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
           <div className="card-title">
             <span className="card-title-left">
               <Network size={15} />
-              Knowledge Graph
+              {tr('memory.graphTitle')}
             </span>
             <span className="pill violet">
-              {graph ? `${graph.nodes.length} nodes · ${graph.edges.length} edges` : '0 nodes · 0 edges'}
+              {tr('memory.graphCounts', {
+                nodes: graph?.nodes.length ?? 0,
+                edges: graph?.edges.length ?? 0,
+              })}
             </span>
           </div>
           {!graph || graph.nodes.length === 0 ? (
-            <div className="empty-state">No graph entities yet.</div>
+            <div className="empty-state">{tr('memory.noGraphEntities')}</div>
           ) : (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -298,21 +348,46 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
               {graph.edges.length > 0 && (
                 <div className="graph-edges-ledger">
                   <div className="form-label" style={{ color: 'var(--text-muted)' }}>
-                    Relation Edges Ledger
+                    {tr('memory.edgesLedgerTitle')}
                   </div>
-                  {graph.edges.map((e) => (
-                    <div key={e.uuid} className="graph-edge-line">
-                      <span style={{ color: 'var(--text-primary)' }}>{e.source_uuid}</span>{' '}
-                      <span style={{ color: 'var(--violet)' }}>--[{e.relation_type}]--&gt;</span>{' '}
-                      <span style={{ color: 'var(--success-text)' }}>{e.target_uuid}</span>: {e.fact}
-                    </div>
-                  ))}
+                  {graph.edges.map((e) => {
+                    const sourceName = nodeById.get(e.source_uuid)?.name ?? e.source_uuid;
+                    const targetName = nodeById.get(e.target_uuid)?.name ?? e.target_uuid;
+                    return (
+                      <div key={e.uuid} className="graph-edge-line">
+                        <span style={{ color: 'var(--text-primary)' }} title={e.source_uuid}>
+                          {sourceName}
+                        </span>{' '}
+                        <span style={{ color: 'var(--violet)' }}>--[{e.relation_type}]--&gt;</span>{' '}
+                        <span style={{ color: 'var(--success-text)' }} title={e.target_uuid}>
+                          {targetName}
+                        </span>
+                        : {e.fact}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </>
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        destructive
+        busy={deleting}
+        title={tr('memory.confirmDeleteTitle')}
+        description={
+          pendingDelete
+            ? tr('memory.confirmDeleteDescription', { title: pendingDelete.title })
+            : undefined
+        }
+        confirmLabel={tr('memory.confirmDeleteAction')}
+        cancelLabel={tr('memory.cancel')}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

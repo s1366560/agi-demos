@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Power, RefreshCw, ShieldCheck, Sliders, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '@agistack/ui-primitives';
 
 import { PluginGrantsEditor } from './PluginGrantsEditor';
 import { pluginKindLabel, type PluginTranslate } from './pluginLabels';
@@ -73,6 +74,13 @@ export function PluginInstalledTab({
 
   const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    pluginId: string;
+    title: string;
+    description: string;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
 
@@ -94,6 +102,14 @@ export function PluginInstalledTab({
     label,
     count: id === 'all' ? plugins.length : plugins.filter((p) => p.kind === id).length,
   }));
+
+  const runConfirmed = () => {
+    if (!pendingAction) return;
+    const action = pendingAction;
+    setPendingAction(null);
+    setBusyId(action.pluginId);
+    void action.run().finally(() => setBusyId(null));
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -186,8 +202,18 @@ export function PluginInstalledTab({
                   data-testid={`toggle-plugin-${plugin.id}`}
                   disabled={refreshing || busyId != null || patchRevision == null}
                   onClick={() => {
-                    setBusyId(plugin.id);
-                    void onToggle(plugin.id, !plugin.enabled, false).finally(() => setBusyId(null));
+                    if (!plugin.enabled) {
+                      setBusyId(plugin.id);
+                      void onToggle(plugin.id, true, false).finally(() => setBusyId(null));
+                      return;
+                    }
+                    setPendingAction({
+                      pluginId: plugin.id,
+                      title: t('plugin.confirm.disableTitle', { name: plugin.name }),
+                      description: t('plugin.confirm.disableDesc', { id: plugin.id }),
+                      confirmLabel: t('plugin.disable'),
+                      run: () => onToggle(plugin.id, false, false),
+                    });
                   }}
                 >
                   <Power size={12} />
@@ -210,8 +236,14 @@ export function PluginInstalledTab({
                   {access.can_manage_plugins && onRollback && release.previous_artifact && (
                     <button type="button" className="btn sm" disabled={refreshing || busyId != null}
                       title={release.previous_artifact} onClick={() => {
-                        setBusyId(plugin.id);
-                        void onRollback(plugin.id, release.revision).finally(() => setBusyId(null));
+                        const digest = release.previous_artifact!.slice(0, 12);
+                        setPendingAction({
+                          pluginId: plugin.id,
+                          title: t('plugin.confirm.rollbackTitle', { name: plugin.name }),
+                          description: t('plugin.confirm.rollbackDesc', { id: plugin.id, digest }),
+                          confirmLabel: t('plugin.rollback', { digest }),
+                          run: () => onRollback(plugin.id, release.revision),
+                        });
                       }}>
                       {t('plugin.rollback', { digest: release.previous_artifact.slice(0, 12) })}
                     </button>
@@ -236,8 +268,17 @@ export function PluginInstalledTab({
                     disabled={refreshing || busyId != null || patchRevision == null}
                     title={t('plugin.installedTab.cascadeHint', { count: plugin.dependents.length })}
                     onClick={() => {
-                      setBusyId(plugin.id);
-                      void onToggle(plugin.id, false, true).finally(() => setBusyId(null));
+                      setPendingAction({
+                        pluginId: plugin.id,
+                        title: t('plugin.confirm.cascadeTitle', { name: plugin.name }),
+                        description: t('plugin.confirm.cascadeDesc', {
+                          id: plugin.id,
+                          count: plugin.dependents.length,
+                          deps: plugin.dependents.join(', '),
+                        }),
+                        confirmLabel: t('plugin.installedTab.cascadeDisable', { count: plugin.dependents.length }),
+                        run: () => onToggle(plugin.id, false, true),
+                      });
                     }}
                   >
                     <Power size={12} />
@@ -296,8 +337,13 @@ export function PluginInstalledTab({
                     className="btn ghost sm"
                     disabled={busyId != null}
                     onClick={() => {
-                      setBusyId(plugin.id);
-                      void onUninstall(plugin.id).finally(() => setBusyId(null));
+                      setPendingAction({
+                        pluginId: plugin.id,
+                        title: t('plugin.confirm.uninstallTitle', { name: plugin.name }),
+                        description: t('plugin.confirm.uninstallDesc', { id: plugin.id }),
+                        confirmLabel: t('plugin.installedTab.uninstall'),
+                        run: () => onUninstall(plugin.id),
+                      });
                     }}
                   >
                     <Trash2 size={12} />
@@ -312,6 +358,17 @@ export function PluginInstalledTab({
           );
         })}
       </div>
+      <ConfirmDialog
+        open={pendingAction !== null}
+        tone="danger"
+        title={pendingAction?.title ?? ''}
+        description={pendingAction?.description}
+        confirmLabel={pendingAction?.confirmLabel ?? t('common.confirm')}
+        cancelLabel={t('common.cancel')}
+        busy={busyId !== null}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={runConfirmed}
+      />
     </div>
   );
 }

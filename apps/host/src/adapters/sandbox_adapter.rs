@@ -165,7 +165,18 @@ impl ScopedSandboxPort for HostScopedSandboxAdapter {
                 .0
                 .exec_for_session(&principal.tenant_id, session_id.as_deref(), request)
                 .await
-                .map_err(|e| RuntimeError::Other(format!("cloud sandbox exec failed: {e}")));
+                .map_err(|e| {
+                    use agistack_sandbox_provider::SandboxProviderError;
+                    match &e {
+                        SandboxProviderError::Unavailable(_, _)
+                        | SandboxProviderError::InvalidConfig(_)
+                        | SandboxProviderError::NotFound(_)
+                        | SandboxProviderError::Execution(_) => RuntimeError::Other(format!(
+                            "SANDBOX_REJECTED: cloud sandbox exec failed: {e}"
+                        )),
+                        _ => RuntimeError::Other(format!("cloud sandbox exec failed: {e}")),
+                    }
+                });
         }
 
         // A trailing space can distinguish two directories. Preserve the

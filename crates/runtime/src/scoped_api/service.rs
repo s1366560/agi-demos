@@ -484,6 +484,7 @@ impl ScopedHostApi {
                     | "storage:kv:self"
                     | "llm:bind"
                     | "llm:use"
+                    | "sandbox:provider:bind"
                     | "event:request:workspace.snapshot"
             ) || self
                 .service

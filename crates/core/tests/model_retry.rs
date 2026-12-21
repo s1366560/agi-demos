@@ -265,7 +265,6 @@ fn only_visible_text_survives_interruption_and_no_partial_frame_allows_retry() {
 fn permanent_failures_are_terminal() {
     for code in [
         "TLS_FAILED",
-        "RATE_LIMITED",
         "INSUFFICIENT_QUOTA",
         "AUTH_ERROR",
         "SSRF_DENIED",
@@ -409,4 +408,162 @@ fn a_late_ready_model_cannot_win_the_timer_race_or_dispatch_tools() {
         .iter_events()
         .any(|e| matches!(e.payload, Event::ToolCall { .. })));
     assert!(log.iter_events().any(|e| matches!(&e.payload, Event::AssistantAttempt {failure_code:Some(code),..} if code=="PARTIAL_RESPONSE")));
+}
+
+#[test]
+fn rate_limited_429_and_provider_503_retry_with_retry_after() {
+    struct FlakyModel {
+        calls: AtomicUsize,
+        err: &'static str,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for FlakyModel {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            unreachable!()
+        }
+        async fn stream_step(
+            &self,
+            _: &ModelStepRequest<'_>,
+            _: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+            _: Option<&LoopCancellation>,
+        ) -> CoreResult<ModelStepOutput> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return Err(CoreError::Llm(self.err.into()));
+            }
+            Ok(ModelStepOutput {
+                content: vec![ContentBlock::Text {
+                    text: "recovered".into(),
+                }],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(agistack_core::StopReason::EndTurn),
+                resolved_route: None,
+            })
+        }
+    }
+
+    for (err, min_wait_ms) in [
+        ("RATE_LIMITED: HTTP 429 (retry_after_ms=5000)", 5_000),
+        ("PROVIDER_FAILURE: HTTP 503", 1),
+    ] {
+        let clock = VirtualClock::default();
+        let model = FlakyModel {
+            calls: AtomicUsize::new(0),
+            err,
+        };
+        let log = simulate_with_hooks(&model, &clock, &NoopLoopHook, SessionLog::new("s-flaky"));
+        assert_eq!(model.calls.load(Ordering::SeqCst), 2, "must retry {err}");
+        assert!(
+            clock.now_ms() >= min_wait_ms,
+            "expected clock >= {min_wait_ms}, got {} for {err}",
+            clock.now_ms()
+        );
+        assert!(matches!(
+            log.last_event().unwrap().payload,
+            Event::TurnEnd {
+                reason: TurnEndReason::Completed,
+                ..
+            }
+        ));
+    }
+
+    // Deterministic 4xx PROVIDER_FAILURE must NOT retry.
+    let clock = VirtualClock::default();
+    let model = FlakyModel {
+        calls: AtomicUsize::new(0),
+        err: "PROVIDER_FAILURE: HTTP 400",
+    };
+    let _ = simulate_with_hooks(&model, &clock, &NoopLoopHook, SessionLog::new("s-400"));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn repeated_call_id_across_turns_still_compacts_cleanly() {
+    use agistack_core::agent::compaction_seam::select_balanced_compaction_span;
+    use agistack_core::{SurfaceOp, ToolCallSpec};
+
+    let mut log = SessionLog::new("s-reuse");
+    log.append(
+        Event::SystemMessage {
+            turn: 0,
+            step: 0,
+            content: vec![ContentBlock::Text { text: "sys".into() }],
+            source_id: "test".into(),
+            reset: false,
+        },
+        1,
+        Some(SurfaceOp::Append),
+        vec![],
+        "d",
+        false,
+    )
+    .unwrap();
+    for turn in 1..=3u32 {
+        log.append(
+            Event::UserMessage {
+                message_id: format!("u-{turn}"),
+                source: MessageSource::User,
+                content: vec![ContentBlock::Text {
+                    text: format!("q-{turn}"),
+                }],
+            },
+            u64::from(turn) * 10,
+            Some(SurfaceOp::Append),
+            vec![],
+            "d",
+            false,
+        )
+        .unwrap();
+        log.append(
+            Event::AssistantMessage {
+                turn,
+                step: 1,
+                content: vec![],
+                tool_calls: vec![ToolCallSpec {
+                    call_id: "call_0".into(),
+                    name: "read".into(),
+                    raw_arguments: "{}".into(),
+                }],
+                stream: vec![],
+                usage: None,
+                interrupted: false,
+            },
+            u64::from(turn) * 10 + 1,
+            Some(SurfaceOp::Append),
+            vec![],
+            "d",
+            false,
+        )
+        .unwrap();
+        log.append(
+            Event::ToolResult {
+                turn,
+                step: 1,
+                call_id: "call_0".into(),
+                is_error: false,
+                content: vec![ContentBlock::Text {
+                    text: format!("res-{turn}"),
+                }],
+                error: None,
+                meta: None,
+            },
+            u64::from(turn) * 10 + 2,
+            Some(SurfaceOp::Append),
+            vec![],
+            "d",
+            false,
+        )
+        .unwrap();
+    }
+    let span = select_balanced_compaction_span(&log, 3);
+    assert!(
+        span.is_some(),
+        "repeated call_0 across separate turns must remain compactable"
+    );
 }

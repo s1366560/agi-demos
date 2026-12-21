@@ -411,3 +411,135 @@ async fn auto_broker_stamps_resolved_route_and_honors_router_cancellation() {
     assert_eq!(target_a_calls.load(Ordering::SeqCst), 0);
     assert_eq!(target_b_calls.load(Ordering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn auto_broker_falls_back_on_router_timeout_and_error_without_marking_partial_decision() {
+    struct TargetModel(Arc<AtomicUsize>);
+    #[async_trait]
+    impl SurfaceModelPort for TargetModel {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ModelStepOutput {
+                content: vec![ContentBlock::Text {
+                    text: "fallback ok".into(),
+                }],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
+            })
+        }
+    }
+
+    struct FailingRouter {
+        sleep_ms: u64,
+    }
+    #[async_trait]
+    impl SurfaceModelPort for FailingRouter {
+        async fn generate_step(
+            &self,
+            _: &EpochHeader,
+            _: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            unreachable!()
+        }
+        async fn stream_step(
+            &self,
+            _: &ModelStepRequest<'_>,
+            on_frame: &(dyn Fn(agistack_core::CompactStreamFrame) + Send + Sync),
+            _: Option<&LoopCancellation>,
+        ) -> CoreResult<ModelStepOutput> {
+            on_frame(agistack_core::CompactStreamFrame::TextDelta {
+                text: "router-thought".into(),
+            });
+            if self.sleep_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(self.sleep_ms)).await;
+            }
+            Err(agistack_core::CoreError::Llm(
+                "PROVIDER_FAILURE: HTTP 503".into(),
+            ))
+        }
+    }
+
+    let make_targets = |a: Arc<AtomicUsize>, b: Arc<AtomicUsize>| {
+        vec![
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "fast".into(),
+                    provider: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    description: "fast".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 128_000,
+                },
+                port: Arc::new(TargetModel(a)),
+            },
+            ModelTarget {
+                meta: ModelTargetMeta {
+                    id: "deep".into(),
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4".into(),
+                    description: "deep".into(),
+                    supports_vision: true,
+                    supports_tools: true,
+                    max_context_tokens: 200_000,
+                },
+                port: Arc::new(TargetModel(b)),
+            },
+        ]
+    };
+
+    let router_header = EpochHeader {
+        provider: "openai".into(),
+        model: "gpt-4o-mini".into(),
+        reasoning_effort: None,
+        max_tokens: Some(128),
+        tool_names: vec![],
+    };
+    let header = EpochHeader {
+        provider: "auto".into(),
+        model: "auto".into(),
+        reasoning_effort: None,
+        max_tokens: Some(256),
+        tool_names: vec![],
+    };
+    let msgs = sample_messages();
+    let req = ModelStepRequest {
+        header: &header,
+        messages: &msgs,
+        tools: &[],
+        cache_hints: vec![],
+        turn: 1,
+        step: 1,
+    };
+
+    for sleep_ms in [0u64, 500u64] {
+        let fast_calls = Arc::new(AtomicUsize::new(0));
+        let deep_calls = Arc::new(AtomicUsize::new(0));
+        let broker = AutoBroker::new(
+            make_targets(Arc::clone(&fast_calls), Arc::clone(&deep_calls)),
+            "fast",
+        )
+        .unwrap()
+        .with_router_agent(Arc::new(FailingRouter { sleep_ms }), router_header.clone())
+        .with_router_timeout(Duration::from_millis(80));
+        let route = agistack_core::agent::loop_driver::StepRoute::default();
+        let out = broker
+            .stream_attempt(&req, &|_| {}, None, &route)
+            .await
+            .unwrap();
+        assert_eq!(fast_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(deep_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            !route.partial_decision.load(Ordering::Acquire),
+            "router stream must not poison target partial_decision"
+        );
+        assert_eq!(out.resolved_route.unwrap().model, "gpt-4o-mini");
+    }
+}

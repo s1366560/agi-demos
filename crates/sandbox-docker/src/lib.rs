@@ -26,8 +26,8 @@ use bollard::container::{
 };
 use bollard::image::CreateImageOptions;
 use bollard::models::{
-    ContainerStateStatusEnum, HostConfig, Mount, MountTypeEnum, PortBinding as DockerPortBinding,
-    Volume,
+    ContainerStateStatusEnum, HostConfig, Mount, MountPointTypeEnum, MountTypeEnum,
+    PortBinding as DockerPortBinding, Volume,
 };
 use bollard::volume::{CreateVolumeOptions, RemoveVolumeOptions};
 use bollard::Docker;
@@ -39,12 +39,16 @@ use agistack_core::ports::{
     NamedVolumeMount, PortBinding,
 };
 
+pub mod archive;
 pub mod duplex;
 pub mod ephemeral;
+pub mod exec;
+pub use archive::{pack_single_file_tar, unpack_single_file_tar, DEFAULT_MAX_ARCHIVE_FILE_BYTES};
 pub use ephemeral::{
     DockerSubprocessAdapter, EphemeralCommandOutput, EphemeralCommandSpec,
     DEFAULT_EPHEMERAL_MEMORY_BYTES, DEFAULT_EPHEMERAL_NANO_CPUS, DEFAULT_EPHEMERAL_PIDS_LIMIT,
 };
+pub use exec::{DockerExecOutput, DockerExecSpec};
 
 /// Label stamped on every managed container so `list` scopes to this layer's
 /// fleet rather than the whole host.
@@ -171,6 +175,95 @@ impl DockerContainerRuntime {
             image_pull_policy,
             hardening: DockerHardeningPolicy::default(),
         })
+    }
+
+    /// Connect directly to an explicit Unix domain socket path without mutating process-wide
+    /// `DOCKER_HOST`.
+    #[cfg(unix)]
+    pub async fn connect_unix(socket_path: &str) -> CoreResult<Self> {
+        let docker = Docker::connect_with_unix(socket_path, 120, bollard::API_DEFAULT_VERSION)
+            .map_err(gerr)?;
+        docker.ping().await.map_err(gerr)?;
+        Ok(Self {
+            docker,
+            image_pull_policy: ImagePullPolicy::Never,
+            hardening: DockerHardeningPolicy::default(),
+        })
+    }
+
+    /// Inspect a managed container to discover any attached `agistack-sbx-ws-*` named workspace
+    /// volumes and their required ownership labels. Refuses to inspect/reclaim volumes on
+    /// unmanaged containers.
+    pub async fn inspect_managed_workspace_volumes(
+        &self,
+        container_id: &str,
+    ) -> CoreResult<Vec<(String, Vec<(String, String)>)>> {
+        let info = match self
+            .docker
+            .inspect_container(container_id, None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(info) => info,
+            Err(e) if is_status(&e, 404) => return Ok(Vec::new()),
+            Err(e) => return Err(gerr(e)),
+        };
+
+        let labels = info.config.as_ref().and_then(|c| c.labels.as_ref());
+        let is_managed = labels
+            .and_then(|l| l.get(MANAGED_LABEL))
+            .is_some_and(|v| v == MANAGED_VALUE);
+        if !is_managed {
+            return Ok(Vec::new());
+        }
+
+        let sandbox_name = labels
+            .and_then(|l| l.get("agistack.sandbox_name"))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut required_labels = vec![(MANAGED_LABEL.to_string(), MANAGED_VALUE.to_string())];
+        if let Some(name) = sandbox_name {
+            required_labels.push(("agistack.sandbox_name".to_string(), name.to_string()));
+        }
+
+        let mut vol_names: Vec<String> = Vec::new();
+        let push_unique = |out: &mut Vec<String>, name: &str| {
+            if name.starts_with("agistack-sbx-ws-") && !out.iter().any(|v| v == name) {
+                out.push(name.to_string());
+            }
+        };
+
+        if let Some(mounts) = info.mounts.as_ref() {
+            for m in mounts {
+                if m.typ == Some(MountPointTypeEnum::VOLUME) {
+                    if let Some(name) = m.name.as_deref() {
+                        push_unique(&mut vol_names, name);
+                    }
+                }
+            }
+        }
+        if let Some(hc_mounts) = info.host_config.as_ref().and_then(|hc| hc.mounts.as_ref()) {
+            for m in hc_mounts {
+                if m.typ == Some(MountTypeEnum::VOLUME) {
+                    if let Some(src) = m.source.as_deref() {
+                        push_unique(&mut vol_names, src);
+                    }
+                }
+            }
+        }
+        if vol_names.is_empty() {
+            if let Some(suffix) = sandbox_name.and_then(|n| n.strip_prefix("agistack-sbx-")) {
+                if !suffix.is_empty() {
+                    push_unique(&mut vol_names, &format!("agistack-sbx-ws-{suffix}"));
+                }
+            }
+        }
+
+        Ok(vol_names
+            .into_iter()
+            .map(|name| (name, required_labels.clone()))
+            .collect())
     }
 
     pub fn with_hardening(mut self, hardening: DockerHardeningPolicy) -> Self {
@@ -341,6 +434,45 @@ pub fn build_container_config_with_policy(
 
     let cap_drop = (!policy.cap_drop.is_empty()).then(|| policy.cap_drop.clone());
 
+    if let Some(mem) = spec.memory_bytes {
+        if mem < 16 * 1024 * 1024 {
+            return Err(CoreError::Container(
+                "docker memory_bytes must be at least 16 MiB".into(),
+            ));
+        }
+    }
+    if let Some(cpus) = spec.nano_cpus {
+        if cpus < 1_000_000 {
+            return Err(CoreError::Container(
+                "docker nano_cpus must be at least 1_000_000".into(),
+            ));
+        }
+    }
+
+    let network_mode = spec
+        .network_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let network_disabled = network_mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+        .then_some(true);
+
+    let mounts_tmp_directly = spec
+        .named_volumes
+        .iter()
+        .any(|m| m.container_path.trim_end_matches('/') == "/tmp");
+    let tmpfs = if spec.readonly_rootfs && !mounts_tmp_directly {
+        Some(HashMap::from([(
+            "/tmp".to_string(),
+            "rw,nosuid,nodev,size=64m,mode=1777".to_string(),
+        )]))
+    } else {
+        None
+    };
+
     let host_config = Some(HostConfig {
         port_bindings: if port_bindings.is_empty() {
             None
@@ -353,6 +485,12 @@ pub fn build_container_config_with_policy(
             Some(mounts)
         },
         shm_size: spec.shm_size_bytes,
+        network_mode,
+        memory: spec.memory_bytes,
+        memory_swap: spec.memory_bytes,
+        nano_cpus: spec.nano_cpus,
+        readonly_rootfs: Some(spec.readonly_rootfs),
+        tmpfs,
         cap_drop,
         security_opt: if security_opt.is_empty() {
             None
@@ -368,6 +506,7 @@ pub fn build_container_config_with_policy(
         cmd: spec.cmd.clone(),
         env: if env.is_empty() { None } else { Some(env) },
         labels: Some(labels),
+        network_disabled,
         exposed_ports: if exposed_ports.is_empty() {
             None
         } else {
@@ -540,171 +679,5 @@ impl ContainerRuntime for DockerContainerRuntime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ImagePullPolicy;
-
-    #[test]
-    fn image_pull_policy_parses_deployment_values() {
-        for raw in ["never", "false", "0", "off", "no"] {
-            assert_eq!(ImagePullPolicy::parse(raw), Some(ImagePullPolicy::Never));
-        }
-        for raw in [
-            "missing",
-            "if-missing",
-            "if_missing",
-            "true",
-            "1",
-            "on",
-            "yes",
-        ] {
-            assert_eq!(
-                ImagePullPolicy::parse(raw),
-                Some(ImagePullPolicy::IfMissing)
-            );
-        }
-        assert_eq!(
-            ImagePullPolicy::parse("ALWAYS"),
-            Some(ImagePullPolicy::Always)
-        );
-    }
-
-    #[test]
-    fn image_pull_policy_rejects_unknown_values() {
-        assert_eq!(ImagePullPolicy::parse(""), None);
-        assert_eq!(ImagePullPolicy::parse("sometimes"), None);
-    }
-
-    #[test]
-    fn container_config_enforces_hardened_defaults() {
-        use agistack_core::ports::{ContainerSpec, PortBinding};
-
-        let spec = ContainerSpec {
-            image: "agistack/execd:latest".to_string(),
-            cmd: None,
-            env: vec![],
-            labels: vec![],
-            ports: vec![PortBinding {
-                container_port: 9000,
-                host_port: 0,
-                host_ip: None,
-            }],
-            named_volumes: vec![],
-            shm_size_bytes: None,
-            seccomp_profile: None,
-        };
-        let cfg = super::build_container_config(&spec).expect("hardened config");
-        let hc = cfg.host_config.expect("host_config must always be set");
-        assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
-        assert_eq!(hc.pids_limit, Some(super::DEFAULT_PIDS_LIMIT));
-        assert!(hc
-            .security_opt
-            .expect("security_opt")
-            .contains(&"no-new-privileges:true".to_string()));
-        let bindings = hc
-            .port_bindings
-            .expect("port_bindings")
-            .get("9000/tcp")
-            .and_then(|v| v.as_ref())
-            .expect("9000/tcp binding")
-            .clone();
-        assert_eq!(bindings[0].host_ip.as_deref(), Some("127.0.0.1"));
-    }
-
-    #[test]
-    fn hardening_policy_rejects_non_loopback_port_binds_and_out_of_range_pids() {
-        use agistack_core::ports::{ContainerSpec, PortBinding};
-
-        let policy = super::DockerHardeningPolicy::default();
-        assert_eq!(policy.pids_limit, 512);
-        assert!(policy.bind_loopback_only);
-
-        let exposed_spec = ContainerSpec {
-            image: "agistack/execd:latest".to_string(),
-            cmd: None,
-            env: vec![],
-            labels: vec![],
-            ports: vec![PortBinding {
-                container_port: 9000,
-                host_port: 9000,
-                host_ip: Some("0.0.0.0".to_string()),
-            }],
-            named_volumes: vec![],
-            shm_size_bytes: None,
-            seccomp_profile: None,
-        };
-        let err = super::build_container_config_with_policy(&exposed_spec, &policy).unwrap_err();
-        assert!(err.to_string().contains("bind_loopback_only"));
-
-        let ipv6_loopback_spec = ContainerSpec {
-            ports: vec![PortBinding {
-                container_port: 9000,
-                host_port: 9000,
-                host_ip: Some("::1".to_string()),
-            }],
-            ..exposed_spec.clone()
-        };
-        assert!(super::build_container_config_with_policy(&ipv6_loopback_spec, &policy).is_ok());
-
-        let mut relaxed = policy.clone();
-        relaxed.bind_loopback_only = false;
-        assert!(super::build_container_config_with_policy(&exposed_spec, &relaxed).is_ok());
-
-        let mut bad_pids = policy.clone();
-        bad_pids.pids_limit = 8;
-        assert!(super::build_container_config_with_policy(&ipv6_loopback_spec, &bad_pids).is_err());
-
-        // G1-FIX-9: strictly canonical numeric loopback IP parsing (reject localhost & malformed brackets).
-        for rejected in [
-            "localhost",
-            "LOCALHOST",
-            "[[127.0.0.1]]",
-            "[127.0.0.1]",
-            "[[::1]]",
-            "0.0.0.0",
-            "::",
-            "10.0.0.1",
-        ] {
-            let bad_spec = ContainerSpec {
-                ports: vec![PortBinding {
-                    container_port: 9000,
-                    host_port: 9000,
-                    host_ip: Some(rejected.to_string()),
-                }],
-                ..exposed_spec.clone()
-            };
-            assert!(
-                super::build_container_config_with_policy(&bad_spec, &policy).is_err(),
-                "expected bind_loopback_only to reject '{rejected}'"
-            );
-        }
-
-        for (raw, expected) in [
-            ("[::1]", "::1"),
-            (" 127.0.0.1 ", "127.0.0.1"),
-            ("", "127.0.0.1"),
-            ("127.0.0.2", "127.0.0.2"),
-        ] {
-            let ok_spec = ContainerSpec {
-                ports: vec![PortBinding {
-                    container_port: 9000,
-                    host_port: 9000,
-                    host_ip: Some(raw.to_string()),
-                }],
-                ..exposed_spec.clone()
-            };
-            let built = super::build_container_config_with_policy(&ok_spec, &policy)
-                .unwrap_or_else(|e| panic!("expected '{raw}' to be accepted: {e}"));
-            let emitted = built
-                .host_config
-                .unwrap()
-                .port_bindings
-                .unwrap()
-                .get("9000/tcp")
-                .and_then(|v| v.as_ref())
-                .unwrap()[0]
-                .host_ip
-                .clone();
-            assert_eq!(emitted.as_deref(), Some(expected));
-        }
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;

@@ -12,7 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::LlmProviderConfig;
 use crate::error::{
-    aborted_error, classify_http_error, stream_error, stream_idle_timeout_error, LlmErrorCode,
+    aborted_error, classify_http_error_with_retry_after, parse_retry_after_ms, stream_error,
+    stream_idle_timeout_error, LlmErrorCode,
 };
 use crate::http_guard::{race_cancel, read_error_snippet, send_model_request};
 use crate::sse::SseParser;
@@ -37,10 +38,15 @@ pub(crate) async fn consume(
     .map_err(|_| stream_error(LlmErrorCode::FirstTokenTimeout))??;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
+        let retry_after_ms = parse_retry_after_ms(response.headers());
         let snippet = race_cancel(token, timeout_at(deadline, read_error_snippet(response)))
             .await?
             .unwrap_or_default();
-        return Err(classify_http_error(status, &snippet));
+        return Err(classify_http_error_with_retry_after(
+            status,
+            &snippet,
+            retry_after_ms,
+        ));
     }
 
     let progress = AtomicBool::new(false);

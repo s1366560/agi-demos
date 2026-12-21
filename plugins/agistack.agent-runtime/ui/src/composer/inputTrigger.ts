@@ -85,6 +85,15 @@ export function buildCommandItems(opts: {
     },
     // COMMANDS section
     {
+      id: 'cmd:compact',
+      section: 'commands',
+      label: t('composer.cmd.compact'),
+      description: t('composer.cmd.compactDesc'),
+      shortcut: '/compact',
+      icon: 'clear',
+      value: '/compact',
+    },
+    {
       id: 'cmd:fork',
       section: 'commands',
       label: t('composer.cmd.fork'),

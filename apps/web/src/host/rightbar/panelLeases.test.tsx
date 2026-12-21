@@ -17,6 +17,8 @@ const adapter = vi.fn((pluginId, lease) => createPluginUiSdk(pluginId, {
 }));
 afterEach(() => {
   cleanup();
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  vi.useRealTimers();
   setHostAuthToken(null);
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -180,4 +182,78 @@ it('forgets a retained layout after actual deactivation, never after a parallel 
   releaseDisabledLayouts(before,[]);
   await mount();
   expect(requests).toEqual([undefined,uuid,undefined]);
+});
+
+it('renews active panel leases through the shared renew-batch coordinator and survives >100s sleep', async () => {
+  vi.useFakeTimers();
+  setHostAuthToken('panel-batch-session');
+  let scope = '';
+  let batchCalls = 0;
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    if (url === '/api/v1/ui/leases/renew-batch') {
+      batchCalls += 1;
+      const body = JSON.parse(String(init.body)) as { lease_ids: string[] };
+      expect(body.lease_ids).toEqual([uuid]);
+      return Response.json({
+        results: [
+          {
+            lease_id: uuid,
+            status: 200,
+            lease: {
+              lease_id: uuid,
+              plugin_id: id,
+              generation: 'first',
+              scope,
+              entry,
+              assembly: { active_plugins: [id] },
+              graph: { plugins: [{ plugin_id: id, rev, entries: [entry], external_imports: [] }] },
+            },
+          },
+        ],
+      });
+    }
+    scope = JSON.parse(String(init.body)).scope;
+    return Response.json({
+      lease_id: uuid,
+      plugin_id: id,
+      generation: 'first',
+      scope,
+      entry,
+      assembly: { active_plugins: [id] },
+      graph: { plugins: [{ plugin_id: id, rev, entries: [entry], external_imports: [] }] },
+    });
+  });
+  vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } });
+  vi.stubGlobal('fetch', fetch);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+
+  const ui = renderHook(() => usePanelLease(slot, 's-batch', 'tab-batch', adapter));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(typeof ui.result.current.current).toBe('object');
+
+  // Sleep 120s while hidden, then wake -> one renew-batch keeps panel mounted
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000);
+  });
+  expect(batchCalls).toBe(0);
+
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(batchCalls).toBe(1);
+  expect(typeof ui.result.current.current).toBe('object');
+
+  ui.unmount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  closePanel(id + ':notes', 's-batch', 'tab-batch');
+  vi.useRealTimers();
 });

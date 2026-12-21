@@ -21,6 +21,11 @@ it('rolls back the revision shown to the administrator even for two builds of th
   fireEvent.click(await screen.findByTestId('details-' + plugin.id));
   expect(screen.getByText(/demo.optional/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Roll back to bbbbbbbbbbbb/ }));
+  const dialog = screen.getByRole('dialog', { name: /Roll back/i });
+  const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(
+    (b) => /Roll back to bbbbbbbbbbbb/.test(b.textContent ?? ''),
+  )!;
+  fireEvent.click(confirmBtn);
   await waitFor(() => expect(rollback).toHaveBeenCalledWith(plugin.id, release.revision));
 });
 

@@ -708,8 +708,8 @@ test('SELF-09: runner CLI validation (--tier, --filter) and inventory hygiene + 
   const inventory = scanTestInventory();
   const validation = validateInventoryCoverage(inventory);
   assert.equal(validation.ok, true, `Inventory validation failed: ${validation.failures.join('; ')}`);
-  assert.equal(inventory.total, 90);
-  assert.deepEqual(inventory.countsByTier, { 1: 36, 2: 36, 3: 12, 4: 6 });
+  assert.equal(inventory.total, 156);
+  assert.deepEqual(inventory.countsByTier, { 1: 62, 2: 60, 3: 24, 4: 10 });
 
   const runnerPath = path.join(E2E_ROOT, 'runner.mjs');
   const listProc = spawnSync(process.execPath, [runnerPath, '--list', '--json'], { encoding: 'utf8' });

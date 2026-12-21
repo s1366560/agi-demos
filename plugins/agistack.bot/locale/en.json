@@ -3,5 +3,14 @@
     "title": "Bot",
     "description": "Manage Bot conversations, delegate tasks and follow their progress and approvals."
   },
-  "ui": {}
+  "ui": {
+    "title": "My Bots",
+    "createBot": "Create Bot",
+    "manage": "Manage Bots and groups",
+    "connections": "Connections",
+    "routines": "Routines",
+    "library": "Library",
+    "tasks": "Tasks",
+    "activity": "Activity"
+  }
 }

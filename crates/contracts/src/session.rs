@@ -194,6 +194,9 @@ pub struct SteerRequest {
 pub struct ForkSessionRequest {
     #[serde(default)]
     pub child_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub at_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-agent-runtime"
-version = "0.2.0"
+version = "0.3.3"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-contracts",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-bot"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-bot-acp"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-bot-bridge",
  "agistack-core",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-bot-agent-bridge"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-bot-bridge",
  "agistack-plugin-sdk",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-browser-plugin"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-mcp",
  "agistack-mcp-contracts",
@@ -318,15 +318,18 @@ dependencies = [
 
 [[package]]
 name = "agistack-cloud-edge"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "agistack-cloud-edge-contracts",
+ "agistack-contracts",
  "agistack-harness",
+ "agistack-net-guard",
  "agistack-plugin-sdk",
  "agistack-runtime",
  "agistack-storage-pg",
  "agistack-storage-sqlite",
  "async-trait",
+ "axum",
  "futures",
  "reqwest",
  "serde",
@@ -334,6 +337,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.24.0",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -349,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-cloud-sandbox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "agistack-cloud-sandbox-contracts",
  "agistack-harness",
@@ -424,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-cua-plugin"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "agistack-adapters-cua",
  "agistack-agent-runtime-contracts",
@@ -444,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-deliverables"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -468,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-dev-workspace"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-contracts",
@@ -646,6 +650,7 @@ dependencies = [
  "chrono",
  "futures",
  "jsonschema",
+ "libc",
  "rustix",
  "rustls 0.23.48",
  "serde",
@@ -680,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-llm-router"
-version = "0.2.0"
+version = "0.3.2"
 dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
@@ -735,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-lsp-plugin"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -756,6 +761,7 @@ dependencies = [
  "agistack-net-guard",
  "async-trait",
  "futures",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -775,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-mcp-plugin"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-bot-contracts",
@@ -803,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-memory-graph-plugin"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -835,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-observability"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-observability-contracts",
  "agistack-plugin-sdk",
@@ -865,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-orchestration-plugin"
-version = "0.2.0"
+version = "0.3.2"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -882,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-plan-todo"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -940,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-plugin-tools"
-version = "0.2.0"
+version = "0.2.4"
 dependencies = [
  "agistack-plugin-abi",
  "agistack-plugin-sdk",
@@ -1012,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-ptc-wasm-plugin"
-version = "0.2.0"
+version = "0.3.2"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -1049,6 +1055,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
@@ -1071,6 +1078,7 @@ name = "agistack-sandbox-provider"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
+ "agistack-net-guard",
  "agistack-runtime",
  "agistack-sandbox-docker",
  "async-trait",
@@ -1082,6 +1090,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -1108,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-skills-rules-plugin"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -1258,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-subagent-team-plugin"
-version = "0.2.0"
+version = "0.3.2"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
@@ -1293,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-tools-workspace"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
@@ -1356,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-workflows-plugin"
-version = "0.2.0"
+version = "0.3.2"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",

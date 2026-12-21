@@ -20,7 +20,9 @@ pub(crate) const MULTI_TENANT_SAVE_CHECKPOINT_SQL: &str = "INSERT INTO projectio
         schema_version = EXCLUDED.schema_version,
         next_seq = EXCLUDED.next_seq,
         checkpoint_json = EXCLUDED.checkpoint_json,
-        updated_at_ms = EXCLUDED.updated_at_ms";
+        updated_at_ms = EXCLUDED.updated_at_ms
+    WHERE projection_checkpoints.next_seq <= EXCLUDED.next_seq
+       OR projection_checkpoints.schema_version < EXCLUDED.schema_version";
 
 pub(crate) const MULTI_TENANT_LOAD_CHECKPOINT_SQL: &str = "SELECT c.checkpoint_json
     FROM projection_checkpoints c
@@ -30,6 +32,23 @@ pub(crate) const MULTI_TENANT_LOAD_CHECKPOINT_SQL: &str = "SELECT c.checkpoint_j
      AND h.session_id = c.session_id
     WHERE h.project_id = $1 AND h.session_id = $2
       AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2)=1";
+
+pub(crate) const FENCED_SAVE_CHECKPOINT_SQL: &str = "INSERT INTO projection_checkpoints (
+        tenant_id, project_id, session_id, schema_version, next_seq, checkpoint_json, updated_at_ms
+    )
+    SELECT h.tenant_id, $1, $2, $3, $4, $5, $6
+    FROM session_headers h
+    WHERE h.project_id = $1 AND h.session_id = $2
+      AND ($7::text IS NULL OR h.tenant_id = $7)
+      AND ($8::bigint IS NULL OR h.lease_epoch = $8)
+      AND (SELECT COUNT(*) FROM session_headers WHERE project_id=$1 AND session_id=$2 AND ($7::text IS NULL OR tenant_id = $7)) = 1
+    ON CONFLICT (tenant_id, project_id, session_id) DO UPDATE SET
+        schema_version = EXCLUDED.schema_version,
+        next_seq = EXCLUDED.next_seq,
+        checkpoint_json = EXCLUDED.checkpoint_json,
+        updated_at_ms = EXCLUDED.updated_at_ms
+    WHERE projection_checkpoints.next_seq <= EXCLUDED.next_seq
+       OR projection_checkpoints.schema_version < EXCLUDED.schema_version";
 
 #[derive(Clone)]
 pub struct PgProjectionCheckpointStore {
@@ -65,6 +84,59 @@ impl PgProjectionCheckpointStore {
     pub fn project_id(&self) -> &str {
         &self.project_id
     }
+
+    /// Persist a projection checkpoint fenced by `expected_lease_epoch` against
+    /// `session_headers.lease_epoch`. Returns `Ok(true)` when the checkpoint row
+    /// was inserted/updated, or `Ok(false)` if the session was deleted or fenced
+    /// out by a newer `lease_epoch` or higher `next_seq`.
+    pub async fn save_projection_checkpoint_fenced(
+        &self,
+        checkpoint: &ProjectionCheckpoint,
+        expected_lease_epoch: Option<u64>,
+    ) -> CoreResult<bool> {
+        if checkpoint.session_id.trim().is_empty() {
+            return Err(CoreError::Checkpoint(
+                "projection checkpoint session_id cannot be empty".into(),
+            ));
+        }
+        let schema_version = i32::try_from(checkpoint.schema_version).unwrap_or(i32::MAX);
+        let next_seq = i64::try_from(checkpoint.next_seq()).unwrap_or(i64::MAX);
+        let checkpoint_json = serde_json::to_value(checkpoint)
+            .map_err(|e| CoreError::Checkpoint(format!("serialize projection checkpoint: {e}")))?;
+        let now_ms = now_epoch_ms();
+        let fenced_epoch = expected_lease_epoch.map(|e| i64::try_from(e).unwrap_or(i64::MAX));
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg fenced checkpoint tx begin: {e}")))?;
+        acquire_advisory_lock(
+            &mut tx,
+            advisory_lock_key(&self.project_id, &checkpoint.session_id),
+        )
+        .await?;
+
+        let done = sqlx::query(FENCED_SAVE_CHECKPOINT_SQL)
+            .bind(&self.project_id)
+            .bind(&checkpoint.session_id)
+            .bind(schema_version)
+            .bind(next_seq)
+            .bind(checkpoint_json)
+            .bind(now_ms)
+            .bind(self.tenant_scope.as_deref())
+            .bind(fenced_epoch)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                CoreError::Storage(format!("save fenced pg projection checkpoint: {e}"))
+            })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg fenced checkpoint tx commit: {e}")))?;
+        Ok(done.rows_affected() > 0)
+    }
 }
 
 #[async_trait]
@@ -93,7 +165,9 @@ impl ProjectionCheckpointPort for PgProjectionCheckpointStore {
                     schema_version = EXCLUDED.schema_version,
                     next_seq = EXCLUDED.next_seq,
                     checkpoint_json = EXCLUDED.checkpoint_json,
-                    updated_at_ms = EXCLUDED.updated_at_ms",
+                    updated_at_ms = EXCLUDED.updated_at_ms
+                 WHERE projection_checkpoints.next_seq <= EXCLUDED.next_seq
+                    OR projection_checkpoints.schema_version < EXCLUDED.schema_version",
             )
             .bind(tenant_id)
             .bind(&self.project_id)

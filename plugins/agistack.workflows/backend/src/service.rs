@@ -199,6 +199,39 @@ impl WorkflowService {
             .unwrap_or_default()
     }
 
+    pub fn cancel_run(&self, run_id: &str) -> CoreResult<Option<WorkflowRunResult>> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| CoreError::Storage("workflow lock poisoned".into()))?;
+        let current = match &guard.persistence {
+            Some(store) => store.load_workflow_run(run_id, None)?,
+            None => guard.checkpoints.get(run_id).cloned(),
+        };
+        let Some(mut run) = current else {
+            return Ok(None);
+        };
+        if !matches!(
+            run.status.as_str(),
+            "running" | "awaiting_approval" | "resumable"
+        ) {
+            return Ok(None);
+        }
+        let expected = run.clone();
+        run.status = "cancelled".into();
+        if let Some(store) = &guard.persistence {
+            if !store.advance_workflow_run(&expected, &run)? {
+                return Ok(None);
+            }
+        } else {
+            guard.checkpoints.insert(run.run_id.clone(), run.clone());
+            guard.runs.retain(|r| r.run_id != run.run_id);
+            guard.runs.insert(0, run.clone());
+            guard.runs.truncate(100);
+        }
+        Ok(Some(run))
+    }
+
     pub fn workspace_roots(&self) -> Vec<std::path::PathBuf> {
         self.inner
             .read()

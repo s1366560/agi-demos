@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Copy, FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
-import { Button, Panel } from '@agistack/ui-primitives';
+import { useI18n, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { Button, ConfirmDialog, MarkdownBody, Panel } from '@agistack/ui-primitives';
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
+import { lookupDeliverablesMessage, type DeliverablesMessageKey } from './locale';
 import { useChanges, changeKey as fileKey, diffLineClass } from './useChanges';
 
 function statusPillClass(status: string): string {
@@ -20,27 +21,54 @@ const displayName = (file: WorkspaceChangeDto) =>
   file.folder_name ? `${file.folder_name}/${file.path}` : file.path;
 
 export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
-  const { changes, selectedKey: selectedPath, setSelectedKey: setSelectedPath, busyKey: busyPath,
-    load, revert, deliverables, inspection } = useChanges(sdk);
+  const i18n = useI18n();
+  const tr = useCallback(
+    (key: DeliverablesMessageKey, params?: Record<string, string | number>): string => {
+      const hostVal = i18n.t(key, params);
+      if (hostVal !== key) return hostVal;
+      const sdkVal = sdk.ui.translate(key, params);
+      if (sdkVal !== key) return sdkVal;
+      return lookupDeliverablesMessage(i18n.locale, key, params);
+    },
+    [i18n, sdk],
+  );
+  const {
+    changes,
+    selectedKey: selectedPath,
+    setSelectedKey: setSelectedPath,
+    busyKey: busyPath,
+    load,
+    revert,
+    deliverables,
+    inspection,
+  } = useChanges(sdk);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pendingRevert, setPendingRevert] = useState<WorkspaceChangeDto | null>(null);
 
   const handleRevert = async (file: WorkspaceChangeDto): Promise<void> => {
-    const { path } = file;
+    const path = displayName(file);
     try {
       const res = await revert(file);
       setStatusMsg(
-        res.reverted ? `Reverted "${path}" to HEAD.` : `No revert needed for "${path}".`,
+        res.reverted
+          ? tr('deliverables.reverted', { path })
+          : tr('deliverables.noRevertNeeded', { path }),
       );
     } catch (err) {
-      setStatusMsg(`Revert failed: ${String(err)}`);
-
+      setStatusMsg(tr('deliverables.revertFailed', { error: String(err) }));
     }
+  };
+
+  const handleConfirmRevert = (): void => {
+    const target = pendingRevert;
+    setPendingRevert(null);
+    if (target) void handleRevert(target);
   };
 
   const handleCopyPath = async (path: string): Promise<void> => {
     try {
       await navigator.clipboard?.writeText(path);
-      setStatusMsg(`Copied path "${path}".`);
+      setStatusMsg(tr('deliverables.copiedPath', { path }));
     } catch {
       setStatusMsg(path);
     }
@@ -49,12 +77,16 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
   const activeChange = changes.find((c) => fileKey(c) === selectedPath) ?? changes[0] ?? null;
   const totalAdded = changes.reduce((acc, c) => acc + c.added_lines, 0);
   const totalRemoved = changes.reduce((acc, c) => acc + c.removed_lines, 0);
+  const loadingText = (() => {
+    const common = sdk.ui.translate('common.loading');
+    return common !== 'common.loading' ? common : tr('deliverables.loading');
+  })();
 
   return (
     <Panel className="workspace-body panel-stack">
       {statusMsg && (
         <div>
-          <span className="pill ok">{statusMsg}</span>
+          <span className="pill ok" role="status">{statusMsg}</span>
         </div>
       )}
 
@@ -62,10 +94,10 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
         <div className="card-title">
           <span className="card-title-left">
             <FileDiff size={15} />
-            Workspace Git Changes
+            {tr('deliverables.title')}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <span className="pill">{changes.length} files</span>
+            <span className="pill">{tr('deliverables.filesCount', { count: changes.length })}</span>
             {changes.length > 0 && (
               <span className="pill">
                 <span className="diff-add">+{totalAdded}</span>
@@ -75,27 +107,24 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
             )}
             <Button type="button" className="btn sm" onClick={() => void load()}>
               <RefreshCw size={12} />
-              Refresh
+              {tr('deliverables.refresh')}
             </Button>
           </div>
         </div>
 
         {inspection === 'unavailable' ? (
-          <div className="empty-state">{sdk.ui.translate('rightbar.changes.workspaceRequired')}</div>
+          <div className="empty-state">{tr('rightbar.changes.workspaceRequired')}</div>
         ) : inspection === 'failed' ? (
-          <div role="alert" className="empty-state">{sdk.ui.translate('rightbar.changes.failed')}</div>
+          <div role="alert" className="empty-state">{tr('rightbar.changes.failed')}</div>
         ) : inspection === 'loading' ? (
-          <div role="status" className="empty-state">{sdk.ui.translate('common.loading')}</div>
+          <div role="status" className="empty-state">{loadingText}</div>
         ) : changes.length === 0 ? (
-          <div className="empty-state">
-            Working tree is clean. Edits made by the agent will appear here for line-by-line review
-            or single-file revert.
-          </div>
+          <div className="empty-state">{tr('deliverables.cleanFull')}</div>
         ) : (
           <div className="diff-split">
             <div className="diff-file-pane">
               <div className="diff-pane-header">
-                <span>Modified Files</span>
+                <span>{tr('deliverables.modifiedFiles')}</span>
                 <span className="count-badge">{changes.length}</span>
               </div>
               <div className="diff-file-list">
@@ -125,10 +154,10 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                           type="button"
                           className="btn sm danger"
                           disabled={busyPath === fileKey(item)}
-                          onClick={() => void handleRevert(item)}
+                          onClick={() => setPendingRevert(item)}
                         >
                           <RotateCcw size={11} />
-                          Revert
+                          {tr('deliverables.revert')}
                         </Button>
                       </div>
                     </div>
@@ -158,14 +187,20 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                   <Button
                     type="button"
                     className="btn sm"
-                    onClick={() => void handleCopyPath(activeChange.folder_root ? `${activeChange.folder_root}/${activeChange.path}` : activeChange.path)}
+                    onClick={() =>
+                      void handleCopyPath(
+                        activeChange.folder_root
+                          ? `${activeChange.folder_root}/${activeChange.path}`
+                          : activeChange.path,
+                      )
+                    }
                   >
                     <Copy size={11} />
-                    Copy Path
+                    {tr('deliverables.copyPath')}
                   </Button>
                 </div>
                 <div className="diff-code-scroll">
-                  {(activeChange.diff || '(no textual diff)').split('\n').map((line, idx) => (
+                  {(activeChange.diff || tr('deliverables.noDiff')).split('\n').map((line, idx) => (
                     <div key={idx} className={diffLineClass(line)}>
                       <span className="diff-line-num">{idx + 1}</span>
                       <span>{line || ' '}</span>
@@ -182,16 +217,13 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
         <div className="card-title">
           <span className="card-title-left">
             <PackageCheck size={15} />
-            Session Deliverables
+            {tr('deliverables.sectionTitle')}
           </span>
           <span className="count-badge">{deliverables.length}</span>
         </div>
 
         {deliverables.length === 0 ? (
-          <div className="empty-state">
-            No deliverables published in this session yet. Agents publish reports, code artifacts,
-            or file references via `present_deliverable`.
-          </div>
+          <div className="empty-state">{tr('deliverables.empty')}</div>
         ) : (
           <div className="panel-grid-2">
             {deliverables.map((d) => (
@@ -212,14 +244,30 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
                     {d.path}
                   </div>
                 )}
-                <pre className="code-well" style={{ maxHeight: 220, overflowY: 'auto' }}>
-                  {d.content}
-                </pre>
+                <div className="deliverable-preview">
+                  <MarkdownBody text={d.content} />
+                </div>
               </article>
             ))}
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={pendingRevert !== null}
+        destructive
+        busy={busyPath !== null}
+        title={tr('deliverables.confirmRevertTitle')}
+        description={
+          pendingRevert
+            ? tr('deliverables.confirmRevertDescription', { path: displayName(pendingRevert) })
+            : undefined
+        }
+        confirmLabel={tr('deliverables.confirmRevertAction')}
+        cancelLabel={tr('deliverables.cancel')}
+        onConfirm={handleConfirmRevert}
+        onCancel={() => setPendingRevert(null)}
+      />
     </Panel>
   );
 }

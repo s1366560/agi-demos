@@ -197,6 +197,7 @@ mod tests {
             shm_size_bytes: None,
             seccomp_profile: None,
             named_volumes: vec![],
+            ..Default::default()
         }
     }
 

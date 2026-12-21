@@ -1,0 +1,11 @@
+{
+  "name": "@agistack/cloud-edge-contracts",
+  "version": "0.2.2",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
+    }
+  }
+}

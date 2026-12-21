@@ -135,7 +135,7 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
     ws1.triggerClose();
     expect(statuses).toEqual([true, false]);
 
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(650);
     await flushMicrotasks();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -186,7 +186,7 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(statuses).toEqual([false]);
 
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(650);
     await flushMicrotasks();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -501,5 +501,50 @@ describe('WebSocket one-time ticket clients (httpBase)', () => {
     expect(paddedHeaders[' X-Api-Key ']).toBeUndefined();
     expect(paddedHeaders[' Cookie ']).toBeUndefined();
     expect(paddedHeaders['X-Custom-Allowed']).toBe('ok');
+  });
+
+  it('detects half-open dead AgiStackWsClient sockets after >65s silence on visibilitychange and online without disturbing active sockets', async () => {
+    const statuses: boolean[] = [];
+    const client = new AgiStackWsClient(
+      () => {},
+      (c) => statuses.push(c),
+    );
+    client.connect();
+    const ws1 = MockWebSocket.instances[0];
+    ws1.triggerOpen();
+    expect(statuses).toEqual([true]);
+
+    // Activity at 40s resets staleness timer -> visibilitychange at 80s (only 40s idle) must NOT reconnect
+    await vi.advanceTimersByTimeAsync(40_000);
+    ws1.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ wire: 'error', message: 'ping' }) }));
+    await vi.advanceTimersByTimeAsync(40_000);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(ws1.closed).toBe(false);
+
+    // Silence > 65s (simulated laptop sleep) -> visibilitychange detects half-open socket and reconnects
+    await vi.advanceTimersByTimeAsync(70_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(ws1.closed).toBe(true);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(statuses).toEqual([true, false]);
+
+    const ws2 = MockWebSocket.instances[1];
+    ws2.triggerOpen();
+    expect(statuses).toEqual([true, false, true]);
+
+    // Silence > 65s + online event (WiFi switch) also reconnects half-open socket
+    await vi.advanceTimersByTimeAsync(70_000);
+    window.dispatchEvent(new Event('online'));
+    expect(ws2.closed).toBe(true);
+    expect(MockWebSocket.instances).toHaveLength(3);
+
+    // close() detaches visibilitychange and online watchdogs cleanly
+    client.close();
+    await vi.advanceTimersByTimeAsync(120_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+    expect(MockWebSocket.instances).toHaveLength(3);
   });
 });

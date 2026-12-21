@@ -359,6 +359,66 @@ impl PluginRegistry {
         caps.into_iter().collect()
     }
 
+    /// Return all active plugin IDs providing `capability` (or matching plugin ID),
+    /// ordered deterministically by mount sequence.
+    pub fn providers_for_capability(&self, capability: &str) -> Vec<String> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut providers: Vec<(&str, u64)> = guard
+            .fibers
+            .values()
+            .filter(|f| {
+                f.state == FiberState::Active
+                    && (f.metadata.id == capability
+                        || f.metadata.provides.iter().any(|p| p == capability))
+            })
+            .map(|f| (f.metadata.id.as_str(), f.mount_seq))
+            .collect();
+        providers.sort_by_key(|(_, seq)| *seq);
+        providers.into_iter().map(|(id, _)| id.to_owned()).collect()
+    }
+
+    /// Return the primary (earliest-mounted active) provider plugin ID for `capability`.
+    pub fn primary_provider_for(&self, capability: &str) -> Option<String> {
+        self.providers_for_capability(capability).into_iter().next()
+    }
+
+    /// Return `true` when `plugin_id` is an active provider of `capability`.
+    pub fn is_capability_provider(&self, plugin_id: &str, capability: &str) -> bool {
+        let Ok(guard) = self.inner.read() else {
+            return false;
+        };
+        guard.fibers.get(plugin_id).is_some_and(|f| {
+            f.state == FiberState::Active
+                && (f.metadata.id == capability
+                    || f.metadata.provides.iter().any(|p| p == capability))
+        })
+    }
+
+    /// Return `(plugin_id, version)` pairs for all active providers matching `target`.
+    pub fn provider_versions(&self, target: &str) -> Vec<(String, String)> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        guard
+            .fibers
+            .values()
+            .filter(|f| {
+                f.state == FiberState::Active
+                    && (f.metadata.id == target || f.metadata.provides.iter().any(|p| p == target))
+            })
+            .map(|f| (f.metadata.id.clone(), f.metadata.version.clone()))
+            .collect()
+    }
+
+    /// Return a typed capability resolution view over this plugin registry.
+    pub fn capability_registry(&self) -> CapabilityRegistry {
+        CapabilityRegistry {
+            plugins: self.clone(),
+        }
+    }
+
     pub fn get(&self, plugin_id: &str) -> Option<FiberInfo> {
         self.inner
             .read()
@@ -378,6 +438,10 @@ impl PluginRegistry {
     }
 
     /// Compute directed dependency edges `(dependent_plugin_id, provider_plugin_id)`.
+    ///
+    /// For logical capability edges (`capability:*`), an active dependent is only
+    /// coupled to a provider when that provider is the SOLE remaining active provider
+    /// of the capability (multi-provider failover allows unloading one provider safely).
     pub fn dependency_edges(&self) -> Vec<(String, String)> {
         let Ok(guard) = self.inner.read() else {
             return Vec::new();
@@ -410,10 +474,12 @@ impl PluginRegistry {
                     edges.insert((id.clone(), dep.clone()));
                 }
                 if let Some(providers) = cap_providers.get(dep) {
-                    for provider in providers {
-                        if provider != id {
-                            edges.insert((id.clone(), provider.clone()));
-                        }
+                    let external: Vec<&String> = providers
+                        .iter()
+                        .filter(|p| p.as_str() != id.as_str())
+                        .collect();
+                    if external.len() == 1 {
+                        edges.insert((id.clone(), external[0].clone()));
                     }
                 }
             }
@@ -461,4 +527,118 @@ impl PluginRegistry {
         dfs(target_id, &dependents_map, &mut visited, &mut order);
         order
     }
+}
+
+/// Capability-based plugin provider resolution registry (decouples Host & plugins
+/// from concrete plugin IDs).
+#[derive(Clone, Debug)]
+pub struct CapabilityRegistry {
+    plugins: PluginRegistry,
+}
+
+impl CapabilityRegistry {
+    pub fn has_capability(&self, capability: &str) -> bool {
+        self.plugins.has_capability(capability)
+    }
+
+    pub fn providers_for_capability(&self, capability: &str) -> Vec<String> {
+        self.plugins.providers_for_capability(capability)
+    }
+
+    pub fn primary_provider_for(&self, capability: &str) -> Option<String> {
+        self.plugins.primary_provider_for(capability)
+    }
+
+    pub fn is_capability_provider(&self, plugin_id: &str, capability: &str) -> bool {
+        self.plugins.is_capability_provider(plugin_id, capability)
+    }
+
+    pub fn active_capabilities(&self) -> Vec<String> {
+        self.plugins.active_capabilities()
+    }
+}
+
+/// Lightweight wasm32-clean SemVer range matcher supporting `^`, `~`, `>=`, `<=`,
+/// `>`, `<`, `=`, `*`, space/comma AND clauses, and `||` OR clauses.
+pub fn dependency_version_satisfies(version: &str, range: &str) -> bool {
+    let Ok(ver) = parse_semver_tuple(version) else {
+        return false;
+    };
+    let trimmed = range.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("latest") {
+        return true;
+    }
+    trimmed.split("||").any(|or_clause| {
+        let clause = or_clause.trim();
+        !clause.is_empty()
+            && clause
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+                .all(|comp| match_semver_comparator(ver, comp))
+    })
+}
+
+fn parse_semver_tuple(raw: &str) -> Result<(u64, u64, u64), ()> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let core = trimmed
+        .split('+')
+        .next()
+        .unwrap_or(trimmed)
+        .split('-')
+        .next()
+        .unwrap_or(trimmed);
+    let mut parts = core.split('.');
+    let major = parts.next().ok_or(())?.parse::<u64>().map_err(|_| ())?;
+    let minor = match parts.next() {
+        Some(s) => s.parse::<u64>().map_err(|_| ())?,
+        None => 0,
+    };
+    let patch = match parts.next() {
+        Some(s) => s.parse::<u64>().map_err(|_| ())?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return Err(());
+    }
+    Ok((major, minor, patch))
+}
+
+fn match_semver_comparator(ver: (u64, u64, u64), comp: &str) -> bool {
+    if comp == "*" || comp == "x" || comp == "X" {
+        return true;
+    }
+    if let Some(rest) = comp.strip_prefix(">=") {
+        return parse_semver_tuple(rest).is_ok_and(|b| ver >= b);
+    }
+    if let Some(rest) = comp.strip_prefix("<=") {
+        return parse_semver_tuple(rest).is_ok_and(|b| ver <= b);
+    }
+    if let Some(rest) = comp.strip_prefix('>') {
+        return parse_semver_tuple(rest).is_ok_and(|b| ver > b);
+    }
+    if let Some(rest) = comp.strip_prefix('<') {
+        return parse_semver_tuple(rest).is_ok_and(|b| ver < b);
+    }
+    if let Some(rest) = comp.strip_prefix('^') {
+        let Ok(base) = parse_semver_tuple(rest) else {
+            return false;
+        };
+        let upper = if base.0 > 0 {
+            (base.0 + 1, 0, 0)
+        } else if base.1 > 0 {
+            (0, base.1 + 1, 0)
+        } else {
+            (0, 0, base.2 + 1)
+        };
+        return ver >= base && ver < upper;
+    }
+    if let Some(rest) = comp.strip_prefix('~') {
+        let Ok(base) = parse_semver_tuple(rest) else {
+            return false;
+        };
+        let upper = (base.0, base.1 + 1, 0);
+        return ver >= base && ver < upper;
+    }
+    let rest = comp.strip_prefix('=').unwrap_or(comp);
+    parse_semver_tuple(rest).is_ok_and(|b| ver == b)
 }

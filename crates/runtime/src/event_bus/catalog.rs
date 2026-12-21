@@ -28,14 +28,24 @@ impl EventBusInner {
     }
 
     /// Privacy is cumulative. A local override must not weaken a parent policy.
+    /// Non-host catch-all policies must not redact host-owned plugin lifecycle
+    /// broadcasts (`host.plugin.activated` / `host.plugin.deactivated`).
     pub(super) fn protect(
         &self,
         path: &[ScopePath],
         env: &EventEnvelope,
         recipient: Option<&str>,
     ) -> bool {
+        let host_lifecycle = env.source_plugin == "host"
+            && matches!(
+                env.topic.as_str(),
+                "host.plugin.activated" | "host.plugin.deactivated"
+            );
         path.iter().filter_map(|s| self.layers.get(s)).any(|layer| {
             layer.policies.values().any(|(owner, patterns)| {
+                if host_lifecycle && owner != "host" {
+                    return false;
+                }
                 (owner == &env.source_plugin
                     || Some(owner.as_str()) == recipient
                     || layer
@@ -128,5 +138,21 @@ impl HostEventBus {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Returns `true` when `env` was stamped metadata-only at publish time or
+    /// any active `metadata_only_topics` policy protects `env`.
+    /// Fails closed (`true`) if the event scope is invalid or the bus lock is poisoned.
+    pub fn is_metadata_only(&self, env: &EventEnvelope) -> bool {
+        if env.metadata_only {
+            return true;
+        }
+        let Ok(path) = Self::lineage(&ScopePath::Global, env) else {
+            return true;
+        };
+        let Ok(guard) = self.inner.read() else {
+            return true;
+        };
+        self.execution_view(&guard).protect(&path, env, None)
     }
 }

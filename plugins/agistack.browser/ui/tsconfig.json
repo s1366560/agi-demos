@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@agistack/plugin-ui-sdk": ["../../../packages/plugin-ui-sdk/src/index.ts"],
+      "@agistack/plugin-contracts": ["../../../packages/plugin-contracts/src/index.ts"],
+      "@agistack/plugin-contracts/generated/*": ["../../../packages/plugin-contracts/src/generated/*"]
+    }
+  },
+  "include": ["src"]
+}

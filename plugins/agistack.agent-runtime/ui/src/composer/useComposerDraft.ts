@@ -3,6 +3,7 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
 import type { UploadAttachmentRequest } from '@agistack/plugin-contracts/generated/UploadAttachmentRequest';
 import { useRecoveryStore } from '../recovery';
+import { translateLocal } from '../locale';
 import { getSessionStoreResetEpoch, useSessionStore } from '../sessionStore';
 
 interface Draft {
@@ -123,9 +124,12 @@ export function useComposerDraft(
     try {
       await perform(live);
     } catch (reason) {
-      const error = task === 'uploading' || reason instanceof UploadError
-        ? (locale === 'zh-CN' ? '附件上传失败。' : 'Attachment upload failed.')
-        : (locale === 'zh-CN' ? '发送失败，已保留输入。' : 'Send failed. Your draft is preserved.');
+      const error = translateLocal(
+        task === 'uploading' || reason instanceof UploadError
+          ? 'composer.uploadFailed'
+          : 'composer.sendFailed',
+        locale,
+      );
       if (live()) patch(d => ({ ...d, error }));
     } finally {
       if (live()) patch(d => ({ ...d, [task]: false }));

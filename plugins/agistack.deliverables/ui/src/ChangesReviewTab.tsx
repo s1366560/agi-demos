@@ -7,8 +7,9 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { HostViewContext, PluginUiSdk, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
-import { Button } from '@agistack/ui-primitives';
+import { Button, ConfirmDialog, MarkdownBody } from '@agistack/ui-primitives';
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
+import { lookupDeliverablesMessage, type DeliverablesMessageKey } from './locale';
 import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {
@@ -82,6 +83,12 @@ export function ChangesReviewTab({
     useChanges(sdk, revision);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [showDeliverables, setShowDeliverables] = useState(false);
+  const [pendingRevert, setPendingRevert] = useState<WorkspaceChangeDto | null>(null);
+  const locale = sdk.scope.getSnapshot().locale;
+  const tr = (key: DeliverablesMessageKey, params?: Record<string, string | number>) => {
+    const val = t(key, params);
+    return val !== key ? val : lookupDeliverablesMessage(locale, key, params);
+  };
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     if (paramPath) {
@@ -111,15 +118,19 @@ export function ChangesReviewTab({
   };
 
   const handleRevert = async (change: WorkspaceChangeDto): Promise<void> => {
+    const pathLabel = change.folder_name ? `${change.folder_name}/${change.path}` : change.path;
     try {
       await revert(change);
-      host.onNotify(
-        change.folder_name ? `Reverted ${change.folder_name}/${change.path}` : `Reverted ${change.path}`,
-      );
+      host.onNotify(tr('deliverables.reverted', { path: pathLabel }));
     } catch (err) {
-      host.onNotify(`Revert failed: ${String(err)}`);
-
+      host.onNotify(tr('deliverables.revertFailed', { error: String(err) }));
     }
+  };
+
+  const handleConfirmRevert = (): void => {
+    const target = pendingRevert;
+    setPendingRevert(null);
+    if (target) void handleRevert(target);
   };
 
   return (
@@ -153,7 +164,7 @@ export function ChangesReviewTab({
         </div>
 
         <div className="rightbar-toolbar-actions">
-          <div className="segmented-sm" role="group" aria-label="Diff view mode">
+          <div className="segmented-sm" role="group" aria-label={tr('deliverables.diffViewMode')}>
             <Button
               type="button"
               className={viewMode === 'unified' ? 'active' : ''}
@@ -185,7 +196,7 @@ export function ChangesReviewTab({
             type="button"
             className="btn ghost sm"
             disabled={busyKey !== null || inspection === 'loading'}
-            onClick={() => void handleRevert(activeChange)}
+            onClick={() => setPendingRevert(activeChange)}
           >
             <RotateCcw size={12} />
             {t('rightbar.changes.revert')}
@@ -227,7 +238,12 @@ export function ChangesReviewTab({
                 ) : (
                   <details key={d.id}>
                     <summary className="deliverable-chip">{label}</summary>
-                    <pre>{d.content || d.path || d.title}</pre>
+                    <div className="deliverable-preview">
+                      <MarkdownBody
+                        text={d.content || d.path || d.title}
+                        onOpenFile={canOpen ? host.onOpenFile : undefined}
+                      />
+                    </div>
                   </details>
                 );
               })}
@@ -270,6 +286,26 @@ export function ChangesReviewTab({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingRevert !== null}
+        destructive
+        busy={busyKey !== null}
+        title={tr('deliverables.confirmRevertTitle')}
+        description={
+          pendingRevert
+            ? tr('deliverables.confirmRevertDescription', {
+                path: pendingRevert.folder_name
+                  ? `${pendingRevert.folder_name}/${pendingRevert.path}`
+                  : pendingRevert.path,
+              })
+            : undefined
+        }
+        confirmLabel={tr('deliverables.confirmRevertAction')}
+        cancelLabel={tr('deliverables.cancel')}
+        onConfirm={handleConfirmRevert}
+        onCancel={() => setPendingRevert(null)}
+      />
     </div>
   );
 }

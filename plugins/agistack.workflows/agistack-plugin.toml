@@ -51,6 +51,8 @@ required = [
     "storage:journal:self",
     "route:register:/workflows",
     "route:register:/workflows/{id}/run",
+    "route:register:/runs",
+    "route:register:/runs/{id}/cancel",
     "event:request:workspace.snapshot",
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
@@ -127,6 +129,22 @@ path = "/workflows/{id}/run"
 auth = "required"
 permission = "agistack.workflows:write"
 description = "Execute a workflow via Host Event Bus"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/runs"
+auth = "required"
+permission = "agistack.workflows:read"
+description = "List recent workflow runs authorized for the caller"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/runs/{id}/cancel"
+auth = "required"
+permission = "agistack.workflows:write"
+description = "Cancel an active or awaiting workflow run"
 
 [settings]
 scope = "tenant"

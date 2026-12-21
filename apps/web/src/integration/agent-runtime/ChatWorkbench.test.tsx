@@ -105,12 +105,65 @@ describe('ChatWorkbench', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/call-deploy/);
     expect(screen.getByText('Deploy release build')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Ask AGI Stack/i)).toBeNull();
     expect(screen.queryByText('Cache write')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+
+    act(() => {
+      store.hydrateSession(
+        'sess-hitl',
+        [
+          {
+            seq: 1,
+            timestamp_ms: 1700000000000,
+            event_type: 'user_message',
+            text: 'Deploy release build',
+            payload: {
+              type: 'user_message',
+              data: {
+                message_id: 'm-deploy',
+                content: [{ kind: 'text', text: 'Deploy release build' }],
+                source: { kind: 'user' },
+              },
+            },
+          },
+          {
+            seq: 2,
+            timestamp_ms: 1700000001000,
+            event_type: 'turn_end',
+            text: null,
+            payload: {
+              type: 'turn_end',
+              data: { turn: 1, reason: 'completed' },
+            },
+          },
+        ],
+        {
+          session_id: 'sess-hitl',
+          event_count: 1,
+          plugin_projections: {},
+          active_surface_count: 1,
+          current_turn: 1,
+          total_usage: {
+            prompt_tokens: 400,
+            completion_tokens: 60,
+            cached_tokens: 200,
+            cache_write_tokens: 45,
+          },
+          tool_cards: [],
+          team_tasks: [],
+          pending_inbox_next_turn: 0,
+          pending_inbox_next_step: 0,
+          pending_hitl_calls: [],
+          last_turn_end_reason: 'completed',
+        },
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Context/i }));
     expect(screen.getByText('Cache write')).toBeInTheDocument();
     expect(screen.getByText('45')).toBeInTheDocument();
 
-    const input = screen.getByPlaceholderText(/Ask AGI Stack/i);
+    const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'Approved, proceed' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /Send/i })));
 
@@ -149,8 +202,13 @@ describe('ChatWorkbench', () => {
     );
 
     expect(screen.getByText(/Approval Required: bash/i)).toBeInTheDocument();
+    expect(screen.getByTestId('hitl-takeover-gate')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Approve Once/i }));
     expect(onResolveApproval).toHaveBeenCalledWith('c-bash-42', 'approve_once', undefined);
+
+    act(() => {
+      store.setApprovals('sess-approve', []);
+    });
 
     expect(screen.queryByLabelText('Permission preset')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Global tool permissions.*Workspace Write/ }));
@@ -163,14 +221,15 @@ describe('ChatWorkbench', () => {
 
     const store = useSessionStore.getState();
     store.setActiveSession('sess-plan');
-    const plan = {
+    let planStatus = 'pending_approval';
+    const plan = () => ({
       session_id: 'sess-plan',
       version: 2,
       title: 'Refactor Storage Layer',
       content_markdown: '1. Add local blob store\n2. Run cargo test',
-      status: 'pending_approval',
+      status: planStatus,
       updated_at_ms: 1700000000000,
-    };
+    });
     const todos = [
       { id: 't1', content: 'Draft local blob store', status: 'completed' },
       { id: 't2', content: 'Wire API routes', status: 'in_progress' },
@@ -179,9 +238,11 @@ describe('ChatWorkbench', () => {
       getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(),
     });
     const routes = { ...sdk.routes, fetch: async <T,>(path: string) =>
-      (path.endsWith('/plan') ? plan : path.endsWith('/todos') ? todos : { mode: 'plan' }) as T };
+      (path.endsWith('/plan') ? plan() : path.endsWith('/todos') ? todos : { mode: 'plan' }) as T };
+    let refreshPlanRef: ((sid: string) => Promise<void>) | undefined;
     function Hydrate() {
       const { refreshTodos, refreshPlanAndMode } = usePlan();
+      refreshPlanRef = refreshPlanAndMode;
       useEffect(() => {
         void refreshTodos('sess-plan');
         void refreshPlanAndMode('sess-plan');
@@ -212,6 +273,8 @@ describe('ChatWorkbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /Approve & Execute/i }));
     expect(onApprovePlan).toHaveBeenCalledWith(true, 'Ship it');
 
+    planStatus = 'approved';
+    await act(async () => { await refreshPlanRef?.('sess-plan'); });
     fireEvent.click(screen.getByRole('button', { name: 'Execute' }));
     expect(onChangeExecutionMode).toHaveBeenCalledWith('execute');
   });

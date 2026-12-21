@@ -1,7 +1,7 @@
 [package]
 name = "agistack-plan-todo"
 description = "Plan approvals, task lists and read-only planning policy"
-version = "0.2.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"

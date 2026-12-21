@@ -7,16 +7,34 @@ pub(super) struct TurnSummarizer {
     pub(super) cancel: LoopCancellation,
 }
 
+const SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[async_trait::async_trait]
 impl CompactionSummarizerPort for TurnSummarizer {
     async fn summarize(
         &self,
         messages: &[agistack_core::DerivedModelMessage],
     ) -> CoreResult<String> {
-        self.cancel
-            .until_cancelled(self.inner.summarize(messages))
+        let raced = self
+            .cancel
+            .until_cancelled(tokio::time::timeout(
+                SUMMARY_TIMEOUT,
+                self.inner.summarize(messages),
+            ))
             .await
-            .ok_or_else(|| CoreError::Cancelled("summary cancelled".into()))?
+            .ok_or_else(|| CoreError::Cancelled("summary cancelled".into()))?;
+        match raced {
+            Ok(res) => res,
+            Err(_) => {
+                tracing::warn!(
+                    timeout_secs = SUMMARY_TIMEOUT.as_secs(),
+                    "Stage-2 LLM compaction summarizer timed out; falling back to extractive summary"
+                );
+                agistack_core::ExtractiveCompactionSummarizer
+                    .summarize(messages)
+                    .await
+            }
+        }
     }
 }
 

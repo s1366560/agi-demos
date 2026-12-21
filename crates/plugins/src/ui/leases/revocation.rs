@@ -28,7 +28,7 @@ impl PluginManager {
         // an affected dependency. A failed write cannot leave a partial batch.
         let (removed, keep): (Rows, Rows) = self
             .ui_leases
-            .read()?
+            .read_synced()?
             .into_iter()
             .partition(|(_, row)| row.pins.keys().any(|name| ids.contains(name.as_str())));
         if removed.is_empty() {
@@ -58,6 +58,7 @@ impl PluginManager {
         {
             return Ok(());
         }
+        self.artifact_cache.bump_trust_store_generation();
         let now = now_ms()?;
         let mut rows: Rows = serde_json::from_slice(&undo.remaining).map_err(|_| UNAVAILABLE)?;
         let before = rows.len();

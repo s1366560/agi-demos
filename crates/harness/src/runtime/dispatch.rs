@@ -201,10 +201,14 @@ impl HarnessRuntime {
                     }
                 }
             } else {
-                let (has_waiter, has_staged, has_pending) =
+                let (has_waiter, has_staged, mut has_pending) =
                     self.approvals.call_presence(session_id, call_id);
                 if has_waiter {
                     continue;
+                }
+                if !has_staged && !has_pending {
+                    let _ = self.hydrate_pending_approvals(session_id).await;
+                    has_pending = self.approvals.has_pending(session_id, call_id);
                 }
                 if !has_staged && !has_pending {
                     return Err(CoreError::Tool(format!(
@@ -232,13 +236,25 @@ impl HarnessRuntime {
             }
         }
         let pending = self
-            .approvals
-            .take_pending(session_id, call_id)
+            .take_pending_durable(session_id, call_id)
+            .await
             .ok_or_else(|| {
                 CoreError::Tool(format!(
                     "no pending approval '{call_id}' for session '{session_id}'"
                 ))
             })?;
+        let ttl_ms = i64::try_from(self.config.approval_ttl_ms).unwrap_or(i64::MAX);
+        if ttl_ms > 0
+            && pending.created_at_ms > 1_000_000_000_000
+            && chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(pending.created_at_ms)
+                >= ttl_ms
+        {
+            return Err(CoreError::Tool(format!(
+                "pending approval '{call_id}' for session '{session_id}' has expired"
+            )));
+        }
 
         let (decision_tag, continuation) = match decision {
             ApprovalDecision::ApproveOnce => {
@@ -247,24 +263,38 @@ impl HarnessRuntime {
                     &pending.tool_name,
                     &pending.raw_arguments,
                 );
-                (
-                    "approve_once",
-                    format!(
+                let executed = self
+                    .execute_approved_pending_tool(session_id, expected_tenant, &pending)
+                    .await;
+                let msg = match executed {
+                    Some(out) => format!(
+                        "[HITL Approved Once] Executed '{}' (call_id={}). Output:\n{out}\nSummarize the result.",
+                        pending.tool_name, pending.call_id
+                    ),
+                    None => format!(
                         "[HITL Approved Once] User approved tool '{}' (call_id={}) with arguments {}. Proceed to execute it now.",
                         pending.tool_name, pending.call_id, pending.raw_arguments
                     ),
-                )
+                };
+                ("approve_once", msg)
             }
             ApprovalDecision::ApproveSession => {
                 self.approvals
                     .grant_session_tool(session_id, &pending.tool_name);
-                (
-                    "approve_session",
-                    format!(
+                let executed = self
+                    .execute_approved_pending_tool(session_id, expected_tenant, &pending)
+                    .await;
+                let msg = match executed {
+                    Some(out) => format!(
+                        "[HITL Approved Session] Executed '{}' (call_id={}). Output:\n{out}\nSummarize the result.",
+                        pending.tool_name, pending.call_id
+                    ),
+                    None => format!(
                         "[HITL Approved Session] User approved tool '{}' (call_id={}) for the rest of this session. Proceed now.",
                         pending.tool_name, pending.call_id
                     ),
-                )
+                };
+                ("approve_session", msg)
             }
             ApprovalDecision::Deny { reason } => (
                 "deny",

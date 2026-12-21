@@ -158,3 +158,38 @@ pub struct UiLeaseDto {
     pub graph: super::ClientBootGraphDto,
     pub assembly: UiAssemblyDto,
 }
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiLeaseBatchRenewRequestDto {
+    pub lease_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiLeaseBatchRenewItemDto {
+    pub lease_id: String,
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lease: Option<UiLeaseDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct UiLeaseBatchRenewResponseDto {
+    pub results: Vec<UiLeaseBatchRenewItemDto>,
+}

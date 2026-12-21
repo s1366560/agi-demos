@@ -84,8 +84,9 @@ impl AgentRuntimePlugin {
                                 .to_vec()
                         };
                         if private {
+                            let pending = rt.list_pending_approvals_durable(sid).await;
                             return Ok(
-                                json!({"session_id":sid, "events":events, "pending_approvals":rt.list_pending_approvals(sid)}),
+                                json!({"session_id":sid, "events":events, "pending_approvals":pending}),
                             );
                         }
                         if wire_dtos {

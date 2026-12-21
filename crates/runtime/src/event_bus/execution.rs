@@ -6,15 +6,38 @@ use crate::routes::RouteEntry;
 use crate::volatile::SettingsEntry;
 use crate::ws_routes::WsRouteEntry;
 use crate::HostKernel;
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::{poll_fn, Future};
+use std::ops::Deref;
 use std::sync::{atomic::AtomicBool, Mutex, Weak};
 
 type Rows = BTreeMap<(ScopePath, String), Arc<Retired>>;
 type Admissions = Mutex<Vec<Weak<Task>>>;
 type BoundRoutes<T> = (Weak<Registry<Vec<T>>>, Vec<T>);
+
+pub(super) enum ExecutionView<'a> {
+    Borrowed(&'a EventBusInner),
+    Cached(Arc<EventBusInner>),
+}
+
+impl Deref for ExecutionView<'_> {
+    type Target = EventBusInner;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(inner) => inner,
+            Self::Cached(inner) => inner,
+        }
+    }
+}
+
+struct CachedExecutionView {
+    live_ptr: usize,
+    live_gen: u64,
+    retired_gen: u64,
+    view: Arc<EventBusInner>,
+}
 
 #[derive(Default, Clone)]
 pub(super) struct Executions(Arc<Admissions>);
@@ -26,6 +49,8 @@ struct Task {
     principal: Option<PrincipalContext>,
     scopes: Mutex<BTreeSet<ScopePath>>,
     previous: Mutex<Rows>,
+    retired_gen: AtomicU64,
+    cached_view: Mutex<Option<CachedExecutionView>>,
     callbacks: Mutex<BTreeMap<String, HandlerEntry>>,
     cleanup: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     model: Option<crate::HostModelBinding>,
@@ -51,13 +76,14 @@ struct Retired {
     ws_routes: BoundRoutes<WsRouteEntry>,
     settings: Option<SettingsEntry>,
     grants: Vec<String>,
+    cleanup_executor: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
     executor: Arc<std::sync::OnceLock<publish::EmitSpawner>>,
 }
 
 impl Drop for Retired {
     fn drop(&mut self) {
         let cleanup = crate::host_api::release_retired(&self.parent, self.effects.clone());
-        if let Some(spawn) = self.executor.get() {
+        if let Some(spawn) = self.cleanup_executor.get().or_else(|| self.executor.get()) {
             spawn(cleanup);
         }
     }
@@ -303,6 +329,8 @@ impl HostEventBus {
             principal: principal.cloned(),
             scopes: Mutex::new(scope.ancestors().into_iter().collect()),
             previous: Mutex::default(),
+            retired_gen: AtomicU64::new(0),
+            cached_view: Mutex::new(None),
             callbacks: Mutex::default(),
             cleanup: Mutex::default(),
         });
@@ -423,6 +451,7 @@ impl HostEventBus {
                 if !preserve.contains(row) {
                     if let Some(old) = rows.get(&key) {
                         old.revoked.store(true, Ordering::Release);
+                        task.retired_gen.fetch_add(1, Ordering::Release);
                     }
                 } else if !rows.contains_key(&key) {
                     // Readers take table locks before the task lock. Do not
@@ -434,6 +463,7 @@ impl HostEventBus {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(key.clone(), Arc::clone(old));
+                    task.retired_gen.fetch_add(1, Ordering::Release);
                 }
             }
             previous.is_none()
@@ -487,33 +517,59 @@ impl HostEventBus {
         old.settings.clone()
     }
 
-    pub(super) fn execution_view<'a>(&self, live: &'a EventBusInner) -> Cow<'a, EventBusInner> {
-        let mut view = Cow::Borrowed(live);
+    pub(super) fn execution_view<'a>(&self, live: &'a EventBusInner) -> ExecutionView<'a> {
         let Some(binding) = self.current_binding() else {
-            return view;
+            return ExecutionView::Borrowed(live);
         };
-        let rows = binding.0.previous.lock().unwrap_or_else(|e| e.into_inner());
-        if !rows.is_empty() {
-            let mut layers = live.layers.clone();
-            let mut projections = live.projections.clone();
-            for ((scope, row), previous) in rows.iter() {
-                let layer = layers.get_or_default(scope);
-                layer.filter(row, false);
-                if *scope == ScopePath::Global {
-                    projections.retain(|_, unit| unit.owner != *row);
-                }
-                if !previous.revoked.load(Ordering::Acquire) {
-                    layer.extend(previous.events.clone());
-                    projections.extend(previous.projections.clone());
-                }
-            }
-            view = Cow::Owned(EventBusInner {
-                layers,
-                projections,
-                ..Default::default()
-            });
+        let retired_gen = binding.0.retired_gen.load(Ordering::Acquire);
+        let live_ptr = std::ptr::from_ref(live).addr();
+        let live_gen = self.inner.generation();
+        if let Some(hit) = binding
+            .0
+            .cached_view
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|c| {
+                c.live_ptr == live_ptr && c.live_gen == live_gen && c.retired_gen == retired_gen
+            })
+        {
+            return ExecutionView::Cached(Arc::clone(&hit.view));
         }
-        view
+        let rows = binding.0.previous.lock().unwrap_or_else(|e| e.into_inner());
+        if rows.is_empty() {
+            return ExecutionView::Borrowed(live);
+        }
+        let mut layers = live.layers.clone();
+        let mut projections = live.projections.clone();
+        for ((scope, row), previous) in rows.iter() {
+            let layer = layers.get_or_default(scope);
+            layer.filter(row, false);
+            if *scope == ScopePath::Global {
+                projections.retain(|_, unit| unit.owner != *row);
+            }
+            if !previous.revoked.load(Ordering::Acquire) {
+                layer.extend(previous.events.clone());
+                projections.extend(previous.projections.clone());
+            }
+        }
+        drop(rows);
+        let built = Arc::new(EventBusInner {
+            layers,
+            projections,
+            ..Default::default()
+        });
+        *binding
+            .0
+            .cached_view
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(CachedExecutionView {
+            live_ptr,
+            live_gen,
+            retired_gen,
+            view: Arc::clone(&built),
+        });
+        ExecutionView::Cached(built)
     }
 }
 
@@ -539,6 +595,7 @@ impl Retired {
             events,
             projections,
             grants: host.permissions().plugin_grants(row),
+            cleanup_executor: Arc::clone(&host.events().cleanup_spawner),
             executor: Arc::clone(&host.events().emit_spawner),
             routes: (
                 Arc::downgrade(http),

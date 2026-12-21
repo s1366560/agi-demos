@@ -1,6 +1,6 @@
 [package]
 name = "agistack-cloud-edge"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -13,13 +13,16 @@ default = ["in-host"]
 in-host = [
     "agistack-plugin-sdk/in-host",
     "dep:agistack-cloud-edge-contracts",
+    "dep:agistack-contracts",
     "dep:agistack-harness",
+    "dep:agistack-net-guard",
     "dep:async-trait",
     "dep:futures",
     "dep:reqwest",
     "dep:serde",
     "dep:tokio",
     "dep:tokio-tungstenite",
+    "dep:tokio-util",
     "dep:tracing",
     "dep:uuid",
 ]
@@ -27,7 +30,9 @@ in-host = [
 [dependencies]
 agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0" }
 agistack-cloud-edge-contracts = { path = "../contracts", version = "0.2.0", optional = true }
+agistack-contracts = { path = "../../../crates/contracts", version = "0.2.0", optional = true }
 agistack-harness = { path = "../../../crates/harness", version = "0.2.0", optional = true }
+agistack-net-guard = { path = "../../../crates/net-guard", version = "0.2.0", features = ["ws"], optional = true }
 async-trait = { version = "0.1", optional = true }
 futures = { version = "0.3", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
@@ -35,11 +40,13 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "time", "sync"], optional = true }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"], optional = true }
+tokio-util = { version = "0.7", optional = true }
 tracing = { version = "0.1", optional = true }
 uuid = { version = "1", features = ["v4", "v5"], optional = true }
 
 [dev-dependencies]
 agistack-runtime = { path = "../../../crates/runtime" }
+axum = { version = "0.8", features = ["ws"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net"] }
 agistack-storage-sqlite = { path = "../../../crates/storage-sqlite" }

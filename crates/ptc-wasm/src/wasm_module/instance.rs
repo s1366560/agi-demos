@@ -297,6 +297,7 @@ pub(super) struct Guest {
 
 impl Guest {
     pub(super) async fn start(code: &WasmModuleHost, config: Value) -> Result<Self> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         let engine = code.module.engine();
         let mut linker = Linker::<State>::new(engine);
         linker.func_wrap_async("env", IMPORT, |caller, params| {
@@ -405,16 +406,22 @@ impl Guest {
         code: &WasmModuleHost,
         input: &abi::ProjectionFoldInput,
     ) -> Result<Value> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         let mut guest = Self::start(code, json!({})).await?;
-        let (ptr, len) = guest.write(encode(input)?).await?;
-        let result = guest
-            .invoke
-            .call_async(&mut guest.store, (4, ptr, len))
-            .await?;
-        guest
-            .read::<std::result::Result<Value, abi::PluginError>>(result, Some((ptr, len)))
-            .await?
-            .map_err(|_| Error::msg("guest fold failed"))
+        let out = async {
+            let (ptr, len) = guest.write(encode(input)?).await?;
+            let result = guest
+                .invoke
+                .call_async(&mut guest.store, (4, ptr, len))
+                .await?;
+            guest
+                .read::<std::result::Result<Value, abi::PluginError>>(result, Some((ptr, len)))
+                .await?
+                .map_err(|_| Error::msg("guest fold failed"))
+        }
+        .await;
+        guest.dispose().await;
+        out
     }
 
     pub(super) async fn invoke<T: Serialize + Sync, R: DeserializeOwned>(
@@ -424,6 +431,7 @@ impl Guest {
         kind: u32,
         request: &T,
     ) -> Result<R> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         reset(&mut self.store, self.limits)?;
         let (ptr, len) = self.write(encode(request)?).await?;
         self.previous = Some(principal.clone());
@@ -452,6 +460,7 @@ impl Guest {
     }
 
     pub(super) async fn dispose(mut self) {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         if reset(&mut self.store, self.limits).is_ok() {
             let _ = self.dispose.call_async(&mut self.store, ()).await;
         }

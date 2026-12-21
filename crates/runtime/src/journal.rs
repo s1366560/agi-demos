@@ -158,13 +158,15 @@ impl ScopedHostApi {
         let member = self.current_identity(&p.tenant_id, &p.user_id)?;
         let method_ok = match p.auth_method.as_str() {
             "system" | "local_ipc" => member.auth_method == "local_ipc",
-            "event_bus" | "event_bus_superadmin" | "api_key" | "jwt" => {
+            "event_bus" | "event_bus_superadmin" | "api_key" | "device_token" | "jwt" => {
                 member.auth_method != "local_ipc"
             }
             _ => false,
         };
-        let restricted_key = matches!(p.auth_method.as_str(), "api_key" | "event_bus")
-            && matches!(member.role.as_str(), "admin" | "owner")
+        let restricted_key = matches!(
+            p.auth_method.as_str(),
+            "api_key" | "device_token" | "event_bus"
+        ) && matches!(member.role.as_str(), "admin" | "owner" | "superadmin")
             && p.role == "member";
         if method_ok && (p.role == member.role || restricted_key) {
             Ok(())

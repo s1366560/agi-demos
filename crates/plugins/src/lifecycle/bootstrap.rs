@@ -212,6 +212,7 @@ impl PluginManager {
     }
 
     pub(crate) fn scan_installed_disk_packages(&self) {
+        self.artifact_cache.bump_trust_store_generation();
         let Ok(entries) = std::fs::read_dir(&self.installed_dir) else {
             return;
         };

@@ -3,5 +3,11 @@
     "title": "变更与交付物",
     "description": "审阅当前工作区的 Git 变更、还原文件，并查看会话交付物。"
   },
-  "ui": {}
+  "ui": {
+    "title": "工作区 Git 变更",
+    "sectionTitle": "会话交付物",
+    "confirmRevertTitle": "确认还原文件变更？",
+    "confirmRevertAction": "还原文件",
+    "cancel": "取消"
+  }
 }

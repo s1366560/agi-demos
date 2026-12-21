@@ -3,27 +3,27 @@
 //! `/ui/stream` exposes only a coalesced indication to reload UI assembly.
 //!
 //! Enforces fail-closed auth (Bearer / IPC / API key / single-use `?ticket=`),
-//! `HOST_PERM_EVENTS_INSPECT` RBAC, `agistack.agent-runtime:read` on `wire.*`,
-//! strict tenant isolation, recursive secret redaction (preserving token usage
-//! telemetry), bounded non-blocking backpressure, immediate header flush, and
-//! deterministic synchronous `EffectStack::dispose_sync()` teardown on drop.
+//! `HOST_PERM_EVENTS_INSPECT` RBAC, live membership/permission recheck on every
+//! event and keepalive, strict tenant & per-session authorization, `wire.*`
+//! blocking for non-superadmin callers, `metadata_only_topics` payload stripping,
+//! recursive secret redaction, bounded non-blocking backpressure, immediate
+//! header flush, and deterministic synchronous `EffectStack::dispose_sync()` on drop.
 
 use std::convert::Infallible;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use agistack_runtime::{
-    redact_event_payload, topic_matches, EffectStack, EventEnvelope, HOST_PERM_EVENTS_INSPECT,
+    redact_event_payload, topic_matches, EffectStack, EventEnvelope, PrincipalContext,
+    HOST_PERM_EVENTS_INSPECT,
 };
 use axum::extract::{OriginalUri, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use futures::Stream;
+use futures::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -34,7 +34,6 @@ use crate::state::{ApiState, WsAuthOutcome};
 const MAX_SSE_TOPIC_PATTERNS: usize = 64;
 const MAX_SSE_PATTERN_LEN: usize = 128;
 const SSE_CHANNEL_CAPACITY: usize = 256;
-const AGENT_READ_PERM: &str = "agistack.agent-runtime:read";
 
 #[derive(Deserialize)]
 pub struct EventsStreamQuery {
@@ -44,6 +43,8 @@ pub struct EventsStreamQuery {
     pub topic: Option<String>,
     #[serde(default)]
     pub ticket: Option<String>,
+    #[serde(default)]
+    pub last_event_id: Option<String>,
 }
 
 fn validate_raw_topics_param(raw: &str) -> Result<(), String> {
@@ -104,42 +105,18 @@ pub(crate) fn parse_query_topic_patterns(
     parse_topic_patterns(chosen)
 }
 
-struct SseEventStream {
-    sent_connected: bool,
+struct SseStreamState {
+    state: ApiState,
+    caller: PrincipalContext,
+    is_superadmin: bool,
+    ui_only: bool,
+    last_seq: Option<u64>,
     overflow: Arc<AtomicBool>,
-    rx: mpsc::Receiver<EventStreamFrameDto>,
+    rx: mpsc::Receiver<EventEnvelope>,
     effects: EffectStack,
 }
 
-impl Stream for SseEventStream {
-    type Item = Result<Event, Infallible>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // Closing forces a reconnect and a new baseline instead of silently
-        // losing lifecycle notifications behind slower inspector traffic.
-        if self.overflow.load(Ordering::Acquire) {
-            return Poll::Ready(None);
-        }
-        if !self.sent_connected {
-            self.sent_connected = true;
-            return Poll::Ready(Some(Ok(Event::default().comment("connected"))));
-        }
-        match self.rx.poll_recv(cx) {
-            Poll::Ready(Some(item)) => {
-                let id = item.seq.to_string();
-                let ev = match Event::default().id(id).json_data(&item) {
-                    Ok(ev) => ev,
-                    Err(_) => Event::default().comment("serialization-error"),
-                };
-                Poll::Ready(Some(Ok(ev)))
-            }
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-impl Drop for SseEventStream {
+impl Drop for SseStreamState {
     fn drop(&mut self) {
         if !self.effects.dispose_sync() {
             let fx = self.effects.clone();
@@ -148,6 +125,138 @@ impl Drop for SseEventStream {
                     fx.dispose().await;
                 });
             }
+        }
+    }
+}
+
+impl SseStreamState {
+    fn is_still_authorized(&mut self) -> bool {
+        if !self.state.has_current_membership(&self.caller) {
+            return false;
+        }
+        if matches!(self.caller.auth_method.as_str(), "jwt" | "api_key") {
+            self.caller.permissions = self
+                .state
+                .kernel
+                .permissions()
+                .effective_permissions_for_role(&self.caller.role);
+        }
+        self.ui_only
+            || self.is_superadmin
+            || self
+                .state
+                .kernel
+                .permissions()
+                .check_principal_permission(&self.caller, HOST_PERM_EVENTS_INSPECT)
+                .is_ok()
+    }
+
+    fn manifest_client_visible(&self, env: &EventEnvelope) -> bool {
+        if self.is_superadmin
+            || matches!(self.caller.role.as_str(), "owner" | "admin")
+            || env.source_plugin == "host"
+        {
+            return true;
+        }
+        self.state
+            .kernel
+            .active_manifest(&env.source_plugin)
+            .is_some_and(|m| crate::plugin_events::visible(&m.events.publishes, &env.topic))
+    }
+
+    async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
+        loop {
+            if self.state.shutdown.is_cancelled() {
+                return None;
+            }
+            if !self.ui_only && self.overflow.load(Ordering::Acquire) {
+                return None;
+            }
+            if !self.is_still_authorized() {
+                return None;
+            }
+            let shutdown = self.state.shutdown.clone();
+            let env = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return None,
+                res = tokio::time::timeout(Duration::from_secs(15), self.rx.recv()) => match res {
+                    Ok(Some(env)) => env,
+                    Ok(None) => return None,
+                    Err(_) => {
+                        if !self.is_still_authorized() {
+                            return None;
+                        }
+                        return Some((Ok(Event::default().comment("keepalive")), self));
+                    }
+                }
+            };
+            if !self.ui_only && self.overflow.load(Ordering::Acquire) {
+                return None;
+            }
+            if !self.is_still_authorized() {
+                return None;
+            }
+            if self.ui_only {
+                let frame = EventStreamFrameDto {
+                    seq: 0,
+                    event_id: String::new(),
+                    topic: "host.ui.changed".into(),
+                    source_plugin: "host".into(),
+                    tenant_id: self.caller.tenant_id.clone(),
+                    trace_id: String::new(),
+                    timestamp_ms: 0,
+                    payload: json!({}),
+                };
+                let ev = Event::default()
+                    .id("0")
+                    .json_data(&frame)
+                    .unwrap_or_else(|_| Event::default().comment("serialization-error"));
+                return Some((Ok(ev), self));
+            }
+            if self.last_seq.is_some_and(|floor| env.seq <= floor) {
+                continue;
+            }
+            if !self.is_superadmin {
+                if env.topic.starts_with("wire.") || !self.manifest_client_visible(&env) {
+                    continue;
+                }
+                let allow_null = env.source_plugin == "host";
+                if !crate::plugin_events::authorize_payload_sessions(
+                    &self.state,
+                    &self.caller,
+                    "host.sse",
+                    &env.payload,
+                    allow_null,
+                )
+                .await
+                {
+                    continue;
+                }
+                if !self.is_still_authorized() {
+                    return None;
+                }
+            }
+            let payload = if self.state.kernel.events().is_metadata_only(&env) {
+                json!({ "redacted": true, "reason": "metadata_only" })
+            } else {
+                redact_event_payload(&env.payload)
+            };
+            let frame = EventStreamFrameDto {
+                seq: env.seq,
+                event_id: env.event_id,
+                topic: env.topic,
+                source_plugin: env.source_plugin,
+                tenant_id: env.tenant_id,
+                trace_id: env.trace_id,
+                timestamp_ms: env.timestamp_ms,
+                payload,
+            };
+            let id = frame.seq.to_string();
+            let ev = Event::default()
+                .id(id)
+                .json_data(&frame)
+                .unwrap_or_else(|_| Event::default().comment("serialization-error"));
+            return Some((Ok(ev), self));
         }
     }
 }
@@ -210,12 +319,23 @@ pub async fn stream_events(
         }
     };
 
+    let is_superadmin = principal.is_platform_superadmin();
+    if !ui_only && !is_superadmin && patterns.iter().any(|p| p.starts_with("wire.")) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "detail": "wire.* subscriptions require /api/v1/ws",
+            })),
+        )
+            .into_response();
+    }
+
     let overflow = Arc::new(AtomicBool::new(false));
     let overflow_flag = overflow.clone();
     let capacity = if ui_only { 1 } else { SSE_CHANNEL_CAPACITY };
-    let (tx, rx) = mpsc::channel::<EventStreamFrameDto>(capacity);
+    let (tx, rx) = mpsc::channel::<EventEnvelope>(capacity);
     let effects = EffectStack::new();
-    let is_superadmin = principal.is_platform_superadmin();
     let caller_tenant = principal.tenant_id.clone();
     let tenant_scope = if is_superadmin {
         "*".to_string()
@@ -229,8 +349,6 @@ pub async fn stream_events(
     } else {
         "*".to_string()
     };
-    let permissions = state.kernel.permissions().clone();
-    let principal_for_cb = principal.clone();
 
     state.kernel.events().subscribe(
         "host.sse",
@@ -240,57 +358,34 @@ pub async fn stream_events(
             let tx_inner = tx.clone();
             let overflow = overflow_flag.clone();
             let pats = Arc::clone(&patterns);
-            let perms = permissions.clone();
-            let caller = principal_for_cb.clone();
             let tenant = caller_tenant.clone();
             Box::pin(async move {
-                if !is_superadmin && env.tenant_id != tenant && env.tenant_id != "*" {
+                let is_host_lifecycle = env.source_plugin == "host"
+                    && matches!(
+                        env.topic.as_str(),
+                        "host.plugin.activated" | "host.plugin.deactivated"
+                    );
+                if !is_superadmin
+                    && env.tenant_id != tenant
+                    && !(env.tenant_id == "*" && is_host_lifecycle)
+                {
                     return;
                 }
                 if ui_only {
                     // Never forward inspector data, global sequence, or identifiers.
                     // A full one-element channel already signals a dirty snapshot.
-                    if env.source_plugin == "host"
-                        && matches!(
-                            env.topic.as_str(),
-                            "host.plugin.activated" | "host.plugin.deactivated"
-                        )
-                    {
-                        let _ = tx_inner.try_send(EventStreamFrameDto {
-                            seq: 0,
-                            event_id: String::new(),
-                            topic: "host.ui.changed".into(),
-                            source_plugin: "host".into(),
-                            tenant_id: tenant,
-                            trace_id: String::new(),
-                            timestamp_ms: 0,
-                            payload: json!({}),
-                        });
+                    if is_host_lifecycle {
+                        let _ = tx_inner.try_send(env);
                     }
                     return;
                 }
                 if !pats.iter().any(|p| topic_matches(p, &env.topic)) {
                     return;
                 }
-                if env.topic.starts_with("wire.")
-                    && !is_superadmin
-                    && perms
-                        .check_principal_permission(&caller, AGENT_READ_PERM)
-                        .is_err()
-                {
+                if !is_superadmin && env.topic.starts_with("wire.") {
                     return;
                 }
-                let frame = EventStreamFrameDto {
-                    seq: env.seq,
-                    event_id: env.event_id,
-                    topic: env.topic,
-                    source_plugin: env.source_plugin,
-                    tenant_id: env.tenant_id,
-                    trace_id: env.trace_id,
-                    timestamp_ms: env.timestamp_ms,
-                    payload: redact_event_payload(&env.payload),
-                };
-                if let Err(mpsc::error::TrySendError::Full(_)) = tx_inner.try_send(frame) {
+                if let Err(mpsc::error::TrySendError::Full(_)) = tx_inner.try_send(env) {
                     overflow.store(true, Ordering::Release);
                     tracing::warn!(
                         tenant = %tenant,
@@ -302,19 +397,26 @@ pub async fn stream_events(
         &effects,
     );
 
-    let stream = SseEventStream {
-        sent_connected: false,
+    let last_seq = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .or(query.last_event_id.as_deref())
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+
+    let stream_state = SseStreamState {
+        state,
+        caller: principal,
+        is_superadmin,
+        ui_only,
+        last_seq,
         overflow,
         rx,
         effects,
     };
-    let mut response = Sse::new(stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keepalive"),
-        )
-        .into_response();
+    let connected =
+        stream::once(async { Ok::<Event, Infallible>(Event::default().comment("connected")) });
+    let events = stream::unfold(stream_state, SseStreamState::next);
+    let mut response = Sse::new(connected.chain(events)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -328,3 +430,7 @@ pub async fn stream_events(
 #[cfg(test)]
 #[path = "routes_events_sse_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "routes_events_sse_policy_tests.rs"]
+mod policy_tests;

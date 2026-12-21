@@ -27,6 +27,11 @@ pub struct SandboxProviderSummaryDto {
 #[ts(export, export_to = "../src/generated/")]
 pub struct CloudSandboxStatusDto {
     pub active_provider: String,
+    pub effective_provider: String,
+    pub fallback_provider: Option<String>,
+    pub fallback_enabled: bool,
+    pub degraded: bool,
+    pub fallback_reason: Option<String>,
     pub display_name: String,
     pub lifecycle: String,
     pub idle_timeout_secs: u64,
@@ -48,6 +53,10 @@ pub struct CloudSandboxStatusDto {
 pub struct ConfigureCloudSandboxRequest {
     #[serde(default)]
     pub active_provider: Option<String>,
+    #[serde(default)]
+    pub fallback_provider: Option<String>,
+    #[serde(default)]
+    pub fallback_enabled: Option<bool>,
     #[serde(default)]
     pub lifecycle: Option<String>,
     #[serde(default)]

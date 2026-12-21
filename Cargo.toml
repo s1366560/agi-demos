@@ -133,4 +133,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Required so catch_unwind isolates in-host plugin, event-subscriber, projection,
+# and subagent panics in release builds while in-process guest adapters remain hosted.
+panic = "unwind"

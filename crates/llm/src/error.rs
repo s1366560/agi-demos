@@ -66,6 +66,8 @@ fn classify_error_code(status: Option<u16>, text: &str) -> LlmErrorCode {
         || lower.contains("prompt_too_long")
         || lower.contains("too many tokens")
         || lower.contains("token limit exceeded")
+        || lower.contains("exceeds the maximum number of tokens")
+        || lower.contains("exceeds the maximum token")
     {
         LlmErrorCode::ContextWindowExceeded
     } else if lower.contains("image")
@@ -79,20 +81,82 @@ fn classify_error_code(status: Option<u16>, text: &str) -> LlmErrorCode {
     }
 }
 
+/// Maximum `Retry-After` wait respected from a provider HTTP header (2 minutes).
+const MAX_RETRY_AFTER_MS: u64 = 120_000;
+
+/// Parse an integer-seconds `Retry-After` header value into bounded milliseconds.
+pub fn parse_retry_after_value(raw: &str) -> Option<u64> {
+    let secs = raw.trim().parse::<u64>().ok()?;
+    Some(secs.saturating_mul(1_000).min(MAX_RETRY_AFTER_MS))
+}
+
+/// Parse an integer-seconds `Retry-After` HTTP header into bounded milliseconds.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_retry_after_ms(
+    headers: &agistack_net_guard::reqwest::header::HeaderMap,
+) -> Option<u64> {
+    let raw = headers
+        .get(agistack_net_guard::reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?;
+    parse_retry_after_value(raw)
+}
+
+fn is_structured_context_admission_denial(payload: &serde_json::Value) -> bool {
+    let err = &payload["error"];
+    if matches!(
+        err["code"].as_str(),
+        Some(
+            "context_length_exceeded"
+                | "context_window_exceeded"
+                | "prompt_too_long"
+                | "invalid_request_error"
+        )
+    ) {
+        return true;
+    }
+    if err["type"].as_str() == Some("invalid_request_error") {
+        return true;
+    }
+    if err["status"].as_str() == Some("INVALID_ARGUMENT") || err["code"].as_u64() == Some(400) {
+        return true;
+    }
+    false
+}
+
 /// Classify a provider HTTP status and response body into a canonical `CoreError::Llm`.
 pub fn classify_http_error(status: u16, body: &str) -> CoreError {
+    classify_http_error_with_retry_after(status, body, None)
+}
+
+/// Classify a provider HTTP status, response body, and optional `Retry-After` header
+/// into a canonical `CoreError::Llm`.
+pub fn classify_http_error_with_retry_after(
+    status: u16,
+    body: &str,
+    retry_after_ms: Option<u64>,
+) -> CoreError {
     let code = classify_error_code(Some(status), body);
     // Context diagnosis can use the message, but only an explicit provider
     // admission denial can authorize an automatic, pre-generation replan.
     if code == LlmErrorCode::ContextWindowExceeded && matches!(status, 400 | 413 | 422) {
         if let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) {
-            if matches!(
-                payload["error"]["code"].as_str(),
-                Some("context_length_exceeded" | "context_window_exceeded" | "prompt_too_long")
-            ) {
+            if is_structured_context_admission_denial(&payload) {
                 return CoreError::Llm("CONTEXT_WINDOW_EXCEEDED: request rejected".into());
             }
         }
+    }
+    if let Some(ms) = retry_after_ms.filter(|_| {
+        matches!(
+            code,
+            LlmErrorCode::RateLimited | LlmErrorCode::ProviderFailure
+        )
+    }) {
+        return CoreError::Llm(format!(
+            "{}: HTTP {status} (retry_after_ms={})",
+            code.as_str(),
+            ms.min(MAX_RETRY_AFTER_MS)
+        ));
     }
     CoreError::Llm(format!("{}: HTTP {status}", code.as_str()))
 }
@@ -140,10 +204,17 @@ mod tests {
 
     #[test]
     fn context_overflow_classification_triggers_core_compaction_recovery() {
-        let err = classify_http_error(400, r#"{"error":{"code":"context_length_exceeded"}}"#);
-        assert!(err.to_string().contains("CONTEXT_WINDOW_EXCEEDED"));
-        assert!(is_context_overflow_error(&err));
-        assert!(err.to_string().ends_with(": request rejected"));
+        for body in [
+            r#"{"error":{"code":"context_length_exceeded"}}"#,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            r#"{"error":{"code":"invalid_request_error","message":"This model's maximum context length is 128000 tokens"}}"#,
+            r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Request payload exceeds token limit exceeded"}}"#,
+        ] {
+            let err = classify_http_error(400, body);
+            assert!(err.to_string().contains("CONTEXT_WINDOW_EXCEEDED"), "{err}");
+            assert!(is_context_overflow_error(&err), "{err}");
+            assert!(err.to_string().ends_with(": request rejected"), "{err}");
+        }
         for error in [
             classify_http_error(500, r#"{"error":{"code":"context_length_exceeded"}}"#),
             classify_http_error(400, "maximum context length"),
@@ -151,6 +222,27 @@ mod tests {
         ] {
             assert!(!error.to_string().contains(": request rejected"));
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn retry_after_header_is_parsed_and_clamped() {
+        let mut headers = agistack_net_guard::reqwest::header::HeaderMap::new();
+        headers.insert(
+            agistack_net_guard::reqwest::header::RETRY_AFTER,
+            "7".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after_ms(&headers), Some(7_000));
+        headers.insert(
+            agistack_net_guard::reqwest::header::RETRY_AFTER,
+            "9999".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after_ms(&headers), Some(MAX_RETRY_AFTER_MS));
+        let err = classify_http_error_with_retry_after(429, "rate_limit", Some(7_000));
+        assert_eq!(
+            err.to_string(),
+            "llm error: RATE_LIMITED: HTTP 429 (retry_after_ms=7000)"
+        );
     }
 
     #[test]

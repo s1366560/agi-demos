@@ -163,7 +163,7 @@ auth = "required"
 description = "Inspect sandbox backend and available workspace tools"
 
 [settings]
-placement = "plugin"
+placement = "settings"
 scope = "tenant"
 category = "workspace"
 secret_fields = []

@@ -1,6 +1,7 @@
 import {
   API_BASE,
   getHostAuthToken,
+  jitterBackoffMs,
   onHostAuthTokenChange,
   requestWsTicket,
   pluginRouteUrl,
@@ -10,6 +11,8 @@ import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 
 export type HostEventListener = (event: EventStreamFrameDto) => void;
 export type HostEventStatusListener = (connected: boolean) => void;
+export type HostEventConnectionState = 'idle' | 'live' | 'reconnecting' | 'offline' | 'auth_expired';
+export type HostEventConnectionStateListener = (state: HostEventConnectionState) => void;
 
 interface SubscriptionEntry {
   readonly id: number;
@@ -17,7 +20,9 @@ interface SubscriptionEntry {
   readonly listener: HostEventListener;
 }
 
-const MAX_PRE_OPEN_FAILURES = 2;
+const PRE_OPEN_AUTH_PROBE_THRESHOLD = 2;
+const BASE_RECONNECT_MS = 500;
+const MAX_RECONNECT_MS = 30_000;
 const EVENT_TOPIC_PATTERN_RE = /^(?:\*|[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}(?:\.\*|\*)?)$/;
 
 export function validateEventTopicPattern(raw: string): string {
@@ -77,9 +82,9 @@ function isValidEventStreamFrame(val: unknown): val is EventStreamFrameDto {
  * - Reference-counted: opens lazily on first subscriber, closes cleanly on last unsubscribe.
  * - Authenticated via single-use `?ticket=` minted from `POST /api/v1/ws/ticket`
  *   whenever a bearer token is active (never leaks long-lived credentials in query strings).
- * - Prevents concurrent double ticket minting while an identical-topic connect is in flight.
- * - Halts reconnect storms cleanly on `401`/`403` auth/RBAC denials and repeated pre-open
- *   EventSource failures until `resetAuth()` or an auth token update occurs.
+ * - Tracks `lastEventSeq` and sends `?last_event_id=<seq>` on reconnect to replay missed frames.
+ * - Halts reconnect storms only on confirmed `401`/`403` auth/RBAC denials (from ticket minting
+ *   or an `/auth/me` probe for cookie/IPC sessions), never on transient network pre-open errors.
  */
 export class HostEventStreamClient {
   constructor(private readonly endpoint = `${API_BASE}/events/stream`) {}
@@ -91,13 +96,46 @@ export class HostEventStreamClient {
   private loggedOut = false;
   private preOpenFailures = 0;
   private lastToken: string | null = null;
+  private lastEventSeq: number | null = null;
+  private listenersAttached = false;
   private nextId = 1;
   private connectSeq = 0;
-  private reconnectDelayMs = 500;
+  private reconnectDelayMs = BASE_RECONNECT_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private activeTopicsKey = '';
   private readonly entries = new Map<number, SubscriptionEntry>();
   private readonly statusListeners = new Set<HostEventStatusListener>();
+  private readonly stateListeners = new Set<HostEventConnectionStateListener>();
+  private lastEmittedState: HostEventConnectionState = 'idle';
+
+  private readonly handleOnline = (): void => {
+    this.emitConnectionState();
+    this.wakeOnOnline();
+  };
+
+  private readonly handleOffline = (): void => {
+    this.emitConnectionState();
+  };
+
+  private readonly handleIdentityOk = (): void => {
+    this.resetAuth();
+  };
+
+  private attachWindowListeners(): void {
+    if (this.listenersAttached || typeof window === 'undefined') return;
+    window.addEventListener('online', this.handleOnline);
+    window.addEventListener('offline', this.handleOffline);
+    window.addEventListener('agistack:identity-ok', this.handleIdentityOk);
+    this.listenersAttached = true;
+  }
+
+  private detachWindowListeners(): void {
+    if (!this.listenersAttached || typeof window === 'undefined') return;
+    window.removeEventListener('online', this.handleOnline);
+    window.removeEventListener('offline', this.handleOffline);
+    window.removeEventListener('agistack:identity-ok', this.handleIdentityOk);
+    this.listenersAttached = false;
+  }
 
   subscribe(topics: readonly string[], listener: HostEventListener): () => void {
     if (!Array.isArray(topics) || topics.length === 0) {
@@ -107,6 +145,7 @@ export class HostEventStreamClient {
     const id = this.nextId++;
     this.entries.set(id, { id, topics: normalized, listener });
     this.loggedOut = false;
+    this.attachWindowListeners();
     this.reconcileConnection();
 
     return () => {
@@ -123,15 +162,53 @@ export class HostEventStreamClient {
     };
   }
 
+  getConnectionState(): HostEventConnectionState {
+    if (this.authHalted) return 'auth_expired';
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
+    if (this.opened) return 'live';
+    if (
+      this.entries.size > 0 &&
+      !this.loggedOut &&
+      (this.connecting || this.reconnectTimer !== null || this.source !== null)
+    ) {
+      return 'reconnecting';
+    }
+    return 'idle';
+  }
+
+  onConnectionState(listener: HostEventConnectionStateListener): () => void {
+    this.stateListeners.add(listener);
+    try {
+      listener(this.getConnectionState());
+    } catch {
+      // Isolate state listener errors
+    }
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  wakeOnOnline(): void {
+    if (this.authHalted || this.loggedOut || this.entries.size === 0) return;
+    this.preOpenFailures = 0;
+    this.reconnectDelayMs = BASE_RECONNECT_MS;
+    this.teardownActiveConnection();
+    this.reconcileConnection();
+  }
+
   resetAuth(): void {
     const prevToken = this.lastToken;
     const nextToken = getHostAuthToken()?.trim() || null;
+    const isLogout = (prevToken !== null || this.loggedOut) && nextToken === null;
+    if (nextToken !== prevToken || isLogout) {
+      this.lastEventSeq = null;
+    }
     this.authHalted = false;
     this.preOpenFailures = 0;
-    this.reconnectDelayMs = 500;
+    this.reconnectDelayMs = BASE_RECONNECT_MS;
     this.lastToken = nextToken;
     this.teardownActiveConnection();
-    if ((prevToken !== null || this.loggedOut) && nextToken === null) {
+    if (isLogout) {
       this.loggedOut = true;
       this.emitStatus(false);
       return;
@@ -139,6 +216,8 @@ export class HostEventStreamClient {
     this.loggedOut = false;
     if (this.entries.size > 0) {
       this.reconcileConnection();
+    } else {
+      this.emitConnectionState();
     }
   }
 
@@ -151,7 +230,21 @@ export class HostEventStreamClient {
     this.disconnect();
   }
 
+  private emitConnectionState(): void {
+    const next = this.getConnectionState();
+    if (next === this.lastEmittedState) return;
+    this.lastEmittedState = next;
+    for (const listener of this.stateListeners) {
+      try {
+        listener(next);
+      } catch {
+        // Isolate state listener errors
+      }
+    }
+  }
+
   private emitStatus(connected: boolean): void {
+    this.emitConnectionState();
     for (const listener of this.statusListeners) {
       try {
         listener(connected);
@@ -186,9 +279,10 @@ export class HostEventStreamClient {
     if (currentToken !== this.lastToken) {
       const prevToken = this.lastToken;
       this.lastToken = currentToken;
+      this.lastEventSeq = null;
       this.authHalted = false;
       this.preOpenFailures = 0;
-      this.reconnectDelayMs = 500;
+      this.reconnectDelayMs = BASE_RECONNECT_MS;
       this.teardownActiveConnection();
       if (prevToken !== null && currentToken === null) {
         this.loggedOut = true;
@@ -251,8 +345,38 @@ export class HostEventStreamClient {
       }
       if (isAuthStatusError(err)) {
         this.authHalted = true;
+        this.emitConnectionState();
         return;
       }
+      this.scheduleReconnect();
+    }
+  }
+
+  private async probeCookieAuthAndReconnect(seq: number): Promise<void> {
+    this.connecting = true;
+    this.emitConnectionState();
+    try {
+      if (typeof fetch === 'function') {
+        const res = await fetch(`${API_BASE}/auth/me`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        void res.body?.cancel?.().catch(() => {});
+        if (seq !== this.connectSeq || this.entries.size === 0 || this.loggedOut) return;
+        if (res.status === 401 || res.status === 403) {
+          this.connecting = false;
+          this.authHalted = true;
+          this.emitConnectionState();
+          return;
+        }
+      }
+    } catch {
+      // Transient network error: keep authHalted false and continue backoff.
+    }
+    if (seq !== this.connectSeq || this.entries.size === 0 || this.loggedOut) return;
+    this.connecting = false;
+    if (!this.authHalted) {
       this.scheduleReconnect();
     }
   }
@@ -260,6 +384,7 @@ export class HostEventStreamClient {
   private openEventSource(seq: number, topics: string[], ticket: string | null): void {
     if (typeof EventSource === 'undefined') {
       this.connecting = false;
+      this.emitConnectionState();
       return;
     }
     const params = new URLSearchParams();
@@ -267,27 +392,44 @@ export class HostEventStreamClient {
     if (ticket) {
       params.set('ticket', ticket);
     }
+    if (this.lastEventSeq !== null) {
+      params.set('last_event_id', String(this.lastEventSeq));
+    }
     const url = `${this.endpoint}?${params.toString()}`;
     const es = new EventSource(url);
     this.connecting = false;
     this.opened = false;
     this.source = es;
+    this.emitConnectionState();
 
     es.onopen = () => {
       if (this.source !== es || seq !== this.connectSeq) return;
       this.opened = true;
       this.authHalted = false;
       this.preOpenFailures = 0;
-      this.reconnectDelayMs = 500;
+      this.reconnectDelayMs = BASE_RECONNECT_MS;
       this.emitStatus(true);
     };
 
     es.onmessage = (ev) => {
       if (this.source !== es || seq !== this.connectSeq) return;
+      if (typeof ev.lastEventId === 'string' && ev.lastEventId.trim().length > 0) {
+        const parsedId = Number(ev.lastEventId.trim());
+        if (Number.isSafeInteger(parsedId) && parsedId > 0) {
+          this.lastEventSeq = parsedId;
+        }
+      }
       if (typeof ev.data !== 'string') return;
       try {
         const parsed: unknown = JSON.parse(ev.data);
         if (!isValidEventStreamFrame(parsed)) return;
+        if (
+          typeof parsed.seq === 'number' &&
+          Number.isSafeInteger(parsed.seq) &&
+          parsed.seq > 0
+        ) {
+          this.lastEventSeq = parsed.seq;
+        }
         for (const entry of this.entries.values()) {
           if (entry.topics.some((pat) => topicMatches(pat, parsed.topic))) {
             try {
@@ -310,14 +452,16 @@ export class HostEventStreamClient {
       this.emitStatus(false);
       if (!this.opened) {
         this.preOpenFailures += 1;
-        if (this.preOpenFailures >= MAX_PRE_OPEN_FAILURES) {
-          this.authHalted = true;
-          return;
-        }
       }
-      if (this.entries.size > 0 && !this.authHalted) {
-        this.scheduleReconnect();
+      if (this.entries.size === 0 || this.authHalted || this.loggedOut) {
+        return;
       }
+      const hasBearerToken = Boolean(getHostAuthToken()?.trim());
+      if (!this.opened && !hasBearerToken && this.preOpenFailures >= PRE_OPEN_AUTH_PROBE_THRESHOLD) {
+        void this.probeCookieAuthAndReconnect(seq);
+        return;
+      }
+      this.scheduleReconnect();
     };
   }
 
@@ -326,14 +470,15 @@ export class HostEventStreamClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
-    const delay = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 30_000);
+    const delay = jitterBackoffMs(this.reconnectDelayMs, MAX_RECONNECT_MS);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, MAX_RECONNECT_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.entries.size > 0 && !this.authHalted && !this.loggedOut) {
         this.reconcileConnection();
       }
     }, delay);
+    this.emitConnectionState();
   }
 
   private teardownActiveConnection(): void {
@@ -351,10 +496,12 @@ export class HostEventStreamClient {
   }
 
   private disconnect(): void {
+    this.detachWindowListeners();
     this.teardownActiveConnection();
     this.authHalted = false;
     this.preOpenFailures = 0;
     this.loggedOut = false;
+    this.lastEventSeq = null;
     this.lastToken = getHostAuthToken()?.trim() || null;
     this.emitStatus(false);
   }
@@ -362,12 +509,6 @@ export class HostEventStreamClient {
 
 export const hostEventStream = new HostEventStreamClient();
 onHostAuthTokenChange(() => hostEventStream.resetAuth());
-if (typeof window !== 'undefined') {
-  window.addEventListener('agistack:identity-ok', () => hostEventStream.resetAuth());
-  window.addEventListener('online', () => {
-    if (!hostEventStream.isAuthHalted()) hostEventStream.resetAuth();
-  });
-}
 
 export function subscribeHostEvents(
   topics: readonly string[],

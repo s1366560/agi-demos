@@ -239,6 +239,9 @@ impl WorkflowService {
             if current.status != WAIT || current.steps[gate].status != WAIT {
                 return Err(stale());
             }
+            if is_approval_gate_expired(&current.steps[gate], Utc::now().timestamp_millis()) {
+                return Err(CoreError::Plan("approval gate expired".into()));
+            }
             let mut run = current.clone();
             run.steps[gate].status = verdict.into();
             update_summaries(&mut run)?;
@@ -500,6 +503,52 @@ fn width(step: &WorkflowStep) -> usize {
     }
 }
 
+const MAX_PARALLEL_WORKFLOW_BRANCHES: usize = 4;
+const STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
+const DEFAULT_APPROVAL_GATE_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
+
+fn approval_gate_ttl_ms() -> i64 {
+    std::env::var("AGISTACK_WORKFLOW_GATE_TTL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(DEFAULT_APPROVAL_GATE_TTL_MS)
+}
+
+pub(super) fn is_approval_gate_expired(gate: &WorkflowStepOutcome, now_ms: i64) -> bool {
+    let Ok(payload) = serde_json::from_str::<Value>(&gate.output) else {
+        return false;
+    };
+    if let Some(expires_at_ms) = payload.get("expires_at_ms").and_then(Value::as_i64) {
+        return now_ms > expires_at_ms;
+    }
+    if let Some(paused_at_ms) = payload.get("paused_at_ms").and_then(Value::as_i64) {
+        let ttl_ms = payload
+            .get("gate_ttl_ms")
+            .and_then(Value::as_i64)
+            .filter(|&ms| ms > 0)
+            .unwrap_or_else(approval_gate_ttl_ms);
+        return now_ms > paused_at_ms.saturating_add(ttl_ms);
+    }
+    false
+}
+
+async fn run_with_step_timeout<F, T>(id: &str, label: &str, fut: F) -> CoreResult<T>
+where
+    F: std::future::Future<Output = CoreResult<T>>,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        match tokio::time::timeout(STEP_TIMEOUT, fut).await {
+            Ok(inner) => inner,
+            Err(_) => Err(CoreError::ToolTimeout(format!(
+                "workflow {label} step '{id}' timed out"
+            ))),
+        }
+    } else {
+        fut.await
+    }
+}
+
 fn execute_step<'a>(
     step: &'a WorkflowStep,
     sid: &'a str,
@@ -515,37 +564,45 @@ fn execute_step<'a>(
                 id,
                 prompt,
                 preset_id,
-            } => vec![leaf(
-                id,
-                "agent_prompt",
-                executor
-                    .run_agent_prompt(sid, prompt, preset_id.as_deref())
-                    .await,
-            )],
+            } => {
+                let res = run_with_step_timeout(
+                    id,
+                    "agent",
+                    executor.run_agent_prompt(sid, prompt, preset_id.as_deref()),
+                )
+                .await;
+                vec![leaf(id, "agent_prompt", res)]
+            }
             WorkflowStep::PtcScript {
                 id,
                 source,
                 allowed_tools,
-            } => vec![leaf(
-                id,
-                "ptc_script",
-                executor
-                    .run_ptc_script(sid, id, source, allowed_tools)
-                    .await,
-            )],
-            WorkflowStep::Parallel { id, branches } => {
-                let settled = futures::future::join_all(branches.iter().scan(0, |offset, b| {
-                    let start = *offset;
-                    *offset += width(b);
-                    Some(execute_step(
-                        b,
-                        sid,
-                        executor,
-                        prior.get(start..*offset).unwrap_or_default(),
-                    ))
-                }))
+            } => {
+                let res = run_with_step_timeout(
+                    id,
+                    "ptc",
+                    executor.run_ptc_script(sid, id, source, allowed_tools),
+                )
                 .await;
-                let mut combined: Vec<_> = settled.into_iter().flatten().collect();
+                vec![leaf(id, "ptc_script", res)]
+            }
+            WorkflowStep::Parallel { id, branches } => {
+                use futures::StreamExt;
+                let mut tasks = Vec::with_capacity(branches.len());
+                let mut offset = 0usize;
+                for (idx, b) in branches.iter().enumerate() {
+                    let start = offset;
+                    offset += width(b);
+                    let slice = prior.get(start..offset).unwrap_or_default();
+                    tasks.push(async move { (idx, execute_step(b, sid, executor, slice).await) });
+                }
+                let mut indexed: Vec<(usize, Vec<WorkflowStepOutcome>)> =
+                    futures::stream::iter(tasks)
+                        .buffer_unordered(MAX_PARALLEL_WORKFLOW_BRANCHES)
+                        .collect()
+                        .await;
+                indexed.sort_by_key(|(idx, _)| *idx);
+                let mut combined: Vec<_> = indexed.into_iter().flat_map(|(_, out)| out).collect();
                 combined.push(WorkflowStepOutcome {
                     step_id: id.clone(),
                     kind: "parallel".into(),
@@ -554,14 +611,24 @@ fn execute_step<'a>(
                 });
                 combined
             }
-            WorkflowStep::ApprovalGate { id, prompt } => vec![WorkflowStepOutcome {
-                step_id: id.clone(),
-                kind: "approval_gate".into(),
-                status: WAIT.into(),
-                output: json!({"approval_call_id":executor.request_gate_approval(sid,id,prompt),
-                    "prompt":prompt,"paused_at_ms":Utc::now().timestamp_millis()})
-                .to_string(),
-            }],
+            WorkflowStep::ApprovalGate { id, prompt } => {
+                let paused_at_ms = Utc::now().timestamp_millis();
+                let gate_ttl_ms = approval_gate_ttl_ms();
+                let expires_at_ms = paused_at_ms.saturating_add(gate_ttl_ms);
+                vec![WorkflowStepOutcome {
+                    step_id: id.clone(),
+                    kind: "approval_gate".into(),
+                    status: WAIT.into(),
+                    output: json!({
+                        "approval_call_id": executor.request_gate_approval(sid, id, prompt),
+                        "prompt": prompt,
+                        "paused_at_ms": paused_at_ms,
+                        "gate_ttl_ms": gate_ttl_ms,
+                        "expires_at_ms": expires_at_ms,
+                    })
+                    .to_string(),
+                }]
+            }
         }
     })
 }

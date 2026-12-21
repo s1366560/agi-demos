@@ -48,6 +48,8 @@ required = [
     "event:request:mcp.server.status",
     "event:request:mcp.server.disconnect",
     "route:register:/status",
+    "ui:client_module",
+    "ui:slot:rightbar.tab.body",
 ]
 optional = []
 declares = []
@@ -91,8 +93,20 @@ search_keywords = "浏览器 桥接 地址"
 
 [ui]
 views = []
-slots = []
 commands = []
 external_imports = []
 
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "browser-live"
+title = "Browser Live"
+description = "Live browser preview with emergency Stop and Take Over controls"
+order = 50
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "BrowserLiveTab"
+tab = { icon = "globe", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }
+
 [assets]
+ui_dir = "ui"

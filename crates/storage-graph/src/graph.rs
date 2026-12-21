@@ -37,24 +37,47 @@ use agistack_core::ports::{CoreError, CoreResult, GraphStore};
 /// the server's DI container and share freely.
 pub struct Neo4jGraphStore {
     graph: Graph,
+    tenant_scope: Option<String>,
 }
 
 impl Neo4jGraphStore {
     /// Wrap an already-connected Bolt graph (see [`crate::connect`]).
     pub fn new(graph: Graph) -> Self {
-        Self { graph }
+        Self {
+            graph,
+            tenant_scope: None,
+        }
     }
 
-    /// All entities in the project.
+    /// Wrap an already-connected Bolt graph strictly isolated to `tenant_id`.
+    pub fn with_tenant_scope(graph: Graph, tenant_id: impl Into<String>) -> Self {
+        let tid = tenant_id.into();
+        let trimmed = tid.trim();
+        Self {
+            graph,
+            tenant_scope: (!trimmed.is_empty()).then(|| trimmed.to_string()),
+        }
+    }
+
+    pub fn tenant_scope(&self) -> Option<&str> {
+        self.tenant_scope.as_deref()
+    }
+
+    /// All entities in the project (scoped by `tenant_scope` when set).
     async fn load_entities(&self, project_id: &str) -> CoreResult<Vec<GraphEntity>> {
-        let mut stream = self
-            .graph
-            .execute(
-                query("MATCH (e:Entity {project_id: $pid}) RETURN e ORDER BY e.uuid")
-                    .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)?;
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (e:Entity {project_id: $pid}) \
+                 WHERE e.tenant_id = $tenant \
+                 RETURN e ORDER BY e.uuid",
+            ),
+            None => query("MATCH (e:Entity {project_id: $pid}) RETURN e ORDER BY e.uuid"),
+        }
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        let mut stream = self.graph.execute(q).await.map_err(gerr)?;
         let mut out = Vec::new();
         while let Some(row) = stream.next().await.map_err(gerr)? {
             let node: Node = row.get("e").map_err(gerr)?;
@@ -65,19 +88,25 @@ impl Neo4jGraphStore {
 
     /// All relationships whose **both** endpoints are entities in the project.
     async fn load_relationships(&self, project_id: &str) -> CoreResult<Vec<Relationship>> {
-        let mut stream = self
-            .graph
-            .execute(
-                query(
-                    "MATCH (a:Entity {project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
-                     WHERE r.project_id = $pid \
-                     RETURN a.uuid AS src, b.uuid AS tgt, type(r) AS rt, r.uuid AS uuid, \
-                            r.fact AS fact, r.score AS score, r.created_at_ms AS cams",
-                )
-                .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)?;
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (a:Entity {project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
+                 WHERE r.project_id = $pid AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 RETURN a.uuid AS src, b.uuid AS tgt, type(r) AS rt, r.uuid AS uuid, \
+                        r.fact AS fact, r.score AS score, r.created_at_ms AS cams",
+            ),
+            None => query(
+                "MATCH (a:Entity {project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
+                 WHERE r.project_id = $pid \
+                 RETURN a.uuid AS src, b.uuid AS tgt, type(r) AS rt, r.uuid AS uuid, \
+                        r.fact AS fact, r.score AS score, r.created_at_ms AS cams",
+            ),
+        }
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        let mut stream = self.graph.execute(q).await.map_err(gerr)?;
         let mut out = Vec::new();
         while let Some(row) = stream.next().await.map_err(gerr)? {
             out.push(Relationship {
@@ -103,17 +132,28 @@ impl Neo4jGraphStore {
             GraphStatsScope::Projects(project_ids) => Some(project_ids),
         };
 
-        let entity_cypher = match project_ids.as_ref() {
-            Some(_) => {
+        let entity_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
+                "MATCH (e:Entity) \
+                 WHERE e.project_id IN $project_ids AND e.tenant_id = $tenant \
+                 RETURN e ORDER BY e.project_id, e.uuid"
+            }
+            (Some(_), None) => {
                 "MATCH (e:Entity) \
                  WHERE e.project_id IN $project_ids \
                  RETURN e ORDER BY e.project_id, e.uuid"
             }
-            None => "MATCH (e:Entity) RETURN e ORDER BY e.project_id, e.uuid",
+            (None, Some(_)) => {
+                "MATCH (e:Entity) WHERE e.tenant_id = $tenant RETURN e ORDER BY e.project_id, e.uuid"
+            }
+            (None, None) => "MATCH (e:Entity) RETURN e ORDER BY e.project_id, e.uuid",
         };
         let mut entity_query = query(entity_cypher);
         if let Some(project_ids) = project_ids.clone() {
             entity_query = entity_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            entity_query = entity_query.param("tenant", tenant);
         }
         let mut entity_stream = self.graph.execute(entity_query).await.map_err(gerr)?;
         let mut entities = Vec::new();
@@ -122,8 +162,18 @@ impl Neo4jGraphStore {
             entities.push(node_to_entity(&node)?);
         }
 
-        let rel_cypher = match project_ids.as_ref() {
-            Some(_) => {
+        let rel_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
+                "MATCH (a:Entity)-[r]->(b:Entity) \
+                 WHERE r.project_id IN $project_ids \
+                   AND a.project_id = r.project_id AND b.project_id = r.project_id \
+                   AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 RETURN a.uuid AS src, b.uuid AS tgt, type(r) AS rt, r.uuid AS uuid, \
+                        r.fact AS fact, r.score AS score, r.project_id AS pid, \
+                        r.created_at_ms AS cams \
+                 ORDER BY r.project_id, r.uuid"
+            }
+            (Some(_), None) => {
                 "MATCH (a:Entity)-[r]->(b:Entity) \
                  WHERE r.project_id IN $project_ids \
                    AND a.project_id = r.project_id \
@@ -133,7 +183,16 @@ impl Neo4jGraphStore {
                         r.created_at_ms AS cams \
                  ORDER BY r.project_id, r.uuid"
             }
-            None => {
+            (None, Some(_)) => {
+                "MATCH (a:Entity)-[r]->(b:Entity) \
+                 WHERE a.project_id = r.project_id AND b.project_id = r.project_id \
+                   AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 RETURN a.uuid AS src, b.uuid AS tgt, type(r) AS rt, r.uuid AS uuid, \
+                        r.fact AS fact, r.score AS score, r.project_id AS pid, \
+                        r.created_at_ms AS cams \
+                 ORDER BY r.project_id, r.uuid"
+            }
+            (None, None) => {
                 "MATCH (a:Entity)-[r]->(b:Entity) \
                  WHERE a.project_id = r.project_id \
                    AND b.project_id = r.project_id \
@@ -146,6 +205,9 @@ impl Neo4jGraphStore {
         let mut rel_query = query(rel_cypher);
         if let Some(project_ids) = project_ids {
             rel_query = rel_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            rel_query = rel_query.param("tenant", tenant);
         }
         let mut rel_stream = self.graph.execute(rel_query).await.map_err(gerr)?;
         let mut relationships = Vec::new();
@@ -213,7 +275,10 @@ fn sanitize_rel_type(rt: &str) -> CoreResult<&str> {
 
 #[async_trait]
 impl GraphStore for Neo4jGraphStore {
-    async fn upsert_entity(&self, entity: GraphEntity) -> CoreResult<()> {
+    async fn upsert_entity(&self, mut entity: GraphEntity) -> CoreResult<()> {
+        if let Some(scope) = &self.tenant_scope {
+            entity.tenant_id = Some(scope.clone());
+        }
         self.graph
             .run(
                 query(
@@ -237,69 +302,89 @@ impl GraphStore for Neo4jGraphStore {
 
     async fn upsert_relationship(&self, rel: Relationship) -> CoreResult<()> {
         let rt = sanitize_rel_type(&rel.relation_type)?;
-        // Relationship type cannot be parameterised in Cypher; interpolate the
-        // validated identifier, backtick-quoted.
-        let cypher = format!(
-            "MATCH (a:Entity {{uuid: $src, project_id: $pid}}) \
-             MATCH (b:Entity {{uuid: $tgt, project_id: $pid}}) \
-             MERGE (a)-[r:`{rt}` {{uuid: $uuid}}]->(b) \
-             SET r.fact = $fact, r.score = $score, r.project_id = $pid, \
-                 r.created_at_ms = $cams"
-        );
-        self.graph
-            .run(
-                query(&cypher)
-                    .param("src", rel.source_uuid)
-                    .param("tgt", rel.target_uuid)
-                    .param("pid", rel.project_id)
-                    .param("uuid", rel.uuid)
-                    .param("fact", rel.fact)
-                    .param("score", rel.score)
-                    .param("cams", rel.created_at_ms),
+        let cypher = if self.tenant_scope.is_some() {
+            format!(
+                "MATCH (a:Entity {{uuid: $src, project_id: $pid, tenant_id: $tenant}}) \
+                 MATCH (b:Entity {{uuid: $tgt, project_id: $pid, tenant_id: $tenant}}) \
+                 MERGE (a)-[r:`{rt}` {{uuid: $uuid}}]->(b) \
+                 SET r.fact = $fact, r.score = $score, r.project_id = $pid, \
+                     r.tenant_id = $tenant, r.created_at_ms = $cams"
             )
-            .await
-            .map_err(gerr)
+        } else {
+            format!(
+                "MATCH (a:Entity {{uuid: $src, project_id: $pid}}) \
+                 MATCH (b:Entity {{uuid: $tgt, project_id: $pid}}) \
+                 MERGE (a)-[r:`{rt}` {{uuid: $uuid}}]->(b) \
+                 SET r.fact = $fact, r.score = $score, r.project_id = $pid, \
+                     r.created_at_ms = $cams"
+            )
+        };
+        let mut q = query(&cypher)
+            .param("src", rel.source_uuid)
+            .param("tgt", rel.target_uuid)
+            .param("pid", rel.project_id)
+            .param("uuid", rel.uuid)
+            .param("fact", rel.fact)
+            .param("score", rel.score)
+            .param("cams", rel.created_at_ms);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        self.graph.run(q).await.map_err(gerr)
     }
 
     async fn delete_entity(&self, project_id: &str, uuid: &str) -> CoreResult<()> {
-        self.graph
-            .run(
-                query(
-                    "MATCH (e:Entity {uuid: $uuid, project_id: $pid}) \
-                     DETACH DELETE e",
-                )
-                .param("uuid", uuid)
-                .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (e:Entity {uuid: $uuid, project_id: $pid}) \
+                 WHERE e.tenant_id = $tenant DETACH DELETE e",
+            ),
+            None => query("MATCH (e:Entity {uuid: $uuid, project_id: $pid}) DETACH DELETE e"),
+        }
+        .param("uuid", uuid)
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        self.graph.run(q).await.map_err(gerr)
     }
 
     async fn delete_relationship(&self, project_id: &str, uuid: &str) -> CoreResult<()> {
-        self.graph
-            .run(
-                query(
-                    "MATCH (:Entity {project_id: $pid})-[r]->(:Entity {project_id: $pid}) \
-                     WHERE r.uuid = $uuid AND r.project_id = $pid \
-                     DELETE r",
-                )
-                .param("uuid", uuid)
-                .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (a:Entity {project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
+                 WHERE r.uuid = $uuid AND r.project_id = $pid \
+                   AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 DELETE r",
+            ),
+            None => query(
+                "MATCH (:Entity {project_id: $pid})-[r]->(:Entity {project_id: $pid}) \
+                 WHERE r.uuid = $uuid AND r.project_id = $pid \
+                 DELETE r",
+            ),
+        }
+        .param("uuid", uuid)
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        self.graph.run(q).await.map_err(gerr)
     }
 
     async fn get_entity(&self, project_id: &str, uuid: &str) -> CoreResult<Option<GraphEntity>> {
-        let mut stream = self
-            .graph
-            .execute(
-                query("MATCH (e:Entity {uuid: $uuid, project_id: $pid}) RETURN e LIMIT 1")
-                    .param("uuid", uuid)
-                    .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)?;
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (e:Entity {uuid: $uuid, project_id: $pid}) \
+                 WHERE e.tenant_id = $tenant RETURN e LIMIT 1",
+            ),
+            None => query("MATCH (e:Entity {uuid: $uuid, project_id: $pid}) RETURN e LIMIT 1"),
+        }
+        .param("uuid", uuid)
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        let mut stream = self.graph.execute(q).await.map_err(gerr)?;
         match stream.next().await.map_err(gerr)? {
             Some(row) => {
                 let node: Node = row.get("e").map_err(gerr)?;
@@ -310,19 +395,24 @@ impl GraphStore for Neo4jGraphStore {
     }
 
     async fn neighbors(&self, project_id: &str, uuid: &str) -> CoreResult<Vec<GraphEntity>> {
-        let mut stream = self
-            .graph
-            .execute(
-                query(
-                    "MATCH (a:Entity {uuid: $uuid, project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
-                     WHERE r.project_id = $pid \
-                     RETURN DISTINCT b ORDER BY b.uuid",
-                )
-                .param("uuid", uuid)
-                .param("pid", project_id),
-            )
-            .await
-            .map_err(gerr)?;
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (a:Entity {uuid: $uuid, project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
+                 WHERE r.project_id = $pid AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 RETURN DISTINCT b ORDER BY b.uuid",
+            ),
+            None => query(
+                "MATCH (a:Entity {uuid: $uuid, project_id: $pid})-[r]->(b:Entity {project_id: $pid}) \
+                 WHERE r.project_id = $pid \
+                 RETURN DISTINCT b ORDER BY b.uuid",
+            ),
+        }
+        .param("uuid", uuid)
+        .param("pid", project_id);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        let mut stream = self.graph.execute(q).await.map_err(gerr)?;
         let mut out = Vec::new();
         while let Some(row) = stream.next().await.map_err(gerr)? {
             let node: Node = row.get("b").map_err(gerr)?;
@@ -337,8 +427,6 @@ impl GraphStore for Neo4jGraphStore {
         uuid: &str,
         max_depth: usize,
     ) -> CoreResult<Subgraph> {
-        // Fetch the project slice, then run the exact same BFS as the other tiers
-        // so structural results are identical across in-memory / SQLite / Neo4j.
         let (ents, rels) = self.project_slice(project_id).await?;
         Ok(bfs_subgraph(&ents, &rels, uuid, max_depth))
     }
@@ -347,8 +435,6 @@ impl GraphStore for Neo4jGraphStore {
         &self,
         project_id: &str,
     ) -> CoreResult<(Vec<GraphEntity>, Vec<Relationship>)> {
-        // Two project-scoped Cypher queries total — one for entities, one for
-        // relationships — so multi-seed traversals can load the slice once.
         let ents = self.load_entities(project_id).await?;
         let rels = self.load_relationships(project_id).await?;
         Ok((ents, rels))
@@ -360,21 +446,28 @@ impl GraphStore for Neo4jGraphStore {
         query_text: &str,
         limit: usize,
     ) -> CoreResult<Vec<GraphEntity>> {
-        let mut stream = self
-            .graph
-            .execute(
-                query(
-                    "MATCH (e:Entity {project_id: $pid}) \
-                     WHERE toLower(e.name) CONTAINS toLower($q) \
-                        OR toLower(e.summary) CONTAINS toLower($q) \
-                     RETURN e ORDER BY e.uuid LIMIT $limit",
-                )
-                .param("pid", project_id)
-                .param("q", query_text)
-                .param("limit", limit as i64),
-            )
-            .await
-            .map_err(gerr)?;
+        let mut q = match self.tenant_scope.as_deref() {
+            Some(_) => query(
+                "MATCH (e:Entity {project_id: $pid}) \
+                 WHERE e.tenant_id = $tenant \
+                   AND (toLower(e.name) CONTAINS toLower($q) \
+                        OR toLower(e.summary) CONTAINS toLower($q)) \
+                 RETURN e ORDER BY e.uuid LIMIT $limit",
+            ),
+            None => query(
+                "MATCH (e:Entity {project_id: $pid}) \
+                 WHERE toLower(e.name) CONTAINS toLower($q) \
+                    OR toLower(e.summary) CONTAINS toLower($q) \
+                 RETURN e ORDER BY e.uuid LIMIT $limit",
+            ),
+        }
+        .param("pid", project_id)
+        .param("q", query_text)
+        .param("limit", limit as i64);
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            q = q.param("tenant", tenant);
+        }
+        let mut stream = self.graph.execute(q).await.map_err(gerr)?;
         let mut out = Vec::new();
         while let Some(row) = stream.next().await.map_err(gerr)? {
             let node: Node = row.get("e").map_err(gerr)?;
@@ -392,20 +485,29 @@ impl GraphStore for Neo4jGraphStore {
             GraphStatsScope::Projects(project_ids) => Some(project_ids),
         };
 
-        let entity_query = match project_ids.as_ref() {
-            Some(_) => {
-                "MATCH (e:Entity) \
-                 WHERE e.project_id IN $project_ids \
+        let entity_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
+                "MATCH (e:Entity) WHERE e.project_id IN $project_ids AND e.tenant_id = $tenant \
                  RETURN e.entity_type AS entity_type, count(e) AS count"
             }
-            None => {
-                "MATCH (e:Entity) \
+            (Some(_), None) => {
+                "MATCH (e:Entity) WHERE e.project_id IN $project_ids \
                  RETURN e.entity_type AS entity_type, count(e) AS count"
+            }
+            (None, Some(_)) => {
+                "MATCH (e:Entity) WHERE e.tenant_id = $tenant \
+                 RETURN e.entity_type AS entity_type, count(e) AS count"
+            }
+            (None, None) => {
+                "MATCH (e:Entity) RETURN e.entity_type AS entity_type, count(e) AS count"
             }
         };
-        let mut entity_query = query(entity_query);
+        let mut entity_query = query(entity_cypher);
         if let Some(project_ids) = project_ids.clone() {
             entity_query = entity_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            entity_query = entity_query.param("tenant", tenant);
         }
         let mut stream = self.graph.execute(entity_query).await.map_err(gerr)?;
         let mut stats = GraphStats::default();
@@ -418,24 +520,38 @@ impl GraphStore for Neo4jGraphStore {
             stats.add_entity_type(&entity_type, count);
         }
 
-        let rel_query = match project_ids.as_ref() {
-            Some(_) => {
+        let rel_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
                 "MATCH (a:Entity)-[r]->(b:Entity) \
                  WHERE r.project_id IN $project_ids \
-                   AND a.project_id = r.project_id \
-                   AND b.project_id = r.project_id \
+                   AND a.project_id = r.project_id AND b.project_id = r.project_id \
+                   AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
                  RETURN count(r) AS count"
             }
-            None => {
+            (Some(_), None) => {
                 "MATCH (a:Entity)-[r]->(b:Entity) \
-                 WHERE a.project_id = r.project_id \
-                   AND b.project_id = r.project_id \
+                 WHERE r.project_id IN $project_ids \
+                   AND a.project_id = r.project_id AND b.project_id = r.project_id \
+                 RETURN count(r) AS count"
+            }
+            (None, Some(_)) => {
+                "MATCH (a:Entity)-[r]->(b:Entity) \
+                 WHERE a.project_id = r.project_id AND b.project_id = r.project_id \
+                   AND a.tenant_id = $tenant AND b.tenant_id = $tenant \
+                 RETURN count(r) AS count"
+            }
+            (None, None) => {
+                "MATCH (a:Entity)-[r]->(b:Entity) \
+                 WHERE a.project_id = r.project_id AND b.project_id = r.project_id \
                  RETURN count(r) AS count"
             }
         };
-        let mut rel_query = query(rel_query);
+        let mut rel_query = query(rel_cypher);
         if let Some(project_ids) = project_ids {
             rel_query = rel_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            rel_query = rel_query.param("tenant", tenant);
         }
         let mut rel_stream = self.graph.execute(rel_query).await.map_err(gerr)?;
         if let Some(row) = rel_stream.next().await.map_err(gerr)? {
@@ -459,25 +575,30 @@ impl GraphStore for Neo4jGraphStore {
             GraphStatsScope::Projects(project_ids) if project_ids.is_empty() => return Ok(0),
             GraphStatsScope::Projects(project_ids) => Some(project_ids),
         };
-
-        let count_cypher = match project_ids.as_ref() {
-            Some(_) => {
-                "MATCH (e:Entity) \
-                 WHERE e.entity_type = 'Episodic' \
-                   AND e.created_at_ms < $cutoff_ms \
-                   AND e.project_id IN $project_ids \
-                 RETURN count(e) AS count"
+        let count_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.project_id IN $project_ids AND e.tenant_id = $tenant RETURN count(e) AS count"
             }
-            None => {
-                "MATCH (e:Entity) \
-                 WHERE e.entity_type = 'Episodic' \
-                   AND e.created_at_ms < $cutoff_ms \
+            (Some(_), None) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.project_id IN $project_ids RETURN count(e) AS count"
+            }
+            (None, Some(_)) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.tenant_id = $tenant RETURN count(e) AS count"
+            }
+            (None, None) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
                  RETURN count(e) AS count"
             }
         };
         let mut count_query = query(count_cypher).param("cutoff_ms", cutoff_ms);
         if let Some(project_ids) = project_ids {
             count_query = count_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            count_query = count_query.param("tenant", tenant);
         }
         let mut stream = self.graph.execute(count_query).await.map_err(gerr)?;
         let count = match stream.next().await.map_err(gerr)? {
@@ -499,30 +620,35 @@ impl GraphStore for Neo4jGraphStore {
         if count == 0 {
             return Ok(0);
         }
-
         let project_ids = match scope {
             GraphStatsScope::All => None,
             GraphStatsScope::Projects(project_ids) if project_ids.is_empty() => return Ok(0),
             GraphStatsScope::Projects(project_ids) => Some(project_ids),
         };
-        let delete_cypher = match project_ids.as_ref() {
-            Some(_) => {
-                "MATCH (e:Entity) \
-                 WHERE e.entity_type = 'Episodic' \
-                   AND e.created_at_ms < $cutoff_ms \
-                   AND e.project_id IN $project_ids \
-                 DETACH DELETE e"
+        let delete_cypher = match (project_ids.as_ref(), self.tenant_scope.as_ref()) {
+            (Some(_), Some(_)) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.project_id IN $project_ids AND e.tenant_id = $tenant DETACH DELETE e"
             }
-            None => {
-                "MATCH (e:Entity) \
-                 WHERE e.entity_type = 'Episodic' \
-                   AND e.created_at_ms < $cutoff_ms \
+            (Some(_), None) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.project_id IN $project_ids DETACH DELETE e"
+            }
+            (None, Some(_)) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
+                 AND e.tenant_id = $tenant DETACH DELETE e"
+            }
+            (None, None) => {
+                "MATCH (e:Entity) WHERE e.entity_type = 'Episodic' AND e.created_at_ms < $cutoff_ms \
                  DETACH DELETE e"
             }
         };
         let mut delete_query = query(delete_cypher).param("cutoff_ms", cutoff_ms);
         if let Some(project_ids) = project_ids {
             delete_query = delete_query.param("project_ids", project_ids);
+        }
+        if let Some(tenant) = self.tenant_scope.as_deref() {
+            delete_query = delete_query.param("tenant", tenant);
         }
         self.graph.run(delete_query).await.map_err(gerr)?;
         Ok(count)

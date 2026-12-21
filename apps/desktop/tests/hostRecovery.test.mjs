@@ -36,6 +36,91 @@ test('BoundedLogBuffer enforces line cap, reassembles split chunks, and redacts 
   assert.ok(snap[snap.length - 1].includes('line6-pending'));
 });
 
+test('redactSecrets redacts as_dev_, bare Bearer, kv/JSON secrets, and URL credentials; BoundedLogBuffer caps line length', () => {
+  const raw = [
+    'device token as_dev_0123456789abcdef',
+    'bare Bearer eyJhbGciOiJIUzI1NiJ9_secret',
+    '{"api_key":"super_secret_val","password":"hunter2"}',
+    'password=plain_pass token=tok_value_999',
+    'postgres://admin:db_secret_pass@db.internal:5432/agistack',
+  ].join(' | ');
+  const redacted = recovery.redactSecrets(raw);
+  assert.ok(!redacted.includes('as_dev_0123456789abcdef'));
+  assert.ok(!redacted.includes('eyJhbGciOiJIUzI1NiJ9_secret'));
+  assert.ok(!redacted.includes('super_secret_val'));
+  assert.ok(!redacted.includes('hunter2'));
+  assert.ok(!redacted.includes('plain_pass'));
+  assert.ok(!redacted.includes('tok_value_999'));
+  assert.ok(!redacted.includes('db_secret_pass'));
+  assert.ok(redacted.includes('postgres://admin:[REDACTED]@db.internal:5432/agistack'));
+
+  const buf = new recovery.BoundedLogBuffer(4);
+  const giantSecret = 'secret_straddling_limit_987654321';
+  const giantLine = `${'a'.repeat(recovery.MAX_LOG_LINE_CHARS - 10)}${giantSecret}${'b'.repeat(4000)}`;
+  buf.pushChunk('stderr', giantLine, [giantSecret]);
+  buf.flushPending([giantSecret]);
+
+  const snap = buf.snapshot();
+  assert.equal(snap.length, 1);
+  assert.ok(snap[0].endsWith('...[truncated]'));
+  assert.ok(snap[0].length <= recovery.MAX_LOG_LINE_CHARS + '...[truncated]'.length);
+  assert.ok(!snap[0].includes(giantSecret));
+});
+
+test('BoundedLogBuffer redacts secrets straddling overflow and line-cap chunk boundaries without leaking partial tails', () => {
+  // 1. Explicit extraSecrets straddling byte 4096 (MAX_LOG_LINE_CHARS * 2) across 2 un-newlined chunks.
+  const buf1 = new recovery.BoundedLogBuffer(10);
+  const ipcSecret = 'ipc_straddle_secret_0123456789abcdef9876543210';
+  buf1.pushChunk(
+    'stderr',
+    `${'x'.repeat(recovery.MAX_LOG_LINE_CHARS * 2 - 6)}${ipcSecret.slice(0, 16)}`,
+    [ipcSecret],
+  );
+  buf1.pushChunk('stderr', `${ipcSecret.slice(16)} trailing\nafter_overflow_ok\n`, [ipcSecret]);
+  const snap1 = buf1.snapshot();
+  assert.equal(snap1.length, 2);
+  assert.ok(snap1[0].endsWith('...[truncated]'));
+  assert.equal(snap1[1], '[stderr] after_overflow_ok');
+  const joined1 = snap1.join('\n');
+  assert.ok(!joined1.includes(ipcSecret));
+  assert.ok(!joined1.includes(ipcSecret.slice(0, 16)));
+  assert.ok(!joined1.includes(ipcSecret.slice(16)));
+
+  // 2. Regex secrets (as_dev_, Bearer, DB URL) straddling byte 4096 with no trailing newline + flushPending().
+  const buf2 = new recovery.BoundedLogBuffer(10);
+  buf2.pushChunk(
+    'stderr',
+    `${'y'.repeat(recovery.MAX_LOG_LINE_CHARS * 2 - 4)}Authorization: Bearer jwt_straddle_head_`,
+  );
+  buf2.pushChunk(
+    'stderr',
+    'jwt_straddle_tail_9999 as_dev_straddle_tok_8888 postgres://u:db_straddle_pw@h:5432/db',
+  );
+  buf2.flushPending();
+  const snap2 = buf2.snapshot();
+  assert.equal(snap2.length, 1);
+  const joined2 = snap2.join('\n');
+  assert.ok(!joined2.includes('jwt_straddle_head_'));
+  assert.ok(!joined2.includes('jwt_straddle_tail_9999'));
+  assert.ok(!joined2.includes('as_dev_straddle_tok_8888'));
+  assert.ok(!joined2.includes('db_straddle_pw'));
+
+  // 3. Secret straddling MAX_LOG_LINE_CHARS (byte 2048) split across chunks, plus stream isolation.
+  const buf3 = new recovery.BoundedLogBuffer(10);
+  buf3.pushChunk('stderr', `${'a'.repeat(recovery.MAX_LOG_LINE_CHARS - 12)}as_dev_splitA_`);
+  buf3.pushChunk('stderr', `splitB_998877${'b'.repeat(2500)}`);
+  buf3.pushChunk('stdout', 'stdout_still_works\n');
+  buf3.pushChunk('stderr', 'ignored_tail\nrecovered_line\n');
+  const snap3 = buf3.snapshot();
+  assert.equal(snap3.length, 3);
+  assert.ok(snap3[0].endsWith('...[truncated]'));
+  assert.equal(snap3[1], '[stdout] stdout_still_works');
+  assert.equal(snap3[2], '[stderr] recovered_line');
+  const joined3 = snap3.join('\n');
+  assert.ok(!joined3.includes('splitA_'));
+  assert.ok(!joined3.includes('splitB_998877'));
+});
+
 test('writeHostCrashReport creates 0o600 redacted crash reports and prunes beyond retention limit', async (t) => {
   const dataDir = makeTempDir('agistack-crash-');
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));

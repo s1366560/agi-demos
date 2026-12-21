@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Boxes, Cpu, FolderCog, Globe, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
+import { ConfirmDialog } from '@agistack/ui-primitives';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
 import { NetworkSecurityPane } from '@/host/settings/NetworkSecurityPane';
 import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
@@ -12,6 +13,8 @@ const Security = React.lazy(() =>
   import('@/host/HostSecurityAdminPanel').then(mod => ({ default: mod.HostSecurityAdminPanel })));
 const Inspector = React.lazy(() =>
   import('@/host/HostEventRouteInspector').then(mod => ({ default: mod.HostEventRouteInspector })));
+
+export type SettingsCloseGuard = () => boolean | string;
 
 interface Props extends Omit<UnifiedSettingsAssemblerProps, 'section' | 'inactive' | 'canManageConfig'> {
   open: boolean;
@@ -34,18 +37,43 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
   access = {}, profile = 'local', onClose, onNavigateView, onNotify, onRefreshAssembly, makeSdk }: Props) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
-  const guards = useRef(new Set<() => boolean>());
-  const registerCloseGuard = useCallback((guard: () => boolean) => {
+  const guards = useRef(new Set<SettingsCloseGuard>());
+  const [leavePrompt, setLeavePrompt] = useState<{ message: string; proceed: () => void } | null>(null);
+  const leavePromptRef = useRef(leavePrompt);
+  leavePromptRef.current = leavePrompt;
+
+  const registerCloseGuard = useCallback((guard: SettingsCloseGuard) => {
     guards.current.add(guard);
     return () => { guards.current.delete(guard); };
   }, []);
-  const canLeave = () => [...guards.current].every(guard => guard());
-  const close = () => { if (canLeave()) onClose(); };
-  const navigate = (view: string) => {
-    if (!canLeave()) return;
-    onClose();
-    onNavigateView(view);
-  };
+
+  const runGuarded = useCallback((proceed: () => void) => {
+    let promptMessage: string | null = null;
+    for (const guard of guards.current) {
+      const result = guard();
+      if (result === false) return;
+      if (typeof result === 'string' && promptMessage === null) {
+        promptMessage = result;
+      }
+    }
+    if (promptMessage !== null) {
+      setLeavePrompt({ message: promptMessage, proceed });
+      return;
+    }
+    proceed();
+  }, []);
+
+  const close = useCallback(() => {
+    runGuarded(onClose);
+  }, [runGuarded, onClose]);
+
+  const navigate = useCallback((view: string) => {
+    runGuarded(() => {
+      onClose();
+      onNavigateView(view);
+    });
+  }, [runGuarded, onClose, onNavigateView]);
+
   useLayoutEffect(() => {
     const dialog = ref.current!;
     const previous = document.activeElement;
@@ -56,9 +84,10 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
       if (previous instanceof HTMLElement) queueMicrotask(() => previous.focus({ preventScroll: true }));
     };
   }, []);
+
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || leavePromptRef.current) return;
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === ',')) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -73,7 +102,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
       window.removeEventListener('keydown', onKey);
       unbind?.();
     };
-  });
+  }, [close]);
 
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
@@ -92,7 +121,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
     { id: 'general', label: t('settings.cat.general'), icon: Sliders, keywords: 'general 通用 语言 language theme 外观 主题 font 字号 message 消息 shortcuts 快捷键' },
     { id: 'models', label: t('settings.cat.models'), icon: Cpu, keywords: 'models 模型 api key provider 提供商 目录' },
     { id: 'agent-loop', label: t('settings.cat.agentLoop'), icon: Workflow, keywords: 'agent 智能体 permissions 权限 预设 preset' },
-    { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder' },
+    { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder sandbox 沙箱 lsp 语言服务器' },
     { id: 'network', label: t('settings.cat.network'), icon: Globe, keywords: 'network 网络 安全 ssrf proxy 代理 白名单 黑名单 allowlist blocklist policy 策略' },
     ...catalog.filter(s => categoryOf(s).startsWith('section:')).map(s =>
       ({ id: categoryOf(s), label: s.plugin_name, icon: Sliders, keywords: '' })),
@@ -110,12 +139,18 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
   const choose = (cat: string, item?: Section, target?: Props['initialTarget']) => {
     if (cat === 'plugins') return navigate('host:plugins');
     const same = cat === category && (!item || selected === item);
-    if (!same && !canLeave()) return;
-    if (!same || target) {
-      const next = item ?? catalog.find(s => categoryOf(s) === cat);
-      select({ category: cat, id: next?.plugin_id, target });
+    const applyChoice = () => {
+      if (!same || target) {
+        const next = item ?? catalog.find(s => categoryOf(s) === cat);
+        select({ category: cat, id: next?.plugin_id, target });
+      }
+      setQuery('');
+    };
+    if (!same) {
+      runGuarded(applyChoice);
+      return;
     }
-    setQuery('');
+    applyChoice();
   };
   const related = catalog.filter(s => categoryOf(s) === 'plugin' && s.category === category);
   const results = term ? catalog.flatMap(section => searchResult(section, term) ?? []) : [];
@@ -127,7 +162,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
     onClick={() => choose(categoryOf(s), s)}>{label(s)}<ArrowUpRight size={12} /></button>;
 
   return <dialog ref={ref} className="settings-layer" aria-label={t('settings.title')} aria-modal="true"
-    onCancel={e => { e.preventDefault(); close(); }}>
+    onCancel={e => { e.preventDefault(); if (!leavePromptRef.current) close(); }}>
     <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) close(); }}>
       <div className="settings-modal" data-testid="settings-modal">
         <aside className="settings-rail" aria-label={t('settings.title')}>
@@ -185,5 +220,19 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
         </section>
       </div>
     </div>
+    <ConfirmDialog
+      open={leavePrompt !== null}
+      tone="danger"
+      title={t('settings.discardTitle')}
+      description={leavePrompt?.message}
+      confirmLabel={t('settings.discardConfirm')}
+      cancelLabel={t('common.cancel')}
+      onCancel={() => setLeavePrompt(null)}
+      onConfirm={() => {
+        const action = leavePrompt?.proceed;
+        setLeavePrompt(null);
+        action?.();
+      }}
+    />
   </dialog>;
 }

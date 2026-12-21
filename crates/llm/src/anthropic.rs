@@ -13,8 +13,10 @@ use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, SurfaceModelPort,
 };
 #[cfg(test)]
-use agistack_core::agent::session::{CacheControlHint, ContentBlock, DerivedRole};
-use agistack_core::agent::session::{CompactStreamFrame, DerivedModelMessage, EpochHeader};
+use agistack_core::agent::session::{CacheControlHint, DerivedRole};
+use agistack_core::agent::session::{
+    CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader,
+};
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_net_guard::read_response_json_strict;
 use async_trait::async_trait;
@@ -160,7 +162,13 @@ impl SurfaceModelPort for AnthropicClient {
         )
         .await?;
         let mut out = acc.finalize(&request.header.provider, &request.header.model)?;
-        if out.stop_reason == Some(StopReason::MaxTokens) {
+        let has_visible_text = out.content.iter().any(|b| match b {
+            ContentBlock::Text { text } => !text.trim().is_empty(),
+            _ => false,
+        });
+        if out.stop_reason == Some(StopReason::MaxTokens)
+            && (!out.tool_calls.is_empty() || !has_visible_text)
+        {
             return Err(stream_error(LlmErrorCode::OutputLimit));
         }
         if request.header.model.trim().is_empty() && !self.config.default_model.trim().is_empty() {

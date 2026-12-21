@@ -17,6 +17,7 @@ platforms = ["*"]
 [runtime]
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
+parallel = true
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -27,6 +28,7 @@ mcp_servers = []
 required = [
     "event:request:host.service.cloud-sandbox",
     "event:publish:sandbox.provider.rebound",
+    "event:publish:sandbox.provider.degraded",
     "sandbox:provider:bind",
     "secret:self",
     "storage:kv:self",
@@ -64,6 +66,12 @@ client_visible = false
 mode = "serial"
 topic = "sandbox.provider.rebound"
 description = "Published whenever the active cloud sandbox provider is hot-switched"
+
+[[events.publishes]]
+client_visible = false
+mode = "serial"
+topic = "sandbox.provider.degraded"
+description = "Published whenever the primary cloud sandbox provider degrades to its fallback provider"
 
 [[routes]]
 response_mode = "unary"
@@ -137,6 +145,8 @@ secret_fields = ["cubesandbox_api_key"]
 
 [settings.defaults]
 active_provider = "cubesandbox"
+fallback_provider = "docker"
+fallback_enabled = true
 lifecycle = "per_session"
 idle_timeout_secs = 600
 allow_internet_access = false

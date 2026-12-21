@@ -425,11 +425,14 @@ async fn get_plugin_config_redacts_secrets_and_scoped_ws_bridges_axum_end_to_end
 
     let (_, member_ui) = send_req(&app, "GET", "/api/v1/ui/assembly", Some(&mem_tok), None).await;
     assert_eq!(member_ui["host_access"]["can_manage_plugins"], false);
-    assert_eq!(member_ui["host_access"]["can_inspect_events"], true);
+    assert_eq!(member_ui["host_access"]["can_inspect_events"], false);
+    assert_eq!(member_ui["host_access"]["can_inspect_routes"], false);
     assert_eq!(member_ui["host_access"]["can_publish_events"], false);
     assert_eq!(member_ui["settings_sections"], json!([]));
     let (_, admin_ui) = send_req(&app, "GET", "/api/v1/ui/assembly", Some(&sa_tok), None).await;
     assert_eq!(admin_ui["host_access"]["can_manage_plugins"], true);
+    assert_eq!(admin_ui["host_access"]["can_inspect_events"], true);
+    assert_eq!(admin_ui["host_access"]["can_inspect_routes"], true);
     assert_eq!(admin_ui["settings_sections"][0]["placement"], "plugin");
     assert_eq!(
         admin_ui["settings_sections"][0]["patch_fields"],

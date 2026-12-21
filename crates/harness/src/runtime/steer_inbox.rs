@@ -183,6 +183,10 @@ impl HarnessRuntime {
         if had_next_step
             && !slot.is_deleted()
             && !slot.has_pending_delete_for_tenant(&resolved_tenant)
+            && self
+                .list_pending_approvals_durable(session_id)
+                .await
+                .is_empty()
         {
             self.schedule_idle_wakeup(&slot, session_id, expected_tenant.map(normalize_tenant_id));
         }

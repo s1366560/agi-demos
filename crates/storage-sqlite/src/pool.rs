@@ -173,22 +173,37 @@ impl SqliteDb {
         &self.inner.writer
     }
 
+    fn maybe_block_in_place<F, T>(f: F) -> T
+    where
+        F: FnOnce() -> T,
+    {
+        if tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(f)
+        } else {
+            f()
+        }
+    }
+
     /// Execute a read-only closure on a pooled WAL reader (or writer for `:memory:`).
     pub(crate) fn read_sync<F, T>(&self, f: F) -> CoreResult<T>
     where
         F: FnOnce(&Connection) -> CoreResult<T>,
     {
-        if let Some(pool) = &self.inner.readers {
-            let conn = pool.checkout();
-            f(&conn)
-        } else {
-            let conn = self
-                .inner
-                .writer
-                .lock()
-                .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
-            f(&conn)
-        }
+        Self::maybe_block_in_place(|| {
+            if let Some(pool) = &self.inner.readers {
+                let conn = pool.checkout();
+                f(&conn)
+            } else {
+                let conn = self
+                    .inner
+                    .writer
+                    .lock()
+                    .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+                f(&conn)
+            }
+        })
     }
 
     /// Execute a write closure on the dedicated writer connection.
@@ -196,12 +211,14 @@ impl SqliteDb {
     where
         F: FnOnce(&mut Connection) -> CoreResult<T>,
     {
-        let mut conn = self
-            .inner
-            .writer
-            .lock()
-            .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
-        f(&mut conn)
+        Self::maybe_block_in_place(|| {
+            let mut conn = self
+                .inner
+                .writer
+                .lock()
+                .map_err(|_| CoreError::Storage("sqlite lock poisoned".into()))?;
+            f(&mut conn)
+        })
     }
 
     /// Execute a read-only closure off Tokio async worker threads via `spawn_blocking`,

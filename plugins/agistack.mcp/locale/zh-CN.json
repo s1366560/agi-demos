@@ -3,5 +3,10 @@
     "title": "MCP 客户端管理器",
     "description": "通过流式 HTTP 或 WebSocket 连接 MCP 工具。本机 stdio 服务需要宿主允许启动进程。"
   },
-  "ui": {}
+  "ui": {
+    "title": "MCP 服务器",
+    "connectAction": "连接 MCP",
+    "empty": "暂无已连接的 MCP 服务器。",
+    "capabilitiesTitle": "运行时能力与沙箱状态"
+  }
 }

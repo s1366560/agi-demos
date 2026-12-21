@@ -17,6 +17,7 @@ platforms = ["*"]
 [runtime]
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
+parallel = true
 tools = []
 allowed_host_tools = []
 mcp_servers = []
@@ -39,6 +40,7 @@ required = [
     "event:publish:wire.session_event",
     "event:publish:wire.stream_frame",
     "event:publish:wire.projection",
+    "event:publish:wire.error",
     "event:subscribe:wire.*",
     "event:publish:cloud_edge.device.changed",
     "event:publish:cloud_edge.task.updated",
@@ -46,6 +48,7 @@ required = [
     "event:handle:tools.invoke.list_user_devices",
     "event:handle:tools.invoke.dispatch_device_task",
     "route:register:/status",
+    "route:register:/sync/status",
     "route:register:/devices",
     "route:register:/devices/presence",
     "route:register:/devices/{device_id}",
@@ -112,6 +115,12 @@ mode = "parallel"
 topic = "wire.projection"
 description = "Proxied cloud projections for remote-executing local sessions"
 
+[[events.publishes]]
+client_visible = false
+mode = "parallel"
+topic = "wire.error"
+description = "Proxied cloud wire error frames for remote-executing local sessions"
+
 [[events.subscribes]]
 topic = "wire.*"
 description = "Forward local wire frames back to Cloud during remote-dispatched tasks"
@@ -144,6 +153,14 @@ path = "/status"
 auth = "required"
 permission = "agistack.cloud-edge:read"
 description = "Inspect Cloud-Edge plugin mode, local device identity, and cloud binding"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/sync/status"
+auth = "required"
+permission = "agistack.cloud-edge:read"
+description = "Inspect Cloud-Edge synchronization and tunnel status"
 
 [[routes]]
 response_mode = "unary"
@@ -287,7 +304,7 @@ id = "cloud-edge-devices"
 title = "Devices & Remote Tasks"
 description = "Inspect logged-in devices and dispatch tasks from Cloud to client devices."
 icon = "monitor"
-nav_group = "workspace"
+nav_group = "environment"
 order = 40
 chrome = "standard"
 renderer = "client_module"

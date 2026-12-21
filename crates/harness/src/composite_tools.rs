@@ -306,7 +306,10 @@ impl CompositeToolHost {
         .with_cancel(cancel)
         .with_effects(&effects);
 
-        let outcome = ptc.execute(&req, &dispatch).await?;
+        let outcome = ptc
+            .execute(&req, &dispatch)
+            .await
+            .map_err(|e| effects.finish_error(e))?;
         if !outcome.tool_records.is_empty() {
             if let Ok(mut guard) = self.ptc_audit_records.lock() {
                 guard.push((effective_parent_call_id, outcome.tool_records.clone()));
@@ -538,10 +541,10 @@ impl CompositeToolHost {
 
         // ALWAYS dispose the ephemeral callback topic before returning.
         drop(callback_guard);
-        let resp = resp_res?;
+        let resp = resp_res.map_err(|e| effects.finish_error(e))?;
 
         if let Some(err_msg) = resp.get("error").and_then(Value::as_str) {
-            return Err(CoreError::Tool(err_msg.to_string()));
+            return Err(effects.finish_error(CoreError::Tool(err_msg.to_string())));
         }
 
         let tool_records: Vec<PtcToolCallRecord> = resp

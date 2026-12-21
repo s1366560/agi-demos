@@ -6,6 +6,7 @@ import type { MessageBoxOptions, MessageBoxReturnValue } from 'electron';
 
 export const SAFE_MODE_HOST_FLAG = '--disable-external-plugins';
 export const DEFAULT_LOG_BUFFER_LINES = 500;
+export const MAX_LOG_LINE_CHARS = 2048;
 export const CRASH_REPORTS_RETAINED = 10;
 
 export const RECOVERY_BUTTON_INDEX = {
@@ -54,11 +55,25 @@ export function redactSecrets(input: string, extraSecrets: readonly string[] = [
     .replace(/(X-AgiStack-IPC-Secret\s*:\s*)[^\r\n\s]+/gi, '$1[REDACTED]')
     .replace(/(X-API-Key\s*:\s*)[^\r\n\s]+/gi, '$1[REDACTED]')
     .replace(/(Authorization\s*:\s*Bearer\s+)[^\r\n\s]+/gi, '$1[REDACTED]')
-    .replace(/\bas_sk_[A-Za-z0-9_-]+\b/g, '[REDACTED]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1[REDACTED]')
+    .replace(/\bas_(?:sk|dev)_[A-Za-z0-9_-]+\b/g, '[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]')
-    .replace(/([?&](?:ticket|token|api_key|access_token)=)[^&\s"']+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:ticket|token|api_key|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(
+      /((?:"?(?:api_key|apiKey|access_token|refresh_token|password|secret|token|client_secret|ipc_secret)"?\s*[:=]\s*)"?)([^\s"',}\r\n]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi, '$1[REDACTED]$3');
 
   return out;
+}
+
+function redactAndTruncate(line: string, secrets: readonly string[]): string {
+  const redacted = redactSecrets(line, secrets);
+  if (redacted.length <= MAX_LOG_LINE_CHARS) {
+    return redacted;
+  }
+  return `${redacted.slice(0, MAX_LOG_LINE_CHARS)}...[truncated]`;
 }
 
 export class BoundedLogBuffer {
@@ -67,6 +82,10 @@ export class BoundedLogBuffer {
   private readonly pending: Record<'stdout' | 'stderr', string> = {
     stdout: '',
     stderr: '',
+  };
+  private readonly discardingOverflow: Record<'stdout' | 'stderr', boolean> = {
+    stdout: false,
+    stderr: false,
   };
 
   constructor(maxLines = DEFAULT_LOG_BUFFER_LINES) {
@@ -78,7 +97,19 @@ export class BoundedLogBuffer {
     chunk: string | Buffer,
     secrets: readonly string[] = [],
   ): void {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (this.discardingOverflow[stream]) {
+      const nlIdx = text.indexOf('\n');
+      if (nlIdx === -1) {
+        return;
+      }
+      this.discardingOverflow[stream] = false;
+      text = text.slice(nlIdx + 1);
+      if (text.length === 0) {
+        return;
+      }
+    }
+
     const combined = this.pending[stream] + text;
     const parts = combined.split(/\r?\n/);
     this.pending[stream] = parts.pop() ?? '';
@@ -87,11 +118,19 @@ export class BoundedLogBuffer {
         this.pushLine(`[${stream}] ${part}`, secrets);
       }
     }
+    const maxSecretLen = secrets.reduce((max, s) => (s.length > max ? s.length : max), 0);
+    const lookahead = Math.max(MAX_LOG_LINE_CHARS, Math.min(maxSecretLen, MAX_LOG_LINE_CHARS * 4));
+    if (this.pending[stream].length > MAX_LOG_LINE_CHARS + lookahead) {
+      const overflow = this.pending[stream];
+      this.pending[stream] = '';
+      this.discardingOverflow[stream] = true;
+      this.pushLine(`[${stream}] ${overflow}`, secrets);
+    }
   }
 
   pushLine(line: string, secrets: readonly string[] = []): void {
-    const redacted = redactSecrets(line, secrets);
-    this.lines.push(redacted);
+    const safeLine = redactAndTruncate(line, secrets);
+    this.lines.push(safeLine);
     if (this.lines.length > this.maxLines) {
       this.lines.splice(0, this.lines.length - this.maxLines);
     }
@@ -101,6 +140,7 @@ export class BoundedLogBuffer {
     for (const stream of ['stdout', 'stderr'] as const) {
       const rem = this.pending[stream];
       this.pending[stream] = '';
+      this.discardingOverflow[stream] = false;
       if (rem.length > 0) {
         this.pushLine(`[${stream}] ${rem}`, secrets);
       }
@@ -115,6 +155,8 @@ export class BoundedLogBuffer {
     this.lines.length = 0;
     this.pending.stdout = '';
     this.pending.stderr = '';
+    this.discardingOverflow.stdout = false;
+    this.discardingOverflow.stderr = false;
   }
 }
 

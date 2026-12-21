@@ -189,7 +189,7 @@ export function PluginTasksTab({
             <div
               style={{
                 height: 6,
-                background: 'var(--bg-subtle)',
+                background: 'var(--bg-track)',
                 borderRadius: 99,
                 overflow: 'hidden',
                 marginBottom: 8,
@@ -199,7 +199,7 @@ export function PluginTasksTab({
                 style={{
                   width: `${task.progress}%`,
                   height: '100%',
-                  background: task.status === 'failed' ? '#ef4444' : 'var(--accent)',
+                  background: task.status === 'failed' ? 'var(--danger)' : 'var(--accent)',
                   transition: 'width 150ms ease',
                 }}
               />
@@ -219,7 +219,7 @@ export function PluginTasksTab({
                 style={{
                   fontSize: 11,
                   padding: 8,
-                  background: 'var(--bg-subtle)',
+                  background: 'var(--bg-subcard)',
                   borderRadius: 6,
                   maxHeight: 140,
                   overflow: 'auto',

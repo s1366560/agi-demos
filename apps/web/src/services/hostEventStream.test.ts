@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hostEventStream,
   HostEventStreamClient,
+  subscribePluginEvents,
   validateEventTopicPattern,
 } from '@/services/hostEventStream';
 import { setHostAuthToken } from '@/services/httpBase';
@@ -197,31 +198,173 @@ describe('HostEventStreamClient', () => {
     }
   });
 
-  it('caps pre-open EventSource errors to halt 403 viewer loops and resumes on resetAuth', async () => {
+  it('never permanently halts on transient pre-open errors and recovers immediately on online', async () => {
     vi.useFakeTimers();
+    const probeMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('network down'))
+      .mockResolvedValueOnce({ status: 503, ok: false } as unknown as Response);
+    globalThis.fetch = probeMock;
+
     const client = new HostEventStreamClient();
     const unsub = client.subscribe(['host.plugin.*'], () => {});
 
     expect(MockEventSource.instances).toHaveLength(1);
-    // First pre-open error schedules 1 retry
+    // 1st pre-open error -> jittered backoff retry (no probe yet)
     MockEventSource.instances[0].onerror?.();
     expect(client.isAuthHalted()).toBe(false);
-    await vi.advanceTimersByTimeAsync(500);
+    expect(probeMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(650);
     expect(MockEventSource.instances).toHaveLength(2);
 
-    // Second consecutive pre-open error halts reconnect storm
+    // 2nd pre-open error -> probes /auth/me, gets network TypeError -> stays unhalted
     MockEventSource.instances[1].onerror?.();
-    expect(client.isAuthHalted()).toBe(true);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(MockEventSource.instances).toHaveLength(2);
-
-    // Calling resetAuth clears halt and reconnects cleanly
-    client.resetAuth();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(probeMock).toHaveBeenCalledWith('/api/v1/auth/me', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
     expect(client.isAuthHalted()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_300);
     expect(MockEventSource.instances).toHaveLength(3);
-    MockEventSource.instances[2].onopen?.();
+
+    // 3rd pre-open error -> probes /auth/me, gets 503 -> still stays unhalted
+    MockEventSource.instances[2].onerror?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.isAuthHalted()).toBe(false);
+
+    // Browser online event wakes reconnect immediately without waiting for backoff
+    window.dispatchEvent(new Event('online'));
+    expect(MockEventSource.instances).toHaveLength(4);
+    MockEventSource.instances[3].onopen?.();
 
     unsub();
+  });
+
+  it('halts cookie/IPC stream only when /auth/me probe confirms 401 or 403 and resumes on agistack:identity-ok', async () => {
+    vi.useFakeTimers();
+    for (const status of [401, 403] as const) {
+      MockEventSource.instances = [];
+      const probeMock = vi.fn<typeof fetch>().mockResolvedValue({
+        status,
+        ok: false,
+      } as unknown as Response);
+      globalThis.fetch = probeMock;
+
+      const client = new HostEventStreamClient();
+      const unsub = client.subscribe(['host.plugin.*'], () => {});
+      expect(MockEventSource.instances).toHaveLength(1);
+
+      MockEventSource.instances[0].onerror?.();
+      await vi.advanceTimersByTimeAsync(650);
+      expect(MockEventSource.instances).toHaveLength(2);
+
+      MockEventSource.instances[1].onerror?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.isAuthHalted()).toBe(true);
+
+      // Neither timers nor online wake an auth-halted stream
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(MockEventSource.instances).toHaveLength(2);
+
+      // Identity recovery clears authHalted and reconnects
+      window.dispatchEvent(new Event('agistack:identity-ok'));
+      expect(client.isAuthHalted()).toBe(false);
+      expect(MockEventSource.instances).toHaveLength(3);
+      MockEventSource.instances[2].onopen?.();
+
+      unsub();
+    }
+  });
+
+  it('sends last_event_id on reconnect and resets it on token change, logout, and closeAll', async () => {
+    vi.useFakeTimers();
+    let ticketNum = 0;
+    globalThis.fetch = vi.fn<typeof fetch>(async () => ({
+      ok: true,
+      json: async () => ({ ticket: `tkt-seq-${++ticketNum}`, expires_in_secs: 30 }),
+    }) as unknown as Response);
+
+    const client = new HostEventStreamClient();
+    const unsub = client.subscribe(['demo.*'], () => {});
+    const es1 = MockEventSource.instances[0];
+    es1.onopen?.();
+    es1.emitMessage({
+      seq: 42,
+      event_id: 'e42',
+      topic: 'demo.ping',
+      source_plugin: 'demo',
+      tenant_id: 'default',
+      payload: {},
+      timestamp_ms: 1000,
+    });
+
+    // Drop and reconnect -> must include last_event_id=42
+    es1.onerror?.();
+    await vi.advanceTimersByTimeAsync(650);
+    expect(MockEventSource.instances).toHaveLength(2);
+    expect(MockEventSource.instances[1].url).toBe(
+      '/api/v1/events/stream?topics=demo.*&last_event_id=42',
+    );
+
+    // Online wake preserves last_event_id=42
+    window.dispatchEvent(new Event('online'));
+    expect(MockEventSource.instances).toHaveLength(3);
+    expect(MockEventSource.instances[2].url).toBe(
+      '/api/v1/events/stream?topics=demo.*&last_event_id=42',
+    );
+
+    // Token rotation resets last_event_id
+    setHostAuthToken('jwt-new-user');
+    client.resetAuth();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(MockEventSource.instances).toHaveLength(4);
+    expect(MockEventSource.instances[3].url).not.toContain('last_event_id');
+
+    // closeAll resets last_event_id
+    MockEventSource.instances[3].onopen?.();
+    MockEventSource.instances[3].emitMessage({
+      seq: 99,
+      event_id: 'e99',
+      topic: 'demo.ping',
+      source_plugin: 'demo',
+      tenant_id: 'default',
+      payload: {},
+      timestamp_ms: 2000,
+    });
+    client.closeAll();
+    const unsub2 = client.subscribe(['demo.*'], () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(MockEventSource.instances[4].url).not.toContain('last_event_id');
+
+    unsub();
+    unsub2();
+  });
+
+  it('wakes pluginStreams on online and cleans up listeners when last plugin subscriber unsubscribes', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline'));
+
+    const unsub = subscribePluginEvents('demo.alpha', 'demo.*', () => {});
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(MockEventSource.instances[0].url).toBe(
+      '/api/v1/p/demo.alpha/events/stream?topics=demo.*',
+    );
+
+    MockEventSource.instances[0].onerror?.();
+    window.dispatchEvent(new Event('online'));
+    expect(MockEventSource.instances).toHaveLength(2);
+
+    unsub();
+    window.dispatchEvent(new Event('online'));
+    expect(MockEventSource.instances).toHaveLength(2);
   });
 
   it('drops malformed or non-frame JSON payloads before dispatching to wildcard subscribers', () => {
@@ -400,7 +543,7 @@ describe('HostEventStreamClient', () => {
     expect(MockEventSource.instances).toHaveLength(0);
 
     // Backoff timer fires and recovers with a fresh ticket
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(650);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(client.isAuthHalted()).toBe(false);
     expect(MockEventSource.instances).toHaveLength(1);
@@ -513,18 +656,24 @@ describe('HostEventStreamClient', () => {
     expect(MockEventSource.instances[1].url).toContain('ticket=standalone-seq-2');
     unsubB();
 
-    // Desktop unauthenticated null -> null manual resetAuth() after authHalted still reconnects
+    // Desktop unauthenticated null -> null manual resetAuth() after confirmed 401 authHalted still reconnects
     hostEventStream.closeAll();
     MockEventSource.instances = [];
     setHostAuthToken(null);
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue({
+      status: 401,
+      ok: false,
+    } as unknown as Response);
 
     vi.useFakeTimers();
     const unsubDesktop = hostEventStream.subscribe(['host.plugin.*'], () => {});
     expect(MockEventSource.instances).toHaveLength(1);
     MockEventSource.instances[0].onerror?.();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(650);
     expect(MockEventSource.instances).toHaveLength(2);
     MockEventSource.instances[1].onerror?.();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(hostEventStream.isAuthHalted()).toBe(true);
 
     hostEventStream.resetAuth();

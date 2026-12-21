@@ -1,20 +1,26 @@
 import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureInfo';
+import type { I18nKey } from '../locale';
 
-const reasons: Record<string,[string,string]> = {
-  STREAM_INTERRUPTED: ['回答中途断开','Response interrupted'],
-  STREAM_IDLE_TIMEOUT: ['模型输出停顿超时','The model stopped responding'],
-  FIRST_TOKEN_TIMEOUT: ['等待模型首次输出超时','Timed out waiting for model output'],
-  INCOMPLETE_TOOL_CALL: ['工具参数不完整，本次调用未执行','Incomplete tool arguments. This call did not run.'],
-  INVALID_STREAM: ['模型返回的数据不完整','Invalid model response'],
-  OUTPUT_LIMIT: ['已达到模型输出上限','Output limit reached'],
-  INSUFFICIENT_QUOTA: ['模型额度不足，请检查账户余额','Check the model account balance'],
-  RATE_LIMITED: ['模型请求频率受限，请稍后重试','Model rate limit reached. Try again later.'],
-  AUTH_ERROR: ['请检查模型凭据','Check model credentials'],
-  CONTEXT_WINDOW_EXCEEDED: ['上下文超过模型限制，请缩短输入或新建会话','Shorten the input or start a new session'],
-  EMPTY_RESPONSE: ['模型未返回内容','The model returned no content'],
-  TRANSPORT_FAILED: ['无法连接模型服务','Unable to reach the model service'],
-  TLS_FAILED: ['无法验证模型服务的证书','Cannot verify the model service certificate'],
+const REASON_KEYS: Readonly<Record<string, I18nKey>> = {
+  STREAM_INTERRUPTED: 'timeline.failure.STREAM_INTERRUPTED',
+  STREAM_IDLE_TIMEOUT: 'timeline.failure.STREAM_IDLE_TIMEOUT',
+  FIRST_TOKEN_TIMEOUT: 'timeline.failure.FIRST_TOKEN_TIMEOUT',
+  INCOMPLETE_TOOL_CALL: 'timeline.failure.INCOMPLETE_TOOL_CALL',
+  INVALID_STREAM: 'timeline.failure.INVALID_STREAM',
+  OUTPUT_LIMIT: 'timeline.failure.OUTPUT_LIMIT',
+  INSUFFICIENT_QUOTA: 'timeline.failure.INSUFFICIENT_QUOTA',
+  RATE_LIMITED: 'timeline.failure.RATE_LIMITED',
+  AUTH_ERROR: 'timeline.failure.AUTH_ERROR',
+  CONTEXT_WINDOW_EXCEEDED: 'timeline.failure.CONTEXT_WINDOW_EXCEEDED',
+  EMPTY_RESPONSE: 'timeline.failure.EMPTY_RESPONSE',
+  TRANSPORT_FAILED: 'timeline.failure.TRANSPORT_FAILED',
+  TLS_FAILED: 'timeline.failure.TLS_FAILED',
 };
-export function attemptReason(failure: FailureInfo, zh: boolean) {
-  return reasons[failure.code]?.[zh ? 0 : 1] ?? (zh ? '模型请求失败' : 'Model request failed');
+
+export function attemptReasonKey(failure: FailureInfo): I18nKey {
+  return REASON_KEYS[failure.code] ?? 'timeline.failure.DEFAULT';
+}
+
+export function attemptReason(failure: FailureInfo, translate: (key: I18nKey) => string): string {
+  return translate(attemptReasonKey(failure));
 }

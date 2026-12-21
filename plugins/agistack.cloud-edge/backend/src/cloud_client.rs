@@ -1,89 +1,105 @@
-//! Desktop / Client-side Cloud connection, reverse WebSocket tunnel,
-//! incoming Cloud-to-Client task execution, and outgoing Local vs. Cloud session proxy (Goals 1 & 2).
+//! Desktop / Client-side Cloud connection, persisted binding restore, session target routing,
+//! SSRF-guarded HTTP helpers, and clean shutdown vs explicit disconnect.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use agistack_cloud_edge_contracts::{
-    CloudConnectionStatusDto, ConnectCloudRequest, DeviceKind, DeviceTunnelFrame, ExecutionTarget,
+    CloudConnectionStatusDto, ConnectCloudRequest, ExecutionTarget,
 };
-use agistack_harness::event_contracts::{
-    TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_SEND, TOPIC_AGENT_CMD_STEER,
-};
+use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
+use agistack_net_guard::url::Url;
+use agistack_net_guard::{read_response_json_strict, NetGuardPolicy};
 use agistack_plugin_sdk::native::journal::{
     JournalBatch, JournalEntry, JournalQuery, ScopedJournal,
 };
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi};
-use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
+use crate::binding_store::{
+    build_inbound_execution_principal, delete_persisted_binding, load_persisted_binding,
+    prepare_cloud_http, save_persisted_binding, save_persisted_binding_metadata, CloudBinding,
+    MAX_CLOUD_JSON_BYTES,
+};
+
+#[cfg(test)]
+#[path = "cloud_edge_p0_tests.rs"]
+mod cloud_edge_p0_tests;
+#[cfg(test)]
+#[path = "cloud_edge_remediation_tests.rs"]
+mod cloud_edge_remediation_tests;
+#[cfg(test)]
+#[path = "cloud_edge_security_tests.rs"]
+mod cloud_edge_security_tests;
 #[cfg(test)]
 #[path = "device_receipt_tests.rs"]
 mod device_receipt_tests;
 #[path = "device_receipts.rs"]
-mod device_receipts;
+pub(crate) mod device_receipts;
 
-const SECRET_CLOUD_AUTH_TOKEN: &str = "cloud_auth_token";
 const TARGETS: &str = "edge.target.v1";
 const STORAGE_DEVICE_ID: &str = "client/device_id";
 const STORAGE_SESSION_TARGETS_PREFIX: &str = "session_targets/";
-
-#[derive(Clone)]
-struct CloudBinding {
-    cloud_url: String,
-    token: String,
-    user_id: String,
-    owner: (String, String),
-    scope: String,
-    user_email: Option<String>,
-    tenant_id: Option<String>,
-}
+const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const DEFAULT_STABLE_CONNECTION_DURATION: Duration = Duration::from_secs(30);
 
 /// Manages Desktop/Client outbound Cloud binding, reverse WS tunnel, and session target routing.
 pub(crate) struct CloudEdgeClient {
-    host: ScopedHostApi,
-    runtime_profile: String,
+    pub(crate) host: ScopedHostApi,
+    pub(crate) runtime_profile: String,
     shared_targets: bool,
-    http: reqwest::Client,
+    test_net_policy: RwLock<Option<NetGuardPolicy>>,
+    pub(crate) cloud_ws_bridge_enabled: bool,
+    heartbeat_interval: RwLock<Duration>,
+    stable_connection_duration: RwLock<Duration>,
     device_id: RwLock<String>,
     device_name: RwLock<String>,
     allow_remote_dispatch: RwLock<bool>,
-    binding: RwLock<Option<CloudBinding>>,
+    pub(crate) binding: RwLock<Option<CloudBinding>>,
     connect_lock: tokio::sync::Mutex<()>,
     tunnel_state: RwLock<String>,
     last_error: RwLock<Option<String>>,
     tunnel_task: RwLock<Option<tokio::task::JoinHandle<()>>>,
-    paired_cloud_sessions: RwLock<BTreeMap<(String, String), String>>,
-    dispatched_task_sessions: RwLock<BTreeMap<String, String>>,
-    receipt_lock: tokio::sync::Mutex<()>,
+    pub(crate) active_ws_bridges:
+        Arc<RwLock<BTreeMap<String, crate::cloud_ws_bridge::ActiveWsBridge>>>,
+    pub(crate) next_bridge_id: AtomicU64,
+    pub(crate) paired_cloud_sessions: RwLock<BTreeMap<(String, String), String>>,
+    pub(crate) dispatched_task_sessions: RwLock<BTreeMap<String, String>>,
+    pub(crate) active_task_wire_relays: RwLock<
+        BTreeMap<
+            String,
+            (
+                String,
+                tokio::sync::mpsc::Sender<agistack_cloud_edge_contracts::DeviceTunnelFrame>,
+            ),
+        >,
+    >,
+    pub(crate) receipt_lock: tokio::sync::Mutex<()>,
 }
 
 impl CloudEdgeClient {
-    fn http_builder() -> reqwest::ClientBuilder {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(60))
-    }
-
     pub fn new(host: ScopedHostApi, runtime_profile: String) -> RuntimeResult<Self> {
-        let http = Self::http_builder()
-            .build()
-            .map_err(|_| RuntimeError::Other("cloud client unavailable".into()))?;
         let default_name = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| format!("agistack-{runtime_profile}"));
+        let initial_tunnel_state = if runtime_profile.eq_ignore_ascii_case("cloud") {
+            "server_mode"
+        } else {
+            "disconnected"
+        };
         Ok(Self {
             shared_targets: host
                 .journal("agistack.cloud-edge:read")
                 .is_ok_and(|j| j.shared_scheduling()),
             host,
             runtime_profile,
-            http,
+            test_net_policy: RwLock::new(None),
+            cloud_ws_bridge_enabled: true,
+            heartbeat_interval: RwLock::new(DEFAULT_HEARTBEAT_INTERVAL),
+            stable_connection_duration: RwLock::new(DEFAULT_STABLE_CONNECTION_DURATION),
             device_id: RwLock::new(format!(
                 "dev-{}",
                 &Uuid::new_v4().simple().to_string()[..12]
@@ -92,13 +108,105 @@ impl CloudEdgeClient {
             allow_remote_dispatch: RwLock::new(true),
             binding: RwLock::new(None),
             connect_lock: Default::default(),
-            tunnel_state: RwLock::new("disconnected".into()),
+            tunnel_state: RwLock::new(initial_tunnel_state.into()),
             last_error: RwLock::new(None),
             tunnel_task: RwLock::new(None),
+            active_ws_bridges: Arc::new(RwLock::new(BTreeMap::new())),
+            next_bridge_id: AtomicU64::new(1),
             paired_cloud_sessions: RwLock::new(BTreeMap::new()),
             dispatched_task_sessions: RwLock::new(BTreeMap::new()),
+            active_task_wire_relays: RwLock::new(BTreeMap::new()),
             receipt_lock: Default::default(),
         })
+    }
+
+    pub(crate) fn active_dispatched_task_count(&self) -> usize {
+        self.dispatched_task_sessions
+            .read()
+            .map(|g| g.len())
+            .unwrap_or(0)
+    }
+
+    /// Forward local `wire.*` frames matching an active Cloud-dispatched task back over the tunnel.
+    pub(crate) fn forward_wire_frame(&self, topic: &str, payload: &Value) {
+        let Some(sid) = payload.get("session_id").and_then(Value::as_str) else {
+            return;
+        };
+        let relay = self
+            .active_task_wire_relays
+            .read()
+            .ok()
+            .and_then(|g| g.get(sid).cloned());
+        if let Some((task_id, tx)) = relay {
+            let _ = tx.try_send(
+                agistack_cloud_edge_contracts::DeviceTunnelFrame::TaskWireFrame {
+                    task_id,
+                    topic: topic.to_string(),
+                    payload: payload.clone(),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn test_net_policy(&self) -> Option<NetGuardPolicy> {
+        self.test_net_policy.read().ok().and_then(|g| g.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_net_policy(&self, policy: Option<NetGuardPolicy>) {
+        if let Ok(mut g) = self.test_net_policy.write() {
+            *g = policy;
+        }
+    }
+
+    pub(crate) fn heartbeat_interval(&self) -> Duration {
+        self.heartbeat_interval
+            .read()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_HEARTBEAT_INTERVAL)
+    }
+
+    pub(crate) fn stable_connection_duration(&self) -> Duration {
+        self.stable_connection_duration
+            .read()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_STABLE_CONNECTION_DURATION)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_tunnel_timings_for_test(&self, heartbeat: Duration, stable: Duration) {
+        if let Ok(mut g) = self.heartbeat_interval.write() {
+            *g = heartbeat;
+        }
+        if let Ok(mut g) = self.stable_connection_duration.write() {
+            *g = stable;
+        }
+    }
+
+    pub(crate) fn set_tunnel_state(&self, state: &str) {
+        if let Ok(mut g) = self.tunnel_state.write() {
+            *g = state.to_string();
+        }
+    }
+
+    pub(crate) fn set_last_error(&self, err: Option<String>) {
+        if let Ok(mut g) = self.last_error.write() {
+            *g = err;
+        }
+    }
+
+    pub(crate) async fn prepare_http(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> RuntimeResult<(reqwest::Client, Url)> {
+        let override_policy = self.test_net_policy();
+        prepare_cloud_http(url, override_policy.as_ref(), timeout).await
+    }
+
+    pub(crate) fn inbound_execution_principal(&self) -> PrincipalContext {
+        let binding = self.binding.read().ok().and_then(|g| g.clone());
+        build_inbound_execution_principal(binding.as_ref())
     }
 
     pub async fn init_identity(&self) {
@@ -115,6 +223,56 @@ impl CloudEdgeClient {
             .host
             .storage_set("default", STORAGE_DEVICE_ID, Value::String(generated))
             .await;
+    }
+
+    pub(crate) async fn enter_auth_required(&self, msg: String, abort_tunnel: bool) {
+        if abort_tunnel {
+            if let Ok(mut task) = self.tunnel_task.write() {
+                if let Some(handle) = task.take() {
+                    handle.abort();
+                }
+            }
+        }
+        let binding_snapshot = self.binding.write().ok().and_then(|mut g| {
+            let b = g.as_mut()?;
+            b.auth_required = true;
+            Some(b.clone())
+        });
+        if let Some(binding) = binding_snapshot {
+            let name = self.device_name();
+            let _ = save_persisted_binding_metadata(&self.host, &binding, &name).await;
+        }
+        self.set_last_error(Some(msg));
+        self.set_tunnel_state("auth_required");
+    }
+
+    /// Restore any previously persisted Cloud binding and auto-reconnect the reverse tunnel
+    /// on Desktop / non-Cloud profiles after a clean restart.
+    pub async fn restore_binding(self: &Arc<Self>) {
+        if self.runtime_profile.eq_ignore_ascii_case("cloud") {
+            return;
+        }
+        let Some((binding, persisted_name)) = load_persisted_binding(&self.host).await else {
+            return;
+        };
+        if !persisted_name.trim().is_empty() {
+            if let Ok(mut g) = self.device_name.write() {
+                *g = persisted_name;
+            }
+        }
+        let needs_reauth = binding.auth_required;
+        if let Ok(mut g) = self.binding.write() {
+            *g = Some(binding.clone());
+        }
+        if needs_reauth {
+            self.set_last_error(Some(
+                "cloud authentication required; please reconnect".into(),
+            ));
+            self.set_tunnel_state("auth_required");
+            return;
+        }
+        self.set_last_error(None);
+        self.spawn_tunnel(binding);
     }
 
     pub fn device_id(&self) -> String {
@@ -145,6 +303,9 @@ impl CloudEdgeClient {
     }
 
     pub fn owns_binding(&self, p: &PrincipalContext) -> bool {
+        if self.runtime_profile.eq_ignore_ascii_case("cloud") {
+            return true;
+        }
         self.binding.read().is_ok_and(|slot| {
             slot.as_ref()
                 .is_none_or(|b| b.owner.0 == p.tenant_id && b.owner.1 == p.user_id)
@@ -152,16 +313,20 @@ impl CloudEdgeClient {
     }
 
     pub fn status(&self) -> CloudConnectionStatusDto {
+        let is_cloud_profile = self.runtime_profile.eq_ignore_ascii_case("cloud");
         let binding = self.binding.read().ok().and_then(|g| g.clone());
-        let tunnel_state = self
-            .tunnel_state
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| "disconnected".into());
+        let tunnel_state = if is_cloud_profile {
+            "server_mode".to_string()
+        } else {
+            self.tunnel_state
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "disconnected".into())
+        };
         let last_error = self.last_error.read().ok().and_then(|g| g.clone());
         CloudConnectionStatusDto {
             runtime_profile: self.runtime_profile.clone(),
-            connected: binding.is_some() && tunnel_state == "connected",
+            connected: !is_cloud_profile && binding.is_some() && tunnel_state == "connected",
             tunnel_state,
             cloud_url: binding
                 .as_ref()
@@ -260,11 +425,66 @@ impl CloudEdgeClient {
         Ok(target)
     }
 
+    async fn exchange_jwt_for_device_token(
+        &self,
+        cloud_url: &str,
+        jwt: &str,
+    ) -> RuntimeResult<DeviceTokenExchange> {
+        let url = format!("{cloud_url}/api/v1/auth/device-tokens");
+        let (client, validated_url) = self.prepare_http(&url, Duration::from_secs(15)).await?;
+        let resp = client
+            .post(validated_url)
+            .bearer_auth(jwt)
+            .json(&json!({
+                "device_id": self.device_id(),
+                "device_name": self.device_name(),
+            }))
+            .send()
+            .await
+            .map_err(|e| RuntimeError::Other(format!("cloud device token mint failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(DeviceTokenExchange::UnsupportedFallback);
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(RuntimeError::Other(format!(
+                "cloud device token mint rejected ({status})"
+            )));
+        }
+        if !status.is_success() {
+            return Err(RuntimeError::Other(format!(
+                "cloud device token mint failed ({status})"
+            )));
+        }
+        let body: Value = read_response_json_strict(resp, MAX_CLOUD_JSON_BYTES)
+            .await
+            .map_err(|e| RuntimeError::Other(format!("invalid device token response: {e}")))?;
+        let token = body
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                RuntimeError::Other("cloud device token response missing token".into())
+            })?;
+        let key_id = body
+            .get("key_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok(DeviceTokenExchange::Minted { token, key_id })
+    }
+
     pub async fn connect(
         self: &Arc<Self>,
         p: &PrincipalContext,
         req: ConnectCloudRequest,
     ) -> RuntimeResult<CloudConnectionStatusDto> {
+        if self.runtime_profile.eq_ignore_ascii_case("cloud") {
+            return Err(RuntimeError::Other(
+                "outbound cloud binding is disabled on the cloud profile".into(),
+            ));
+        }
         let _guard = self.connect_lock.lock().await;
         if !self.owns_binding(p) {
             return Err(RuntimeError::Other(
@@ -286,19 +506,33 @@ impl CloudEdgeClient {
             }
         }
 
+        let mut device_token_key_id: Option<String> = None;
         let token = if let Some(tok) = req
             .token
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            tok.to_string()
+            if looks_like_session_jwt(tok) {
+                match self.exchange_jwt_for_device_token(&cloud_url, tok).await? {
+                    DeviceTokenExchange::Minted { token, key_id } => {
+                        device_token_key_id = key_id;
+                        token
+                    }
+                    DeviceTokenExchange::UnsupportedFallback => tok.to_string(),
+                }
+            } else {
+                tok.to_string()
+            }
         } else if let (Some(email), Some(password)) =
             (req.email.as_deref(), req.password.as_deref())
         {
-            let login_resp = self
-                .http
-                .post(format!("{cloud_url}/api/v1/auth/login"))
+            let login_url = format!("{cloud_url}/api/v1/auth/login");
+            let (client, validated_url) = self
+                .prepare_http(&login_url, Duration::from_secs(30))
+                .await?;
+            let login_resp = client
+                .post(validated_url)
                 .json(&json!({ "email": email, "password": password }))
                 .send()
                 .await
@@ -309,24 +543,34 @@ impl CloudEdgeClient {
                     login_resp.status()
                 )));
             }
-            let body: Value = login_resp
-                .json()
+            let body: Value = read_response_json_strict(login_resp, MAX_CLOUD_JSON_BYTES)
                 .await
                 .map_err(|e| RuntimeError::Other(format!("invalid login response: {e}")))?;
-            body.get("token")
+            let jwt = body
+                .get("token")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .ok_or_else(|| RuntimeError::Other("cloud login response missing token".into()))?
+                .ok_or_else(|| RuntimeError::Other("cloud login response missing token".into()))?;
+            // Immediately exchange short-lived 24h JWT for a revocable long-lived `as_dev_` token.
+            match self.exchange_jwt_for_device_token(&cloud_url, &jwt).await? {
+                DeviceTokenExchange::Minted { token, key_id } => {
+                    device_token_key_id = key_id;
+                    token
+                }
+                DeviceTokenExchange::UnsupportedFallback => jwt,
+            }
         } else {
             return Err(RuntimeError::Other(
                 "connect requires either 'token' or ('email' + 'password')".into(),
             ));
         };
 
-        // Verify identity against Cloud /api/v1/auth/me.
-        let me_resp = self
-            .http
-            .get(format!("{cloud_url}/api/v1/auth/me"))
+        // Verify identity against Cloud /api/v1/auth/me through SSRF-guarded pinned HTTP client.
+        let me_url = format!("{cloud_url}/api/v1/auth/me");
+        let (me_client, validated_me_url) =
+            self.prepare_http(&me_url, Duration::from_secs(30)).await?;
+        let me_resp = me_client
+            .get(validated_me_url)
             .bearer_auth(&token)
             .send()
             .await
@@ -337,7 +581,18 @@ impl CloudEdgeClient {
                 me_resp.status()
             )));
         }
-        let me: Value = me_resp.json().await.unwrap_or(Value::Null);
+        let me: Value = read_response_json_strict(me_resp, MAX_CLOUD_JSON_BYTES)
+            .await
+            .unwrap_or(Value::Null);
+        if me
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.eq_ignore_ascii_case("viewer"))
+        {
+            return Err(RuntimeError::Other(
+                "viewer role is not permitted to bind a cloud-edge device".into(),
+            ));
+        }
         let user_email = me.get("email").and_then(Value::as_str).map(str::to_string);
         let tenant_id = me
             .get("tenant_id")
@@ -361,47 +616,83 @@ impl CloudEdgeClient {
         ])
         .to_string();
 
-        // Store token securely in ApplicationCredentialVault via ScopedSecretPort (never OS keychain).
-        let _ = self
-            .host
-            .secret_set("default", SECRET_CLOUD_AUTH_TOKEN, &token)
-            .await;
-
         let binding = CloudBinding {
             user_id: user_id.into(),
             owner: (p.tenant_id.clone(), p.user_id.clone()),
+            owner_role: p.role.clone(),
+            owner_permissions: p.permissions.clone(),
             scope,
             cloud_url,
             token,
             user_email,
             tenant_id,
+            device_token_key_id,
+            auth_required: false,
         };
+
+        save_persisted_binding(&self.host, &binding, &self.device_name()).await?;
+
         if let Ok(mut g) = self.binding.write() {
             *g = Some(binding.clone());
         }
-        if let Ok(mut g) = self.last_error.write() {
-            *g = None;
-        }
+        self.set_last_error(None);
         self.spawn_tunnel(binding);
         Ok(self.status())
     }
 
-    pub async fn disconnect(&self) -> CloudConnectionStatusDto {
+    fn abort_background_tasks(&self) {
         if let Ok(mut task) = self.tunnel_task.write() {
             if let Some(handle) = task.take() {
                 handle.abort();
             }
         }
-        if let Ok(mut g) = self.binding.write() {
-            *g = None;
+        if let Ok(mut bridges) = self.active_ws_bridges.write() {
+            for (_, bridge) in std::mem::take(&mut *bridges) {
+                bridge.cancel.cancel();
+            }
         }
-        if let Ok(mut g) = self.tunnel_state.write() {
-            *g = "disconnected".into();
+    }
+
+    /// Clean host/plugin disposal: aborts background tunnel & WS bridge tasks while
+    /// PRESERVING persisted binding metadata and vault secrets for auto-restore on restart.
+    pub async fn shutdown(&self) {
+        self.abort_background_tasks();
+        if !self.runtime_profile.eq_ignore_ascii_case("cloud") {
+            self.set_tunnel_state("disconnected");
         }
-        let _ = self
-            .host
-            .secret_delete("default", SECRET_CLOUD_AUTH_TOKEN)
-            .await;
+    }
+
+    /// Explicit user disconnect: aborts tasks, best-effort revokes Cloud device token,
+    /// clears in-memory binding, and deletes persisted binding + vault secret.
+    pub async fn disconnect(&self) -> CloudConnectionStatusDto {
+        self.abort_background_tasks();
+        let prev = self.binding.write().ok().and_then(|mut g| g.take());
+        self.set_tunnel_state("disconnected");
+        self.set_last_error(None);
+
+        if let Some(b) = prev {
+            let revoke_url = match b.device_token_key_id.as_deref() {
+                Some(key_id) if !key_id.is_empty() => {
+                    format!("{}/api/v1/auth/device-tokens/{key_id}", b.cloud_url)
+                }
+                _ => format!(
+                    "{}/api/v1/auth/devices/{}/tokens",
+                    b.cloud_url,
+                    self.device_id()
+                ),
+            };
+            if let Ok((client, validated_url)) =
+                self.prepare_http(&revoke_url, Duration::from_secs(5)).await
+            {
+                let _ = client
+                    .delete(validated_url)
+                    .bearer_auth(&b.token)
+                    .send()
+                    .await;
+            }
+        }
+
+        delete_persisted_binding(&self.host).await;
         self.status()
     }
 
@@ -416,249 +707,28 @@ impl CloudEdgeClient {
             }));
         }
     }
+}
 
-    async fn mint_cloud_ws_ticket(&self, binding: &CloudBinding) -> RuntimeResult<String> {
-        let resp = self
-            .http
-            .post(format!("{}/api/v1/ws/ticket", binding.cloud_url))
-            .bearer_auth(&binding.token)
-            .send()
-            .await
-            .map_err(|e| RuntimeError::Other(format!("mint cloud ws ticket failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(RuntimeError::Other(format!(
-                "cloud ws ticket rejected ({})",
-                resp.status()
-            )));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| RuntimeError::Other(format!("invalid ws ticket body: {e}")))?;
-        body.get("ticket")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| RuntimeError::Other("ws ticket response missing 'ticket'".into()))
+enum DeviceTokenExchange {
+    Minted {
+        token: String,
+        key_id: Option<String>,
+    },
+    UnsupportedFallback,
+}
+
+fn looks_like_session_jwt(token: &str) -> bool {
+    if token.starts_with("as_sk_") || token.starts_with("as_dev_") {
+        return false;
     }
-
-    fn to_ws_base(http_url: &str) -> String {
-        if let Some(rest) = http_url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = http_url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            http_url.to_string()
-        }
-    }
-
-    async fn run_tunnel_loop(self: Arc<Self>, binding: CloudBinding) {
-        let mut backoff_ms = 500u64;
-        loop {
-            if let Ok(mut g) = self.tunnel_state.write() {
-                *g = "connecting".into();
-            }
-            let ticket = match self.mint_cloud_ws_ticket(&binding).await {
-                Ok(t) => t,
-                Err(e) => {
-                    if let Ok(mut g) = self.last_error.write() {
-                        *g = Some(e.to_string());
-                    }
-                    if let Ok(mut g) = self.tunnel_state.write() {
-                        *g = "reconnecting".into();
-                    }
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = (backoff_ms * 2).min(15_000);
-                    continue;
-                }
-            };
-
-            let ws_url = format!(
-                "{}/api/v1/p/{}/ws/device-tunnel?ticket={}",
-                Self::to_ws_base(&binding.cloud_url),
-                crate::CLOUD_EDGE_PLUGIN_ID,
-                ticket
-            );
-
-            let ws_stream = match tokio_tungstenite::connect_async(&ws_url).await {
-                Ok((stream, _)) => stream,
-                Err(e) => {
-                    if let Ok(mut g) = self.last_error.write() {
-                        *g = Some(format!("tunnel connect failed: {e}"));
-                    }
-                    if let Ok(mut g) = self.tunnel_state.write() {
-                        *g = "reconnecting".into();
-                    }
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = (backoff_ms * 2).min(15_000);
-                    continue;
-                }
-            };
-
-            backoff_ms = 500;
-            if let Ok(mut g) = self.tunnel_state.write() {
-                *g = "connected".into();
-            }
-            if let Ok(mut g) = self.last_error.write() {
-                *g = None;
-            }
-
-            let (mut ws_write, mut ws_read) = ws_stream.split();
-            let (out_tx, mut out_rx) = mpsc::channel::<DeviceTunnelFrame>(128);
-
-            let hello = DeviceTunnelFrame::DeviceHello {
-                device_id: self.device_id(),
-                device_name: self.device_name(),
-                kind: if self.runtime_profile == "desktop" {
-                    DeviceKind::Desktop
-                } else {
-                    DeviceKind::Headless
-                },
-                platform: std::env::consts::OS.to_string(),
-                arch: std::env::consts::ARCH.to_string(),
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
-                capabilities: vec![
-                    "local_agent".into(),
-                    "task_receipts_v1".into(),
-                    "local_tools".into(),
-                    "workspace".into(),
-                ],
-                workspaces: Vec::new(),
-            };
-            let _ = out_tx.send(hello).await;
-
-            let mut hb_interval = tokio::time::interval(Duration::from_secs(15));
-            loop {
-                tokio::select! {
-                    _ = hb_interval.tick() => {
-                        let active_tasks = self.dispatched_task_sessions.read().map(|g| g.len()).unwrap_or(0);
-                        let hb = DeviceTunnelFrame::Heartbeat {
-                            device_id: self.device_id(),
-                            active_tasks,
-                            ts_ms: crate::device_registry::now_ms(),
-                        };
-                        if let Ok(text) = serde_json::to_string(&hb) {
-                            if ws_write.send(Message::Text(text)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    outbound = out_rx.recv() => {
-                        let Some(frame) = outbound else { break; };
-                        if let Ok(text) = serde_json::to_string(&frame) {
-                            if ws_write.send(Message::Text(text)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    inbound = ws_read.next() => {
-                        let Some(Ok(msg)) = inbound else { break; };
-                        let Message::Text(text) = msg else { continue; };
-                        let Ok(frame) = serde_json::from_str::<DeviceTunnelFrame>(&text) else {
-                            continue;
-                        };
-                        self.handle_incoming_tunnel_frame(frame, out_tx.clone(),&binding.scope).await;
-                    }
-                }
-            }
-
-            if let Ok(mut g) = self.tunnel_state.write() {
-                *g = "reconnecting".into();
-            }
-            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-        }
-    }
-
-    async fn handle_incoming_tunnel_frame(
-        self: &Arc<Self>,
-        frame: DeviceTunnelFrame,
-        out_tx: mpsc::Sender<DeviceTunnelFrame>,
-        scope: &str,
-    ) {
-        match frame {
-            DeviceTunnelFrame::TaskReceiptQuery { task_id } => {
-                if let Ok(Some(frame)) = self
-                    .saved_receipt(&device_receipts::key(scope, &task_id), &task_id)
-                    .await
-                {
-                    let _ = out_tx.try_send(frame);
-                }
-            }
-            DeviceTunnelFrame::TaskDispatch {
-                task_id,
-                prompt,
-                preset_id,
-                ..
-            } => {
-                self.start_device_task(scope, task_id, prompt, preset_id, out_tx)
-                    .await;
-            }
-            DeviceTunnelFrame::TaskCancel { task_id } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let _ = self
-                        .host
-                        .events_request(
-                            &PrincipalContext::local_desktop(),
-                            TOPIC_AGENT_CMD_CANCEL,
-                            json!({ "session_id": session_id, "bypass_execution_router": true }),
-                        )
-                        .await;
-                }
-            }
-            DeviceTunnelFrame::TaskSteer { task_id, message } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let _ = self
-                        .host
-                        .events_request(
-                            &PrincipalContext::local_desktop(),
-                            TOPIC_AGENT_CMD_STEER,
-                            json!({
-                                "session_id": session_id,
-                                "message": message,
-                                "bypass_execution_router": true,
-                            }),
-                        )
-                        .await;
-                }
-            }
-            DeviceTunnelFrame::TaskApprovalResolve {
-                task_id,
-                call_id,
-                decision,
-            } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let _ = self
-                        .host
-                        .events_request(
-                            &PrincipalContext::local_desktop(),
-                            TOPIC_AGENT_CMD_APPROVAL,
-                            json!({
-                                "session_id": session_id,
-                                "call_id": call_id,
-                                "decision": decision,
-                                "bypass_execution_router": true,
-                            }),
-                        )
-                        .await;
-                }
-            }
-            _ => {}
-        }
-    }
+    let parts: Vec<&str> = token.split('.').collect();
+    (parts.len() == 2 || parts.len() == 3)
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 #[derive(Clone, Copy)]

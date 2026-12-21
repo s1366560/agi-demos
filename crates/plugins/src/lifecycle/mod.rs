@@ -8,7 +8,7 @@ use agistack_runtime::{
 };
 use async_trait::async_trait;
 
-mod artifacts;
+pub(crate) mod artifacts;
 mod batch;
 pub(crate) mod bootstrap;
 mod disk_rows;

@@ -6,6 +6,7 @@
 
 use crate::registry::Registry;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use agistack_plugin_abi as abi;
@@ -342,6 +343,7 @@ pub(crate) enum Segment {
 
 #[derive(Clone)]
 pub(crate) struct RouteEntry {
+    pub(crate) registration_id: u64,
     pub(crate) info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: PluginRouteHandler,
@@ -357,6 +359,7 @@ pub struct MatchedRoute {
 #[derive(Clone, Default)]
 pub struct HostRouteRegistry {
     pub(crate) entries: Arc<Registry<Vec<RouteEntry>>>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for HostRouteRegistry {
@@ -410,38 +413,38 @@ impl HostRouteRegistry {
             description: spec.description.clone(),
         };
 
-        {
-            let mut guard = self
-                .entries
-                .write()
-                .map_err(|_| RuntimeError::Other("route registry lock poisoned".into()))?;
-            if guard.iter().any(|e| {
-                e.info.plugin_id == plugin_id
-                    && e.info.method == method
-                    && e.info.relative_path == rel
-            }) {
-                return Err(RuntimeError::Other(format!(
-                    "duplicate route '{method} {full_path}'"
-                )));
-            }
-            guard.push(RouteEntry {
-                info: info.clone(),
-                segments,
-                handler,
-            });
-            guard.sort_by_key(|e| route_specificity_key(&e.segments));
-        }
+        let registration_id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = RouteEntry {
+            registration_id,
+            info: info.clone(),
+            segments,
+            handler,
+        };
+        self.entries.try_edit(
+            || RuntimeError::Other("route registry lock poisoned".into()),
+            |guard| {
+                if guard.iter().any(|e| {
+                    e.info.plugin_id == plugin_id
+                        && e.info.method == method
+                        && e.info.relative_path == rel
+                }) {
+                    return Err(RuntimeError::Other(format!(
+                        "duplicate route '{method} {full_path}'"
+                    )));
+                }
+                Ok(())
+            },
+            |guard| {
+                guard.push(entry.clone());
+                guard.sort_by_key(|e| route_specificity_key(&e.segments));
+            },
+        )?;
 
         let entries = Arc::clone(&self.entries);
-        let pid = plugin_id.to_string();
         effects.push_registration(move || {
-            if let Ok(mut guard) = entries.write() {
-                guard.retain(|e| {
-                    !(e.info.plugin_id == pid
-                        && e.info.method == method
-                        && e.info.relative_path == rel)
-                });
-            }
+            entries.edit(|guard| {
+                guard.retain(|e| e.registration_id != registration_id);
+            });
         });
 
         Ok(info)
@@ -582,151 +585,5 @@ pub(crate) fn match_segments(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn static_beats_param_and_disposes_cleanly() {
-        let reg = HostRouteRegistry::new();
-        let fx = EffectStack::new();
-        let noop: PluginRouteHandler =
-            Arc::new(|_| Box::pin(async { PluginHttpResponse::ok_json(&json!({"ok": true})) }));
-
-        reg.register(
-            "demo",
-            &PluginRouteSpec {
-                response_mode: Default::default(),
-                method: "GET".into(),
-                path: "/sessions/{id}".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: String::new(),
-                request_schema: None,
-                response_schema: None,
-            },
-            Arc::clone(&noop),
-            &fx,
-        )
-        .unwrap();
-
-        reg.register(
-            "demo",
-            &PluginRouteSpec {
-                response_mode: Default::default(),
-                method: "GET".into(),
-                path: "/sessions/search".into(),
-                auth: RouteAuthMode::Required,
-                permission: None,
-                description: String::new(),
-                request_schema: None,
-                response_schema: None,
-            },
-            noop,
-            &fx,
-        )
-        .unwrap();
-
-        let static_hit = reg.match_route("demo", "GET", "/sessions/search").unwrap();
-        assert_eq!(static_hit.info.relative_path, "/sessions/search");
-
-        let param_hit = reg.match_route("demo", "GET", "/sessions/abc-123").unwrap();
-        assert_eq!(
-            param_hit.path_params.get("id").map(String::as_str),
-            Some("abc-123")
-        );
-
-        futures::executor::block_on(fx.dispose());
-        assert!(reg.match_route("demo", "GET", "/sessions/search").is_none());
-    }
-
-    #[derive(Debug, Default, PartialEq, Deserialize)]
-    struct SampleOptionalBody {
-        #[serde(default)]
-        name: Option<String>,
-    }
-
-    #[test]
-    fn json_body_or_default_handles_empty_valid_and_invalid_json() {
-        let mk = |body: &[u8]| PluginHttpRequest {
-            method: "POST".into(),
-            plugin_id: "demo".into(),
-            relative_path: "/run".into(),
-            full_path: "/api/v1/p/demo/run".into(),
-            path_params: BTreeMap::new(),
-            query: BTreeMap::new(),
-            headers: BTreeMap::new(),
-            body: body.to_vec(),
-            principal: PrincipalContext::system(),
-            trace_id: "t-1".into(),
-        };
-        assert_eq!(
-            mk(b"")
-                .json_body_or_default::<SampleOptionalBody>()
-                .unwrap(),
-            SampleOptionalBody { name: None }
-        );
-        assert_eq!(
-            mk(br#"{"name":"ok"}"#)
-                .json_body_or_default::<SampleOptionalBody>()
-                .unwrap(),
-            SampleOptionalBody {
-                name: Some("ok".into())
-            }
-        );
-        assert!(mk(b"{not-json")
-            .json_body_or_default::<SampleOptionalBody>()
-            .is_err());
-    }
-
-    #[test]
-    fn plugin_http_body_stream_and_format_sse_frame() {
-        let frame = format_sse_frame(Some("msg\r\ninjected"), Some("42\n99"), "line1\nline2");
-        let text = String::from_utf8(frame).unwrap();
-        assert_eq!(
-            text,
-            "id: 4299\nevent: msginjected\ndata: line1\ndata: line2\n\n"
-        );
-
-        let chunks: PluginBodyStream = Box::pin(futures::stream::iter(vec![
-            Ok(b"hello ".to_vec()),
-            Ok(b"stream".to_vec()),
-        ]));
-        let resp = PluginHttpResponse::sse(chunks);
-        assert_eq!(resp.status, 200);
-        assert!(resp.body.is_stream());
-        assert_eq!(resp.body_bytes(), b"");
-        assert_eq!(
-            resp.headers.get("content-type").map(String::as_str),
-            Some("text/event-stream; charset=utf-8")
-        );
-        assert_eq!(
-            resp.headers.get("x-accel-buffering").map(String::as_str),
-            Some("no")
-        );
-        let collected = futures::executor::block_on(resp.into_body_bytes()).unwrap();
-        assert_eq!(collected, b"hello stream");
-    }
-
-    #[test]
-    fn format_sse_frame_normalizes_bare_cr_to_prevent_frame_injection() {
-        let injected = format_sse_frame(None, None, "ok\r\revent: evil\rdata: pwned");
-        let injected_text = String::from_utf8(injected).unwrap();
-        assert!(
-            !injected_text.contains('\r'),
-            "SSE frame must never contain raw CR bytes: {injected_text:?}"
-        );
-        assert_eq!(
-            injected_text,
-            "data: ok\ndata: \ndata: event: evil\ndata: data: pwned\n\n"
-        );
-        assert!(
-            !injected_text.contains("\nevent: evil"),
-            "bare CR must not inject a top-level event field"
-        );
-
-        let mixed = format_sse_frame(None, None, "a\rb\r\nc");
-        let mixed_text = String::from_utf8(mixed).unwrap();
-        assert!(!mixed_text.contains('\r'));
-        assert_eq!(mixed_text, "data: a\ndata: b\ndata: c\n\n");
-    }
-}
+#[path = "routes_tests.rs"]
+mod tests;

@@ -5,6 +5,7 @@ import type { AgentToolReviewRequest } from '@agistack/plugin-contracts/generate
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import { translateLocal } from './locale';
 import './ToolReview.css';
 
 interface Props {
@@ -14,7 +15,8 @@ interface Props {
 }
 
 export function ToolReview({ sessionId, operationId, routes }: Props) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   const [receipt, setReceipt] = useState<OperationReceipt>();
   const [outcome, setOutcome] = useState<AgentToolOutcome | ''>('');
   const [text, setText] = useState('');
@@ -24,10 +26,10 @@ export function ToolReview({ sessionId, operationId, routes }: Props) {
   const path = '/operations/' + encodeURIComponent(operationId);
   const review = receipt?.tool_review;
   const labels: Record<AgentToolOutcome, string> = {
-    verified: zh ? '已执行，结果符合要求' : 'Executed as expected',
-    unsatisfactory: zh ? '已执行，结果不符合要求' : 'Executed with unexpected results',
-    not_executed: zh ? '已确认没有执行' : 'Confirmed not executed',
-    uncertain: zh ? '仍然无法确认' : 'Still uncertain',
+    verified: tr('toolReview.outcome.verified'),
+    unsatisfactory: tr('toolReview.outcome.unsatisfactory'),
+    not_executed: tr('toolReview.outcome.not_executed'),
+    uncertain: tr('toolReview.outcome.uncertain'),
   };
 
   async function update(action?: AgentToolReviewRequest['action']) {
@@ -76,30 +78,29 @@ export function ToolReview({ sessionId, operationId, routes }: Props) {
   }
 
   return <div className="tool-review">
-    {error && <p role="alert">{zh ? '无法核对最新记录，请重新查询。' : 'Could not verify the latest record. Check again.'}</p>}
+    {error && <p role="alert">{tr('toolReview.verifyError')}</p>}
     {review?.tracking_stopped
-      ? <p>{zh ? '已停止跟进，执行结果仍未知。' : 'Tracking stopped. The execution outcome remains unknown.'}</p>
+      ? <p>{tr('toolReview.trackingStopped')}</p>
       : <>
         {(!review || error) && <button type="button" className="btn sm" disabled={busy}
-          onClick={() => void update()}>{zh ? '核实执行结果' : 'Review evidence'}</button>}
+          onClick={() => void update()}>{tr('toolReview.reviewEvidence')}</button>}
         {review && <fieldset disabled={busy}>
-          <legend>{zh ? '人工核实' : 'Manual review'} · {review.call_id}</legend>
-          {review.outcome && <p>{zh ? '已记录核实依据' : 'Evidence saved'} · {labels[review.outcome]}</p>}
-          <select className="text-input" value={outcome} aria-label={zh ? '核实结论' : 'Outcome'}
+          <legend>{tr('toolReview.manualReview')} · {review.call_id}</legend>
+          {review.outcome && <p>{tr('toolReview.evidenceSaved')} · {labels[review.outcome]}</p>}
+          <select className="text-input" value={outcome} aria-label={tr('toolReview.outcomeLabel')}
             onChange={e => setOutcome(e.target.value as AgentToolOutcome | '')}>
-            <option value="">{zh ? '请选择核实结论' : 'Choose an outcome'}</option>
+            <option value="">{tr('toolReview.chooseOutcome')}</option>
             {Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
           <textarea className="text-input" maxLength={2000} value={text}
-            aria-label={zh ? '核实依据' : 'Evidence'} onChange={e => setText(e.target.value)}
-            placeholder={zh ? '填写核实依据，请勿包含密钥' : 'Enter evidence without credentials'} />
-          <small>{zh ? '只记录核实依据，保留原执行状态，不会重新执行。'
-            : 'This records evidence only. The original status is preserved and no tool runs again.'}</small>
+            aria-label={tr('toolReview.evidenceLabel')} onChange={e => setText(e.target.value)}
+            placeholder={tr('toolReview.evidencePlaceholder')} />
+          <small>{tr('toolReview.evidenceHint')}</small>
           <div className="turn-error-actions">
             <button className="btn sm" type="button" disabled={!outcome || !text.trim()}
-              onClick={() => void update('review_evidence')}>{zh ? '提交核实' : 'Save review'}</button>
+              onClick={() => void update('review_evidence')}>{tr('toolReview.saveReview')}</button>
             <button className="btn sm" type="button" onClick={() => void update('stop_tracking')}>
-              {zh ? '停止跟进' : 'Stop tracking'}</button>
+              {tr('toolReview.stopTracking')}</button>
           </div>
         </fieldset>}
       </>}

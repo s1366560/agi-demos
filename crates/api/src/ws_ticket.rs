@@ -27,10 +27,31 @@ struct WsTicketStoreInner {
     order: VecDeque<String>,
 }
 
+/// Optional distributed persistence backend for multi-replica Cloud deployments
+/// (e.g. PostgreSQL `ws_tickets` with atomic `DELETE ... RETURNING`).
+pub trait WsTicketBackend: Send + Sync {
+    fn store_ticket(
+        &self,
+        ticket_hash: &str,
+        principal: &PrincipalContext,
+        expires_at_ms: i64,
+    ) -> Result<(), String>;
+
+    fn consume_ticket(&self, ticket_hash: &str, now_ms: i64) -> Option<PrincipalContext>;
+}
+
+fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Thread-safe bounded store of single-use WebSocket upgrade tickets.
 #[derive(Clone)]
 pub struct WsTicketStore {
     inner: Arc<Mutex<WsTicketStoreInner>>,
+    backend: Option<Arc<dyn WsTicketBackend>>,
     ttl: Duration,
     max_entries: usize,
 }
@@ -52,9 +73,17 @@ impl WsTicketStore {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             })),
+            backend: None,
             ttl,
             max_entries: max_entries.max(1),
         }
+    }
+
+    /// Attach a shared multi-replica backend (such as PostgreSQL) so tickets
+    /// minted on replica A can be atomically consumed strictly once on replica B.
+    pub fn with_backend(mut self, backend: Arc<dyn WsTicketBackend>) -> Self {
+        self.backend = Some(backend);
+        self
     }
 
     pub fn ttl_secs(&self) -> u64 {
@@ -75,6 +104,16 @@ impl WsTicketStore {
 
     /// Mint a fresh 256-bit CSPRNG one-time ticket bound verbatim to `principal`.
     pub fn issue(&self, principal: PrincipalContext) -> Result<(String, u64), String> {
+        if let Some(backend) = &self.backend {
+            let ticket =
+                agistack_vault_auth::secrets::try_generate_urlsafe_token(WS_TICKET_ENTROPY_BYTES)
+                    .map_err(|e| format!("failed to generate websocket ticket entropy: {e}"))?;
+            let ticket_hash = agistack_vault_auth::sha256_hex(ticket.as_bytes());
+            let expires_at_ms = now_epoch_ms()
+                .saturating_add(i64::try_from(self.ttl.as_millis()).unwrap_or(30_000));
+            backend.store_ticket(&ticket_hash, &principal, expires_at_ms)?;
+            return Ok((ticket, self.ttl.as_secs()));
+        }
         self.issue_at(principal, Instant::now())
     }
 
@@ -134,6 +173,13 @@ impl WsTicketStore {
     /// Atomically consume a one-time ticket, returning its bound [`PrincipalContext`]
     /// if and only if the ticket existed and has not expired.
     pub fn consume(&self, ticket: &str) -> Option<PrincipalContext> {
+        if ticket.is_empty() {
+            return None;
+        }
+        if let Some(backend) = &self.backend {
+            let ticket_hash = agistack_vault_auth::sha256_hex(ticket.as_bytes());
+            return backend.consume_ticket(&ticket_hash, now_epoch_ms());
+        }
         self.consume_at(ticket, Instant::now())
     }
 
@@ -293,5 +339,45 @@ mod tests {
             order_len <= 16,
             "order queue must stay bounded after repeated consumes, got {order_len}"
         );
+    }
+
+    #[test]
+    fn shared_backend_enables_cross_replica_single_use_tickets() {
+        struct MemSharedBackend(Mutex<HashMap<String, (PrincipalContext, i64)>>);
+        impl WsTicketBackend for MemSharedBackend {
+            fn store_ticket(
+                &self,
+                ticket_hash: &str,
+                principal: &PrincipalContext,
+                expires_at_ms: i64,
+            ) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(ticket_hash.to_string(), (principal.clone(), expires_at_ms));
+                Ok(())
+            }
+            fn consume_ticket(&self, ticket_hash: &str, now_ms: i64) -> Option<PrincipalContext> {
+                let (p, exp) = self.0.lock().unwrap().remove(ticket_hash)?;
+                (now_ms <= exp).then_some(p)
+            }
+        }
+
+        let shared = Arc::new(MemSharedBackend(Mutex::new(HashMap::new())));
+        let replica_a = WsTicketStore::new().with_backend(shared.clone());
+        let replica_b = WsTicketStore::new().with_backend(shared);
+
+        let principal = sample_principal("u-multi", "acme", "member", "jwt");
+        let (ticket, ttl) = replica_a.issue(principal.clone()).unwrap();
+        assert_eq!(ttl, WS_TICKET_TTL_SECS);
+        assert_eq!(ticket.len(), 43);
+
+        // Consumed on replica B succeeds exactly once.
+        let got = replica_b.consume(&ticket).unwrap();
+        assert_eq!(got.user_id, "u-multi");
+        assert_eq!(got.tenant_id, "acme");
+        // Replay on either replica fails closed.
+        assert!(replica_a.consume(&ticket).is_none());
+        assert!(replica_b.consume(&ticket).is_none());
     }
 }

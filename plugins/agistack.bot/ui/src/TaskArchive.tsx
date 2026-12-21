@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { useI18n } from '@agistack/plugin-ui-sdk';
 import { MathText } from '@agistack/ui-primitives';
 import { errorText, nameFor } from './client';
-import { StateLabel, useCopy } from './shared';
+import { useBotI18n } from './i18n';
+import { StateLabel } from './shared';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { BotRun } from '@agistack/bot-contracts/generated/BotRun';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
@@ -15,14 +15,13 @@ interface Props {
 }
 
 // Historical summaries can predate a retry. Expose no controls on these rows.
-export function TaskArchive({sdk,conversation,bots}: Props) {
-  const copy = useCopy();
-  const {locale} = useI18n();
-  const [open,setOpen] = useState(false);
-  const [rows,setRows] = useState<BotRun[]>([]);
-  const [before,setBefore] = useState(0);
-  const [error,setError] = useState('');
-  const [busy,setBusy] = useState(false);
+export function TaskArchive({ sdk, conversation, bots }: Props) {
+  const { bt, locale } = useBotI18n();
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<BotRun[]>([]);
+  const [before, setBefore] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   async function load(cursor: number) {
@@ -37,11 +36,11 @@ export function TaskArchive({sdk,conversation,bots}: Props) {
     try {
       const path = '/history?kind=tasks&conversation_id=' + encodeURIComponent(conversation)
         + (cursor ? '&before=' + cursor : '');
-      const page = await sdk.routes.fetch<BotRun[]>(path,{signal:abort.signal,cache:'no-store'});
+      const page = await sdk.routes.fetch<BotRun[]>(path, { signal: abort.signal, cache: 'no-store' });
       if (abort.signal.aborted) return;
       // Older Hosts may ignore kind and return the message page.
       if (page.some(r => !r.task || (cursor && r.seq >= cursor))) {
-        setError(copy('无法读取任务历史。','Task history unavailable.'));
+        setError(bt('bot.archive.unavailable'));
       } else setRows(page);
     } catch (e) {
       if (!abort.signal.aborted) setError(errorText(e));
@@ -49,34 +48,34 @@ export function TaskArchive({sdk,conversation,bots}: Props) {
       if (!abort.signal.aborted) setBusy(false);
     }
   }
-  const visible = rows.filter(({task}) => !task.control && task.conversation_id === conversation);
+  const visible = rows.filter(({ task }) => !task.control && task.conversation_id === conversation);
   return <section className="bot-section">
     <button className="btn ghost sm" aria-expanded={open} onClick={() => {
       if (!open) return void load(0);
       request.current?.abort();
       setOpen(false);
       setRows([]);
-    }}>{copy('任务历史','Task history')}</button>
+    }}>{bt('bot.archive.title')}</button>
     {open && <>
-      {busy && <small role="status">{copy('正在读取…','Loading…')}</small>}
+      {busy && <small role="status">{bt('bot.common.loading')}</small>}
       {error && <div role="alert">{error}
-        <button className="btn sm" onClick={() => void load(before)}>{copy('重试','Retry')}</button>
+        <button className="btn sm" onClick={() => void load(before)}>{bt('bot.common.retry')}</button>
       </div>}
-      {!busy && !error && !visible.length && <small>{copy('本页没有已结束的任务。','No closed tasks on this page.')}</small>}
-      {visible.map(({task,seq}) => <details key={seq}>
+      {!busy && !error && !visible.length && <small>{bt('bot.archive.empty')}</small>}
+      {visible.map(({ task, seq }) => <details key={seq}>
         <summary>
           <span className="bot-text">{task.objective}</span>
           <span className="bot-row">
-            <StateLabel state={task.state}/>
-            <small>{nameFor(task.target,bots)} · {new Date(task.updated_at).toLocaleString(locale)}</small>
+            <StateLabel state={task.state} />
+            <small>{nameFor(task.target, bots)} · {new Date(task.updated_at).toLocaleString(locale)}</small>
           </span>
         </summary>
         <div className="bot-text"><MathText text={task.result || task.progress} /></div>
       </details>)}
       {rows.length === 20 && <button className="btn ghost sm" onClick={() => void load(rows[19].seq)}>
-        {copy('更早的任务','Older tasks')}</button>}
+        {bt('bot.archive.olderTasks')}</button>}
       {!!before && <button className="btn ghost sm" disabled={busy} onClick={() => void load(0)}>
-        {copy('最新任务','Latest tasks')}</button>}
+        {bt('bot.archive.latestTasks')}</button>}
     </>}
   </section>;
 }

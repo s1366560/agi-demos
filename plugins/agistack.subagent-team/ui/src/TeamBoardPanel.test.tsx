@@ -60,5 +60,11 @@ describe('TeamBoardPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Write Scopes' }));
     expect(screen.getByText('Apply Obsidian Precision tokens')).toBeInTheDocument();
     expect(screen.queryByText('Run CI bundle budget gate')).not.toBeInTheDocument();
+
+    const inspectButtons = screen.getAllByRole('button', { name: 'Inspect details' });
+    fireEvent.click(inspectButtons[0]);
+    expect(screen.getByTestId('team-task-detail-t-3')).toBeInTheDocument();
+    expect(screen.getByText(/#t-2 Run CI bundle budget gate/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel subagent' })).toBeInTheDocument();
   });
 });

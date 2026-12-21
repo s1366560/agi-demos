@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, FolderOpen, X } from 'lucide-react';
 
-import { useCopy } from './shared';
+import { useBotI18n, type BotTranslate } from './i18n';
 
 import type { BotClient } from './client';
 import type { BotFolder } from '@agistack/bot-contracts/generated/BotFolder';
@@ -11,17 +11,16 @@ function absolute(path: string) {
   return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
 }
 
-export function displayFolder(path: string, root: string | undefined, copy: ReturnType<typeof useCopy>) {
-  if (!path) return copy('未绑定工作区', 'No workspace');
+export function displayFolder(path: string, root: string | undefined, bt: BotTranslate) {
+  if (!path) return bt('bot.folder.noWorkspace');
   if (!root || absolute(path)) return path;
   if (path === '.') return root;
   const separator = root.startsWith('/') ? '/' : '\\';
   return root.replace(/[\\/]$/, '') + separator + path;
 }
 
-function folderError(copy: ReturnType<typeof useCopy>) {
-  return copy('无法打开此目录。请检查路径和访问权限，或选择其他目录。',
-    'Cannot open this folder. Check the path and access permissions or choose another folder.');
+function folderError(bt: BotTranslate) {
+  return bt('bot.folder.openError');
 }
 
 interface Props {
@@ -33,8 +32,8 @@ interface Props {
 
 export const FolderPicker = createContext<(() => Promise<string | null>) | undefined>(undefined);
 
-function DirectoryPicker({ list, system, root, choose, close }: Props & {close: () => void}) {
-  const copy = useCopy();
+function DirectoryPicker({ list, system, root, choose, close }: Props & { close: () => void }) {
+  const { bt } = useBotI18n();
   const [address, setAddress] = useState('');
   const [folder, setFolder] = useState<BotFolder>();
   const [failed, setFailed] = useState(false);
@@ -67,8 +66,8 @@ function DirectoryPicker({ list, system, root, choose, close }: Props & {close: 
   return <div className="bot-folders">
     <div>
       {system && <div className="bot-row bot-folder-address">
-        <input className="text-input" aria-label={copy('目录路径', 'Folder path')}
-          placeholder={copy('输入目录的绝对路径', 'Enter an absolute path')} spellCheck={false}
+        <input className="text-input" aria-label={bt('bot.folder.pathAria')}
+          placeholder={bt('bot.folder.pathPlaceholder')} spellCheck={false}
           value={address} onFocus={e => e.currentTarget.select()} onChange={e => reset(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing && address) {
@@ -77,32 +76,32 @@ function DirectoryPicker({ list, system, root, choose, close }: Props & {close: 
             }
           }} />
         <button className="btn sm" disabled={!address} onClick={() => void open(address)}>
-          {copy('打开', 'Open')}
+          {bt('bot.folder.open')}
         </button>
       </div>}
       <div className="bot-row">
         <button className="btn ghost icon-only sm" disabled={!folder?.parent}
-          aria-label={copy('上级目录', 'Parent directory')}
+          aria-label={bt('bot.folder.parentAria')}
           onClick={() => folder?.parent && void open(folder.parent)}><ArrowLeft size={14} /></button>
-        <code className="bot-cut">{folder && displayFolder(folder.path, root, copy)}</code>
-        <button className="btn ghost sm" onClick={close}>{copy('取消', 'Cancel')}</button>
+        <code className="bot-cut">{folder && displayFolder(folder.path, root, bt)}</code>
+        <button className="btn ghost sm" onClick={close}>{bt('bot.common.cancel')}</button>
         <button className="btn sm" disabled={!folder} onClick={() => {
           if (folder) { choose(folder.path); close(); }
-        }}>{copy('选择此目录', 'Use this folder')}</button>
+        }}>{bt('bot.folder.useFolder')}</button>
       </div>
     </div>
-    {failed && <p role="alert">{folderError(copy)}</p>}
-    {folder?.directories.length === 0 && <p>{copy('没有子目录', 'No subfolders')}</p>}
+    {failed && <p role="alert">{folderError(bt)}</p>}
+    {folder?.directories.length === 0 && <p>{bt('bot.folder.noSubfolders')}</p>}
     {folder?.directories.map(path => <button key={path} onClick={() => void open(path)} className="bot-row bot-entry">
       <FolderOpen size={14} /><span className="bot-cut">{path.split(/[\\/]/).at(-1)}</span></button>)}
   </div>;
 }
 
-export function WorkspaceFolder({workspace, ...props}: Props & {workspace: string}) {
-  const copy = useCopy();
+export function WorkspaceFolder({ workspace, ...props }: Props & { workspace: string }) {
+  const { bt } = useBotI18n();
   const id = useId();
-  const {system, root, list, choose} = props;
-  const directory = displayFolder(workspace, root, copy);
+  const { system, root, list, choose } = props;
+  const directory = displayFolder(workspace, root, bt);
   const pickWorkspace = useContext(FolderPicker);
   const pick = system ? pickWorkspace : undefined;
   const [browsing, browse] = useState(false);
@@ -133,19 +132,17 @@ export function WorkspaceFolder({workspace, ...props}: Props & {workspace: strin
   }
 
   return <section className="bot-stack bot-permission">
-    <label htmlFor={id}>{copy('工作区', 'Workspace')}</label>
+    <label htmlFor={id}>{bt('bot.permissions.workspace')}</label>
     <div className="bot-row bot-workspace-choice">
       <FolderOpen size={16} aria-hidden />
       <output id={id} className="bot-text" title={directory}>{directory}</output>
-      {workspace && <button className="btn ghost icon-only sm" disabled={picking} aria-label={copy('解除绑定', 'Remove workspace')}
-        title={copy('解除绑定', 'Remove workspace')} onClick={() => { choose(''); browse(false); setFailed(false); }}><X size={14} /></button>}
+      {workspace && <button className="btn ghost icon-only sm" disabled={picking} aria-label={bt('bot.folder.removeWorkspace')}
+        title={bt('bot.folder.removeWorkspace')} onClick={() => { choose(''); browse(false); setFailed(false); }}><X size={14} /></button>}
       <button className="btn sm" disabled={picking || (!system && !root)} aria-expanded={pick ? undefined : browsing}
-        onClick={() => void select()}>{copy('选择目录', 'Choose folder')}</button>
+        onClick={() => void select()}>{bt('bot.folder.chooseFolder')}</button>
     </div>
-    {failed && <p role="alert">{folderError(copy)}</p>}
+    {failed && <p role="alert">{folderError(bt)}</p>}
     {browsing && <DirectoryPicker {...props} close={() => browse(false)} />}
-    <p>{workspace
-      ? copy('文件操作和沙箱命令仅限所选工作区。', 'File operations and sandboxed commands are limited to this workspace.')
-      : copy('未绑定时可对话和协作，不能访问本地文件或执行命令。', 'Chat and collaboration are available without local files or commands.')}</p>
+    <p>{workspace ? bt('bot.folder.boundHint') : bt('bot.folder.unboundHint')}</p>
   </section>;
 }

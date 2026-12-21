@@ -12,7 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
-import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
 import type { CuaApplicationGrantDto } from '@agistack/cua-contracts/generated/CuaApplicationGrantDto';
@@ -24,6 +24,7 @@ import type { CuaSystemPermission } from '@agistack/cua-contracts/generated/CuaS
 import type { CuaSystemPermissionStateDto } from '@agistack/cua-contracts/generated/CuaSystemPermissionStateDto';
 
 import { ApplicationDecisionEditor } from './ApplicationDecisionEditor';
+import { translateCua, type CuaI18nKey } from './locale';
 import {
   fetchApplicationIcons,
   fetchCuaStatus,
@@ -38,22 +39,25 @@ import {
   setSystemInputBlocked,
 } from './cuaApi';
 
-function statusBadgeLabel(status: CuaPermissionStatus, zh: boolean): string {
+function statusBadgeKey(status: CuaPermissionStatus): CuaI18nKey {
   switch (status) {
     case 'granted':
-      return zh ? '已允许' : 'Allowed';
+      return 'cua.status.granted';
     case 'denied':
-      return zh ? '已拒绝' : 'Denied';
+      return 'cua.status.denied';
     case 'not_determined':
-      return zh ? '未授权' : 'Not determined';
+      return 'cua.status.not_determined';
     default:
-      return zh ? '未知' : 'Unknown';
+      return 'cua.status.unknown';
   }
 }
 
 export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
-  const { locale } = usePluginScope(sdk);
-  const zh = locale === 'zh-CN';
+  const { locale: scopeLocale } = usePluginScope(sdk);
+  const { t, locale: i18nLocale } = useI18n();
+  const locale = scopeLocale || i18nLocale || 'en';
+  const tr = (key: CuaI18nKey, params?: Record<string, string | number>) =>
+    translateCua(key, locale, t, params);
 
   const [status, setStatus] = useState<CuaStatusDto | null>(null);
   const [sysPerms, setSysPerms] = useState<CuaSystemPermissionStateDto | null>(null);
@@ -123,13 +127,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
       const updated = await setSystemInputBlocked(sdk, nextBlocked);
       setSysInput(updated);
       setNotice(
-        zh
-          ? updated.blocked
-            ? '已禁止使用系统键鼠输入'
-            : '已允许请求使用系统键鼠输入'
-          : updated.blocked
-            ? 'System mouse and keyboard input blocked'
-            : 'System mouse and keyboard input requests allowed',
+        tr(updated.blocked ? 'cua.systemInputBlocked' : 'cua.systemInputAllowed'),
       );
       refreshAll();
     } catch (err) {
@@ -209,12 +207,8 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
         <div className="cua-settings-title-group">
           <Monitor size={18} />
           <div>
-            <h2>{zh ? '电脑操作 (Computer Use)' : 'Computer Use'}</h2>
-            <p>
-              {zh
-                ? '使用面向对象的 cua_run_code 沙箱安全观察并操作桌面应用；默认仅允许后台低干扰交互。'
-                : 'Observe and operate desktop applications via cua_run_code with per-app consent and least-disruptive background input by default.'}
-            </p>
+            <h2>{tr('cua.title')}</h2>
+            <p>{tr('cua.subtitle')}</p>
           </div>
         </div>
         <button
@@ -225,7 +219,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           data-testid="cua-refresh-btn"
         >
           <RefreshCw size={14} />
-          <span>{zh ? '刷新' : 'Refresh'}</span>
+          <span>{tr('cua.refresh')}</span>
         </button>
       </header>
 
@@ -239,7 +233,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
       <section className="cua-card" data-testid="cua-system-permissions">
         <div className="cua-card-header">
           <Shield size={16} />
-          <h3>{zh ? '系统权限' : 'System permissions'}</h3>
+          <h3>{tr('cua.systemPermissions')}</h3>
           <span className="cua-badge">{platform}</span>
         </div>
 
@@ -248,7 +242,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
             <AlertTriangle size={14} />
             <span>{sysError}</span>
             <button type="button" onClick={refreshAll}>
-              {zh ? '重试' : 'Retry'}
+              {tr('cua.retry')}
             </button>
           </div>
         )}
@@ -260,8 +254,8 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
               {sysPerms.helper_error && <div>{sysPerms.helper_error}</div>}
               {sysPerms.recovery_guidance && (
                 <div className="cua-muted">
-                  {platform === 'unsupported' && zh
-                    ? '请在桌面应用中打开电脑操作。'
+                  {platform === 'unsupported'
+                    ? tr('cua.unsupportedDesktopHint')
                     : sysPerms.recovery_guidance}
                 </div>
               )}
@@ -278,12 +272,8 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                   : (sysPerms?.screen_recording ?? 'unknown');
               const label =
                 perm === 'accessibility'
-                  ? zh
-                    ? '辅助功能 (Accessibility)'
-                    : 'Accessibility'
-                  : zh
-                    ? '屏幕录制 (Screen Recording)'
-                    : 'Screen Recording';
+                  ? tr('cua.perm.accessibility')
+                  : tr('cua.perm.screen_recording');
               return (
                 <div className="cua-perm-row" key={perm} data-testid={`cua-perm-${perm}`}>
                   <div className="cua-perm-info">
@@ -294,7 +284,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                   </div>
                   <div className="cua-perm-actions">
                     <span className={`cua-status-pill status-${permStatus}`}>
-                      {statusBadgeLabel(permStatus, zh)}
+                      {tr(statusBadgeKey(permStatus))}
                     </span>
                     {permStatus !== 'granted' && (
                       <button
@@ -303,7 +293,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                         disabled={!sysPerms?.helper_available || busyAction !== null}
                         data-testid={`cua-request-${perm}`}
                       >
-                        {zh ? '请求权限' : 'Request permission'}
+                        {tr('cua.requestPermission')}
                       </button>
                     )}
                     <button
@@ -313,7 +303,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                       data-testid={`cua-open-settings-${perm}`}
                     >
                       <ExternalLink size={13} />
-                      <span>{zh ? '打开系统设置' : 'Open settings'}</span>
+                      <span>{tr('cua.openSettings')}</span>
                     </button>
                   </div>
                 </div>
@@ -322,32 +312,31 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           </div>
         ) : platform === 'windows' ? (
           <div className="cua-windows-status" data-testid="cua-windows-guidance">
-            <p>
-              {zh
-                ? 'Windows 使用 UI Automation 与窗口捕获。请保持桌面处于解锁状态，并以标准用户权限运行目标应用。'
-                : 'Windows uses UI Automation and window capture. Keep the desktop unlocked and run target applications at standard privilege.'}
-            </p>
+            <p>{tr('cua.windowsGuidance')}</p>
             <ul>
               <li>
-                {zh ? '桌面锁定：' : 'Desktop locked: '}
-                {String(sysPerms?.desktop_locked ?? statusBadgeLabel('unknown', zh))}
+                {tr('cua.windowsDesktopLocked')}
+                {String(sysPerms?.desktop_locked ?? tr('cua.status.unknown'))}
               </li>
               <li>
-                {zh ? '窗口捕获可用：' : 'Window capture available: '}
-                {String(sysPerms?.capture_available ?? statusBadgeLabel('unknown', zh))}
+                {tr('cua.windowsCaptureAvailable')}
+                {String(sysPerms?.capture_available ?? tr('cua.status.unknown'))}
               </li>
               <li>
-                {zh ? '管理员权限提升：' : 'Elevated session: '}
-                {String(sysPerms?.elevated ?? statusBadgeLabel('unknown', zh))}
+                {tr('cua.windowsElevated')}
+                {String(sysPerms?.elevated ?? tr('cua.status.unknown'))}
               </li>
             </ul>
           </div>
         ) : platform !== 'unsupported' && (
           <div className="cua-generic-status" data-testid="cua-generic-status">
             <p>
-              {zh
-                ? `当前提供程序：${status?.provider_name ?? '未注册'}，辅助进程状态：${sysPerms?.helper_available ? '已连接' : '未连接'}`
-                : `Active provider: ${status?.provider_name ?? 'none'}, helper status: ${sysPerms?.helper_available ? 'connected' : 'unavailable'}`}
+              {tr('cua.genericStatus', {
+                provider: status?.provider_name ?? tr('cua.providerNone'),
+                helper: sysPerms?.helper_available
+                  ? tr('cua.helperConnected')
+                  : tr('cua.helperUnavailable'),
+              })}
             </p>
           </div>
         )}
@@ -357,27 +346,15 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
       <section className="cua-card" data-testid="cua-preferences">
         <div className="cua-card-header">
           <Keyboard size={16} />
-          <h3>{zh ? '偏好设置' : 'Preferences'}</h3>
+          <h3>{tr('cua.preferences')}</h3>
         </div>
         {inputError && <div className="cua-error-banner" role="alert">{inputError}</div>}
         <label className="cua-toggle-row">
           <div>
-            <div className="cua-toggle-title">
-              {zh
-                ? '允许请求使用系统鼠标和键盘'
-                : 'Allow requests to use the system mouse and keyboard'}
-            </div>
-            <div className="cua-muted">
-              {zh
-                ? '默认关闭。开启后，模型可请求使用系统键鼠输入。'
-                : 'Off by default. This policy lets the model request system input.'}
-            </div>
+            <div className="cua-toggle-title">{tr('cua.allowSystemInputTitle')}</div>
+            <div className="cua-muted">{tr('cua.allowSystemInputDesc')}</div>
             {sysPerms?.helper_available && !helperSupportsInput && (
-              <div className="cua-muted">
-                {zh
-                  ? '当前助手不支持系统键鼠输入。即使已保存允许策略，系统键鼠也不可用。'
-                  : 'This helper does not support system input. A saved policy cannot enable it.'}
-              </div>
+              <div className="cua-muted">{tr('cua.helperUnsupportedInput')}</div>
             )}
           </div>
           <input
@@ -394,7 +371,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
       <section className="cua-card" data-testid="cua-saved-applications">
         <div className="cua-card-header">
           <AppWindow size={16} />
-          <h3>{zh ? '已保存的应用权限' : 'Saved application permissions'}</h3>
+          <h3>{tr('cua.savedApplications')}</h3>
         </div>
 
         {appsError && (
@@ -406,21 +383,17 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
 
         {apps?.persistence_available ? (
           <ApplicationDecisionEditor
-            zh={zh}
+            locale={locale}
             busy={busyAction !== null}
             onDecision={handleDecision}
           />
         ) : apps && (
-          <p className="cua-muted">
-            {zh ? '只能在桌面应用中保存授权。' : 'Saved permissions are only available in the desktop app.'}
-          </p>
+          <p className="cua-muted">{tr('cua.persistenceDesktopOnly')}</p>
         )}
 
         {apps?.persistence_available && savedRows.length === 0 ? (
           <p className="cua-muted" data-testid="cua-saved-empty">
-            {zh
-              ? '暂无已保存的“始终允许”或“始终拒绝”应用记录。仅限当前会话的授权不会显示在此处。'
-              : 'No saved Always-allow or Always-deny application decisions yet. Session-only grants are omitted.'}
+            {tr('cua.savedEmpty')}
           </p>
         ) : (
           <ul className="cua-app-list">
@@ -453,12 +426,12 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                       {isAllow ? (
                         <>
                           <CheckCircle2 size={12} />
-                          <span>{zh ? '始终允许' : 'Always allow'}</span>
+                          <span>{tr('cua.alwaysAllow')}</span>
                         </>
                       ) : (
                         <>
                           <AlertTriangle size={12} />
-                          <span>{zh ? '始终拒绝' : 'Always deny'}</span>
+                          <span>{tr('cua.alwaysDeny')}</span>
                         </>
                       )}
                     </span>
@@ -468,7 +441,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
                       disabled={busyAction !== null}
                       data-testid={`cua-ask-again-${row.id}`}
                     >
-                      {zh ? '重新询问' : 'Ask again'}
+                      {tr('cua.askAgain')}
                     </button>
                   </div>
                 </li>

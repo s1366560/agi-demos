@@ -6,7 +6,10 @@ mod modules;
 use agistack_runtime::{PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, SettingsScope};
 pub use assembly::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
 pub(crate) use leases::UiLeases;
-pub use leases::{UiLeaseError, UiLeaseOwner, UiLeaseRequest, UiLeaseSnapshot};
+pub use leases::{
+    ResolvedUiLeaseTarget, UiLeaseError, UiLeaseOwner, UiLeaseReclaimReport, UiLeaseRequest,
+    UiLeaseSnapshot, MAX_LEASES_PER_TENANT,
+};
 pub(crate) use modules::ClientAssetIndex;
 pub use modules::ClientModules;
 use serde::{Deserialize, Serialize};

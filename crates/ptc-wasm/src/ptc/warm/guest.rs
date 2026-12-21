@@ -72,6 +72,7 @@ fn reset(store: &mut Store<PtcStoreState>, quota: &JsExecQuota) -> CoreResult<()
 
 impl Guest {
     fn new(quota: &JsExecQuota) -> CoreResult<Self> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         let shared = shared_quickjs()?;
         let linker = link_imports(&shared.engine)?;
         let mut store = Store::new(
@@ -160,6 +161,7 @@ impl Guest {
     }
 
     pub(super) fn compile(source: &str) -> CoreResult<Vec<u8>> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         let quota = JsExecQuota::default();
         let mut guest = Self::new(&quota)?;
         let input = guest.write(source.as_bytes())?;
@@ -185,6 +187,7 @@ impl Guest {
     }
 
     pub(super) fn load(code: &[u8], request: &JsExecRequest) -> CoreResult<Self> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         let mut guest = Self::new(&request.quota)?;
         let allowed = serde_json::to_vec(&request.allowed_tools).map_err(error)?;
         let bytes = guest.write(code)?;
@@ -220,6 +223,7 @@ impl Guest {
         request: &JsExecRequest,
         tx: mpsc::UnboundedSender<HostCommand>,
     ) -> CoreResult<JsExecOutcome> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
         #[derive(Serialize)]
         struct Call<'a> {
             kind: &'a str,

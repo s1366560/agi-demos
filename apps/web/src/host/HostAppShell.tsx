@@ -4,43 +4,51 @@ import { PackageBindings, usePackageComposition } from '@/plugins/packages/compo
 import { SessionPackage } from './SessionPackage';
 import { useAssemblyRecovery } from './useAssemblyRecovery';
 import { RecoveryBanner } from './RecoveryBanner';
-import { useHostPluginSdk } from './useHostPluginSdk';
-import { useViewCommands } from './useViewCommands';
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { PluginStatusBanners } from './PluginStatusBanners';
+import { NavSidebar } from './NavSidebar';
 import {
-  Boxes,
-  ChevronDown,
-  ChevronRight,
+  isWorkspaceStatusTopic,
+  useWorkspaceStatusEvents,
+  WORKSPACE_STATUS_TOPICS,
+  WorkspaceStatusBar,
+} from './WorkspaceStatusBar';
+import { useHostPluginSdk } from './useHostPluginSdk';
+import { usePaletteActions } from './usePaletteActions';
+import { useViewCommands } from './useViewCommands';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
   Command,
   PanelLeft,
   PanelRight,
   PanelBottom,
-  LogOut,
-  Settings,
 } from 'lucide-react';
 
-import { CommandPalette, type CommandAction } from '@/components/CommandPalette';
+import { CommandPalette } from '@/components/CommandPalette';
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
+import { OnboardingChecklist } from '@/components/OnboardingChecklist';
 import type { PluginNavigation } from '@/components/PluginsPanel';
 import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
 import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
-import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
-import { ResizeHandle } from '@agistack/ui-primitives';
-import { ViewIcon } from '@/host/layout/ViewIcon';
 import { isStandalone, StandaloneView } from '@/host/StandaloneView';
 import {
   clampLeftWidth,
   computeLayoutColumns,
   needsPanelOverlay,
   readStoredNumber,
+  SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_DEFAULT,
 } from '@/host/layout/columns';
+import {
+  resolveRouteToViewId,
+  useHostUrlRouter,
+  type HostParsedRoute,
+} from '@/host/layout/urlRouter';
 import {
   type HostRuntimeBridgeApi,
   type HostViewContext,
   type PluginSettingsTarget,
 } from '@/host/PluginUiSdk';
-import { releaseDisabledLayouts, signOut } from './rightbar/panelLeases';
+import { releaseDisabledLayouts } from './rightbar/panelLeases';
 import { useRightbar } from './rightbar/useRightbar';
 import { changesTab, fileResource } from '@/plugins/packages/navigation';
 import { SettingsModal } from '@/host/SettingsModal';
@@ -51,11 +59,22 @@ import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import { SlotEntryBoundary, SlotHost, SlotSessionProvider, useSlotRegistry } from '@/slots/SlotRegistry';
 
-import { canOpen, inactiveSection, targetOf } from '@/host/settings/catalog';
+import { canOpen, categoryOf, inactiveSection, targetOf } from '@/host/settings/catalog';
 import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
 
+function hasConfiguredModelProvider(sections: UiAssemblyDto['settings_sections']): boolean {
+  const models = sections.find((section) => categoryOf(section) === 'models');
+  if (!models) return true;
+  const val = models.value ?? {};
+  return Object.values(val).some((entry) => {
+    if (typeof entry === 'string') return entry.trim().length > 0;
+    if (Array.isArray(entry)) return entry.length > 0;
+    if (entry && typeof entry === 'object') return Object.keys(entry).length > 0;
+    return false;
+  });
+}
 
 export function HostAppShell(): React.JSX.Element {
   return <HostBootstrap>{session => <MountedShell {...session} />}</HostBootstrap>;
@@ -68,10 +87,11 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [runtimeConnected, setRuntimeConnected] = useState<boolean | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [activeScopeKey, setActiveScopeKey] = useState<string | null>(null);
+  const [recentSessions, setRecentSessions] = useState<Array<{ id: string; title: string }>>([]);
   // Upgrades remove a view before mounting its replacement. Only render live
   // contributions, but keep the selection until the user navigates elsewhere.
   const [canvas, setCanvas] = useState(() => initialAssembly.views.find(v => !isStandalone(v))?.full_view_id);
-  const canvasViews = assembly.views.filter(v => !isStandalone(v));
+  const canvasViews = useMemo(() => assembly.views.filter(v => !isStandalone(v)), [assembly.views]);
   const activeViewId = canvas && (canvas === 'host:plugins' && canOpen(canvas, assembly.host_access)
     || canvasViews.some(v => v.full_view_id === canvas))
     ? canvas : canvasViews[0]?.full_view_id ?? 'host:plugins';
@@ -80,7 +100,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const assemblyRef = useRef(assembly);
   const closeOverlay = useCallback(() => setOverlayId(undefined), []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [moreViewsOpen, setMoreViewsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<PluginSettingsTarget>();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -101,6 +120,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useEffect(() => {
+    if (!activeScopeKey) return;
+    setRecentSessions((prev) => {
+      if (prev.some((entry) => entry.id === activeScopeKey)) return prev;
+      return [{ id: activeScopeKey, title: activeScopeKey }, ...prev].slice(0, 12);
+    });
+  }, [activeScopeKey]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -137,12 +164,16 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     const view = assemblyRef.current.views.find((v) => v.full_view_id === id);
     const standalone = view && isStandalone(view);
     setOverlayId(standalone ? id : undefined);
-    if (!standalone) setCanvas(id);
+    if (!standalone) {
+      setSettingsOpen(false);
+      setCanvas(id);
+    }
   }, [openSettings]);
-  const selectPluginTab = (tab: PluginNavigation['tab']) => {
+  const selectPluginTab = useCallback((tab: PluginNavigation['tab']) => {
     setPluginTab(tab);
     setActiveViewId('host:plugins');
-  };
+  }, [setActiveViewId]);
+
   const applyAssembly = useCallback(
     (next: UiAssemblyDto) => {
       if (JSON.stringify(assemblyRef.current) === JSON.stringify(next)) {
@@ -162,7 +193,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     [],
   );
 
-  const [stale,setStale] = useState(false);
+  const [stale, setStale] = useState(false);
   const generation = useRef(0);
   const refreshAssembly = useCallback(async (): Promise<void> => {
     const version = ++generation.current;
@@ -192,16 +223,28 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     permission => permission === '*' || permission === 'host:events:inspect',
   ) ?? false;
   useAssemblyRecovery(canInspectHostEvents, refreshAssembly);
+  const statusEvents = useWorkspaceStatusEvents(health?.profile ?? 'local');
+  const handleStatusFrame = statusEvents.handleStatusFrame;
   const handleClientSlotsFrame = useClientSlotsBridge(canInspectHostEvents, activeScopeKey, slotRegistry, true);
   const handleSessionPluginFrame = useSessionDynamicPlugins(
     canInspectHostEvents, activeScopeKey, slotRegistry, showNotice, refreshAssembly, true,
     health?.profile === 'desktop' ? principal?.tenant_id : undefined,
   );
-  // Live plugin hot-mount/toggle/uninstall + client_slots + session plugins on 1 multiplexed SSE stream.
+  // Live plugin hot-mount/toggle/uninstall + client_slots + session plugins + workspace status on 1 multiplexed SSE stream.
   useEffect(() => {
     if (!canInspectHostEvents) return;
-    const topics = ['host.plugin.activated', 'host.plugin.deactivated', ...CLIENT_SLOTS_TOPICS, ...SESSION_DYNAMIC_PLUGIN_TOPICS];
+    const topics = [
+      'host.plugin.activated',
+      'host.plugin.deactivated',
+      ...CLIENT_SLOTS_TOPICS,
+      ...SESSION_DYNAMIC_PLUGIN_TOPICS,
+      ...WORKSPACE_STATUS_TOPICS,
+    ];
     return subscribeHostEvents(topics, frame => {
+      if (isWorkspaceStatusTopic(frame.topic)) {
+        if (frame.tenant_id === principal?.tenant_id) handleStatusFrame(frame);
+        return;
+      }
       if (frame.topic !== 'host.plugin.activated' && frame.topic !== 'host.plugin.deactivated') {
         if (frame.tenant_id !== principal?.tenant_id) return;
         return frame.topic === 'host.ui.client_slots.request' ? handleClientSlotsFrame(frame) : handleSessionPluginFrame(frame);
@@ -222,10 +265,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       }
       void refreshAssembly();
     });
-  }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, principal?.tenant_id, refreshAssembly]);
+  }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, handleStatusFrame, principal?.tenant_id, refreshAssembly]);
 
   const principalKey = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, grants]);
-  const composition = usePackageComposition(assembly, activeScopeKey, principalKey);
+  const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId);
   // A header action can be ready before its page module. Keep the selection
   // pending until the view and its SDK can share the authorized page lease.
   const overlay = assembly.views.find(v => v.full_view_id === overlayId && isStandalone(v)
@@ -262,7 +305,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     return [pluginId, runtime] as const;
   })), [activeProviders, register, isViewActive, setActiveViewId, showNotice]);
 
-  const compact = needsPanelOverlay(viewportWidth, sidebarOpen, leftWidth);
+  const autoCollapseLeft = viewportWidth < SIDEBAR_AUTO_COLLAPSE;
+  const compact = needsPanelOverlay(viewportWidth, sidebarOpen && !autoCollapseLeft, leftWidth);
   const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact,
     composition.bindings.messages);
   const { read, toggle: handleToggleRightbar, state: rightbarDock, available, toggleBottom } = dock;
@@ -341,54 +385,62 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
     refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages);
-  const {bindings,embedded} = composition;
+  const { bindings, embedded } = composition;
   const ports = useMemo(() => ({ ...bindings, runtimes,
-    embedded: embedded ? {sdk:makeSdk(embedded),hostRuntime:runtimes.get(embedded)!} : undefined,
-  }),[bindings,embedded,makeSdk,runtimes]);
-  const paletteActions = useMemo<CommandAction[]>(() => {
-    const items: CommandAction[] = assembly.commands.map((c) => ({
-      id: `plugin:${c.plugin_id}:${c.command.id}`,
-      group: c.plugin_id || t('shell.plugins'),
-      label: c.command.title,
-      keywords: c.command.keywords.join(' '),
-      run: () => {
-        if (c.command.view_id) {
-          const target = c.command.view_id.includes(':')
-            ? c.command.view_id
-            : `${c.plugin_id}:${c.command.view_id}`;
-          if (target.startsWith(c.plugin_id + ':')) setActiveViewId(target);
-        }
-        if (c.command.event_topic) {
-          void makeSdk(c.plugin_id).events.publish(c.command.event_topic, {})
-            .catch((err) => showNotice(String(err)));
-        }
-      },
-    }));
-    if (available) items.push({
-      id: 'host:rightbar',
-      group: t('shell.hostPlatform'),
-      label: t('shell.openRightSidebar'),
-      keywords: 'rightbar files diff terminal split sidebar',
-      run: handleToggleRightbar,
-    });
-    items.push(
-      ...([
-        ['plugins', t('settings.cat.plugins'), '插件 市场 plugins market wasm mcp native'],
-        ['settings', t('settings.title'), '设置 配置 外观 语言 settings config schema secrets theme language'],
-        ['network', t('settings.cat.network'), '网络安全 network security ssrf proxy allowlist blocklist policy'],
-        ['security', t('settings.cat.security'), '用户 权限 security tenants users roles api keys audit'],
-        ['inspector', t('settings.cat.inspector'), '事件 路由 events bus routes inspector'],
-      ] as const).map(([id, label, keywords]) => ({
-        id: 'host:' + id, label, keywords, group: t('shell.hostPlatform'), run: () => setActiveViewId('host:' + id),
-      })),
-    );
-    return items.filter(item => canOpen(item.id, assembly.host_access));
-  }, [assembly.commands, assembly.host_access, makeSdk, setActiveViewId, available, showNotice, t, handleToggleRightbar]);
+    embedded: embedded ? { sdk: makeSdk(embedded), hostRuntime: runtimes.get(embedded)! } : undefined,
+  }), [bindings, embedded, makeSdk, runtimes]);
 
   const activePluginView: UiAssemblyViewDto | undefined = useMemo(
     () => assembly.views.find((v) => v.full_view_id === activeViewId),
     [activeViewId, assembly.views],
   );
+
+  const applyHostRoute = useCallback(
+    (route: HostParsedRoute) => {
+      if (route.kind === 'settings') {
+        openSettings(route.category);
+        return;
+      }
+      if (route.kind === 'plugins') {
+        if (route.tab) setPluginTab(route.tab);
+        setActiveViewId('host:plugins');
+        return;
+      }
+      const targetView = resolveRouteToViewId(route, canvasViews);
+      if (targetView) {
+        setActiveViewId(targetView);
+      }
+      if (route.sessionId) {
+        setActiveScopeKey(route.sessionId);
+      }
+    },
+    [canvasViews, openSettings, setActiveViewId],
+  );
+
+  useHostUrlRouter({
+    activeViewId,
+    activePluginView,
+    activeSessionId: activeScopeKey,
+    canvasViews,
+    pluginTab,
+    settingsOpen,
+    settingsCategory,
+    onApplyRoute: applyHostRoute,
+  });
+
+  const paletteActions = usePaletteActions({
+    assembly,
+    canvasViews,
+    sections: composition.sections,
+    recentSessions,
+    availableRightbar: available,
+    makeSdk,
+    onSelectSession: setActiveScopeKey,
+    onSelectView: setActiveViewId,
+    onOpenSettings: openSettings,
+    onToggleRightbar: handleToggleRightbar,
+    onNotify: showNotice,
+  });
 
   const sidebarWidgets = useMemo(
     () => activePackageWidgets(composition.visible),
@@ -425,10 +477,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     ],
   );
 
-  const hasManyViews = canvasViews.length > 4;
-  const primaryViews = hasManyViews ? canvasViews.slice(0, 1) : canvasViews;
-  const secondaryViews = hasManyViews ? canvasViews.slice(1) : [];
-
   const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen';
 
   const rightIsFullscreen =
@@ -448,11 +496,16 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     .filter(Boolean)
     .join(' ');
 
+  const hasModelsSection = composition.sections.some((section) => categoryOf(section) === 'models');
+  const hasWorkspaceSection = composition.sections.some((section) => categoryOf(section) === 'workspace');
+  const providerConfigured = hasConfiguredModelProvider(composition.sections);
+  const showOnboarding = hasModelsSection && !providerConfigured && !activeScopeKey;
+
   const pending = composition.unavailable.find(item => item.id === activePluginView?.plugin_id);
   const shellContent = (
     <div
       inert={!!overlay || settingsOpen}
-      className={`app-shell-v2 ${sidebarOpen ? '' : 'sidebar-collapsed'} ${columns.leftDrawer ? 'left-overlay-mode' : ''}`}
+      className={`app-shell-v2 ${sidebarOpen && !columns.leftAutoCollapsed ? '' : 'sidebar-collapsed'} ${columns.leftDrawer ? 'left-overlay-mode' : ''}`}
       style={{ gridTemplateColumns }}
       data-testid="host-app-shell"
     >
@@ -465,140 +518,31 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         />
       )}
       {showLeftSidebar && (
-        <aside className="sidebar sidebar-v2" data-testid="host-sidebar" inert={rightIsFullscreen}>
-          <div className="brand-header">
-            <div className="brand-identity">
-              <button
-                type="button"
-                className="btn ghost icon-only"
-                onClick={() => setSidebarOpen(false)}
-                aria-label={t('shell.collapseSidebar')}
-                title={t('shell.collapseSidebar')}
-              >
-                <PanelLeft size={16} />
-              </button>
-              <span className="brand-title">{t('shell.brand')}</span>
-            </div>
-            <SlotHost name="sidebar.header" props={{}} />
-          </div>
-
-          <nav className="nav-group" aria-label="Assembled plugin views">
-            {primaryViews.map((v) => (
-              <button
-                key={v.full_view_id}
-                type="button"
-                data-testid={`nav-view-${v.full_view_id}`}
-                className={`nav-btn ${activeViewId === v.full_view_id ? 'active' : ''}`}
-                onClick={() => setActiveViewId(v.full_view_id)}
-              >
-                <ViewIcon name={v.view.icon} />
-                <span className="nav-btn-label">{v.view.title}</span>
-              </button>
-            ))}
-
-            {secondaryViews.length > 0 && (
-              <div className="more-views-block">
-                <button
-                  type="button"
-                  className="more-views-toggle"
-                  aria-expanded={moreViewsOpen}
-                  onClick={() => setMoreViewsOpen((v) => !v)}
-                >
-                  {moreViewsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>{t('shell.moreViews')}</span>
-                </button>
-                {moreViewsOpen &&
-                  secondaryViews.map((v) => (
-                    <button
-                      key={v.full_view_id}
-                      type="button"
-                      data-testid={`nav-view-${v.full_view_id}`}
-                      className={`nav-btn ${activeViewId === v.full_view_id ? 'active' : ''}`}
-                      onClick={() => setActiveViewId(v.full_view_id)}
-                    >
-                      <ViewIcon name={v.view.icon} />
-                      <span className="nav-btn-label">{v.view.title}</span>
-                    </button>
-                  ))}
-              </div>
-            )}
-          </nav>
-
-          <div className="sidebar-widgets-region">
-            {sidebarWidgets.map((widget) => {
-              const WidgetComp = widget.component;
-              const sdk = makeSdk(widget.pluginId);
-              const widgetKey = `${widget.pluginId}:${widget.id}`;
-              return (
-                <SlotEntryBoundary
-                  key={widgetKey}
-                  entryId={widgetKey}
-                  onAbdicate={() => showNotice(`Sidebar widget '${widgetKey}' was isolated.`)}
-                >
-                  <Suspense
-                    fallback={
-                      <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
-                        {t('common.loading')}
-                      </div>
-                    }
-                  >
-                    <div data-plugin={widget.pluginId} style={{ display: 'contents' }}>
-                      <PluginSdkProvider sdk={sdk}><WidgetComp sdk={sdk} host={hostContext} /></PluginSdkProvider>
-                    </div>
-                  </Suspense>
-                </SlotEntryBoundary>
-              );
-            })}
-          </div>
-
-          <div className="sidebar-footer-v2">
-            <SlotHost name="sidebar.footer" props={{}} />
-            <div className="sidebar-footer-actions">
-              {assembly.host_access?.can_inspect_plugins && <button
-                type="button"
-                data-testid="nav-host:plugins"
-                className={`nav-btn compact ${activeViewId === 'host:plugins' ? 'active' : ''}`}
-                onClick={() => setActiveViewId('host:plugins')}
-              >
-                <Boxes size={14} />
-                <span>{t('shell.plugins')}</span>
-              </button>}
-              <button
-                type="button"
-                data-testid="nav-host:settings"
-                className={`nav-btn compact ${settingsOpen ? 'active' : ''}`}
-                onClick={() => openSettings('general')}
-              >
-                <Settings size={14} />
-                <span>{t('shell.settings')}</span>
-              </button>
-            </div>
-            <div className="sidebar-footer-meta">
-              {health?.profile === 'cloud' && <button className="btn ghost icon-only" type="button"
-                data-testid="host-sign-out" aria-label={t('auth.signOut')} title={t('auth.signOut')}
-                onClick={() => void signOut().catch(() => {})}><LogOut size={14}/></button>}
-              <span className="sidebar-status-inline">
-                <span className={`status-dot ${isOnline ? 'ok' : 'warn'}`} />
-                <span>
-                  {isOnline ? t('shell.online') : t('shell.offline')} ·{' '}
-                  {t('shell.activePlugins', { count: assembly.active_plugins.length })}
-                </span>
-              </span>
-              <span className="mono">{health?.profile ?? 'local'}</span>
-            </div>
-          </div>
-
-          {!showLeftDrawer && (
-            <ResizeHandle side="left" label="Resize left sidebar" onDragDelta={handleDragLeft} />
-          )}
-        </aside>
+        <NavSidebar
+          assembly={assembly}
+          canvasViews={canvasViews}
+          activeViewId={activeViewId}
+          settingsOpen={settingsOpen}
+          rightIsFullscreen={rightIsFullscreen}
+          showLeftDrawer={showLeftDrawer}
+          isOnline={isOnline}
+          profile={health?.profile ?? 'local'}
+          sidebarWidgets={sidebarWidgets}
+          hostContext={hostContext}
+          makeSdk={makeSdk}
+          onCollapse={() => setSidebarOpen(false)}
+          onSelectView={setActiveViewId}
+          onOpenSettings={() => openSettings('general')}
+          onNotify={showNotice}
+          onDragLeft={handleDragLeft}
+        />
       )}
 
       <main className="main-workspace" inert={rightIsFullscreen}>
         {!isFullscreenPluginView && (
           <header className="workspace-header" data-testid="host-workspace-header">
             <div className="workspace-header-left">
-              {!sidebarOpen && (
+              {(!sidebarOpen || columns.leftAutoCollapsed) && (
                 <button
                   type="button"
                   className="btn ghost icon-only"
@@ -616,6 +560,15 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
               </span>
             </div>
             <div className="workspace-header-right">
+              <WorkspaceStatusBar
+                profile={health?.profile ?? 'local'}
+                runtimeConnected={runtimeConnected}
+                hasHealth={Boolean(health)}
+                unavailableCount={composition.unavailable.length}
+                executionTarget={statusEvents.executionTarget}
+                attentionItems={statusEvents.attentionItems}
+                onJumpToView={setActiveViewId}
+              />
               <SlotHost name="header.actions" props={{}} />
               <button
                 type="button"
@@ -645,6 +598,19 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         <RecoveryBanner stale={stale} refresh={refreshAssembly} />
         {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvasViews.length === 0}
           manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
+        {showOnboarding && (
+          <OnboardingChecklist
+            hasProviderConfigured={providerConfigured}
+            hasWorkspaceSection={hasWorkspaceSection}
+            hasActiveSession={Boolean(activeScopeKey)}
+            onOpenModelsSettings={() => openSettings('models')}
+            onOpenWorkspaceSettings={() => openSettings(hasWorkspaceSection ? 'workspace' : 'general')}
+            onStartFirstTask={() => {
+              const chatView = canvasViews.find((v) => v.view.id === 'chat') ?? canvasViews[0];
+              if (chatView) setActiveViewId(chatView.full_view_id);
+            }}
+          />
+        )}
         {notice && (
           <div className="host-banner-strip">
             <span className="pill">{notice}</span>
@@ -671,12 +637,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           </div>
         )}
 
-        {composition.unavailable.map(({ id, loaded, denied }) => (loaded || denied) && (
-          <div key={id} role="alert" className="host-banner-strip">
-            <span className="pill err">{id} · {loaded?.error?.message ?? t('settings.unavailable')}</span>
-            <button type="button" className="btn sm" onClick={loaded?.retry ?? refreshAssembly}>{t('auth.retry')}</button>
-          </div>
-        ))}
+        <PluginStatusBanners unavailable={composition.unavailable} refreshAssembly={refreshAssembly} />
         {pending ? !pending.loaded && !pending.denied && <div role="status">{t('common.loading')}</div> : <HostCanvasRenderer
           profile={health?.profile}
           navigation={{ tab: pluginTab, select: selectPluginTab }}

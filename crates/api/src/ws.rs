@@ -567,10 +567,12 @@ pub(crate) async fn handle_socket_with_ping_interval(
         let lagged_for_events = Arc::clone(&lagged_sessions);
         let resync_for_events = Arc::clone(&resync_notify);
         let tx_for_events = out_tx.clone();
-        let tenant_scope = if principal.is_platform_superadmin() {
+        let is_superadmin = principal.is_platform_superadmin();
+        let caller_tenant = principal.tenant_id.clone();
+        let tenant_scope = if is_superadmin {
             "*".to_string()
         } else {
-            principal.tenant_id.clone()
+            caller_tenant.clone()
         };
         state.kernel.events().subscribe(
             "host.ws",
@@ -581,7 +583,11 @@ pub(crate) async fn handle_socket_with_ping_interval(
                 let lagged = Arc::clone(&lagged_for_events);
                 let notify = Arc::clone(&resync_for_events);
                 let tx = tx_for_events.clone();
+                let caller_tenant = caller_tenant.clone();
                 Box::pin(async move {
+                    if !is_superadmin && env.tenant_id != caller_tenant {
+                        return;
+                    }
                     let Ok(frame) = serde_json::from_value::<ServerWireFrame>(env.payload) else {
                         return;
                     };
@@ -591,42 +597,43 @@ pub(crate) async fn handle_socket_with_ping_interval(
                         | ServerWireFrame::Projection { session_id, .. } => {
                             Some(session_id.clone())
                         }
-                        ServerWireFrame::Error { .. } => None,
+                        ServerWireFrame::Error { session_id, .. } => session_id.clone(),
                     };
-                    match sid {
-                        Some(id) => {
-                            let mut guard = sub.lock().await;
-                            match guard.get_mut(&id) {
-                                Some(SubState::Live(through)) => {
-                                    if already_replayed(*through, &frame) {
-                                        return;
-                                    }
-                                    let is_full = matches!(
-                                        tx.try_send(OutboundWsMsg::Frame(frame)),
-                                        Err(mpsc::error::TrySendError::Full(_))
-                                    );
-                                    drop(guard);
-                                    if is_full {
-                                        tracing::warn!(
-                                            session_id = %id,
-                                            "WS outbox full; scheduling Projection resync"
-                                        );
-                                        mark_lagged(&lagged, &notify, &id);
-                                    }
-                                }
-                                Some(SubState::Buffering { frames, overflowed }) => {
-                                    if frames.len() < MAX_SUB_BUFFER_FRAMES {
-                                        frames.push(frame);
-                                    } else {
-                                        *overflowed = true;
-                                    }
-                                }
-                                None => {}
+                    let Some(id) = sid else {
+                        tracing::warn!(
+                            topic = %env.topic,
+                            source_plugin = %env.source_plugin,
+                            "dropping unscoped ServerWireFrame::Error without session_id from wire.* bus"
+                        );
+                        return;
+                    };
+                    let mut guard = sub.lock().await;
+                    match guard.get_mut(&id) {
+                        Some(SubState::Live(through)) => {
+                            if already_replayed(*through, &frame) {
+                                return;
+                            }
+                            let is_full = matches!(
+                                tx.try_send(OutboundWsMsg::Frame(frame)),
+                                Err(mpsc::error::TrySendError::Full(_))
+                            );
+                            drop(guard);
+                            if is_full {
+                                tracing::warn!(
+                                    session_id = %id,
+                                    "WS outbox full; scheduling Projection resync"
+                                );
+                                mark_lagged(&lagged, &notify, &id);
                             }
                         }
-                        None => {
-                            let _ = tx.try_send(OutboundWsMsg::Frame(frame));
+                        Some(SubState::Buffering { frames, overflowed }) => {
+                            if frames.len() < MAX_SUB_BUFFER_FRAMES {
+                                frames.push(frame);
+                            } else {
+                                *overflowed = true;
+                            }
                         }
+                        None => {}
                     }
                 })
             }),
@@ -649,11 +656,12 @@ pub(crate) async fn handle_socket_with_ping_interval(
     }
 
     loop {
-        if *close_rx.borrow() {
+        if *close_rx.borrow() || ctx.state.shutdown.is_cancelled() {
             break;
         }
         let next_msg = tokio::select! {
             biased;
+            _ = ctx.state.shutdown.cancelled() => break,
             _ = wait_closed(&mut close_rx) => break,
             msg = receiver.next() => msg,
         };

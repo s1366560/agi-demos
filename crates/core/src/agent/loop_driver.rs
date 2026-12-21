@@ -143,6 +143,7 @@ impl<'a> AgentLoopDriver<'a> {
 
         let mut last_header_replace_gen = session.surface().replace_generation();
         let mut step = 1u32;
+        let turn_started_ms = self.now_ms();
         let mut tracker = CostTracker::new(options.budget.clone());
         let mut detector = DoomLoopDetector::new(8, 3);
         let mut final_text: Option<String> = None;
@@ -534,6 +535,13 @@ impl<'a> AgentLoopDriver<'a> {
             }
 
             tracker.record_round();
+            if let Some(usage) = &model_out.usage {
+                tracker.add_tokens(usage.prompt_tokens.saturating_add(usage.completion_tokens));
+            }
+            for _ in 0..model_out.tool_calls.len() {
+                tracker.record_tool_call();
+            }
+            tracker.observe_wall_elapsed_ms(self.now_ms().saturating_sub(turn_started_ms));
 
             if model_out.tool_calls.is_empty() {
                 if model_out.stop_reason == Some(StopReason::Refusal) {

@@ -24,6 +24,8 @@ pub(super) struct Delivery {
     pub cancelled: bool,
     #[serde(default)]
     pub received: bool,
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 #[derive(Default, Serialize, Deserialize)]

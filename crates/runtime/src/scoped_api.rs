@@ -88,6 +88,21 @@ impl ScopedHostApi {
                 .owns_cell(&format!("plugin:{}", self.plugin_id), &self.config_cell)
     }
 
+    /// Read-only capability discovery: return all active providers for `capability`.
+    pub fn providers_for_capability(&self, capability: &str) -> Vec<String> {
+        self.kernel.providers_for_capability(capability)
+    }
+
+    /// Read-only capability discovery: return the primary active provider for `capability`.
+    pub fn primary_provider_for(&self, capability: &str) -> Option<String> {
+        self.kernel.primary_provider_for(capability)
+    }
+
+    /// Read-only capability discovery: return `true` when `plugin_id` actively provides `capability`.
+    pub fn is_capability_provider(&self, plugin_id: &str, capability: &str) -> bool {
+        self.kernel.is_capability_provider(plugin_id, capability)
+    }
+
     pub fn on_published<F, Fut>(&self, start: F) -> RuntimeResult<()>
     where
         F: FnOnce() -> Fut + Send + 'static,

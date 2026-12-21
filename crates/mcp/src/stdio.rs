@@ -32,7 +32,24 @@ pub struct StdioMcpClient {
     next_id: AtomicI64,
     call_timeout: Duration,
     tools_changed_rx: watch::Receiver<u64>,
+    #[cfg(unix)]
+    child_pgid: Option<i32>,
     _child: Mutex<Child>,
+}
+
+#[cfg(unix)]
+impl Drop for StdioMcpClient {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.child_pgid {
+            if pgid > 1 {
+                // Terminate the entire spawned process group so grandchildren (e.g. npx/uvx/browser workers) do not leak.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGTERM);
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
 }
 
 impl StdioMcpClient {
@@ -79,6 +96,8 @@ impl StdioMcpClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
@@ -93,6 +112,8 @@ impl StdioMcpClient {
             }
         }
         let mut child = cmd.spawn()?;
+        #[cfg(unix)]
+        let child_pgid = child.id().and_then(|pid| i32::try_from(pid).ok());
         let stdin = child
             .stdin
             .take()
@@ -151,6 +172,8 @@ impl StdioMcpClient {
             next_id: AtomicI64::new(1),
             call_timeout: Duration::from_millis(call_timeout_ms.max(100)),
             tools_changed_rx: changed_rx,
+            #[cfg(unix)]
+            child_pgid,
             _child: Mutex::new(child),
         };
         client.initialize().await?;

@@ -172,6 +172,37 @@ async fn tick(
     Ok(())
 }
 
+/// Governs how overdue schedules behave after host downtime or clock jumps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MisfirePolicy {
+    /// Coalesce all missed occurrences into a single catch-up fire and advance
+    /// `next_fire_at_ms` strictly past `now`.
+    CoalesceOnce,
+    /// Skip occurrences that missed their grace window and advance directly to
+    /// the next future occurrence without triggering a stale run.
+    SkipMissed,
+}
+
+const DEFAULT_MISFIRE_GRACE_MS: i64 = 15 * 60 * 1_000;
+
+fn configured_misfire_policy(host: &ScopedHostApi) -> (MisfirePolicy, i64) {
+    let settings = host.settings_get();
+    let policy = match settings
+        .get("misfire_policy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        Some("skip_missed") => MisfirePolicy::SkipMissed,
+        _ => MisfirePolicy::CoalesceOnce,
+    };
+    let grace_ms = settings
+        .get("misfire_grace_ms")
+        .and_then(Value::as_i64)
+        .filter(|&ms| ms > 0)
+        .unwrap_or(DEFAULT_MISFIRE_GRACE_MS);
+    (policy, grace_ms)
+}
+
 async fn claim(
     root: &ScheduleService,
     owners: &ScheduleOwnersMap,
@@ -208,6 +239,10 @@ async fn claim(
         })
         .ok_or_else(stale)?;
     let due = item.next_fire_at_ms.ok_or_else(stale)?;
+    let (misfire_policy, misfire_grace_ms) = configured_misfire_policy(host);
+    let misfire_lag_ms = now.saturating_sub(due);
+    let skip_misfired =
+        misfire_policy == MisfirePolicy::SkipMissed && misfire_lag_ms > misfire_grace_ms;
     let require_existing = !meta.is_tenant_wide();
     let session_created_at_ms = if require_existing {
         let current = session_stamp(host, p, &item.scope_id).await?;
@@ -219,23 +254,30 @@ async fn claim(
         None
     };
     let next = policy::projected(&item.spec, now).map_err(|_| stale())?;
-    let input = json!({
-        "kind":item.spec.kind_name(),
-        "projected_ms":next,
-        "now_ms":now,
-        "due_ms":due,
-        "id":item.id,
-        "title":item.title,
-        "prompt":item.prompt,
-    });
-    let response = policy::evaluate(host, p, "schedule.occurrence", input).await?;
-    if response.get("next_ms") != Some(&json!(next)) {
-        return Err(stale());
-    }
-    let message = response["message"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(stale)?;
+    let message = if skip_misfired {
+        None
+    } else {
+        let input = json!({
+            "kind": item.spec.kind_name(),
+            "projected_ms": next,
+            "now_ms": now,
+            "due_ms": due,
+            "misfire_lag_ms": misfire_lag_ms,
+            "id": item.id,
+            "title": item.title,
+            "prompt": item.prompt,
+        });
+        let response = policy::evaluate(host, p, "schedule.occurrence", input).await?;
+        if response.get("next_ms") != Some(&json!(next)) {
+            return Err(stale());
+        }
+        let msg = response["message"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(stale)?
+            .to_owned();
+        Some(msg)
+    };
     {
         let mut records = view.records.write().map_err(|_| stale())?;
         let row = records
@@ -250,38 +292,47 @@ async fn claim(
         row.next_fire_at_ms = next;
         row.active = next.is_some();
     }
-    if !item.prompt.trim().is_empty() {
-        let operation_id = format!("sched-{}", uuid::Uuid::new_v4());
-        let session_id = if require_existing {
-            item.scope_id.clone()
-        } else {
-            format!("sched-{}", item.id)
-        };
-        view.revision.as_mut().ok_or_else(stale)?.pending.insert(
-            operation_id.clone(),
-            Delivery {
-                operation_id,
-                tenant: p.tenant_id.clone(),
-                schedule_id: item.id.clone(),
-                session_id,
-                due_ms: due,
-                require_existing,
-                session_created_at_ms,
-                title: item.title.clone(),
-                message: message.to_owned(),
-                cancelled: false,
-                received: false,
-                retry_at_ms: now,
-            },
-        );
+    if let Some(message) = message {
+        if !item.prompt.trim().is_empty() {
+            let operation_id = format!("sched-{}", uuid::Uuid::new_v4());
+            let session_id = if require_existing {
+                item.scope_id.clone()
+            } else {
+                format!("sched-{}", item.id)
+            };
+            view.revision.as_mut().ok_or_else(stale)?.pending.insert(
+                operation_id.clone(),
+                Delivery {
+                    operation_id,
+                    tenant: p.tenant_id.clone(),
+                    schedule_id: item.id.clone(),
+                    session_id,
+                    due_ms: due,
+                    require_existing,
+                    session_created_at_ms,
+                    title: item.title.clone(),
+                    message,
+                    cancelled: false,
+                    received: false,
+                    retry_at_ms: now,
+                    attempts: 0,
+                },
+            );
+        }
     }
     if !view.persist(&guard, host, &p.tenant_id, None).await? {
         return Err(stale());
     }
-    if item.prompt.trim().is_empty() {
+    if !skip_misfired && item.prompt.trim().is_empty() {
         host.events_publish(p,TOPIC_SCHEDULE_FIRED,json!({"schedule_id":item.id,"session_id":item.scope_id,"title":item.title,"due_ms":due,"confirmed":true})).await?;
     }
     Ok(())
+}
+
+const MAX_RETRIES: u32 = 12;
+
+fn delivery_backoff_ms(attempt: u32) -> i64 {
+    (3_000i64 << attempt.min(6)).min(300_000)
 }
 
 async fn deliver(
@@ -293,15 +344,69 @@ async fn deliver(
     now: i64,
 ) -> RuntimeResult<()> {
     let (mut view, metas) = root.view(owners, host, &p.tenant_id).await?;
+    let dead_letter = {
+        let rev = view.revision.as_mut().ok_or_else(stale)?;
+        let Some(entry) = rev.pending.get(id) else {
+            return Err(stale());
+        };
+        if entry.retry_at_ms > now || entry.tenant != p.tenant_id || entry.operation_id != id {
+            return Err(stale());
+        }
+        if entry.attempts >= MAX_RETRIES {
+            rev.pending.remove(id)
+        } else {
+            None
+        }
+    };
+    if let Some(d) = dead_letter {
+        let receipt = json!({
+            "tenant": d.tenant,
+            "schedule_id": d.schedule_id,
+            "session_id": d.session_id,
+            "due_ms": d.due_ms,
+            "operation_id": id,
+            "status": "dead_letter",
+            "attempts": d.attempts,
+        });
+        let snapshot = metas.lock().await;
+        if view
+            .persist(
+                &snapshot,
+                host,
+                &p.tenant_id,
+                Some((id.to_owned(), receipt.to_string())),
+            )
+            .await?
+        {
+            let _ = host
+                .events_publish(
+                    p,
+                    TOPIC_SCHEDULE_FIRED,
+                    json!({
+                        "schedule_id": d.schedule_id,
+                        "session_id": d.session_id,
+                        "title": d.title,
+                        "due_ms": d.due_ms,
+                        "confirmed": false,
+                        "dead_letter": true,
+                        "operation_id": id,
+                    }),
+                )
+                .await;
+        }
+        return Ok(());
+    }
     let d = view
         .revision
         .as_mut()
         .and_then(|rev| rev.pending.get_mut(id))
         .filter(|d| d.retry_at_ms <= now && d.tenant == p.tenant_id && d.operation_id == id)
         .ok_or_else(stale)?;
-    // This short poll lease limits duplicate queries across nodes. Agent CAS,
-    // not lease time or an in-memory “sent” flag, guards the actual effect.
-    d.retry_at_ms = now.saturating_add(3000);
+    // Exponential poll lease limits duplicate queries across nodes and prevents
+    // tight 3s retry storms when a downstream session or model is degraded.
+    let backoff = delivery_backoff_ms(d.attempts);
+    d.attempts = d.attempts.saturating_add(1);
+    d.retry_at_ms = now.saturating_add(backoff);
     let d = d.clone();
     let snapshot = metas.lock().await;
     if !view.persist(&snapshot, host, &p.tenant_id, None).await? {

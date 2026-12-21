@@ -1,9 +1,9 @@
 import { CheckCheck, ChevronRight, CircleAlert, Clock3, Reply, RotateCcw, X } from 'lucide-react';
 
 import { MarkdownBody } from '@agistack/ui-primitives';
-import { useI18n } from '@agistack/plugin-ui-sdk';
 import { inChat, nameFor } from './client';
-import { eventNames, StateLabel, useCopy } from './shared';
+import { eventKey, useBotI18n } from './i18n';
+import { StateLabel } from './shared';
 import { FailureNotice } from './FailureNotice';
 import type { OpenExchange } from './Exchange';
 import type { useTimeline } from './timeline';
@@ -14,43 +14,43 @@ import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { Outbox } from './useOutbox';
 
 export function Older({ timeline }: { timeline: ReturnType<typeof useTimeline> }) {
-  const copy = useCopy();
+  const { bt } = useBotI18n();
   if (timeline.error) return <div className="bot-row bot-history-error" role="alert">
     <span>{timeline.error}</span>
-    <button className="btn sm" onClick={timeline.fetchOlder}>{copy('重试', 'Retry')}</button>
+    <button className="btn sm" onClick={timeline.fetchOlder}>{bt('bot.common.retry')}</button>
   </div>;
   if (!timeline.more) return null;
   return <div className="bot-older"><button className="btn ghost sm" onClick={timeline.fetchOlder} disabled={timeline.loading}>
-    {timeline.loading ? copy('正在加载…', 'Loading…') : copy('查看更早的消息', 'Show earlier messages')}
+    {timeline.loading ? bt('bot.common.loading') : bt('bot.thread.showEarlier')}
   </button></div>;
 }
 
 export function Outgoing({ outbox }: { outbox: Outbox }) {
-  const copy = useCopy();
+  const { bt } = useBotI18n();
   return outbox.items.map(item => {
     const reselect = item.reselect && item.status === 'absent';
     const failed = item.status === 'unsaved' || item.status === 'unknown' || item.status === 'absent';
-    const status = item.status === 'unsaved' ? copy('消息未发送，无法保存到本机。','Not sent. Could not save this message locally.')
-      : item.status === 'unknown' ? copy('投递结果待确认，未重复发送。','Delivery unknown. No duplicate sent.')
-      : reselect && item.reselect === 'acp' ? copy('未查到受理记录。请重选外发文件。','No acknowledgement. Select files again.')
-      : reselect ? copy('未查到受理记录。恢复原文后请重选目录。','No acknowledgement. Restore the text and select the folder again.')
-      : item.status === 'absent' ? copy('未查到受理记录，可以重新发送。','No acknowledgement. You can resend.')
-      : item.status === 'checking' ? copy('正在核对回执…','Checking delivery…') : copy('正在发送…', 'Sending…');
+    const status = item.status === 'unsaved' ? bt('bot.thread.unsaved')
+      : item.status === 'unknown' ? bt('bot.thread.deliveryUnknown')
+      : reselect && item.reselect === 'acp' ? bt('bot.thread.noAckAcp')
+      : reselect ? bt('bot.thread.noAckFolder')
+      : item.status === 'absent' ? bt('bot.thread.noAckResend')
+      : item.status === 'checking' ? bt('bot.thread.checkingDelivery') : bt('bot.thread.sending');
     const sent = item.status === 'delivered';
     const Icon = failed ? CircleAlert : Clock3;
     return <article className="bot-user-line" key={item.message.message_id}>
       <div className="bot-outgoing">
         <div className="bot-bubble">{item.message.text}</div>
         {!sent && item.message.workspace_once && <small className="bot-text">
-          {copy('仅本次只读','Read only for this request')} · {item.message.workspace_once}
+          {bt('bot.conversation.readOnlyForRequest')} · {item.message.workspace_once}
         </small>}
         {!sent && <div className={'bot-row bot-sent' + (failed ? ' failed' : '')} role={failed ? 'alert' : 'status'}>
           <Icon size={12} />
           <span>{status}</span>
           {failed && <>
             <button className="btn sm" disabled={reselect && !!(outbox.draft.text || outbox.draft.reply)} onClick={() => outbox.retry(item)}>
-              <RotateCcw size={12} />{reselect ? copy('恢复原文','Restore text') : item.status === 'unknown' ? copy('核对回执','Check delivery') : copy('重新发送','Retry')}</button>
-            <button className="btn ghost sm icon-only" aria-label={copy('放弃发送', 'Discard message')}
+              <RotateCcw size={12} />{reselect ? bt('bot.thread.restoreText') : item.status === 'unknown' ? bt('bot.thread.checkDelivery') : bt('bot.common.retry')}</button>
+            <button className="btn ghost sm icon-only" aria-label={bt('bot.thread.discardMessage')}
               onClick={() => outbox.discard(item.message.message_id)}><X size={13} /></button>
           </>}
         </div>}
@@ -69,26 +69,25 @@ interface Props {
 }
 
 export function ThreadRow({ event, task, bots, reply, exchange, controls }: Props) {
-  const copy = useCopy();
-  const { locale } = useI18n();
-  const answer = copy('回复这项任务', 'Reply to task');
-  const who = event.from === 'user' ? copy('你', 'You') : nameFor(event.from, bots);
-  const when = new Date(event.created_at).toLocaleTimeString(locale, {hour: '2-digit', minute: '2-digit'});
+  const { bt, locale } = useBotI18n();
+  const answer = bt('bot.thread.replyToTask');
+  const who = event.from === 'user' ? bt('bot.common.you') : nameFor(event.from, bots);
+  const when = new Date(event.created_at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   if (!inChat(event)) {
     if (!task || event.type !== 'task.result') return null;
-    const label = copy('收到 ' + who + ' 的回复', 'Result from ' + who);
+    const label = bt('bot.thread.resultFrom', { who });
     return <button className="bot-receipt bot-row bot-wrap" onClick={e => exchange({
-      taskId:task.task_id, messageId:event.message_id, opener:e.currentTarget,
+      taskId: task.task_id, messageId: event.message_id, opener: e.currentTarget,
     })}>
       <CheckCheck size={14} /><span className="bot-cut">{label}</span>
       <time>{when}</time><ChevronRight size={13} />
     </button>;
   }
-  const [zh, en] = eventNames[event.type];
+  const eventLabel = bt(eventKey(event.type));
   const raw = event.payload.text || event.payload.objective;
   const text = event.type === 'task.progress' &&
     event.payload.progress_code === 'acp_steer_unsupported'
-    ? copy('该 ACP 执行者不支持中途追加，主持 Bot 会在验收时纳入补充要求。', raw)
+    ? bt('bot.thread.acpSteerUnsupported')
     : raw;
   const replyButton = task && task.state !== 'unknown' && task.state !== 'cancelling' &&
     <button className="btn ghost icon-only sm bot-reply-action" onClick={() => reply(task)}
@@ -103,15 +102,15 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
   }
   if (event.type === 'task.delegate' || (event.parent_task_id && event.type === 'message.send')) {
     const to = nameFor(event.to, bots);
-    const view = copy('查看交流', 'View exchange');
-    const sent = copy('已发给 ' + to, 'Sent to ' + to);
+    const view = bt('bot.thread.viewExchange');
+    const sent = bt('bot.thread.sentTo', { to });
     return <button className="bot-transfer bot-row" onClick={e => exchange({
-      taskId:event.task_id, messageId:event.message_id, opener:e.currentTarget,
+      taskId: event.task_id, messageId: event.message_id, opener: e.currentTarget,
     })} aria-label={view + ' · ' + sent}>
       <strong className="bot-cut">{sent}</strong>
       <time>{when}</time>
       {task && (task.state === 'cancelled' || task.state === 'failed') &&
-        <span className="bot-row">{copy('当前','Now')} <StateLabel state={task.state}/></span>}
+        <span className="bot-row">{bt('bot.common.now')} <StateLabel state={task.state} /></span>}
       <span className="bot-transfer-link">{view}</span><ChevronRight size={14} />
     </button>;
   }
@@ -122,10 +121,10 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
       <time>{when}</time>
       {replyButton}
     </div>
-    {cancelling ? <span>{copy('已请求取消，等待确认。', 'Cancellation requested. Awaiting confirmation.')}</span>
+    {cancelling ? <span>{bt('bot.thread.cancelRequested')}</span>
       : event.type === 'task.input_required' && (task?.budget_block || task?.pending_control) ? null
-      : event.type === 'task.failed' && task?.failure ? <FailureNotice compact failure={task.failure} fallback={text || copy(zh,en)} />
-      : <MarkdownBody text={text || copy(zh, en)} allowImages={false} />}
+      : event.type === 'task.failed' && task?.failure ? <FailureNotice compact failure={task.failure} fallback={text || eventLabel} />
+      : <MarkdownBody text={text || eventLabel} allowImages={false} />}
     {controls}
   </article>;
 }

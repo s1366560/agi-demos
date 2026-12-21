@@ -224,6 +224,21 @@ pub enum DeviceTunnelFrame {
         topic: String,
         payload: Value,
     },
+    /// Hybrid Cloud->Device remote tool execution request (F3.2c).
+    ToolInvokeRequest {
+        request_id: String,
+        tool_name: String,
+        #[serde(default)]
+        arguments: Value,
+    },
+    /// Hybrid Device->Cloud remote tool execution response (F3.2c).
+    ToolInvokeResult {
+        request_id: String,
+        ok: bool,
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     TaskCompleted {
         task_id: String,
         final_text: String,

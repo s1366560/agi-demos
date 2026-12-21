@@ -59,6 +59,7 @@ async fn walk_lifecycle(
         shm_size_bytes: None,
         seccomp_profile: None,
         named_volumes: vec![],
+        ..Default::default()
     };
 
     let id = rt.create(&spec).await.expect("create");
@@ -227,6 +228,7 @@ async fn docker_can_pull_configured_image_when_enabled() {
         shm_size_bytes: None,
         seccomp_profile: None,
         named_volumes: vec![],
+        ..Default::default()
     };
     let id = docker.create(&spec).await.expect("create after image pull");
     docker.remove(&id).await.expect("cleanup");
@@ -265,6 +267,7 @@ async fn docker_accepts_runtime_neutral_port_bindings() {
         shm_size_bytes: None,
         seccomp_profile: None,
         named_volumes: vec![],
+        ..Default::default()
     };
 
     let id = docker
@@ -324,6 +327,7 @@ async fn docker_applies_shm_and_preserves_labeled_named_volume() {
             read_only: false,
             labels: volume_labels.clone(),
         }],
+        ..Default::default()
     };
 
     let id = runtime

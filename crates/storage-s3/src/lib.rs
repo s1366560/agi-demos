@@ -1,6 +1,7 @@
 //! S3/MinIO adapter for the [`ObjectStore`] and [`SpillStorePort`](agistack_core::agent::spill::SpillStorePort)
 //! ports — the production Cloud blob & spill storage tier.
 
+pub mod attachment_store;
 pub mod config;
 pub mod prepared_spill_objects;
 pub mod spill_store;
@@ -12,6 +13,7 @@ use aws_sdk_s3::Client;
 
 use agistack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
 
+pub use attachment_store::{S3AttachmentBlobStore, S3AttachmentStore, MAX_S3_ATTACHMENT_BYTES};
 pub use config::{
     validate_bucket_name, validate_endpoint_url, validate_id, validate_key_prefix, S3Config,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_OPERATION_TIMEOUT_MS,

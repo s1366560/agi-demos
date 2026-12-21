@@ -12,6 +12,7 @@ pub use agistack_agent_runtime_contracts::{
 pub const TOPIC_WIRE_SESSION_EVENT: &str = "wire.session_event";
 pub const TOPIC_WIRE_STREAM_FRAME: &str = "wire.stream_frame";
 pub const TOPIC_WIRE_PROJECTION: &str = "wire.projection";
+pub const TOPIC_WIRE_ERROR: &str = "wire.error";
 
 pub const TOPIC_AGENT_CMD_SNAPSHOT: &str = "agent.command.snapshot";
 pub const TOPIC_AGENT_CMD_STEER: &str = "agent.command.steer";
@@ -35,6 +36,7 @@ pub const TOPIC_LLM_REBIND: &str = "llm.model.rebound";
 pub const TOPIC_LLM_TEST: &str = "llm.test";
 pub const TOPIC_SANDBOX_CONFIG_UPDATED: &str = "sandbox.config.updated";
 pub const TOPIC_SANDBOX_PROVIDER_REBOUND: &str = "sandbox.provider.rebound";
+pub const TOPIC_SANDBOX_PROVIDER_DEGRADED: &str = "sandbox.provider.degraded";
 pub const TOPIC_AGENT_EXECUTION_DISPATCH: &str = "agent.execution.dispatch";
 pub const TOPIC_AGENT_EXECUTION_CONTROL: &str = "agent.execution.control";
 

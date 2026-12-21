@@ -23,6 +23,20 @@
   padding: 20px;
 }
 
+.cmdk-layer {
+  padding: 0;
+  border: none;
+  background: transparent;
+  width: min(560px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  overflow: visible;
+}
+
+.cmdk-layer::backdrop {
+  background: var(--bg-backdrop);
+  backdrop-filter: blur(4px);
+}
+
 .cmdk-dialog {
   width: 100%;
   max-width: 560px;

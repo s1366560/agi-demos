@@ -4,6 +4,7 @@ import type { OperationReceipt } from '@agistack/plugin-contracts/generated/Oper
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import { translateLocal } from './locale';
 
 interface Props {
   sessionId: string;
@@ -12,7 +13,8 @@ interface Props {
 }
 
 export function ResumeTurn({sessionId, operationId, routes}: Props) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   const path = '/operations/' + encodeURIComponent(operationId);
   const [receipt, setReceipt] = useState<OperationReceipt>();
   const [busy, setBusy] = useState(false);
@@ -48,23 +50,21 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
     finally { setBusy(false); }
   }
   if (error) return <button className="btn sm" onClick={() => setRefresh(n => n + 1)}>
-    {zh ? '连接中断，重新核对进度' : 'Connection lost. Check progress'}</button>;
-  if (receipt?.status === 'completed') return <p role="status">{zh ? '已完成' : 'Completed'}</p>;
+    {tr('resume.connectionLost')}</button>;
+  if (receipt?.status === 'completed') return <p role="status">{tr('resume.completed')}</p>;
   if (receipt && ['unknown','accepted','running','cancelling'].includes(receipt.status)) {
     return <div role="status">
-      {receipt.status === 'unknown' ? (zh ? '继续执行的结果待核实' : 'Continuation unconfirmed')
-        : (zh ? '正在继续执行' : 'Resuming')}
-      <button className="btn sm" onClick={() => setRefresh(n => n + 1)}>{zh ? '核对进度' : 'Check progress'}</button>
+      {receipt.status === 'unknown' ? tr('resume.continuationUnconfirmed') : tr('resume.resuming')}
+      <button className="btn sm" onClick={() => setRefresh(n => n + 1)}>{tr('resume.checkProgress')}</button>
     </div>;
   }
   if (!receipt || receipt.operation_id !== operationId || receipt.status !== 'failed' ||
       !receipt.failure?.actions.includes('resume')) return null;
   const partial = receipt.failure.code === 'PARTIAL_RESPONSE';
   return <div role="status" className="turn-terminal-notice warn">
-    {partial ? (zh ? '回复中断，已保留可见内容。' : 'Response interrupted. Visible text was preserved.')
-      : (zh ? '已保存断点' : 'Checkpoint saved')} · {receipt.failure.code}
+    {partial ? tr('resume.partialInterrupted') : tr('resume.checkpointSaved')} · {receipt.failure.code}
     <button type="button" className="btn sm" disabled={busy} onClick={() => void resume()}>
-      {partial ? (zh ? '确认重新生成' : 'Confirm regeneration') : (zh ? '继续' : 'Continue')}
+      {partial ? tr('resume.confirmRegeneration') : tr('resume.continue')}
     </button>
   </div>;
 }
@@ -72,7 +72,8 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
 export function TurnProgress({events, turn, status, sessionId, operationId, routes}: Omit<Props,'operationId'> & {
   events: readonly SessionEventDto[]; turn:number; status:string; operationId?:string;
 }) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i].payload;
     if (status === 'running' && (e.type === 'assistant_message' || e.type === 'step_end')) break;
@@ -86,11 +87,11 @@ export function TurnProgress({events, turn, status, sessionId, operationId, rout
     }
     if (status === 'running' && e.data.event_type === 'model.retry.v1' &&
         'attempt' in data && typeof data.attempt === 'number' && 'code' in data && typeof data.code === 'string') {
-      return <p role="status">{zh ? '模型重试' : 'Model retry'} · {data.attempt}/6 · {data.code}</p>;
+      return <p role="status">{tr('resume.modelRetry')} · {data.attempt}/6 · {data.code}</p>;
     }
     if (status === 'awaiting_human' && e.data.event_type === 'supervisor.review.v1' && 'decision' in data) {
-      if (data.decision === 'unavailable') return <p>{zh ? '无法评估执行进度，已暂停。' : 'Review unavailable. Progress saved.'}</p>;
-      if (data.decision === 'paused') return <p>{zh ? '调整后仍无进展，请补充指令。' : 'No progress after adjustment. Add instructions.'}</p>;
+      if (data.decision === 'unavailable') return <p>{tr('resume.supervisorUnavailable')}</p>;
+      if (data.decision === 'paused') return <p>{tr('resume.supervisorPaused')}</p>;
     }
   }
   return status === 'failed' && operationId

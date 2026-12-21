@@ -91,7 +91,9 @@ impl SubagentRunnerPort for WeakHarnessSubagentRunner {
             .runtime
             .upgrade()
             .ok_or_else(|| CoreError::Tool("harness runtime dropped".into()))?;
-        Ok(rt.list_subagents_for_tenant(parent_session_id, self.expected_tenant.as_deref()))
+        Ok(rt
+            .list_subagents_for_tenant_durable(parent_session_id, self.expected_tenant.as_deref())
+            .await)
     }
 
     async fn cancel_child(&self, parent_session_id: &str, target: &str) -> CoreResult<Vec<String>> {

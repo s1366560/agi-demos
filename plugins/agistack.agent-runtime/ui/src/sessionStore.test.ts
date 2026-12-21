@@ -550,4 +550,73 @@ describe('sessionStore', () => {
     expect(merged.map((e) => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(merged[5].text).toBe('live-5');
   });
+
+  it('retains background session error frames and tracks awaiting_approval status per session', () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('s-active');
+
+    store.ingestWireFrame({
+      wire: 'error',
+      session_id: 's-bg',
+      message: 'Provider quota exhausted',
+    });
+
+    expect(useSessionStore.getState().errorsBySession['s-bg']).toBe('Provider quota exhausted');
+    expect(useSessionStore.getState().sessionStatusById['s-bg']).toBe('error');
+    expect(useSessionStore.getState().lastError).toBeNull();
+
+    // Switching to the background session surfaces its retained error.
+    store.setActiveSession('s-bg');
+    expect(useSessionStore.getState().lastError).toBe('Provider quota exhausted');
+
+    store.setApprovals('s-hitl', [
+      {
+        call_id: 'c-1',
+        session_id: 's-hitl',
+        tool_name: 'bash',
+        kind: 'tool_approval',
+        reason: 'Confirm command',
+        raw_arguments: '{"command":"rm -rf tmp"}',
+        options: [],
+        created_at_ms: 1000,
+      },
+    ]);
+    expect(useSessionStore.getState().sessionStatusById['s-hitl']).toBe('awaiting_approval');
+  });
+
+  it('evicts oldest idle cached sessions beyond MAX_CACHED_SESSIONS while keeping active and streaming sessions', () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('s-0');
+
+    const makeSnap = (sid: string): SessionSnapshotDto => ({
+      session_id: sid,
+      event_count: 1,
+      plugin_projections: {},
+      active_surface_count: 0,
+      current_turn: 1,
+      total_usage: { prompt_tokens: 1, completion_tokens: 1, cached_tokens: 0, cache_write_tokens: 0 },
+      tool_cards: [],
+      team_tasks: [],
+      pending_inbox_next_turn: 0,
+      pending_inbox_next_step: 0,
+      pending_hitl_calls: [],
+      last_turn_end_reason: 'completed',
+    });
+
+    for (let i = 0; i < 30; i += 1) {
+      const sid = `s-${i}`;
+      store.hydrateSession(
+        sid,
+        [{ seq: 0, timestamp_ms: i, event_type: 'turn_start', text: null, payload: { type: 'turn_start', data: { turn: 1 } } }],
+        makeSnap(sid),
+      );
+    }
+
+    const state = useSessionStore.getState();
+    expect(state.cachedSessionOrder.length).toBeLessThanOrEqual(24);
+    expect(state.eventsBySession['s-0']).toBeDefined();
+    expect(state.eventsBySession['s-1']).toBeUndefined();
+    expect(state.eventsBySession['s-29']).toBeDefined();
+    expect(state.sessions).toContain('s-1');
+  });
 });

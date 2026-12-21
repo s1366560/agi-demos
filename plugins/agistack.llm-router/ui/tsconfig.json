@@ -15,7 +15,11 @@
     "noFallthroughCasesInSwitch": true,
     "isolatedModules": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@agistack/ui-primitives": ["../../../packages/ui-primitives/src/index.ts"]
+    }
   },
   "include": [
     "src"

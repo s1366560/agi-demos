@@ -418,3 +418,243 @@ async fn cloud_rbac_blocks_events_publish_member_demotion_owner_wildcard_and_ws_
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&desktop_dir);
 }
+
+#[tokio::test]
+async fn cloud_member_and_viewer_are_denied_admin_catalogs_and_tenant_logs() {
+    use agistack_runtime::{EventEnvelope, PrincipalContext};
+
+    let dir = std::env::temp_dir().join(format!("agistack-rbac-cat-{}", uuid::Uuid::new_v4()));
+    let kernel = HostKernel::new("cloud");
+    let pm = PluginManager::new("cloud", &dir, kernel.clone(), Arc::new(NoopWasmJsExecutor));
+    let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+
+    let acme = identity.ensure_tenant("acme-cat", "Acme Cat").unwrap();
+    let beta = identity.ensure_tenant("beta-cat", "Beta Cat").unwrap();
+
+    let (owner_u, _) = identity
+        .create_user(
+            "own@acme.cat",
+            "Own",
+            "Passw0rd!123",
+            &acme.id,
+            TenantRole::Owner,
+        )
+        .unwrap();
+    let (admin_u, _) = identity
+        .create_user(
+            "adm@acme.cat",
+            "Adm",
+            "Passw0rd!123",
+            &acme.id,
+            TenantRole::Admin,
+        )
+        .unwrap();
+    let (member_u, _) = identity
+        .create_user(
+            "mem@acme.cat",
+            "Mem",
+            "Passw0rd!123",
+            &acme.id,
+            TenantRole::Member,
+        )
+        .unwrap();
+    let (viewer_u, _) = identity
+        .create_user(
+            "vwr@acme.cat",
+            "Vwr",
+            "Passw0rd!123",
+            &acme.id,
+            TenantRole::Viewer,
+        )
+        .unwrap();
+    let (sa_u, _) = identity
+        .create_user(
+            "sa@plat.cat",
+            "SA",
+            "Passw0rd!123",
+            &acme.id,
+            TenantRole::Superadmin,
+        )
+        .unwrap();
+
+    let (_, owner_key) = identity
+        .mint_tenant_api_key(&acme.id, &owner_u.id, "own-k", TenantRole::Owner)
+        .unwrap();
+    let (_, admin_key) = identity
+        .mint_tenant_api_key(&acme.id, &admin_u.id, "adm-k", TenantRole::Admin)
+        .unwrap();
+    let (_, member_key) = identity
+        .mint_tenant_api_key(&acme.id, &member_u.id, "mem-k", TenantRole::Member)
+        .unwrap();
+    let (_, viewer_key) = identity
+        .mint_tenant_api_key(&acme.id, &viewer_u.id, "vwr-k", TenantRole::Viewer)
+        .unwrap();
+    let (_, sa_key) = identity
+        .mint_tenant_api_key(&acme.id, &sa_u.id, "sa-k", TenantRole::Superadmin)
+        .unwrap();
+
+    // Seed tenant-specific security audit entries (plus >20 beta entries to prove filter-before-limit).
+    kernel
+        .permissions()
+        .record_audit("plug.a", &acme.id, "cap:a", true, "acme-entry");
+    for i in 0..25 {
+        kernel.permissions().record_audit(
+            "plug.b",
+            &beta.id,
+            "cap:b",
+            true,
+            &format!("beta-entry-{i}"),
+        );
+    }
+
+    // Seed tenant-specific event log entries.
+    let mut acme_p = PrincipalContext::system();
+    acme_p.tenant_id = acme.id.clone();
+    let mut beta_p = PrincipalContext::system();
+    beta_p.tenant_id = beta.id.clone();
+    kernel
+        .events()
+        .publish(EventEnvelope::new(
+            "acme.audit.ev",
+            "demo",
+            &acme_p,
+            json!({"t": "acme"}),
+        ))
+        .await;
+    kernel
+        .events()
+        .publish(EventEnvelope::new(
+            "beta.audit.ev",
+            "demo",
+            &beta_p,
+            json!({"t": "beta"}),
+        ))
+        .await;
+
+    let state = ApiState::new("cloud", kernel.clone(), pm, identity).with_require_auth(true);
+    let app = build_router(state, None);
+
+    let send = |key: &str, uri: &str| {
+        let app = app.clone();
+        let key = key.to_string();
+        let uri = uri.to_string();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(&uri)
+                        .header("x-api-key", key)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            (status, json)
+        }
+    };
+
+    let blocked_routes = [
+        "/api/v1/permissions/catalog",
+        "/api/v1/permissions/audit",
+        "/api/v1/events/catalog",
+        "/api/v1/events/log",
+        "/api/v1/routes",
+        "/api/v1/events/stream?topics=*",
+    ];
+
+    for (label, key) in [
+        ("member", member_key.plaintext_once.as_str()),
+        ("viewer", viewer_key.plaintext_once.as_str()),
+    ] {
+        for uri in blocked_routes {
+            let (st, _) = send(key, uri).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{label} must get 403 on {uri}");
+        }
+    }
+
+    let (st, member_ui) = send(&member_key.plaintext_once, "/api/v1/ui/assembly").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(member_ui["host_access"]["can_inspect_events"], false);
+    assert_eq!(member_ui["host_access"]["can_inspect_routes"], false);
+
+    let admin_catalog_routes = [
+        "/api/v1/permissions/catalog",
+        "/api/v1/permissions/audit?limit=10",
+        "/api/v1/events/catalog",
+        "/api/v1/events/log?limit=10",
+        "/api/v1/routes",
+    ];
+    for (label, key, tenant_scoped) in [
+        ("owner", owner_key.plaintext_once.as_str(), true),
+        ("admin", admin_key.plaintext_once.as_str(), true),
+        ("superadmin", sa_key.plaintext_once.as_str(), false),
+    ] {
+        for uri in admin_catalog_routes {
+            let (st, body) = send(key, uri).await;
+            assert_eq!(st, StatusCode::OK, "{label} must get 200 on {uri}");
+            if tenant_scoped && uri.starts_with("/api/v1/permissions/audit") {
+                let rows = body.as_array().unwrap();
+                assert!(
+                    rows.iter().any(|r| r["reason"] == "acme-entry"),
+                    "{label} audit query must not be crowded out by beta entries"
+                );
+                assert!(rows.iter().all(|r| r["tenant_id"] == acme.id));
+            }
+            if tenant_scoped && uri.starts_with("/api/v1/events/log") {
+                let rows = body.as_array().unwrap();
+                assert!(rows.iter().any(|r| r["topic"] == "acme.audit.ev"));
+                assert!(rows.iter().all(|r| r["tenant_id"] != beta.id));
+            }
+        }
+    }
+
+    // Desktop local_ipc keeps 200 on all 5 catalog/log endpoints.
+    let desktop_dir =
+        std::env::temp_dir().join(format!("agistack-desktop-cat-{}", uuid::Uuid::new_v4()));
+    let desktop_kernel = HostKernel::new("desktop");
+    let desktop_pm = PluginManager::new(
+        "desktop",
+        &desktop_dir,
+        desktop_kernel.clone(),
+        Arc::new(NoopWasmJsExecutor),
+    );
+    let desktop_identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+    let desktop_state = ApiState::new(
+        "desktop",
+        desktop_kernel.clone(),
+        desktop_pm,
+        desktop_identity,
+    )
+    .with_ipc_secret("desktop-cat-secret");
+    let desktop_app = build_router(desktop_state, None);
+    for uri in admin_catalog_routes {
+        let resp = desktop_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("x-agistack-ipc-secret", "desktop-cat-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "desktop local_ipc must get 200 on {uri}"
+        );
+    }
+
+    kernel.dispose().await;
+    desktop_kernel.dispose().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&desktop_dir);
+}

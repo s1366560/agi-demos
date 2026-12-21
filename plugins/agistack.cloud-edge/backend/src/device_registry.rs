@@ -9,6 +9,7 @@ use agistack_cloud_edge_contracts::{
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::json;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 pub const TOPIC_DEVICE_CHANGED: &str = "cloud_edge.device.changed";
 
@@ -40,6 +41,7 @@ impl DeviceKey {
 pub(crate) struct LiveTunnel {
     pub connection_id: String,
     pub tx: mpsc::Sender<DeviceTunnelFrame>,
+    pub close_token: CancellationToken,
 }
 
 /// Manages durable user devices + live reverse-tunnel channels.
@@ -75,6 +77,7 @@ impl DeviceRegistry {
         info: TunnelDeviceInfo,
         connection_id: String,
         tx: mpsc::Sender<DeviceTunnelFrame>,
+        close_token: CancellationToken,
     ) -> RuntimeResult<UserDeviceDto> {
         let now = now_ms();
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, &info.device_id);
@@ -97,8 +100,20 @@ impl DeviceRegistry {
         if let Ok(mut guard) = self.devices.write() {
             guard.insert(key.clone(), dto.clone());
         }
-        if let Ok(mut guard) = self.tunnels.write() {
-            guard.insert(key.clone(), LiveTunnel { connection_id, tx });
+        let replaced = self.tunnels.write().ok().and_then(|mut guard| {
+            guard.insert(
+                key.clone(),
+                LiveTunnel {
+                    connection_id: connection_id.clone(),
+                    tx,
+                    close_token,
+                },
+            )
+        });
+        if let Some(prev) = replaced {
+            if prev.connection_id != connection_id {
+                prev.close_token.cancel();
+            }
         }
         self.persist_device(&key, &dto).await;
         self.publish_device_changed(principal, &dto).await;
@@ -177,22 +192,22 @@ impl DeviceRegistry {
         connection_id: &str,
     ) {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        let removed_current = if let Ok(mut guard) = self.tunnels.write() {
+        let removed_live = if let Ok(mut guard) = self.tunnels.write() {
             if guard
                 .get(&key)
                 .is_some_and(|t| t.connection_id == connection_id)
             {
-                guard.remove(&key);
-                true
+                guard.remove(&key)
             } else {
-                false
+                None
             }
         } else {
-            false
+            None
         };
-        if !removed_current {
+        let Some(live) = removed_live else {
             return;
-        }
+        };
+        live.close_token.cancel();
         let updated = if let Ok(mut guard) = self.devices.write() {
             guard.get_mut(&key).map(|dev| {
                 dev.status = DeviceStatus::Offline;
@@ -215,8 +230,9 @@ impl DeviceRegistry {
         device_id: &str,
     ) -> RuntimeResult<bool> {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        if let Ok(mut tunnels) = self.tunnels.write() {
-            tunnels.remove(&key);
+        let evicted = self.tunnels.write().ok().and_then(|mut t| t.remove(&key));
+        if let Some(live) = evicted {
+            live.close_token.cancel();
         }
         let existed_mem = self
             .devices
@@ -229,6 +245,17 @@ impl DeviceRegistry {
             .storage_delete(&principal.tenant_id, &key.storage_key())
             .await
             .unwrap_or(false);
+        let _ = self
+            .host
+            .events_publish(
+                principal,
+                TOPIC_DEVICE_CHANGED,
+                json!({
+                    "action": "forgotten",
+                    "device_id": device_id,
+                }),
+            )
+            .await;
         Ok(existed_mem || existed_kv)
     }
 
@@ -270,7 +297,9 @@ impl DeviceRegistry {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
         self.tunnels.read().is_ok_and(|t| {
             t.get(&key).is_some_and(|live| {
-                !live.tx.is_closed() && connection.is_none_or(|c| c == live.connection_id)
+                !live.tx.is_closed()
+                    && !live.close_token.is_cancelled()
+                    && connection.is_none_or(|c| c == live.connection_id)
             })
         })
     }
@@ -287,6 +316,7 @@ impl DeviceRegistry {
             .read()
             .map_err(|_| RuntimeError::Other("tunnel registry lock poisoned".into()))?
             .get(&key)
+            .filter(|t| !t.close_token.is_cancelled() && !t.tx.is_closed())
             .map(|t| t.tx.clone())
             .ok_or_else(|| {
                 RuntimeError::Other(format!(
@@ -318,23 +348,61 @@ impl DeviceRegistry {
             })
             .unwrap_or_default();
 
-        if let Ok(mut tunnels) = self.tunnels.write() {
-            for (k, _) in &stale_keys {
-                tunnels.remove(k);
-            }
+        let evicted_tunnels: Vec<LiveTunnel> = self
+            .tunnels
+            .write()
+            .ok()
+            .map(|mut tunnels| {
+                stale_keys
+                    .iter()
+                    .filter_map(|(k, _)| tunnels.remove(k))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for live in evicted_tunnels {
+            live.close_token.cancel();
         }
         for (k, dto) in &stale_keys {
             self.persist_device(k, dto).await;
-            let _ = self
-                .host
-                .events_publish(
-                    &PrincipalContext::system(),
-                    TOPIC_DEVICE_CHANGED,
-                    json!({ "device": dto }),
-                )
-                .await;
+            let scoped_principal = PrincipalContext {
+                tenant_id: k.tenant_id.clone(),
+                user_id: k.user_id.clone(),
+                email: String::new(),
+                role: "member".to_string(),
+                permissions: Default::default(),
+                auth_method: "device_reaper".to_string(),
+            };
+            self.publish_device_changed(&scoped_principal, dto).await;
         }
         stale_keys.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_last_seen_for_test(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+        ts_ms: u64,
+    ) {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        if let Ok(mut guard) = self.devices.write() {
+            if let Some(dev) = guard.get_mut(&key) {
+                dev.last_seen_at_ms = ts_ms;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_id_for_test(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+    ) -> Option<String> {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        self.tunnels
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).map(|t| t.connection_id.clone()))
     }
 
     async fn persist_device(&self, key: &DeviceKey, dto: &UserDeviceDto) {

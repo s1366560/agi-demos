@@ -220,12 +220,23 @@ fn verify_envelope(files: Files, trusted_keys: Option<&Path>) -> Result<Verified
     if &canonical(&document)? != raw || document["artifact_hashes"] != payload_hashes(&files) {
         return Err("non-canonical manifest or invalid package payload hashes".into());
     }
-    semver::Version::parse(
+    let sdk_ver = semver::Version::parse(
         document["sdk_api_version"]
             .as_str()
             .ok_or("missing sdk_api_version")?,
     )
     .map_err(err)?;
+    let host_ver = semver::Version::parse(crate::AGISTACK_PLUGIN_API_VERSION).map_err(err)?;
+    let compatible_sdk = if host_ver.major > 0 {
+        sdk_ver.major == host_ver.major && sdk_ver.minor <= host_ver.minor
+    } else {
+        sdk_ver.major == 0 && sdk_ver.minor == host_ver.minor
+    };
+    if !compatible_sdk {
+        return Err(format!(
+            "incompatible sdk_api_version '{sdk_ver}' for host API '{host_ver}'"
+        ));
+    }
     let manifest: PluginManifestV2 = serde_json::from_value(document).map_err(err)?;
     validate_manifest(&manifest, &files)?;
     let (signer_key_id, trusted) = signature::check(&files, trusted_keys)?;

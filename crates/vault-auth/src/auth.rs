@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::secrets::{generate_api_key, generate_urlsafe_token, sha256_hex, API_KEY_PREFIX};
+use crate::secrets::{
+    generate_api_key, generate_device_token, generate_urlsafe_token, sha256_hex, API_KEY_PREFIX,
+    DEVICE_TOKEN_PREFIX,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -169,6 +172,29 @@ pub fn verify_api_key_hash(raw_key: &str, expected_sha256_hex: &str) -> bool {
         return false;
     }
     let actual = sha256_hex(raw_key.as_bytes());
+    constant_time_eq(actual.as_bytes(), expected_sha256_hex.as_bytes())
+}
+
+/// Mint a new revocable `as_dev_` device token returning its one-time plaintext, prefix, and SHA-256 hash.
+pub fn mint_device_token() -> MintedApiKey {
+    let plaintext_once = generate_device_token();
+    let key_prefix = plaintext_once
+        .chars()
+        .take(DEVICE_TOKEN_PREFIX.len() + 8)
+        .collect();
+    let key_hash = sha256_hex(plaintext_once.as_bytes());
+    MintedApiKey {
+        plaintext_once,
+        key_prefix,
+        key_hash,
+    }
+}
+
+pub fn verify_device_token_hash(raw_token: &str, expected_sha256_hex: &str) -> bool {
+    if !raw_token.starts_with(DEVICE_TOKEN_PREFIX) {
+        return false;
+    }
+    let actual = sha256_hex(raw_token.as_bytes());
     constant_time_eq(actual.as_bytes(), expected_sha256_hex.as_bytes())
 }
 

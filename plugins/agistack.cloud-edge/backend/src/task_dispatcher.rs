@@ -59,6 +59,74 @@ pub(crate) fn terminal(s: &DispatchedTaskStatus) -> bool {
     )
 }
 
+fn is_waiting_approval_wire_frame(topic: &str, payload: &Value) -> bool {
+    if topic == "wire.projection" {
+        let target = payload.get("snapshot").unwrap_or(payload);
+        let has_hitl = target
+            .get("pending_hitl_calls")
+            .or_else(|| target.get("pending_approvals"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let awaiting = target
+            .get("last_turn_end_reason")
+            .or_else(|| target.get("status"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s == "awaiting_human" || s == "awaiting_approval");
+        return has_hitl || awaiting;
+    }
+    if topic == "wire.session_event" {
+        let event = payload.get("event").unwrap_or(payload);
+        let inner = event.get("payload").unwrap_or(event);
+        let reason = payload
+            .get("reason")
+            .or_else(|| event.get("reason"))
+            .or_else(|| inner.get("reason"))
+            .or_else(|| inner.get("data").and_then(|d| d.get("reason")))
+            .and_then(Value::as_str);
+        if matches!(reason, Some("awaiting_human" | "awaiting_approval")) {
+            return true;
+        }
+        let kind = payload
+            .get("kind")
+            .or_else(|| payload.get("type"))
+            .or_else(|| event.get("kind"))
+            .or_else(|| event.get("event_type"))
+            .or_else(|| inner.get("type"))
+            .and_then(Value::as_str);
+        return matches!(
+            kind,
+            Some("approval_requested" | "hitl_requested" | "human_approval_requested")
+        );
+    }
+    false
+}
+
+fn is_resumed_running_wire_frame(topic: &str, payload: &Value) -> bool {
+    if topic == "wire.stream_frame" {
+        return true;
+    }
+    if topic == "wire.projection" {
+        let target = payload.get("snapshot").unwrap_or(payload);
+        let awaiting = target
+            .get("last_turn_end_reason")
+            .or_else(|| target.get("status"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s == "awaiting_human" || s == "awaiting_approval");
+        let empty_hitl = !awaiting
+            && target
+                .get("pending_hitl_calls")
+                .or_else(|| target.get("pending_approvals"))
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty);
+        let running = target
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s == "running" || s == "streaming");
+        return empty_hitl || running;
+    }
+    false
+}
+
 fn compute_idempotency_key(tenant: &str, user: &str, req: &DispatchTaskRequest) -> String {
     if let Some(explicit) = req
         .idempotency_key
@@ -314,6 +382,7 @@ impl TaskDispatcher {
         frame: &DeviceTunnelFrame,
     ) -> RuntimeResult<()> {
         let (DeviceTunnelFrame::TaskAck { task_id, .. }
+        | DeviceTunnelFrame::TaskWireFrame { task_id, .. }
         | DeviceTunnelFrame::TaskCompleted { task_id, .. }
         | DeviceTunnelFrame::TaskFailed { task_id, .. }) = frame
         else {
@@ -334,6 +403,20 @@ impl TaskDispatcher {
                 } if t.remote_session_id.is_none() && !remote_session_id.trim().is_empty() => {
                     t.remote_session_id = Some(remote_session_id.clone());
                     t.status = DispatchedTaskStatus::Running;
+                }
+                DeviceTunnelFrame::TaskWireFrame { topic, payload, .. } => {
+                    if is_waiting_approval_wire_frame(topic, payload) {
+                        if t.status == DispatchedTaskStatus::WaitingApproval {
+                            return Ok(None);
+                        }
+                        t.status = DispatchedTaskStatus::WaitingApproval;
+                    } else if t.status == DispatchedTaskStatus::WaitingApproval
+                        && is_resumed_running_wire_frame(topic, payload)
+                    {
+                        t.status = DispatchedTaskStatus::Running;
+                    } else {
+                        return Ok(None);
+                    }
                 }
                 DeviceTunnelFrame::TaskCompleted { final_text, .. } => {
                     t.status = DispatchedTaskStatus::Completed;
@@ -548,3 +631,53 @@ impl TaskDispatcher {
 }
 
 pub(crate) type SharedTaskDispatcher = Arc<TaskDispatcher>;
+
+#[cfg(test)]
+mod wire_frame_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_projection_and_session_event_trigger_waiting_approval() {
+        let proj = json!({
+            "wire": "projection",
+            "session_id": "remote-s1",
+            "snapshot": {
+                "pending_hitl_calls": ["call_edge_1"],
+                "last_turn_end_reason": "awaiting_human"
+            }
+        });
+        assert!(is_waiting_approval_wire_frame("wire.projection", &proj));
+        assert!(!is_resumed_running_wire_frame("wire.projection", &proj));
+
+        let ev = json!({
+            "wire": "session_event",
+            "session_id": "remote-s1",
+            "event": {
+                "event_type": "turn_end",
+                "payload": {
+                    "type": "turn_end",
+                    "data": { "turn": 1, "reason": "awaiting_human" }
+                }
+            }
+        });
+        assert!(is_waiting_approval_wire_frame("wire.session_event", &ev));
+    }
+
+    #[test]
+    fn cleared_projection_and_stream_frame_resume_running() {
+        let cleared = json!({
+            "wire": "projection",
+            "session_id": "remote-s1",
+            "snapshot": {
+                "pending_hitl_calls": [],
+                "last_turn_end_reason": "completed"
+            }
+        });
+        assert!(!is_waiting_approval_wire_frame("wire.projection", &cleared));
+        assert!(is_resumed_running_wire_frame("wire.projection", &cleared));
+        assert!(is_resumed_running_wire_frame(
+            "wire.stream_frame",
+            &json!({"wire": "stream_frame"})
+        ));
+    }
+}

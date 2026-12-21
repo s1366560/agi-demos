@@ -139,3 +139,38 @@ it('resumes only the returned run without submitting a new input', async () => {
   expect(await screen.findByText('[completed]')).toBeInTheDocument();
   expect(requests[1]).toEqual({ session_id: 'sid', resume_run_id: 'wf-1' });
 });
+
+it('loads workflow run history via GET /runs and cancels active runs via POST /runs/{id}/cancel', async () => {
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/runs?') && (!init?.method || init.method === 'GET')) {
+      return [
+        {
+          run_id: 'run-hist-1',
+          workflow_id: 'wf',
+          session_id: 'sid',
+          status: 'awaiting_approval',
+          steps: [],
+        },
+      ];
+    }
+    if (path === '/runs/run-hist-1/cancel' && init?.method === 'POST') {
+      return {
+        run_id: 'run-hist-1',
+        workflow_id: 'wf',
+        session_id: 'sid',
+        status: 'cancelled',
+        steps: [],
+      };
+    }
+    return [];
+  });
+  const scope = createTestUiSdk('agistack.workflows', { fetch, scope: { sessionId: 'sid' } });
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Load history' }));
+  expect(await screen.findByText(/run-hist-1/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
+  expect(await screen.findByText('cancelled')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith('/runs/run-hist-1/cancel', { method: 'POST' });
+});

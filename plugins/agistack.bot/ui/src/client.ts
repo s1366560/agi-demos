@@ -1,4 +1,5 @@
-import { checkpointHints } from './budget';
+import { checkpointHintKeys } from './budget';
+import { lookupBotMessage } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useRecoveryStore } from './recovery';
@@ -98,26 +99,23 @@ export function statusOf(e: unknown) {
   return e && typeof e === 'object' && 'status' in e && typeof e.status === 'number' ? e.status : 0;
 }
 
-function copy(zh: string, en: string) {
-  return document.documentElement.lang === 'zh-CN' ? zh : en;
-}
-
 export function errorText(e: unknown) {
+  const locale = typeof document !== 'undefined' && document.documentElement.lang
+    ? document.documentElement.lang : 'en';
   const code = (e as { failure?: FailureInfo } | null)?.failure?.code;
-  if (code && Object.hasOwn(checkpointHints,code)) {
-    const [zh,en] = checkpointHints[code as keyof typeof checkpointHints];
-    return copy(zh,en);
+  if (code && Object.hasOwn(checkpointHintKeys, code)) {
+    return lookupBotMessage(locale, checkpointHintKeys[code as keyof typeof checkpointHintKeys]);
   }
   if (code === 'MEMORY_FULL') {
-    return copy('私人记忆容量不足，未保存。请缩短内容或先移除旧条目。', 'Memory is full. Shorten the note or remove an older entry before saving.');
+    return lookupBotMessage(locale, 'bot.error.memoryFull');
   }
   switch (statusOf(e)) {
-    case 400: return copy('请求未被接受，请核对输入和当前状态。','Request rejected. Check your input and the current state.');
-    case 401: return copy('请重新登录。','Sign in again to continue.');
-    case 403: return copy('没有访问权限，请检查授权。','Access denied. Check your permissions.');
-    case 409: return copy('内容已更改，请刷新并核对后重试。','The item changed. Refresh and review it before trying again.');
-    case 429: return copy('请求过于频繁，请稍后重试。','Too many requests. Please wait before trying again.');
-    default: return copy('操作失败，请检查连接与设置。','Operation failed. Check your connection and settings.');
+    case 400: return lookupBotMessage(locale, 'bot.error.badRequest');
+    case 401: return lookupBotMessage(locale, 'bot.error.unauthorized');
+    case 403: return lookupBotMessage(locale, 'bot.error.forbidden');
+    case 409: return lookupBotMessage(locale, 'bot.error.conflict');
+    case 429: return lookupBotMessage(locale, 'bot.error.rateLimited');
+    default: return lookupBotMessage(locale, 'bot.error.generic');
   }
 }
 
@@ -359,33 +357,33 @@ export function useBotClient(sdk: PluginUiSdk) {
           const receipt = await operation(op.id);
           if (!active) return;
           if (receipt.status !== 'not_found') void refresh();
-          else setError(copy('未收到操作回执，请核对任务状态。','Control not acknowledged. Check task status.'));
+          else setError(lookupBotMessage(sdk.scope.getSnapshot().locale, 'bot.error.controlNotAck'));
           await controlStore.forget(op.id);
         } catch { /* Never repost a decision after reconnect. */ }
       }
     });
-    return () => { active=false; };
-  }, [controlStore, operation, refresh, reconnected]);
+    return () => { active = false; };
+  }, [controlStore, operation, refresh, reconnected, sdk]);
 
   const control = useCallback(async (request: BotControl) => {
     const read = request.action === 'read';
     const id = read ? undefined : request.operation_id ?? crypto.randomUUID();
     if (id) {
       setError('');
-      if (!await controlStore.remember({kind:'control', id})) return false;
+      if (!await controlStore.remember({ kind: 'control', id })) return false;
     }
     try {
-      await post('/control', { ...request, operation_id:id });
+      await post('/control', { ...request, operation_id: id });
       if (id) await controlStore.forget(id);
       return true;
     } catch (e) {
-      if (id && ![400,401,403,409].includes(statusOf(e))) {
+      if (id && ![400, 401, 403, 409].includes(statusOf(e))) {
         try {
           const receipt = await operation(id);
           await controlStore.forget(id);
           if (receipt.status !== 'not_found') { void refresh(); return true; }
         } catch {
-          setError(copy('未收到操作回执，请核对任务状态。','No receipt. Check task status before continuing.'));
+          setError(lookupBotMessage(sdk.scope.getSnapshot().locale, 'bot.error.noReceipt'));
           return false;
         }
       }
@@ -396,7 +394,7 @@ export function useBotClient(sdk: PluginUiSdk) {
       }
       return false;
     }
-  }, [post, operation, refresh, controlStore]);
+  }, [post, operation, refresh, controlStore, sdk]);
 
   const page = useCallback((query: string, before?: number, signal?: AbortSignal) => {
     const path = query + (before == null ? '' : '&before=' + before);

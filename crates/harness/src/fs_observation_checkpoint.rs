@@ -25,7 +25,7 @@ fn required_turns(log: &SessionLog, turn: u32) -> CoreResult<BTreeSet<u32>> {
         else {
             continue;
         };
-        if plugin_id != "agistack.agent-runtime"
+        if plugin_id != agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID
             || event_type != "operation.bound.v1"
             || payload["parent"].is_null()
         {

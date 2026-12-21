@@ -86,7 +86,7 @@ auth = "required"
 description = "Inspect LSP MCP sidecar connection status"
 
 [settings]
-placement = "plugin"
+placement = "settings"
 scope = "tenant"
 category = "workspace"
 secret_fields = []

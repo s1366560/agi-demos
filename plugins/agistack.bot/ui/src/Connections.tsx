@@ -1,7 +1,7 @@
 import { AcpAccess, permits } from './AcpAccess';
 import { isMcp } from './Permissions';
 import { nameFor } from './client';
-import { useCopy } from './shared';
+import { useBotI18n } from './i18n';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotCapabilities } from '@agistack/bot-contracts/generated/BotCapabilities';
@@ -19,8 +19,8 @@ function toggle(list: string[], id: string) {
   return list.includes(id) ? list.filter(s => s !== id) : [...list, id];
 }
 
-export function Connections({value, patch, catalog, bots, suggested, moved}: Props) {
-  const copy = useCopy();
+export function Connections({ value, patch, catalog, bots, suggested, moved }: Props) {
+  const { bt } = useBotI18n();
   const available = new Set([
     ...bots.filter(b => !b.disabled && !b.archived && b.id !== value.id).map(b => 'bot:' + b.id),
     ...catalog?.targets ?? [],
@@ -35,66 +35,60 @@ export function Connections({value, patch, catalog, bots, suggested, moved}: Pro
     else servers.set(server, [tool]);
   }
   const automatic = value.preapproved.filter(isMcp);
-  const terminal = !moved && permits(value,'bash');
-  const offline = copy('（离线）', ' (offline)');
-  const unlisted = copy('（未列出）', ' (unlisted)');
+  const terminal = !moved && permits(value, 'bash');
+  const offline = bt('bot.connections.offlineSuffix');
+  const unlisted = bt('bot.connections.unlistedSuffix');
   function recommendation(id: string) {
-    return suggested.includes(id) && <span className="pill">{copy('建议', 'Suggested')}</span>;
+    return suggested.includes(id) && <span className="pill">{bt('bot.connections.suggested')}</span>;
   }
 
   return <>
-    {moved && <p className="bot-alert">{copy(
-      '工作区已变更。保存后可重新授权终端联网和容器文件访问。',
-      'The workspace changed. Save it before granting terminal network or container file access again.')}</p>}
+    {moved && <p className="bot-alert">{bt('bot.connections.workspaceChanged')}</p>}
     <section className="bot-stack bot-connection">
-      <strong>{copy('Bot 和 Agent', 'Bots and Agents')}</strong>
-      <p>{copy('选择可接收委派的对象。Docker 端点默认使用空目录并禁网。群组授权仅在对应群内生效。',
-        'Choose who can receive delegated tasks. Docker starts with an empty directory and no network. Group membership applies only within that group.')}</p>
-      {!targets.length && <p>{copy('暂无可用的协作对象。', 'No collaborators available.')}</p>}
+      <strong>{bt('bot.connections.botsAndAgents')}</strong>
+      <p>{bt('bot.connections.botsAndAgentsHint')}</p>
+      {!targets.length && <p>{bt('bot.connections.noCollaborators')}</p>}
       {targets.map(target => <div className="bot-stack bot-connection" key={target}>
         <label className="bot-check">
           <input type="checkbox" checked={value.targets.includes(target)}
             aria-label={nameFor(target, bots)}
             disabled={!available.has(target) && !value.targets.includes(target)}
-            onChange={() => patch({targets:toggle(value.targets,target)})} />
+            onChange={() => patch({ targets: toggle(value.targets, target) })} />
           <span className="bot-text">{nameFor(target, bots)}{!available.has(target) && (target.startsWith('agent:') ? unlisted : offline)}</span>{recommendation(target)}
         </label>
         {value.targets.includes(target) && <AcpAccess moved={moved} value={value} catalog={catalog} target={target} patch={patch} />}
       </div>)}
     </section>
     <section className="bot-stack bot-connection">
-      <strong>{copy('MCP 服务与工具', 'MCP servers and tools')}</strong>
-      <p>{servers.size ? copy('MCP 使用外部服务的权限。新启用的工具每次调用前都会询问。',
-        'MCP uses the permissions of the external service. Each newly enabled tool requires approval on every call.')
-        : copy('暂无 MCP 工具。可在 MCP 设置中连接服务。', 'No tools available. Connect a server in MCP settings.')}</p>
+      <strong>{bt('bot.connections.mcpTitle')}</strong>
+      <p>{servers.size ? bt('bot.connections.mcpHint') : bt('bot.connections.mcpEmpty')}</p>
       {[...servers].map(([server, tools]) =>
         <div key={server} role="group" aria-label={server} className="bot-proposal bot-stack">
           <strong>{server}</strong>
           {tools.map(tool => <label key={tool} className="bot-check">
             <input type="checkbox" aria-label={tool} checked={value.tools.includes(tool)}
               disabled={!value.tools.includes(tool) && !catalog?.tools.includes(tool)}
-              onChange={() => patch({tools:toggle(value.tools,tool), preapproved:value.preapproved.filter(t => t !== tool)})} />
+              onChange={() => patch({ tools: toggle(value.tools, tool), preapproved: value.preapproved.filter(t => t !== tool) })} />
             <span className="bot-text" title={tool}>{tool.slice(('mcp__' + server + '__').length) || tool}{!catalog?.tools.includes(tool) && offline}</span>
-            {automatic.includes(tool) && <span className="pill">{copy('自动执行', 'Automatic')}</span>}
+            {automatic.includes(tool) && <span className="pill">{bt('bot.connections.automatic')}</span>}
             {recommendation(tool)}
           </label>)}
         </div>)}
       {automatic.length > 0 && <div className="bot-alert bot-stack">
-        <span>{copy('部分工具沿用原有自动执行授权。撤销后每次调用前都会询问。',
-          'Some tools retain automatic access. Revoking it requires approval on each call.')}</span>
-        <button className="btn sm" onClick={() => patch({preapproved:value.preapproved.filter(t => !isMcp(t))})}>
-          {copy('撤销 MCP 自动执行授权', 'Revoke automatic MCP access')}
+        <span>{bt('bot.connections.retainAutoNotice')}</span>
+        <button className="btn sm" onClick={() => patch({ preapproved: value.preapproved.filter(t => !isMcp(t)) })}>
+          {bt('bot.connections.revokeAutoMcp')}
         </button>
       </div>}
     </section>
     <section className="bot-stack bot-connection">
-      <strong>{copy('网络', 'Network')}</strong>
+      <strong>{bt('bot.connections.network')}</strong>
       <label className="bot-check"><input type="checkbox" checked={value.allow_network} disabled={!terminal && !value.allow_network}
-        onChange={e => patch({allow_network:e.target.checked})} />{copy('允许终端访问网络', 'Allow terminal network access')}</label>
-      {!terminal && !moved && <p>{copy('先绑定工作区，并选择允许执行命令的审批方式。', 'Choose a workspace and an approval mode that permits commands first.')}</p>}
+        onChange={e => patch({ allow_network: e.target.checked })} />{bt('bot.connections.allowTerminalNetwork')}</label>
+      {!terminal && !moved && <p>{bt('bot.connections.terminalRequirement')}</p>}
       <label className="bot-check"><input type="checkbox" checked={!!value.allow_public_links}
-        onChange={e => patch({allow_public_links:e.target.checked})} />
-        {copy('允许在资料库添加和刷新公开 HTTPS 链接', 'Allow adding and refreshing public HTTPS links in the library')}</label>
+        onChange={e => patch({ allow_public_links: e.target.checked })} />
+        {bt('bot.connections.allowPublicLinks')}</label>
     </section>
   </>;
 }

@@ -1,29 +1,39 @@
 //! A durable reference belongs to a principal and a panel, not a cookie.
 //! Mutations serialize with installation, revocation and slot reclamation
-//! under the profile lock. Always read the atomically published file.
+//! under the profile lock. Hot-path lookups read strictly from the in-memory
+//! `RwLock<UiLeaseTable>` cache without synchronous disk I/O.
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agistack_runtime::{PluginManifestV2, PluginRuntimeKind, PrincipalContext};
+use agistack_runtime::{PluginManifestV2, PluginRuntimeKind, PrincipalContext, SessionInvocation};
 use serde::{Deserialize, Serialize};
 
 use super::{ClientAssetIndex, ClientModules, UiAssemblySnapshot};
 use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 
+#[cfg(test)]
+mod cache_tests;
 mod configs;
 mod graph;
+mod reclaim;
 mod revocation;
 #[cfg(all(test, unix))]
 mod revocation_tests;
 mod session;
+pub use reclaim::UiLeaseReclaimReport;
 pub use session::UiLeaseRequest;
 
 const TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_LEASES: usize = 2048;
 const MAX_PER_OWNER: usize = 64;
+pub const MAX_LEASES_PER_TENANT: usize = 256;
 
 const UNAVAILABLE: &str = "plugin_manager/ui_leases_unavailable";
 
@@ -52,6 +62,8 @@ struct Lease {
     entry: String,
     generation: String,
     expires_at_ms: u64,
+    #[serde(default)]
+    last_active_at_ms: u64,
     pins: BTreeMap<String, Pin>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     configs: BTreeMap<String, serde_json::Value>,
@@ -59,18 +71,89 @@ struct Lease {
 
 type Rows = BTreeMap<String, Lease>;
 
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            ctime: meta.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: meta.ctime_nsec(),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNAVAILABLE.into()),
+    }
+}
+
+struct UiLeaseTable {
+    rows: Rows,
+    corrupt: bool,
+    disk_stamp: Option<FileStamp>,
+}
+
+fn load_from_disk(path: &Path) -> UiLeaseTable {
+    let stamp = file_stamp(path).ok().flatten();
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Rows>(&bytes) {
+            Ok(rows) => UiLeaseTable {
+                rows,
+                corrupt: false,
+                disk_stamp: stamp,
+            },
+            Err(_) => UiLeaseTable {
+                rows: Rows::new(),
+                corrupt: true,
+                disk_stamp: stamp,
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => UiLeaseTable {
+            rows: Rows::new(),
+            corrupt: false,
+            disk_stamp: None,
+        },
+        Err(_) => UiLeaseTable {
+            rows: Rows::new(),
+            corrupt: true,
+            disk_stamp: stamp,
+        },
+    }
+}
+
 pub(crate) struct UiLeases {
     path: PathBuf,
     boot: uuid::Uuid,
+    table: RwLock<UiLeaseTable>,
     indexes: Mutex<BTreeMap<String, Arc<ClientAssetIndex>>>,
+    #[cfg(test)]
+    disk_reads: AtomicU64,
 }
 
 impl UiLeases {
     pub(crate) fn load(profile: &Path) -> Self {
+        let path = profile.join("ui-leases.json");
+        let initial = load_from_disk(&path);
         Self {
-            path: profile.join("ui-leases.json"),
+            path,
             boot: uuid::Uuid::new_v4(),
+            table: RwLock::new(initial),
             indexes: Mutex::default(),
+            #[cfg(test)]
+            disk_reads: AtomicU64::new(0),
         }
     }
 
@@ -78,13 +161,71 @@ impl UiLeases {
         format!("{}-{}", self.boot, lease.generation)
     }
 
+    /// Hot-path in-memory lookup with zero filesystem syscalls.
+    fn get_cached(&self, key: &str) -> Result<Option<Lease>, String> {
+        let now = now_ms()?;
+        let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
+        if guard.corrupt {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(guard
+            .rows
+            .get(key)
+            .filter(|row| row.expires_at_ms > now)
+            .cloned())
+    }
+
+    /// Cold-path reference check synced with `FileStamp` via `read_synced()`
+    /// (single `stat()` when unchanged; fail-closed `true` on any I/O, poison,
+    /// clock, or JSON corruption error).
+    fn has_pin_synced(&self, id: &str, artifact: &str) -> bool {
+        let Ok(rows) = self.read_synced() else {
+            return true;
+        };
+        rows.values()
+            .any(|row| row.pins.get(id).is_some_and(|pin| pin.artifact == artifact))
+    }
+
+    /// Read active leases from the in-memory table (zero disk I/O).
+    #[cfg(test)]
     fn read(&self) -> Result<Rows, String> {
         let now = now_ms()?;
-        let mut rows: Rows = match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Rows::new(),
-            Err(_) => return Err(UNAVAILABLE.into()),
-        };
+        let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
+        if guard.corrupt {
+            return Err(UNAVAILABLE.into());
+        }
+        let mut rows = guard.rows.clone();
+        rows.retain(|_, row| row.expires_at_ms > now);
+        Ok(rows)
+    }
+
+    /// Cold management read (under profile lock) that reloads only when the
+    /// on-disk file stamp changed externally, returning unfiltered rows.
+    fn read_raw_synced(&self) -> Result<Rows, String> {
+        let current_stamp = file_stamp(&self.path)?;
+        {
+            let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
+            if !guard.corrupt && guard.disk_stamp == current_stamp {
+                return Ok(guard.rows.clone());
+            }
+        }
+        #[cfg(test)]
+        self.disk_reads.fetch_add(1, Ordering::Relaxed);
+        let reloaded = load_from_disk(&self.path);
+        let corrupt = reloaded.corrupt;
+        let rows = reloaded.rows.clone();
+        let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
+        *guard = reloaded;
+        if corrupt {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(rows)
+    }
+
+    /// Cold management read (under profile lock), returning non-expired rows.
+    fn read_synced(&self) -> Result<Rows, String> {
+        let now = now_ms()?;
+        let mut rows = self.read_raw_synced()?;
         rows.retain(|_, row| row.expires_at_ms > now);
         Ok(rows)
     }
@@ -92,7 +233,19 @@ impl UiLeases {
     fn save(&self, rows: &Rows) -> Result<Vec<u8>, String> {
         let data = serde_json::to_vec(rows).map_err(|_| UNAVAILABLE)?;
         crate::agipkg::write_atomic(&self.path, &data).map_err(|_| UNAVAILABLE)?;
+        let stamp = file_stamp(&self.path).ok().flatten();
+        let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
+        *guard = UiLeaseTable {
+            rows: rows.clone(),
+            corrupt: false,
+            disk_stamp: stamp,
+        };
         Ok(data)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_reads(&self) -> u64 {
+        self.disk_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -122,18 +275,29 @@ impl PluginManager {
 
     /// A corrupt store cannot prove that a slot is free.
     pub(crate) fn has_ui_references(&self, id: &str, artifact: &str) -> bool {
-        self.ui_leases.read().map_or(true, |rows| {
-            rows.values()
-                .any(|row| row.pins.get(id).is_some_and(|pin| pin.artifact == artifact))
-        })
+        self.ui_leases.has_pin_synced(id, artifact)
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiLeaseOwner {
     account: String,
     session: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tenant_hash: String,
 }
+
+impl PartialEq for UiLeaseOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.account == other.account
+            && self.session == other.session
+            && (self.tenant_hash.is_empty()
+                || other.tenant_hash.is_empty()
+                || self.tenant_hash == other.tenant_hash)
+    }
+}
+
+impl Eq for UiLeaseOwner {}
 
 impl UiLeaseOwner {
     pub fn new(project: &str, principal: &PrincipalContext, session: &str) -> Self {
@@ -157,11 +321,22 @@ impl UiLeaseOwner {
     ) -> Self {
         let bytes = serde_json::to_vec(&(project, tenant, user, role, auth))
             .expect("string tuple is serializable");
+        let tenant_bytes =
+            serde_json::to_vec(&(project, tenant)).expect("string tuple is serializable");
         Self {
             account: sha256_hex(&bytes),
             session: sha256_hex(session.as_bytes()),
+            tenant_hash: sha256_hex(&tenant_bytes),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedUiLeaseTarget {
+    pub lease_id: String,
+    pub plugin_id: String,
+    pub generation: String,
+    pub session_invocation: Option<SessionInvocation>,
 }
 
 pub struct UiLeaseSnapshot {
@@ -232,7 +407,7 @@ impl PluginManager {
             return Err(UiLeaseError::Invalid);
         }
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read()?;
+        let mut rows = self.ui_leases.read_synced()?;
         let target = self.ui_document(id, principal, session_id).await?;
         if let Some((key, row)) = rows.iter_mut().find(|(_, row)| {
             row.owner.account == owner.account && row.plugin_id == id && row.scope == scope
@@ -241,8 +416,10 @@ impl PluginManager {
                 return Err(UiLeaseError::Missing);
             }
             row.validate_session(target.as_ref())?;
+            let now = now_ms()?;
             row.owner = owner.clone();
-            row.expires_at_ms = now_ms()? + TTL_MS;
+            row.expires_at_ms = now + TTL_MS;
+            row.last_active_at_ms = now;
             let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
             let bound = snapshot
                 .modules
@@ -261,12 +438,20 @@ impl PluginManager {
         if expected_lease_id.is_some() || !self.allows_parallel_ui(id) {
             return Err(UiLeaseError::Missing);
         }
-        if rows.len() >= MAX_LEASES
-            || rows
-                .values()
-                .filter(|row| row.owner.account == owner.account)
+        let owner_count = rows
+            .values()
+            .filter(|row| row.owner.account == owner.account)
+            .count();
+        let tenant_count = if owner.tenant_hash.is_empty() {
+            0
+        } else {
+            rows.values()
+                .filter(|row| row.owner.tenant_hash == owner.tenant_hash)
                 .count()
-                >= MAX_PER_OWNER
+        };
+        if rows.len() >= MAX_LEASES
+            || owner_count >= MAX_PER_OWNER
+            || (!owner.tenant_hash.is_empty() && tenant_count >= MAX_LEASES_PER_TENANT)
         {
             return Err(UiLeaseError::Capacity);
         }
@@ -282,6 +467,7 @@ impl PluginManager {
         } else {
             None
         };
+        let now = now_ms()?;
         let row = Lease {
             session,
             owner: owner.clone(),
@@ -289,7 +475,8 @@ impl PluginManager {
             scope: scope.into(),
             entry: entry.to_owned(),
             generation: uuid::Uuid::new_v4().to_string(),
-            expires_at_ms: now_ms()? + TTL_MS,
+            expires_at_ms: now + TTL_MS,
+            last_active_at_ms: now,
             configs: self.capture_ui_configs(&pins, principal),
             pins,
         };
@@ -306,7 +493,7 @@ impl PluginManager {
         owner: &UiLeaseOwner,
     ) -> Result<Vec<UiLeaseSnapshot>, UiLeaseError> {
         let _guard = self.lock_lease_profile().await?;
-        let rows = self.ui_leases.read()?;
+        let rows = self.ui_leases.read_synced()?;
         Ok(rows
             .iter()
             .filter(|(_, row)| &row.owner == owner)
@@ -321,14 +508,17 @@ impl PluginManager {
         renew: Option<&PrincipalContext>,
     ) -> Result<UiLeaseSnapshot, UiLeaseError> {
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read()?;
+        let mut rows = self.ui_leases.read_synced()?;
         let row = rows
             .get_mut(key)
             .filter(|row| &row.owner == owner)
             .ok_or(UiLeaseError::Missing)?;
         if let Some(principal) = renew {
             self.verify_document(row, principal).await?;
-            row.expires_at_ms = now_ms()? + TTL_MS;
+            let now = now_ms()?;
+            row.owner = owner.clone();
+            row.expires_at_ms = now + TTL_MS;
+            row.last_active_at_ms = now;
         }
         let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
         if renew.is_some() {
@@ -343,7 +533,7 @@ impl PluginManager {
         key: Option<&str>,
     ) -> Result<(), UiLeaseError> {
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read()?;
+        let mut rows = self.ui_leases.read_synced()?;
         let before = rows.len();
         rows.retain(|id, row| &row.owner != owner || key.is_some_and(|k| k != id));
         if rows.len() != before {
@@ -363,7 +553,7 @@ impl PluginManager {
         path: &str,
     ) -> Option<(String, Vec<u8>)> {
         let _guard = self.lock_lease_profile().await.ok()?;
-        let rows = self.ui_leases.read().ok()?;
+        let rows = self.ui_leases.read_synced().ok()?;
         let lease = rows.get(key).filter(|row| &row.owner == owner)?;
         let graph = self.resolve_ui_graph(lease)?;
         let (_, modules) = graph
@@ -371,6 +561,56 @@ impl PluginManager {
             .iter()
             .find(|(name, m)| name == id && m.revision == rev)?;
         self.package_client_asset(graph.packages.get(id)?, modules, path)
+    }
+
+    /// Single-pass hot-path lease validation and optional session target resolution.
+    /// Reads exclusively from in-memory `UiLeases` and `ArtifactCache` (zero disk I/O on hit).
+    pub fn resolve_active_ui_lease(
+        &self,
+        owner: &UiLeaseOwner,
+        key: &str,
+        id: &str,
+        generation: &str,
+        session_id: Option<&str>,
+    ) -> Option<ResolvedUiLeaseTarget> {
+        let row = self.ui_leases.get_cached(key).ok()??;
+        if &row.owner != owner || self.ui_leases.generation(&row) != generation {
+            return None;
+        }
+        let pin = row.pins.get(id)?;
+        let target_ok = self.current_ui_pin(id).as_ref() == Some(pin)
+            || (row.plugin_id == id
+                && ((row.session.is_some() && self.session_ui(id))
+                    || (row.session.is_none()
+                        && self.kernel.active_manifest(id).is_some_and(|m| {
+                            m.runtime.parallel
+                                && m.runtime.kind == PluginRuntimeKind::WasmModule
+                                && !agistack_runtime::session_module(&m)
+                        }))));
+        if !target_ok || !self.validate_ui_lease_graph(&row) {
+            return None;
+        }
+        let session_invocation = session_id.and_then(|sid| {
+            let scope = row.session.as_ref()?;
+            if row.plugin_id != id
+                || sid != scope.id
+                || self.parallel_installation(id).as_ref() != Some(&pin.installation)
+            {
+                return None;
+            }
+            Some(SessionInvocation {
+                plugin: id.into(),
+                session_id: sid.into(),
+                incarnation: scope.incarnation.clone(),
+                artifact: pin.artifact.clone(),
+            })
+        });
+        Some(ResolvedUiLeaseTarget {
+            lease_id: key.into(),
+            plugin_id: id.into(),
+            generation: generation.into(),
+            session_invocation,
+        })
     }
 
     /// A UI reference is not a backend grant. An SDK request may target
@@ -382,25 +622,7 @@ impl PluginManager {
         id: &str,
         generation: &str,
     ) -> bool {
-        let Ok(rows) = self.ui_leases.read() else {
-            return false;
-        };
-        let Some(row) = rows.get(key) else {
-            return false;
-        };
-        &row.owner == owner
-            && self.ui_leases.generation(row) == generation
-            && row.pins.get(id).is_some_and(|pin| {
-                self.current_ui_pin(id).as_ref() == Some(pin)
-                    || (row.plugin_id == id
-                        && ((row.session.is_some() && self.session_ui(id))
-                            || (row.session.is_none()
-                                && self.kernel.active_manifest(id).is_some_and(|m| {
-                                    m.runtime.parallel
-                                        && m.runtime.kind == PluginRuntimeKind::WasmModule
-                                        && !agistack_runtime::session_module(&m)
-                                }))))
-            })
-            && self.lease_snapshot(key, row).is_some()
+        self.resolve_active_ui_lease(owner, key, id, generation, None)
+            .is_some()
     }
 }

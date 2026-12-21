@@ -84,6 +84,7 @@ pub(crate) async fn restore_local(
             session_identity,
             pending: None,
             probe_at: None,
+            attempts: 0,
         };
         // A crash after this CAS can only leave the local cleanup outstanding.
         // Never reset a newer occurrence or revive a cancelled shared row.

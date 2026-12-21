@@ -1,17 +1,17 @@
-import { useCopy } from './shared';
+import { useBotI18n } from './i18n';
 import './FileComparison.css';
 
 import type { BotFileChange } from '@agistack/bot-contracts/generated/BotFileChange';
 
 export function FileComparison({ file }: { file: BotFileChange }) {
-  const copy = useCopy();
-  const empty = copy('空文件', 'Empty file');
-  const before = copy('原始内容', 'Before');
-  const after = copy('提议内容', 'Proposed content');
+  const { bt } = useBotI18n();
+  const empty = bt('bot.files.emptyFile');
+  const before = bt('bot.files.before');
+  const after = bt('bot.files.proposedContent');
   return <div className="bot-compare">
     <section>
       <small>{before}</small>
-      {file.before == null ? <p>{copy('新建文件', 'New file')}</p> : file.before === '' ? <p>{empty}</p> :
+      {file.before == null ? <p>{bt('bot.files.newFile')}</p> : file.before === '' ? <p>{empty}</p> :
         <pre tabIndex={0} dir="ltr" aria-label={before}>{file.before}</pre>}
     </section>
     <section>

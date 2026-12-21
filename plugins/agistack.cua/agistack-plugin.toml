@@ -53,6 +53,7 @@ required = [
     "route:register:/access/retry-approval",
     "route:register:/reset",
     "ui:client_module",
+    "ui:slot:rightbar.tab.body",
     "ui:view",
 ]
 optional = []
@@ -187,7 +188,7 @@ permission = "agistack.cua:manage"
 description = "Reset session handles and release held inputs"
 
 [settings]
-placement = "plugin"
+placement = "settings"
 scope = "tenant"
 category = "skills-mcp"
 secret_fields = []
@@ -216,16 +217,27 @@ max_click_hold_ms = 5000
 search_keywords = "电脑操作 辅助程序 computer use"
 
 [ui]
-slots = []
 commands = []
 external_imports = []
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "cua-live"
+title = "Computer Use Live"
+description = "Live desktop automation preview with emergency Stop and Take Over controls"
+order = 55
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "CuaLiveTab"
+tab = { icon = "monitor", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }
 
 [[ui.views]]
 id = "computer-use"
 title = "Computer Use"
 description = "Manage desktop permissions, system input policy, and saved application grants"
 icon = "monitor"
-nav_group = "workspace"
+nav_group = "environment"
 order = 68
 chrome = "standard"
 renderer = "client_module"

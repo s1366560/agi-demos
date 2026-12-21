@@ -65,7 +65,17 @@ impl SubprocessPort for ScopedHostSubprocessAdapter {
             .host
             .sandbox_exec(&self.principal, req)
             .await
-            .map_err(|e| CoreError::Tool(e.to_string()))?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                if let Some(stripped) = msg.strip_prefix("SANDBOX_REJECTED: ") {
+                    CoreError::ToolRejected(stripped.to_string())
+                } else if let Some(stripped) = msg.strip_prefix("runtime error: SANDBOX_REJECTED: ")
+                {
+                    CoreError::ToolRejected(stripped.to_string())
+                } else {
+                    CoreError::Tool(msg)
+                }
+            })?;
 
         let denial = res.denial.and_then(|v| serde_json::from_value(v).ok());
 

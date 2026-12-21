@@ -12,13 +12,18 @@ use serde_json::json;
 use crate::client_assets::{combo_response, module_response};
 use crate::client_tickets::{self, lease_owner, AssetAccess};
 use crate::contracts_host::{
-    ClientBootGraphDto, ClientBootPluginDto, UiAssemblyDto, UiLeaseDto, UiLeaseRequestDto,
+    ClientBootGraphDto, ClientBootPluginDto, UiAssemblyDto, UiLeaseBatchRenewItemDto,
+    UiLeaseBatchRenewRequestDto, UiLeaseBatchRenewResponseDto, UiLeaseDto, UiLeaseRequestDto,
 };
 use crate::state::ApiState;
+
+const MAX_BATCH_RENEW: usize = 64;
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/ui/leases", get(list).post(acquire))
+        .route("/ui/leases/reclaim", post(reclaim))
+        .route("/ui/leases/renew-batch", post(renew_batch))
         .route("/ui/leases/{lease}/renew", post(renew))
         .route("/ui/leases/{lease}", delete(release))
         .route("/ui/leases/logout", post(logout))
@@ -180,6 +185,74 @@ async fn renew(
     response(&state, &principal, &headers, vec![project(row)], false)
 }
 
+async fn renew_batch(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    headers: HeaderMap,
+    Json(req): Json<UiLeaseBatchRenewRequestDto>,
+) -> Result<Response, StatusCode> {
+    if req.lease_ids.is_empty() || req.lease_ids.len() > MAX_BATCH_RENEW {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let owner = lease_owner(&state, &principal, &headers)?;
+    let _issuing = state.asset_tickets.leases.read().await;
+    let mut seen = std::collections::HashSet::with_capacity(req.lease_ids.len());
+    let mut results = Vec::with_capacity(req.lease_ids.len());
+    let mut cookies = Vec::new();
+    for raw_id in req.lease_ids {
+        let key = raw_id.trim().to_string();
+        if key.is_empty() || !seen.insert(key.clone()) {
+            continue;
+        }
+        match state
+            .plugin_manager
+            .ui_lease(&owner, &key, Some(&principal))
+            .await
+        {
+            Ok(snapshot) => {
+                let dto = project(snapshot);
+                if principal.auth_method == "jwt" {
+                    cookies.push(client_tickets::issue_for(
+                        &state,
+                        &headers,
+                        &dto.graph,
+                        Some(&dto.lease_id),
+                    )?);
+                }
+                results.push(UiLeaseBatchRenewItemDto {
+                    lease_id: key,
+                    status: StatusCode::OK.as_u16(),
+                    lease: Some(dto),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                let code = status(err);
+                results.push(UiLeaseBatchRenewItemDto {
+                    lease_id: key,
+                    status: code.as_u16(),
+                    lease: None,
+                    error: Some(
+                        code.canonical_reason()
+                            .unwrap_or("lease unavailable")
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+    }
+    if results.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut resp = Json(UiLeaseBatchRenewResponseDto { results }).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for cookie in cookies {
+        resp.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    Ok(resp)
+}
+
 async fn release(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
@@ -216,6 +289,40 @@ async fn close(
     }
     result.map_err(status)?;
     Ok(response)
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ReclaimUiLeasesRequest {
+    #[serde(default)]
+    plugin_id: Option<String>,
+    #[serde(default)]
+    idle_ms: Option<u64>,
+}
+
+async fn reclaim(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    body: Option<Json<ReclaimUiLeasesRequest>>,
+) -> Result<Json<agistack_plugins::ui::UiLeaseReclaimReport>, (StatusCode, Json<serde_json::Value>)>
+{
+    crate::routes_plugins::require_plugin_admin(
+        &state,
+        &principal,
+        agistack_runtime::HOST_PERM_PLUGINS_MANAGE,
+    )?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let _closing = state.asset_tickets.leases.write().await;
+    let report = state
+        .plugin_manager
+        .reclaim_ui_leases(req.plugin_id.as_deref(), req.idle_ms)
+        .await
+        .map_err(|err| {
+            (
+                status(err),
+                Json(json!({ "error": "failed to reclaim UI leases" })),
+            )
+        })?;
+    Ok(Json(report))
 }
 
 async fn module(

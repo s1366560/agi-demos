@@ -1,11 +1,21 @@
-//! CubeSandbox `envd` remote filesystem operations (`GET/POST /files`, ConnectRPC `/filesystem.Filesystem/*`).
+//! CubeSandbox `envd` remote filesystem operations (`GET/POST /files`, ConnectRPC `/filesystem.Filesystem/*`)
+//! routed strictly through `agistack-net-guard` with bounded response readers.
 
+use std::time::Duration;
+
+use agistack_net_guard::{read_response_bytes_strict, read_response_json_strict};
 use agistack_runtime::{SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult};
 use base64::Engine;
 use serde_json::{json, Value};
 
 use super::CubeSandboxProvider;
+use crate::cubesandbox_http::{
+    classify_cube_http_error, is_cube_outage_status, map_net_guard_err, prepare_cube_request,
+    read_bounded_err_text, MAX_CUBE_FILE_BYTES, MAX_CUBE_JSON_BYTES,
+};
 use crate::provider::{SandboxProviderError, SandboxProviderResult};
+
+const FS_OP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl CubeSandboxProvider {
     pub(super) async fn envd_fs_op(
@@ -13,23 +23,25 @@ impl CubeSandboxProvider {
         sandbox_id: &str,
         req: SandboxFsRequest,
     ) -> SandboxProviderResult<SandboxFsResult> {
+        let cfg = self.config();
         let inst = self
             .cached_instance(sandbox_id)
             .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
-        let (envd_base, virtual_host) = self.envd_route(sandbox_id, None);
-        let headers = self.envd_headers(&virtual_host, inst.access_token.as_deref())?;
-        let path = self.normalize_sandbox_path(&req.path);
+        let (envd_base, virtual_host) = self.envd_route(&cfg, sandbox_id, None);
+        let headers = self.envd_headers(&cfg, &virtual_host, inst.access_token.as_deref())?;
+        let path = self.normalize_sandbox_path(&cfg, &req.path);
 
         match req.op {
             SandboxFsOp::ReadFile => {
                 let url = format!("{}/files", envd_base.trim_end_matches('/'));
-                let resp = self
-                    .http
-                    .get(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_FILE_BYTES).await?;
+                let resp = client
+                    .get(validated_url)
                     .headers(headers)
                     .query(&[
                         ("path", path.as_str()),
-                        ("username", &self.config.process_user),
+                        ("username", cfg.process_user.as_str()),
                     ])
                     .send()
                     .await
@@ -43,15 +55,18 @@ impl CubeSandboxProvider {
                     });
                 }
                 if !resp.status().is_success() {
-                    return Err(SandboxProviderError::Execution(format!(
-                        "envd GET /files failed ({})",
-                        resp.status()
-                    )));
+                    let status = resp.status();
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd GET /files failed",
+                        status,
+                        Some(&err_body),
+                    ));
                 }
-                let bytes = resp
-                    .bytes()
+                let bytes = read_response_bytes_strict(resp, MAX_CUBE_FILE_BYTES)
                     .await
-                    .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
+                    .map_err(map_net_guard_err)?;
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 Ok(SandboxFsResult {
                     ok: true,
@@ -68,23 +83,28 @@ impl CubeSandboxProvider {
                     .decode(raw)
                     .map_err(|e| SandboxProviderError::Execution(e.to_string()))?;
                 let url = format!("{}/files", envd_base.trim_end_matches('/'));
-                let resp = self
-                    .http
-                    .post(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_JSON_BYTES).await?;
+                let resp = client
+                    .post(validated_url)
                     .headers(headers)
                     .query(&[
                         ("path", path.as_str()),
-                        ("username", &self.config.process_user),
+                        ("username", cfg.process_user.as_str()),
                     ])
                     .body(bytes.clone())
                     .send()
                     .await
                     .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
                 if !resp.status().is_success() {
-                    return Err(SandboxProviderError::Execution(format!(
-                        "envd POST /files failed ({})",
-                        resp.status()
-                    )));
+                    let status = resp.status();
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd POST /files failed",
+                        status,
+                        Some(&err_body),
+                    ));
                 }
                 Ok(SandboxFsResult {
                     ok: true,
@@ -99,22 +119,35 @@ impl CubeSandboxProvider {
                     "{}/filesystem.Filesystem/Stat",
                     envd_base.trim_end_matches('/')
                 );
-                let resp = self
-                    .http
-                    .post(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_JSON_BYTES).await?;
+                let resp = client
+                    .post(validated_url)
                     .headers(headers)
                     .json(&json!({ "path": path }))
                     .send()
                     .await
                     .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
-                if resp.status().as_u16() == 404 || !resp.status().is_success() {
+                let status = resp.status();
+                if is_cube_outage_status(status) {
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd Stat failed",
+                        status,
+                        Some(&err_body),
+                    ));
+                }
+                if status.as_u16() == 404 || !status.is_success() {
                     return Ok(SandboxFsResult {
                         ok: true,
                         exists: false,
                         ..Default::default()
                     });
                 }
-                let val: Value = resp.json().await.unwrap_or(Value::Null);
+                let val: Value = read_response_json_strict(resp, MAX_CUBE_JSON_BYTES)
+                    .await
+                    .unwrap_or(Value::Null);
                 let entry = val.get("entry").unwrap_or(&val);
                 let is_dir = entry.get("type").and_then(Value::as_str).is_some_and(|t| {
                     t.eq_ignore_ascii_case("dir") || t.eq_ignore_ascii_case("file_type_directory")
@@ -133,24 +166,28 @@ impl CubeSandboxProvider {
                     "{}/filesystem.Filesystem/ListDir",
                     envd_base.trim_end_matches('/')
                 );
-                let resp = self
-                    .http
-                    .post(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_JSON_BYTES).await?;
+                let resp = client
+                    .post(validated_url)
                     .headers(headers)
                     .json(&json!({ "path": path, "depth": if req.recursive { 8 } else { 1 } }))
                     .send()
                     .await
                     .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
                 if !resp.status().is_success() {
-                    return Err(SandboxProviderError::Execution(format!(
-                        "envd ListDir failed ({})",
-                        resp.status()
-                    )));
+                    let status = resp.status();
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd ListDir failed",
+                        status,
+                        Some(&err_body),
+                    ));
                 }
-                let val: Value = resp
-                    .json()
+                let val: Value = read_response_json_strict(resp, MAX_CUBE_JSON_BYTES)
                     .await
-                    .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
+                    .map_err(map_net_guard_err)?;
                 let entries = val
                     .get("entries")
                     .and_then(Value::as_array)
@@ -195,19 +232,24 @@ impl CubeSandboxProvider {
                     "{}/filesystem.Filesystem/MakeDir",
                     envd_base.trim_end_matches('/')
                 );
-                let resp = self
-                    .http
-                    .post(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_JSON_BYTES).await?;
+                let resp = client
+                    .post(validated_url)
                     .headers(headers)
                     .json(&json!({ "path": path }))
                     .send()
                     .await
                     .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
                 if !resp.status().is_success() {
-                    return Err(SandboxProviderError::Execution(format!(
-                        "envd MakeDir failed ({})",
-                        resp.status()
-                    )));
+                    let status = resp.status();
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd MakeDir failed",
+                        status,
+                        Some(&err_body),
+                    ));
                 }
                 Ok(SandboxFsResult {
                     ok: true,
@@ -221,19 +263,24 @@ impl CubeSandboxProvider {
                     "{}/filesystem.Filesystem/Remove",
                     envd_base.trim_end_matches('/')
                 );
-                let resp = self
-                    .http
-                    .post(&url)
+                let (client, validated_url) =
+                    prepare_cube_request(&url, FS_OP_TIMEOUT, MAX_CUBE_JSON_BYTES).await?;
+                let resp = client
+                    .post(validated_url)
                     .headers(headers)
                     .json(&json!({ "path": path }))
                     .send()
                     .await
                     .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
                 if !resp.status().is_success() && resp.status().as_u16() != 404 {
-                    return Err(SandboxProviderError::Execution(format!(
-                        "envd Remove failed ({})",
-                        resp.status()
-                    )));
+                    let status = resp.status();
+                    let err_body = read_bounded_err_text(resp).await;
+                    return Err(classify_cube_http_error(
+                        &self.provider_id,
+                        "envd Remove failed",
+                        status,
+                        Some(&err_body),
+                    ));
                 }
                 Ok(SandboxFsResult {
                     ok: true,

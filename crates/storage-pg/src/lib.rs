@@ -3,9 +3,13 @@
 //! projection checkpoints, standalone vector index, and spill reservation coordination.
 
 pub mod checkpoint_store;
+pub mod cloud_shared;
+pub mod durable_inbox;
+pub mod identity_store;
 pub mod journal;
 pub mod memory_store;
 pub mod plugin_documents;
+pub mod scoped_kv;
 pub mod session_document;
 pub mod session_store;
 mod session_store_leases;
@@ -13,20 +17,60 @@ mod session_store_ops;
 mod session_visibility;
 pub mod spill_reservations;
 mod sql_util;
+pub mod tunnel_broker;
 
 use std::time::Duration;
 
 use agistack_core::ports::{CoreError, CoreResult};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
+use std::str::FromStr;
 
 pub use checkpoint_store::PgProjectionCheckpointStore;
+pub use cloud_shared::{
+    PgAttachmentMetadataStore, PgAuditStore, PgWsTicketStore, StoredPgAttachment, StoredPgAuditRow,
+};
+pub use durable_inbox::{PgDurableInboxStore, StoredPgDurableInboxRow};
+pub use identity_store::{PgApiKeyRow, PgIdentityStore, PgMembershipRow, PgTenantRow, PgUserRow};
 pub use memory_store::{PgMemoryStore, DEFAULT_MAX_VECTOR_CANDIDATES};
+pub use scoped_kv::PgScopedStorage;
 pub use session_store::{PgSessionLease, PgSessionSearchHit, PgSessionStore};
 pub use spill_reservations::{PgSpillReservation, PgSpillReservationStore, PgSpillReserveOutcome};
+pub use tunnel_broker::{
+    PgDeviceTunnelBroker, TunnelBrokerEnvelope, DEVICE_TUNNEL_NOTIFY_CHANNEL,
+    MAX_PG_NOTIFY_PAYLOAD_BYTES,
+};
 
 /// Default bounded connect / pool acquisition timeout for [`PgStore::connect`].
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default general query pool size for production Cloud PostgreSQL deployments.
+pub const DEFAULT_PG_MAX_CONNECTIONS: u32 = 48;
+/// Default dedicated connection pool size reserved strictly for session lease heartbeats.
+pub const DEFAULT_PG_LEASE_POOL_CONNECTIONS: u32 = 6;
+
+/// Pool tuning configuration supporting separate query and lease-heartbeat pools.
+#[derive(Debug, Clone)]
+pub struct PgPoolConfig {
+    pub max_connections: u32,
+    pub lease_max_connections: u32,
+    pub acquire_timeout: Duration,
+    pub idle_timeout: Duration,
+    pub max_lifetime: Duration,
+    pub statement_timeout_ms: Option<u64>,
+}
+
+impl Default for PgPoolConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_PG_MAX_CONNECTIONS,
+            lease_max_connections: DEFAULT_PG_LEASE_POOL_CONNECTIONS,
+            acquire_timeout: DEFAULT_CONNECT_TIMEOUT,
+            idle_timeout: Duration::from_secs(300),
+            max_lifetime: Duration::from_secs(1800),
+            statement_timeout_ms: Some(30_000),
+        }
+    }
+}
 
 /// Static SQL for migration `0001` (clean 15-table initial Postgres schema).
 pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_schema.sql");
@@ -39,6 +83,7 @@ pub const MIGRATION_0002_SQL: &str =
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    lease_pool: PgPool,
 }
 
 impl PgStore {
@@ -55,10 +100,44 @@ impl PgStore {
         let pool = PgPoolOptions::new()
             .max_connections(max_connections.max(2))
             .acquire_timeout(acquire_timeout)
+            .idle_timeout(Duration::from_secs(300))
+            .max_lifetime(Duration::from_secs(1800))
             .connect(database_url)
             .await
             .map_err(|e| CoreError::Storage(format!("connect postgres: {e}")))?;
-        Ok(Self { pool })
+        Ok(Self {
+            lease_pool: pool.clone(),
+            pool,
+        })
+    }
+
+    /// Connect to PostgreSQL with separate general-query and dedicated lease-heartbeat pools.
+    pub async fn connect_with_pool_config(
+        database_url: &str,
+        cfg: &PgPoolConfig,
+    ) -> CoreResult<Self> {
+        let mut opts = PgConnectOptions::from_str(database_url)
+            .map_err(|e| CoreError::Storage(format!("parse postgres url: {e}")))?;
+        if let Some(ms) = cfg.statement_timeout_ms.filter(|&v| v > 0) {
+            opts = opts.options([("statement_timeout", ms.to_string())]);
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(cfg.max_connections.max(2))
+            .acquire_timeout(cfg.acquire_timeout)
+            .idle_timeout(cfg.idle_timeout)
+            .max_lifetime(cfg.max_lifetime)
+            .connect_with(opts.clone())
+            .await
+            .map_err(|e| CoreError::Storage(format!("connect postgres: {e}")))?;
+        let lease_pool = PgPoolOptions::new()
+            .max_connections(cfg.lease_max_connections.max(2))
+            .acquire_timeout(cfg.acquire_timeout)
+            .idle_timeout(cfg.idle_timeout)
+            .max_lifetime(cfg.max_lifetime)
+            .connect_with(opts)
+            .await
+            .map_err(|e| CoreError::Storage(format!("connect postgres lease pool: {e}")))?;
+        Ok(Self { pool, lease_pool })
     }
 
     /// Create a lazy pool handle without opening a TCP connection immediately.
@@ -66,15 +145,25 @@ impl PgStore {
         let pool = PgPoolOptions::new()
             .connect_lazy(database_url)
             .map_err(|e| CoreError::Storage(format!("lazy connect postgres: {e}")))?;
-        Ok(Self { pool })
+        Ok(Self {
+            lease_pool: pool.clone(),
+            pool,
+        })
     }
 
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            lease_pool: pool.clone(),
+            pool,
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub fn lease_pool(&self) -> &PgPool {
+        &self.lease_pool
     }
 
     /// Run embedded SQLx migrations, including one-time journal due-time repairs,
@@ -92,11 +181,13 @@ impl PgStore {
     /// Fixed-tenant session persistence + lease store scoped to `(tenant_id, project_id)`.
     pub fn sessions(&self, tenant_id: &str, project_id: &str) -> PgSessionStore {
         PgSessionStore::new(self.pool.clone(), tenant_id, project_id)
+            .with_lease_pool(self.lease_pool.clone())
     }
 
     /// Dynamic multi-tenant session persistence + lease store scoped to `project_id`.
     pub fn multi_tenant_sessions(&self, project_id: &str) -> PgSessionStore {
         PgSessionStore::multi_tenant(self.pool.clone(), project_id)
+            .with_lease_pool(self.lease_pool.clone())
     }
 
     /// Fixed-tenant memory + vector store scoped to `tenant_id`.
@@ -129,6 +220,41 @@ impl PgStore {
     /// Durable `spill_reservations` ledger coordinating S3 spill writes & deletes.
     pub fn spill_reservations(&self) -> PgSpillReservationStore {
         PgSpillReservationStore::new(self.pool.clone())
+    }
+
+    /// Durable PostgreSQL write-ahead pending inbox store scoped to `project_id`.
+    pub fn durable_inbox(&self, project_id: &str) -> PgDurableInboxStore {
+        PgDurableInboxStore::new(self.pool.clone(), project_id)
+    }
+
+    /// Multi-replica atomic single-use WebSocket/SSE ticket store.
+    pub fn ws_tickets(&self) -> PgWsTicketStore {
+        PgWsTicketStore::new(self.pool.clone())
+    }
+
+    /// Multi-replica tenant-and-plugin-isolated [`agistack_runtime::ScopedStoragePort`].
+    pub fn scoped_storage(&self) -> PgScopedStorage {
+        PgScopedStorage::new(self.pool.clone())
+    }
+
+    /// Multi-replica PostgreSQL attachment metadata store scoped to `project_id`.
+    pub fn attachments(&self, project_id: &str) -> PgAttachmentMetadataStore {
+        PgAttachmentMetadataStore::new(self.pool.clone(), project_id)
+    }
+
+    /// Multi-replica PostgreSQL runtime audit log store scoped to `project_id`.
+    pub fn audit_store(&self, project_id: &str) -> PgAuditStore {
+        PgAuditStore::new(self.pool.clone(), project_id)
+    }
+
+    /// Multi-replica PostgreSQL identity, membership, and API key store.
+    pub fn identity_store(&self) -> PgIdentityStore {
+        PgIdentityStore::new(self.pool.clone())
+    }
+
+    /// Cross-replica PostgreSQL `LISTEN`/`NOTIFY` device tunnel broker.
+    pub fn tunnel_broker(&self, replica_id: impl Into<String>) -> PgDeviceTunnelBroker {
+        PgDeviceTunnelBroker::new(self.pool.clone(), replica_id)
     }
 }
 

@@ -35,9 +35,10 @@ export function AgentSettings({
     });
   }, [canManageConfig, current, saved]);
 
-  useEffect(() => registerCloseGuard?.(() =>
-    !locked.current && (!dirty || window.confirm(t('permissions.discard')))),
-  [registerCloseGuard, dirty, t]);
+  useEffect(() => {
+    const register = registerCloseGuard as ((guard: () => boolean | string) => () => void) | undefined;
+    return register?.(() => (locked.current ? false : dirty ? t('permissions.discard') : true));
+  }, [registerCloseGuard, dirty, t]);
 
   const read = useCallback(async () => {
     const sequence = ++request.current;

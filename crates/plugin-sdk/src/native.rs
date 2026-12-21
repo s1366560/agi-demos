@@ -120,6 +120,17 @@ impl GuestHostApi {
             .map_err(|error| PluginError::new("storage_delete", error.to_string()))
     }
 
+    pub async fn storage_delete_many(&self, keys: &[String]) -> Result<(), PluginError> {
+        let principal = self.require_principal()?;
+        for key in keys {
+            self.scoped
+                .storage_delete(&principal.tenant_id, key)
+                .await
+                .map_err(|error| PluginError::new("storage_delete", error.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub async fn storage_list(&self, prefix: &str) -> Result<Vec<String>, PluginError> {
         let principal = self.require_principal()?;
         self.scoped

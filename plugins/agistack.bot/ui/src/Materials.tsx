@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, File, FileText, Link2, RotateCw } from 'lucide-react';
 
-import { useI18n } from '@agistack/plugin-ui-sdk';
 import { errorText } from './client';
-import { Modal, useCopy } from './shared';
+import { useBotI18n } from './i18n';
+import { Modal } from './shared';
 
 import type { BotMaterial } from '@agistack/bot-contracts/generated/BotMaterial';
 import type { BotMaterialInput } from '@agistack/bot-contracts/generated/BotMaterialInput';
@@ -24,7 +24,7 @@ function textFile(file: File) {
     reader.onerror = () => reject(new Error());
     reader.onload = () => {
       try {
-        const text = new TextDecoder('utf-8', {fatal: true}).decode(reader.result as ArrayBuffer);
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(reader.result as ArrayBuffer);
         if (text.includes('\0') || !text.trim()) throw new Error();
         resolve(text);
       } catch (e) { reject(e); }
@@ -42,14 +42,16 @@ function validLink(source: string) {
 }
 
 export function MaterialEditor({ initial, allowLinks, close, save }: Props & { initial: BotMaterialInput }) {
-  const copy = useCopy();
+  const { bt } = useBotI18n();
   const [input, setInput] = useState(initial);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
   const reading = useRef(0);
-  const title = copy('添加资料', 'Add material');
+  const title = bt('bot.library.addMaterial');
   const kinds = {
-    file: copy('文件', 'File'), link: copy('公开链接', 'Public link'), page: copy('页面', 'Page'),
+    file: bt('bot.materials.kindFile'),
+    link: bt('bot.materials.kindLink'),
+    page: bt('bot.materials.kindPage'),
   };
   const tooLarge = new TextEncoder().encode(input.content).length > maxBytes;
   const valid = input.kind === 'link' ? allowLinks && validLink(input.source)
@@ -58,17 +60,17 @@ export function MaterialEditor({ initial, allowLinks, close, save }: Props & { i
   async function select(file?: File) {
     const generation = ++reading.current;
     setError('');
-    setInput({...input, title: '', content: ''});
+    setInput({ ...input, title: '', content: '' });
     if (!file) return;
     if (file.size > maxBytes) {
-      setError(copy('文件不能超过 128 KiB。', 'Choose a file no larger than 128 KiB.'));
+      setError(bt('bot.materials.fileTooLarge'));
       return;
     }
     try {
       const content = await textFile(file);
       if (reading.current === generation) setInput({ ...input, title: file.name, content });
     } catch {
-      if (reading.current === generation) setError(copy('请选择有效的 UTF-8 文本文件。', 'Choose a valid UTF-8 text file.'));
+      if (reading.current === generation) setError(bt('bot.materials.invalidUtf8'));
     }
   }
 
@@ -98,44 +100,40 @@ export function MaterialEditor({ initial, allowLinks, close, save }: Props & { i
     </div>
     <div className="bot-form bot-stack">
       {input.kind === 'file' && <>
-        <label>{copy('选择文件', 'Choose file')}
+        <label>{bt('bot.materials.chooseFile')}
           <input type="file" disabled={working} accept="text/*,.md,.csv,.json,.log,.toml,.yaml,.yml"
             onChange={e => void select(e.target.files?.[0])} />
         </label>
-        <p>{copy('支持 UTF-8 文本、Markdown、CSV 等文本文件，最大 128 KiB。',
-          'Choose a UTF-8 text, Markdown or CSV file up to 128 KiB.')}</p>
+        <p>{bt('bot.materials.fileHint')}</p>
         {input.content && <pre className="bot-material-text">{input.content}</pre>}
       </>}
       {input.kind === 'link' && <>
-        {!allowLinks && <p className="bot-alert">{copy('请在此 Bot 的「连接」中启用公开链接。',
-          'Enable public links in Connections for this Bot.')}</p>}
-        <label>{copy('公开 HTTPS 链接', 'Public HTTPS URL')}
+        {!allowLinks && <p className="bot-alert">{bt('bot.materials.enableLinksHint')}</p>}
+        <label>{bt('bot.materials.publicHttpsUrl')}
           <input type="url" disabled={working || !allowLinks} className="text-input" placeholder="https://example.org"
             value={input.source} onChange={e => setInput({ ...input, source: e.target.value })} />
         </label>
         {input.source && !validLink(input.source) &&
-          <p role="alert">{copy('请使用公开 HTTPS 域名，不含凭据和自定义端口。', 'Use a public HTTPS domain without credentials or custom ports.')}</p>}
-        <p>{copy('保存时抓取一次，后续仅在你手动刷新时更新。请勿填写带令牌的链接。',
-          'Fetched once on save. Refresh manually for a new snapshot. Avoid links containing access tokens.')}</p>
+          <p role="alert">{bt('bot.materials.invalidLinkHint')}</p>}
+        <p>{bt('bot.materials.linkFetchHint')}</p>
       </>}
       {input.kind !== 'file' && <label>
-        {input.kind === 'page' ? copy('标题', 'Title') : copy('标题（可选）', 'Title (optional)')}
+        {input.kind === 'page' ? bt('bot.materials.title') : bt('bot.materials.titleOptional')}
         <input className="text-input" maxLength={120} disabled={working}
           value={input.title} onChange={e => setInput({ ...input, title: e.target.value })} />
       </label>}
-      {input.kind === 'page' && <label>{copy('正文', 'Contents')}
+      {input.kind === 'page' && <label>{bt('bot.materials.contents')}
         <textarea rows={9} className="text-area" disabled={working}
           value={input.content} onChange={e => setInput({ ...input, content: e.target.value })} />
       </label>}
-      {tooLarge && <p role="alert">{copy('正文超过 128 KiB。', 'Contents exceed 128 KiB.')}</p>}
-      <p>{copy('保存的内容可作为此 Bot 的参考资料，并随请求发送给所选模型。',
-        'Saved content may be included as reference data in requests to this Bot’s model.')}</p>
+      {tooLarge && <p role="alert">{bt('bot.materials.contentsTooLarge')}</p>}
+      <p>{bt('bot.materials.referenceHint')}</p>
       {error && <p role="alert">{error}</p>}
     </div>
     <footer className="bot-row">
-      <button className="btn ghost" disabled={working} onClick={close}>{copy('取消', 'Cancel')}</button>
+      <button className="btn ghost" disabled={working} onClick={close}>{bt('bot.common.cancel')}</button>
       <button className="btn primary" disabled={working || !valid} onClick={() => void submit()}>
-        {working ? copy('保存中…', 'Saving…') : copy('保存', 'Save')}
+        {working ? bt('bot.materials.saving') : bt('bot.common.save')}
       </button>
     </footer>
   </Modal>;
@@ -144,8 +142,7 @@ export function MaterialEditor({ initial, allowLinks, close, save }: Props & { i
 export function MaterialPreview({ item, sdk, allowLinks, save, close }: Props & {
   item: BotMaterial; sdk: PluginUiSdk;
 }) {
-  const copy = useCopy();
-  const {locale} = useI18n();
+  const { bt, locale } = useBotI18n();
   const [doc, setDoc] = useState(item);
   const [latest, setLatest] = useState(item.version);
   const [working, setWorking] = useState(false);
@@ -158,7 +155,7 @@ export function MaterialPreview({ item, sdk, allowLinks, save, close }: Props & 
     setWorking(true);
     setError('');
     try {
-      const next = await http.current.fetch<BotMaterial>(path + '&version=' + number, {signal, cache:'no-store'});
+      const next = await http.current.fetch<BotMaterial>(path + '&version=' + number, { signal, cache: 'no-store' });
       if (!signal?.aborted) setDoc(next);
     } catch (e) {
       if (!signal?.aborted) setError(errorText(e));
@@ -177,7 +174,7 @@ export function MaterialPreview({ item, sdk, allowLinks, save, close }: Props & 
     setError('');
     try {
       const next = await save({
-        conversation_id:item.conversation_id, refresh_id:item.id, kind:'link', source:'', title:'', content:'',
+        conversation_id: item.conversation_id, refresh_id: item.id, kind: 'link', source: '', title: '', content: '',
       });
       setDoc(next);
       setLatest(next.version);
@@ -192,20 +189,20 @@ export function MaterialPreview({ item, sdk, allowLinks, save, close }: Props & 
       </div>
       {doc.source && <code className="bot-text">{doc.source}</code>}
       {error && <p role="alert">{error}</p>}
-      <pre className="bot-material-text">{working ? copy('正在加载…', 'Loading…') : doc.content}</pre>
-      <details><summary>{copy('快照摘要', 'Snapshot digest')}</summary><code className="bot-text">{doc.digest}</code></details>
+      <pre className="bot-material-text">{working ? bt('bot.common.loading') : doc.content}</pre>
+      <details><summary>{bt('bot.materials.snapshotDigest')}</summary><code className="bot-text">{doc.digest}</code></details>
     </div>
     <footer className="bot-row">
       {latest > 1 && <>
         <button className="btn icon-only" disabled={working || doc.version <= 1}
-          aria-label={copy('上一版本', 'Previous version')} onClick={() => void version(doc.version - 1)}><ChevronLeft size={15}/></button>
+          aria-label={bt('bot.materials.previousVersion')} onClick={() => void version(doc.version - 1)}><ChevronLeft size={15} /></button>
         <button className="btn icon-only" disabled={working || doc.version >= latest}
-          aria-label={copy('下一版本', 'Next version')} onClick={() => void version(doc.version + 1)}><ChevronRight size={15}/></button>
+          aria-label={bt('bot.materials.nextVersion')} onClick={() => void version(doc.version + 1)}><ChevronRight size={15} /></button>
       </>}
       {doc.kind === 'link' && <button className="btn" disabled={working || !allowLinks || doc.version !== latest}
-        title={!allowLinks ? copy('公开链接授权已关闭', 'Public link access is off') : undefined}
-        onClick={() => void refresh()}><RotateCw size={14} />{copy('刷新链接', 'Refresh link')}</button>}
-      <button className="btn ghost" onClick={close}>{copy('关闭预览', 'Close preview')}</button>
+        title={!allowLinks ? bt('bot.materials.publicLinksOff') : undefined}
+        onClick={() => void refresh()}><RotateCw size={14} />{bt('bot.materials.refreshLink')}</button>}
+      <button className="btn ghost" onClick={close}>{bt('bot.materials.closePreview')}</button>
     </footer>
   </Modal>;
 }

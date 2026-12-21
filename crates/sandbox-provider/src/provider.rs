@@ -163,6 +163,15 @@ impl SandboxProviderRegistry {
         }
     }
 
+    pub fn replace_all(&self, providers: Vec<Arc<dyn CloudSandboxProvider>>) {
+        if let Ok(mut guard) = self.providers.write() {
+            guard.clear();
+            for provider in providers {
+                guard.insert(provider.provider_id().to_string(), provider);
+            }
+        }
+    }
+
     pub fn get(&self, provider_id: &str) -> Option<Arc<dyn CloudSandboxProvider>> {
         self.providers
             .read()

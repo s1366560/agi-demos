@@ -12,17 +12,20 @@ impl HarnessRuntime {
         session: &SessionLog,
         ctx: FlushBroadcast<'_>,
     ) -> CoreResult<()> {
-        let events = session.events();
+        let total = session.event_count();
         let target_persistence = ctx.persistence.unwrap_or(self.persistence.as_ref());
-        if ctx.already_persisted < events.len() {
-            let delta = &events[ctx.already_persisted..];
+        if ctx.already_persisted < total {
+            let delta: Vec<_> = session
+                .iter_events_from(ctx.already_persisted)
+                .cloned()
+                .collect();
             if let Some(expected) = ctx.expected_tenant {
                 target_persistence
-                    .append_events_for_tenant(ctx.session_id, expected, delta)
+                    .append_events_for_tenant(ctx.session_id, expected, &delta)
                     .await?;
             } else {
                 target_persistence
-                    .append_events(ctx.session_id, delta)
+                    .append_events(ctx.session_id, &delta)
                     .await?;
             }
         } else if let Some(expected) = ctx.expected_tenant {
@@ -32,7 +35,7 @@ impl HarnessRuntime {
             .expected_tenant
             .map(normalize_tenant_id)
             .or_else(|| ctx.broadcast_tenant.map(normalize_tenant_id));
-        for ev in events.iter().skip(ctx.already_broadcasted) {
+        for ev in session.iter_events_from(ctx.already_broadcasted) {
             self.broadcast_event(HarnessEvent::SessionEvent {
                 session_id: ctx.session_id.to_string(),
                 tenant_id: stamped_tenant.clone(),
@@ -47,7 +50,7 @@ impl HarnessRuntime {
             let cp = self
                 .projection_checkpoints
                 .as_ref()
-                .filter(|_| !events.is_empty())
+                .filter(|_| total > 0)
                 .and_then(|_| reg.checkpoint_cached(ctx.session_id));
             (snap, cp)
         };
