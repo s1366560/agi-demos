@@ -1,4 +1,4 @@
-// Exact public releases only. Archive verification and the Desktop market
+// Exact public releases only. Archive verification and the market
 // installation run independently and must agree on the signed package digest.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -25,12 +25,16 @@ const versions = {
   deliverables: ['0.3.1','0.3.2'], rightbar: ['0.3.0','0.3.1'],
 };
 
-export async function publicDesktop(t) {
+export async function publicPairs(t, profile) {
+  assert.ok(['desktop','cloud'].includes(profile));
+  const cloud = profile === 'cloud';
+  if (cloud) assert.ok(process.env.AGISTACK_MINIO_FIXTURE_ENDPOINT, 'Cloud requires PostgreSQL and MinIO fixtures');
+  const overrides = cloud ? (await import('./cloud_dual_panels.mjs')).cloudPanels : {};
   assert.deepEqual(Object.keys(variants).sort(), Object.keys(versions).sort());
-  const { rootDir: stage, dataDir, workspaceDir, cleanup } = await createEphemeralDirs('signed-desktop-');
+  const { rootDir: stage, dataDir, workspaceDir, cleanup } = await createEphemeralDirs('signed-'+profile+'-');
   try {
+    const options = { profile, workspaceDir, dataDir, env:onlineProfileEnv(profile, stage) };
     const packages = await verifiedIndex(stage);
-    const options = { profile:'desktop', workspaceDir, dataDir, env:onlineProfileEnv('desktop', stage) };
     assert.deepEqual(readdirSync(dataDir), []);
     async function load(name, version) {
       const id = 'agistack.' + name;
@@ -60,11 +64,11 @@ export async function publicDesktop(t) {
       const a = await load(name, old);
       const b = await load(name, current);
       distinct(a, b);
-      pairs.push({ a, b, variant:variants[name] });
+      pairs.push({ a, b, variant:overrides[name] ?? variants[name] });
       t.diagnostic(a.id + ' verified both signed archives, different client and Wasm');
     }
-    async function install(host) {
-      const api = publicHost({ t, host, profile:'desktop', dataDir });
+    async function installSupport(host, auth) {
+      const api = publicHost({ t, host, profile, auth, dataDir });
       assert.deepEqual((await api.get('/api/v1/plugins')).plugins, []);
       for (const name of support) {
         const id = 'agistack.' + name;
@@ -75,6 +79,7 @@ export async function publicDesktop(t) {
         await api.install(item);
         await api.installed(item);
       }
+      return api;
     }
     async function firstInstall(api) {
       for (const {a} of pairs) {
@@ -83,10 +88,10 @@ export async function publicDesktop(t) {
         await api.install(a);
         await api.installed(a);
         assert.deepEqual(await api.siblings(a.id), stable);
-        t.diagnostic('Electron market first install ' + a.spec);
+        t.diagnostic((cloud ? 'Chrome' : 'Electron') + ' market first install ' + a.spec);
       }
     }
-    return { stage, options, cleanup, install, pairs, firstInstall };
+    return { stage, options, cleanup, installSupport, pairs, firstInstall };
   } catch (error) {
     await cleanup();
     throw error;
