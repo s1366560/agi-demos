@@ -113,8 +113,14 @@ it('explains a failed review without exposing response text or falling back to a
   fireEvent.click(screen.getByTestId('plugin-update-all'));
   const error = await screen.findByRole('alert');
   expect(error).toHaveTextContent(/check for updates again/i);
-  expect(error).not.toHaveTextContent('raw response text');
-  expect(screen.getByTestId('plugin-update-all')).toBeEnabled();
+  expect(error).toHaveTextContent(/no updates were queued/i);
+  expect(error).not.toHaveTextContent(/does not match|raw response text/i);
+  const retry = screen.getByTestId('plugin-update-all');
+  expect(retry).toBeEnabled();
+  expect(hostApiClient.applyPluginUpdates).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await screen.findByTestId('plugin-batch-update-review');
+  expect(hostApiClient.previewPluginUpdates).toHaveBeenCalledTimes(2);
   expect(hostApiClient.applyPluginUpdates).not.toHaveBeenCalled();
 });
 
