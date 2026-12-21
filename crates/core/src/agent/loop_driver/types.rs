@@ -7,7 +7,7 @@ use crate::agent::doom_loop::CostBudget;
 use crate::agent::projections::AssistantStreamFrame;
 use crate::agent::session::{
     CacheControlHint, CompactStreamFrame, ContentBlock, DerivedModelMessage, EpochHeader,
-    QueuedInput, SessionLog, StopReason, TokenUsage, ToolCallSpec, TurnEndReason,
+    QueuedInput, SessionLog, SessionSeq, StopReason, TokenUsage, ToolCallSpec, TurnEndReason,
 };
 use crate::agent::tool_pipeline::ToolStep;
 use crate::ports::{CoreError, CoreResult};
@@ -277,6 +277,9 @@ impl ModelStepOutput {
 pub struct StepRoute {
     pub target_id: std::sync::Mutex<Option<String>>,
     pub partial_decision: std::sync::atomic::AtomicBool,
+    /// Last actual input on the current surface, excluding injected runtime reminders.
+    /// This sequence is internal and never included in a provider payload.
+    pub last_input_seq: Option<SessionSeq>,
     /// A supervisor may reuse only the target selected by its original generation.
     pub supervisor_target: Option<crate::agent::session::RequestContext>,
 }

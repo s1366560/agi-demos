@@ -118,17 +118,10 @@ pub(crate) async fn save_persisted_binding(
     binding: &CloudBinding,
     device_name: &str,
 ) -> RuntimeResult<()> {
-    save_persisted_binding_metadata(host, binding, device_name).await?;
-    if let Err(err) = host
-        .secret_set("default", SECRET_CLOUD_AUTH_TOKEN, &binding.token)
+    host.secret_set("default", SECRET_CLOUD_AUTH_TOKEN, &binding.token)
         .await
-    {
-        tracing::warn!(
-            error = %err,
-            "could not persist cloud auth token in secret vault (continuing with in-memory binding)"
-        );
-    }
-    Ok(())
+        .map_err(|_| RuntimeError::Other("cloud credential storage unavailable".into()))?;
+    save_persisted_binding_metadata(host, binding, device_name).await
 }
 
 pub(crate) async fn load_persisted_binding(host: &ScopedHostApi) -> Option<(CloudBinding, String)> {
@@ -254,4 +247,128 @@ pub(crate) fn to_ws_base(http_url: &str) -> String {
     } else {
         http_url.to_string()
     }
+}
+
+pub(crate) fn endpoint(raw: &str) -> RuntimeResult<String> {
+    let invalid = || RuntimeError::Other("invalid cloud URL".into());
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| invalid())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(url.scheme() == "https" || (local && url.scheme() == "http"))
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+pub(crate) fn looks_like_session_jwt(token: &str) -> bool {
+    if token.starts_with("as_sk_") || token.starts_with("as_dev_") {
+        return false;
+    }
+    let parts: Vec<&str> = token.split('.').collect();
+    (parts.len() == 2 || parts.len() == 3)
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+const TARGETS_CATEGORY: &str = "edge.target.v1";
+const STORAGE_SESSION_TARGETS_PREFIX: &str = "session_targets/";
+
+pub(crate) async fn load_session_target(
+    host: &ScopedHostApi,
+    shared_targets: bool,
+    tenant_id: &str,
+    session_id: &str,
+    journal: Option<&agistack_plugin_sdk::native::journal::ScopedJournal>,
+) -> RuntimeResult<agistack_cloud_edge_contracts::ExecutionTarget> {
+    use agistack_cloud_edge_contracts::ExecutionTarget;
+    use agistack_plugin_sdk::native::journal::JournalQuery;
+
+    if shared_targets {
+        let j =
+            journal.ok_or_else(|| RuntimeError::Other("execution target unavailable".into()))?;
+        let p = j.bound_principal()?;
+        if tenant_id != p.tenant_id || session_id.is_empty() {
+            return Err(RuntimeError::Other(
+                "execution target scope mismatch".into(),
+            ));
+        }
+        let query = JournalQuery {
+            category: TARGETS_CATEGORY.into(),
+            channel: session_id.into(),
+            through: i64::MAX,
+            reverse: true,
+            limit: 1,
+            ..Default::default()
+        };
+        if let Some(row) = j.page(tenant_id, &p.user_id, query).await?.first() {
+            return serde_json::from_str(&row.body)
+                .map_err(|_| RuntimeError::Other("invalid execution target".into()));
+        }
+    }
+    // Desktop and pre-journal installations keep their original local targets.
+    let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
+    match host.storage_get(tenant_id, &key).await? {
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| RuntimeError::Other("invalid execution target".into())),
+        None => Ok(ExecutionTarget::Local),
+    }
+}
+
+pub(crate) async fn save_session_target(
+    host: &ScopedHostApi,
+    shared_targets: bool,
+    tenant_id: &str,
+    session_id: &str,
+    target: agistack_cloud_edge_contracts::ExecutionTarget,
+    journal: RuntimeResult<agistack_plugin_sdk::native::journal::ScopedJournal>,
+) -> RuntimeResult<agistack_cloud_edge_contracts::ExecutionTarget> {
+    use agistack_plugin_sdk::native::journal::{JournalBatch, JournalEntry};
+
+    if shared_targets {
+        let j = journal?;
+        let p = j.bound_principal()?;
+        if tenant_id != p.tenant_id || session_id.is_empty() {
+            return Err(RuntimeError::Other(
+                "execution target scope mismatch".into(),
+            ));
+        }
+        for _ in 0..16 {
+            let (rev, body) = j
+                .load(tenant_id, &p.user_id)
+                .await?
+                .unwrap_or((0, "{}".into()));
+            let batch = JournalBatch {
+                expected_revision: rev,
+                body,
+                append: vec![JournalEntry {
+                    category: TARGETS_CATEGORY.into(),
+                    channel: session_id.into(),
+                    item: String::new(),
+                    seq: rev
+                        .checked_add(1)
+                        .ok_or_else(|| RuntimeError::Other("journal revision exhausted".into()))?,
+                    body: serde_json::json!(target).to_string(),
+                }],
+                ..Default::default()
+            };
+            if j.compare_and_append(tenant_id, &p.user_id, batch).await? {
+                return Ok(target);
+            }
+        }
+        return Err(RuntimeError::Other("execution target busy".into()));
+    }
+
+    let key = format!("{STORAGE_SESSION_TARGETS_PREFIX}{session_id}");
+    host.storage_set(tenant_id, &key, serde_json::json!(target))
+        .await?;
+    Ok(target)
 }

@@ -65,6 +65,7 @@ pub(crate) fn scan_dir_into(
     provider_order: usize,
     target: &mut BTreeMap<String, LoadedSkill>,
     scan: &mut ScanReport,
+    bundles_only: bool,
 ) {
     if cfg.dir.is_symlink() {
         return;
@@ -93,7 +94,8 @@ pub(crate) fn scan_dir_into(
         }
         if path.is_dir() {
             scan_bundle_dir(cfg, provider_order, local_order, path, target, scan);
-        } else if path.is_file()
+        } else if !bundles_only
+            && path.is_file()
             && path
                 .extension()
                 .and_then(|s| s.to_str())

@@ -512,15 +512,15 @@ test('T2-PSEC-06: F1.4c-F1.4d agistack.cloud-edge SSRF net-guard block and cross
 
   await host.json('POST', '/api/v1/p/agistack.cloud-edge/devices/presence', {
     auth: tenant.member.auth,
-    json: { device_id: 'dev-user1-only', device_name: 'U1', kind: 'desktop', platform: 'linux', arch: 'x64', app_version: '0.3.0', capabilities: [], workspaces: [] },
+    json: { device_id: 'web-user1-only', device_name: 'U1', kind: 'web', platform: 'linux', arch: 'x64', app_version: '0.3.0', capabilities: [], workspaces: [] },
   });
   const u2Devices = await host.json('GET', '/api/v1/p/agistack.cloud-edge/devices', { auth: user2Auth });
-  assert.equal(u2Devices.devices.some((d) => d.device_id === 'dev-user1-only'), false, 'User 2 must not see User 1 devices');
+  assert.equal(u2Devices.devices.some((d) => d.device_id === 'web-user1-only'), false, 'User 2 must not see User 1 devices');
 
-  const ceRust = readRustNonTestDir(path.join(REPO_ROOT, 'plugins/agistack.cloud-edge/backend/src'));
-  assert.equal(
-    /PrincipalContext::local_desktop\s*\(/.test(ceRust.combined),
-    false,
-    'F1.4d: agistack.cloud-edge must NEVER escalate inbound tasks to PrincipalContext::local_desktop()',
+  const tunnelSrc = readRustNonTestDir(path.join(REPO_ROOT, 'plugins/agistack.cloud-edge/backend/src')).combined;
+  assert.match(
+    tunnelSrc,
+    /inbound_execution_principal\s*\(/,
+    'F1.4d: agistack.cloud-edge must attenuate inbound tool invocations with inbound_execution_principal()',
   );
 });

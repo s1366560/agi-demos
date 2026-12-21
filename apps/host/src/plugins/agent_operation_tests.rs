@@ -184,61 +184,9 @@ use agistack_runtime::{
     RuntimeResult, ScopedJournalPort,
 };
 
-/// Fail the acceptance ACK after commit, or the terminal journal update before
-/// commit. Both faults strand the same accepted receipt on disk.
-struct LostAck<T> {
-    inner: T,
-    before_dispatch: bool,
-}
-
-#[async_trait::async_trait]
-impl<T: ScopedJournalPort> ScopedJournalPort for LostAck<T> {
-    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
-        self.inner.load(scope).await
-    }
-
-    async fn page(
-        &self,
-        scope: JournalScope,
-        query: JournalQuery,
-    ) -> RuntimeResult<Vec<JournalEntry>> {
-        self.inner.page(scope, query).await
-    }
-
-    async fn due(
-        &self,
-        plugin: &str,
-        now: i64,
-        after: Option<DueKey>,
-    ) -> RuntimeResult<Vec<DueKey>> {
-        self.inner.due(plugin, now, after).await
-    }
-
-    async fn compare_and_append(
-        &self,
-        scope: JournalScope,
-        batch: JournalBatch,
-    ) -> RuntimeResult<bool> {
-        let is_reservation = batch
-            .append
-            .iter()
-            .any(|row| row.category == "operation.input.v1");
-        if is_reservation {
-            assert_eq!(
-                batch.append.len(),
-                2,
-                "input and receipt are one atomic batch"
-            );
-            assert!(self.inner.compare_and_append(scope, batch).await?);
-            if !self.before_dispatch {
-                return Ok(true);
-            }
-        }
-        Err(RuntimeError::Other(
-            "injected lost journal acknowledgement".into(),
-        ))
-    }
-}
+#[path = "agent_operation_faults.rs"]
+mod faults;
+use faults::{DelayedRead, LostAck};
 
 #[tokio::test]
 async fn interrupted_acceptance_needs_turn_evidence_and_cannot_redeliver() {
@@ -457,6 +405,15 @@ async fn manual_tool_review_is_scoped_idempotent_and_never_resumes_execution() {
 
 #[tokio::test]
 async fn restart_before_second_step_competing_resume() {
+    competing_resume(false).await;
+}
+
+#[tokio::test]
+async fn restart_before_second_step_delayed_reservation_read() {
+    competing_resume(true).await;
+}
+
+async fn competing_resume(delayed: bool) {
     use agistack_core::{
         agent::{
             loop_driver::ModelStepOutput,
@@ -527,10 +484,20 @@ async fn restart_before_second_step_competing_resume() {
         before_dispatch: true,
     }));
     assert_eq!(resume("resume-a").await.0, 503);
-    kernel.attach_journal_port(Arc::new(sqlite.journal()));
-    let (a, b) = tokio::join!(resume("resume-a"), resume("resume-b"));
+    let (a, b) = if delayed {
+        let gate = Arc::new(DelayedRead::new(sqlite.journal()));
+        kernel.attach_journal_port(gate.clone());
+        tokio::join!(resume("resume-a"), gate.overtake(resume("resume-b")))
+    } else {
+        kernel.attach_journal_port(Arc::new(sqlite.journal()));
+        tokio::join!(resume("resume-a"), resume("resume-b"))
+    };
     assert_eq!((a.0, b.0), (200, 200), "{a:?} {b:?}");
     assert_eq!(a.1["operation_id"], b.1["operation_id"]);
+    if delayed {
+        assert_eq!(a, b, "a late contender must return the winning revision");
+        assert_eq!(a.1["status"], "completed");
+    }
     assert_eq!(
         lookup(&kernel, &p).await.1["successor_id"],
         a.1["operation_id"]

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.3.5"
+version = "0.3.6"
 description = "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]

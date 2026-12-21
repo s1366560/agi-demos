@@ -496,10 +496,19 @@ async fn client_tunnel_watchdog_reconnects_after_missed_heartbeat_acks() {
                         let idx = count.fetch_add(1, Ordering::SeqCst);
                         while let Some(Ok(msg)) = socket.recv().await {
                             if let AxumWsMsg::Text(txt) = msg {
-                                if let Ok(DeviceTunnelFrame::Heartbeat { ts_ms, .. }) =
-                                    serde_json::from_str::<DeviceTunnelFrame>(&txt)
-                                {
-                                    if idx > 0 {
+                                match serde_json::from_str::<DeviceTunnelFrame>(&txt) {
+                                    Ok(DeviceTunnelFrame::DeviceHello { device_id, .. }) => {
+                                        let ack = DeviceTunnelFrame::HelloAck {
+                                            device_id,
+                                            server_time_ms: 1,
+                                        };
+                                        let _ = socket
+                                            .send(AxumWsMsg::Text(
+                                                serde_json::to_string(&ack).unwrap().into(),
+                                            ))
+                                            .await;
+                                    }
+                                    Ok(DeviceTunnelFrame::Heartbeat { ts_ms, .. }) if idx > 0 => {
                                         let ack = DeviceTunnelFrame::HeartbeatAck { ts_ms };
                                         let _ = socket
                                             .send(AxumWsMsg::Text(
@@ -507,6 +516,7 @@ async fn client_tunnel_watchdog_reconnects_after_missed_heartbeat_acks() {
                                             ))
                                             .await;
                                     }
+                                    _ => {}
                                 }
                             }
                         }

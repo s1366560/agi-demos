@@ -21,3 +21,19 @@
   flex-wrap: wrap;
   gap: 4px;
 }
+
+.remote-turn {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-block: 18px;
+}
+
+.remote-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

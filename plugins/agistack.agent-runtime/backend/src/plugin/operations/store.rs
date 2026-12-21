@@ -192,6 +192,20 @@ impl Store {
                         }
                     }
                 }
+                (Some(old), None)
+                    if record.parent.is_some()
+                        && old.parent == record.parent
+                        && old.attempt == record.attempt
+                        && old.digest == record.digest
+                        && old.session_owner == record.session_owner
+                        && old.session_created == record.session_created
+                        && old.receipt.session_id == record.receipt.session_id =>
+                {
+                    // A contender can still hold an Accepted reservation after
+                    // the winner has committed and dropped its in-process guard.
+                    // Reuse that exact successor without replacing its revision.
+                    return Ok(Some(old));
+                }
                 (None, Some(_)) => {
                     // Conversely, if settlement won the race, an obsolete
                     // pre-settlement key must not create a second child.

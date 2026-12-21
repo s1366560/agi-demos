@@ -26,18 +26,37 @@ fn load(pkg: &InstalledPackageState) -> Result<SessionModule, String> {
     })
 }
 
+// Guest adapters validate both exact signed contracts. The one supported
+// storage transition may switch defaults, but cannot share a policy mount.
+fn adds_journal(old: &PluginManifestV2, new: &PluginManifestV2) -> bool {
+    let mut permissions = new.permissions.clone();
+    let before = permissions.required.len();
+    permissions.required.retain(|p| p != "storage:journal:self");
+    permissions.required.len() + 1 == before && old.permissions == permissions
+}
+
 impl PluginManager {
     /// Compare the signed contracts without executing either artifact. Disabled
     /// upgrades must be usable in both directions when activation resumes.
+    /// None keeps the signed rollback slot without loading its code under
+    /// a different set of grants. The installer must first drain its runs.
     pub(super) fn open_session_predecessor(
         &self,
         next: &PluginManifestV2,
         record: &InstalledVersionRecord,
-    ) -> Result<InstalledPackageState, String> {
+    ) -> Result<Option<InstalledPackageState>, String> {
         let prior = self.open_artifact(&next.id, record)?;
         let old = &prior.manifest;
-        if !(session_module(old) || self.kernel.retains_policy(old).map_err(|e| e.to_string())?)
-            || old.permissions != next.permissions
+        let retained = !session_module(old)
+            && !session_module(next)
+            && self.kernel.retains_policy(old).map_err(|e| e.to_string())?
+            && self
+                .kernel
+                .retains_policy(next)
+                .map_err(|e| e.to_string())?;
+        let isolated = retained && (adds_journal(old, next) || adds_journal(next, old));
+        if !(retained || (session_module(old) && session_module(next)))
+            || (old.permissions != next.permissions && !isolated)
             || old.events != next.events
             || old.routes != next.routes
             || old.runtime != next.runtime
@@ -49,7 +68,7 @@ impl PluginManager {
         {
             return Err("session releases must share one interface and authority".into());
         }
-        Ok(prior)
+        Ok((!isolated).then_some(prior))
     }
 
     pub(super) async fn compile_session_pair(
@@ -74,7 +93,7 @@ impl PluginManager {
         };
         let previous = if let Some(old) = record {
             let prior = self.open_session_predecessor(&pkg.manifest, &old)?;
-            Some(load(&prior)?)
+            prior.as_ref().map(load).transpose()?
         } else {
             None
         };

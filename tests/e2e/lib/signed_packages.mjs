@@ -50,6 +50,9 @@ function copyUnsigned(cache, id, out, build) {
 
 export function signedPackages({cli = hostCli(), unsignedCache = process.env.AGISTACK_E2E_UNSIGNED_CACHE} = {}) {
   const stage = mkdtempSync(join(tmpdir(), 'agistack-package-'));
+  // Upgrade fixtures compile outside the checkout. Let rustup find the same
+  // pinned compiler and wasm target when Cargo runs in the staged backend.
+  copyFileSync(join(REPO_ROOT, 'rust-toolchain.toml'), join(stage, 'rust-toolchain.toml'));
   const key = join(stage, 'publisher.key');
   const options = {
     profile: 'desktop', workspaceDir: join(stage,'workspace'), dataDir: join(stage,'data'),

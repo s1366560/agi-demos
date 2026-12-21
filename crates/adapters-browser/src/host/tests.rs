@@ -249,6 +249,23 @@ async fn missing_tab_id_is_rejected() {
     assert!(err.to_string().contains("tabId"));
 }
 
+#[tokio::test]
+async fn tool_host_advertises_browser_schemas_for_the_mcp_catalog() {
+    let host = BrowserToolHost::new(MockEndpoint::new());
+    assert!(host.tool_definition("browser_unknown").is_none());
+    let definitions = host.tool_definitions().unwrap();
+    let metadata = list_tool_metadata();
+    assert_eq!(definitions.len(), metadata.len());
+    for (definition, item) in definitions.iter().zip(&metadata) {
+        assert_eq!(definition.name, item["name"]);
+        assert_eq!(
+            definition.description.as_deref(),
+            item["description"].as_str()
+        );
+        assert_eq!(definition.input_schema.as_ref(), Some(&item["inputSchema"]));
+    }
+}
+
 #[test]
 fn metadata_covers_all_tools_and_never_exposes_run_id() {
     let metadata = list_tool_metadata();

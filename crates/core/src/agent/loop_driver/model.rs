@@ -7,8 +7,8 @@ use super::{
 };
 use crate::agent::projections::AssistantStreamFrame;
 use crate::agent::session::{
-    CacheControlHint, CompactStreamFrame, ContentBlock, EpochHeader, SessionEventPayload as Event,
-    SessionLog, SurfaceOp,
+    CacheControlHint, CompactStreamFrame, ContentBlock, EpochHeader, MessageSource,
+    SessionEventPayload as Event, SessionLog, SurfaceOp,
 };
 use crate::ports::{CoreError, CoreResult};
 use crate::tool_definition::ToolDefinition;
@@ -147,7 +147,7 @@ impl AgentLoopDriver<'_> {
             header_generation,
             final_text,
         } = scope;
-        let route = StepRoute::default();
+        let mut route = StepRoute::default();
         let started = self.now_ms();
         let mut deadline = started.saturating_add(WINDOW_MS);
         let mut attempt = 1;
@@ -186,6 +186,16 @@ impl AgentLoopDriver<'_> {
                 self.hooks.on_session_progress(session, turn, step).await?;
             }
             let derived = session.derive_messages();
+            route.last_input_seq = derived.iter().rev().find_map(|message| {
+                match &session.event(message.seq)?.payload {
+                    Event::UserMessage {
+                        source: MessageSource::Injected { producer, .. },
+                        ..
+                    } if producer == "runtime_reminder" => None,
+                    Event::UserMessage { .. } => Some(message.seq),
+                    _ => None,
+                }
+            });
             let req = ModelStepRequest {
                 header,
                 messages: &derived,

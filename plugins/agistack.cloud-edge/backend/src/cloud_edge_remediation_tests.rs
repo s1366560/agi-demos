@@ -369,7 +369,6 @@ async fn reap_stale_publishes_device_changed_strictly_to_owning_tenant_and_user(
             },
             "conn-bob-1".into(),
             tx,
-            tokio_util::sync::CancellationToken::new(),
         )
         .await
         .unwrap();

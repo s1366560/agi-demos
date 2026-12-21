@@ -10,6 +10,7 @@ use agistack_plugin_sdk::native::{
 };
 use serde_json::{json, Value};
 
+use crate::cloud_client::hub::HubRequest;
 use crate::cloud_client::SharedCloudEdgeClient;
 use crate::device_registry::SharedDeviceRegistry;
 use crate::task_dispatcher::SharedTaskDispatcher;
@@ -26,7 +27,6 @@ pub(crate) fn register_routes(
     client: &SharedCloudEdgeClient,
 ) -> RuntimeResult<()> {
     let is_cloud = runtime_profile.eq_ignore_ascii_case("cloud");
-    let is_desktop = runtime_profile.eq_ignore_ascii_case("desktop");
 
     {
         let c = Arc::clone(client);
@@ -81,10 +81,8 @@ pub(crate) fn register_routes(
                 let d = Arc::clone(&d);
                 let c = Arc::clone(&c);
                 async move {
-                    if is_desktop && c.status().connected {
-                        if let Ok(remote) = c.list_cloud_devices(&req.principal).await {
-                            return PluginHttpResponse::ok_json(&remote);
-                        }
+                    if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await {
+                        return res;
                     }
                     match d.list_for_principal(&req.principal).await {
                         Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
@@ -117,11 +115,13 @@ pub(crate) fn register_routes(
     }
 
     {
+        let c = Arc::clone(client);
         let d = Arc::clone(devices);
         host.routes_register(
             "DELETE",
             "/devices/{device_id}",
             route_handler(move |req| {
+                let c = Arc::clone(&c);
                 let d = Arc::clone(&d);
                 async move {
                     let device_id = req
@@ -129,6 +129,12 @@ pub(crate) fn register_routes(
                         .get("device_id")
                         .cloned()
                         .unwrap_or_default();
+                    if let Some(res) = c
+                        .hub_response(&req.principal, HubRequest::Forget(&device_id))
+                        .await
+                    {
+                        return res;
+                    }
                     match d.forget_device(&req.principal, &device_id).await {
                         Ok(removed) => PluginHttpResponse::ok_json(&json!({
                             "ok": true,
@@ -143,8 +149,10 @@ pub(crate) fn register_routes(
     }
 
     {
+        let c = Arc::clone(client);
         let t = Arc::clone(tasks);
         host.routes_register_with_journal("POST", "/tasks", move |req, journal| {
+            let c = Arc::clone(&c);
             let t = Arc::clone(&t);
             async move {
                 let Ok(journal) = journal else {
@@ -154,6 +162,12 @@ pub(crate) fn register_routes(
                     Ok(v) => v,
                     Err(e) => return json_err(400, format!("invalid dispatch payload: {e}")),
                 };
+                if let Some(res) = c
+                    .hub_response(&req.principal, HubRequest::Dispatch(&body))
+                    .await
+                {
+                    return res;
+                }
                 match t.dispatch_task(&req.principal, &journal, body).await {
                     Ok(task) => PluginHttpResponse::ok_json(&task),
                     Err(e) => json_err(400, e.to_string()),
@@ -163,13 +177,18 @@ pub(crate) fn register_routes(
     }
 
     {
+        let c = Arc::clone(client);
         let t = Arc::clone(tasks);
         host.routes_register_with_journal("GET", "/tasks", move |req, journal| {
+            let c = Arc::clone(&c);
             let t = Arc::clone(&t);
             async move {
                 let Ok(journal) = journal else {
                     return json_err(403, "task journal denied");
                 };
+                if let Some(res) = c.hub_response(&req.principal, HubRequest::Tasks).await {
+                    return res;
+                }
                 match t.list_tasks(&req.principal, &journal).await {
                     Ok(list) => PluginHttpResponse::ok_json(&json!({ "tasks": list })),
                     Err(e) => json_err(500, e.to_string()),
@@ -179,14 +198,22 @@ pub(crate) fn register_routes(
     }
 
     {
+        let c = Arc::clone(client);
         let t = Arc::clone(tasks);
         host.routes_register_with_journal("GET", "/tasks/{task_id}", move |req, journal| {
+            let c = Arc::clone(&c);
             let t = Arc::clone(&t);
             async move {
                 let Ok(journal) = journal else {
                     return json_err(403, "task journal denied");
                 };
                 let task_id = req.path_params.get("task_id").cloned().unwrap_or_default();
+                if let Some(res) = c
+                    .hub_response(&req.principal, HubRequest::Task(&task_id))
+                    .await
+                {
+                    return res;
+                }
                 match t.get_task(&req.principal, &journal, &task_id).await {
                     Ok(Some(task)) => PluginHttpResponse::ok_json(&task),
                     Ok(None) => json_err(404, format!("task '{task_id}' not found")),
@@ -197,17 +224,25 @@ pub(crate) fn register_routes(
     }
 
     {
+        let c = Arc::clone(client);
         let t = Arc::clone(tasks);
         host.routes_register_with_journal(
             "POST",
             "/tasks/{task_id}/cancel",
             move |req, journal| {
+                let c = Arc::clone(&c);
                 let t = Arc::clone(&t);
                 async move {
                     let Ok(journal) = journal else {
                         return json_err(403, "task journal denied");
                     };
                     let task_id = req.path_params.get("task_id").cloned().unwrap_or_default();
+                    if let Some(res) = c
+                        .hub_response(&req.principal, HubRequest::Cancel(&task_id))
+                        .await
+                    {
+                        return res;
+                    }
                     match t.cancel_task(&req.principal, &journal, &task_id).await {
                         Ok(task) => PluginHttpResponse::ok_json(&task),
                         Err(e) => json_err(400, e.to_string()),
@@ -333,7 +368,7 @@ pub(crate) fn register_routes(
                         .cloned()
                         .unwrap_or_default();
                     let Ok(target) = c
-                        .get_session_target(&req.principal.tenant_id, &sid, journal)
+                        .get_session_target(&req.principal.tenant_id, &sid, journal.as_ref().ok())
                         .await
                     else {
                         return PluginHttpResponse::error(503, "execution target unavailable");

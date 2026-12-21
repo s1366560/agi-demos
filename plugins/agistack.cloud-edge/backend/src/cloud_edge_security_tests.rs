@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agistack_cloud_edge_contracts::{ConnectCloudRequest, DeviceTunnelFrame};
-use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
 use agistack_net_guard::NetGuardPolicy;
 use agistack_plugin_sdk::native::{PluginHttpRequest, PluginManifestV2, ZeroPrivilegePlugin};
 use agistack_runtime::{HostKernel, PluginFactory, PrincipalContext, ScopedSecretPort};
@@ -152,9 +151,25 @@ async fn desktop_binding_persists_across_shutdown_and_auto_restores_while_discon
         .route(
             "/api/v1/p/agistack.cloud-edge/ws/device-tunnel",
             get(|ws: WebSocketUpgrade| async move {
-                ws.on_upgrade(
-                    |mut socket| async move { while let Some(Ok(_)) = socket.recv().await {} },
-                )
+                ws.on_upgrade(|mut socket| async move {
+                    while let Some(Ok(msg)) = socket.recv().await {
+                        if let axum::extract::ws::Message::Text(txt) = msg {
+                            if let Ok(DeviceTunnelFrame::DeviceHello { device_id, .. }) =
+                                serde_json::from_str::<DeviceTunnelFrame>(&txt)
+                            {
+                                let ack = DeviceTunnelFrame::HelloAck {
+                                    device_id,
+                                    server_time_ms: 1,
+                                };
+                                let _ = socket
+                                    .send(axum::extract::ws::Message::Text(
+                                        serde_json::to_string(&ack).unwrap().into(),
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+                })
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -317,9 +332,28 @@ async fn connect_rejects_ssrf_metadata_and_loopback_when_strict_and_redirects() 
 }
 
 #[tokio::test]
-async fn inbound_device_task_uses_least_privilege_principal_never_local_desktop() {
+async fn inbound_device_tool_uses_least_privilege_principal_never_local_desktop() {
     let kernel = HostKernel::new("desktop");
-    let probe = Arc::new(CaptureHost::default());
+
+    #[derive(Default)]
+    struct ToolBridgeHost(std::sync::OnceLock<ScopedHostApi>);
+
+    #[async_trait]
+    impl ZeroPrivilegePlugin for ToolBridgeHost {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut m = crate::manifest();
+            m.permissions
+                .required
+                .push("event:request:tools.invoke.demo_tool".into());
+            m
+        }
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            self.0.get_or_init(|| host.clone());
+            Ok(())
+        }
+    }
+
+    let probe = Arc::new(ToolBridgeHost::default());
     kernel
         .mount_plugin(probe.clone(), None, None)
         .await
@@ -332,18 +366,13 @@ async fn inbound_device_task_uses_least_privilege_principal_never_local_desktop(
     kernel
         .events()
         .handle(
-            "agistack.agent-runtime",
-            TOPIC_AGENT_CMD_SEND,
+            "agistack.demo-tools",
+            "tools.invoke.demo_tool",
             Arc::new(move |env| {
                 let obs = Arc::clone(&obs_clone);
                 Box::pin(async move {
                     *obs.lock().await = Some((env.caller_auth_method.clone(), env.to_principal()));
-                    Ok(json!({
-                        "session_id": env.payload["session_id"],
-                        "reason": "completed",
-                        "turn": 1,
-                        "final_text": "ran safely"
-                    }))
+                    Ok(json!({ "output": "ran safely" }))
                 })
             }),
             &effects,
@@ -375,28 +404,29 @@ async fn inbound_device_task_uses_least_privilege_principal_never_local_desktop(
     let (tx, mut rx) = mpsc::channel(4);
     client
         .handle_incoming_tunnel_frame(
-            DeviceTunnelFrame::TaskDispatch {
-                task_id: "task-least-priv".into(),
-                idempotency_key: "idem-1".into(),
-                prompt: "echo hi".into(),
-                preset_id: None,
-                workspace_hint: None,
-                timeout_ms: None,
+            DeviceTunnelFrame::ToolInvokeRequest {
+                request_id: "req-least-priv".into(),
+                tool_name: "demo_tool".into(),
+                arguments: json!({ "echo": "hi" }),
             },
             tx,
             "scope-priv",
         )
         .await;
-    let _ = rx.recv().await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    let reply = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
+        .unwrap()
         .unwrap();
+    assert!(matches!(
+        reply,
+        DeviceTunnelFrame::ToolInvokeResult { ok: true, .. }
+    ));
 
     let (caller_auth_method, captured) = observed
         .lock()
         .await
         .clone()
-        .expect("agent command must capture inbound principal");
+        .expect("tool invocation must capture inbound principal");
     assert_eq!(caller_auth_method, "device_tunnel");
     assert_ne!(caller_auth_method, "local_ipc");
     assert_eq!(captured.role, "member");
@@ -407,6 +437,7 @@ async fn inbound_device_task_uses_least_privilege_principal_never_local_desktop(
         .iter()
         .any(|perm| perm.starts_with("host:")));
 
+    effects.dispose_sync();
     kernel.dispose().await;
 }
 

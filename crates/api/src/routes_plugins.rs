@@ -105,7 +105,10 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/{id}/assets/{*path}", get(serve_plugin_asset))
         .route("/plugins/{id}/update", post(market::update_plugin))
         .route("/plugins/{id}/release", get(market::release))
-        .route("/plugins/{id}/rollback/{revision}", post(market::rollback))
+        .route(
+            "/plugins/{id}/rollback/{revision}",
+            get(market::rollback_review).post(market::rollback),
+        )
         .route("/plugins/{id}", delete(uninstall_plugin))
 }
 

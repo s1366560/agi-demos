@@ -1,32 +1,39 @@
-//! Outbound Desktop/Client reverse WebSocket tunnel client with SSRF-safe `connect_ws_pinned`,
-//! 2-missed-`HeartbeatAck` watchdog, `auth_required` halt on 401/403, RFC 6455 Ping/Pong keepalive,
-//! and least-privilege inbound command dispatch.
+//! Desktop reverse tunnel client with SSRF-safe `connect_ws_pinned`,
+//! verified `HelloAck` registration, exact-timestamp `HeartbeatAck` watchdog,
+//! `auth_required` halt on 401/403, RFC 6455 Ping/Pong keepalive, and inbound dispatch.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agistack_cloud_edge_contracts::{DeviceKind, DeviceTunnelFrame};
-use agistack_harness::event_contracts::{
-    TOPIC_AGENT_CMD_APPROVAL, TOPIC_AGENT_CMD_CANCEL, TOPIC_AGENT_CMD_STEER,
-};
+use agistack_harness::event_contracts::TOPIC_AGENT_CMD_STEER;
 use agistack_net_guard::{connect_ws_pinned, read_response_json_strict};
+use agistack_plugin_sdk::native::PrincipalContext;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use tokio::time::{timeout, timeout_at, Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use crate::binding_store::{
-    build_net_guard_policy, to_ws_base, CloudBinding, MAX_CLOUD_JSON_BYTES,
-};
+use crate::binding_store::{build_net_guard_policy, CloudBinding, MAX_CLOUD_JSON_BYTES};
 use crate::cloud_client::{device_receipts, CloudEdgeClient};
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 const INITIAL_BACKOFF_MS: u64 = 500;
 const MAX_BACKOFF_MS: u64 = 30_000;
-const MAX_MISSED_HEARTBEAT_ACKS: u32 = 2;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) enum TicketError {
     AuthRejected(String),
     Transient(String),
+}
+
+enum TunnelOpenError {
+    AuthRejected(String),
+    Transient(&'static str),
 }
 
 pub(crate) fn is_auth_rejection_text(msg: &str) -> bool {
@@ -79,184 +86,229 @@ impl CloudEdgeClient {
             .map_err(|e| TicketError::Transient(format!("invalid ws ticket body: {e}")))?;
         body.get("ticket")
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
             .ok_or_else(|| TicketError::Transient("ws ticket response missing 'ticket'".into()))
     }
 
-    pub(crate) async fn run_tunnel_loop(self: Arc<Self>, binding: CloudBinding) {
+    async fn open_tunnel(&self, binding: &CloudBinding) -> Result<Socket, TunnelOpenError> {
+        let ticket = match self.mint_cloud_ws_ticket(binding).await {
+            Ok(t) => t,
+            Err(TicketError::AuthRejected(msg)) => {
+                return Err(TunnelOpenError::AuthRejected(msg));
+            }
+            Err(TicketError::Transient(_)) => {
+                return Err(TunnelOpenError::Transient("cloud ticket unavailable"));
+            }
+        };
+
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/api/v1/p/{}/ws/device-tunnel",
+            binding.cloud_url,
+            crate::CLOUD_EDGE_PLUGIN_ID
+        ))
+        .map_err(|_| TunnelOpenError::Transient("invalid tunnel address"))?;
+        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|_| TunnelOpenError::Transient("invalid tunnel address"))?;
+        url.query_pairs_mut().append_pair("ticket", &ticket);
+
+        let ws_policy =
+            build_net_guard_policy(self.test_net_policy().as_ref(), Duration::from_secs(15));
+        // Never propagate raw transport errors containing a single-use URL.
+        let (mut socket, _) = match connect_ws_pinned(url.as_str(), &[], &ws_policy).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                if is_auth_rejection_text(&err.to_string()) {
+                    return Err(TunnelOpenError::AuthRejected(
+                        "tunnel websocket rejected (401/403)".into(),
+                    ));
+                }
+                return Err(TunnelOpenError::Transient("tunnel upgrade failed"));
+            }
+        };
+
+        let device_id = self.device_id();
+        let hello = DeviceTunnelFrame::DeviceHello {
+            device_id: device_id.clone(),
+            device_name: self.device_name(),
+            kind: if self.runtime_profile == "desktop" {
+                DeviceKind::Desktop
+            } else {
+                DeviceKind::Headless
+            },
+            platform: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            capabilities: vec![
+                "local_agent".into(),
+                "task_receipts_v1".into(),
+                "local_tools".into(),
+                "tool_bridge_v1".into(),
+                "workspace".into(),
+            ],
+            workspaces: discover_local_workspaces(),
+        };
+        let text = serde_json::to_string(&hello)
+            .map_err(|_| TunnelOpenError::Transient("invalid device hello"))?;
+        socket
+            .send(Message::Text(text))
+            .await
+            .map_err(|_| TunnelOpenError::Transient("device registration failed"))?;
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if matches!(
+                        serde_json::from_str(&text),
+                        Ok(DeviceTunnelFrame::HelloAck { device_id: id, .. }) if id == device_id
+                    ) {
+                        return Ok(socket);
+                    }
+                    return Err(TunnelOpenError::Transient(
+                        "device registration not confirmed",
+                    ));
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    if socket.send(Message::Pong(payload)).await.is_err() {
+                        return Err(TunnelOpenError::Transient(
+                            "device registration interrupted",
+                        ));
+                    }
+                }
+                Some(Ok(Message::Pong(_))) => continue,
+                _ => {
+                    return Err(TunnelOpenError::Transient(
+                        "device registration interrupted",
+                    ))
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn run_tunnel_loop(
+        self: Arc<Self>,
+        binding: CloudBinding,
+        heartbeat: Duration,
+    ) {
         let mut backoff_ms = INITIAL_BACKOFF_MS;
         let mut attempt: u64 = 0;
 
         loop {
-            self.set_tunnel_state("connecting");
-
-            let ticket = match self.mint_cloud_ws_ticket(&binding).await {
-                Ok(t) => t,
-                Err(TicketError::AuthRejected(msg)) => {
+            let error = match timeout(OPEN_TIMEOUT, self.open_tunnel(&binding)).await {
+                Ok(Ok(socket)) => {
+                    let connected_at = std::time::Instant::now();
+                    self.set_tunnel_state("connected", None);
+                    let reason = self.exchange(socket, &binding.scope, heartbeat).await;
+                    // Reset backoff ONLY if the connection remained healthy long enough.
+                    if connected_at.elapsed() >= self.stable_connection_duration() {
+                        backoff_ms = INITIAL_BACKOFF_MS;
+                        attempt = 0;
+                    } else {
+                        attempt = attempt.saturating_add(1);
+                    }
+                    reason
+                }
+                Ok(Err(TunnelOpenError::AuthRejected(msg))) => {
                     self.enter_auth_required(msg, false).await;
                     tracing::warn!("cloud-edge tunnel halted in auth_required state (401/403)");
                     return;
                 }
-                Err(TicketError::Transient(msg)) => {
-                    self.set_last_error(Some(msg));
-                    self.set_tunnel_state("reconnecting");
+                Ok(Err(TunnelOpenError::Transient(reason))) => {
                     attempt = attempt.saturating_add(1);
-                    tokio::time::sleep(Duration::from_millis(backoff_with_jitter(
-                        backoff_ms, attempt,
-                    )))
-                    .await;
-                    backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_BACKOFF_MS);
-                    continue;
+                    reason
                 }
-            };
-
-            let ws_url = format!(
-                "{}/api/v1/p/{}/ws/device-tunnel?ticket={}",
-                to_ws_base(&binding.cloud_url),
-                crate::CLOUD_EDGE_PLUGIN_ID,
-                ticket
-            );
-            let ws_policy =
-                build_net_guard_policy(self.test_net_policy().as_ref(), Duration::from_secs(15));
-            let ws_stream = match connect_ws_pinned(&ws_url, &[], &ws_policy).await {
-                Ok((stream, _)) => stream,
-                Err(err) => {
-                    let msg = format!("tunnel connect failed: {err}");
-                    if is_auth_rejection_text(&msg) {
-                        self.enter_auth_required(msg, false).await;
-                        tracing::warn!(
-                            "cloud-edge tunnel websocket rejected with 401/403; halting retries"
-                        );
-                        return;
-                    }
-                    self.set_last_error(Some(msg));
-                    self.set_tunnel_state("reconnecting");
+                Err(_) => {
                     attempt = attempt.saturating_add(1);
-                    tokio::time::sleep(Duration::from_millis(backoff_with_jitter(
-                        backoff_ms, attempt,
-                    )))
-                    .await;
-                    backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_BACKOFF_MS);
-                    continue;
+                    "device registration timeout"
                 }
             };
 
-            let connected_at = Instant::now();
-            self.set_tunnel_state("connected");
-            self.set_last_error(None);
-
-            let (mut ws_write, mut ws_read) = ws_stream.split();
-            let (out_tx, mut out_rx) = mpsc::channel::<DeviceTunnelFrame>(128);
-
-            let hello = DeviceTunnelFrame::DeviceHello {
-                device_id: self.device_id(),
-                device_name: self.device_name(),
-                kind: if self.runtime_profile == "desktop" {
-                    DeviceKind::Desktop
-                } else {
-                    DeviceKind::Headless
-                },
-                platform: std::env::consts::OS.to_string(),
-                arch: std::env::consts::ARCH.to_string(),
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
-                capabilities: vec![
-                    "local_agent".into(),
-                    "task_receipts_v1".into(),
-                    "local_tools".into(),
-                    "tool_bridge_v1".into(),
-                    "workspace".into(),
-                ],
-                workspaces: discover_local_workspaces(),
-            };
-            let _ = out_tx.send(hello).await;
-
-            let hb_period = self.heartbeat_interval();
-            let mut hb_interval = tokio::time::interval(hb_period);
-            // Skip immediate tick at t=0 so the first Heartbeat fires after `hb_period`.
-            hb_interval.tick().await;
-            let mut missed_acks: u32 = 0;
-
-            loop {
-                tokio::select! {
-                    _ = hb_interval.tick() => {
-                        if missed_acks >= MAX_MISSED_HEARTBEAT_ACKS {
-                            tracing::warn!(
-                                missed_acks,
-                                "cloud-edge tunnel missed HeartbeatAck watchdog threshold; closing and reconnecting"
-                            );
-                            let _ = ws_write.send(Message::Close(None)).await;
-                            break;
-                        }
-                        missed_acks = missed_acks.saturating_add(1);
-                        let active_tasks = self
-                            .dispatched_task_sessions
-                            .read()
-                            .map(|g| g.len())
-                            .unwrap_or(0);
-                        let hb = DeviceTunnelFrame::Heartbeat {
-                            device_id: self.device_id(),
-                            active_tasks,
-                            ts_ms: crate::device_registry::now_ms(),
-                        };
-                        if let Ok(text) = serde_json::to_string(&hb) {
-                            if ws_write.send(Message::Text(text)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    outbound = out_rx.recv() => {
-                        let Some(frame) = outbound else { break; };
-                        if let Ok(text) = serde_json::to_string(&frame) {
-                            if ws_write.send(Message::Text(text)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    inbound = ws_read.next() => {
-                        let Some(Ok(msg)) = inbound else { break; };
-                        match msg {
-                            Message::Ping(payload) => {
-                                if ws_write.send(Message::Pong(payload)).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Message::Pong(_) => {}
-                            Message::Close(_) => break,
-                            Message::Text(text) => {
-                                let Ok(frame) = serde_json::from_str::<DeviceTunnelFrame>(&text) else {
-                                    continue;
-                                };
-                                if matches!(frame, DeviceTunnelFrame::HeartbeatAck { .. }) {
-                                    missed_acks = 0;
-                                    continue;
-                                }
-                                self.handle_incoming_tunnel_frame(
-                                    frame,
-                                    out_tx.clone(),
-                                    &binding.scope,
-                                )
-                                .await;
-                            }
-                            Message::Binary(_) | Message::Frame(_) => {}
-                        }
-                    }
-                }
-            }
-
-            // Reset backoff ONLY if the connection remained healthy long enough to be considered stable.
-            if connected_at.elapsed() >= self.stable_connection_duration() {
-                backoff_ms = INITIAL_BACKOFF_MS;
-                attempt = 0;
-            } else {
-                attempt = attempt.saturating_add(1);
-            }
-
-            self.set_tunnel_state("reconnecting");
+            self.set_tunnel_state("reconnecting", Some(error.into()));
             tokio::time::sleep(Duration::from_millis(backoff_with_jitter(
                 backoff_ms, attempt,
             )))
             .await;
             backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_BACKOFF_MS);
+        }
+    }
+
+    async fn exchange(
+        self: &Arc<Self>,
+        mut socket: Socket,
+        scope: &str,
+        heartbeat: Duration,
+    ) -> &'static str {
+        let (out_tx, mut out_rx) = mpsc::channel::<DeviceTunnelFrame>(128);
+        let mut ticks = tokio::time::interval(heartbeat);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut sent = VecDeque::new();
+        let mut deadline = Instant::now() + heartbeat * 3;
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => {
+                    let _ = socket.send(Message::Close(None)).await;
+                    return "device heartbeat timeout";
+                }
+                _ = ticks.tick() => {
+                    let active_tasks = self
+                        .dispatched_task_sessions
+                        .read()
+                        .map(|g| g.len())
+                        .unwrap_or(0);
+                    let ts_ms = crate::device_registry::now_ms();
+                    if sent.len() == 3 {
+                        sent.pop_front();
+                    }
+                    sent.push_back(ts_ms);
+                    DeviceTunnelFrame::Heartbeat {
+                        device_id: self.device_id(),
+                        active_tasks,
+                        ts_ms,
+                    }
+                }
+                outbound = out_rx.recv() => {
+                    let Some(frame) = outbound else { return "device channel closed"; };
+                    frame
+                }
+                inbound = socket.next() => {
+                    let text = match inbound {
+                        Some(Ok(Message::Text(text))) => text,
+                        Some(Ok(Message::Ping(payload))) => {
+                            if !matches!(
+                                timeout_at(deadline, socket.send(Message::Pong(payload))).await,
+                                Ok(Ok(()))
+                            ) {
+                                return "device tunnel write failed";
+                            }
+                            continue;
+                        }
+                        Some(Ok(Message::Pong(_))) => continue,
+                        _ => return "device tunnel interrupted",
+                    };
+                    let Ok(frame) = serde_json::from_str::<DeviceTunnelFrame>(&text) else {
+                        continue;
+                    };
+                    if let DeviceTunnelFrame::HeartbeatAck { ts_ms } = frame {
+                        if let Some(index) = sent.iter().position(|ts| *ts == ts_ms) {
+                            sent.drain(..=index);
+                            deadline = Instant::now() + heartbeat * 3;
+                        }
+                    } else {
+                        self.handle_incoming_tunnel_frame(frame, out_tx.clone(), scope)
+                            .await;
+                    }
+                    continue;
+                }
+            };
+            let Ok(text) = serde_json::to_string(&frame) else {
+                return "invalid device message";
+            };
+            if !matches!(
+                timeout_at(deadline, socket.send(Message::Text(text))).await,
+                Ok(Ok(()))
+            ) {
+                return "device tunnel write failed";
+            }
         }
     }
 
@@ -283,7 +335,7 @@ impl CloudEdgeClient {
                 timeout_ms,
                 ..
             } => {
-                self.start_device_task(
+                self.start_device_task_with_spec(
                     scope,
                     device_receipts::DeviceTaskSpec {
                         task_id,
@@ -295,6 +347,30 @@ impl CloudEdgeClient {
                     out_tx,
                 )
                 .await;
+            }
+            DeviceTunnelFrame::TaskCancel { task_id } => {
+                self.cancel_device_task(scope, &task_id, out_tx).await;
+            }
+            DeviceTunnelFrame::TaskSteer { task_id, message } => {
+                let sid = self
+                    .dispatched_task_sessions
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
+                if let Some(session_id) = sid {
+                    let _ = self
+                        .host
+                        .events_request(
+                            &PrincipalContext::local_desktop(),
+                            TOPIC_AGENT_CMD_STEER,
+                            json!({
+                                "session_id": session_id,
+                                "message": message,
+                                "bypass_execution_router": true,
+                            }),
+                        )
+                        .await;
+                }
             }
             DeviceTunnelFrame::ToolInvokeRequest {
                 request_id,
@@ -358,73 +434,9 @@ impl CloudEdgeClient {
                     let _ = out_tx.send(resp).await;
                 });
             }
-            DeviceTunnelFrame::TaskCancel { task_id } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let principal = self.inbound_execution_principal();
-                    let _ = self
-                        .host
-                        .events_request(
-                            &principal,
-                            TOPIC_AGENT_CMD_CANCEL,
-                            json!({ "session_id": session_id, "bypass_execution_router": true }),
-                        )
-                        .await;
-                }
-            }
-            DeviceTunnelFrame::TaskSteer { task_id, message } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let principal = self.inbound_execution_principal();
-                    let _ = self
-                        .host
-                        .events_request(
-                            &principal,
-                            TOPIC_AGENT_CMD_STEER,
-                            json!({
-                                "session_id": session_id,
-                                "message": message,
-                                "bypass_execution_router": true,
-                            }),
-                        )
-                        .await;
-                }
-            }
-            DeviceTunnelFrame::TaskApprovalResolve {
-                task_id,
-                call_id,
-                decision,
-            } => {
-                let sid = self
-                    .dispatched_task_sessions
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get(&device_receipts::key(scope, &task_id)).cloned());
-                if let Some(session_id) = sid {
-                    let principal = self.inbound_execution_principal();
-                    let _ = self
-                        .host
-                        .events_request(
-                            &principal,
-                            TOPIC_AGENT_CMD_APPROVAL,
-                            json!({
-                                "session_id": session_id,
-                                "call_id": call_id,
-                                "decision": decision,
-                                "bypass_execution_router": true,
-                            }),
-                        )
-                        .await;
-                }
-            }
+            // Approval is local to the device until an authenticated
+            // challenge and acknowledgement are both available on the wire.
+            DeviceTunnelFrame::TaskApprovalResolve { .. } => {}
             _ => {}
         }
     }

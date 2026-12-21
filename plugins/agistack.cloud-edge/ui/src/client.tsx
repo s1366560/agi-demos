@@ -13,7 +13,5 @@ export const agistackUi = {
     'execution-target-selector': ExecutionTargetSelector,
     'cloud-edge-devices': DevicesAndTasksView,
   },
-  settings: {
-    'cloud-edge-settings': CloudEdgeSettingsView,
-  },
+  settings: { 'cloud-edge-settings': CloudEdgeSettingsView },
 } satisfies ClientUiContributions;

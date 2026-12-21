@@ -2,13 +2,13 @@
 //! API key is configured (e.g., keyless smoke tests or offline local dev).
 
 use agistack_core::agent::loop_driver::{
-    LoopCancellation, ModelStepOutput, ModelStepRequest, SurfaceModelPort,
+    LoopCancellation, ModelStepOutput, ModelStepRequest, StepRoute, SurfaceModelPort,
 };
 use agistack_core::agent::session::{
     CompactStreamFrame, ContentBlock, DerivedModelMessage, DerivedRole, EpochHeader, StopReason,
     TokenUsage,
 };
-use agistack_core::ports::CoreResult;
+use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
 
 pub struct LocalEchoModel;
@@ -55,6 +55,30 @@ impl SurfaceModelPort for LocalEchoModel {
             stop_reason: Some(StopReason::EndTurn),
             resolved_route: None,
         })
+    }
+
+    async fn stream_attempt(
+        &self,
+        request: &ModelStepRequest<'_>,
+        on_frame: &(dyn Fn(CompactStreamFrame) + Send + Sync),
+        cancel: Option<&LoopCancellation>,
+        route: &StepRoute,
+    ) -> CoreResult<ModelStepOutput> {
+        if route.supervisor_target.is_some() {
+            return Err(CoreError::Llm("SUPERVISOR_ROUTE_UNAVAILABLE".into()));
+        }
+        // Runtime reminders share the user role. Only the originating log
+        // can distinguish them from user-authored markup with identical text.
+        let input = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| Some(message.seq) == route.last_input_seq)
+            .map(std::slice::from_ref)
+            .unwrap_or_default();
+        let mut scoped = request.clone();
+        scoped.messages = input;
+        self.stream_step(&scoped, on_frame, cancel).await
     }
 
     async fn stream_step(

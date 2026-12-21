@@ -10,10 +10,77 @@ const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
 const networkFailure = /error sending request|plugin or package path not found|failed to download/;
 
+// Only approve the exact changes between the pinned public baselines
+// and the new releases. A different permission set needs a fresh review.
+const grantChanges = new Map([
+  ['agistack.orchestration', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
+  ['agistack.workflows', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
+  ['agistack.rightbar', {from:'0.2.3', added:['route:register:/layout'], removed:[]}],
+  ['agistack.cua', {
+    from: '0.3.2',
+    added: [
+      'event:subscribe:host.plugin.activated',
+      'event:request:skills.register_runtime',
+      'event:request:skills.unregister_runtime',
+    ],
+    removed: [],
+  }],
+  ['agistack.skills-rules', {
+    added: [
+      'event:intercept:agent.pre_step',
+      'event:handle:tools.invoke.skill',
+      'event:handle:skills.register_runtime',
+      'event:handle:skills.unregister_runtime',
+      'event:handle:skills.register_provider',
+      'event:handle:skills.unregister_provider',
+      'event:subscribe:workspace.file_mutated',
+      'event:subscribe:skills.provider.invalidate',
+      'event:publish:skills.changed',
+      'event:publish:skills.activated',
+    ],
+    removed: ['event:handle:tools.invoke.load_skill', 'event:handle:tools.invoke.read_skill_resource'],
+  }],
+]);
+
+function grantsFor(id, from, to) {
+  const change = grantChanges.get(id);
+  if (id !== 'agistack.skills-rules') return change?.from === from ? change : undefined;
+
+  // Published 0.3.0–0.3.3 use the two-tool contract. 0.3.4 unifies the
+  // tools, and 0.3.5 adds the settings view without changing tools again.
+  if (from === '0.3.4' && to === '0.3.5') return { added: ['ui:view'], removed: [] };
+  if (!['0.3.0', '0.3.1', '0.3.2', '0.3.3'].includes(from)) return undefined;
+  if (to === '0.3.4') return change;
+  if (to === '0.3.5') return { added: [...change.added, 'ui:view'], removed: change.removed };
+}
+
+function checkReview(review, from, target, digest, permissions) {
+  assert.ok(review, 'Missing signed release review for ' + target.id);
+  assert.equal(review.plugin_id, target.id);
+  assert.equal(review.current_version, from.version);
+  assert.equal(review.target_version, target.version);
+  assert.equal(review.previous_signer_key_id, from.signer);
+  assert.equal(review.signer_key_id, target.signer);
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(review.expected_sha256, digest);
+  assert.deepEqual(review.missing_permissions.toSorted(), permissions.toSorted());
+}
+
+function approvedGrantChange(pkg, report) {
+  const expected = grantsFor(pkg.id, report.installed_version, pkg.version);
+  if (!expected) return {};
+  assert.deepEqual(report.added_permissions.toSorted(), expected.added.toSorted());
+  assert.deepEqual(report.removed_permissions.toSorted(), expected.removed.toSorted());
+  const from = { version: report.installed_version, signer: pkg.signer };
+  checkReview(report.update_review, from, pkg, report.package_sha256, expected.added);
+  return { approved_review: report.update_review };
+}
+
 export function publicHost({ t, host, auth, profile, dataDir }) {
   const get = path => host.json('GET', path, { auth });
   const post = (path, json) => host.json('POST', path, { auth, json, timeoutMs: 90000 });
   const pid = host.child.pid;
+  const installedDigests = new Map();
   const ledger = join(dataDir, 'profiles', profile, 'installed-versions.json');
   const records = () => existsSync(ledger) ? JSON.parse(readFileSync(ledger, 'utf8')).packages : {};
   const release = id => get(plugins + '/' + id + '/release');
@@ -25,7 +92,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
 
   // Only retry reads or a definitively failed download with no installed
   // changes. Never resubmit an ambiguous job or a rollback.
-  async function inspect(pkg) {
+  async function inspect(pkg, updating = false) {
     let report;
     for (let i = 0; ; i++) {
       try {
@@ -44,7 +111,10 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     assert.equal(report.entries_valid, true);
     assert.equal(report.compatibility.state, 'compatible');
     assert.match(report.package_sha256, /^[0-9a-f]{64}$/);
-    return { expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false };
+    return {
+      expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false,
+      ...(updating ? approvedGrantChange(pkg, report) : {}),
+    };
   }
 
   async function change(path, json, rejection) {
@@ -53,7 +123,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
       const job = await post(path, json);
       const task = await host.pollPluginTask(job.id, { auth, timeoutMs: 120000 });
       running();
-      if (task.status === 'failed' && json && networkFailure.test(task.error) && i < 2) {
+      if (task.status === 'failed' && !path.includes('/rollback/') && networkFailure.test(task.error) && i < 2) {
         assert.deepEqual(records(), before);
         t.diagnostic('Retrying failed download for ' + path);
         await delay(1000 * (i + 1));
@@ -71,10 +141,28 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     }
   }
 
-  const install = async pkg => change(plugins + '/install', { spec: pkg.spec, ...await inspect(pkg) });
+  async function install(pkg) {
+    const checked = await inspect(pkg);
+    await change(plugins + '/install', { spec: pkg.spec, ...checked });
+    installedDigests.set(pkg.spec, checked.expected_sha256);
+  }
   const update = async (pkg, rejection) => change(plugins + '/' + pkg.id + '/update',
-    { target_version: pkg.version, ...await inspect(pkg) }, rejection);
-  const rollback = (id, revision) => change(plugins + '/' + id + '/rollback/' + revision);
+    { target_version: pkg.version, ...await inspect(pkg, true) }, rejection);
+  async function rollback(id, revision, pair) {
+    const path = plugins + '/' + id + '/rollback/' + revision;
+    if (!pair) return change(path);
+    const { original, updated, next } = pair;
+    const removed = grantsFor(id, original.version, updated.version)?.removed;
+    if (!removed?.length) return change(path);
+
+    // The retired tools lost their grants during upgrade. A rollback must
+    // leave the active release untouched until the admin reviews both tools.
+    await change(path, undefined, /parallel release requires additional permissions/);
+    assert.deepEqual(await installed(updated), next);
+    const review = await get(path);
+    checkReview(review, updated, original, installedDigests.get(original.spec), removed);
+    await change(path, review);
+  }
 
   async function installed(pkg, enabled = true) {
     running();
@@ -172,7 +260,7 @@ export async function exerciseRelease(t, ctx, { original, updated }, probe, segm
   await old.pending();
   await newer.pending();
 
-  await rollback(id, next.revision);
+  await rollback(id, next.revision, { original, updated, next });
   const back = await installed(original);
   assert.ok(BigInt(back.revision) > BigInt(next.revision));
   assert.equal(back.artifact, before.artifact);

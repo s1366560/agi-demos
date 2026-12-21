@@ -8,7 +8,10 @@ import { CloudSandboxSettingsView } from '../../../plugins/agistack.cloud-sandbo
 afterEach(cleanup);
 
 function fixture(id: string) {
-  const sdk = createPluginUiSdk(id, { getPrincipal:()=>null, navigate:vi.fn(), notify:vi.fn() });
+  const sdk = createPluginUiSdk(id, { getPrincipal: () => ({
+    tenant_id: 't', user_id: 'u', role: 'member', email: '', auth_method: 'ipc',
+    permissions: [id + ':read', id + ':connect', id + ':dispatch'],
+  }), navigate:vi.fn(), notify:vi.fn() });
   const fetch = vi.spyOn(sdk.routes,'fetch');
   const reportIssue = vi.fn();
   const props: PluginSettingsViewProps = {
@@ -90,7 +93,8 @@ it('does not offer a second dispatch before checking an uncertain result', async
     onNavigateView:vi.fn(),onNotify:vi.fn(),onAssemblyChanged:vi.fn()};
   fetch.mockImplementation(async (url,opts) => {
     if (opts?.method === 'POST') throw Error('private diagnostic');
-    if (url === '/devices') return {devices:[{device_id:'d',device_name:'Test desktop',status:'online'}]};
+    if (url === '/cloud/status') return {runtime_profile:'desktop',device_id:'source',connected:true};
+    if (url === '/devices') return {devices:[{device_id:'d',device_name:'Test desktop',kind:'desktop',status:'online'}]};
     return {tasks:[{task_id:'t',error:'private diagnostic',status:'failed'}]};
   });
   render(<DevicesAndTasksView host={host} sdk={props.sdk}/>);

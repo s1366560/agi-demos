@@ -187,11 +187,11 @@ test('T1-PCONT-04: agistack.cloud-edge canonical cloud_proxy WS turn, presence, 
   assert.equal(cloudStatus.connected, true);
   assert.equal(cloudStatus.tunnel_state, 'connected');
 
-  const deviceId = 'dev-e2e-edge-01';
+  const deviceId = 'web-e2e-edge-01';
   const presence = await cloudHost.json('POST', '/api/v1/p/agistack.cloud-edge/devices/presence', {
     auth: cloudAdminAuth,
     json: {
-      device_id: deviceId, device_name: 'E2E Laptop', kind: 'desktop',
+      device_id: deviceId, device_name: 'E2E Web Client', kind: 'web',
       platform: process.platform, arch: process.arch, app_version: '0.3.0',
       capabilities: ['browser', 'lsp'], workspaces: [deskDirs.workspaceDir],
     },

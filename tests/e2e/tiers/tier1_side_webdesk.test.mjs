@@ -117,6 +117,13 @@ test('T1-SIDE-03: agistack-browser-mcp NDJSON stdio with Mock Bridge WS server v
   assert.equal(tools.length, 15, `Expected 15 browser-mcp tools, got ${tools.length}`);
 
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+  for (const tool of tools) {
+    assert.ok(tool.description?.trim(), tool.name + ' missing description');
+    assert.equal(tool.inputSchema?.type, 'object', tool.name + ' missing MCP inputSchema');
+    assert.ok(!Object.hasOwn(tool.inputSchema.properties, '_run_id'), tool.name);
+  }
+  assert.deepEqual(byName.browser_type.inputSchema.required, ['tabId', 'ref', 'text']);
+  assert.deepEqual(byName.browser_click.inputSchema.required, ['tabId', 'ref']);
   for (const roName of [
     'browser_list_tabs',
     'browser_snapshot',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Power, RefreshCw, ShieldCheck, Sliders, Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 
+import { PluginRollback, type RollbackAction } from './PluginRollback';
 import { PluginGrantsEditor } from './PluginGrantsEditor';
 import { pluginKindLabel, type PluginTranslate } from './pluginLabels';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -27,7 +28,7 @@ export interface PluginInstalledTabProps extends PluginEditorOptions {
   onToggle: (pluginId: string, enabled: boolean, cascade?: boolean) => Promise<void>;
   onUpdatePermissions: (pluginId: string, grantedPermissions: string[], revision: number) => Promise<void>;
   onUpdate: (pluginId: string, targetVersion?: string) => Promise<void>;
-  onRollback?: (pluginId: string, revision: string) => Promise<void>;
+  onRollback?: RollbackAction;
   onCheckUpdates?: () => Promise<void>;
   onUpdateAll?: (updates: PluginUpdateCandidateDto[]) => Promise<void>;
   onUninstall: (pluginId: string) => Promise<void>;
@@ -232,20 +233,16 @@ export function PluginInstalledTab({
                 {release && <div className="plugin-summary">
                   <strong>{t('plugin.activeRelease')}</strong>
                   <code title={release.artifact}>{release.artifact.slice(0, 12)}</code>
-                  {access.can_manage_plugins && onRollback && release.previous_artifact && (
-                    <button type="button" className="btn sm" disabled={refreshing || busyId != null}
-                      title={release.previous_artifact} onClick={() => {
-                        const digest = release.previous_artifact!.slice(0, 12);
-                        setPendingAction({
-                          pluginId: plugin.id,
-                          title: t('plugin.confirm.rollbackTitle', { name: plugin.name }),
-                          description: t('plugin.confirm.rollbackDesc', { id: plugin.id, digest }),
-                          confirmLabel: t('plugin.rollback', { digest }),
-                          run: () => onRollback(plugin.id, release.revision),
-                        });
-                      }}>
-                      {t('plugin.rollback', { digest: release.previous_artifact.slice(0, 12) })}
-                    </button>
+                  {access.can_manage_plugins && access.can_inspect_plugins && onRollback && release.previous_artifact && (
+                    <PluginRollback
+                      pluginId={plugin.id} version={plugin.version} release={release}
+                      canManageGrants={!!access.can_manage_grants} disabled={!!updatesBusy}
+                      patchRevision={patchRevision}
+                      onRollback={(id, ...args) => {
+                        setBusyId(id);
+                        return onRollback(id, ...args).finally(() => setBusyId(null));
+                      }}
+                    />
                   )}
                   {release.unavailable_optional.length > 0 && <small>
                     {t('plugin.optionalMissing', { names: release.unavailable_optional.join(', ') })}

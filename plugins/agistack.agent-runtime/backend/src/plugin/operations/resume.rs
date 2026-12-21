@@ -404,8 +404,11 @@ impl Operations {
                             Err(_) => Status::Unknown,
                         };
                     }
-                    store.commit(&mut record, None).await?;
-                    Ok(record.receipt)
+                    Ok(store
+                        .commit(&mut record, None)
+                        .await?
+                        .unwrap_or(record)
+                        .receipt)
                 })
                 .await
         })

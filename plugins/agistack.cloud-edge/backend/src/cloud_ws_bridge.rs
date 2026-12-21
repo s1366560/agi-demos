@@ -386,6 +386,9 @@ impl CloudEdgeClient {
                                     let status = match reason.as_str() {
                                         "completed" => "completed",
                                         "aborted" => "cancelled",
+                                        "awaiting_human"
+                                        | "supervisor_unavailable"
+                                        | "loop_paused" => "awaiting_user",
                                         _ => "failed",
                                     };
                                     terminal_status = Some((status.to_string(), None));
@@ -483,5 +486,75 @@ impl CloudEdgeClient {
             "reason": "accepted",
             "task": { "task_id": op_id },
         }))
+    }
+
+    /// Emit strictly canonical `ServerWireFrame` payloads for legacy HTTP-only Cloud turns.
+    pub(crate) async fn emit_legacy_cloud_wire_frames(
+        &self,
+        principal: &PrincipalContext,
+        local_session_id: &str,
+        turn: u32,
+        reason_str: String,
+        final_text: String,
+    ) {
+        use agistack_contracts::{SessionEventDto, SessionSnapshotDto, TokenUsageDto};
+
+        let stream_frame = ServerWireFrame::StreamFrame {
+            session_id: local_session_id.to_string(),
+            frame: StreamFrameDto::TextDelta {
+                turn,
+                step: 1,
+                text: final_text,
+            },
+        };
+        if let Ok(payload) = serde_json::to_value(&stream_frame) {
+            let _ = self
+                .host
+                .events_publish(principal, TOPIC_WIRE_STREAM_FRAME, payload)
+                .await;
+        }
+        let session_event = ServerWireFrame::SessionEvent {
+            session_id: local_session_id.to_string(),
+            event: SessionEventDto {
+                ignorable: false,
+                seq: 0,
+                timestamp_ms: crate::device_registry::now_ms(),
+                event_type: "turn_end".into(),
+                text: None,
+                payload: SessionEventPayloadDto::TurnEnd {
+                    turn,
+                    reason: reason_str.clone(),
+                },
+            },
+        };
+        if let Ok(payload) = serde_json::to_value(&session_event) {
+            let _ = self
+                .host
+                .events_publish(principal, TOPIC_WIRE_SESSION_EVENT, payload)
+                .await;
+        }
+        let projection = ServerWireFrame::Projection {
+            session_id: local_session_id.to_string(),
+            snapshot: SessionSnapshotDto {
+                plugin_projections: Default::default(),
+                session_id: local_session_id.to_string(),
+                event_count: 1,
+                active_surface_count: 0,
+                current_turn: turn,
+                total_usage: TokenUsageDto::default(),
+                tool_cards: Vec::new(),
+                team_tasks: Vec::new(),
+                pending_inbox_next_turn: 0,
+                pending_inbox_next_step: 0,
+                pending_hitl_calls: Vec::new(),
+                last_turn_end_reason: Some(reason_str),
+            },
+        };
+        if let Ok(payload) = serde_json::to_value(&projection) {
+            let _ = self
+                .host
+                .events_publish(principal, TOPIC_WIRE_PROJECTION, payload)
+                .await;
+        }
     }
 }
