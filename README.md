@@ -159,6 +159,26 @@ make bench       # Real compiled 200-turn replay, projection fold, zero-copy for
 make ci          # Full CI gate including <500 KB gzipped JS bundle check
 ```
 
+### GitHub Actions timing
+
+The Rust check requires both the workspace and release benchmark jobs. The
+Tools check requires both `make test-plugin-tools-rust` and
+`make test-plugin-tools-e2e`. Run `make test-plugin-tools` locally for both.
+The signed suites download one host and its three sibling programs from the
+same run. Set the Actions repository variable `CI_SHARE_PLUGIN_HOST` to
+`false` to compare with building them in each suite. Unsigned plugin archives
+are reused only in a fresh directory for each job. Each test publisher still
+signs and verifies its own copy.
+
+With an authenticated GitHub CLI, run `node scripts/ci-timings.mjs --limit 10`
+from the checkout. Use `--since` and `--until` with UTC dates or timestamps
+to compare rollout windows. The read-only report pairs successful PR checks
+by head SHA and separates runs with and without market validation. It reports
+P50 and P90 from the first job start to the last finish, start delays, per-job
+durations and summed runner minutes before billing adjustments. A Cargo cache
+miss can include a partial restore. Jobs without cache instrumentation report
+`null`. Only the latest attempt is counted, so review reruns separately.
+
 ## Historical Archive
 
 The pre-unification multi-runtime codebase (Python/FastAPI + Ray + dual frontends) is preserved immutably on branch `archive/legacy-main` and under the git tag `archive/pre-rust-unification`.

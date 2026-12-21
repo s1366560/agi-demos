@@ -121,24 +121,29 @@ test-plugin-process-native: plugin-test-host
 	AGISTACK_TEST_NATIVE_PROGRAM_DIR="$${CARGO_TARGET_DIR:-target}/release" node --test tests/e2e/plugin_process_upgrade.mjs
 
 .PHONY: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
+.PHONY: test-plugin-tools-rust test-plugin-tools-e2e
 test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
 
 test-plugin-catalog: plugin-test-host
 	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
 
-test-plugin-tools: plugin-test-host
+test-plugin-tools: test-plugin-tools-rust test-plugin-tools-e2e
+
+test-plugin-tools-rust:
 	# Both guest builds run offline. The native host build omits wasm-only crates.
 	cargo fetch --locked --target wasm32-unknown-unknown
 	cargo test --locked -p agistack-plugins --test parallel_tools -- --ignored
 	cargo test --locked -p agistack-host --bin agistack-host guest_idle_timeout_does_not_stall_a_second_call_or_fall_back -- --ignored
-	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs
+
+test-plugin-tools-e2e: plugin-test-host
+	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs tests/e2e/plugin_bot_workspace.mjs
 
 test-plugin-sessions: plugin-test-host
 	node --test --test-concurrency=2 tests/e2e/plugin_stream_upgrade.mjs tests/e2e/plugin_plan_upgrade.mjs tests/e2e/plugin_workflow_upgrade.mjs tests/e2e/plugin_cloud_state.mjs tests/e2e/plugin_memory_upgrade.mjs tests/e2e/plugin_deliverables.mjs
 
 test-plugin-automation: plugin-test-host
-	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_autonomy.mjs tests/e2e/plugin_bot_workspace.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
+	node --test --test-concurrency=2 tests/e2e/plugin_bot_upgrade.mjs tests/e2e/plugin_bot_autonomy.mjs tests/e2e/plugin_bot_agent_upgrade.mjs tests/e2e/plugin_bot_acp_upgrade.mjs tests/e2e/plugin_subagents.mjs tests/e2e/plugin_tasks.mjs tests/e2e/plugin_schedule_upgrade.mjs
 
 test-plugin-clients: plugin-test-host plugin-test-web
 	pnpm --filter @agistack/desktop build
@@ -200,11 +205,18 @@ bench:
 	cargo build -p agistack-bench-guest --release --target wasm32-unknown-unknown --no-default-features
 	AGISTACK_BENCH_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_bench_guest.wasm" cargo test -p agistack-bench --release -- --include-ignored --nocapture
 
-ci: lint wasm test bench
-	pnpm --filter @agistack/web build
-	@total_gz=$$(gzip -c apps/web/dist/assets/*.js | wc -c); \
+.PHONY: ci-web-bundle
+# Both CI entry points run the workspace typecheck before bundling.
+ci-web-bundle: SHELL := /bin/bash
+ci-web-bundle:
+	pnpm --filter @agistack/web exec vite build
+	@set -eo pipefail; \
+	total_gz=$$(gzip -c apps/web/dist/assets/*.js | wc -c); \
 	echo "Total gzipped JS bytes: $$total_gz"; \
 	test "$$total_gz" -lt 512000
+
+ci: lint wasm test bench
+	$(MAKE) ci-web-bundle
 
 disk-usage:
 	df -h .
