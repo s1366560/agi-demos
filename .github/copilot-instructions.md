@@ -22,8 +22,11 @@ make lint          # cargo fmt --check, strict clippy -D warnings, and TS typech
 make wasm          # Verify agistack-core and agistack-runtime on wasm32-unknown-unknown
 make test          # Full Rust workspace tests (with ts-rs export) + Web Vitest
 make bench         # Compiled latency and Linux VmRSS budget benchmarks
-make ci            # Full CI gate including <500 KB gzipped JS budget
+make ci            # Local platform checks, benchmarks and the Web bundle budget
+make test-plugin-packages # Separate signed suites and offline Tools tests
 ```
+
+Use the [CI maintenance guide](../docs/ci-performance.md) for job placement, build reuse, signing boundaries and performance comparisons.
 
 ## Architecture
 
