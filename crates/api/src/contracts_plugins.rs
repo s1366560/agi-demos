@@ -7,8 +7,8 @@ pub use market::{
     MarketIndexConfigDto, MarketIndexRefreshRequest, MarketIndexRefreshResultDto,
     MarketPackSummaryDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
     PluginBatchInstallRequest, PluginBatchInstallResponseDto, PluginBatchUpdateRequest,
-    PluginInstallPlanRequest, PluginReleaseDto, PluginUpdateCandidateDto, PluginUpdateRequestDto,
-    TrustedPublisherDto,
+    PluginInstallPlanRequest, PluginReleaseDto, PluginUpdateCandidateDto,
+    PluginUpdatePreviewRequest, PluginUpdateRequestDto, TrustedPublisherDto,
 };
 
 use agistack_plugins::{
@@ -198,6 +198,12 @@ pub struct PluginInspectRequest {
 )]
 pub struct PluginInspectDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        type = "import('./PluginUpdateReviewDto').PluginUpdateReviewDto"
+    )]
+    pub update_review: Option<agistack_plugins::PluginUpdateReviewDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_document_migration: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +251,7 @@ pub struct PluginInspectDto {
 impl From<PluginInspectResult> for PluginInspectDto {
     fn from(r: PluginInspectResult) -> Self {
         Self {
+            update_review: r.update_review,
             session_document_migration: r.session_document_migration,
             ui_module_migration: r.ui_module_migration,
             package_sha256: r.package_sha256,

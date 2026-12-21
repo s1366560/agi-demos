@@ -149,6 +149,7 @@ impl PluginManager {
             None
         };
         Ok(Arc::new(PackageZeroPrivilegePlugin {
+            sidecars: self.sidecars.clone(),
             replacing,
             compiled,
             signed_js,

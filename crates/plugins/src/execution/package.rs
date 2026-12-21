@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// Disk-installed external plugin adapter implementing [`ZeroPrivilegePlugin`]
 /// strictly through [`ScopedHostApi`].
 pub(crate) struct PackageZeroPrivilegePlugin {
+    pub(crate) sidecars: super::PublishedSidecars,
     pub(crate) replacing: bool,
     pub(crate) package_dir: PathBuf,
     pub(crate) manifest: PluginManifestV2,
@@ -124,6 +125,7 @@ impl ZeroPrivilegePlugin for PackageZeroPrivilegePlugin {
             &plugin_id,
             self.replacing,
             &self.package_dir,
+            &self.sidecars,
         )
         .await?;
 

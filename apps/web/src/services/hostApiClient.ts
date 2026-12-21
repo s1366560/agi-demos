@@ -46,6 +46,7 @@ import type { MintApiKeyResponse } from '@/generated/MintApiKeyResponse';
 import type { PermissionCatalogDto } from '@/generated/PermissionCatalogDto';
 import type { PluginBatchInstallRequest } from '@/generated/PluginBatchInstallRequest';
 import type { PluginBatchInstallResponseDto } from '@/generated/PluginBatchInstallResponseDto';
+import type { PluginBatchUpdateRequest } from '@/generated/PluginBatchUpdateRequest';
 import type { PluginConfigPatchRequest } from '@/generated/PluginConfigPatchRequest';
 import type { PluginConfigUpdateRequest } from '@/generated/PluginConfigUpdateRequest';
 import type { PluginConfigUpdateResponse } from '@/generated/PluginConfigUpdateResponse';
@@ -59,7 +60,9 @@ import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import type { PluginToggleRequest } from '@/generated/PluginToggleRequest';
 import type { PluginToggleResponse } from '@/generated/PluginToggleResponse';
 import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
+import type { PluginUpdatePreviewRequest } from '@/generated/PluginUpdatePreviewRequest';
 import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
+import type { PluginUpdateReviewDto } from '@/generated/PluginUpdateReviewDto';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { PublishEventRequest } from '@/generated/PublishEventRequest';
 import type { RegisteredRouteDto } from '@/generated/RegisteredRouteDto';
@@ -299,10 +302,17 @@ export const hostApiClient = {
       `${API_BASE}/plugins/updates${refresh ? '?refresh=true' : ''}`,
     ),
 
-  applyPluginUpdates: (pluginIds?: string[]): Promise<PluginTaskDto[]> =>
+  previewPluginUpdates: (pluginIds: string[], signal?: AbortSignal): Promise<PluginUpdateReviewDto[]> =>
+    requestJson<PluginUpdateReviewDto[]>(`${API_BASE}/plugins/updates/preview`, {
+      method: 'POST', signal, body: JSON.stringify({ plugin_ids: pluginIds } satisfies PluginUpdatePreviewRequest),
+    }),
+
+  applyPluginUpdates: (
+    selection?: string[] | Required<Pick<PluginBatchUpdateRequest, 'reviewed_updates'>>,
+  ): Promise<PluginTaskDto[]> =>
     requestJson<PluginTaskDto[]>(`${API_BASE}/plugins/updates/apply`, {
       method: 'POST',
-      ...(pluginIds ? { body: JSON.stringify({ plugin_ids: pluginIds }) } : {}),
+      ...(selection ? { body: JSON.stringify(Array.isArray(selection) ? { plugin_ids: selection } : selection) } : {}),
     }),
 
   listTrustedPublishers: (): Promise<TrustedPublisherDto[]> =>

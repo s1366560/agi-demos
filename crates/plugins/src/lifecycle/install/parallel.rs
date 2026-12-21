@@ -18,6 +18,7 @@ pub(super) struct Candidate<'a> {
     pub trust: agipkg::PackageTrust,
     pub sha256: String,
     pub intent: InstallIntent,
+    pub approved: &'a [&'a str],
     pub package_binding: Option<String>,
 }
 
@@ -134,6 +135,7 @@ impl PluginManager {
             trust,
             sha256,
             intent,
+            approved,
             package_binding,
         } = candidate;
         let id = &manifest.id;
@@ -307,16 +309,10 @@ impl PluginManager {
             }
         }
         let drain_legacy = legacy
-            && stream_service(&manifest)
-            && self.kernel.active_manifest(id).is_some_and(|old| {
-                service_name(&old).ok() == service_name(&manifest).ok()
-                    && (old.permissions == manifest.permissions
-                        || agistack_runtime::scoped_api::service::first_ui_transition(
-                            &old, &manifest,
-                        ))
-                    && old.routes == manifest.routes
-                    && old.events == manifest.events
-            });
+            && self
+                .kernel
+                .active_manifest(id)
+                .is_some_and(|old| can_drain_legacy(&old, &manifest, approved));
         let retiring: Vec<_> = evicted.map(|r| r.sha256.clone()).into_iter().collect();
         let retain = release.previous.is_some() || prior.is_some() || drain_legacy;
         next.parallel.insert(id.clone(), release);
@@ -513,9 +509,53 @@ fn check_dependencies<'a>(
     Ok(())
 }
 
+// A validated service can keep its existing consumers and drain old calls
+// when the only change to its authority is an explicitly approved extension.
+// The retiring generation retains its original grants.
+fn can_drain_legacy(old: &PluginManifestV2, next: &PluginManifestV2, approved: &[&str]) -> bool {
+    if !stream_service(next)
+        || service_name(old).ok() != service_name(next).ok()
+        || old.routes != next.routes
+        || old.events != next.events
+    {
+        return false;
+    }
+    if old.permissions == next.permissions
+        || agistack_runtime::scoped_api::service::first_ui_transition(old, next)
+    {
+        return true;
+    }
+    let mut before = next.permissions.clone();
+    before.required.retain(|p| !approved.contains(&p.as_str()));
+    !approved.is_empty() && !old.runtime.parallel && before == old.permissions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn draining_a_legacy_provider_requires_an_exact_authorized_extension() {
+        let mut old = PluginManifestV2::new(
+            "test.notes",
+            "Notes",
+            "1.0.0",
+            agistack_runtime::PluginRuntimeKind::WasmModule,
+        );
+        old.permissions.required = vec![
+            "event:request:host.service.notes".into(),
+            "storage:kv:self".into(),
+        ];
+        let mut new = old.clone();
+        new.runtime.parallel = true;
+        let added = "event:request:notes.edit";
+        new.permissions.required.push(added.into());
+        assert!(!can_drain_legacy(&old, &new, &[]));
+        assert!(!can_drain_legacy(&old, &new, &["other"]));
+        assert!(can_drain_legacy(&old, &new, &[added]));
+        new.permissions.required.remove(1);
+        assert!(!can_drain_legacy(&old, &new, &[added]));
+    }
+
     #[test]
     fn replacement_must_still_satisfy_enabled_consumers() {
         let mut provider = PluginManifestV2::new(

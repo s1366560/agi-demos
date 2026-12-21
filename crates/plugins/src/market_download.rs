@@ -1,6 +1,7 @@
 //! DNS-pinned remote plugin archive resolution and bounded SHA-256 verification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::market_index::{
@@ -24,6 +25,38 @@ pub struct ResolvedRemotePackage {
     pub url: String,
     pub expected_sha256: Option<String>,
     pub source_label: String,
+}
+
+/// Keep at most one archive budget per profile for the handoff between
+/// preview and apply. A hit only replaces the download. Extraction, trust,
+/// package binding and grant validation run again on the installation path.
+#[derive(Default)]
+pub(crate) struct ReviewedArchives(Mutex<VecDeque<(ResolvedRemotePackage, Vec<u8>)>>);
+
+impl ReviewedArchives {
+    pub(crate) fn remember(&self, remote: &ResolvedRemotePackage, bytes: Vec<u8>) {
+        if remote.expected_sha256.is_none() || bytes.len() > MAX_PACKAGE {
+            return;
+        }
+        let Ok(mut entries) = self.0.lock() else {
+            return;
+        };
+        entries.retain(|(key, _)| key.expected_plugin_id != remote.expected_plugin_id);
+        let mut total = bytes.len() + entries.iter().map(|(_, v)| v.len()).sum::<usize>();
+        while total > MAX_PACKAGE || entries.len() >= 100 {
+            let Some((_, oldest)) = entries.pop_front() else {
+                break;
+            };
+            total -= oldest.len();
+        }
+        entries.push_back((remote.clone(), bytes));
+    }
+
+    pub(crate) fn take(&self, remote: &ResolvedRemotePackage) -> Option<Vec<u8>> {
+        let mut entries = self.0.lock().ok()?;
+        let position = entries.iter().position(|(key, _)| key == remote)?;
+        entries.remove(position).map(|(_, bytes)| bytes)
+    }
 }
 
 impl PluginMarketService {
@@ -259,6 +292,32 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn reviewed_archive_reuse_requires_the_same_market_release() {
+        let previews = ReviewedArchives::default();
+        let bytes = b"reviewed".to_vec();
+        let mut remote = ResolvedRemotePackage {
+            expected_plugin_id: Some("demo".into()),
+            expected_version: Some("1.1.0".into()),
+            expected_signer_key_id: Some("publisher".into()),
+            expected_sha256: None,
+            source_label: "market:demo".into(),
+            url: "https://example.org/demo.agipkg".into(),
+        };
+        previews.remember(&remote, bytes.clone());
+        assert!(previews.take(&remote).is_none());
+        remote.expected_sha256 = Some(sha256_hex(&bytes));
+        previews.remember(&remote, bytes.clone());
+        let mut changed = remote.clone();
+        changed.expected_signer_key_id = Some("other".into());
+        assert!(previews.take(&changed).is_none());
+        changed = remote.clone();
+        changed.expected_sha256 = Some(sha256_hex(b"changed"));
+        assert!(previews.take(&changed).is_none());
+        assert_eq!(previews.take(&remote), Some(bytes));
+        assert!(previews.take(&remote).is_none());
+    }
+
     async fn spawn_one_shot_http(status_line: &'static str, body: Vec<u8>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -276,6 +335,49 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{}/pkg.tar.gz", addr.port())
+    }
+
+    #[tokio::test]
+    async fn archive_get_retries_transient_failures_but_stops_on_denial() {
+        let policy = NetGuardPolicy::strict().with_allow_loopback(true);
+        for (statuses, success) in [
+            (vec![0, 503, 200], true),
+            (vec![503, 503, 503], false),
+            (vec![403], false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for status in statuses {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0u8; 2048];
+                    assert!(socket.read(&mut request).await.unwrap() > 0);
+                    if status != 0 {
+                        let reply = format!("HTTP/1.1 {status} Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                        socket.write_all(reply.as_bytes()).await.unwrap();
+                    }
+                }
+            });
+            let result = download_remote_archive_with_policy(
+                &format!("http://{addr}/demo.agipkg"),
+                Some(&sha256_hex(b"ok")),
+                policy.clone(),
+            )
+            .await;
+            if success {
+                assert_eq!(result.unwrap(), b"ok");
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    error.ends_with("HTTP 403") || error.ends_with("HTTP 503"),
+                    "{error}"
+                );
+            }
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("the download did not make the expected number of attempts")
+                .unwrap();
+        }
     }
 
     #[tokio::test]

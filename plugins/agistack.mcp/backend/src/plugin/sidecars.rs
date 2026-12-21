@@ -230,7 +230,19 @@ pub(super) async fn connect(
     let tools = manager
         .connect_verified_sidecar(&owner, cfg, hash)
         .await
-        .map_err(|_| RuntimeError::Other("MCP sidecar handshake failed".into()))?;
+        .map_err(|error| {
+            // A peer that exited after spawn is distinct from a missing or
+            // modified program, an invalid RPC reply or a handshake timeout.
+            let reason = match error {
+                agistack_mcp::McpError::Disconnected(message)
+                    if message == "MCP connection closed" =>
+                {
+                    "MCP sidecar closed during handshake"
+                }
+                _ => "MCP sidecar handshake failed",
+            };
+            RuntimeError::Other(reason.into())
+        })?;
     if tools.is_empty() {
         return Ok(0);
     }

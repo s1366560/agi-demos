@@ -88,7 +88,7 @@ impl PluginManager {
         };
         let mut allowed = patch.granted_permissions_for(id, defaults);
         allowed.extend(approved.iter().map(|s| s.to_string()));
-        if allowed == manifest.permissions.required {
+        if approved.is_empty() && allowed == manifest.permissions.required {
             return Ok(InstallIntent {
                 enabled,
                 grants: allowed,

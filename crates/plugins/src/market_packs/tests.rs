@@ -329,3 +329,86 @@ fn default_remote_rejects_read_only_dsh_unsigned_insecure_and_unstable_entries()
         assert!(official_remote(&item).is_err(), "{field}");
     }
 }
+
+#[tokio::test]
+async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grants() {
+    use crate::market::{MarketIndexConfig, MarketIndexKind};
+    let fixture = Fixture::new();
+    let pm = &fixture.manager;
+    let index = MarketIndexConfig {
+        id: "updates".into(),
+        name: "Updates".into(),
+        url: "https://example.invalid/updates.json".into(),
+        kind: MarketIndexKind::DshV1,
+        enabled: true,
+        priority: 0,
+        public_key: None,
+    };
+    pm.replace_indexes(vec![index.clone()]).unwrap();
+    let ids = ["demo.one", "demo.two"].map(str::to_owned).to_vec();
+    let mut packages = Vec::new();
+    let mut archives = Vec::new();
+    for id in &ids {
+        let mut m = PluginManifestV2::new(id, id, "1.0.0", PluginRuntimeKind::Declarative);
+        let initial = pm
+            .enqueue_install(PluginInstallRequest {
+                spec: fixture.write(&m).display().to_string(),
+                allow_incompatible: false,
+                accept_risk: false,
+                risk_reason: None,
+            })
+            .unwrap();
+        let done = pm.tasks().wait_for(&initial.id, 10000).await.unwrap();
+        assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+        m.version = "1.1.0".into();
+        m.permissions.required.push("storage:kv:self".into());
+        let archive = fs::read(fixture.write(&m)).unwrap();
+        packages.push(json!({
+            "id":id, "name":id, "versions":[{
+                "version":m.version, "download_url":format!("https://example.invalid/{id}.agipkg"),
+                "sha256":crate::market_download::sha256_hex(&archive),
+            }]
+        }));
+        archives.push(archive);
+    }
+    let items = crate::market_parsers::parse_dsh_v1_index(
+        &json!({"version":1, "packages":packages}),
+        &index.id,
+        &index.url,
+    )
+    .unwrap();
+    let path = pm.market.cache_path(&index);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({"fetched_at_secs": chrono::Utc::now().timestamp(), "items":items}).to_string(),
+    )
+    .unwrap();
+    for (id, bytes) in ids.iter().zip(archives) {
+        let remote = pm
+            .market
+            .resolve_remote_download(&format!("{id}@1.1.0"))
+            .await
+            .unwrap()
+            .unwrap();
+        pm.reviewed_archives.remember(&remote, bytes);
+    }
+    let reviews = pm.preview_updates(ids).await.unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert!(reviews
+        .iter()
+        .all(|r| r.missing_permissions == ["storage:kv:self"]));
+    let mut altered = reviews.clone();
+    altered[1].missing_permissions.clear();
+    let before = pm.tasks().list().len();
+    assert!(pm.enqueue_confirmed_updates(altered).await.is_err());
+    assert_eq!(pm.tasks().list().len(), before);
+    let tasks = pm.enqueue_confirmed_updates(reviews).await.unwrap();
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        let done = pm.tasks().wait_for(&task.id, 10000).await.unwrap();
+        assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+        assert_eq!(pm.manifest_for(&task.plugin_id).unwrap().version, "1.1.0");
+    }
+    assert!(pm.check_updates(false).await.is_empty());
+}

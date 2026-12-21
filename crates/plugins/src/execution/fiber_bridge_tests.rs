@@ -45,6 +45,7 @@ async fn required_sidecar_must_report_connection_and_capabilities_before_activat
             .collect();
         manifest.runtime.mcp_servers = vec![json!({"name":"sidecar", "required":required})];
         let plugin = Arc::new(PackageZeroPrivilegePlugin {
+            sidecars: Default::default(),
             replacing: false,
             signed_js: None,
             compiled: None,
@@ -70,6 +71,7 @@ async fn replacement_requires_permission_for_both_acquisition_and_cleanup() {
         ];
         manifest.runtime.mcp_servers = vec![json!({"name":"sidecar"})];
         let plugin = Arc::new(PackageZeroPrivilegePlugin {
+            sidecars: Default::default(),
             replacing: true,
             signed_js: None,
             compiled: None,
@@ -140,6 +142,7 @@ async fn package_disposes_mounts_in_reverse_order_on_unload_and_activation_timeo
         manifest.runtime.mcp_servers = vec![json!({"name": "sidecar"})];
         let plugin = Arc::new(crate::lifecycle::TimedActivation {
             plugin: Arc::new(PackageZeroPrivilegePlugin {
+                sidecars: Default::default(),
                 replacing: false,
                 signed_js: None,
                 compiled: None,
@@ -198,6 +201,7 @@ async fn wasm_package_catalog_emits_fail_closed_risk_flags() {
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        sidecars: Default::default(),
         replacing: false,
         signed_js: None,
         compiled: None,
@@ -302,6 +306,7 @@ async fn wasm_package_wires_custom_handles_intercepts_and_real_tool_principal() 
 
     let kernel = HostKernel::new("desktop");
     let plugin = Arc::new(PackageZeroPrivilegePlugin {
+        sidecars: Default::default(),
         replacing: false,
         signed_js: None,
         compiled: None,

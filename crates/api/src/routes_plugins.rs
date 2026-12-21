@@ -52,6 +52,10 @@ pub fn plugin_api_routes() -> Router<ApiState> {
         .route("/plugins/install", post(install_plugin))
         .route("/plugins/install/batch", post(market::install_plugin_batch))
         .route("/plugins/updates", get(market::check_plugin_updates))
+        .route(
+            "/plugins/updates/preview",
+            post(market::preview_plugin_updates),
+        )
         .route("/plugins/updates/apply", post(market::apply_plugin_updates))
         .route(
             "/plugins/publishers",
@@ -206,6 +210,9 @@ async fn install_plugin(
     let expected_sha256 = req.expected_sha256.take();
     let migration = req.session_document_migration.take();
     let ui = req.ui_module_migration.take();
+    if migration.is_some() || ui.is_some() {
+        require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+    }
     let task = state
         .plugin_manager
         .enqueue_install_with_review(req.into(), expected_sha256, migration, ui)
