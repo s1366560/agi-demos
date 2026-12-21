@@ -26,6 +26,8 @@ CI 和[市场工作流](../.github/workflows/plugin-market-index.yml)分别按 P
 
 市场工作流对 PR 和 `main` 使用不同路径过滤。手动验证市场时选择 `read_only=true`，在 `main` 上默认会发布。保留[六平台构建](../.github/workflows/plugin-programs.yml)和[市场签名验证](plugin-market.md)。Browser 与 LSP 构建成功后，签名使用同一作业内已经检查的包。只有定时刷新和 `repository_dispatch` 可在两个已发布包均存在时走复用路径，仍需验签。保留同版本内容一致性校验。
 
+**发布失败先看出错步骤。** PR 只读验证不执行正式发布时的 `--same-payload-as` 比较。修改插件后端、UI 或共享依赖时，检查哪些已发布包的实际内容会变化，并同步更新相关清单的版本。若发布日志提示 `published payload or signer differs`，先定位报错前的插件和版本，再按[签名和验证](plugin-cli.md#签名和验证)核对可信发布者和包内文件。内容或签名者改变需要新版本，不要盲目重跑、覆盖已有制品或跳过验证。
+
 ## 如何验证改动
 
 从仓库根目录按变更选择检查。以下命令展示工作流、测试分组、报告和缓存的快速检查。
@@ -84,3 +86,5 @@ gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=1
 | [#224](https://github.com/s1366560/agi-demos/actions/runs/50779392503) | 13 分 32 秒 | 48.45 | Rust 汇总 |
 
 这三次的中位数为 13 分 43 秒和 54.17 Runner 分钟，分别下降 7.2% 和 12.3%。其中 #223 的四组签名测试在共享构建完成后 6 到 14 秒内开始，PR 上的最长等待接近 6 分钟。#225 的 Rust 作业精确命中缓存，#224 改动了依赖锁文件，仍可能部分恢复缓存。待验证的改动、排队和缓存状态均不同，PR 提效仍需用后续同类 PR 判断。
+
+同时检查独立的发布结果。[#223 的市场发布](https://github.com/s1366560/agi-demos/actions/runs/50776725723)完成了索引验证和 Pages 部署。[#224 的市场发布](https://github.com/s1366560/agi-demos/actions/runs/50779392453)在 `agistack.agent-runtime@0.3.6` 的同版本比较处失败。主 CI 通过只能说明表中对应的检查完成。

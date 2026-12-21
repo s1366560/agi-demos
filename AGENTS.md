@@ -38,6 +38,7 @@ Follow the [CI maintenance guide](docs/ci-performance.md) when changing workflow
 
 - Place new checks in the existing job with the right dependencies. Keep independent benchmarks and offline Tools tests parallel. Preserve check names, failure propagation, test coverage and budgets.
 - Reuse the same run's Host and MCP executables. Share only unsigned checkout packages within a job. Keep each publisher's keys, signatures and verification separate.
+- Check which released plugins change when editing a backend, UI or shared dependency. Bump affected versions for changed package contents or signers. PR validation skips the official release comparison.
 - Compare PR wait time first and summed runner minutes second. Separate PRs with and without market checks, and inspect queue delays, cache hits and reruns before changing parallelism.
 
 ## Architecture
