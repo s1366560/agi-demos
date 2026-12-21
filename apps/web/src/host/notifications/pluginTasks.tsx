@@ -143,12 +143,14 @@ export function PluginTaskProvider({ panel, children }: { panel?: Panel; childre
   return <Tasks.Provider value={tasks}>{children}</Tasks.Provider>;
 }
 
-/** The full profile waits for the install transaction. Keep progress, task
- * failures and cancellation live using the independent queue until it settles. */
+/** Read the queue immediately on entry, refresh and cancellation. Keep
+ * tracking progress and failures without competing with profile requests. */
 export function usePluginTaskPolling({
-  running, taskRevision, setTasks, loadAll, onAssemblyChanged, panel,
+  running, request, setRequest, taskRevision, setTasks, loadAll, onAssemblyChanged, panel,
 }: {
   running: boolean;
+  request: number;
+  setRequest: (request: number) => void;
   taskRevision: RefObject<number>;
   setTasks: (tasks: PluginTaskDto[]) => void;
   loadAll: () => Promise<void>;
@@ -157,7 +159,7 @@ export function usePluginTaskPolling({
 }) {
   const tracking = usePluginTasks();
   useEffect(() => {
-    if (!running) return;
+    if (!running && !request) return;
     let stopped = false;
     const poll = async () => {
       const revision = taskRevision.current;
@@ -171,8 +173,11 @@ export function usePluginTaskPolling({
           if (!tracking) panel.resolve('task-read');
           setTasks(next);
           if (!next.some(inProgress)) {
-            void loadAll();
-            void onAssemblyChanged?.();
+            if (running) {
+              // The Tasks tab resumes its deferred overview on this transition.
+              if (panel.target !== 'plugins:tasks') void loadAll();
+              void onAssemblyChanged?.();
+            }
             return;
           }
         }
@@ -181,13 +186,15 @@ export function usePluginTaskPolling({
           if (tracking) tracking.readFailed();
           else if (panel.target === 'plugins:tasks') panel.report('task-read', 'notice.tasksRead');
         }
+      } finally {
+        if (!stopped && request) setRequest(0);
       }
-      if (!stopped) timer = setTimeout(poll, 600);
+      if (!stopped && !request) timer = setTimeout(poll, 600);
     };
-    let timer = setTimeout(poll, 600);
+    let timer = setTimeout(poll, request ? 0 : 600);
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [running, loadAll, onAssemblyChanged, panel, setTasks, taskRevision, tracking]);
+  }, [running, request, setRequest, loadAll, onAssemblyChanged, panel, setTasks, taskRevision, tracking]);
 }

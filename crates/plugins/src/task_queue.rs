@@ -426,7 +426,17 @@ async fn run_worker_loop(inner: Arc<PluginTaskQueueInner>) {
             cancelled: Arc::clone(&cancelled),
             queue: Arc::clone(&inner),
         };
-        let outcome = (job.runner)(ctx).await;
+        let mut run = (job.runner)(ctx);
+        // A single poll can synchronously verify an entire signed package.
+        // Let Tokio hand off the HTTP worker for that poll. Do not park a
+        // blocking thread across async waits (including nested I/O jobs).
+        let outcome = if tokio::runtime::Handle::current().runtime_flavor()
+            == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            std::future::poll_fn(|cx| tokio::task::block_in_place(|| run.as_mut().poll(cx))).await
+        } else {
+            run.await
+        };
         let finished_ms = Utc::now().timestamp_millis();
 
         if let Ok(mut guard) = inner.state.lock() {
@@ -470,6 +480,60 @@ async fn run_worker_loop(inner: Arc<PluginTaskQueueInner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn synchronous_install_step_keeps_progress_and_cancellation_schedulable() {
+        let queue = PluginTaskQueue::new();
+        let (started, verifying) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let first = PreparedTask::new(
+            PluginTaskKind::Update,
+            "first",
+            "v2",
+            move |ctx| async move {
+                tokio::task::yield_now().await;
+                ctx.report(60, "verifying", None);
+                started.send(()).unwrap();
+                // Model synchronous verification. Bound the wait so a starved
+                // request fails the test instead of hanging the test runtime.
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .map_err(|_| "worker did not service the cancellation request")?;
+                ctx.check_cancelled()?;
+                Ok(TaskCompletion::default())
+            },
+        );
+        let second = PreparedTask::new(PluginTaskKind::Update, "second", "v2", |_| async {
+            Ok(TaskCompletion::default())
+        });
+        let jobs = queue.enqueue_batch(vec![first, second]).unwrap();
+
+        // Like an HTTP handler, this must run on the runtime worker, not
+        // the test's block_on thread.
+        let client = queue.clone();
+        tokio::spawn(async move {
+            verifying.await.unwrap();
+            let tasks = client.list();
+            let active = tasks.iter().find(|task| task.plugin_id == "first").unwrap();
+            let next = tasks
+                .iter()
+                .find(|task| task.plugin_id == "second")
+                .unwrap();
+            assert_eq!(active.status, PluginTaskStatus::Running);
+            assert_eq!(active.progress, 60);
+            assert_eq!(next.status, PluginTaskStatus::Pending);
+            client.cancel(&active.id).unwrap();
+            release.send(()).unwrap();
+        })
+        .await
+        .unwrap();
+
+        let done = queue.wait_for(&jobs[1].id, 2_000).await.unwrap();
+        assert_eq!(done.status, PluginTaskStatus::Done);
+        let cancelled = queue.get(&jobs[0].id).unwrap();
+        assert_eq!(cancelled.status, PluginTaskStatus::Cancelled);
+        assert_eq!(cancelled.error.as_deref(), Some("task cancelled by user"));
+    }
 
     #[tokio::test]
     async fn batch_conflicts_reject_every_task_before_the_worker_can_start() {

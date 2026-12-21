@@ -349,7 +349,9 @@ impl PluginManager {
         } else {
             Some(super::replacement::Quiescence::acquire(self, &manifest.id, &sha256, ctx).await?)
         };
-        let serial = self.lock_profile().await?;
+        let serial = self
+            .lock_install_profile(binding.update_id.is_some())
+            .await?;
         ctx.check_cancelled()?;
         if let Some(state) = &guard {
             state.revalidate()?;
