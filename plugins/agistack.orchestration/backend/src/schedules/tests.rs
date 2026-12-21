@@ -14,6 +14,7 @@ fn defect16_schedule_scope_purge_and_superadmin_filter_defense_in_depth() {
 
     let mk = |o: &str, sc: &str, wide| ScheduleOwnerMeta {
         owner_tenant_id: o.into(),
+        owner_user_id: None,
         scope_id: sc.into(),
         purged: false,
         tenant_wide: wide,

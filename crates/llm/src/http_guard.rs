@@ -62,6 +62,17 @@ pub(crate) async fn send_model_request(
     url: &str,
     stream: Option<(&serde_json::Value, &CancellationToken)>,
 ) -> CoreResult<reqwest::Response> {
+    send_with_permit(config, url, stream)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// Keep the exact grant alive for validation when a model response finishes.
+pub(crate) async fn send_with_permit<'a>(
+    config: &'a LlmProviderConfig,
+    url: &str,
+    stream: Option<(&serde_json::Value, &CancellationToken)>,
+) -> CoreResult<(reqwest::Response, RequestPermit<'a>)> {
     let mut policy = if stream.is_some() {
         stream_policy(config.allow_loopback)
     } else {
@@ -94,7 +105,9 @@ pub(crate) async fn send_model_request(
         Some((_, token)) => race_cancel(token, request.send()).await?,
         None => request.send().await,
     };
-    response.map_err(transport_error)
+    let response = response.map_err(transport_error)?;
+    permit.check()?;
+    Ok((response, permit))
 }
 
 fn transport_error(err: reqwest::Error) -> CoreError {

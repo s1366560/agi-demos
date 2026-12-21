@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod operations;
 mod signed;
 const RESUME: &str = "resumable";
 
@@ -100,9 +101,12 @@ impl WorkflowService {
             return Err(stale());
         }
         let start = retry_index(&run, &def, &binding)?;
+        operations::validate_request(&run, executor)?;
+        let mut owner = self.claim(run_id)?;
         let mut claimed = run.clone();
         claimed.status = "running".into();
         self.advance_once(&run, &claimed, None).await?;
+        owner.arm();
         self.advance_legacy(&def, executor, &binding, claimed, start, None)
             .await
     }
@@ -115,6 +119,16 @@ impl WorkflowService {
         binding: &str,
         decision: Option<&WorkflowDecision>,
     ) -> CoreResult<WorkflowRunResult> {
+        // Native runs also publish a pending operation before dispatch. Keep
+        // a second SQLite process from interrupting the live owner on mount.
+        let id = decision.map_or_else(
+            || format!("wf-{}", Uuid::new_v4().simple()),
+            |d| d.run_id.clone(),
+        );
+        let mut owner = executor
+            .tracks_operations()
+            .then(|| self.claim(&id))
+            .transpose()?;
         let (result, start, call) = if let Some(decision) = decision {
             let (res, start) = match self.settle(def, sid, binding, decision)? {
                 // A receipt for an earlier gate is immutable. Publishing it again
@@ -130,7 +144,7 @@ impl WorkflowService {
             (res, start, call)
         } else {
             let first = WorkflowRunResult {
-                run_id: format!("wf-{}", Uuid::new_v4().simple()),
+                run_id: id,
                 workflow_id: def.id.clone(),
                 session_id: sid.into(),
                 status: if def.steps.is_empty() {
@@ -145,6 +159,9 @@ impl WorkflowService {
             self.record(&first).await?;
             (first, 0, None)
         };
+        if let Some(lease) = &mut owner {
+            lease.arm();
+        }
         self.advance_legacy(def, executor, binding, result, start, call)
             .await
     }
@@ -160,8 +177,11 @@ impl WorkflowService {
     ) -> CoreResult<WorkflowRunResult> {
         let mut offset: usize = def.steps[..start].iter().map(width).sum();
         for (index, step) in def.steps.iter().enumerate().skip(start) {
+            let send = self
+                .reserve_operations(&mut current, step, executor, (index, offset), binding, call)
+                .await?;
             let saved = current.steps.get(offset..).ok_or_else(stale)?;
-            let mut batch = execute_step(step, &current.session_id, executor, saved).await;
+            let mut batch = execute_step(step, &current.session_id, executor, saved, send).await;
             mark_retry(&mut batch, index, binding);
             let status = aggregate(&batch);
             if status == WAIT || status == RESUME {
@@ -426,6 +446,12 @@ fn mark_retry(batch: &mut [WorkflowStepOutcome], index: usize, binding: &str) {
         .iter_mut()
         .filter(|s| s.kind == "agent_prompt" && s.status == RESUME)
     {
+        if serde_json::from_str::<Value>(&leaf.output)
+            .ok()
+            .is_some_and(|d| d["operation_id"].is_string())
+        {
+            continue;
+        }
         leaf.output = json!({"index":index,"binding":binding}).to_string();
     }
 }
@@ -461,7 +487,10 @@ fn retry_index(
     def: &WorkflowDefinition,
     binding: &str,
 ) -> CoreResult<usize> {
-    if run.status != RESUME || run.workflow_id != def.id || aggregate(&run.steps) != RESUME {
+    if !(run.status == RESUME || (run.status == "running" && operations::tracked(run)))
+        || run.workflow_id != def.id
+        || aggregate(&run.steps) != RESUME
+    {
         return Err(stale());
     }
     let mut offset = 0;
@@ -505,12 +534,25 @@ fn execute_step<'a>(
     sid: &'a str,
     executor: &'a dyn WorkflowExecutorPort,
     prior: &'a [WorkflowStepOutcome],
+    send: bool,
 ) -> futures::future::BoxFuture<'a, Vec<WorkflowStepOutcome>> {
     Box::pin(async move {
-        if prior.last().is_some_and(|out| out.status != RESUME) {
+        if prior.last().is_some_and(|out| {
+            out.status != RESUME
+                && !(send
+                    && matches!(
+                        step,
+                        WorkflowStep::PtcScript { .. } | WorkflowStep::Parallel { .. }
+                    ))
+        }) {
             return prior.to_vec();
         }
         match step {
+            WorkflowStep::AgentPrompt {
+                prompt, preset_id, ..
+            } if !prior.is_empty() && executor.tracks_operations() => vec![
+                operations::run(executor, sid, &prior[0], send, prompt, preset_id.as_deref()).await,
+            ],
             WorkflowStep::AgentPrompt {
                 id,
                 prompt,
@@ -542,6 +584,7 @@ fn execute_step<'a>(
                         sid,
                         executor,
                         prior.get(start..*offset).unwrap_or_default(),
+                        send,
                     ))
                 }))
                 .await;

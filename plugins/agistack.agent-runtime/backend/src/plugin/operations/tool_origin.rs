@@ -1,11 +1,11 @@
 //! A pre-journal tool result can establish ownership only together with the
 //! original input receipt and matching provider intent in the same turn.
-use super::{Event, Operations, Store};
+use super::{Event, OperationBinding, Operations, Store};
 use agistack_core::agent::session::{ContentBlock, SessionEventEnvelope};
 use agistack_plugin_sdk::native::{journal::ScopedJournal, EventEnvelope};
 use serde_json::Value;
 
-fn find_origin<'a>(events: &'a [SessionEventEnvelope], id: &str) -> Option<(&'a str, u64)> {
+fn find_origin<'a>(events: &'a [SessionEventEnvelope], id: &str) -> Option<(&'a str, u64, u32)> {
     let mut current = None;
     let mut input = None;
     let mut pending = std::collections::BTreeMap::new();
@@ -57,7 +57,8 @@ fn find_origin<'a>(events: &'a [SessionEventEnvelope], id: &str) -> Option<(&'a 
                     if result.is_some() {
                         return None;
                     }
-                    result = Some(input?);
+                    let (op, seq) = input?;
+                    result = Some((op, seq, *turn));
                 }
             }
             _ => (),
@@ -97,8 +98,32 @@ impl Operations {
             project: self.rt.session_project_id().to_owned(),
         };
         let events = self.rt.load_events_range(sid, 0, None).await.ok()?;
-        let (op, seq) = find_origin(&events, &id)?;
+        let (op, seq, turn) = find_origin(&events, &id)?;
         let record = store.lookup(op).await.ok()??;
+        let binding = OperationBinding::read(&record, &events);
+        let owns_turn = if binding.present {
+            binding.owned_turn == Some(turn)
+        } else {
+            // Only pre-binding history can use a unique user input as proof.
+            // A different turn owner or another same-ID input is ambiguous.
+            !events.iter().any(|e| match &e.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } => {
+                    plugin_id == "agistack.agent-runtime"
+                        && event_type == "operation.bound.v1"
+                        && payload["turn"] == turn
+                }
+                Event::UserMessage { message_id, .. } => {
+                    e.seq >= record.floor
+                        && e.seq != seq
+                        && Some(message_id) == record.receipt.message_id.as_ref()
+                }
+                _ => false,
+            })
+        };
         let header = self.rt.read_session_header(sid).await.ok()??;
         Some(
             header.visibility.is_public()
@@ -110,6 +135,7 @@ impl Operations {
                 && record.receipt.session_id.as_deref() == Some(sid)
                 && record.receipt.message_id == Some(format!("op-{op}"))
                 && seq >= record.floor
+                && owns_turn
                 && store.authorized(),
         )
     }

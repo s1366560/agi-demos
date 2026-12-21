@@ -142,6 +142,10 @@ pub(crate) async fn stream_responses_step(
 
 #[async_trait]
 impl SurfaceModelPort for OpenAiResponsesClient {
+    fn supervision_binding(&self) -> Option<String> {
+        self.config.endpoint_binding(&self.endpoint_url())
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,

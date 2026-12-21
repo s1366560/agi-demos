@@ -3,13 +3,28 @@ use agistack_subagent_team_contracts::SPAWN_SUBAGENT_TOOL;
 
 // Only scan the parent's own history. Forked events do not give a child
 // authority over siblings, and path reuse must not select an arbitrary child.
-fn settlement(log: &SessionLog, target: &str) -> CoreResult<Option<SubagentSettledEvent>> {
-    let mut found = None;
+pub(super) fn settlement(
+    log: &SessionLog,
+    target: &str,
+) -> CoreResult<Option<SubagentSettledEvent>> {
+    let mut found: Option<SubagentSettledEvent> = None;
     for event in log.iter_events().skip(log.inherited_event_count() as usize) {
         let SessionEventPayload::InboxSpliced { inserted, .. } = &event.payload else {
             continue;
         };
         for input in inserted {
+            if let Some(record) = pause::parse(input, log.id())
+                .filter(|r| r.child_session_id == target || r.path == target)
+            {
+                let receipt = pause::waiting(record);
+                if found.as_ref().is_some_and(|prev| prev != &receipt) {
+                    return Err(CoreError::Plan(
+                        "ambiguous subagent receipt; verify child session id".into(),
+                    ));
+                }
+                found = Some(receipt);
+                continue;
+            }
             let MessageSource::SubagentSettled {
                 sender_session_id,
                 summary,
@@ -37,7 +52,10 @@ fn settlement(log: &SessionLog, target: &str) -> CoreResult<Option<SubagentSettl
                 summary: summary.clone(),
                 stop_reason: stop_reason.clone(),
             };
-            if found.as_ref().is_some_and(|prev| prev != &receipt) {
+            if found.as_ref().is_some_and(|prev| {
+                prev != &receipt
+                    && !(prev.waiting() && prev.child_session_id == receipt.child_session_id)
+            }) {
                 return Err(CoreError::Plan(
                     "ambiguous subagent receipt; verify child session id".into(),
                 ));
@@ -49,7 +67,11 @@ fn settlement(log: &SessionLog, target: &str) -> CoreResult<Option<SubagentSettl
 }
 
 impl HarnessRuntime {
-    async fn parent_history(&self, sid: &str, tenant: Option<&str>) -> CoreResult<SessionLog> {
+    pub(super) async fn parent_history(
+        &self,
+        sid: &str,
+        tenant: Option<&str>,
+    ) -> CoreResult<SessionLog> {
         let before = match tenant {
             Some(t) => Some(self.verify_session_tenant(sid, t).await?),
             None => self.persistence.read_header(sid).await?,
@@ -71,7 +93,11 @@ impl HarnessRuntime {
         target: &str,
         tenant: Option<&str>,
     ) -> CoreResult<Option<SubagentSettledEvent>> {
-        settlement(&self.parent_history(sid, tenant).await?, target)
+        let mut result = settlement(&self.parent_history(sid, tenant).await?, target)?;
+        if let Some(receipt) = &mut result {
+            self.reconcile_child_end(sid, tenant, receipt).await?;
+        }
+        Ok(result)
     }
 }
 
@@ -133,7 +159,11 @@ pub(in crate::runtime) fn previous_spawn(
                 };
                 let mut outcome: SubagentSpawnOutcome =
                     serde_json::from_str(text).map_err(|_| unknown())?;
-                if outcome.status == "active" {
+                if SubagentSettledEvent::is_pause(&outcome.reason) {
+                    outcome.status = "awaiting_human".into();
+                    outcome.final_text = None;
+                }
+                if matches!(outcome.status.as_str(), "active" | "awaiting_human") {
                     if let Some(receipt) = settlement(log, &outcome.child_session_id)? {
                         outcome = settled_spawn_outcome(
                             outcome.child_session_id,
@@ -143,7 +173,7 @@ pub(in crate::runtime) fn previous_spawn(
                             outcome.steps_executed,
                             receipt,
                         );
-                    } else {
+                    } else if outcome.status == "active" {
                         outcome.status = "unknown".into();
                         outcome.reason = "verify_original_execution".into();
                     }

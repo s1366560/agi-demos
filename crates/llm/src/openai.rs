@@ -360,6 +360,10 @@ impl OpenAiStreamAccumulator {
 
 #[async_trait]
 impl SurfaceModelPort for OpenAiCompatibleClient {
+    fn supervision_binding(&self) -> Option<String> {
+        self.config.endpoint_binding(&self.endpoint_url())
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,

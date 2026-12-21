@@ -21,11 +21,13 @@ pub(super) fn trusted(env: &EventEnvelope) -> bool {
 struct Input {
     session_id: String,
     operation_id: String,
+    current_operation_id: Option<String>,
     require_existing: bool,
     session_created_at_ms: Option<u64>,
     message: Option<String>,
     #[serde(default)]
     query_only: bool,
+    supervision: Option<agistack_contracts::recovery::AgentSupervisionRequest>,
 }
 
 fn parse(payload: &Value) -> RuntimeResult<Input> {
@@ -40,6 +42,7 @@ fn parse(payload: &Value) -> RuntimeResult<Input> {
         || (!input.require_existing && !generated(&input.session_id, "sched-sched-"))
         || agistack_agent_runtime_contracts::validate_session_id(&input.session_id).is_err()
         || input.query_only == input.message.is_some()
+        || (!input.query_only && input.supervision.is_some())
         || input.message.as_ref().is_some_and(|m| m.trim().is_empty())
     {
         return Err(invalid());
@@ -67,11 +70,20 @@ impl Operations {
                 receipt.session_id = Some(sid.clone());
                 return Ok(json!(receipt));
             }
-            let receipt = self.query(&store, sid, id).await?;
-            if receipt.status == Status::NotFound {
+            let receipt = self
+                .automation_receipt(
+                    &store,
+                    sid,
+                    (id, input.current_operation_id.as_deref()),
+                    input.supervision,
+                    None,
+                    None,
+                )
+                .await?;
+            if receipt["status"] == "not_found" {
                 return Err(error("STALE_OPERATION"));
             }
-            return Ok(json!(receipt));
+            return Ok(receipt);
         }
         let cmd = Command::SendMessage {
             session_id: input.session_id,
@@ -81,7 +93,7 @@ impl Operations {
             attachment_ids: vec![],
         };
         Ok(json!(
-            self.submit_scoped(store, cmd, None, input.session_created_at_ms)
+            self.submit_scoped(store, cmd, None, input.session_created_at_ms, None)
                 .await?
         ))
     }

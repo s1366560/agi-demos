@@ -32,8 +32,8 @@ export interface AgentRuntimeActions {
   ) => Promise<void>;
   readonly handleDeleteSession: (sessionId: string) => Promise<void>;
   readonly handleSendMessage: (message: string, attachmentIds?: string[], upload?: UploadStaged) => Promise<boolean | void>;
-  readonly handleSteer: (message: string) => Promise<boolean | void>;
-  readonly handleCancel: () => Promise<void>;
+  readonly handleSteer: (message: string, turn?: number) => Promise<boolean | void>;
+  readonly handleCancel: (turn?: number) => Promise<void>;
   readonly handleFork: () => Promise<void>;
   readonly handleResolveApproval: (
     callId: string,
@@ -631,17 +631,17 @@ export function useAgentRuntimeController(
   );
 
   const handleSteer = useCallback(
-    async (message: string): Promise<boolean> => {
+    async (message: string, expectedTurn?: number): Promise<boolean> => {
       if (!activeSessionId) return false;
       return send(activeSessionId, {id:crypto.randomUUID(),kind:'steer',text:message,
-        turn:useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
+        turn:expectedTurn ?? useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn});
     },
     [activeSessionId, send],
   );
 
-  const handleCancel = useCallback(async (): Promise<void> => {
+  const handleCancel = useCallback(async (expectedTurn?: number): Promise<void> => {
     if (!activeSessionId) return;
-    const turn = useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn;
+    const turn = expectedTurn ?? useSessionStore.getState().snapshotsBySession[activeSessionId]?.current_turn;
     if (turn === undefined) return;
     await send(activeSessionId, {id:crypto.randomUUID(),kind:'cancel',turn});
   }, [activeSessionId,send]);

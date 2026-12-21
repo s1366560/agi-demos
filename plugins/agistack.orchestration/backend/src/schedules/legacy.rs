@@ -121,6 +121,7 @@ async fn response(
     let meta = ScheduleOwnerMeta {
         session_created_at_ms: None,
         owner_tenant_id: p.tenant_id.clone(),
+        owner_user_id: Some(p.user_id.clone()),
         scope_id: scope.into(),
         tenant_wide: Some(false),
         purged: false,

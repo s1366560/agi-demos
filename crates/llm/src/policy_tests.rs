@@ -137,3 +137,52 @@ async fn a_policy_cannot_turn_an_unfinished_provider_chunk_into_a_terminator() {
         Ok(Event::Done)
     ));
 }
+
+#[tokio::test]
+async fn supervisor_expansion_respects_each_resolved_provider_budget() {
+    use agistack_core::tool_definition::ToolDefinition;
+    let mut tool = ToolDefinition::new("submit_supervisor_verdict", "verdict", json!({}));
+    tool.exclusive = true;
+    let header = EpochHeader {
+        model: "chat".into(),
+        provider: "test".into(),
+        max_tokens: Some(4096),
+        reasoning_effort: None,
+        tool_names: vec![tool.name.clone()],
+    };
+    let req = ModelStepRequest {
+        header: &header,
+        messages: &[],
+        tools: &[tool],
+        cache_hints: vec![],
+        turn: 1,
+        step: 1,
+    };
+    for mut cfg in [
+        LlmProviderConfig::anthropic("", "chat"),
+        LlmProviderConfig::openai("", "chat"),
+        LlmProviderConfig::openai_responses("", "chat"),
+    ] {
+        cfg.default_max_tokens = Some(1024);
+        let field = if matches!(cfg.protocol(), Protocol::Responses) {
+            "max_output_tokens"
+        } else {
+            "max_tokens"
+        };
+        for guest in [false, true] {
+            if guest {
+                cfg.policy = Some(Arc::new(Fake { tamper: false }));
+            }
+            let encoded = body(
+                &cfg,
+                None,
+                &req,
+                &CancellationToken::new(),
+                || json!({ field: 4096 }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(encoded[field], 1024);
+        }
+    }
+}

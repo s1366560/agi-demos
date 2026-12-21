@@ -27,6 +27,8 @@ use std::collections::VecDeque;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::loop_driver::LoopCancellation;
+use crate::agent::session::{RequestContext, TokenUsage};
 use crate::agent::types::TranscriptEntry;
 use crate::ports::CoreResult;
 
@@ -151,6 +153,22 @@ impl CostTracker {
         self.rounds
     }
 
+    pub(crate) fn final_round(&self) -> bool {
+        self.budget
+            .max_rounds
+            .is_some_and(|m| self.rounds.saturating_add(1) >= m)
+    }
+
+    /// Proposed calls are counted before dispatch. Crossing the cap is not
+    /// permission to execute an arbitrarily large final parallel batch.
+    pub(crate) fn batch_denied(&self) -> bool {
+        self.budget
+            .max_tool_calls
+            .is_some_and(|m| self.tool_calls > m)
+            || self.budget.max_tokens.is_some_and(|m| self.tokens >= m)
+            || self.budget.max_rounds.is_some_and(|m| self.rounds >= m)
+    }
+
     /// Whether any bounded axis has reached its ceiling (`counter >= max`). Pure
     /// arithmetic over the set bounds.
     pub fn over_budget(&self) -> bool {
@@ -219,6 +237,21 @@ impl SupervisorVerdict {
     }
 }
 
+/// One evaluation of a frozen transcript. The loop owns reservations, retries
+/// and the deadline. A model adapter must never select a new route here.
+pub struct SupervisorAttempt<'a> {
+    pub reason: TriggerReason,
+    pub round: u64,
+    pub transcript: &'a [TranscriptEntry],
+    pub turn: u32,
+    pub attempt: u32,
+    pub truncations: u32,
+    pub format_errors: u32,
+    pub target: &'a RequestContext,
+    pub cancel: Option<&'a LoopCancellation>,
+    pub usage: &'a mut Option<TokenUsage>,
+}
+
 /// The injected **agent** that judges a fired trigger. It is a port exactly like
 /// [`LlmPort`] — a semantic decision made outside the deterministic core — so the
 /// engine never hardcodes "looping ⇒ stop". Implementations may wrap an LLM, a
@@ -228,6 +261,14 @@ impl SupervisorVerdict {
 /// [`LlmPort`]: crate::ports::LlmPort
 #[async_trait]
 pub trait SupervisorPort: Send + Sync {
+    async fn review_attempt(
+        &self,
+        request: SupervisorAttempt<'_>,
+    ) -> CoreResult<SupervisorVerdict> {
+        self.review(request.reason, request.round, request.transcript)
+            .await
+    }
+
     /// Review a fired trigger at `round` given the transcript so far and return a
     /// structured verdict. The engine supplies the *structural* `reason`; the port
     /// supplies the *semantic* `{ health, next, rationale }`.

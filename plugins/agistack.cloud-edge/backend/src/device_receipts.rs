@@ -10,6 +10,37 @@ pub(super) fn key(scope: &str, id: &str) -> String {
     )
 }
 
+fn result_frame(id: &str, sid: &str, v: &serde_json::Value) -> Option<DeviceTunnelFrame> {
+    if v["session_id"] != sid || v["operation_id"] != format!("device-{sid}") {
+        return None;
+    }
+    let task_id = id.to_owned();
+    match v["status"].as_str()? {
+        "completed" => Some(DeviceTunnelFrame::TaskCompleted {
+            task_id,
+            final_text: v["final_text"].as_str()?.to_string(),
+        }),
+        "awaiting_user" => Some(DeviceTunnelFrame::TaskPaused {
+            task_id,
+            remote_session_id: sid.into(),
+            code: v["failure"]["code"]
+                .as_str()
+                .filter(|c| matches!(*c, "SUPERVISOR_UNAVAILABLE" | "LOOP_PAUSED"))
+                .unwrap_or("AWAITING_HUMAN")
+                .into(),
+        }),
+        "cancelled" => Some(DeviceTunnelFrame::TaskFailed {
+            task_id,
+            error: "AGENT_ABORTED".into(),
+        }),
+        "failed" | "rejected" => Some(DeviceTunnelFrame::TaskFailed {
+            task_id,
+            error: "AGENT_FAILED".into(),
+        }),
+        _ => None,
+    }
+}
+
 impl CloudEdgeClient {
     pub(super) async fn saved_receipt(
         &self,
@@ -21,7 +52,46 @@ impl CloudEdgeClient {
         };
         let frame: DeviceTunnelFrame = serde_json::from_value(value)
             .map_err(|_| RuntimeError::Other("invalid device receipt".into()))?;
+        // Never send a prompt while reconciling a lost ACK or a pause. The
+        // operation name is derived from the original scoped key, not a peer.
+        let sid = format!(
+            "cloud-task-{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+        );
+        let pending = match &frame {
+            DeviceTunnelFrame::TaskPaused {
+                task_id,
+                remote_session_id,
+                ..
+            } => task_id == id && remote_session_id == &sid,
+            DeviceTunnelFrame::TaskAck {
+                task_id,
+                remote_session_id,
+            } => {
+                task_id == id
+                    && remote_session_id == &sid
+                    && !self
+                        .dispatched_task_sessions
+                        .read()
+                        .is_ok_and(|running| running.contains_key(key))
+            }
+            DeviceTunnelFrame::TaskFailed { task_id, error } => {
+                task_id == id && error == "AGENT_COMPLETION_UNCONFIRMED"
+            }
+            _ => false,
+        };
+        if pending && self.allow_remote_dispatch() {
+            if let Ok(v)=self.host.events_request(&PrincipalContext::local_desktop(),TOPIC_AGENT_CMD_SEND,
+                json!({"session_id":sid,"operation_id":format!("device-{sid}"),"query_only":true,"bypass_execution_router":true})
+            ).await{
+                if let Some(next)=result_frame(id,&sid,&v){
+                    self.host.storage_set("default",key,json!(next)).await?;
+                    return Ok(Some(next));
+                }
+            }
+        }
         match &frame {
+            DeviceTunnelFrame::TaskPaused { .. } if pending => Ok(Some(frame)),
             DeviceTunnelFrame::TaskCompleted { task_id, .. }
             | DeviceTunnelFrame::TaskFailed { task_id, .. }
                 if task_id == id =>
@@ -106,9 +176,18 @@ impl CloudEdgeClient {
         tokio::spawn(async move {
             let result=client.host.events_request(
                 &PrincipalContext::local_desktop(),TOPIC_AGENT_CMD_SEND,
-                json!({"session_id":remote_session_id,"message":prompt,"preset_id":preset_id,"bypass_execution_router":true}),
+                json!({"session_id":remote_session_id,"operation_id":format!("device-{remote_session_id}"),"query_only":false,
+                    "message":prompt,"preset_id":preset_id,"bypass_execution_router":true}),
             ).await;
             let frame = match result {
+                Ok(v) if v["operation_id"].is_string() => {
+                    result_frame(&task_id, &remote_session_id, &v).unwrap_or(
+                        DeviceTunnelFrame::TaskFailed {
+                            task_id,
+                            error: "AGENT_COMPLETION_UNCONFIRMED".into(),
+                        },
+                    )
+                }
                 Ok(v)
                     if v["session_id"] == remote_session_id
                         && v["turn"].is_u64()

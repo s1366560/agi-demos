@@ -206,7 +206,8 @@ test('signed workflows preserve definition, inputs, completed branches and polic
     assert.equal((await post(ptcRoute,choice)).status,'rejected');
 
     // Kill only this test's disposable child while a claimed continuation
-    // is inside the model. A reboot must not guess that the effect failed.
+    // is inside the model. The checkpoint already has a durable operation
+    // binding, so recovery must query that operation without resending it.
     const interruptedRoute = workflows+'/interrupt/run';
     await post(workflows,{id:'interrupt',name:'Crash recovery',steps:[
       {kind:'ptc',id:'finished',source:'return "prefix";'},
@@ -226,9 +227,15 @@ test('signed workflows preserve definition, inputs, completed branches and polic
     }});
     const inflight = host.request('POST',interruptedRoute,{json:decision,timeoutMs:60000})
       .catch(()=>null);
+    let claimed;
     try {
       await waitUntil(()=>started,{label:'approved step reached model'});
-      assert.equal((await get(inspect(pending))).status,'running');
+      claimed = await get(inspect(pending));
+      assert.equal(claimed.status,'running');
+      assert.equal(claimed.steps.length,3);
+      assert.equal(claimed.steps[2].step_id,'inflight');
+      assert.equal(claimed.steps[2].status,'resumable');
+      assert.match(JSON.parse(claimed.steps[2].output).operation_id,/^wfstep-[0-9a-f-]{36}$/);
       const exited = once(host.child,'exit');
       assert.ok(host.child.kill('SIGKILL'));
       await exited;
@@ -237,13 +244,18 @@ test('signed workflows preserve definition, inputs, completed branches and polic
     }
     await inflight;
     await host.stop({keepDirs:true});
+    const count = mock.requests.length;
     host = await startHost(options);
     const stopped = await get(inspect(pending));
-    assert.equal(stopped.status,'interrupted');
+    assert.deepEqual(stopped,{...claimed,status:'resumable'});
     assert.deepEqual(stopped.steps[0],pending.steps[0]);
     assert.equal(stopped.steps[1].status,'completed');
-    const count = mock.requests.length;
     assert.deepEqual(await post(interruptedRoute,decision),stopped);
+    const checked = await post(interruptedRoute,{session_id,resume_run_id:stopped.run_id});
+    assert.equal(checked.run_id,stopped.run_id);
+    assert.deepEqual(checked.steps.slice(0,2),stopped.steps.slice(0,2));
+    const events = await get('/api/v1/p/agistack.agent-runtime/sessions/'+session_id+'/events');
+    assert.equal(findEventsByType(events,'user_message').length,1);
     assert.equal(mock.requests.length,count);
 
     // The same session is now authorized through the optional workspace

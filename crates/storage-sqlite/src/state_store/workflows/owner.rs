@@ -1,4 +1,4 @@
-//! A signed run owns its OS lock before it publishes a running row. A
+//! A tracked run owns its OS lock before it publishes a running row. A
 //! second process or a hot activation can probe without guessing a timeout.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -76,8 +76,15 @@ impl SqliteStateStore {
         self.db.read_sync(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT run_id FROM workflow_runs WHERE status='running'
-                 AND json_type(steps_json, '$.checkpoint')='object'",
+                    "SELECT run_id FROM workflow_runs WHERE status='running' AND (
+                        json_type(steps_json, '$.checkpoint')='object'
+                        OR (json_type(steps_json)='array' AND EXISTS (
+                            SELECT 1 FROM json_each(steps_json) AS step
+                            WHERE CASE WHEN step.type='object' THEN
+                              step.value->>'kind'='agent_prompt' AND step.value->>'status'='resumable'
+                            END
+                        ))
+                    )",
                 )
                 .map_err(storage)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(storage)?;

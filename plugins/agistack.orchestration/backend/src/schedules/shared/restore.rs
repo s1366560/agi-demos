@@ -83,6 +83,7 @@ pub(crate) async fn restore_local(
             session_id: sid.clone(),
             session_identity,
             pending: None,
+            operation: None,
             probe_at: None,
         };
         // A crash after this CAS can only leave the local cleanup outstanding.

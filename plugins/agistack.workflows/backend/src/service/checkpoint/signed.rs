@@ -75,7 +75,7 @@ fn progress(run: &WorkflowRunResult) -> CoreResult<String> {
     digest((&cp.binding, &run.status, &run.steps))
 }
 
-fn seal(run: &mut WorkflowRunResult) -> CoreResult<()> {
+pub(super) fn seal(run: &mut WorkflowRunResult) -> CoreResult<()> {
     let hash = progress(run)?;
     run.checkpoint.as_mut().ok_or_else(stale)?.progress_digest = hash;
     Ok(())
@@ -165,7 +165,16 @@ impl WorkflowService {
             identity,
             session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
-        scope.verify(&result, id)?;
+        if result.checkpoint.is_none() && operations::tracked(&result) {
+            let (def, binding) =
+                self.bound_definition(&result.workflow_id, sid, roots, identity)?;
+            if result.session_id != sid {
+                return Err(stale());
+            }
+            retry_index(&result, &def, &binding)?;
+        } else {
+            scope.verify(&result, id)?;
+        }
         Ok(result)
     }
 
@@ -195,7 +204,7 @@ impl WorkflowService {
                     .await;
             }
             let cp = scope.verify(&current, id)?;
-            if current.workflow_id != workflow_id || current.status != RESUME {
+            if current.workflow_id != workflow_id {
                 return Err(stale());
             }
             let def = resolve(cp, executor).await?;
@@ -203,6 +212,7 @@ impl WorkflowService {
                 return Err(stale());
             }
             let start = retry_index(&current, &def, &cp.binding)?;
+            operations::validate_request(&current, executor)?;
             let mut owner = self.claim(id)?;
             let mut claimed = current.clone();
             claimed.status = "running".into();
@@ -353,9 +363,18 @@ impl WorkflowService {
     ) -> CoreResult<WorkflowRunResult> {
         let mut offset: usize = def.steps[..start].iter().map(width).sum();
         for (i, step) in def.steps.iter().enumerate().skip(start) {
+            let binding = current
+                .checkpoint
+                .as_ref()
+                .ok_or_else(stale)?
+                .binding
+                .clone();
+            let send = self
+                .reserve_operations(&mut current, step, executor, (i, offset), &binding, call)
+                .await?;
             let cp = current.checkpoint.as_ref().ok_or_else(stale)?;
             let saved = current.steps.get(offset..).ok_or_else(stale)?;
-            let mut batch = execute_step(step, &current.session_id, executor, saved).await;
+            let mut batch = execute_step(step, &current.session_id, executor, saved, send).await;
             mark_retry(&mut batch, i, &cp.binding);
             let more = i + 1 < def.steps.len();
             let result = executor

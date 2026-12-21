@@ -8,6 +8,9 @@ use agistack_core::{
 
 /// Request identity and authority rechecked after acquiring a session actor.
 pub struct InputFence<'a> {
+    /// Journal attempt identifies a specific writer even if two users choose
+    /// the same message ID in a shared session.
+    pub operation_attempt: Option<&'a str>,
     pub sender: Option<&'a agistack_runtime::SessionSender>,
     pub admission: Option<super::AgentAdmission>,
     pub message_id: &'a str,
@@ -16,6 +19,7 @@ pub struct InputFence<'a> {
 }
 
 pub struct ResumeCheckpoint<'a> {
+    pub intervention: Option<super::SupervisionIntervention>,
     pub parent_message: &'a str,
     pub tail: u64,
     pub turn: u32,
@@ -53,7 +57,23 @@ impl ResumeCheckpoint<'_> {
             })
             .ok_or_else(stale)?;
         let tail = session.events().last().map(|e| &e.payload);
+        let mut consumed = self.step.saturating_sub(1);
+        let mut checked_tail = session.next_seq();
         let eligible = match self.upgrade {
+            None if self.intervention.is_some() => {
+                let pause = super::SupervisionPause::read(session, self.parent_message)
+                    .ok_or_else(stale)?;
+                // Only a supervision checkpoint can tolerate late input.
+                // Its reader has verified every event after the paused turn.
+                checked_tail = pause.tail;
+                consumed = pause.consumed;
+                self.intervention.as_ref().is_some_and(|i| {
+                    i.pause == pause
+                        && pause.turn == self.turn
+                        && pause.step == self.step
+                        && pause.permits(i.action)
+                })
+            }
             None => {
                 matches!(tail,Some(Event::TurnEnd{turn,reason:TurnEndReason::Error}) if *turn==self.turn)
             }
@@ -66,7 +86,7 @@ impl ResumeCheckpoint<'_> {
                     && payload["tail"].as_u64().and_then(|n|n.checked_add(1))==Some(self.tail))
             }
         };
-        if session.next_seq() != self.tail
+        if checked_tail != self.tail
             || previous["message"] != self.parent_message
             || previous["policy"] != policy
             || previous["turn"] != self.turn
@@ -84,7 +104,7 @@ impl ResumeCheckpoint<'_> {
         previous["limit"]
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
-            .and_then(|n| n.checked_sub(self.step - 1))
+            .and_then(|n| n.checked_sub(consumed))
             .filter(|n| *n > 0)
             .ok_or_else(stale)
     }
@@ -125,6 +145,7 @@ mod tests {
         };
         rt.approvals.record_pending(pending.clone());
         let fence = InputFence {
+            operation_attempt: None,
             sender: None,
             admission: None,
             message_id: "op-resume",
@@ -132,6 +153,7 @@ mod tests {
             authorized: &|| true,
         };
         let checkpoint = ResumeCheckpoint {
+            intervention: None,
             parent_message: "op-parent",
             tail: 1,
             turn: 1,

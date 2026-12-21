@@ -94,7 +94,7 @@ export function applyTimelineEvent(
     resolvedCallIds,
     turnHasExplicitLifecycle,
     userMessageTextsBySeq,
-    committedMessageIds,
+    settledMessageIds,
     cursor,
   } = state;
 
@@ -367,7 +367,7 @@ export function applyTimelineEvent(
         const uncommitted = inserted.filter((item) => {
           if (!item || typeof item !== 'object') return false;
           const mid = (item as Record<string, unknown>).message_id;
-          return !(typeof mid === 'string' && committedMessageIds.has(mid));
+          return !(typeof mid === 'string' && settledMessageIds.has(mid));
         });
         const txt = uncommitted.map(extractQueuedInputText).filter(Boolean).join('\n');
         if (!txt) break;
@@ -456,7 +456,10 @@ export function applyTimelineEvent(
         const outputPreview = extractTextFromBlocks(data.content) || (ev.text ?? '');
         const existing = toolByCallId.get(callId);
         if (existing) {
-          if (isHitlPause) {
+          if (errInfo.code === 'TOOL_BATCH_SKIPPED') {
+            existing.status = 'skipped';
+            existing.isError = false;
+          } else if (isHitlPause) {
             existing.status = 'awaiting_human';
             existing.isError = false;
             existing.hitlReason = errInfo.reason || outputPreview || undefined;

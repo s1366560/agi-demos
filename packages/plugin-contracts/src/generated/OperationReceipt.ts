@@ -2,5 +2,8 @@
 import type { AgentToolReview } from "./AgentToolReview";
 import type { FailureInfo } from "./FailureInfo";
 import type { OperationStatus } from "./OperationStatus";
+import type { SupervisionAction } from "./SupervisionAction";
+import type { SupervisionRestriction } from "./SupervisionRestriction";
+import type { SupervisionTarget } from "./SupervisionTarget";
 
-export type OperationReceipt = { operation_id: string, status: OperationStatus, session_id?: string, message_id?: string, request_id?: string, task_id?: string, successor_id?: string, revision?: number, failure?: FailureInfo, tool_review?: AgentToolReview, };
+export type OperationReceipt = { operation_id: string, status: OperationStatus, session_id?: string, message_id?: string, request_id?: string, task_id?: string, successor_id?: string, revision?: number, failure?: FailureInfo, tool_review?: AgentToolReview, supervision_target?: SupervisionTarget, supervision_restriction?: SupervisionRestriction, reserved_supervision_action?: SupervisionAction, };

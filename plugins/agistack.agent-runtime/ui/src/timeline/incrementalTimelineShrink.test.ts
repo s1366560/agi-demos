@@ -15,6 +15,32 @@ function ev(seq: number, type: string, data: Record<string, unknown>): SessionEv
   };
 }
 
+it('removes discarded guidance from sealed turns, replay and older pages without hiding other inputs', () => {
+  const before = [
+    ev(1, 'turn_start', { turn: 1 }),
+    ev(2, 'user_message', { turn: 1, content: [{ kind: 'text', text: 'keep prompt' }] }),
+    ev(3, 'inbox_spliced', { turn: 1, target: 'next_step', inserted: [
+      { message_id: 'op-old', content: [{ kind: 'text', text: 'abandoned guidance' }] },
+      { message_id: 'op-other', content: [{ kind: 'text', text: 'keep guidance' }] },
+    ] }),
+    ev(4, 'turn_end', { turn: 1, reason: 'awaiting_human' }),
+    ...completedTurn(2, 5, 'c2'),
+  ];
+  const events = [...before, ev(11, 'plugin_custom', {
+    plugin_id: 'agistack.agent-runtime', event_type: 'supervisor.steering_discarded.v1',
+    payload: { message: 'op-old' },
+  })];
+  const assembler = new IncrementalTimelineAssembler();
+  expect(JSON.stringify(assembler.assemble('s1', before))).toContain('abandoned guidance');
+  const replayed = assembleTimeline(events);
+  expect(JSON.stringify(replayed)).not.toContain('abandoned guidance');
+  expect(JSON.stringify(replayed)).toContain('keep guidance');
+  expect(JSON.stringify(replayed)).toContain('keep prompt');
+  expect(assembler.assemble('s1', events)).toEqual(replayed);
+  assembler.assemble('s2', events.slice(4));
+  expect(assembler.assemble('s2', events)).toEqual(replayed);
+});
+
 function completedTurn(turn: number, s: number, callId: string): SessionEventDto[] {
   return [
     ev(s, 'turn_start', { turn }),

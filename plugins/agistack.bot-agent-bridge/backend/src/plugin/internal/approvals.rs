@@ -73,7 +73,16 @@ impl<'a> Pump<'a> {
             .snapshot()
             .await
             .map_err(|_| update("unknown", "Agent approval unavailable"))?;
-        self.review(&snapshot["pending_approvals"][0]).await
+        let Some([pending]) = snapshot["pending_approvals"].as_array().map(Vec::as_slice) else {
+            return Err(agistack_bot_bridge::intervention(None, false));
+        };
+        if pending["call_id"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        {
+            return Err(agistack_bot_bridge::intervention(None, false));
+        }
+        self.review(pending).await
     }
 
     async fn review(&mut self, pending: &Value) -> Result<Value, Value> {

@@ -97,6 +97,22 @@ pub fn classify_http_error(status: u16, body: &str) -> CoreError {
     CoreError::Llm(format!("{}: HTTP {status}", code.as_str()))
 }
 
+/// A provider retry hint is a minimum delay. Never copy free-form headers or
+/// turn a quota or authentication rejection into a transient failure.
+pub(crate) fn classify_stream_http_error(
+    status: u16,
+    body: &str,
+    retry_after_ms: Option<u64>,
+) -> CoreError {
+    let error = classify_http_error(status, body);
+    if let (CoreError::Llm(message), Some(delay)) = (&error, retry_after_ms) {
+        if message.starts_with("RATE_LIMITED:") {
+            return CoreError::Llm(format!("RATE_LIMITED: retry_after_ms={delay}"));
+        }
+    }
+    error
+}
+
 /// Classify a mid-stream SSE error payload (`response.failed` or `error`) into a canonical `CoreError::Llm`.
 pub fn classify_stream_error(code: Option<&str>, message: &str) -> CoreError {
     let combined = match code.map(str::trim).filter(|s| !s.is_empty()) {
@@ -151,6 +167,14 @@ mod tests {
         ] {
             assert!(!error.to_string().contains(": request rejected"));
         }
+    }
+
+    #[test]
+    fn retry_after_is_numeric_and_never_masks_billing_denials() {
+        let limited = classify_stream_http_error(429, "private", Some(3000));
+        assert!(matches!(limited,CoreError::Llm(s) if s=="RATE_LIMITED: retry_after_ms=3000"));
+        let quota = classify_stream_http_error(429, "insufficient_quota", Some(3000));
+        assert!(matches!(quota,CoreError::Llm(s) if s=="INSUFFICIENT_QUOTA: HTTP 429"));
     }
 
     #[test]

@@ -342,7 +342,7 @@ async fn cloud_turn_queries_lost_receipt_without_promoting_acceptance_to_complet
     let server = tokio::spawn(async move {
         let mut ids = Vec::new();
         let mut sessions = Vec::new();
-        for first_status in ["accepted", "completed"] {
+        for first_status in ["accepted", "completed", "awaiting_user", "lost"] {
             let mut request = Vec::new();
             let (mut first, _) = listener.accept().await.unwrap();
             while !request.ends_with(b"}") {
@@ -376,24 +376,48 @@ Connection: close
                     .unwrap();
             }
             drop(first);
-            for status in [first_status, "completed"] {
+            let child = format!("resume-{}", "a".repeat(64));
+            let mut stages = vec![(op, first_status)];
+            if first_status == "awaiting_user" {
+                stages.extend([(op, "linked"), (child.as_str(), "completed")]);
+            } else {
+                stages.push((op, "completed"));
+            }
+            for (i, (op, status)) in stages.into_iter().enumerate() {
                 let (mut second, _) = listener.accept().await.unwrap();
                 request.clear();
                 while !request.ends_with(b"\r\n\r\n") {
                     assert!(second.read_buf(&mut request).await.unwrap() > 0);
                 }
                 let text = std::str::from_utf8(&request).unwrap();
+                let output = if i > 0 && first_status != "accepted" {
+                    "&include_final_text=true"
+                } else {
+                    ""
+                };
                 assert!(text.starts_with(&format!(
-                    "GET /api/v1/p/agistack.agent-runtime/operations/{op}?session_id={sid} "
+                    "GET /api/v1/p/agistack.agent-runtime/operations/{op}?session_id={sid}{output} "
                 )));
-                let reply = json!({"session_id":sid,"operation_id":op,"status":status}).to_string();
+                if status == "lost" {
+                    continue;
+                }
+                let reply=match status {
+                    "awaiting_user"=>json!({"session_id":sid,"operation_id":op,"status":status,"failure":{"code":"SUPERVISOR_UNAVAILABLE"}}),
+                    "linked"=>json!({"session_id":sid,"operation_id":op,"status":"awaiting_user","successor_id":child}),
+                    _=>json!({"session_id":sid,"operation_id":op,"status":status,"final_text":"exact answer"})
+                }.to_string();
                 second.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).as_bytes()).await.unwrap();
             }
         }
         assert!(sessions.iter().all(|sid| sid == &sessions[0]));
         assert_ne!(ids[0], ids[1]);
     });
-    for (op, reason) in [("a", "accepted"), ("b", "completed")] {
+    for (op, reason) in [
+        ("a", "accepted"),
+        ("b", "completed"),
+        ("c", "supervisor_unavailable"),
+        ("d", "unknown"),
+    ] {
         client.paired_cloud_sessions.write().unwrap().clear();
         let answer = tokio::time::timeout(
             Duration::from_secs(5),
@@ -414,10 +438,12 @@ Connection: close
         assert_eq!(answer["reason"], reason);
         assert_eq!(answer["operation_id"], op);
         assert_eq!(answer["session_id"], "local");
+        assert!(answer["final_text"].is_null());
         client.paired_cloud_sessions.write().unwrap().clear();
         let query = RemoteTurn::Query {
             operation_id: op,
             task_id: answer["task"]["task_id"].as_str().unwrap(),
+            include_final_text: op != "a",
         };
         client.binding.write().unwrap().as_mut().unwrap().scope = "different".into();
         assert!(client
@@ -444,8 +470,64 @@ Connection: close
         .unwrap();
         assert_eq!(confirmed["reason"], "completed");
         assert_eq!(confirmed["task"], answer["task"]);
+        assert_eq!(
+            confirmed["final_text"].as_str(),
+            (op != "a").then_some("exact answer")
+        );
         assert!(client.paired_cloud_sessions.read().unwrap().is_empty());
     }
     server.await.unwrap();
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn agent_resume_on_original_device_is_reconciled_without_a_second_dispatch() {
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let key = device_receipts::key("owner", "task-1");
+    let sid = format!(
+        "cloud-task-{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+    );
+    let paused = DeviceTunnelFrame::TaskPaused {
+        task_id: "task-1".into(),
+        remote_session_id: sid.clone(),
+        code: "LOOP_PAUSED".into(),
+    };
+    host.storage_set("default", &key, json!(paused))
+        .await
+        .unwrap();
+    let effects = agistack_runtime::EffectStack::new();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = count.clone();
+    kernel.events().handle("agistack.agent-runtime",TOPIC_AGENT_CMD_SEND,Arc::new(move|env|{
+        assert_eq!(env.payload["session_id"],sid);
+        assert_eq!(env.payload["operation_id"],format!("device-{sid}"));
+        assert_eq!(env.payload["query_only"],true);
+        assert!(env.payload.get("message").is_none());
+        calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move{Ok(json!({"session_id":env.payload["session_id"],"operation_id":env.payload["operation_id"],
+            "status":"completed","final_text":"finished"}))})
+    }),&effects).unwrap();
+    let client = CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap();
+    client.set_allow_remote_dispatch(false);
+    assert!(matches!(
+        client.saved_receipt(&key, "task-1").await.unwrap(),
+        Some(DeviceTunnelFrame::TaskPaused { .. })
+    ));
+    client.set_allow_remote_dispatch(true);
+    for _ in 0..2 {
+        assert!(matches!(
+            client.saved_receipt(&key, "task-1").await.unwrap(),
+            Some(DeviceTunnelFrame::TaskCompleted { .. })
+        ));
+    }
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    effects.dispose_sync();
     kernel.dispose().await;
 }

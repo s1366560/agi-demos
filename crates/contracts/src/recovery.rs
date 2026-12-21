@@ -34,6 +34,10 @@ vocabulary!(EffectStatus {
     Unknown
 });
 vocabulary!(RecoveryAction {
+    Reassess,
+    SkipOnce,
+    Guide,
+    EndTask,
     RetrySafe,
     Reconcile,
     Resume,
@@ -43,6 +47,12 @@ vocabulary!(RecoveryAction {
     ReviewEvidence,
     StopTracking,
     CopyDiagnostic
+});
+vocabulary!(SupervisionAction {
+    Reassess,
+    SkipOnce,
+    Guide,
+    EndTask
 });
 vocabulary!(OperationStatus {
     Accepted,
@@ -200,6 +210,32 @@ impl FailureInfo {
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
+pub struct SupervisionTarget {
+    pub provider: String,
+    pub model: String,
+    pub binding: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub enum SupervisionRestriction {
+    History,
+    Budget,
+    Effects,
+    Binding,
+    Access,
+    Approval,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct OperationReceipt {
     pub operation_id: String,
     pub status: OperationStatus,
@@ -227,6 +263,15 @@ pub struct OperationReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_review: Option<AgentToolReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supervision_target: Option<SupervisionTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supervision_restriction: Option<SupervisionRestriction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reserved_supervision_action: Option<SupervisionAction>,
 }
 
 impl OperationReceipt {
@@ -242,6 +287,9 @@ impl OperationReceipt {
             revision: None,
             failure: None,
             tool_review: None,
+            supervision_target: None,
+            supervision_restriction: None,
+            reserved_supervision_action: None,
         }
     }
 }
@@ -257,6 +305,27 @@ pub struct AgentResumeRequest {
     pub request_id: String,
     #[ts(type = "number")]
     pub expected_revision: u64,
+}
+
+/// One decision against an immutable, authenticated supervisor pause.
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct AgentSupervisionRequest {
+    pub session_id: String,
+    pub request_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u64,
+    pub action: SupervisionAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guidance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirmed_binding: Option<String>,
 }
 
 #[cfg(test)]

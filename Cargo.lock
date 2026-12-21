@@ -551,6 +551,7 @@ version = "0.2.0"
 dependencies = [
  "agistack-adapters-mem",
  "agistack-agent-runtime-contracts",
+ "agistack-contracts",
  "agistack-core",
  "agistack-deliverables-contracts",
  "agistack-dev-workspace-contracts",

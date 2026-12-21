@@ -12,9 +12,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::LlmProviderConfig;
 use crate::error::{
-    aborted_error, classify_http_error, stream_error, stream_idle_timeout_error, LlmErrorCode,
+    aborted_error, classify_stream_http_error, stream_error, stream_idle_timeout_error,
+    LlmErrorCode,
 };
-use crate::http_guard::{race_cancel, read_error_snippet, send_model_request};
+use crate::http_guard::{race_cancel, read_error_snippet, send_with_permit};
 use crate::sse::SseParser;
 
 type FrameSink<'a> = dyn Fn(CompactStreamFrame) + Send + Sync + 'a;
@@ -29,18 +30,23 @@ pub(crate) async fn consume(
 ) -> CoreResult<()> {
     let timeout = config.idle_timeout();
     let mut deadline = Instant::now() + timeout;
-    let response = timeout_at(
-        deadline,
-        send_model_request(config, url, Some((body, token))),
-    )
-    .await
-    .map_err(|_| stream_error(LlmErrorCode::FirstTokenTimeout))??;
+    let (response, permit) =
+        timeout_at(deadline, send_with_permit(config, url, Some((body, token))))
+            .await
+            .map_err(|_| stream_error(LlmErrorCode::FirstTokenTimeout))??;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
+        let retry_after_ms = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|seconds| seconds.saturating_mul(1000));
         let snippet = race_cancel(token, timeout_at(deadline, read_error_snippet(response)))
             .await?
             .unwrap_or_default();
-        return Err(classify_http_error(status, &snippet));
+        permit.check()?;
+        return Err(classify_stream_http_error(status, &snippet, retry_after_ms));
     }
 
     let progress = AtomicBool::new(false);
@@ -75,11 +81,11 @@ pub(crate) async fn consume(
             let kind = ev.event.as_deref().map(str::trim);
             let (event, payload) = match crate::policy::decode(config, token, kind, data).await? {
                 crate::policy::Event::Skip => continue,
-                crate::policy::Event::Done => return Ok(()),
+                crate::policy::Event::Done => return permit.check(),
                 crate::policy::Event::Dispatch(name, payload) => (name, payload),
             };
             if dispatch(event.as_deref(), &payload, &forward)? {
-                return Ok(());
+                return permit.check();
             }
             if progress.swap(false, Ordering::Relaxed) {
                 saw_output = true;

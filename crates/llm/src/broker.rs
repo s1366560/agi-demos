@@ -355,6 +355,31 @@ impl AutoBroker {
 
 #[async_trait]
 impl SurfaceModelPort for AutoBroker {
+    fn supervision_binding(&self) -> Option<String> {
+        let mut targets = Vec::with_capacity(self.targets.len());
+        for target in &self.targets {
+            targets.push((
+                &target.meta.id,
+                &target.meta.provider,
+                &target.meta.model,
+                target.meta.supports_tools,
+                target.port.supervision_binding()?,
+            ));
+        }
+        targets.sort_unstable();
+        let router = match &self.router_agent {
+            Some(port) => Some(port.supervision_binding()?),
+            None => None,
+        };
+        let identity = json!([
+            "broker-endpoints.v1",
+            self.default_target_id,
+            targets,
+            router
+        ]);
+        agistack_core::ports::permission_input_digest(&identity.to_string()).ok()
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,
@@ -396,7 +421,23 @@ impl SurfaceModelPort for AutoBroker {
             .lock()
             .map_err(|_| CoreError::Llm("route unavailable".into()))?
             .clone();
-        let target = if let Some(id) = cached {
+        let target = if let Some(expected) = &route.supervisor_target {
+            // Reconstruct the target only if the original selection identifies
+            // a unique, currently capable entry. Never send evidence to the router.
+            let unavailable = || CoreError::Llm("SUPERVISOR_ROUTE_UNAVAILABLE".into());
+            let mut matches = self
+                .targets
+                .iter()
+                .filter(|t| t.meta.provider == expected.provider && t.meta.model == expected.model);
+            let target = matches.next().ok_or_else(unavailable)?;
+            if matches.next().is_some()
+                || !target.meta.supports_tools
+                || cached.as_ref().is_some_and(|id| id != &target.meta.id)
+            {
+                return Err(unavailable());
+            }
+            target
+        } else if let Some(id) = cached {
             // Lookup in the current catalog, never retain the authorized port.
             // The HTTP adapter still rechecks the live network grant for each send.
             self.targets

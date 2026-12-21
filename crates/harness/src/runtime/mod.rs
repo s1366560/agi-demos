@@ -15,7 +15,9 @@ pub mod approval_broker;
 pub mod dispatch;
 
 mod checkpoint;
+mod supervision_checkpoint;
 pub use checkpoint::{InputFence, ResumeCheckpoint};
+pub use supervision_checkpoint::{SupervisionIntervention, SupervisionPause};
 
 pub mod durable_inbox;
 pub mod lease_fence;

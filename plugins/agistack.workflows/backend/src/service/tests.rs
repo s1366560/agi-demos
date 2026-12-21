@@ -613,3 +613,123 @@ async fn signed_recovery_reuses_original_artifact_and_does_not_repeat_parallel_s
         ["write", "retry", "retry", "after"]
     );
 }
+
+#[tokio::test]
+async fn signed_agent_recovery_queries_the_reserved_operation_without_replaying_parallel_effects() {
+    use agistack_workflows_contracts::RunWorkflowRequest;
+    struct LostReply {
+        service: WorkflowService,
+        sends: Mutex<Vec<String>>,
+        missing_text: Mutex<bool>,
+    }
+    #[async_trait]
+    impl WorkflowExecutorPort for LostReply {
+        fn tracks_operations(&self) -> bool {
+            true
+        }
+        async fn policy(
+            &self,
+            _: &str,
+            op: &str,
+            v: serde_json::Value,
+        ) -> CoreResult<serde_json::Value> {
+            crate::policy::process(op, v).map_err(|e| CoreError::Plan(e.into()))
+        }
+        async fn agent_operation(&self, cmd: serde_json::Value) -> CoreResult<serde_json::Value> {
+            let op = cmd["operation_id"].as_str().unwrap().to_owned();
+            let current = self.service.inner.read().unwrap().runs[0].clone();
+            assert_eq!(current.status, "running");
+            assert!(current.steps.iter().any(|s| s.output.contains(&op)));
+            if cmd["query_only"] == false {
+                self.sends.lock().unwrap().push(op.clone());
+                if cmd["message"] == "lost" {
+                    return Err(CoreError::Storage("acknowledgement lost".into()));
+                }
+            } else {
+                assert!(cmd["message"].is_null());
+                assert!(self.sends.lock().unwrap().contains(&op));
+                if std::mem::take(&mut *self.missing_text.lock().unwrap()) {
+                    return Ok(json!({"operation_id":op,"session_id":"s","status":"completed"}));
+                }
+            }
+            Ok(json!({"operation_id":op,"session_id":"s","status":"completed","final_text":"done"}))
+        }
+        async fn run_agent_prompt(&self, _: &str, _: &str, _: Option<&str>) -> CoreResult<String> {
+            panic!("untracked dispatch")
+        }
+        async fn run_ptc_script(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> CoreResult<String> {
+            unreachable!()
+        }
+        fn request_gate_approval(&self, _: &str, _: &str, _: &str) -> String {
+            "original".into()
+        }
+    }
+    let service = WorkflowService::new();
+    service.register(
+        serde_json::from_value(json!({"id":"flow","name":"Test","steps":[
+            {"kind":"parallel","id":"p","branches":[
+                {"kind":"agent_prompt","id":"one","prompt":"write"},
+                {"kind":"agent_prompt","id":"two","prompt":"lost"},
+                {"kind":"approval_gate","id":"gate","prompt":"Ready?"}
+            ]},{"kind":"agent_prompt","id":"three","prompt":"later"}
+        ]}))
+        .unwrap(),
+    );
+    let exec = LostReply {
+        service: service.clone(),
+        sends: Mutex::new(vec![]),
+        missing_text: Mutex::new(true),
+    };
+    let run = |request| {
+        service.run_signed(
+            ("flow", "s"),
+            &[],
+            ("tenant", "user").into(),
+            request,
+            "v1",
+            &exec,
+        )
+    };
+    let pending = run(RunWorkflowRequest::default()).await.unwrap();
+    assert_eq!(pending.status, "resumable");
+    assert_eq!(pending.steps[0].status, "completed");
+    assert_eq!(pending.steps[1].status, "resumable");
+    let incomplete = run(RunWorkflowRequest {
+        resume_run_id: Some(pending.run_id.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(incomplete.status, "resumable");
+    assert_eq!(incomplete.steps[1].status, "resumable");
+    let data: serde_json::Value = serde_json::from_str(&incomplete.steps[1].output).unwrap();
+    assert_eq!(data["status"], "unknown");
+    assert_eq!(exec.sends.lock().unwrap().len(), 2);
+    let later = run(RunWorkflowRequest {
+        resume_run_id: Some(pending.run_id.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(later.status, "awaiting_approval");
+    assert_eq!(later.steps[2].output, pending.steps[2].output);
+    assert_eq!(exec.sends.lock().unwrap().len(), 2);
+    let done = run(RunWorkflowRequest {
+        decision: Some(WorkflowDecision {
+            run_id: pending.run_id,
+            approval_call_id: "original".into(),
+            approve: true,
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!(exec.sends.lock().unwrap().len(), 3);
+}

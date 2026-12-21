@@ -50,6 +50,7 @@ export interface ComposerDockProps {
   permissionPreset: string | null;
   unavailablePreset: boolean;
   steer: boolean;
+  reviewing?: boolean;
   canSubmit: boolean;
   presets: readonly PresetSummaryDto[];
   selectedPresetId: string | null;
@@ -121,6 +122,7 @@ export function ComposerDock({
   unavailablePreset,
   canSubmit,
   steer,
+  reviewing,
   onChangeExecutionMode,
   onOpenModelsSettings,
   stagedAttachments,
@@ -497,6 +499,8 @@ export function ComposerDock({
           {unavailablePreset && <div role="alert" className="pill warn">{t('composer.missingPreset')}</div>}
           {uploadErr && <div className="pill err">{uploadErr}</div>}
 
+          {reviewing && stagedAttachments.length > 0 &&
+            <div role="status" className="hitl-reason">{t('supervision.noAttachments')}</div>}
           {stagedAttachments.length > 0 && (
             <div className="composer-attachments">
               {stagedAttachments.map((att) => (
@@ -522,7 +526,7 @@ export function ComposerDock({
             rows={isWelcomeEmpty ? 2 : 1}
             placeholder={
               steer
-                ? t('composer.placeholderSteer')
+                ? t(reviewing ? 'supervision.placeholder' : 'composer.placeholderSteer')
                 : executionMode === 'plan'
                   ? t('composer.placeholderPlan')
                   : t('composer.placeholder')

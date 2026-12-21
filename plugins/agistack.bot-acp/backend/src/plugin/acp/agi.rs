@@ -21,6 +21,10 @@ pub(super) fn paused(frame: &Value, prompt: Option<u32>) -> bool {
 }
 
 impl Approvals {
+    pub(super) fn detached(&self) -> bool {
+        self.outstanding.len() == 1
+    }
+
     pub(super) fn duplicate(&self, note: &Value) -> bool {
         note["callId"]
             .as_str()
