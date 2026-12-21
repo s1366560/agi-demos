@@ -1,16 +1,14 @@
-//! Cloud turn/control proxy and remote device listing for `CloudEdgeClient`.
+//! Route operations and controls to a bound Cloud or an owned device.
 
 use agistack_cloud_edge_contracts::{
     DispatchTaskRequest, DispatchedTaskDto, DispatchedTaskStatus, ExecutionTarget,
-};
-use agistack_harness::event_contracts::{
-    TOPIC_WIRE_PROJECTION, TOPIC_WIRE_SESSION_EVENT, TOPIC_WIRE_STREAM_FRAME,
 };
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{CloudBinding, CloudEdgeClient, RemoteTurn};
+use super::{CloudBinding, CloudEdgeClient, RemoteTurn, ScopedJournal};
+use crate::task_dispatcher::{dispatch_identity, terminal, TaskDispatcher};
 
 fn unconfirmed() -> RuntimeError {
     RuntimeError::Other("device dispatch unconfirmed".into())
@@ -37,6 +35,156 @@ fn pause_reason(code: Option<&str>) -> &'static str {
     }
 }
 
+fn device_answer(
+    local_session_id: &str,
+    operation_id: Option<&str>,
+    target: &ExecutionTarget,
+    task: DispatchedTaskDto,
+) -> RuntimeResult<Value> {
+    let reason = match task.status {
+        _ if task.error.as_deref() == Some("AGENT_COMPLETION_UNCONFIRMED") => "unknown",
+        DispatchedTaskStatus::Completed if task.final_text.is_some() && task.error.is_none() => {
+            "completed"
+        }
+        DispatchedTaskStatus::WaitingIntervention => pause_reason(task.error.as_deref()),
+        DispatchedTaskStatus::Failed => "error",
+        DispatchedTaskStatus::Cancelled => "aborted",
+        DispatchedTaskStatus::Running | DispatchedTaskStatus::WaitingApproval
+            if task
+                .remote_session_id
+                .as_ref()
+                .is_some_and(|s| !s.is_empty()) =>
+        {
+            "accepted"
+        }
+        _ => "unknown",
+    };
+    Ok(json!({
+        "session_id": local_session_id,
+        "operation_id": operation_id,
+        "steps_executed": 0,
+        "reason": reason,
+        "final_text": if reason=="completed" {task.final_text.as_deref()} else {None},
+        "delegated_target": target,
+        "task": task,
+    }))
+}
+
+pub(crate) struct ExecutionRoute<'a> {
+    pub client: &'a CloudEdgeClient,
+    pub tasks: &'a TaskDispatcher,
+    pub journal: RuntimeResult<ScopedJournal>,
+    pub principal: PrincipalContext,
+    pub sid: &'a str,
+    pub target: &'a ExecutionTarget,
+}
+
+impl ExecutionRoute<'_> {
+    fn device(&self) -> Option<&str> {
+        if let ExecutionTarget::Device { device_id } = self.target {
+            if self.client.runtime_profile == "cloud" {
+                return Some(device_id);
+            }
+        }
+        None
+    }
+
+    // A web session already runs at the hub. Use its own authenticated
+    // journal and tunnel instead of looking for another cloud binding.
+    pub async fn turn(&self, turn: RemoteTurn<'_>) -> RuntimeResult<Value> {
+        let Some(device) = self.device() else {
+            return self
+                .client
+                .proxy_turn_to_cloud(&self.principal, self.sid, self.target, turn)
+                .await;
+        };
+        let journal = self.journal.as_ref().map_err(|_| unconfirmed())?;
+        let p = journal.bound_principal()?;
+        let (operation_id, message, preset_id, expected) = match turn {
+            RemoteTurn::Dispatch {
+                message,
+                preset_id,
+                operation_id,
+            } => (operation_id, message, preset_id, None),
+            RemoteTurn::Query {
+                operation_id,
+                task_id,
+                ..
+            } => (Some(operation_id), "", None, Some(task_id)),
+        };
+        let request = DispatchTaskRequest {
+            device_id: device.into(),
+            prompt: message.into(),
+            preset_id: preset_id.map(str::to_owned),
+            source_session_id: Some(self.sid.into()),
+            idempotency_key: operation_id.map(|op| {
+                format!(
+                    "edge-{}",
+                    stable_id(json!([p.tenant_id, p.user_id, self.sid, self.target, op]))
+                )
+            }),
+            ..Default::default()
+        };
+        let (key, id) = dispatch_identity(&p.tenant_id, &p.user_id, &request);
+        let task = if let Some(expected) = expected {
+            if id != expected {
+                return Err(unconfirmed());
+            }
+            self.tasks
+                .get_task(&p, journal, &id)
+                .await?
+                .ok_or_else(unconfirmed)?
+        } else {
+            let write = journal.with_permission("agistack.cloud-edge:dispatch")?;
+            self.tasks.dispatch_task(&p, &write, request).await?
+        };
+        if task.task_id != id
+            || task.idempotency_key != key
+            || task.target_device_id != device
+            || task.source_session_id.as_deref() != Some(self.sid)
+        {
+            return Err(unconfirmed());
+        }
+        device_answer(self.sid, operation_id, self.target, task)
+    }
+
+    pub async fn control(&self, action: &str, message: Option<&str>) -> RuntimeResult<Value> {
+        let Some(device) = self.device() else {
+            return self
+                .client
+                .proxy_control_to_cloud(&self.principal, self.sid, self.target, action, message)
+                .await;
+        };
+        if action != "cancel" {
+            return Err(RuntimeError::Other("unsupported device control".into()));
+        }
+        let journal = self
+            .journal
+            .as_ref()
+            .map_err(|_| unconfirmed())?
+            .with_permission("agistack.cloud-edge:dispatch")?;
+        let p = journal.bound_principal()?;
+        let mut pending = self
+            .tasks
+            .list_tasks(&p, &journal)
+            .await?
+            .into_iter()
+            .filter(|t| {
+                t.target_device_id == device
+                    && t.source_session_id.as_deref() == Some(self.sid)
+                    && !terminal(&t.status)
+            });
+        let task = pending.next().ok_or_else(unconfirmed)?;
+        if pending.next().is_some() {
+            return Err(unconfirmed());
+        }
+        let reply = self.tasks.cancel_task(&p, &journal, &task.task_id).await?;
+        Ok(
+            json!({"cancelled":reply.status==DispatchedTaskStatus::Cancelled,"stop_requested":!terminal(&reply.status),"task":reply}),
+        )
+    }
+}
+
 impl CloudEdgeClient {
     async fn receipt_get<T: serde::de::DeserializeOwned>(
         &self,
@@ -57,7 +205,7 @@ impl CloudEdgeClient {
     }
 
     /// Proxy a local session's turn to the bound Cloud Host (or remote device via Cloud)
-    /// and relay its canonical wire frames onto the local HostEventBus (Goal 1).
+    /// without creating a second local history for that operation.
     pub async fn proxy_turn_to_cloud(
         &self,
         principal: &PrincipalContext,
@@ -181,37 +329,7 @@ impl CloudEdgeClient {
                 {
                     return Err(unconfirmed());
                 }
-                let reason = match task.status {
-                    _ if task.error.as_deref() == Some("AGENT_COMPLETION_UNCONFIRMED") => "unknown",
-                    DispatchedTaskStatus::Completed
-                        if task.final_text.is_some() && task.error.is_none() =>
-                    {
-                        "completed"
-                    }
-                    DispatchedTaskStatus::WaitingIntervention => {
-                        pause_reason(task.error.as_deref())
-                    }
-                    DispatchedTaskStatus::Failed => "error",
-                    DispatchedTaskStatus::Cancelled => "aborted",
-                    DispatchedTaskStatus::Running | DispatchedTaskStatus::WaitingApproval
-                        if task
-                            .remote_session_id
-                            .as_ref()
-                            .is_some_and(|s| !s.is_empty()) =>
-                    {
-                        "accepted"
-                    }
-                    _ => "unknown",
-                };
-                Ok(json!({
-                    "session_id": local_session_id,
-                    "operation_id": operation_id,
-                    "steps_executed": 0,
-                    "reason": reason,
-                    "final_text": if reason=="completed" {task.final_text.as_deref()} else {None},
-                    "delegated_target": target,
-                    "task": task,
-                }))
+                device_answer(local_session_id, operation_id, target, task)
             }
             ExecutionTarget::Cloud => {
                 let remote_session_id = format!("cloud-{}", stable_id(json!(pair)));
@@ -310,51 +428,9 @@ impl CloudEdgeClient {
                 {
                     return Err(RuntimeError::Other("cloud turn unconfirmed".into()));
                 }
-                let final_text = answer
-                    .get("final_text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-
-                // Relay canonical wire frames onto local HostEventBus so the local SPA renders immediately.
-                let _ = self
-                    .host
-                    .events_publish(
-                        principal,
-                        TOPIC_WIRE_STREAM_FRAME,
-                        json!({
-                            "type": "stream_frame",
-                            "session_id": local_session_id,
-                            "frame": { "kind": "text_delta", "text": final_text },
-                        }),
-                    )
-                    .await;
-                let _ = self
-                    .host
-                    .events_publish(
-                        principal,
-                        TOPIC_WIRE_SESSION_EVENT,
-                        json!({
-                            "type": "session_event",
-                            "session_id": local_session_id,
-                            "remote_session_id": remote_session_id,
-                            "execution_target": "cloud",
-                        }),
-                    )
-                    .await;
-                let _ = self
-                    .host
-                    .events_publish(
-                        principal,
-                        TOPIC_WIRE_PROJECTION,
-                        json!({
-                            "type": "projection",
-                            "session_id": local_session_id,
-                            "execution_target": "cloud",
-                        }),
-                    )
-                    .await;
-
+                // Legacy HTTP callers receive the complete answer directly.
+                // The Cloud event sequence and snapshot belong to the remote
+                // session. A summary cannot construct valid local wire frames.
                 if let Some(obj) = answer.as_object_mut() {
                     obj.insert(
                         "session_id".into(),
@@ -497,29 +573,5 @@ impl CloudEdgeClient {
         Ok(
             json!({"cancelled":reply.status==DispatchedTaskStatus::Cancelled,"stop_requested":!crate::task_dispatcher::terminal(&reply.status),"task":reply}),
         )
-    }
-
-    pub async fn list_cloud_devices(&self, principal: &PrincipalContext) -> RuntimeResult<Value> {
-        let binding = self
-            .binding
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|b| b.owner.0 == principal.tenant_id && b.owner.1 == principal.user_id)
-            .ok_or_else(|| RuntimeError::Other("not connected to cloud".into()))?;
-        let resp = self
-            .http
-            .get(format!(
-                "{}/api/v1/p/{}/devices",
-                binding.cloud_url,
-                crate::CLOUD_EDGE_PLUGIN_ID
-            ))
-            .bearer_auth(&binding.token)
-            .send()
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-        resp.json()
-            .await
-            .map_err(|e| RuntimeError::Other(e.to_string()))
     }
 }

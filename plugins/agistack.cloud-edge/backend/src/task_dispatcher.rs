@@ -185,24 +185,36 @@ impl TaskDispatcher {
             return Ok(saved);
         }
         journal.check(&principal.tenant_id, &principal.user_id)?;
-        self.devices.send_to_device(
-            principal,
-            &req.device_id,
-            DeviceTunnelFrame::TaskDispatch {
-                task_id: task_id.clone(),
-                idempotency_key,
-                prompt: req.prompt,
-                preset_id: req.preset_id,
-                workspace_hint: req.workspace_hint,
-                timeout_ms: req.timeout_ms,
-            },
-        )?;
+        // Only a synchronous refusal by the local channel proves no work
+        // reached the device. An accepted frame remains open until its
+        // authenticated receipt arrives, including after a broken socket.
+        let enqueued = self
+            .devices
+            .send_to_device(
+                principal,
+                &req.device_id,
+                None,
+                DeviceTunnelFrame::TaskDispatch {
+                    task_id: task_id.clone(),
+                    idempotency_key,
+                    prompt: req.prompt,
+                    preset_id: req.preset_id,
+                    workspace_hint: req.workspace_hint,
+                    timeout_ms: req.timeout_ms,
+                },
+            )
+            .is_ok();
         self.update(principal, journal, &task_id, |prior| {
             let mut current = prior.cloned().ok_or_else(missing)?;
             if current.task.status != DispatchedTaskStatus::Queued {
                 return Ok(None);
             }
-            current.task.status = DispatchedTaskStatus::Dispatched;
+            if enqueued {
+                current.task.status = DispatchedTaskStatus::Dispatched;
+            } else {
+                current.task.status = DispatchedTaskStatus::Failed;
+                current.task.error = Some("DEVICE_NOT_ENQUEUED".into());
+            }
             Ok(Some(current))
         })
         .await
@@ -290,12 +302,13 @@ impl TaskDispatcher {
         let rows = journal.page(&p.tenant_id, &p.user_id, query).await?;
         let mut cursor = 0;
         for row in &rows {
-            if row.item != device || !self.devices.has_tunnel(p, device, Some(connection)) {
+            if row.item != device || !valid_task_id(&row.channel) {
                 return Err(invalid());
             }
             self.devices.send_to_device(
                 p,
                 device,
+                Some(connection),
                 DeviceTunnelFrame::TaskReceiptQuery {
                     task_id: row.channel.clone(),
                 },
@@ -332,7 +345,13 @@ impl TaskDispatcher {
             match frame {
                 DeviceTunnelFrame::TaskAck {
                     remote_session_id, ..
-                } if t.remote_session_id.is_none() && !remote_session_id.trim().is_empty() => {
+                } if !remote_session_id.trim().is_empty()
+                    && (t.remote_session_id.is_none()
+                        || (t.remote_session_id.as_ref() == Some(remote_session_id)
+                            && t.status == DispatchedTaskStatus::Running
+                            && t.error.as_deref() == Some("AGENT_COMPLETION_UNCONFIRMED"))) =>
+                {
+                    t.error = None;
                     t.remote_session_id = Some(remote_session_id.clone());
                     t.status = DispatchedTaskStatus::Running;
                 }
@@ -340,7 +359,7 @@ impl TaskDispatcher {
                     remote_session_id,
                     code,
                     ..
-                } if !remote_session_id.is_empty()
+                } if !remote_session_id.trim().is_empty()
                     && t.remote_session_id
                         .as_ref()
                         .is_none_or(|id| id == remote_session_id)
@@ -367,7 +386,9 @@ impl TaskDispatcher {
                     if error == "AGENT_COMPLETION_UNCONFIRMED" =>
                 {
                     // Loss of the local Agent response leaves the outcome open.
-                    if t.error.as_ref() == Some(error) {
+                    if t.error.as_ref() == Some(error)
+                        || t.status == DispatchedTaskStatus::WaitingIntervention
+                    {
                         return Ok(None);
                     }
                     t.error = Some(error.clone());
@@ -450,6 +471,7 @@ impl TaskDispatcher {
             self.devices.send_to_device(
                 principal,
                 &target.target_device_id,
+                None,
                 DeviceTunnelFrame::TaskCancel {
                     task_id: task_id.to_string(),
                 },
@@ -464,30 +486,18 @@ impl TaskDispatcher {
         principal: &PrincipalContext,
         journal: &ScopedJournal,
         task_id: &str,
-        call_id: String,
-        decision: String,
+        _call_id: String,
+        _decision: String,
     ) -> RuntimeResult<()> {
-        let target = self
-            .get_task(principal, journal, task_id)
+        self.get_task(principal, journal, task_id)
             .await?
-            .ok_or_else(|| RuntimeError::Other(format!("dispatched task '{task_id}' not found")))?;
-        if terminal(&target.status)
-            || target.status == DispatchedTaskStatus::WaitingIntervention
-            || call_id.trim().is_empty()
-        {
-            return Err(RuntimeError::Other(
-                "task has no resolvable approval".into(),
-            ));
-        }
-        self.devices.send_to_device(
-            principal,
-            &target.target_device_id,
-            DeviceTunnelFrame::TaskApprovalResolve {
-                task_id: task_id.to_string(),
-                call_id,
-                decision,
-            },
-        )
+            .ok_or_else(missing)?;
+        // The current tunnel protocol carries neither the original approval
+        // challenge nor a confirmed decision receipt. A caller-provided
+        // call id and a running/paused task do not establish either fact.
+        Err(RuntimeError::Other(
+            "resolve the approval on the target device".into(),
+        ))
     }
 
     pub async fn get_task(

@@ -264,3 +264,72 @@ async fn postgres_target_does_not_fall_back_to_local_after_host_handoff() {
     );
     b.dispose().await;
 }
+
+#[tokio::test]
+async fn browser_presence_cannot_replace_a_desktop_or_advertise_execution() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(store.journal())).await;
+    let owner = user_principal("tenant", "alice");
+    let (_tx, _rx) = tunnel(&host, &owner, "desktop").await;
+    let presence = |id: &str| {
+        json!({
+            "device_id":id,"device_name":"Browser","kind":"desktop",
+            "capabilities":["local_agent"],"workspaces":["private"]
+        })
+    };
+    for id in ["desktop", "web-../x", "web-", " "] {
+        assert_eq!(
+            request(&host, &owner, "/devices/presence", presence(id))
+                .await
+                .0,
+            400
+        );
+    }
+    let (code, web) = request(&host, &owner, "/devices/presence", presence("web-123")).await;
+    assert_eq!(code, 200);
+    assert_eq!(web["kind"], "web");
+    assert_eq!(web["capabilities"], json!([]));
+    assert_eq!(web["workspaces"], json!([]));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(list["devices"][0]["device_name"], "desktop");
+    assert_ne!(
+        request(
+            &host,
+            &owner,
+            "/tasks",
+            json!({"device_id":"web-123","prompt":"no"})
+        )
+        .await
+        .0,
+        200
+    );
+    host.dispose().await;
+}
+
+#[tokio::test]
+async fn replacement_closes_the_previous_socket_and_fences_repeated_hellos() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(store.journal())).await;
+    let owner = user_principal("tenant", "alice");
+    let (_old, mut old_rx) = tunnel(&host, &owner, "mac").await;
+    let (mut tx, mut rx) = tunnel(&host, &owner, "mac").await;
+    assert!(matches!(
+        timeout(Duration::from_secs(1), old_rx.next_frame()).await,
+        Ok(None | Some(WsFrame::Close))
+    ));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"][0]["status"], "online");
+    tx.send_frame(WsFrame::Text(json!({
+        "type":"device_hello","device_id":"different","device_name":"renamed","kind":"desktop",
+        "platform":"linux","arch":"x86_64","app_version":"test","capabilities":[],"workspaces":[]
+    }).to_string())).await.unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(1), rx.next_frame()).await,
+        Ok(None | Some(WsFrame::Close))
+    ));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["status"], "offline");
+    host.dispose().await;
+}

@@ -531,3 +531,194 @@ async fn agent_resume_on_original_device_is_reconciled_without_a_second_dispatch
     effects.dispose_sync();
     kernel.dispose().await;
 }
+
+#[tokio::test]
+async fn cancellation_after_reconnect_checks_the_exact_live_operation_and_confirms_terminal_state()
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let effects = agistack_runtime::EffectStack::new();
+    let key = device_receipts::key("owner", "task");
+    let sid = format!(
+        "cloud-task-{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+    );
+    let ack = DeviceTunnelFrame::TaskAck {
+        task_id: "task".into(),
+        remote_session_id: sid.clone(),
+    };
+    host.storage_set("default", &key, json!(ack)).await.unwrap();
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let count = cancels.clone();
+    kernel.events().handle("agistack.agent-runtime",TOPIC_AGENT_CMD_SEND,Arc::new(move|env|{
+        assert_eq!(env.payload["query_only"],true);
+        assert!(env.payload["message"].is_null());
+        let status=if count.load(Ordering::SeqCst)==0 {"running"}else{"cancelled"};
+        Box::pin(async move{Ok(json!({"session_id":env.payload["session_id"],"operation_id":env.payload["operation_id"],"status":status}))})
+    }),&effects).unwrap();
+    let count = cancels.clone();
+    kernel
+        .events()
+        .handle(
+            "agistack.agent-runtime",
+            TOPIC_AGENT_CMD_CANCEL,
+            Arc::new(move |env| {
+                assert_eq!(env.payload["session_id"], sid);
+                assert_eq!(env.payload["bypass_execution_router"], true);
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move { Ok(json!({"cancelled":true})) })
+            }),
+            &effects,
+        )
+        .unwrap();
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
+    let (tx, mut rx) = mpsc::channel(4);
+    let cancel = DeviceTunnelFrame::TaskCancel {
+        task_id: "task".into(),
+    };
+    client
+        .handle_incoming_tunnel_frame(cancel.clone(), tx.clone(), "other")
+        .await;
+    assert_eq!(cancels.load(Ordering::SeqCst), 0);
+    client
+        .handle_incoming_tunnel_frame(cancel.clone(), tx.clone(), "owner")
+        .await;
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+    client
+        .handle_incoming_tunnel_frame(
+            DeviceTunnelFrame::TaskReceiptQuery {
+                task_id: "task".into(),
+            },
+            tx.clone(),
+            "owner",
+        )
+        .await;
+    assert!(
+        matches!(rx.try_recv(),Ok(DeviceTunnelFrame::TaskFailed{error,..}) if error=="AGENT_ABORTED")
+    );
+    client
+        .handle_incoming_tunnel_frame(cancel, tx, "owner")
+        .await;
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+    effects.dispose_sync();
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn disabled_dispatch_records_rejection_before_a_lost_reply() {
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
+    let (tx, rx) = mpsc::channel(2);
+    drop(rx);
+    client.set_allow_remote_dispatch(false);
+    client
+        .start_device_task("owner", "blocked".into(), "do not run".into(), None, tx)
+        .await;
+    client.set_allow_remote_dispatch(true);
+    let key = device_receipts::key("owner", "blocked");
+    assert!(
+        matches!(client.saved_receipt(&key,"blocked").await.unwrap(),Some(DeviceTunnelFrame::TaskFailed{error,..}) if error.contains("disabled"))
+    );
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn early_cancel_waits_for_the_running_turn_and_never_synthesizes_a_terminal_frame() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(Capture::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let effects = agistack_runtime::EffectStack::new();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let seen = queries.clone();
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let wait = finish.clone();
+    kernel.events().handle("agistack.agent-runtime",TOPIC_AGENT_CMD_SEND,Arc::new(move|env|{
+        let seen=seen.clone();
+        let wait=wait.clone();
+        Box::pin(async move{
+            let status=if env.payload["query_only"]==true {
+                match seen.fetch_add(1,Ordering::SeqCst) {
+                    0 => "not_found",
+                    1 => "accepted",
+                    _ => "running",
+                }
+            } else {
+                wait.notified().await;
+                "cancelled"
+            };
+            Ok(json!({"session_id":env.payload["session_id"],"operation_id":env.payload["operation_id"],"status":status}))
+        })
+    }),&effects).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    kernel
+        .events()
+        .handle(
+            "agistack.agent-runtime",
+            TOPIC_AGENT_CMD_CANCEL,
+            Arc::new(move |_| {
+                assert!(queries.load(Ordering::SeqCst) >= 3);
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move { Ok(json!({"cancelled":true})) })
+            }),
+            &effects,
+        )
+        .unwrap();
+    let client = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
+    let (tx, mut rx) = mpsc::channel(4);
+    client
+        .start_device_task(
+            "owner",
+            "early".into(),
+            "single operation".into(),
+            None,
+            tx.clone(),
+        )
+        .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DeviceTunnelFrame::TaskAck { .. })
+    ));
+    client
+        .handle_incoming_tunnel_frame(
+            DeviceTunnelFrame::TaskCancel {
+                task_id: "early".into(),
+            },
+            tx,
+            "owner",
+        )
+        .await;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    while let Ok(frame) = rx.try_recv() {
+        assert!(matches!(frame, DeviceTunnelFrame::TaskAck { .. }));
+    }
+    finish.notify_one();
+    let answer = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap();
+    assert!(
+        matches!(answer,Some(DeviceTunnelFrame::TaskFailed{error,..}) if error=="AGENT_ABORTED")
+    );
+    effects.dispose_sync();
+    kernel.dispose().await;
+}
+
+#[path = "connection_tests.rs"]
+mod connection;

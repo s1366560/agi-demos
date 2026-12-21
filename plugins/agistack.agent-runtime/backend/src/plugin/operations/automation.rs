@@ -126,20 +126,31 @@ impl Operations {
         reply["current_operation_id"] = json!(r.operation_id);
         if let Some(output) = output.filter(|_| r.status == Status::Completed) {
             let record = store.lookup(&r.operation_id).await?.ok_or_else(invalid)?;
-            let text = if record.remote {
-                self.verify_result_owner(store, sid, &record).await?;
-                let text = output.resolve(store, &record).await?;
-                self.verify_result_owner(store, sid, &record).await?;
-                text
-            } else {
-                self.local_final_text(store, sid, &record).await?
-            };
+            let text = self
+                .verified_final_text(store, sid, &record, output)
+                .await?;
             reply["final_text"] = json!(text);
         }
         if !store.authorized() {
             return Err(invalid());
         }
         Ok(reply)
+    }
+
+    pub(super) async fn verified_final_text(
+        &self,
+        store: &Store,
+        sid: &str,
+        record: &Record,
+        output: remote::FinalText,
+    ) -> RuntimeResult<String> {
+        if !record.remote {
+            return self.local_final_text(store, sid, record).await;
+        }
+        self.verify_result_owner(store, sid, record).await?;
+        let text = output.resolve(store, record).await?;
+        self.verify_result_owner(store, sid, record).await?;
+        Ok(text)
     }
 
     async fn verify_result_owner(

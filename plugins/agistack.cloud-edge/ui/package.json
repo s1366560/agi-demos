@@ -8,9 +8,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
+    "@agistack/cloud-edge-contracts": "workspace:*",
     "@agistack/plugin-ui-sdk": "workspace:*",
     "lucide-react": "^0.511.0"
   },
@@ -18,10 +20,16 @@
     "react": "^19.1.0"
   },
   "devDependencies": {
-    "@types/react": "^19.1.2",
-    "react": "^19.1.0",
-    "typescript": "^5.8.3",
     "@agistack/plugin-bundler": "workspace:*",
-    "vite": "^6.3.5"
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "jsdom": "^26.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
   }
 }
