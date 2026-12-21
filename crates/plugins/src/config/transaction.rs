@@ -2,12 +2,15 @@
 //! lock spans Vault recovery, activation, publication and compensation across
 //! managers, including while atomic rename changes the patch's inode.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::RwLockWriteGuard;
 
 use crate::config::commit::RECOVERY_PENDING;
 use crate::config::patch::ProfilePatchFile;
+use crate::fiber_bridge::InstalledPackageState;
 use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 use crate::InstalledVersionsLedger;
@@ -326,21 +329,25 @@ impl PluginManager {
         self.publish(tx, Some(&mut apply), None)
     }
 
-    pub(crate) fn publish_install_patch(
-        &self,
-        tx: PatchTransaction,
-        next: &InstalledVersionsLedger,
-    ) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(next).map_err(|_| SAVE_ERROR)?;
-        let mut save = || {
-            #[cfg(test)]
-            parallel_crash::interrupt(&self.profile_dir, "patch");
-            crate::agipkg::write_atomic(&self.ledger_path, &bytes)?;
-            #[cfg(test)]
-            parallel_crash::interrupt(&self.profile_dir, "ledger");
-            Ok(())
-        };
-        self.publish(tx, Some(&mut save), Some(&bytes))
+    /// Match the read order used by UI assembly, instance validation and
+    /// lease recovery. Never wait for a patch reader while holding a table
+    /// that the same reader may need to finish.
+    pub(crate) fn lock_install_publication(&self) -> Result<InstallPublication<'_>, String> {
+        let patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
+        let ledger = self
+            .ledger
+            .write()
+            .map_err(|_| "package ledger unavailable")?;
+        let packages = self
+            .packages
+            .write()
+            .map_err(|_| "package registry unavailable")?;
+        Ok(InstallPublication {
+            manager: self,
+            patch,
+            ledger,
+            packages,
+        })
     }
 
     fn publish(
@@ -350,6 +357,16 @@ impl PluginManager {
         install_ledger: Option<&[u8]>,
     ) -> Result<(), String> {
         let mut patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
+        self.publish_locked(&mut patch, tx, apply, install_ledger)
+    }
+
+    fn publish_locked(
+        &self,
+        patch: &mut ProfileState,
+        tx: PatchTransaction,
+        apply: Option<&mut dyn FnMut() -> Result<(), String>>,
+        install_ledger: Option<&[u8]>,
+    ) -> Result<(), String> {
         if patch.revision.checked_add(1) != Some(tx.next.revision)
             || ProfilePatchFile::read_bytes(&self.patch_path)? != patch.original
         {
@@ -397,6 +414,37 @@ impl PluginManager {
         }
         patch.current = tx.next;
         patch.original = Some(bytes);
+        Ok(())
+    }
+}
+
+/// Keep readers behind the same synchronous commit until the new release,
+/// package table and (for parallel installs) execution admission agree.
+pub(crate) struct InstallPublication<'a> {
+    manager: &'a PluginManager,
+    patch: RwLockWriteGuard<'a, ProfileState>,
+    pub(crate) ledger: RwLockWriteGuard<'a, InstalledVersionsLedger>,
+    pub(crate) packages: RwLockWriteGuard<'a, BTreeMap<String, InstalledPackageState>>,
+}
+
+impl InstallPublication<'_> {
+    pub(crate) fn publish(
+        &mut self,
+        tx: PatchTransaction,
+        next: InstalledVersionsLedger,
+    ) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|_| SAVE_ERROR)?;
+        let manager = self.manager;
+        let mut save = || {
+            #[cfg(test)]
+            parallel_crash::interrupt(&manager.profile_dir, "patch");
+            crate::agipkg::write_atomic(&manager.ledger_path, &bytes)?;
+            #[cfg(test)]
+            parallel_crash::interrupt(&manager.profile_dir, "ledger");
+            Ok(())
+        };
+        manager.publish_locked(&mut self.patch, tx, Some(&mut save), Some(&bytes))?;
+        *self.ledger = next;
         Ok(())
     }
 }

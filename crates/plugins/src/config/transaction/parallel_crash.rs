@@ -60,6 +60,63 @@ async fn install(pm: &Arc<PluginManager>, root: &Path, version: &str) {
     assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
 }
 
+fn trusted_manager(root: &Path) -> Arc<PluginManager> {
+    let pm = manager(root);
+    let key = root.join("publisher.key");
+    agipkg::keygen(&key).unwrap();
+    fs::write(
+        pm.profile_dir.join("trusted_publishers.json"),
+        serde_json::json!([fs::read_to_string(key.with_extension("pub"))
+            .unwrap()
+            .trim()])
+        .to_string(),
+    )
+    .unwrap();
+    pm
+}
+
+// Match disk_package_for: the UI holds a patch read guard before looking
+// up the installed package. Never block on the inner locks on regression.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_upgrade_allows_ui_reader_to_finish() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let pm = trusted_manager(root);
+    install(&pm, root, "1.0.0").await;
+    let reader = pm.clone();
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let ui = tokio::task::spawn_blocking(move || {
+        let patch = reader.patch.read().unwrap();
+        ready.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while reader.patch.try_read().is_ok() {
+            assert!(
+                Instant::now() < until,
+                "upgrade did not queue for publication"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let packages = reader.packages.try_read().expect("UI blocked by upgrade");
+        let ledger = reader
+            .ledger
+            .try_read()
+            .expect("release blocked by upgrade");
+        assert_eq!(packages[ID].manifest.version, "1.0.0");
+        assert_eq!(ledger.packages[ID].version, "1.0.0");
+        assert_eq!(ledger.parallel[ID].revision, patch.revision);
+    });
+    held.await.unwrap();
+    install(&pm, root, "2.0.0").await;
+    ui.await.unwrap();
+    assert_eq!(pm.disk_package_for(ID).unwrap().manifest.version, "2.0.0");
+    assert_eq!(
+        pm.parallel_entry(ID).unwrap().1,
+        pm.patch_revision().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn parallel_publication_survives_process_exit() {
     if let Some(root) = std::env::var_os(ROOT) {
@@ -72,17 +129,7 @@ async fn parallel_publication_survives_process_exit() {
     for point in ["artifact", "patch", "ledger"] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let pm = manager(root);
-        let key = root.join("publisher.key");
-        agipkg::keygen(&key).unwrap();
-        fs::write(
-            pm.profile_dir.join("trusted_publishers.json"),
-            serde_json::json!([fs::read_to_string(key.with_extension("pub"))
-                .unwrap()
-                .trim()])
-            .to_string(),
-        )
-        .unwrap();
+        let pm = trusted_manager(root);
         install(&pm, root, "1.0.0").await;
         let first = pm.parallel_entry(ID).unwrap();
         pm.kernel().dispose().await;

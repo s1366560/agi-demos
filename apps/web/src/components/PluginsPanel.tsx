@@ -23,10 +23,13 @@ import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
+import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import type { PluginUpdateCandidateDto } from '@/generated/PluginUpdateCandidateDto';
 import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
 import type { PluginUpdateReviewDto } from '@/generated/PluginUpdateReviewDto';
 import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
+
+const inProgress = (task: PluginTaskDto) => task.status === 'pending' || task.status === 'running';
 
 type PanelMessage = { key: I18nKey; params?: TranslationParams };
 
@@ -62,6 +65,8 @@ export function PluginsPanel({
   const manage = !!access.can_manage_plugins;
   const selectedTab = manage ? subTab : 'installed';
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>> | null>(null);
+  const [tasks, setTasks] = useState<PluginTaskDto[]>([]);
+  const taskRevision = useRef(0);
   const [packs, setPacks] = useState<MarketPackSummaryDto[]>([]);
   const [market, setMarket] = useState<MarketSearchResponseDto | null>(null);
   const [searching, setSearching] = useState(false);
@@ -125,6 +130,7 @@ export function PluginsPanel({
 
   const loadAll = useCallback(async () => {
     const request = ++overviewRequest.current;
+    const revision = taskRevision.current;
     const tab = activeTab.current;
     setLoading(true);
     try {
@@ -132,6 +138,11 @@ export function PluginsPanel({
       const ov = await hostApiClient.getPluginsOverview();
       if (request !== overviewRequest.current) return;
       setOverview(ov);
+      // Once polling starts it owns the terminal transition and refreshes
+      // the assembly, even if an overview sees the completed batch first.
+      if (revision === taskRevision.current) {
+        setTasks(current => current.some(inProgress) ? current : ov.tasks);
+      }
       // The full Host assembly owns slots when this panel is embedded in the shell.
       if (!onAssemblyChanged) syncPluginUiSlots(registry, ov.active_ui_slots, onOpenPlugins);
       // Diagnostics probes every remote index. Market discovery must stay offline.
@@ -207,17 +218,47 @@ export function PluginsPanel({
     setPage(1);
   };
 
-  const hasRunningTask = (overview?.tasks ?? []).some(
-    (t) => t.status === 'pending' || t.status === 'running',
-  );
+  const showQueuedTasks = (queued: PluginTaskDto[]) => {
+    const ids = new Set(queued.map(task => task.id));
+    taskRevision.current++;
+    // Enqueue returns FIFO order but the task feed displays newest first.
+    const newestFirst = [...queued].reverse();
+    setTasks(previous => [...newestFirst, ...previous.filter(task => !ids.has(task.id))]);
+    setSubTab('tasks');
+  };
+
+  // Reading the full profile waits for the install transaction. The task
+  // queue is independent, so progress and cancellation can stay live.
+  const activeTasksCount = tasks.filter(inProgress).length;
+  const hasRunningTask = activeTasksCount > 0;
   useEffect(() => {
-    if (!hasRunningTask || loading) return;
-    const timer = setTimeout(() => {
-      void loadAll();
-      void onAssemblyChanged?.();
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [hasRunningTask, loading, loadAll, onAssemblyChanged]);
+    if (!hasRunningTask) return;
+    let stopped = false;
+    const poll = async () => {
+      const revision = taskRevision.current;
+      try {
+        const next = await hostApiClient.listPluginTasks();
+        if (stopped) return;
+        if (revision === taskRevision.current) {
+          taskRevision.current++;
+          setTasks(next);
+          if (!next.some(inProgress)) {
+            void loadAll();
+            void onAssemblyChanged?.();
+            return;
+          }
+        }
+      } catch (err) {
+        if (!stopped && revision === taskRevision.current) setError(String(err));
+      }
+      if (!stopped) timer = setTimeout(poll, 600);
+    };
+    let timer = setTimeout(poll, 600);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [hasRunningTask, loadAll, onAssemblyChanged]);
 
   const handlePlanInstall = async (specs: string[]): Promise<InstallPlanDto | null> => {
     try {
@@ -243,7 +284,7 @@ export function PluginsPanel({
         return;
       }
       setNotice({ key: 'plugin.packQueued', params: { count: res.enqueued_tasks.length } });
-      if (res.enqueued_tasks.length) setSubTab('tasks');
+      if (res.enqueued_tasks.length) showQueuedTasks(res.enqueued_tasks);
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
@@ -256,7 +297,7 @@ export function PluginsPanel({
       setError(null);
       const task = await hostApiClient.installPlugin(request);
       setNotice({ key: 'plugin.hub.installQueued', params: { task: task.id, id: task.plugin_id } });
-      setSubTab('tasks');
+      showQueuedTasks([task]);
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
@@ -315,7 +356,7 @@ export function PluginsPanel({
       if (request && previewRequest.current !== request) return;
       setPendingUpdate(null);
       setNotice({ key: 'plugin.hub.updateQueued', params: { task: task.id, id: pluginId } });
-      setSubTab('tasks');
+      showQueuedTasks([task]);
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
@@ -363,9 +404,11 @@ export function PluginsPanel({
       setError(null);
       const tasks = await hostApiClient.applyPluginUpdates({ reviewed_updates: rows });
       setNotice({ key: 'plugin.hub.allQueued', params: { count: tasks.length } });
-      setSubTab('tasks');
-      await loadAll();
-      await onAssemblyChanged?.();
+      showQueuedTasks(tasks);
+      if (!tasks.some(inProgress)) {
+        await loadAll();
+        await onAssemblyChanged?.();
+      }
     } catch (err) {
       setError(reviewError(err));
     } finally {
@@ -469,7 +512,7 @@ export function PluginsPanel({
       setError(null);
       const task = await hostApiClient.uninstallPlugin(pluginId);
       setNotice({ key: 'plugin.hub.uninstallQueued', params: { task: task.id, id: pluginId } });
-      setSubTab('tasks');
+      showQueuedTasks([task]);
       await loadAll();
       await onAssemblyChanged?.();
     } catch (err) {
@@ -486,10 +529,6 @@ export function PluginsPanel({
       return null;
     }
   };
-
-  const activeTasksCount = (overview?.tasks ?? []).filter(
-    (t) => t.status === 'pending' || t.status === 'running',
-  ).length;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="plugins-panel">
@@ -541,7 +580,7 @@ export function PluginsPanel({
               'tasks',
               activeTasksCount > 0
                 ? t('plugin.hub.activeTasks', { count: activeTasksCount })
-                : t('plugin.hub.tasks', { count: overview?.tasks.length ?? 0 }),
+                : t('plugin.hub.tasks', { count: tasks.length }),
             ],
             ['diagnostics', t('plugin.hub.diagnostics')],
           ] as const
@@ -665,7 +704,7 @@ export function PluginsPanel({
 
       {selectedTab === 'tasks' && (
         <PluginTasksTab
-          tasks={overview?.tasks ?? []}
+          tasks={tasks}
           pendingRestarts={overview?.pending_restarts ?? []}
           onCancelTask={async (taskId) => {
             await hostApiClient.cancelPluginTask(taskId);
