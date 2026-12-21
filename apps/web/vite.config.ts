@@ -42,5 +42,11 @@ export default defineConfig(({ command }) => ({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/testSetup.ts'],
+    // Node.js 25+ defines globalThis.localStorage/sessionStorage before jsdom
+    // populates globals in Vitest 3; disable Node's Web Storage in test workers.
+    poolOptions: {
+      forks: { execArgv: ['--no-experimental-webstorage'] },
+      threads: { execArgv: ['--no-experimental-webstorage'] },
+    },
   },
 }));

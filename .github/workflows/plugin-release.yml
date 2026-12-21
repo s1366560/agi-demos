@@ -44,19 +44,19 @@ jobs:
       MARKET_REPO: ${{ inputs.market_repo }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 12
-      - uses: actions/setup-node@v4
+          version: 12.30.1
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: pnpm
       - name: Install JS workspace dependencies
         env:
@@ -69,7 +69,7 @@ jobs:
       - name: Build agistack-host CLI
         run: cargo build --locked -p agistack-host
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.programs.outputs.source == 'build'
         with:
           pattern: mcp-*

@@ -243,12 +243,12 @@ impl ScheduleSpec {
                     |date| match freq {
                         RRuleFreq::Daily => {
                             let days = (date - start_date).num_days().max(0) as u32;
-                            days % *interval == 0
+                            days.is_multiple_of(*interval)
                         }
                         RRuleFreq::Weekly => {
                             let weeks = ((date - start_date).num_days().max(0) as u32) / 7;
                             let iso = date.weekday().number_from_monday() as u8;
-                            weeks % *interval == 0
+                            weeks.is_multiple_of(*interval)
                                 && (weekdays.is_empty() || weekdays.contains(&iso))
                         }
                         RRuleFreq::Monthly => {
@@ -260,7 +260,7 @@ impl ScheduleSpec {
                             } else {
                                 by_month_day.contains(&date.day())
                             };
-                            month_diff % *interval == 0 && day_match
+                            month_diff.is_multiple_of(*interval) && day_match
                         }
                     },
                 )?;

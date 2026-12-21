@@ -23,7 +23,7 @@ jobs:
     outputs:
       source: ${{ steps.choose.outputs.source }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: choose
@@ -72,10 +72,10 @@ jobs:
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, platform: windows-aarch64 }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
           components: clippy
@@ -94,7 +94,7 @@ jobs:
           args=(--locked --release --bins --target "$TARGET" -p agistack-browser-mcp -p agistack-lsp-mcp)
           cargo clippy "${args[@]}" -- -D warnings
           cargo build "${args[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mcp-${{ matrix.platform }}
           path: |

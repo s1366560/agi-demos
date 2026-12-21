@@ -158,6 +158,7 @@ url = "https://example.org/mcp""#,
 name = "hello-plugin"
 version = "0.1.0"
 edition = "2021"
+rust-version = "{}"
 
 [lib]
 crate-type = ["cdylib"]
@@ -167,6 +168,7 @@ agistack-plugin-sdk = "{}"
 
 [workspace]
 "#,
+                env!("CARGO_PKG_RUST_VERSION"),
                 env!("CARGO_PKG_VERSION")
             );
             write(dir, "backend/Cargo.toml", cargo)?;

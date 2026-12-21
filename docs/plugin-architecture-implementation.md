@@ -32,7 +32,7 @@ Cloud 与 Desktop 默认安装 [agistack.rightbar](../plugins/agistack.rightbar/
 
 ## 使用与回退
 
-1. 本地编译需配置 Rust 的 `wasm32-unknown-unknown` 目标、Node 和 pnpm，运行 `make init`。`make headless` 会在临时目录中创建密钥、签名安装模型和 Agent、完成一次本地 echo 回合，然后清理。它不会改变现有用户的信任配置。
+1. 本地编译遵循根目录的 `rust-toolchain.toml`（含 `wasm32-unknown-unknown` 目标）和 `.node-version`（Node.js 26 LTS）以及 `pnpm`，运行 `make init`。`make headless` 会在临时目录中创建密钥、签名安装模型和 Agent、完成一次本地 echo 回合，然后清理。它不会改变现有用户的信任配置。
 2. 持久 Profile 按 [CLI 指南](plugin-cli.md)配置可信发布者。可用重复的 `--plugin-package` 补装缺失的包，或在管理页安装。已有包包括停用项均须走显式更新。旧 Host 缺少服务端口，请同时升级 Host 和配套包。包版本 0.2.1 沿用 Host API 0.2 系列。
 3. 整批预检失败不会入队。实际安装逐包提交，后一个包挂载失败时回滚该包，前面已成功安装的依赖仍会保留。可通过安全模式启动，先检查出错包和依赖，再通过管理接口处理。回退前保留原签名制品、配置和数据备份，降级需遵守版本策略。避免新旧调度器共用同一数据源并行运行。
 4. [旧数据处理](bot-storage.md)要求核对所有者。认领的 Bot 默认禁用。旧混合历史仅供授权导出，计划、待办、目标、工作流的旧 KV 只读保留。调度恢复需重新绑定会话并确认。领取后发送前崩溃，或发送成功但未收到回执时，检查 `/schedules?unconfirmed=1` 和会话期次记录。未确认的操作不自动重发，可能漏执行该次任务。

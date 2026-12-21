@@ -426,7 +426,7 @@ fn validate_existing_db_rejects_empty_versioned_view_only_and_standalone_table_d
 
 fn wal_checksum_test(data: &[u8], big_endian_words: bool, init: (u32, u32)) -> (u32, u32) {
     let (mut s0, mut s1) = init;
-    for chunk in data.chunks_exact(8) {
+    for chunk in data.as_chunks::<8>().0 {
         let (x0, x1) = if big_endian_words {
             (
                 u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),

@@ -3,6 +3,7 @@ name = "agistack-storage-graph"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 # Native/server-ONLY adapter: the **production knowledge-graph tier** of the
 # `GraphStore` port (plan.md Section 15.4 / F8). It talks to the SAME Neo4j the
