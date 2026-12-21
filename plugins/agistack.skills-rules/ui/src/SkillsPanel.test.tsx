@@ -2,8 +2,8 @@ import '@testing-library/jest-dom/vitest';
 import { expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SkillsPanel } from './SkillsPanel';
-import { SkillsProvider } from './SkillsProvider';
+import { SkillsPanel, SkillsSettingsView } from './SkillsPanel';
+import { SkillsProvider, useListSkills } from './SkillsProvider';
 
 const hostRuntime = {
   notify: vi.fn(), navigate: vi.fn(), setConnectionStatus: vi.fn(),
@@ -186,4 +186,111 @@ it('toggles skills safely, filters by policy, and inspects lazy skill details', 
   fireEvent.click(screen.getByRole('button', { name: 'User only' }));
   expect(screen.queryByText('rust-perf')).toBeNull();
   expect(screen.getByText('prod-deploy')).toBeInTheDocument();
+});
+
+it('displays scan diagnostics, renders Markdown preview with Raw toggle, and auto-refreshes on skills.changed', async () => {
+  let skillList = [
+    {
+      name: 'alpha-skill',
+      description: 'First version',
+      source_scope: 'workspace',
+      enabled: true,
+      allowed_tools: [],
+      resources: [],
+      invocation: { model_invocable: true, user_invocable: true },
+    },
+  ];
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/rules') return [];
+    if (path === '/skills/alpha-skill') {
+      return {
+        summary: skillList[0],
+        content: '---\nname: alpha-skill\ndescription: First version\n---\n\n## Rendered Body\nDetails here.',
+        revision: 1,
+        editable: true,
+      };
+    }
+    if (path === '/reload') return { skills_count: skillList.length, rules_count: 0 };
+    return skillList;
+  });
+  const fetchWithHeaders = vi.fn(async (path: string) => ({
+    data: await fetch(path),
+    headers: new Headers({
+      'x-agistack-skills-scan': JSON.stringify({
+        read_errors: 0,
+        oversized: 1,
+        truncated: 0,
+        invalid_frontmatter: 2,
+      }),
+    }),
+  }));
+  const { sdk, emit } = createTestUiSdk('agistack.skills-rules', {
+    fetch,
+    fetchWithHeaders,
+    ui: {
+      Markdown: ({ text }: { text: string }) => <div data-testid="mock-md">{text}</div>,
+    },
+  });
+
+  render(
+    <SkillsSettingsView
+      sdk={sdk}
+      section={{} as never}
+      canManageConfig
+      onClose={() => {}}
+      onRefreshAssembly={async () => {}}
+      onSave={async () => {}}
+    />,
+  );
+
+  expect(await screen.findByText('alpha-skill')).toBeInTheDocument();
+  const diag = screen.getByTestId('skills-scan-diagnostics');
+  expect(diag).toHaveTextContent('2 invalid frontmatter');
+  expect(diag).toHaveTextContent('1 oversized');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));
+  const md = await screen.findByTestId('skill-detail-markdown');
+  expect(md).toHaveTextContent('## Rendered Body');
+  expect(md).not.toHaveTextContent('name: alpha-skill');
+  fireEvent.click(screen.getByTestId('skill-detail-mode-toggle'));
+  expect(screen.getByTestId('skill-detail-raw')).toHaveTextContent('name: alpha-skill');
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+  skillList = [
+    ...skillList,
+    {
+      name: 'hot-added',
+      description: 'Live watched',
+      source_scope: 'workspace',
+      enabled: true,
+      allowed_tools: [],
+      resources: [],
+      invocation: { model_invocable: true, user_invocable: true },
+    },
+  ];
+  act(() => {
+    emit('skills.changed', { reason: 'fs_watch' });
+  });
+  expect(await screen.findByText('hot-added')).toBeInTheDocument();
+});
+
+it('queries /skills?workspace=none for no-workspace drafts in useListSkills', async () => {
+  const fetch = vi.fn(async (_path: string) => []);
+  const { sdk } = createTestUiSdk('agistack.skills-rules', { fetch });
+  let listFn!: ReturnType<typeof useListSkills>;
+  function Capture() {
+    listFn = useListSkills();
+    return null;
+  }
+  render(
+    <SkillsProvider sdk={sdk} hostRuntime={hostRuntime}>
+      <Capture />
+    </SkillsProvider>,
+  );
+  await listFn(null, null);
+  await listFn(null, { workspace_id: 'w1', revision: 1, folders: [] });
+  expect(fetch.mock.calls.map(([p]) => p)).toEqual([
+    '/skills?workspace=none',
+    '/skills?workspace=none',
+  ]);
 });

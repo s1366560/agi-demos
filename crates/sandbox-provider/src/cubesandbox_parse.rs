@@ -605,7 +605,7 @@ pub(crate) fn extract_unescaped_tail_exit_code(tail: &[u8]) -> Option<i32> {
             backslashes += 1;
             i -= 1;
         }
-        if backslashes % 2 != 0 {
+        if !backslashes.is_multiple_of(2) {
             continue;
         }
         let rest = &text[idx + "\"exitCode\"".len()..];

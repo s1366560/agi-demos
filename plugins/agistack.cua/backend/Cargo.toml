@@ -1,8 +1,8 @@
 [package]
 name = "agistack-cua-plugin"
-version = "0.3.3"
+version = "0.3.7"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "MIT"
 
 [lib]

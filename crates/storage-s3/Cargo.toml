@@ -3,6 +3,7 @@ name = "agistack-storage-s3"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 # Native/server-ONLY adapter: the **production object store** behind the
 # `ObjectStore` port (plan.md Section 15.1 / F6). It talks S3 — against AWS S3 in

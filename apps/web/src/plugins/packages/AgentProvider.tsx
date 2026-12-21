@@ -37,10 +37,11 @@ export function AgentBindings({ children }: { children: ReactNode }) {
   const current = state && state.module === plan ? state : undefined;
   const refreshByTool = useSessionExtensions(current, deliverables);
   const listSkills = skills?.useListSkills() ?? noSkills;
+  const skillsRevision = skills?.useSkillsRevision?.() ?? 0;
   const selection = workspace?.useAgentWorkspace();
   if (!agent) return children;
   const ports: AgentPorts = {
-    defaultWorkspaceRoot: null, ...selection, refreshByTool, listSkills,
+    defaultWorkspaceRoot: null, ...selection, refreshByTool, listSkills, skillsRevision,
     createSocket, restoreStage, onResume: current?.onResume ?? noResume,
     mode: current?.mode ?? 'unknown', pendingApproval: !!current?.pendingApproval,
     todoCount: current?.todoCount ?? 0,

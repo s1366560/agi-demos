@@ -68,6 +68,13 @@ export const en = {
   'skills.toggledEnabled': 'Skill "{name}" enabled.',
   'skills.toggledDisabled': 'Skill "{name}" disabled.',
   'skills.toggleFailed': 'Skill toggle failed: {error}',
+  scanIssuesTitle: 'Skill scan diagnostics',
+  scanOversized: '{count} oversized (>256 KiB)',
+  scanInvalidFrontmatter: '{count} invalid frontmatter',
+  scanReadErrors: '{count} unreadable files',
+  scanTruncated: '{count} truncated',
+  viewMarkdown: 'Preview',
+  viewRaw: 'Raw',
 } as const;
 
 export type SkillsMessageKey = keyof typeof en;
@@ -140,6 +147,13 @@ export const zhCN: Record<SkillsMessageKey, string> = {
   'skills.toggledEnabled': '技能 “{name}” 已启用。',
   'skills.toggledDisabled': '技能 “{name}” 已停用。',
   'skills.toggleFailed': '切换技能状态失败：{error}',
+  scanIssuesTitle: '技能扫描诊断告警',
+  scanOversized: '{count} 个文件超过 256 KiB 上限',
+  scanInvalidFrontmatter: '{count} 个无效 Frontmatter',
+  scanReadErrors: '{count} 个读取失败',
+  scanTruncated: '{count} 个内容已截断',
+  viewMarkdown: 'Markdown 预览',
+  viewRaw: '源码',
 };
 
 const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {

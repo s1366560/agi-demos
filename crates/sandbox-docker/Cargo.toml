@@ -3,6 +3,7 @@ name = "agistack-sandbox-docker"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 # Native/server-ONLY adapter: the **sandbox provisioning** tier behind the
 # `ContainerRuntime` port (F9, `10-production-migration.md` §3). It drives a real

@@ -1,19 +1,29 @@
 import { useEffect, useState } from 'react';
-import { Edit3, FileText, Save, X } from 'lucide-react';
+import { Code2, Edit3, FileText, Save, X } from 'lucide-react';
 import type { SkillDetailDto } from '@agistack/skills-rules-contracts/generated/SkillDetailDto';
 import type { UpsertSkillRequest } from '@agistack/skills-rules-contracts/generated/UpsertSkillRequest';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { createSkillsT } from './locale';
 
+function stripFrontmatter(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n')) return normalized;
+  const end = normalized.indexOf('\n---', 4);
+  if (end === -1) return normalized;
+  return normalized.slice(end + 4).replace(/^\n+/, '');
+}
+
 export function SkillDetailDrawer({
   skillName,
   routes,
+  Markdown,
   locale,
   onClose,
   onSaved,
 }: {
   skillName: string;
   routes: PluginUiSdk['routes'];
+  Markdown?: PluginUiSdk['ui']['Markdown'];
   locale: string;
   onClose: () => void;
   onSaved: (detail: SkillDetailDto) => void;
@@ -23,6 +33,7 @@ export function SkillDetailDrawer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [showRaw, setShowRaw] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -31,6 +42,7 @@ export function SkillDetailDrawer({
     setLoading(true);
     setError(null);
     setEditing(false);
+    setShowRaw(false);
     void routes
       .fetch<SkillDetailDto>(`/skills/${encodeURIComponent(skillName)}`)
       .then((res) => {
@@ -93,6 +105,8 @@ export function SkillDetailDrawer({
     return base.description;
   })();
 
+  const renderedBody = detail ? stripFrontmatter(detail.content) : '';
+
   return (
     <section
       className="card"
@@ -113,6 +127,17 @@ export function SkillDetailDrawer({
           )}
         </span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {detail && !editing && Markdown && (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="skill-detail-mode-toggle"
+              onClick={() => setShowRaw((v) => !v)}
+            >
+              <Code2 size={12} />
+              {showRaw ? tr('viewMarkdown') : tr('viewRaw')}
+            </button>
+          )}
           {detail?.editable && !editing && (
             <button
               type="button"
@@ -226,9 +251,25 @@ export function SkillDetailDrawer({
                 </button>
               </div>
             </div>
+          ) : Markdown && !showRaw ? (
+            <div
+              data-testid="skill-detail-markdown"
+              style={{
+                padding: 12,
+                borderRadius: 6,
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-surface)',
+                maxHeight: 320,
+                overflow: 'auto',
+                fontSize: 13,
+              }}
+            >
+              <Markdown text={renderedBody || detail.content} />
+            </div>
           ) : (
             <pre
               className="mono"
+              data-testid="skill-detail-raw"
               style={{
                 margin: 0,
                 padding: 10,

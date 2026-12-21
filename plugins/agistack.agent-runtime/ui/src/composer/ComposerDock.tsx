@@ -141,7 +141,7 @@ export function ComposerDock({
   const { localSession, editDraft, copyEnvironment } = useAgentRuntime();
   const summary = useSessionStore(s => activeSessionId ? s.sessionSummaries[activeSessionId] : undefined);
   const selection = localSession?.selection;
-  const { workspace, workspaceRevision: revision, listSkills, ModelSelector, ModeToggle, TodoDock } = useAgentPorts();
+  const { workspace, workspaceRevision: revision, skillsRevision, listSkills, ModelSelector, ModeToggle, TodoDock } = useAgentPorts();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -212,9 +212,10 @@ export function ComposerDock({
 
   useEffect(() => {
     setSkills([]);
-    if (activeMode !== 'slash' || (!activeSessionId && workspace?.draft && !selection)) return;
+    if (activeMode !== 'slash') return;
     let cancelled = false;
-    void listSkills(activeSessionId,selection)
+    const draftScope = !activeSessionId && workspace?.draft && !selection ? null : selection;
+    void listSkills(activeSessionId, draftScope)
       .then((list) => {
         if (!cancelled) {
           setSkills(
@@ -228,7 +229,7 @@ export function ComposerDock({
     return () => {
       cancelled = true;
     };
-  }, [activeMode, activeSessionId, listSkills, revision, selection, workspace]);
+  }, [activeMode, activeSessionId, listSkills, revision, skillsRevision, selection, workspace]);
 
   // Document-level drag & drop intake
   useEffect(() => {

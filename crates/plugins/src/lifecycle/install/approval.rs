@@ -204,8 +204,10 @@ impl PluginManager {
     pub async fn preview_updates(&self, ids: Vec<String>) -> Result<Vec<Review>, String> {
         let candidates = self.selected_updates(&ids).await?;
         let revision = self.patch_revision()?;
-        let reviews = stream::iter(candidates)
-            .map(|candidate| async move {
+        // A large archive must not hold a download slot after another
+        // review finishes. Restore the catalog order before returning.
+        let mut reviews: Vec<_> = stream::iter(candidates.into_iter().enumerate())
+            .map(|(position, candidate)| async move {
                 let id = &candidate.plugin_id;
                 let spec = format!("{id}@{}", candidate.latest_version);
                 let remote = self
@@ -229,15 +231,16 @@ impl PluginManager {
                 {
                     return Err(STALE.into());
                 }
-                Ok(review)
+                Ok((position, review))
             })
-            .buffered(4)
+            .buffer_unordered(4)
             .try_collect()
             .await?;
         if revision != self.patch_revision()? {
             return Err(STALE.into());
         }
-        Ok(reviews)
+        reviews.sort_unstable_by_key(|(position, _)| *position);
+        Ok(reviews.into_iter().map(|(_, review)| review).collect())
     }
 
     async fn selected_updates(
@@ -287,9 +290,11 @@ impl PluginManager {
         let _serial = self.lock_profile().await?;
         let revision = self.patch_revision()?;
         let expected = Arc::new(AtomicU64::new(revision));
-        for (review, _) in &pending {
-            self.validate_review(review, revision)?;
-        }
+        crate::task_queue::package_step(|| {
+            pending
+                .iter()
+                .try_for_each(|(review, _)| self.validate_review(review, revision))
+        })?;
         let jobs = pending
             .into_iter()
             .map(|(review, remote)| {

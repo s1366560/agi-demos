@@ -3,6 +3,7 @@ name = "agistack-adapters-browser"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 # Browser-bridge client for the desktop sidecar: speaks the fixed JSON-RPC 2.0
 # bridge contract (design doc browser-extension-bridge §2/§4) to a Chrome

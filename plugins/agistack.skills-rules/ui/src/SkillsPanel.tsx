@@ -1,15 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Eye, FileCode2, Plus, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, BookOpen, Eye, FileCode2, Plus, RefreshCw, Search } from 'lucide-react';
+import type { PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import type { ProjectRuleDto } from '@agistack/skills-rules-contracts/generated/ProjectRuleDto';
 import type { SkillDetailDto } from '@agistack/skills-rules-contracts/generated/SkillDetailDto';
 import type { SkillSummaryDto } from '@agistack/skills-rules-contracts/generated/SkillSummaryDto';
 import type { ToggleSkillRequest } from '@agistack/skills-rules-contracts/generated/ToggleSkillRequest';
 import type { UpsertSkillRequest } from '@agistack/skills-rules-contracts/generated/UpsertSkillRequest';
-import { useSkillWorkspace } from './SkillsProvider';
+import { SkillsProvider, useSkillWorkspace } from './SkillsProvider';
 import { SkillDetailDrawer } from './SkillDetailDrawer';
 import { createSkillsT } from './locale';
 
 type FilterKind = 'all' | 'workspace' | 'user' | 'user_only';
+
+interface ScanDiagnostics {
+  read_errors?: number;
+  oversized?: number;
+  truncated?: number;
+  invalid_frontmatter?: number;
+}
+
+function parseScanHeader(headers?: Headers): ScanDiagnostics | null {
+  const raw = headers?.get('x-agistack-skills-scan');
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as ScanDiagnostics;
+    if (
+      (parsed.oversized ?? 0) > 0 ||
+      (parsed.invalid_frontmatter ?? 0) > 0 ||
+      (parsed.read_errors ?? 0) > 0 ||
+      (parsed.truncated ?? 0) > 0
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function skillTemplate(name: string): string {
   const safe = name.trim() || 'my-skill';
@@ -36,6 +63,30 @@ export function SkillsPanel(props: PanelProps) {
   return <Panel {...props} workspace={workspace} />;
 }
 
+const noopRuntime = {
+  notify: () => {},
+  navigate: () => {},
+  setConnectionStatus: () => {},
+  setRuntimeError: () => {},
+  setActiveScopeKey: () => {},
+};
+
+export function SkillsSettingsView({ sdk }: PluginSettingsViewProps) {
+  const existing = useSkillWorkspace();
+  const reload = useCallback(async () => {
+    await sdk.routes.fetch('/reload', { method: 'POST', body: '{}' });
+  }, [sdk.routes]);
+  const panel = <SkillsPanel rescan={reload} />;
+  if (existing) {
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>{panel}</div>;
+  }
+  return (
+    <SkillsProvider sdk={sdk} hostRuntime={noopRuntime}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>{panel}</div>
+    </SkillsProvider>
+  );
+}
+
 function Panel({
   rescan,
   countWorkflows,
@@ -43,12 +94,13 @@ function Panel({
 }: PanelProps & {
   workspace: NonNullable<ReturnType<typeof useSkillWorkspace>>;
 }) {
-  const { owner, issue, report, text, zh } = workspace;
+  const { owner, issue, skillsRevision, report, text, zh } = workspace;
   const routes = owner.sdk.routes;
   const locale = zh ? 'zh-CN' : 'en';
   const tr = useMemo(() => createSkillsT(locale), [locale]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [rules, setRules] = useState<ProjectRuleDto[]>([]);
+  const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnostics | null>(null);
   const [status, setStatus] = useState<string>();
   const [busy, setBusy] = useState<'read' | 'rescan' | 'toggle' | null>('read');
   const [ready, setReady] = useState<typeof owner>();
@@ -68,12 +120,17 @@ function Panel({
     try {
       if (owner.writing) await owner.writing;
       if (!current()) return;
-      const [sk, rl] = await Promise.all([
-        routes.fetch<SkillSummaryDto[]>('/skills'),
+      const skillsPromise = routes.fetchWithHeaders
+        ? routes.fetchWithHeaders<SkillSummaryDto[]>('/skills')
+        : routes.fetch<SkillSummaryDto[]>('/skills').then((data) => ({ data, headers: new Headers() }));
+      const [skRes, rl] = await Promise.all([
+        skillsPromise,
         routes.fetch<ProjectRuleDto[]>('/rules'),
       ]);
       if (!current()) return;
+      const sk = skRes.data;
       setSkills(sk);
+      setScanDiagnostics(parseScanHeader(skRes.headers));
       setRules(rl);
       setReady(owner);
       report();
@@ -93,6 +150,15 @@ function Panel({
       mounted.current = false;
     };
   }, [load]);
+
+  const lastRevision = useRef(skillsRevision);
+  useEffect(() => {
+    if (skillsRevision === lastRevision.current) return;
+    lastRevision.current = skillsRevision;
+    if (!busy && !issue && !creating && !selectedSkill) {
+      void load();
+    }
+  }, [skillsRevision, busy, issue, creating, selectedSkill, load]);
 
   const blocked = !!busy || !!issue;
   function write(kind: 'rescan' | 'toggle', run: () => Promise<void>) {
@@ -293,6 +359,45 @@ function Panel({
             </button>
           </div>
         </div>
+
+        {scanDiagnostics && (
+          <div
+            className="sub-card"
+            role="status"
+            data-testid="skills-scan-diagnostics"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+              marginBottom: 12,
+              borderColor: 'var(--warning-border)',
+            }}
+          >
+            <AlertTriangle size={14} style={{ color: 'var(--warning-text)' }} />
+            <strong style={{ fontSize: 12 }}>{tr('scanIssuesTitle')}:</strong>
+            {(scanDiagnostics.invalid_frontmatter ?? 0) > 0 && (
+              <span className="pill warn">
+                {tr('scanInvalidFrontmatter', { count: scanDiagnostics.invalid_frontmatter ?? 0 })}
+              </span>
+            )}
+            {(scanDiagnostics.oversized ?? 0) > 0 && (
+              <span className="pill warn">
+                {tr('scanOversized', { count: scanDiagnostics.oversized ?? 0 })}
+              </span>
+            )}
+            {(scanDiagnostics.read_errors ?? 0) > 0 && (
+              <span className="pill err">
+                {tr('scanReadErrors', { count: scanDiagnostics.read_errors ?? 0 })}
+              </span>
+            )}
+            {(scanDiagnostics.truncated ?? 0) > 0 && (
+              <span className="pill neutral">
+                {tr('scanTruncated', { count: scanDiagnostics.truncated ?? 0 })}
+              </span>
+            )}
+          </div>
+        )}
 
         {creating && (
           <div
@@ -499,6 +604,7 @@ function Panel({
         <SkillDetailDrawer
           skillName={selectedSkill}
           routes={routes}
+          Markdown={owner.sdk.ui?.Markdown}
           locale={locale}
           onClose={() => setSelectedSkill(null)}
           onSaved={(saved) => {

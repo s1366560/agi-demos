@@ -1,6 +1,6 @@
 {
   "name": "@agistack/dev-workspace-ui",
-  "version": "0.3.1",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "exports": {

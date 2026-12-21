@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot-agent-bridge"
 name = "Bot · Agent Bridge"
-version = "0.3.3"
+version = "0.3.4"
 description = "Run delegated Bot tasks in isolated Agent sessions and return progress, approvals and results."
 category = "integrations"
 keywords = ["bot", "agent", "bridge", "delegation"]

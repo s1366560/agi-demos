@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:22-slim AS web-builder
+FROM node:26-slim AS web-builder
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+RUN npm install -g pnpm@12.30.1 --no-audit --no-fund
 COPY pnpm-workspace.yaml pnpm-lock.yaml ./
 # Preserve workspace-relative paths for optional UI, QuickJS and contract packages.
 RUN --mount=type=bind,target=/source \
@@ -14,7 +14,7 @@ COPY packages packages
 COPY plugins plugins
 RUN pnpm --filter @agistack/web build
 
-FROM rust:1.96-bookworm AS rust-builder
+FROM rust:1.100.1-trixie AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
@@ -22,13 +22,15 @@ COPY apps/host apps/host
 COPY apps/execd apps/execd
 COPY apps/browser-mcp apps/browser-mcp
 COPY apps/cua-mcp apps/cua-mcp
+COPY apps/lsp-mcp apps/lsp-mcp
+COPY apps/guest-adapters apps/guest-adapters
 COPY tests tests
 COPY plugins plugins
 COPY schemas schemas
 COPY profiles profiles
 RUN cargo build --locked --release -p agistack-host -p agistack-execd
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates bubblewrap git curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 10001 agistack

@@ -462,7 +462,9 @@ export function PluginsPanel({
     } catch (err) {
       if (!controller.signal.aborted) {
         setBatch(null);
-        setError(reviewError(err));
+        // Preview can fail during download or verification before any task exists.
+        setError({ key: err instanceof HttpError && err.status === 409
+          ? 'plugin.update.stale' : 'plugin.update.reviewFailed' });
       }
     }
   };

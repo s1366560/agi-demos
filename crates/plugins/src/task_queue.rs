@@ -413,6 +413,19 @@ impl PluginTaskQueue {
     }
 }
 
+/// Hand off the HTTP worker while synchronously verifying a package. Keep
+/// borrowed guards in this task and never park a blocking thread across an
+/// async wait (including nested I/O or a guest compiler job).
+pub(crate) fn package_step<T>(step: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(step)
+    } else {
+        step()
+    }
+}
+
 /// RAII guard guaranteeing `worker_running` is never wedged if a task runner
 /// panics or the worker future is cancelled/dropped mid-execution or before
 /// its first poll (e.g. during Tokio runtime shutdown).
@@ -513,16 +526,7 @@ async fn run_worker_loop(mut worker_guard: WorkerRunningGuard) {
             queue: Arc::clone(&inner),
         };
         let mut run = (job.runner)(ctx);
-        // A single poll can synchronously verify an entire signed package.
-        // Let Tokio hand off the HTTP worker for that poll. Do not park a
-        // blocking thread across async waits (including nested I/O jobs).
-        let outcome = if tokio::runtime::Handle::current().runtime_flavor()
-            == tokio::runtime::RuntimeFlavor::MultiThread
-        {
-            std::future::poll_fn(|cx| tokio::task::block_in_place(|| run.as_mut().poll(cx))).await
-        } else {
-            run.await
-        };
+        let outcome = std::future::poll_fn(|cx| package_step(|| run.as_mut().poll(cx))).await;
         let finished_ms = Utc::now().timestamp_millis();
 
         let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -90,6 +90,7 @@ check-export-ts:
 
 check-workspace:
 	node scripts/plugin-workspace.mjs
+	node scripts/check-toolchains.mjs
 
 check-plugins: check-workspace
 	node --test scripts/plugin-workspace.test.mjs
@@ -199,6 +200,7 @@ lint:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	pnpm -r typecheck
+	node scripts/check-toolchains.mjs
 	$(MAKE) check-arch
 
 bench:

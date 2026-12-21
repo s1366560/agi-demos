@@ -91,7 +91,7 @@ members = [
 edition = "2021"
 version = "0.2.0"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cloud-edge"
 name = "Cloud-Edge Fusion & Device Hub"
-version = "0.2.4"
+version = "0.2.5"
 description = "Unified end-cloud execution: choose Local or Cloud execution per session, recognize logged-in user devices, and dispatch tasks from Cloud to Desktop devices over a reverse WebSocket tunnel."
 category = "cloud"
 keywords = ["cloud", "edge", "devices", "remote", "dispatch", "tunnel"]

@@ -512,8 +512,10 @@ impl SubagentCoordinator {
 
         let (outcome_tx, outcome_rx) = tokio::sync::oneshot::channel::<(u32, u32)>();
         let handle = tokio::spawn(async move {
+            // A nested spawn can already be deep in the parent tool call.
+            // Keep the child turn's state off that stack when spawning it.
             let (summary, stop_reason, failed, turn, steps_executed) =
-                execute_managed_child(&rt_bg, exec_spec).await;
+                Box::pin(execute_managed_child(&rt_bg, exec_spec)).await;
 
             let _ = outcome_tx.send((turn, steps_executed));
             coord

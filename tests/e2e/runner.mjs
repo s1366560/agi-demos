@@ -10,7 +10,7 @@ import {
 
 function printHelp() {
   const lines = [
-    'AGI Stack Opaque-Box E2E Test Runner (Node 22 ESM, zero external deps)',
+    'AGI Stack Opaque-Box E2E Test Runner (Node 26 ESM, zero external deps)',
     '',
     'Usage:',
     '  node tests/e2e/runner.mjs --self-test               Run harness self-test suite (no Rust binaries needed)',

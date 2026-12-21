@@ -62,12 +62,16 @@ pub fn service_name(manifest: &PluginManifestV2) -> RuntimeResult<Option<&str>> 
 }
 
 /// A pre-parallel service without UI can keep serving existing tasks when
-/// its successor adds its first client slot. This checks compatibility only.
-/// The installer still has to authorize the new grants before publishing.
+/// its successor adds its first client module UI (slot and optional matching
+/// client_module settings_view). This checks compatibility only; the installer
+/// still has to authorize the new grants before publishing.
 pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) -> bool {
     let [slot] = after.ui.slots.as_slice() else {
         return false;
     };
+    let settings_ok = after.ui.settings_view.as_ref().is_none_or(|sv| {
+        sv.renderer == crate::manifest::PluginUiRenderer::ClientModule && sv.entry == slot.entry
+    });
     if before.runtime.parallel
         || !after.runtime.parallel
         || before.assets.ui_dir.is_some()
@@ -75,7 +79,7 @@ pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) 
         || after.assets.ui_dir.is_none()
         || !after.ui.views.is_empty()
         || !after.ui.commands.is_empty()
-        || after.ui.settings_view.is_some()
+        || !settings_ok
         || before
             .permissions
             .required
@@ -87,7 +91,11 @@ pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) 
     }
     let slot = format!("ui:slot:{}", slot.slot);
     let mut expected = after.permissions.clone();
-    if !["ui:client_module", slot.as_str()]
+    let mut required_ui = vec!["ui:client_module", slot.as_str()];
+    if after.ui.settings_view.is_some() {
+        required_ui.push("ui:view");
+    }
+    if !required_ui
         .iter()
         .all(|cap| expected.required.iter().any(|p| p == cap))
     {
@@ -95,7 +103,7 @@ pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) 
     }
     expected
         .required
-        .retain(|p| p != "ui:client_module" && p != &slot);
+        .retain(|p| !required_ui.contains(&p.as_str()));
     before.permissions == expected
 }
 

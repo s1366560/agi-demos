@@ -3,7 +3,7 @@ name = "agistack-observability-contracts"
 description = "Public event topics and response types for agistack.observability."
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "MIT"
 
 [dependencies]
