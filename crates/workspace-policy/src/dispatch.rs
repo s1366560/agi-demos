@@ -70,6 +70,18 @@ pub fn resolve_scoped_call_roots(
     {
         return Err(denied());
     }
+    if let Some((owner, _)) = binding.filter(|(_, b)| b.is_no_workspace()) {
+        // Only the network-only tool can run without a filesystem. Never
+        // substitute a startup folder, including for a forged tool request.
+        return if Some(owner) == session_id
+            && env.topic == "tools.invoke.web_fetch"
+            && root.is_none()
+        {
+            Ok(Vec::new())
+        } else {
+            Err(denied())
+        };
+    }
     let raw = root
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
@@ -184,6 +196,33 @@ mod tests {
             }),
         );
         let live = vec![active.path().canonicalize().unwrap()];
+        let empty = SessionWorkspaceBinding::no_workspace();
+        for topic in [
+            "tools.invoke.list",
+            "tools.invoke.bash",
+            "tools.invoke.web_fetch",
+        ] {
+            let request = EventEnvelope::new(
+                topic,
+                "agistack.agent-runtime",
+                &principal,
+                json!({"session_id":"one"}),
+            );
+            let result =
+                resolve_scoped_call_roots(&request, live.clone(), false, Some(("one", &empty)));
+            if topic == "tools.invoke.web_fetch" {
+                assert!(result.unwrap().is_empty());
+            } else {
+                assert!(result.is_err());
+            }
+            assert!(resolve_scoped_call_roots(
+                &request,
+                live.clone(),
+                false,
+                Some(("other", &empty))
+            )
+            .is_err());
+        }
         let resolve = |env: &EventEnvelope, roots, cloud| {
             resolve_scoped_call_roots(env, roots, cloud, Some(("one", &selection)))
         };

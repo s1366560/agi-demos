@@ -28,6 +28,10 @@ export function useCopy() {
   return (zh: string, en: string) => locale === 'zh-CN' ? zh : en;
 }
 
+export function workspaceLabel(directory: string, copy: ReturnType<typeof useCopy>) {
+  return directory === '.' ? copy('默认工作区', 'Default workspace') : directory;
+}
+
 export function StateLabel({ state }: { state: BotState }) {
   const copy = useCopy();
   const tone = state === 'completed' ? 'ok' : state === 'failed' ? 'err'

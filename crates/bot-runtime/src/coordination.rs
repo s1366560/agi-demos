@@ -292,6 +292,11 @@ impl Account {
                     .filter(|x| x.task.parent_task_id.as_ref() == Some(&j.task.task_id))
                     .ok_or("unrelated child")?
                     .clone();
+                if old.task.state == BotState::Unknown
+                    || old.task.side_effects_possible == Some(true)
+                {
+                    return Err("verify child outcome before redelegating".into());
+                }
                 let target = d["target"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -304,8 +309,12 @@ impl Account {
                     .to_string();
                 if !old.task.state.terminal() {
                     self.cancel(old_id);
+                    if self.jobs[old_id].task.state != BotState::Cancelled {
+                        return Err("child cancellation not confirmed".into());
+                    }
                 }
-                let mut replacement = self.prepare_child(j, &target, objective.clone())?;
+                let mut replacement =
+                    self.replacement_child(j, &old, &target, objective.clone())?;
                 replacement.task.retry_of = Some(old_id.to_string());
                 self.emit(&mut replacement, BotKind::Delegate, &objective);
                 j.reviews.insert(
@@ -331,7 +340,7 @@ impl Account {
                     .filter(|x| x.task.parent_task_id.as_ref() == Some(&j.task.task_id))
                     .ok_or("unrelated child")?
                     .clone();
-                if !matches!(old.task.state, BotState::Failed | BotState::Unknown) {
+                if old.task.state != BotState::Failed {
                     return Err("child is not in a retryable state".into());
                 }
                 if old.task.side_effects_possible == Some(true) {
@@ -351,7 +360,8 @@ impl Account {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&old.task.objective)
                     .to_string();
-                let mut replacement = self.prepare_child(j, &target, objective.clone())?;
+                let mut replacement =
+                    self.replacement_child(j, &old, &target, objective.clone())?;
                 replacement.task.retry_of = Some(old_id.to_string());
                 replacement.task.retry_count = Some(next_retry);
                 self.emit(&mut replacement, BotKind::Delegate, &objective);
@@ -363,9 +373,6 @@ impl Account {
                 self.save(replacement);
                 if let Some(prev) = self.jobs.get_mut(old_id) {
                     prev.task.successor_id = Some(new_id.clone());
-                    if prev.task.state == BotState::Unknown {
-                        prev.task.state = BotState::Failed;
-                    }
                 }
                 self.record_mission_decision(
                     &j.task.conversation_id,
@@ -434,6 +441,7 @@ impl Account {
             );
         }
         if j.task.control == Some(true)
+            || j.task.blocked_tool.is_some()
             || j.task.state.terminal()
             || matches!(j.task.state, BotState::Unknown | BotState::Cancelling)
         {

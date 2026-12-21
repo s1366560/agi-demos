@@ -3,7 +3,7 @@ use super::*;
 use agistack_contracts::recovery::{OperationReceipt, OperationStatus};
 use sha2::{Digest, Sha256};
 
-fn check(ok: bool, message: &str) -> Result<()> {
+pub(super) fn check(ok: bool, message: &str) -> Result<()> {
     ok.then_some(()).ok_or_else(|| message.into())
 }
 
@@ -13,6 +13,11 @@ impl Runtime {
     }
 
     pub async fn submit_control(&self, c: &Caller, cmd: BotControl) -> Result<Option<BotReceipt>> {
+        if cmd.action == "read_activity" {
+            let revision = cmd.expected_revision.ok_or("missing task revision")?;
+            self.read_activity(&c.owner, &cmd.task_id, revision).await?;
+            return Ok(None);
+        }
         let op = cmd.operation_id.as_deref();
         if let Some(id) = op {
             check(
@@ -50,6 +55,19 @@ impl Runtime {
                         *read = (*read).max(through);
                     }
                     return Ok(None);
+                }
+                if matches!(cmd.action.as_str(), "recheck_policy" | "approve") {
+                    if let Some(job) = a
+                        .jobs
+                        .get(&cmd.task_id)
+                        .filter(|j| j.task.blocked_tool.is_some())
+                    {
+                        let topic = job.provider();
+                        check(
+                            self.ports.authorized(c, topic) && self.ports.ready(c, topic),
+                            "tool provider unavailable",
+                        )?;
+                    }
                 }
                 // A new peer decision cannot be held for a future activation.
                 // Previously accepted operations still return their own receipt
@@ -179,6 +197,30 @@ impl Account {
                 a.cancel(&cmd.task_id);
                 return Ok(receipt);
             }
+            "recheck_policy"
+                if j.task.state == BotState::WaitingInput && j.task.blocked_tool.is_some() =>
+            {
+                check(
+                    cmd.operation_id.is_some()
+                        && cmd.expected_revision.is_some()
+                        && cmd.approval_id.is_none()
+                        && text.is_empty(),
+                    "invalid policy recheck",
+                )?;
+                let call = j.blocked_call.take().ok_or("missing policy proposal")?;
+                check(
+                    call["tool"].as_str() == j.task.blocked_tool.as_deref()
+                        && j.task.failure.as_ref().is_some_and(|f| {
+                            f.effect == agistack_contracts::recovery::EffectStatus::None
+                        }),
+                    "unverified policy proposal",
+                )?;
+                j.audit
+                    .push(json!({"action":"policy_recheck","call_id":call["call_id"],"at":now()}));
+                j.set(BotState::Running, Phase::Tool(call));
+                check(a.valid(&j), "workspace or grant changed")?;
+                j.auth = c.auth.clone();
+            }
             "approve" | "deny" if j.task.state == BotState::WaitingApproval => {
                 check(
                     cmd.approval_id.is_some() && cmd.approval_id == j.task.approval_id,
@@ -202,6 +244,18 @@ impl Account {
                         j.grants_still_valid(a.active(&j.task.bot_id)?),
                         "approval grant changed",
                     )?;
+                    if j.task.blocked_tool.is_some() {
+                        let Phase::Tool(call) = &mut j.phase else {
+                            return Err("missing policy proposal".into());
+                        };
+                        let challenge = call
+                            .as_object_mut()
+                            .and_then(|obj| obj.remove("pending_policy"))
+                            .filter(Value::is_string)
+                            .ok_or("missing policy challenge")?;
+                        call["approved_policy"] = challenge;
+                        j.auth = c.auth.clone();
+                    }
                 }
                 j.audit
                     .push(json!({"approval":j.task.approval_id,"allowed":allow,"at":now()}));
@@ -226,6 +280,16 @@ impl Account {
                 }
             }
 
+            "select_workspace" if j.task.state == BotState::WaitingInput => {
+                check(
+                    cmd.operation_id.is_some()
+                        && cmd.expected_revision.is_some()
+                        && cmd.approval_id.is_none()
+                        && a.valid(&j),
+                    "Workspace choice expired",
+                )?;
+                j.select_offered_workspace(text, true)?;
+            }
             "select_target" => a.select_target(&mut j, cmd)?,
             "retry_review" => a.retry_review(&mut j, cmd)?,
             "resume_budget" if j.task.state == BotState::WaitingInput => j.resume_budget(a)?,
@@ -248,7 +312,7 @@ impl Account {
                     "Start a new request to confirm temporary workspace access",
                 )?;
                 check(
-                    j.config.workspace == a.active(&j.task.bot_id)?.workspace && a.valid(&j),
+                    j.workspace_matches(a.active(&j.task.bot_id)?) && a.valid(&j),
                     "workspace or grant changed",
                 )?;
                 check(
@@ -264,6 +328,9 @@ impl Account {
                     j.task.objective.clone(),
                 );
                 next.approval_bindings = j.approval_bindings.clone();
+                next.workspace_scope = j.workspace_scope.clone();
+                next.workspace_pinned = j.workspace_pinned;
+                next.task.workspace.clone_from(&j.task.workspace);
                 next.acp_selection = j.acp_selection.clone();
                 next.mentions = j.mentions.clone();
                 check(

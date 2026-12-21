@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 use agistack_core::fs_port::workspace::workspace_root_labels as workspace_folder_labels;
 
+pub(crate) mod bot;
+
 #[cfg(all(test, unix))]
 mod tests;
 

@@ -11,7 +11,7 @@ import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
 async function setup(recovered = false) {
   const owner = crypto.randomUUID();
   const target = 'acp:demo';
-  const bot = {...draftBot(), id:'coord', name:'Coordinator', version:2, workspace:'project', tools:['read','write','list'],
+  const bot = {...draftBot(), autonomous:false, id:'coord', name:'Coordinator', version:2, workspace:'project', tools:['read','write','list'],
     targets:[target], acp_grants:[{target, binding:'image', transport:'docker_stdio', workspace:'changes', allow_network:false}]};
   const store = recoveryStore(owner,'agistack.bot','bot:coord');
   if (recovered) await store.remember({kind:'acp_message', id:'previous', text:'Review these'}, false);

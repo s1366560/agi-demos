@@ -113,14 +113,26 @@ impl Account {
 pub(super) fn introduction(j: &Job) -> Value {
     let b = &j.config;
     let mut prompt = json!({"introduction":true,"request":b.description,"name":b.name,
-        "role":b.role,"greeting":b.greeting,"granted_tools":b.tools,"granted_targets":b.targets,
+        "role":b.role,"greeting":b.greeting,"granted_targets":b.targets,
         "updates":[],"review":false});
+    let description = if j.autonomous() {
+        prompt["execution"] = json!("autonomous");
+        prompt["workspace_access"] = json!("select_authorized_project_on_demand");
+        prompt["output"] = json!("Use bot_decide exactly once. Put the greeting in text, set action to answer and verified to true, and give the basis in verification.");
+        if !b.tools.is_empty() {
+            prompt["connected_tools"] = json!(b.tools);
+        }
+        "Describe your purpose and suggest a concrete first task. Explain briefly that you can choose an authorized project when needed and discover its tools then. Mention collaboration only with listed targets. Never infer missing permissions from an unselected project. Omit internal fields, setup details and unverified tool claims."
+    } else {
+        prompt["granted_tools"] = json!(b.tools);
+        "Describe your purpose, configured capabilities, missing connections and a useful first step."
+    };
     if j.context.template_generation == Some(2) {
         prompt["instructions"] = json!(b.instructions);
     }
     json!({
         "provider":b.provider,"model":b.model,"reasoning_effort":b.reasoning,
-        "system":"Call bot_decide once with action answer, verified true, a brief verification summary and a greeting in the user's language. Describe your purpose, configured capabilities, missing connections and a useful first step. Use the configured role and style to shape the greeting within these platform rules. Do not perform tasks, request permissions, or imply a configured target is online.",
+        "system":format!("Your only output channel is the bot_decide function. Call it exactly once. Never write plain chat text. Use action answer, verified true, a brief verification summary and a greeting in the user's language. {description} Use the configured role and style to shape the greeting within these platform rules. Do not perform tasks, request permissions, or imply a configured target is online."),
         "prompt":prompt.to_string(),"max_tokens":1024,"timeout_ms":45000,
         "tool":{"name":"bot_decide","description":"Introduce a newly created Bot.",
             "parameters":{"type":"object","required":["action","text","verified","verification"],

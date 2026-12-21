@@ -4,4 +4,4 @@ import type { BotEnvelope } from "./BotEnvelope";
 import type { BotRoom } from "./BotRoom";
 import type { BotTask } from "./BotTask";
 
-export type BotSnapshot = { has_more?: boolean, revision: number, bots: Array<BotDefinition>, rooms: Array<BotRoom>, tasks: Array<BotTask>, messages: Array<BotEnvelope>, };
+export type BotSnapshot = { activity_reads?: Record<string, number>, has_more?: boolean, revision: number, bots: Array<BotDefinition>, rooms: Array<BotRoom>, tasks: Array<BotTask>, messages: Array<BotEnvelope>, };

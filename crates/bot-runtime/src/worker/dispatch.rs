@@ -9,6 +9,9 @@ impl Runtime {
         {
             return Err("Grant or lease expired".into());
         }
+        if j.needs_workspace_check() && !j.workspace_matches(a.active(&j.task.bot_id)?) {
+            return Err(workspace::CHANGED.into());
+        }
         Ok(a)
     }
 
@@ -18,6 +21,8 @@ impl Runtime {
         j: &Job,
     ) -> metering::Preparation<(Value, Vec<Value>)> {
         let a = self.authorized_claim(c, j).await?;
+        let effective = self.prepare_autonomy(c, j).await?;
+        let j = &effective;
         if j.context.repository.is_some() && matches!(j.phase, Phase::Decide | Phase::Review) {
             return self
                 .review_repository(c, j)
@@ -26,6 +31,7 @@ impl Runtime {
                 .map_err(Into::into);
         }
         let mut tools = vec![];
+        let mut workspace_offers = vec![];
         let mut diagnostic = Value::Null;
         let mut guarded = false;
         let mut material = false;
@@ -42,29 +48,9 @@ impl Runtime {
                 if j.phase != Phase::Observe
                     && j.task.memory_receipt.is_none()
                     && j.acp_selection.is_none()
-                    && !j.config.tools.is_empty()
                 {
-                    let catalog = self
-                        .ports
-                        .request(
-                            c,
-                            "tools.catalog",
-                            json!({"workspace":j.config.workspace,
-                            "check_terminal":j.config.tools.iter().any(|t|t=="bash")}),
-                        )
-                        .await?;
-                    j.check_once(&catalog)?;
-                    tools = catalog["tools"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|t| {
-                            let name = t["name"].as_str().unwrap_or_default();
-                            a.active(&j.task.bot_id)
-                                .is_ok_and(|live| j.permits_tool(live, name))
-                        })
-                        .cloned()
-                        .collect();
+                    tools = self.job_tools(c, &a, j).await?;
+                    workspace_offers = self.workspace_choices(c, &a, j).await;
                 }
                 // Private library excerpts belong to this Bot's own conversation.
                 // Group and delegated requests have a separate audience.
@@ -83,6 +69,7 @@ impl Runtime {
                 let history = self.history_context(&c.owner, &a, j).await?;
                 // Initial tokenizer construction and large contexts are CPU-bound.
                 let mut job = j.clone();
+                job.workspace_offers.clone_from(&workspace_offers);
                 self.restore_evidence(c, &mut job, &tools).await?;
                 // Temporary outages do not revoke bindings or invalidate
                 // receipts. Filter only future proposals, after verification.
@@ -147,24 +134,38 @@ impl Runtime {
                 if self.ports.delegation_topic(c, &j.task.target).await? != topic {
                     return Err("invalid delegation transport".into());
                 }
-                (topic, j.bridge_command(action))
+                let mut payload = j.bridge_command(action);
+                if topic == "bot.agent.v1" && action == "start" && j.workspace_scope.is_some() {
+                    payload["workspace_binding"] = self
+                        .check_workspace(c, j)
+                        .await?
+                        .ok_or(workspace::CHANGED)?;
+                } else if topic == "bot.agent.v1" && action == "start" && j.autonomous() {
+                    // Missing binding means legacy defaults. Explicitly request
+                    // an empty grant for non-project delegation instead.
+                    payload["workspace_binding"] = json!({"no_workspace":true});
+                }
+                if topic == "bot.acp.v1" && action == "start" {
+                    let grant = j
+                        .config
+                        .acp_grants
+                        .iter()
+                        .flatten()
+                        .find(|e| e.target == j.task.target);
+                    if let Some(grant) = grant {
+                        self.check_acp_workspace(c, &a, j, grant).await?;
+                    }
+                    payload["grant"] = json!(grant);
+                    payload["directory"] = json!(j.config.workspace);
+                    payload["tools"] = json!(j.config.tools);
+                    if let Some(selection) = &j.acp_selection {
+                        payload["selection"] = json!(selection);
+                    }
+                }
+                (topic, payload)
             }
             Phase::Idle => return Err("job paused".into()),
         };
-        let mut payload = payload;
-        if topic == "bot.acp.v1" && payload["action"] == "start" {
-            payload["grant"] = json!(j
-                .config
-                .acp_grants
-                .iter()
-                .flatten()
-                .find(|e| e.target == j.task.target));
-            payload["directory"] = json!(j.config.workspace);
-            payload["tools"] = json!(j.config.tools);
-            if let Some(selection) = &j.acp_selection {
-                payload["selection"] = json!(selection);
-            }
-        }
         // Bind one model dispatch to this lease after local preparation.
         if topic == "llm.bot.generate" {
             let ctx = serde_json::from_str::<Value>(payload["prompt"].as_str().unwrap_or(""))
@@ -200,6 +201,7 @@ impl Runtime {
                         .get_mut(&j.task.task_id)
                         .filter(|job| job.holds(j) && !job.inference_started)
                         .ok_or("stale lease")?;
+                    current.workspace_offers.clone_from(&workspace_offers);
                     current.context.offered_tasks = Some(offered.clone());
                     current.context.offered_questions.clone_from(&questions);
                     current.context.metered_model =
@@ -227,7 +229,19 @@ impl Runtime {
             // during that wait must fence the RPC itself, not just its reply.
             self.authorized_claim(c, j).await?;
         }
-        let mut response = self.ports.request(c, topic, payload).await?;
+        // Only our local workspace checks above can attest to non-dispatch.
+        // A transport can lose the result after a write and return the same text.
+        let mut response = self
+            .ports
+            .request(c, topic, payload)
+            .await
+            .map_err(|reason| {
+                if reason == workspace::CHANGED {
+                    "Provider did not confirm the operation outcome".to_owned()
+                } else {
+                    reason
+                }
+            })?;
         if let Some(offered) = history {
             offered.validate(&mut response)?;
         }

@@ -171,6 +171,14 @@ impl Authority {
     ) -> DocumentAddress {
         DocumentAddress {
             tenant: (!p.is_platform_superadmin()).then(|| p.tenant_id.clone()),
+            visibility: if p.auth_method == "session_tool" {
+                // authorize() has verified the exact session principal. Both
+                // the header-derived owner and its project are checked again
+                // by storage at read and conditional write time.
+                agistack_harness::event_bridge::turn_visibility(&p.tenant_id, sid)
+            } else {
+                Default::default()
+            },
             plugin: plugin.into(),
             session_id: sid.into(),
             purpose,

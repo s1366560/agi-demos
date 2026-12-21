@@ -34,7 +34,7 @@ fn unavailable(_: sqlx::Error) -> Error {
 #[derive(sqlx::FromRow)]
 struct Snapshot {
     tenant_id: String,
-    visible: bool,
+    visibility: String,
     document_generation: i64,
     created_at_ms: i64,
     revision: Option<i64>,
@@ -51,7 +51,7 @@ impl PgPluginDocuments {
         lock: bool,
     ) -> Result<PluginDocument, Error> {
         let mut sql = String::from(
-            "SELECT h.tenant_id,h.visibility='' AS visible,h.document_generation,
+            "SELECT h.tenant_id,h.visibility,h.document_generation,
                     h.created_at_ms,d.revision,d.payload,b.artifact,b.revision AS binding_revision
              FROM session_headers h LEFT JOIN session_documents d
                ON (h.tenant_id,h.project_id,h.session_id)=(d.tenant_id,d.project_id,d.session_id)
@@ -77,9 +77,7 @@ impl PgPluginDocuments {
         if !rows.is_empty() {
             return Err(Error::Forbidden);
         }
-        if !row.visible {
-            return Err(Error::NotFound);
-        }
+        key.verify_visibility(&agistack_storage_migrations::decode(&row.visibility))?;
         key.verify_owner(&row.tenant_id)?;
         if row.revision == Some(0) {
             return Err(Error::Unavailable);

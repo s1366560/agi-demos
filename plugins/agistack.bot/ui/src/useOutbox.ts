@@ -30,7 +30,7 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
     if (change.text != null) void store.saveDraft(change.text);
     // Consent is ephemeral and specific to this exact draft. An edit, reply,
     // account change or recovered draft always needs a new selection.
-    setDrafts(prev => ({ ...prev, [conversation]: { ...prev[conversation], nonce: undefined, remember: undefined, ...change } }));
+    setDrafts(prev => ({ ...prev, [conversation]: { ...(prev[conversation] ?? {text:''}), nonce: undefined, remember: undefined, ...change } }));
   }
 
   const settle = useCallback((message: BotMessage, status: Pending['status']) => {

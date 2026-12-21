@@ -14,6 +14,7 @@ use agistack_plugin_sdk::native::{
 use agistack_tools_builtin::BuiltinToolsHost;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{error, mcp_enabled, text, FILE_GRANT, MCP, ROOT, WORKSPACE};
 use super::{permission, provider, request};
@@ -65,11 +66,21 @@ pub async fn checked_catalog(
     folder: &str,
     check_terminal: bool,
 ) -> RuntimeResult<Value> {
+    resolve_catalog(host, principal, folder, check_terminal, false).await
+}
+
+pub(in crate::plugin) async fn resolve_catalog(
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+    folder: &str,
+    check_terminal: bool,
+    client_sandbox: bool,
+) -> RuntimeResult<Value> {
     let workspace = request(
         host,
         principal,
         ROOT,
-        json!({"workspace":folder,"check_terminal":check_terminal}),
+        json!({"workspace":folder,"check_terminal":check_terminal,"client_sandbox":client_sandbox}),
     )
     .await
     .unwrap_or(Value::Null);
@@ -114,6 +125,7 @@ pub async fn checked_catalog(
     Ok(json!({
         "tools":tools,
         "root":workspace["root"].as_str().unwrap_or_default(),
+        "allow_network":workspace["allow_network"] == true,
         "system_folders":workspace["system_folders"] == true,
     }))
 }
@@ -125,8 +137,16 @@ struct Dispatch {
     name: String,
     limit: Duration,
     terminal_ready: Option<bool>,
+    binding_verified: bool,
+    approved_challenge: Option<String>,
+    blocked: std::sync::OnceLock<Blocked>,
     uncertain: AtomicBool,
     observation: std::sync::OnceLock<Value>,
+}
+
+enum Blocked {
+    Deny,
+    Ask(String),
 }
 
 impl Dispatch {
@@ -146,42 +166,71 @@ impl PreExecutePolicy for Dispatch {
         if self.host.effects().state() != EffectState::Active || self.payload["cancelled"] == true {
             return PreToolDecision::Cancel;
         }
-        if !self.authorized()
+        if !self.binding_verified
+            || !self.authorized()
             || (self.name == "bash" && self.terminal_ready.is_none())
             || self.payload["binding"]
                 .as_str()
                 .is_none_or(|v| v.is_empty())
             || !exec.arguments.is_object()
         {
+            let _ = self.blocked.set(Blocked::Deny);
             return PreToolDecision::Deny {
                 code: "BOT_GRANT".into(),
                 reason: "Missing or invalid Bot tool grant".into(),
             };
         }
-        let policy = self.host.events_run_intercept(
-            &self.principal,
-            "tools.pipeline",
-            json!({"session_id":exec.session_id,"call_id":exec.call_id,"tool":exec.name,
-                "arguments":*exec.arguments,"denied_reason":null,"read_only":exec.risk.read_only,
-                "mutating":exec.risk.mutating,"elevated":exec.risk.elevated}),
-            Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
-        );
-        match tokio::time::timeout(self.limit, policy).await {
-            Ok(Ok(reply)) => match ToolPolicyDecision::from_response(&reply) {
-                PreToolDecision::Allow | PreToolDecision::Ask { .. }
-                    if self.terminal_ready == Some(false) =>
-                {
-                    PreToolDecision::Deny {
-                        code: "SANDBOX_UNAVAILABLE".into(),
-                        reason: "Terminal sandbox unavailable. Command not started.".into(),
-                    }
+        let request = json!({
+            "task_id": self.payload["task_id"].as_str().unwrap_or(&exec.call_id),
+            "call_id":exec.call_id,"tool":exec.name,
+            "arguments":*exec.arguments,"denied_reason":null,"read_only":exec.risk.read_only,
+            "mutating":exec.risk.mutating,"elevated":exec.risk.elevated
+        });
+        let policy = self
+            .host
+            .events_run_task_policy(&self.principal, request.clone());
+        let decision = match tokio::time::timeout(self.limit, policy).await {
+            Ok(Ok(reply)) => ToolPolicyDecision::from_response(&reply),
+            Err(_) => PreToolDecision::Deny {
+                code: "BOT_POLICY_TIMEOUT".into(),
+                reason: "Policy verification timed out. Tool not started.".into(),
+            },
+            Ok(Err(_)) => PreToolDecision::Deny {
+                code: "BOT_POLICY_UNAVAILABLE".into(),
+                reason: "Policy verification unavailable. Tool not started.".into(),
+            },
+        };
+        match decision {
+            PreToolDecision::Deny { .. } => {
+                let _ = self.blocked.set(Blocked::Deny);
+                decision
+            }
+            PreToolDecision::Allow | PreToolDecision::Ask { .. }
+                if self.terminal_ready == Some(false) =>
+            {
+                PreToolDecision::Deny {
+                    code: "SANDBOX_UNAVAILABLE".into(),
+                    reason: "Terminal sandbox unavailable. Command not started.".into(),
                 }
-                decision => decision,
-            },
-            _ => PreToolDecision::Deny {
-                code: "BOT_POLICY".into(),
-                reason: "Policy denied the tool or could not be verified".into(),
-            },
+            }
+            PreToolDecision::Ask { ref reason } => {
+                // A prior user decision applies only to this exact request.
+                // Always evaluate the live policy first, including after restart.
+                let challenge = json!([
+                    request,
+                    reason,
+                    self.payload["binding"],
+                    self.payload["workspace"],
+                    self.payload["allow_network"]
+                ]);
+                let digest = format!("{:x}", Sha256::digest(challenge.to_string()));
+                if self.approved_challenge.as_ref() == Some(&digest) {
+                    return PreToolDecision::Allow;
+                }
+                let _ = self.blocked.set(Blocked::Ask(digest));
+                decision
+            }
+            _ => decision,
         }
     }
 }
@@ -279,7 +328,7 @@ impl PostExecutePolicy for BoundOutput {
 pub async fn execute(
     host: &ScopedHostApi,
     principal: &PrincipalContext,
-    payload: Value,
+    mut payload: Value,
 ) -> RuntimeResult<Value> {
     let name = text(&payload, "tool")?.to_string();
     let limit = Duration::from_millis(
@@ -302,12 +351,12 @@ pub async fn execute(
     );
     // Derive risk from the current provider catalog, never from the request.
     // Both providers independently revalidate the exact binding before dispatch.
-    let (risk, terminal_ready) = if payload["cancelled"] == true {
-        (ToolRiskMetadata::fail_closed(), None)
+    let (risk, terminal_ready, binding_verified) = if payload["cancelled"] == true {
+        (ToolRiskMetadata::fail_closed(), None, false)
     } else {
         tokio::time::timeout(
             limit,
-            checked_catalog(
+            resolve_catalog(
                 host,
                 principal,
                 payload["workspace"]
@@ -315,6 +364,7 @@ pub async fn execute(
                     .filter(|v| !v.is_empty())
                     .unwrap_or("."),
                 name == "bash",
+                payload["client_sandbox"] == true,
             ),
         )
         .await
@@ -326,10 +376,14 @@ pub async fn execute(
                 .iter()
                 .find(|entry| entry["name"] == name && entry["binding"] == payload["binding"])?;
             let risk = serde_json::from_value(entry["risk"].clone()).unwrap_or_default();
-            Some((risk, entry["available"].as_bool()))
+            Some((risk, entry["available"].as_bool(), true))
         })
-        .unwrap_or((ToolRiskMetadata::fail_closed(), None))
+        .unwrap_or((ToolRiskMetadata::fail_closed(), None, false))
     };
+    let approved_challenge = payload
+        .as_object_mut()
+        .and_then(|obj| obj.remove("approved_policy"))
+        .and_then(|v| v.as_str().map(str::to_owned));
     let step = ToolStep::from_definitions(vec![ToolDefinition::name_only(&name)], &[])
         .with_risk(&name, risk);
     let dispatch = Arc::new(Dispatch {
@@ -339,6 +393,9 @@ pub async fn execute(
         name,
         limit,
         terminal_ready,
+        binding_verified,
+        approved_challenge,
+        blocked: std::sync::OnceLock::new(),
         uncertain: AtomicBool::new(false),
         observation: std::sync::OnceLock::new(),
     });
@@ -365,7 +422,17 @@ pub async fn execute(
     });
     let code = outcome.error.as_ref().map(|e| e.code.as_str());
     let mut response = json!({"output":text,"read_receipt": read_receipt,"observation":dispatch.observation.get(),"presentation":outcome.meta,"denied":outcome.is_error,"code":code});
-    if dispatch.terminal_ready == Some(false) && code == Some("SANDBOX_UNAVAILABLE") {
+    // A provider error code alone is never evidence of non-execution.
+    if let Some(blocked) = dispatch.blocked.get() {
+        response["execution"] = json!("not_started");
+        match blocked {
+            Blocked::Deny => response["policy"] = json!("deny"),
+            Blocked::Ask(challenge) => {
+                response["policy"] = json!("ask");
+                response["policy_challenge"] = json!(challenge);
+            }
+        }
+    } else if dispatch.terminal_ready == Some(false) && code == Some("SANDBOX_UNAVAILABLE") {
         response["execution"] = json!("not_started");
     }
     Ok(response)

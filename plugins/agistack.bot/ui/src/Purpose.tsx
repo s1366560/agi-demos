@@ -101,7 +101,7 @@ export function Purpose({ value, patch, suggest, recommend }: Props) {
       {proposal.instructions && <div className="bot-text">{proposal.instructions}</div>}
       {proposal.greeting && <p>{proposal.greeting}</p>}
       {!!proposal.skills.length && <ul>{proposal.skills.map((skill, i) => <li key={i}>{skill}</li>)}</ul>}
-      <p>{copy('应用后将更新角色、行为指令和开场白，并添加建议的技能。保存后可在「连接」中查看并启用建议的连接。',
+      <p>{copy('应用后将更新角色、行为指令和开场白，并添加建议的技能。保存后可在「连接与协作」中核对建议的连接及授权。',
         'Applying replaces the role, behavior instructions and greeting, and adds the suggested skills. After saving, review suggested connections in Connections.')}</p>
       <div className="bot-row">
         <button className="btn primary sm" onClick={apply}><Check size={14} />{copy('应用建议', 'Apply suggestions')}</button>

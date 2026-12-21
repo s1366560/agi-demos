@@ -66,6 +66,24 @@ interface Props {
   change: (fields: Partial<BotDefinition>, confirmAuto: boolean) => void;
 }
 
+export function Autonomy({value,change}: Pick<Props,'value'|'change'>) {
+  const copy = useCopy();
+  const hint = useId();
+  const label = copy('自主执行','Autonomous mode');
+  return <div className="bot-proposal bot-stack">
+    <label className="bot-check">
+      <input type="checkbox" aria-label={label} aria-describedby={hint} checked={!!value.autonomous}
+        onChange={e => change({autonomous:e.target.checked},false)} />
+      <strong>{label}</strong>
+    </label>
+    <p id={hint}>{value.autonomous
+      ? copy('可使用客户端已授权的全部工具，自动选择工作区并执行操作，也可与同账号下启用的机器人双向沟通、分派和汇总任务。项目不明确时会请你选择。',
+        'Use all authorized client tools, choose a workspace and act automatically. Enabled Bots on this account can exchange messages, delegate tasks and report results. You choose when the project is unclear.')
+      : copy('按自定义设置执行。可在工作区与权限中指定目录，在连接与协作中选择协作对象。',
+        'Use custom permissions. Choose a folder in Workspace & permissions and collaborators in Connections & collaboration.')}</p>
+  </div>;
+}
+
 export function Permissions({value, root, system, list, change}: Props) {
   const copy = useCopy();
   const id = useId();
@@ -85,6 +103,9 @@ export function Permissions({value, root, system, list, change}: Props) {
   }
 
   return <>
+    <Autonomy value={value} change={change}/>
+    {value.autonomous ? <p>{copy('如需固定工作区、设置只读或限制协作对象，请关闭自主执行。',
+      'Turn off autonomous mode to pin a folder, use read-only access or limit collaboration.')}</p> : <>
     <WorkspaceFolder workspace={value.workspace} root={root} system={system} list={list} choose={choose} />
     <fieldset className="bot-permission bot-modes" disabled={!value.workspace}>
       <legend>{copy('审批方式', 'Approval mode')}</legend>
@@ -101,5 +122,6 @@ export function Permissions({value, root, system, list, change}: Props) {
         </label>;
       })}
     </fieldset>
+    </>}
   </>;
 }

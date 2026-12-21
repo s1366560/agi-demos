@@ -55,7 +55,8 @@ export function useDecision(task: BotTask, control: BotClient['control']) {
       accepted = await control({
         task_id:task.task_id, expected_revision:task.revision, action,
         approval_id:['approve','deny'].includes(action) ? task.approval_id ?? undefined : undefined,
-        text:['resolve','approve'].includes(action) ? value.text.trim() || undefined : undefined,
+        text:action === 'select_workspace' ? review :
+          ['resolve','approve'].includes(action) ? value.text.trim() || undefined : undefined,
         outcome:action === 'resolve' ? value.outcome : undefined,
         review_id: action === 'retry_review' ? review : undefined,
         related_task_id: action === 'select_target' ? review : undefined,

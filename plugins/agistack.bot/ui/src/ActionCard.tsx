@@ -2,12 +2,25 @@ import { useDecision } from './ActionSessions';
 import { Check, ShieldAlert } from 'lucide-react';
 
 import { nameFor, type BotClient } from './client';
-import { useCopy } from './shared';
+import { useCopy, workspaceLabel } from './shared';
 import { FileComparison } from './FileComparison';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotOutcome } from '@agistack/bot-contracts/generated/BotOutcome';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
+
+// Limit the preview to an exact typed write. Other tools and unrecognized
+// arguments retain their full request to avoid hiding details of an operation.
+export function writePreview(task: BotTask) {
+  const grant = task.approval;
+  if (task.state !== 'waiting_approval' || grant?.kind !== 'tool' || grant.tool !== 'write' ||
+      grant.target !== task.target || !grant.workspace || !grant.arguments) return;
+  try {
+    const args = JSON.parse(grant.arguments);
+    if (typeof args?.path === 'string' && args.path && typeof args.content === 'string' && Object.keys(args).length === 2)
+      return {path: String(args.path), content: String(args.content), workspace: grant.workspace};
+  } catch { /* The full request is shown below. */ }
+}
 
 function ApprovalBody({ task }: { task: BotTask }) {
   const copy = useCopy();
@@ -18,6 +31,15 @@ function ApprovalBody({ task }: { task: BotTask }) {
     <small>{copy('仅审批此文件。原文件发生变化时将停止写入。',
       'This decision applies to this file only. A version conflict will block the write.')}</small>
   </>;
+  const write = writePreview(task);
+  if (write) return <>
+    <strong className="bot-text">{copy('写入文件','Write file')} · {workspaceLabel(write.workspace,copy)}</strong>
+    <code dir="ltr" className="bot-text">{write.path}</code>
+    <small>{write.content ? copy('内容预览','Content preview') : copy('将写入空文件','Will write an empty file')}</small>
+    {write.content && <pre className="bot-write-preview" dir="auto">{write.content}</pre>}
+    <details><summary>{copy('完整调用参数', 'Full request')}</summary>
+      <pre>{task.blocked_tool ? task.approval?.arguments : task.approval_text || task.approval?.arguments}</pre></details>
+  </>;
   if (task.approval?.kind === 'tool' || (!task.approval && task.target.startsWith('bot:'))) {
     try {
       const grant = task.approval ?? JSON.parse(task.approval_text);
@@ -25,7 +47,7 @@ function ApprovalBody({ task }: { task: BotTask }) {
         return <>
           <div className="bot-row bot-wrap">
             <code>{grant.tool}</code>
-            {grant.workspace && !grant.tool.startsWith('mcp__') && <code>{grant.workspace}</code>}
+            {grant.workspace && !grant.tool.startsWith('mcp__') && <code>{workspaceLabel(grant.workspace,copy)}</code>}
             {grant.tool === 'bash' && <span className="pill warn">
               {grant.network ? copy('允许联网', 'Network on') : copy('禁止联网', 'Network off')}</span>}
           </div>
@@ -62,6 +84,9 @@ export function ActionCard({ task, control, bots }: { task: BotTask; bots: BotDe
       {approval ? copy('需要你的审批', 'Approval needed') : copy('需要核对执行结果', 'Verify the outcome')}
     </strong>
     <span>{nameFor(task.target, bots)} · {task.objective}</span>
+    {approval && task.blocked_tool && task.failure?.effect === 'none' && <small className="bot-text">
+      {task.blocked_tool} · {task.failure.code} · {copy('本次操作尚未执行。','This operation has not run.')}
+    </small>}
     {approval && !supported && <small role="alert">{copy('无法确认操作类型或目标，请刷新或拒绝。',
       'Cannot verify the operation or target. Refresh or deny this request.')}</small>}
     {working && <small role="status">{copy('正在核对操作回执…','Checking the operation receipt…')}</small>}

@@ -110,3 +110,96 @@ fn authorized_aliases_preserve_identity_and_failed_edits_are_atomic() {
     state.remove_folder(None, alias.to_str().unwrap()).unwrap();
     assert_eq!(state.active_roots(), [b]);
 }
+
+#[test]
+fn bot_offers_saved_profiles_folders_and_only_live_worktrees() {
+    let (_dir, [a, b, c]) = directories();
+    let linked = a.with_file_name("linked");
+    let git = |args: &[&str]| {
+        let status = agistack_workspace_policy::git::command(&a)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{:?}", args);
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "test",
+    ]);
+    git(&["worktree", "add", "-b", "other", linked.to_str().unwrap()]);
+    let mut state = WorkspaceRegistryState::<Local>::new(a.clone(), vec![], BTreeMap::new());
+    let original_id = state.snapshot().workspace_id;
+    state.add_folder(None, b.clone(), false).unwrap();
+    state.switch_workspace(c.clone(), None);
+    let choices = state.bot_choices();
+    let rows = choices["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows
+        .iter()
+        .any(|r| r["current"] == true && r["binding"]["folders"][0]["path"] == json!(c)));
+    assert!(rows
+        .iter()
+        .any(|r| r["binding"]["workspace_id"] == original_id
+            && r["binding"]["folders"][0]["path"] == json!(b)));
+    let tree = rows
+        .iter()
+        .find(|r| r["binding"]["folders"][0]["path"] == json!(linked))
+        .unwrap();
+    assert_eq!(tree["binding"]["folders"][0]["source_root"], json!(a));
+    assert_eq!(tree["binding"]["folders"][0]["branch"], "other");
+    fs::remove_dir(&b).unwrap();
+    symlink(&c, &b).unwrap();
+    git(&["worktree", "remove", linked.to_str().unwrap()]);
+    let refreshed = state.bot_choices();
+    let current = refreshed["candidates"].as_array().unwrap();
+    assert_eq!(current.len(), 2);
+    assert_eq!(state.current_root(), c);
+}
+
+#[tokio::test]
+async fn bot_rechecks_membership_and_the_pinned_checkout_across_ui_switches() {
+    use crate::routes::selection::bot_snapshot;
+    use std::sync::{Arc, RwLock};
+    let (_dir, [a, b, c]) = directories();
+    let mut state = WorkspaceRegistryState::<Local>::new(a.clone(), vec![], BTreeMap::new());
+    state.add_folder(None, b.clone(), false).unwrap();
+    let registry = Arc::new(RwLock::new(state));
+    let choices = bot_snapshot(&registry, None).await.unwrap();
+    let row = choices["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["binding"]["folders"][0]["path"] == json!(b))
+        .unwrap();
+    let selected = Some(&row["binding"]);
+    {
+        let mut state = registry.write().unwrap();
+        state.switch_workspace(c.clone(), None);
+        state.revision += 1;
+    }
+    let checked = bot_snapshot(&registry, selected).await.unwrap();
+    assert_eq!(checked["id"], row["id"]);
+    assert_ne!(checked["binding"]["revision"], row["binding"]["revision"]);
+    assert_eq!(registry.read().unwrap().current_root(), c);
+    fs::rename(&b, b.with_file_name("old-b")).unwrap();
+    fs::create_dir(&b).unwrap();
+    assert_ne!(
+        bot_snapshot(&registry, selected).await.unwrap()["id"],
+        row["id"]
+    );
+    {
+        let mut state = registry.write().unwrap();
+        state
+            .remove_folder(a.to_str(), b.to_str().unwrap())
+            .unwrap();
+        state.revision += 1;
+    }
+    assert!(bot_snapshot(&registry, selected).await.is_err());
+}

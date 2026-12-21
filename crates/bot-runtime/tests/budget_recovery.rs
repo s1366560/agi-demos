@@ -54,6 +54,15 @@ impl Ports for Probe {
             "tools.catalog" => Ok(json!({"tools":[{"name":"read","binding":"approved"}]})),
             "tools.invoke" => {
                 let n = self.files.fetch_add(1, Ordering::SeqCst);
+                if data["arguments"]["path"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("check/"))
+                {
+                    return Ok(json!({
+                        "output":json!({"content":format!("1: code-{n}")}).to_string(),
+                        "read_receipt":{"offset_line":1,"returned_lines":1,"delivered_lines":1,"path":data["arguments"]["path"],"version":"V","workspace":"W"}
+                    }));
+                }
                 let text = (1..=400)
                     .map(|i| {
                         format!("{i}: source-{n}-第{i}行-只用于复核验证读取范围，按行保留代码。")
@@ -71,6 +80,9 @@ impl Ports for Probe {
                 turns.push(data.clone());
                 let next = turns.len();
                 let a = match p["request"].as_str().unwrap() {
+                    "compare receipts" if next <= 4 => {
+                        json!({"action":"tool","text":"reading","tool":"read","arguments":{"path":format!("check/{next}.txt")}})
+                    }
                     "long review" if next == 1 => json!({"action":"tool","text":"not dispatched"}),
                     "long review" if next <= 34 => {
                         json!({"action":"tool","tool":"read","arguments":{"path":format!("src/{next}.rs")},"text":format!("read {next}"),"announce":next==3})
@@ -168,6 +180,31 @@ async fn settle_with_limit(runtime: &Runtime, limit: Duration) -> BotTask {
     let _ = handle.await;
     t
 }
+#[tokio::test]
+async fn short_receipts_remain_visible_together_for_verification() {
+    let probe = Arc::new(Probe::default());
+    let rt = Runtime::new(sqlite::open(":memory:".as_ref()).unwrap(), probe.clone());
+    start(&rt, "compare receipts", 16000).await;
+    let task = settle(&rt).await;
+    assert_eq!(task.state, BotState::Completed);
+    let log = probe.turns.lock().unwrap();
+    assert_eq!(log.len(), 5);
+    let prompt: Value = serde_json::from_str(log[4]["prompt"].as_str().unwrap()).unwrap();
+    assert!(
+        !log[4]["tool"]["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "read_evidence")
+    );
+    for n in 0..4 {
+        let row = &prompt["updates"][n];
+        assert_eq!(row["text"], format!("1: code-{n}"));
+        assert!(row.get("next_offset").is_none());
+    }
+    assert_eq!(probe.files.load(Ordering::SeqCst), 4);
+}
+
 #[tokio::test]
 async fn two_reads_page_complete_lines_without_invoking_filesystem_again() {
     let probe = Arc::new(Probe::default());

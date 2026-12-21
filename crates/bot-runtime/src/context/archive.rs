@@ -75,7 +75,20 @@ impl Job {
 
     pub(super) fn review_pages(&self) -> std::collections::BTreeSet<i64> {
         if !self.check_prior_work() {
-            return Default::default();
+            // A list, the original read, a write and its read-back must be
+            // comparable in one turn. Otherwise selecting one saved result
+            // evicts the previous one and even two small reads can alternate
+            // indefinitely. Bound journal I/O independently of token packing.
+            let mut recent = std::collections::BTreeSet::new();
+            for source in self.context.archives.values() {
+                if source.task == self.task.task_id && source.chars <= 1024 {
+                    recent.insert(source.seq);
+                    if recent.len() > 8 {
+                        recent.pop_first();
+                    }
+                }
+            }
+            return recent;
         }
         let mut by_file = BTreeMap::new();
         for (id, a) in &self.context.archives {
@@ -214,8 +227,8 @@ impl Runtime {
         }
         let selected = job.context.selected.as_ref().map(|x| x.0.as_str());
         let latest = job.context.archives.values().map(|v| v.seq).max();
-        // During recovery show bounded excerpts from multiple sources in
-        // the same decision. Each page still goes through the usual identity,
+        // Keep the recent receipts and recovery excerpts together. Each
+        // page still goes through the usual identity,
         // tool binding, journal and total context checks below.
         let review = job.review_pages();
         for (id, source) in &mut job.context.archives {

@@ -213,6 +213,7 @@ async fn legacy_and_signed_packages_share_data_but_not_an_active_pin() {
     let plugin = agistack_plan_todo::PLUGIN_ID;
     let key = DocumentAddress {
         tenant: Some("org".into()),
+        visibility: Default::default(),
         plugin: plugin.into(),
         session_id: "same".into(),
         purpose: legacy::purpose(plugin, "todos"),

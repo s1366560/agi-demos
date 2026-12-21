@@ -228,7 +228,12 @@ impl Runtime {
                     "bot" => (target.as_str(), vec![]),
                     _ => return Err("invalid conversation".into()),
                 };
-                let config = a.active(owner)?.clone();
+                let mut config = a.active(owner)?.clone();
+                // A signed ACP file selection is scoped to the explicit
+                // endpoint preview. Never inflate it into an autonomous run.
+                if m.acp_selection.is_some() {
+                    config.autonomous = Some(false);
+                }
                 let mentions = m.mentions.clone().unwrap_or_default();
                 // Replay accepted legacy messages above, but never mix a new
                 // private grant with a route to another task or participant.
@@ -237,9 +242,16 @@ impl Runtime {
                     "invalid private memory excerpt",
                 )?;
                 check(
-                    mentions
-                        .iter()
-                        .all(|id| members.contains(id) || config.targets.contains(&bot(id))),
+                    mentions.iter().all(|id| {
+                        a.active(id).is_ok()
+                            && if kind == "room" {
+                                members.contains(id)
+                            } else {
+                                id != owner
+                                    && (config.autonomous == Some(true)
+                                        || config.targets.contains(&bot(id)))
+                            }
+                    }),
                     "recipient not granted",
                 )?;
                 let mut followup = false;

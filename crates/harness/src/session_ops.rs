@@ -248,8 +248,46 @@ impl HarnessRuntime {
         plugin_id: &str,
         user_id: &str,
     ) -> CoreResult<()> {
+        self.open_private_session_with_workspace(sid, tenant, plugin_id, user_id, None, None)
+            .await
+    }
+
+    /// The calling plugin verifies membership with the workspace authority.
+    /// Pin that exact selection atomically with plugin-private visibility.
+    pub async fn open_private_session_with_workspace(
+        &self,
+        sid: &str,
+        tenant: &str,
+        plugin_id: &str,
+        user_id: &str,
+        managed_root: Option<&str>,
+        binding: Option<SessionWorkspaceBinding>,
+    ) -> CoreResult<()> {
         use agistack_core::agent::session::SessionVisibility;
         let mut header = build_session_header_for_tenant(sid, tenant, None, None, None);
+        if let Some(managed) = managed_root {
+            if binding.is_some() {
+                return Err(CoreError::Plan(
+                    "conflicting private session workspaces".into(),
+                ));
+            }
+            let root =
+                crate::validate_session_workspace_root_syntax(managed).map_err(CoreError::Plan)?;
+            header.workspace_root = Some(root);
+        }
+        if let Some(selected) = binding {
+            if !selected.is_no_workspace() {
+                let root = &selected
+                    .folders
+                    .first()
+                    .ok_or_else(|| CoreError::Plan("empty workspace binding".into()))?
+                    .path;
+                self.resolve_turn_workspace(tenant, Some(root), Some(&selected))
+                    .await?;
+                header.workspace_root = Some(root.clone());
+            }
+            header.workspace_binding = Some(selected);
+        }
         header.visibility = SessionVisibility::PluginPrivate {
             plugin_id: plugin_id.into(),
             user_id: user_id.into(),
@@ -258,10 +296,16 @@ impl HarnessRuntime {
         if !self.persistence.create_header_if_absent(&header).await? {
             let existing = self.persistence.read_header(sid).await?;
             if !existing.is_some_and(|h| {
-                h.tenant_id == header.tenant_id && h.visibility == header.visibility
+                h.tenant_id == header.tenant_id
+                    && h.visibility == header.visibility
+                    && h.workspace_root == header.workspace_root
+                    && h.workspace_binding == header.workspace_binding
             }) {
                 return Err(CoreError::Storage("session unavailable".into()));
             }
+        }
+        if let Some(root) = &header.workspace_root {
+            self.observe_session_workspace(sid, root, header.workspace_binding.as_ref());
         }
         Ok(())
     }

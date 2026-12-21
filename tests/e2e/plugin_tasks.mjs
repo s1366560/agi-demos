@@ -113,7 +113,7 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   const targets = ['agent:default','acp:external'];
   const caps = await get(bot+'/capabilities');
   for (const target of targets) assert.ok(caps.targets.includes(target),target);
-  const saved = await post(bot+'/bots',{name:'Signed Bot', targets});
+  const saved = await post(bot+'/bots',{name:'Signed Bot', targets,workspace:'.',tools:['list']});
   assert.ok(saved.id);
   assert.equal((await get(bot+'/operations/missing')).status,'not_found');
   const message = {message_id:'task-message',conversation_id:'bot:'+saved.id,text:'One task'};
@@ -145,6 +145,29 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
   assert.ok(tasks.every(t => t.state === 'completed'),JSON.stringify(tasks.map(({state,result,target}) => ({state,result,target}))));
   assert.match(tasks.find(t => t.target === targets[0]).result,/private report/);
   assert.match(tasks.find(t => t.target === targets[1]).result,/external-report/);
+
+  // A Bot owns a task, not an Agent session. Keep an actual Agent in Plan
+  // mode while the signed workspace provider lists a fresh file for this Bot.
+  await host.json('PUT', plan + '/mode', {json:{mode:'plan'}});
+  const marker = 'listed-' + randomBytes(6).toString('hex');
+  writeFileSync(join(host.workspaceDir,marker),'workspace evidence');
+  const scan = {...message,message_id:'bot-list',text:'Inspect this workspace'};
+  let sawListing = false;
+  mock.enqueueTurn(decide({action:'tool',tool:'list',arguments:{path:'.'},text:'Listing files'}));
+  mock.enqueueScript(({body}) => {
+    sawListing = JSON.stringify(body.messages).includes(marker);
+    return decide({action:'answer',text:'Workspace listed',verified:true,verification:'Tool result'});
+  });
+  const listed = await post(bot+'/messages',scan);
+  const completed = await waitUntil(async () => {
+    const row = (await get(bot+'/snapshot')).tasks.find(t => t.task_id === listed.task_id);
+    return row && ['completed','failed','waiting_approval','waiting_input','unknown'].includes(row.state) && row;
+  },{timeoutMs:20000,label:'independent Bot list with Plan-Todo mounted'});
+  assert.equal(completed.state,'completed',JSON.stringify(completed.failure));
+  assert.ok(sawListing,'the model received the real workspace listing');
+  assert.deepEqual(await post(bot+'/messages',scan),listed);
+  assert.equal((await get(plan + '/mode')).mode,'plan');
+  await host.json('PUT', plan + '/mode', {json:{mode:'execute'}});
   mock.setDefaultTurn({text:'Scheduled'});
 
   // A cumulative history larger than one guest frame must still accept appends.

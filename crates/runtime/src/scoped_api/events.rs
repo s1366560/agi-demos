@@ -338,6 +338,14 @@ impl ScopedHostApi {
         let topic = topic.into();
         let cap = format!("event:intercept:{topic}");
         self.require_capability(self.mount_tenant(), &cap)?;
+        // Plan Mode is a property of an Agent session. This must happen
+        // before resolving its pinned document, including for older guests.
+        let session_plan = topic == "tools.pipeline"
+            && self
+                .manifest
+                .provides
+                .iter()
+                .any(|p| p == "capability:plan-mode");
         let short_circuit = self.manifest.schema_version == PLUGIN_SCHEMA_VERSION_V2
             || self
                 .manifest
@@ -354,6 +362,9 @@ impl ScopedHostApi {
             Arc::new(move |env, next| {
                 let (api, cap, handler) = (api.clone(), cap.clone(), middleware.clone());
                 Box::pin(async move {
+                    if session_plan && env.task_policy {
+                        return next(env).await;
+                    }
                     let principal = env.to_principal();
                     api.check_operation(&principal, &cap).await?;
                     let result = handler(env, next).await;
@@ -379,6 +390,38 @@ impl ScopedHostApi {
         self.kernel
             .events()
             .run_intercept_in(self.scope(), env, terminal)
+            .await
+    }
+
+    /// Native task adapters have no Agent session. Retain the authenticated
+    /// sender, execution scope, grants, auditing and every non-session guard.
+    pub async fn events_run_task_policy(
+        &self,
+        principal: &PrincipalContext,
+        payload: Value,
+    ) -> RuntimeResult<Value> {
+        if matches!(self.scope(), crate::ScopePath::Session { .. })
+            || matches!(
+                principal.auth_method.as_str(),
+                "session_tool" | "session_delegate"
+            )
+            || crate::current_session_invocation().is_some()
+            || payload.get("session_id").is_some()
+            || payload["task_id"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(RuntimeError::Other(
+                "invalid independent task context".into(),
+            ));
+        }
+        let mut env = self.request_envelope(principal, "tools.pipeline".into(), payload)?;
+        env.task_policy = true;
+        self.kernel
+            .events()
+            .run_intercept_in(
+                self.scope(),
+                env,
+                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+            )
             .await
     }
 }

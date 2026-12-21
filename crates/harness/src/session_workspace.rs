@@ -40,6 +40,9 @@ impl HarnessRuntime {
         binding: Option<&SessionWorkspaceBinding>,
     ) -> CoreResult<Vec<PathBuf>> {
         if let Some(binding) = binding {
+            if binding.is_no_workspace() && pinned.is_none() {
+                return Ok(Vec::new());
+            }
             if tenant != "default"
                 || !self
                     .workspace_mounts
@@ -284,6 +287,12 @@ impl HarnessRuntime {
             .verify_session_tenant(session_id, expected_tenant)
             .await?;
         if let Some(binding) = &header.workspace_binding {
+            if binding.is_no_workspace()
+                && header.workspace_root.is_none()
+                && !header.visibility.is_public()
+            {
+                return Ok((None, header.workspace_binding));
+            }
             if binding.folders.is_empty()
                 || binding.folders.first().map(|f| &f.path) != header.workspace_root.as_ref()
             {
@@ -306,6 +315,13 @@ impl HarnessRuntime {
     pub async fn effective_workspace_root(&self, session_id: &str) -> CoreResult<Option<String>> {
         let log = self.load_session(session_id).await?;
         let header = self.persistence.read_header(session_id).await?;
+        if header
+            .as_ref()
+            .and_then(|h| h.workspace_binding.as_ref())
+            .is_some_and(SessionWorkspaceBinding::is_no_workspace)
+        {
+            return Ok(None);
+        }
         let header_ws = header.as_ref().and_then(|h| h.workspace_root.as_deref());
         Ok(log
             .fold_workspace_root(header_ws)
@@ -582,6 +598,117 @@ mod tests {
                 .as_deref(),
             Some(ws_a.path().to_string_lossy().as_ref())
         );
+    }
+
+    #[tokio::test]
+    async fn private_agent_binding_is_atomic_and_cannot_be_replaced_or_dropped() {
+        use agistack_core::agent::session::SessionWorkspaceFolder;
+        let first = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = first.path().canonicalize().unwrap();
+        let binding = SessionWorkspaceBinding {
+            workspace_id: "selected".into(),
+            revision: 5,
+            folders: vec![SessionWorkspaceFolder {
+                source_root: root.display().to_string(),
+                path: root.display().to_string(),
+                branch: None,
+                head: None,
+            }],
+        };
+        let rt = HarnessRuntime::new(
+            HarnessConfig::default(),
+            Arc::new(InMemorySessionPersistence::new()),
+            Arc::new(OneShotModel),
+        );
+        rt.apply_workspace_snapshot(other.path(), &[], 6);
+        for _ in 0..2 {
+            rt.open_private_session_with_workspace(
+                "private",
+                "default",
+                "bridge",
+                "user",
+                None,
+                Some(binding.clone()),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            rt.pinned_workspace("private", "default").await.unwrap().1,
+            Some(binding.clone())
+        );
+        assert!(rt
+            .open_private_session("private", "default", "bridge", "user")
+            .await
+            .is_err());
+        let mut changed = binding.clone();
+        changed.workspace_id = "other".into();
+        assert!(rt
+            .open_private_session_with_workspace(
+                "private",
+                "default",
+                "bridge",
+                "user",
+                None,
+                Some(changed)
+            )
+            .await
+            .is_err());
+        assert!(rt
+            .open_private_session_with_workspace(
+                "different",
+                "tenant-b",
+                "bridge",
+                "user",
+                None,
+                Some(binding)
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn managed_private_agent_keeps_authorized_root_without_a_desktop_registry() {
+        let parent = tempfile::tempdir().unwrap();
+        let alternate = tempfile::tempdir().unwrap();
+        let authorized = parent.path().canonicalize().unwrap().display().to_string();
+        let other = alternate
+            .path()
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string();
+        let rt = HarnessRuntime::new(
+            HarnessConfig::default(),
+            Arc::new(InMemorySessionPersistence::new()),
+            Arc::new(OneShotModel),
+        );
+        for _ in 0..2 {
+            rt.open_private_session_with_workspace(
+                "private",
+                "team",
+                "bridge",
+                "user",
+                Some(&authorized),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        rt.apply_workspace_snapshot(alternate.path(), &[], 1);
+        assert_eq!(
+            rt.pinned_workspace("private", "team").await.unwrap(),
+            (Some(authorized), None)
+        );
+        for root in [Some(other.as_str()), None] {
+            assert!(rt
+                .open_private_session_with_workspace(
+                    "private", "team", "bridge", "user", root, None
+                )
+                .await
+                .is_err());
+        }
     }
 
     #[tokio::test]

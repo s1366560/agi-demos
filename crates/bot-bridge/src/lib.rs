@@ -151,6 +151,9 @@ pub struct Request {
     pub binding: String,
     #[serde(default)]
     pub workspace: WorkspaceAccess,
+    /// Provider-validated desktop selection for private Agent sessions only.
+    /// Forwarded unchanged to the Agent's workspace authority for validation.
+    pub workspace_binding: Option<Value>,
     #[serde(default)]
     pub allow_network: bool,
     #[serde(default)]

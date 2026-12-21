@@ -1,3 +1,4 @@
+use agistack_core::agent::session::SessionVisibility;
 use agistack_core::ports::session_document::{
     DocumentAddress, DocumentMutation, DocumentPurpose, PluginDocument,
     SessionDocumentError as Error, SessionDocumentPort, SessionDocumentStore,
@@ -28,6 +29,7 @@ async fn signed_session_documents_are_atomic_and_project_bound() {
             .bind(tenant).bind(project).bind(&sid).execute(db.pool())
     };
     let key = DocumentAddress {
+        visibility: SessionVisibility::Tenant,
         plugin: "example.panel".into(),
         session_id: sid.clone(),
         tenant: Some("org".into()),
@@ -54,6 +56,34 @@ async fn signed_session_documents_are_atomic_and_project_bound() {
             .await,
         Err(Error::NotFound)
     );
+    let mut private = key.clone();
+    private.visibility = SessionVisibility::PluginPrivate {
+        plugin_id: "example.bridge".into(),
+        user_id: "owner".into(),
+    };
+    assert_eq!(docs.read(private.clone()).await, Err(Error::NotFound));
+    sqlx::query(
+        "UPDATE session_headers SET visibility=$2 WHERE project_id='one' AND session_id=$1",
+    )
+    .bind(&sid)
+    .bind(agistack_storage_migrations::encode(&private.visibility))
+    .execute(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(docs.read(key.clone()).await, Err(Error::NotFound));
+    assert_eq!(other.read(private.clone()).await, Err(Error::NotFound));
+    assert_eq!(docs.read(private.clone()).await.unwrap(), initial);
+    let mut stranger = private.clone();
+    stranger.visibility = SessionVisibility::PluginPrivate {
+        plugin_id: "example.bridge".into(),
+        user_id: "stranger".into(),
+    };
+    assert_eq!(docs.read(stranger.clone()).await, Err(Error::NotFound));
+    assert_eq!(
+        docs.compare_exchange(stranger, change(&initial, "red", Some(true)))
+            .await,
+        Err(Error::NotFound)
+    );
     sqlx::query(
         "UPDATE session_headers SET visibility='' WHERE project_id='one' AND session_id=$1",
     )
@@ -61,6 +91,7 @@ async fn signed_session_documents_are_atomic_and_project_bound() {
     .execute(db.pool())
     .await
     .unwrap();
+    assert_eq!(docs.read(private).await, Err(Error::NotFound));
     let mut foreign = key.clone();
     foreign.tenant = Some("other".into());
     assert_eq!(docs.read(foreign.clone()).await, Err(Error::Forbidden));

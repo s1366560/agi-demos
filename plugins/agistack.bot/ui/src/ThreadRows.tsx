@@ -90,7 +90,7 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
     event.payload.progress_code === 'acp_steer_unsupported'
     ? copy('该 ACP 执行者不支持中途追加，主持 Bot 会在验收时纳入补充要求。', raw)
     : raw;
-  const replyButton = task && task.state !== 'unknown' && task.state !== 'cancelling' &&
+  const replyButton = task && task.state !== 'unknown' && task.state !== 'cancelling' && !task.blocked_tool && !task.workspace_choices?.length &&
     <button className="btn ghost icon-only sm bot-reply-action" onClick={() => reply(task)}
     title={answer} aria-label={answer}><Reply size={14} /></button>;
   if (event.from === 'user' && event.type === 'message.send') {
@@ -123,7 +123,7 @@ export function ThreadRow({ event, task, bots, reply, exchange, controls }: Prop
       {replyButton}
     </div>
     {cancelling ? <span>{copy('已请求取消，等待确认。', 'Cancellation requested. Awaiting confirmation.')}</span>
-      : event.type === 'task.input_required' && (task?.budget_block || task?.pending_control) ? null
+      : event.type === 'task.input_required' && (task?.budget_block || task?.pending_control || task?.blocked_tool || task?.workspace_choices?.length) ? null
       : event.type === 'task.failed' && task?.failure ? <FailureNotice compact failure={task.failure} fallback={text || copy(zh,en)} />
       : <MarkdownBody text={text || copy(zh, en)} allowImages={false} />}
     {controls}

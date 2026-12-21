@@ -1,5 +1,6 @@
 //! Independent, protocol-driven Bot coordinator. No Agent session dependencies.
 mod acp;
+mod autonomy;
 mod changes;
 mod context;
 mod controls;
@@ -28,6 +29,7 @@ mod steering;
 mod store;
 mod templates;
 mod worker;
+mod workspace;
 use agistack_bot_protocol::*;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -147,6 +149,8 @@ pub struct Runtime {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Account {
+    #[serde(default)]
+    policy_version: u32,
     seq: i64,
     bots: BTreeMap<String, BotDefinition>,
     // Only the trusted provider can mint tool bindings. Never accept them in BotDefinition.
@@ -167,6 +171,8 @@ struct Account {
     additions: Vec<store::Entry>,
     receipts: BTreeMap<String, (String, BotReceipt)>,
     read: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    activity_reads: BTreeMap<String, i64>,
     #[serde(default)]
     unread: Option<store::Unread>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -221,6 +227,10 @@ struct Job {
     #[serde(default)]
     once_workspace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_scope: Option<workspace::Candidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspace_offers: Vec<workspace::Candidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_steer: Option<AgentSteer>,
@@ -242,10 +252,16 @@ struct Job {
     answer: Option<String>,
     #[serde(default)]
     observations: BTreeMap<String, Value>,
+    /// A policy denial pauses in Idle, including for pre-upgrade workers.
+    /// Only the journal retains the exact undispatched proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocked_call: Option<Value>,
     /// Pinned at receipt. Old v1 jobs have no snapshot and can only use the
     /// current grant bindings while their definition version still matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_bindings: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    workspace_pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -338,6 +354,7 @@ impl Runtime {
             });
         }
         let mut snap = BotSnapshot {
+            activity_reads: Some(a.activity_reads),
             has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
@@ -490,6 +507,7 @@ impl Account {
         self.event(j, kind, text, &target, &recipient)
     }
     fn save(&mut self, mut j: Job) {
+        self.activity_reads.remove(&j.task.task_id);
         j.project_retry();
         j.task.once_workspace = j.once_workspace.then_some(true);
         self.project_reviews(&mut j);
@@ -512,9 +530,17 @@ impl Account {
 }
 impl Job {
     fn set(&mut self, s: BotState, phase: Phase) {
+        if self.task.blocked_tool.take().is_some() {
+            self.blocked_call = None;
+            if !matches!(s, BotState::Unknown | BotState::Failed) {
+                self.task.failure = None;
+            }
+        }
         self.task.state = s;
         self.context.question = None;
         if s != BotState::WaitingInput {
+            self.workspace_offers.clear();
+            self.task.workspace_choices = None;
             self.task.budget_block = None;
             self.task.pending_control = None;
             self.task.related_candidates = None;
@@ -593,6 +619,8 @@ impl Job {
             offered_revisions: BTreeMap::new(),
             pending_supplement: false,
             once_workspace: false,
+            workspace_scope: None,
+            workspace_offers: Vec::new(),
             agent_run_id: None,
             pending_steer: None,
             parent_revision: None,
@@ -604,7 +632,9 @@ impl Job {
             last_message_id: None,
             answer: None,
             observations: BTreeMap::new(),
+            blocked_call: None,
             approval_bindings: None,
+            workspace_pinned: false,
             baseline: None,
             acp_selection: None,
             coordinator_inbox: vec![],

@@ -129,7 +129,7 @@ impl HarnessRuntime {
         if let Some(guard) = &turn_lease {
             guard.cancel_on_loss(cancel);
         }
-        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = async {
+        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = crate::event_bridge::with_turn_visibility(header.as_ref(), async {
         let selected = self.turn_model()?;
         let model_binding = operation.as_ref().and_then(|_|selected.supervision_target()).map(|t|t.binding);
         if let Some(i) = resume.as_ref().and_then(|cp| cp.intervention.as_ref()) {
@@ -137,13 +137,14 @@ impl HarnessRuntime {
                 return Err(CoreError::Storage("supervision target changed".into()));
             }
         }
-            let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
+        let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let preset = preset_id
+        let mut preset = preset_id
             .and_then(|id| self.presets().get(id))
             .or_else(|| self.presets().get(&self.config.default_preset_id))
             .cloned()
             .unwrap_or_else(AgentPreset::fallback_default);
+        preset.can_spawn &= !workspace_binding.is_some_and(|b| b.is_no_workspace());
         let effective_max_spawn_depth = preset.max_spawn_depth.min(self.config.max_subagent_depth);
         if let Ok(mut policy) = slot.active_spawn_policy.lock() {
             *policy = Some(ActiveSpawnPolicy {
@@ -565,7 +566,7 @@ impl HarnessRuntime {
 
         requeue_guard.disarm();
         Ok((turn_res, post_turn_next_step))
-        }
+        })
         .await;
         if let Some(guard) = turn_lease {
             guard.release().await;
