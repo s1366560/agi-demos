@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.subagent-team"
 name = "Subagent & Team Task Board"
-version = "0.3.5"
+version = "0.3.6"
 description = "Delegate work to subagents, follow child sessions and coordinate tasks on a shared team board."
 category = "collaboration"
 keywords = ["subagent", "team", "tasks", "orchestration"]
