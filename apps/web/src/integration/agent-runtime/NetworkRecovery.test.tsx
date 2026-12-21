@@ -66,7 +66,45 @@ describe('Agent network failure recovery', () => {
     expect(screen.getByText('partial output')).toBeInTheDocument();
     expect(screen.queryByText('private trace')).toBeNull();
     expect(screen.getByText(/Tool outcome unconfirmed/)).toBeInTheDocument();
-    expect(document.querySelector('.turn-retry-inline-btn')).toBeNull();
+    expect(screen.queryByRole('button', {name: /Retry|Regenerate|Continue answer/})).toBeNull();
+  });
+
+  it('summarizes an unknown result once after the process and focuses only the matching step', () => {
+    const calls = [1, 2].flatMap(step => [
+      event(2 * step + 1, { type: 'tool_call', data: {
+        turn: 1, step, call_id: 'reused', name: 'bash', raw_arguments: '{}',
+      } }),
+      event(2 * step + 2, { type: 'tool_result', data: {
+        turn: 1, step, call_id: 'reused', is_error: true, content: [{ kind: 'text', text: 'output ' + step }],
+        error: { name: 'bash', code: 'EXECUTION_FAILED', effect: 'unknown' },
+      } }),
+    ]);
+    const [turn] = assembleTimeline([start, input, ...calls, { ...end, seq: 7 }]);
+    render(<TimelineTurnView turn={turn} isLatestTurn={false} onRetry={vi.fn()} onOpenModelsSettings={vi.fn()}
+      toolReview={<button type="button">Review evidence</button>}
+      reviewTarget={{callId:'reused',step:2,seq:6,token:'jump'}} />);
+    const result = screen.getByTestId('turn-error-7');
+    expect(result).toHaveTextContent('Tool outcome unconfirmed');
+    expect(result).toHaveTextContent('Review evidence');
+    expect(screen.queryByTestId('turn-fold-1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry|Model settings|Continue answer/ })).toBeNull();
+    const rows = screen.getAllByTestId('timeline-tool-reused');
+    expect(rows[0].querySelector('[role=button]')).toHaveAttribute('aria-expanded', 'false');
+    expect(rows[1].querySelector('[role=button]')).toHaveAttribute('aria-expanded', 'true');
+    expect(rows[1].querySelector('[role=button]')).toHaveFocus();
+    expect(rows[1].compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('offers model settings only for a structured model configuration failure', () => {
+    const auth = event(4, { type: 'assistant_attempt', data: {
+      turn: 1, step: 1, stream: [], failure: { code: 'AUTH_ERROR', domain: 'model', severity: 'error',
+        effect: 'none', diagnostic_id: 'config', actions: ['open_settings'] },
+    } });
+    const [turn] = assembleTimeline([start, input, auth, end]);
+    const onSettings = vi.fn();
+    render(<TimelineTurnView turn={turn} isLatestTurn onOpenModelsSettings={onSettings} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Model settings' }));
+    expect(onSettings).toHaveBeenCalledWith();
   });
 
   it('offers a separate reviewable continuation for the latest interrupted text without repeating tools', () => {
@@ -131,8 +169,8 @@ describe('Agent network failure recovery', () => {
     const [turn] = assembleTimeline([start, input, attempt, next, { ...end, text: failure }]);
     render(<TimelineTurnView turn={turn} isLatestTurn onOpenModelsSettings={onSettings} />);
     expect(screen.queryByTestId('open-network-settings')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Model settings' }));
-    expect(onSettings).toHaveBeenCalledWith();
+    expect(screen.queryByRole('button', { name: 'Model settings' })).toBeNull();
+    expect(onSettings).not.toHaveBeenCalled();
     const otherEnd = event(8, { type: 'turn_end', data: { turn: 2, reason: 'error' } });
     const [other] = assembleTimeline([start, input, attempt, otherEnd]).slice(-1);
     expect(other.items.find(i => i.kind === 'turn_error')?.networkError).toBeUndefined();

@@ -188,6 +188,31 @@ impl PluginManager {
         scan: bool,
     ) -> Result<(ProfileLock, tokio::sync::MutexGuard<'_, ()>), String> {
         let local = self.config_serial.lock().await;
+        let file = self.exclusive_profile(scan).await?;
+        Ok((file, local))
+    }
+
+    /// Reading the published pair can overlap a document commit. If recovery
+    /// can modify the profile, release the shared lock before taking the same
+    /// exclusive path as a lifecycle change, keeping the local mutex throughout.
+    pub(crate) async fn lock_release_read(
+        &self,
+    ) -> Result<(ProfileLock, tokio::sync::MutexGuard<'_, ()>), String> {
+        let local = self.config_serial.lock().await;
+        if let Some(profile) = self.shared_profile()? {
+            if !self
+                .policy_marker()
+                .try_exists()
+                .map_err(|_| RECOVERY_PENDING)?
+            {
+                return Ok((profile, local));
+            }
+        }
+        let file = self.exclusive_profile(false).await?;
+        Ok((file, local))
+    }
+
+    async fn exclusive_profile(&self, scan: bool) -> Result<ProfileLock, String> {
         let file = lock_file(&self.patch_path)?;
         // Resolve installed templates before validating a profile with extra rows.
         if scan {
@@ -196,7 +221,7 @@ impl PluginManager {
         self.check_profile_snapshot()?;
         self.recover_policy_change().await?;
         self.recover_row_removal().await?;
-        Ok((file, local))
+        Ok(file)
     }
 
     fn check_profile_snapshot(&self) -> Result<(), String> {

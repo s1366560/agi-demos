@@ -12,6 +12,8 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 
 import { WorkspaceFoldersTray } from '../folders';
+import { useWorkspaceHealth, WorkspaceSidebarIssue } from '../WorkspaceHealth';
+import { useFeedbackCopy } from '../feedback';
 import { WorkspaceEditor } from './WorkspaceEditor';
 import { WorkspaceToolbar } from './WorkspaceToolbar';
 import { commitWorkspaceSelection } from '../selection';
@@ -51,6 +53,10 @@ export function WorkspaceTreeSidebar({
   const { t, formatRelativeTime } = useI18n();
 
   const { files: workspaceClient, pickWorkspace, pickWorkspaceFolders, openFolder } = useWorkspacePorts();
+  const health = useWorkspaceHealth();
+  const copy = useFeedbackCopy();
+  const [localError, setLocalError] = useState('');
+  const [searchError, setSearchError] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchHitDto[]>([]);
   const [groupMode, setGroupMode] = useState<'workspace' | 'flat'>('workspace');
@@ -72,6 +78,7 @@ export function WorkspaceTreeSidebar({
   );
 
   useEffect(() => {
+    setSearchError(false);
     const q = searchQuery.trim();
     if (!q) {
       setSearchHits([]);
@@ -82,7 +89,7 @@ export function WorkspaceTreeSidebar({
     const timer = setTimeout(() => {
       void search(q)
         .then(rows => { if (current) setSearchHits(rows); })
-        .catch(() => { if (current) setSearchHits([]); });
+        .catch(() => { if (current) setSearchError(true); });
     }, 180);
     return () => { current = false; clearTimeout(timer); };
   }, [search, searchQuery]);
@@ -197,6 +204,7 @@ export function WorkspaceTreeSidebar({
   }, [normalizedWs, normalizedSessions, searchQuery, matches, t]);
 
   const handleWorkspaceSwitched = (res: SwitchWorkspaceResponse): void => {
+    setLocalError('');
     setWorkspaceInfo(workspaceInfoFromSwitch(res));
     setGroupMode('workspace');
     setSearchQuery('');
@@ -207,24 +215,31 @@ export function WorkspaceTreeSidebar({
       setBrowsing(true);
       return;
     }
+    let choosing = true;
     try {
       const paths = pickWorkspaceFolders ? await pickWorkspaceFolders() : [await pickWorkspace?.() ?? ''];
+      choosing = false;
       const selection = await commitWorkspaceSelection(workspaceClient, paths, {
         mode: 'workspace', revision: normalizedWs?.revision,
       });
       if (selection?.switched) handleWorkspaceSwitched(selection.switched);
-    } catch (err) {
-      host.onNotify(String(err));
+    } catch {
+      if (choosing) setLocalError(copy.folder);
+      else if (health) health.notify();
+      else setLocalError(copy.check);
     }
   };
 
-  const handleSelectWorkspace = async (root: string): Promise<void> => {
-    if (!root || root === '__ungrouped__' || root === normalizedWs?.current_root) return;
+  const handleSelectWorkspace = async (root: string): Promise<boolean> => {
+    if (!root || root === '__ungrouped__' || root === normalizedWs?.current_root) return false;
     try {
       const res = await workspaceClient.switchWorkspace({ path: root });
       handleWorkspaceSwitched(res);
-    } catch (err) {
-      host.onNotify(String(err));
+      return true;
+    } catch {
+      if (health) health.notify();
+      else setLocalError(copy.check);
+      return false;
     }
   };
 
@@ -236,11 +251,11 @@ export function WorkspaceTreeSidebar({
     if (binding) {
       const target = binding.folders.find(item => item.source_root === folder.path);
       if (target) openFolder(activeSessionId!, target.path, t('rightbar.tab.files'));
-      else host.onNotify(t('rightbar.files.unmounted'));
+      else setLocalError(t('rightbar.files.unmounted'));
       return;
     }
     if (workspaceRoot !== normalizedWs?.current_root) {
-      await handleSelectWorkspace(workspaceRoot);
+      if (!await handleSelectWorkspace(workspaceRoot)) return;
     }
     const sessionKey = activeSessionId ?? 'default';
     openFolder(sessionKey, folder.path, t('rightbar.tab.files'));
@@ -302,6 +317,11 @@ export function WorkspaceTreeSidebar({
         onBrowse={pickWorkspace || pickWorkspaceFolders ? () => setBrowsing(true) : undefined}
       />
 
+      <WorkspaceSidebarIssue />
+      {localError && <div className="ws-inline-issue" role="alert">{localError}
+        <button type="button" className="btn sm" onClick={()=>setLocalError('')}>{copy.close}</button>
+      </div>}
+      {searchError && <div className="ws-inline-issue" role="alert">{copy.sessions}</div>}
       <div className="ws-tree-scroll">
         {groupMode === 'flat' ? (
           normalizedSessions.length === 0 ? (
@@ -436,7 +456,6 @@ export function WorkspaceTreeSidebar({
             recentWorkspaces={normalizedWs?.recent_workspaces ?? []}
             onClose={() => setBrowsing(false)}
             onSwitched={handleWorkspaceSwitched}
-            onNotify={host.onNotify}
           />
         </Suspense>
       )}

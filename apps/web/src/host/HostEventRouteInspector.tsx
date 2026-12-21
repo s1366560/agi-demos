@@ -1,5 +1,8 @@
+import { useI18n } from '@/i18n/localeRuntime';
+import { InlineIssues } from './notifications/InlineIssues';
+import { usePanel } from './notifications/panels';
 import type { Access } from './settings/catalog';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pause, Play, Radio, RefreshCw, Route, Send } from 'lucide-react';
 
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
@@ -23,27 +26,35 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [pubTopic, setPubTopic] = useState('custom.ping');
   const [pubPayload, setPubPayload] = useState('{"hello":"world"}');
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const {t} = useI18n();
+  const [delivered, setDelivered] = useState<number>();
+  const [invalid, setInvalid] = useState(false);
+  const request = useRef(0);
+  useEffect(() => {
+    if (delivered == null) return;
+    const timer = setTimeout(() => setDelivered(undefined), 3200);
+    return () => clearTimeout(timer);
+  }, [delivered]);
+  const panel = usePanel('settings:inspector');
 
   const loadAll = useCallback(async () => {
-    try {
-      setError(null);
-      const [r, c, l] = await Promise.all([
-        !access.can_inspect_routes ? [] : hostApiClient.listRegisteredRoutes().catch(() => [] as RegisteredRouteDto[]),
-        !access.can_inspect_events ? [] : hostApiClient.listEventCatalog().catch(() => [] as EventCatalogDto[]),
-        !access.can_inspect_events ? [] : hostApiClient.listEventAudit(100).catch(() => [] as EventAuditDto[]),
-      ]);
-      setRoutes(r);
-      setCatalog(c);
-      setLog(l);
-    } catch (err) {
-      setError(String(err));
-    }
-  }, [access]);
+    const id = ++request.current;
+    const results = await Promise.allSettled([
+      !access.can_inspect_routes ? [] : hostApiClient.listRegisteredRoutes(),
+      !access.can_inspect_events ? [] : hostApiClient.listEventCatalog(),
+      !access.can_inspect_events ? [] : hostApiClient.listEventAudit(100),
+    ]);
+    if (id !== request.current) return;
+    if (results.some(r => r.status === 'rejected')) panel.report('read','notice.eventRead');
+    else panel.resolve('read');
+    setRoutes(results[0].status === 'fulfilled' ? results[0].value : []);
+    setCatalog(results[1].status === 'fulfilled' ? results[1].value : []);
+    setLog(results[2].status === 'fulfilled' ? results[2].value : []);
+  }, [access, panel]);
 
   useEffect(() => {
     void loadAll();
+    return () => { request.current++; };
   }, [loadAll]);
 
   useEffect(() => {
@@ -55,14 +66,22 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
 
   const handlePublish = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
+    setDelivered(undefined);
+    let payload: Record<string, unknown>;
     try {
-      setError(null);
-      const parsed = JSON.parse(pubPayload) as Record<string, unknown>;
-      const res = await hostApiClient.publishEvent({ topic: pubTopic.trim(), payload: parsed });
-      setNotice(`Published '${res.topic}' (delivered to ${res.delivered} subscriber(s))`);
+      payload = JSON.parse(pubPayload);
+      if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new TypeError();
+    } catch {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    try {
+      const res = await hostApiClient.publishEvent({ topic: pubTopic.trim(), payload });
+      setDelivered(res.delivered);
       await loadAll();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      panel.report('publish','notice.checkPublish');
     }
   };
 
@@ -125,8 +144,9 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
         </button>}
       </div>
 
-      {error && <div className="pill err">{error}</div>}
-      {notice && <div className="pill ok">{notice}</div>}
+      <InlineIssues panel={panel} reload={() => void loadAll()} />
+      {delivered != null && <div className="host-issue" role="status">{t('notice.published',{count:delivered})}</div>}
+      {invalid && <div className="host-issue" role="alert">{t('settings.invalidJson')}</div>}
 
       {access.can_publish_events && <form
         className="card"
@@ -146,7 +166,8 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
           className="text-input mono"
           style={{ flex: 1, minWidth: 220 }}
           value={pubPayload}
-          onChange={(e) => setPubPayload(e.target.value)}
+          aria-invalid={invalid}
+          onChange={(e) => { setPubPayload(e.target.value); setInvalid(false); }}
         />
         <button type="submit" className="btn primary sm">
           <Send size={12} />
@@ -250,7 +271,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
                 #{e.seq} [{e.source_plugin}] {e.topic} ({e.kind}) -&gt; {e.delivered_count}
               </span>
               <span className={e.error ? 'pill err' : 'pill ok'}>
-                {e.error ? e.error : e.tenant_id}
+                {e.error ? t('notice.deliveryFailed') : e.tenant_id}
               </span>
             </div>
           ))}

@@ -22,6 +22,8 @@ export interface RightbarOpen {
 }
 
 export interface RightbarTabProps {
+  /** Focus only the panel that owns these props. */
+  focus?: () => void;
   id: string;
   params?: Record<string, unknown>;
   revision: number;
@@ -55,8 +57,8 @@ export interface RightbarLayoutProps {
   persisted?: {
     preferences: string | null;
     layout: string | null;
-    savePreferences(json: string): void;
-    saveLayout(json: string): void;
+    savePreferences(json: string): void | Promise<boolean | void>;
+    saveLayout(json: string): void | Promise<boolean | void>;
   };
   /** True when the shell cannot fit a panel beside the main view. */
   compact?: boolean;

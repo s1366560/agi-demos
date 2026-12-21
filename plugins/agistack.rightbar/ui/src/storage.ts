@@ -1,4 +1,4 @@
-import type { RightbarLocation } from '@agistack/plugin-ui-sdk';
+import type { RightbarLayoutProps, RightbarLocation } from '@agistack/plugin-ui-sdk';
 import { clamp, emptyPanel, guideId, reconcile, type Layout, type Region, type Tab } from './layout';
 
 export interface Preferences {
@@ -16,13 +16,15 @@ function read(name: string, saved?: string | null) {
   catch { return null; }
 }
 
-function write(name: string, value: unknown, save?: (json: string) => void) {
+type Save = NonNullable<RightbarLayoutProps['persisted']>['saveLayout'];
+
+async function write(name: string, value: unknown, save?: Save) {
   try {
     const json = JSON.stringify(value);
-    if (save) save(json);
-    else localStorage.setItem(name, json);
-  }
-  catch { /* Keep the live layout usable when storage is unavailable. */ }
+    if (save) return (await save(json)) !== false;
+    localStorage.setItem(name, json);
+    return true;
+  } catch { return false; }
 }
 
 const text = (value: unknown) => typeof value === 'string' && value.length <= 8192 ? value : undefined;
@@ -36,8 +38,8 @@ export function loadPreferences(identity: string, saved?: string | null): Prefer
   return { rows: Math.round(numeric(raw?.rows, defaults.rows, 1, 12)), order: ids(raw?.order), hidden: ids(raw?.hidden) };
 }
 
-export function savePreferences(identity: string, prefs: Preferences, save?: (json: string) => void) {
-  write(key(identity), prefs, save);
+export function savePreferences(identity: string, prefs: Preferences, save?: Save) {
+  return write(key(identity), prefs, save);
 }
 
 // Navigation is intentionally narrow. Arbitrary plugin props, titles, editor
@@ -104,9 +106,9 @@ export function loadLayout(identity: string, session: string | null, saved?: str
   };
 }
 
-export function storeLayout(identity: string, session: string | null, state: Layout, save?: (json: string) => void) {
+export function storeLayout(identity: string, session: string | null, state: Layout, save?: Save) {
   const { right, bottom, recent, width, height } = state;
   const tabs = state.tabs.map(({ id, entryId, location, params, contentId, bounds, pinned }) =>
     ({ id, entryId, location, params: navigation(params), contentId: text(contentId), bounds, pinned }));
-  write(key(identity, session), { right, bottom, recent, width, height, tabs }, save);
+  return write(key(identity, session), { right, bottom, recent, width, height, tabs }, save);
 }

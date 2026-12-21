@@ -151,6 +151,40 @@ impl WorkflowService {
         load(&guard, id, receipt)
     }
 
+    pub(crate) async fn attention(
+        &self,
+        sid: &str,
+        roots: &[PathBuf],
+        identity: RunIdentity<'_>,
+    ) -> CoreResult<Vec<agistack_workflows_contracts::WorkflowIssueDto>> {
+        let scope = Scope {
+            sid,
+            roots,
+            identity,
+            session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
+        };
+        let runs = if let Some(writer) = &self.writer {
+            writer.recent(sid).await?
+        } else {
+            let guard = self.inner.read().map_err(|_| stale())?;
+            match &guard.persistence {
+                Some(store) => store.load_workflow_runs(200)?,
+                None => guard.runs.clone(),
+            }
+        };
+        Ok(runs
+            .into_iter()
+            .filter(|run| {
+                matches!(run.status.as_str(), "failed" | "interrupted" | RESUME)
+                    && scope.verify(run, &run.run_id).is_ok()
+            })
+            .map(|run| agistack_workflows_contracts::WorkflowIssueDto {
+                run_id: run.run_id,
+                status: run.status,
+            })
+            .collect())
+    }
+
     pub(crate) fn inspect(
         &self,
         sid: &str,

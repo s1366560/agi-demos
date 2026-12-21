@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type DragEvent } from 'react';
+import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from 'react';
 
 import { HostCanvasRenderer, type HostCanvasRendererProps } from '@/host/HostCanvasRenderer';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
@@ -16,7 +16,9 @@ function isolateDrag(event: DragEvent<HTMLDialogElement>): void {
 }
 
 /** Keep the original canvas mounted so its editor, attachments and scroll position survive. */
-export function StandaloneView(props: HostCanvasRendererProps & { activePluginView: UiAssemblyViewDto }) {
+export function StandaloneView(props: HostCanvasRendererProps & {
+  activePluginView: UiAssemblyViewDto; identity?: ReactNode; feedback?: ReactNode; blocked?: ReactNode;
+}) {
   const { activePluginView: view, hostContext: host } = props;
   const container = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -44,7 +46,9 @@ export function StandaloneView(props: HostCanvasRendererProps & { activePluginVi
         host.onCloseView?.();
       }}
     >
-      <HostCanvasRenderer {...props} />
+      {props.identity}
+      {props.blocked ?? <HostCanvasRenderer {...props} />}
+      {props.feedback}
     </dialog>
   );
 }

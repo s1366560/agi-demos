@@ -74,7 +74,7 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
     assert_eq!(previous.routes, current.routes);
     kernel.preflight_guest_service(&previous).unwrap();
     previous.runtime.parallel = true;
-    for version in ["0.3.0", "0.3.1", "0.3.2"] {
+    for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"] {
         previous.version = version.into();
         kernel.preflight_guest_service(&previous).unwrap();
     }

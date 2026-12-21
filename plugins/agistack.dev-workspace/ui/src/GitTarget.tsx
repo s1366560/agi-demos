@@ -1,3 +1,4 @@
+import { useFeedbackCopy } from './feedback';
 import { useEffect, useState } from 'react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { GitOptionsDto } from '@agistack/dev-workspace-contracts/generated/GitOptionsDto';
@@ -12,22 +13,26 @@ export function GitTarget({ draft, folder, onChange, search }: {
   onChange(folder: DraftFolder): void;
 }) {
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
   const { files: { routes } } = useWorkspacePorts();
   const [options, setOptions] = useState<GitOptionsDto>();
-  const [error, setError] = useState('');
+  const [error, setError] = useState(false);
+  const [attempt, retry] = useState(0);
   const { source_root: root, branch, mode, base_ref } = folder;
   const name = folderBasename(root);
   useEffect(() => {
     let current = true;
     setOptions(undefined);
-    setError('');
+    setError(false);
     void gitOptions(routes, draft, root).then(next => {
       if (current) setOptions(next);
-    }).catch(e => { if (current) setError(String(e)); });
+    }).catch(() => { if (current) setError(true); });
     return () => { current = false; };
-  }, [routes, draft.workspace_id, draft.revision, root]);
+  }, [routes, draft.workspace_id, draft.revision, root, attempt]);
 
-  if (error) return <span role="alert">{error}</span>;
+  if (error) return <span role="alert">{copy.git}{' '}
+    <button type="button" className="btn sm" onClick={() => retry(n => n + 1)}>{copy.retry}</button>
+  </span>;
   if (!options) return <span>{t('common.loading')}</span>;
   const trees = options.worktrees.filter(w => !w.bare);
   const branchChoice = mode === 'new' ? 'new' : mode === 'remote' ? base_ref :

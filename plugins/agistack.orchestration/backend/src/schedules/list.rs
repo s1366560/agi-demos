@@ -17,19 +17,21 @@ pub(crate) async fn handle_list_schedules(
         Err(e) => return e,
     };
     let caller = &req.principal;
-    let legacy = req.query_param("unconfirmed") == Some("1");
-    if legacy || req.query_param("review") == Some("1") {
-        // The legacy SQLite notice list is an administrator-only view. A
-        // review reads only the caller's bound occurrences, never that list.
-        return super::delivery::unconfirmed(
-            &schedules,
-            &owners,
-            &host,
-            caller,
-            journal.as_ref(),
-            !legacy,
-        )
-        .await;
+    // Never use review=1 to widen access to the legacy administrator list.
+    let view = if req.query_param("unconfirmed") == Some("1") {
+        Some(if req.query_param("view") == Some("attention") {
+            delivery::ReadView::Attention
+        } else {
+            delivery::ReadView::Legacy
+        })
+    } else if req.query_param("review") == Some("1") {
+        Some(delivery::ReadView::Review)
+    } else {
+        None
+    };
+    if let Some(view) = view {
+        return delivery::unconfirmed(&schedules, &owners, &host, caller, journal.as_ref(), view)
+            .await;
     }
     let admin = caller.is_platform_superadmin();
     let tenant = normalize_tenant_id(&caller.tenant_id);

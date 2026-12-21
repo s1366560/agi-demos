@@ -5,14 +5,18 @@ import type { WorkspaceInfoDto } from '@agistack/dev-workspace-contracts/generat
 
 interface WorkspaceState {
   epoch: number;
+  unavailable: boolean;
+  check: boolean;
+  setCheck: (check: boolean) => void;
   retire: () => void;
   workspaceInfo: WorkspaceInfoDto | null;
   setWorkspaceInfo: (info: WorkspaceInfoDto | null) => void;
 }
 
 export const createWorkspaceStore = () => create<WorkspaceState>((set) => ({
-  epoch: 0,
-  retire: () => set((s) => ({ epoch: s.epoch + 1, workspaceInfo: null })),
+  epoch: 0, unavailable:false, check:false,
+  setCheck: check => set({check}),
+  retire: () => set((s) => ({ epoch: s.epoch + 1, workspaceInfo: null, unavailable:false, check:false })),
   workspaceInfo: null,
   setWorkspaceInfo: (next) =>
     set((current) => {
@@ -20,7 +24,7 @@ export const createWorkspaceStore = () => create<WorkspaceState>((set) => ({
       if (next && revision != null && (next.revision == null || next.revision < revision)) {
         return current;
       }
-      return { workspaceInfo: next ? normalizeWorkspaceInfo(next) : null };
+      return { unavailable: !next, workspaceInfo: next ? normalizeWorkspaceInfo(next) : null };
     }),
 }));
 

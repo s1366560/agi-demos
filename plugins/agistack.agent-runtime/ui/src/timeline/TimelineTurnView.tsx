@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Bot,
   Brain,
   Check,
@@ -30,6 +29,7 @@ import {
 } from './MessagePrimitives';
 import { extractPartialField } from './partialJson';
 import { DisclosureRow, SpecializedToolRow } from './ToolViews';
+import { TurnReviewFocus, useReviewFocus, type ReviewTarget } from './reviewFocus';
 import { TurnErrorNotice } from './TurnErrorNotice';
 
 import type { LlmNetworkErrorDto } from '@agistack/plugin-contracts/generated/LlmNetworkErrorDto';
@@ -48,6 +48,9 @@ import type {
 export interface TimelineTurnViewProps {
   turn: TimelineTurn;
   toolReview?: React.ReactNode;
+  reviewTarget?: ReviewTarget;
+  reviewPending?: boolean;
+  progress?: React.ReactNode;
   isLatestTurn: boolean;
   attachmentMetaById?: ReadonlyMap<string, AttachmentMetaDto>;
   onOpenFile?: (path: string, line?: number) => void;
@@ -297,6 +300,11 @@ function ProcessGroupRow({
   const userToggledRef = useRef(false);
   const skippedCount = group.tools.filter(tool => tool.status === 'skipped').length;
   const [open, setOpen] = useState(flatUncapped || group.running || skippedCount > 0);
+  const focus = useReviewFocus();
+  const token = focus?.selected && group.tools.includes(focus.selected) ? focus.token : undefined;
+  useLayoutEffect(() => {
+    if (token) setOpen(true);
+  }, [token]);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
@@ -373,7 +381,7 @@ function ProcessGroupRow({
       }
       return (
         <SpecializedToolRow
-          key={entry.item.callId}
+          key={JSON.stringify([entry.item.callId, entry.item.step, entry.item.resultSeq])}
           tool={entry.item}
           onOpenFile={onOpenFile}
           onOpenChanges={onOpenChanges}
@@ -419,6 +427,9 @@ function ProcessGroupRow({
 function TimelineTurnViewImpl({
   turn,
   toolReview,
+  reviewTarget,
+  reviewPending,
+  progress,
   isLatestTurn,
   attachmentMetaById,
   onOpenFile,
@@ -428,12 +439,14 @@ function TimelineTurnViewImpl({
   onOpenModelsSettings,
   onEditPrompt,
 }: TimelineTurnViewProps): React.JSX.Element {
-  const { t, formatDuration, locale } = useI18n();
+  const { t, formatDuration } = useI18n();
   const { timelineDensity, autoCollapseTurns, collapseTiming, foldedReplies } = useTimelinePreferences();
 
   const hasProcess = turn.items.some((it) => it.kind === 'process_group');
+  const terminal = [...turn.items].reverse().find(item => item.kind === 'turn_error' || item.kind === 'turn_max_tokens');
+  const hasNotice = Boolean(terminal || turn.uncertainTool);
   const isTurnFoldable =
-    hasProcess &&
+    hasProcess && !hasNotice &&
     turn.status === 'completed' &&
     !turn.hasHumanInterruption;
 
@@ -478,6 +491,7 @@ function TimelineTurnViewImpl({
   const chronologicalSegments = useMemo(() => {
     const segs: Array<{ foldable: boolean; items: TimelineBodyItem[] }> = [];
     for (const item of turn.items) {
+      if (item.kind === 'turn_error' || item.kind === 'turn_max_tokens') continue;
       const foldable = isItemFoldable(item);
       const prev = segs[segs.length - 1];
       if (prev && prev.foldable === foldable) {
@@ -488,6 +502,24 @@ function TimelineTurnViewImpl({
     }
     return segs;
   }, [foldedReplies, isTurnFoldable, turn.items]);
+
+  const notice = () => (
+    <TurnErrorNotice
+      item={terminal}
+      duration={formattedDuration}
+      latest={isLatestTurn}
+      lastReply={lastReplyText}
+      prompt={openingPrompt}
+      images={turn.userMessages.flatMap(message => message.images)}
+      hasToolCalls={turn.items.some(it => it.kind === 'process_group' && it.tools.length > 0)}
+      uncertain={turn.uncertainTool}
+      reviewPending={reviewPending}
+      toolReview={toolReview}
+      progress={progress}
+      onRetry={turn.uncertainTool ? undefined : onRetry}
+      onOpenModelsSettings={onOpenModelsSettings}
+    />
+  );
 
   const builtInBodyItem = (item: TimelineBodyItem): React.ReactNode => {
     switch (item.kind) {
@@ -509,7 +541,7 @@ function TimelineTurnViewImpl({
           >
             <MarkdownBody text={item.text} onOpenFile={onOpenFile} />
             {item.streaming && <span className="streaming-caret" aria-hidden="true" />}
-            {item.interrupted && (
+            {item.interrupted && !hasNotice && (
               <div className="assistant-interrupted-row">
                 <span className="stopped-inline-pill">{t('timeline.stoppedBadge')}</span>
               </div>
@@ -576,34 +608,8 @@ function TimelineTurnViewImpl({
           </div>
         );
       case 'turn_error':
-        return (
-          <TurnErrorNotice
-            latest={isLatestTurn}
-            key={item.id}
-            item={item}
-            prompt={openingPrompt}
-            images={turn.userMessages.flatMap((message) => message.images)}
-            hasToolCalls={turn.items.some((it) => it.kind === 'process_group' && it.tools.length > 0)}
-            onRetry={turn.uncertainTool ? undefined : onRetry}
-            onOpenModelsSettings={onOpenModelsSettings}
-          />
-        );
       case 'turn_max_tokens':
-        return (
-          <div
-            key={item.id}
-            className="turn-terminal-notice warn"
-            role="status"
-            data-testid={`turn-max-tokens-${item.seq}`}
-          >
-            <AlertTriangle size={14} className="turn-terminal-icon" />
-            <span className="turn-terminal-title">
-              {item.reason === 'max_steps'
-                ? t('timeline.maxStepsTitle')
-                : t('timeline.maxTokensTitle')}
-            </span>
-          </div>
-        );
+        return notice();
       case 'system':
         return (
           <div key={item.id} className="turn-system-note">
@@ -623,10 +629,10 @@ function TimelineTurnViewImpl({
 
   const showTurnProcessBar =
     hasProcess &&
-    !turn.items.some((item) => item.kind === 'turn_error' && item.networkError) &&
+    !hasNotice &&
     ((turn.status !== 'running' && turn.status !== 'awaiting_human') || !isLatestTurn);
 
-  const retryReply = !turn.uncertainTool && turn.status !== 'failed' && onRetry && openingPrompt
+  const retryReply = !hasNotice && turn.status !== 'failed' && onRetry && openingPrompt
     ? () => onRetry(openingPrompt)
     : undefined;
   const showAssistantActions =
@@ -664,14 +670,6 @@ function TimelineTurnViewImpl({
         </div>
       ))}
 
-      {turn.uncertainTool && (
-        <div className="turn-terminal-notice warn" role="status">
-          <AlertTriangle size={14} />
-          {locale === 'zh-CN' ? '工具执行结果待核实。请对照执行记录及实际文件或外部服务状态，避免重复操作。'
-            : 'Tool outcome unconfirmed. Check the execution record and the affected files or service before acting again.'}
-          {toolReview}
-        </div>
-      )}
       {showTurnProcessBar &&
         (isTurnFoldable ? (
           <button
@@ -717,19 +715,23 @@ function TimelineTurnViewImpl({
           </div>
         ))}
 
-      {chronologicalSegments.map((seg, segIdx) =>
-        seg.foldable ? (
-          <FoldableSegment
-            key={`fold-${segIdx}`}
-            folded={turnFolded}
-            onReveal={() => setTurnFolded(false)}
-          >
-            {seg.items.map(renderBodyItem)}
-          </FoldableSegment>
-        ) : (
-          <React.Fragment key={`vis-${segIdx}`}>{seg.items.map(renderBodyItem)}</React.Fragment>
-        ),
-      )}
+      <TurnReviewFocus turn={turn} target={reviewTarget}>
+        {chronologicalSegments.map((seg, segIdx) =>
+          seg.foldable ? (
+            <FoldableSegment
+              key={`fold-${segIdx}`}
+              folded={turnFolded}
+              onReveal={() => setTurnFolded(false)}
+            >
+              {seg.items.map(renderBodyItem)}
+            </FoldableSegment>
+          ) : (
+            <React.Fragment key={`vis-${segIdx}`}>{seg.items.map(renderBodyItem)}</React.Fragment>
+          ),
+        )}
+
+        {terminal ? renderBodyItem(terminal) : turn.uncertainTool ? notice() : progress}
+      </TurnReviewFocus>
 
       {(turn.modifiedFiles.length > 0 || showAssistantActions) && (
         <div className="turn-tail-bar">

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { usePanel } from '@/host/notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
 import { CheckCircle2, Download, Loader2, RefreshCw, XCircle } from 'lucide-react';
@@ -6,12 +7,16 @@ import { CheckCircle2, Download, Loader2, RefreshCw, XCircle } from 'lucide-reac
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 
 /** Provisioning may still be incomplete when the first plugin has already mounted. */
-export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas }: {
+export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, active = true }: {
+  active?: boolean;
   emptyCanvas?: boolean;
   manage: boolean;
   onRefresh: () => Promise<void>;
   onOpen: (tab: 'market' | 'custom') => void;
 }) {
+  const { t } = useI18n();
+  const visible = active || !!emptyCanvas;
+  const panel = usePanel('setup',visible);
   const [state, setState] = useState<BootstrapStateDto>();
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string>();
@@ -28,6 +33,8 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas }: {
         const next = await hostApiClient.getBootstrapStatus(controller.signal);
         if (controller.signal.aborted) return;
         setState(next);
+        if (next.status === 'failed') panel?.report('boot','notice.failedBoot');
+        else if (next.status !== 'running') panel?.resolve('boot');
         if (next.status === 'running') {
           polling = true;
           timer = window.setTimeout(check, 600);
@@ -41,7 +48,7 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas }: {
     }
     void check();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [attempt]);
+  }, [attempt,panel]);
 
   async function retry() {
     if (!manage || retrying || state?.status !== 'failed') return;
@@ -51,14 +58,14 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas }: {
       const next = await hostApiClient.retryBootstrap();
       setState(next);
       recheck(previous => previous + 1);
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(t('notice.checkTask'));
     } finally {
       setRetrying(false);
     }
   }
 
-  return state ? <FirstBootSetupOverlay bootstrap={state} retrying={retrying} manage={manage}
+  return state && visible ? <FirstBootSetupOverlay bootstrap={state} retrying={retrying} manage={manage}
     error={error} onRetry={retry} onOpenMarket={() => onOpen('market')} onOpenCustom={() => onOpen('custom')} /> : null;
 }
 
@@ -87,7 +94,7 @@ export function FirstBootSetupOverlay({
   const total = bootstrap.requested_plugins.length;
   const done = bootstrap.requested_plugins.filter(id => bootstrap.installed_plugins.includes(id)).length;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-  const failedEntries = Object.entries(bootstrap.failed_plugins);
+
 
   return (
     <div
@@ -152,7 +159,7 @@ export function FirstBootSetupOverlay({
             <span
               key={pid}
               className="badge"
-              title={err ?? pid}
+              title={err ? t('notice.pluginIssue') : pid}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
               {isInstalled ? (
@@ -169,16 +176,6 @@ export function FirstBootSetupOverlay({
           );
         })}
       </div>
-
-      {failedEntries.length > 0 && (
-        <div style={{ fontSize: 12, opacity: 0.85, marginBottom: 10 }}>
-          {failedEntries.map(([pid, msg]) => (
-            <div key={pid}>
-              <code>{pid}</code>: {msg}
-            </div>
-          ))}
-        </div>
-      )}
 
       {error && manage && <div role="alert">{error}</div>}
       {manage && bootstrap.status === 'failed' && (

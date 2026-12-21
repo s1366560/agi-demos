@@ -1,5 +1,7 @@
 import { StrictMode, useEffect } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { PanelFeedback } from './notifications/panels';
+import { NotificationStore } from './notifications/store';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { clientPluginRegistry, type PluginSettingsViewProps, type PluginUiSdk } from '@/host/PluginUiSdk';
@@ -92,4 +94,44 @@ describe('Settings plugin navigation', () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(onNavigateView).not.toHaveBeenCalled();
   });
+});
+
+it('keeps plugin-owned read and write failures separate across navigation and capability changes', () => {
+  const store = new NotificationStore();
+  const openSettings = vi.fn();
+  let report!: NonNullable<PluginSettingsViewProps['reportIssue']>;
+  vi.spyOn(clientPluginRegistry,'getSettingsView').mockReturnValue(({reportIssue})=>{
+    report = reportIssue!;
+    return null;
+  });
+  const sections=[example('first')];
+  function View({open, generation}:{open:boolean; generation:string}) {
+    return <PanelFeedback store={store} openSettings={openSettings} select={vi.fn()}
+      assembly={{settings_sections:sections,commands:[],views:[],active_plugins:['first'],slots:[],
+        plugin_generations:{first:generation}}}>
+      <SettingsModal open={open} initialCategory="models" sections={sections} principal={null}
+        onClose={vi.fn()} onNavigateView={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn()} />
+    </PanelFeedback>;
+  }
+  try {
+    const {rerender}=render(<View open generation="v1" />);
+    act(()=>{report('read',true);report('write',true);report('read',false);});
+    expect(store.read().current).toHaveLength(1);
+    expect(store.read().current[0].inline).toBe(true);
+    const stale=report;
+    rerender(<View open={false} generation="v1" />);
+    expect(store.read().current[0].inline).toBe(false);
+    const action=store.read().current[0].action!;
+    action.run();
+    expect(openSettings).toHaveBeenCalledWith('plugin',{viewId:'first:config',tab:''});
+    rerender(<View open generation="v1" />);
+    act(()=>stale('write',false));
+    expect(store.read().current).toHaveLength(1);
+    rerender(<View open generation="v2" />);
+    expect(store.read().current).toHaveLength(0);
+    action.run();
+    expect(openSettings).toHaveBeenCalledOnce();
+    act(()=>report('read',true));
+    expect(store.read().current).toHaveLength(1);
+  } finally { vi.restoreAllMocks(); }
 });

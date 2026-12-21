@@ -370,7 +370,8 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                 let h = api.clone();
                 let documents = documents.clone();
                 async move {
-                    if let Some(id) = req.query_param("run_id") {
+                    let id = req.query_param("run_id");
+                    if id.is_some() || req.query_param("view") == Some("attention") {
                         let Some(sid) = req.query_param("session_id") else {
                             return PluginHttpResponse::error(400, "session_id required");
                         };
@@ -396,11 +397,24 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             principal: req.principal.clone(),
                         };
                         let s = match exec
-                            .scoped_service(s, journal, durable, sid, Some(id), None)
+                            .scoped_service(s, journal, durable, sid, id, None)
                             .await
                         {
                             Ok(s) => s,
                             Err(resp) => return resp,
+                        };
+                        let Some(id) = id else {
+                            let issues = s.attention(sid, &roots, exec.identity()).await;
+                            if exec.verify_session(sid).await.is_err() {
+                                return PluginHttpResponse::error(409, "workflow session changed");
+                            }
+                            return match issues {
+                                Ok(items) => PluginHttpResponse::ok_json(&items)
+                                    .with_header("Cache-Control", "no-store"),
+                                Err(_) => {
+                                    PluginHttpResponse::error(503, "workflow storage unavailable")
+                                }
+                            };
                         };
                         return match s.inspect(sid, &roots, exec.identity(), id) {
                             Ok(result) => PluginHttpResponse::ok_json(&result)

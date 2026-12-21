@@ -1,0 +1,62 @@
+import { expect, it, vi } from 'vitest';
+import { PanelIssues } from './panels';
+import { NotificationStore } from './store';
+import { PluginTaskWatch } from './pluginTasks';
+
+const sample = {
+  id: 'one',
+  plugin_id: 'demo',
+  kind: 'install',
+  status: 'running',
+  created_at_ms: 1,
+  spec: '/private/source',
+  progress: 0,
+  stage: 'checking',
+  needs_reload: false,
+  needs_restart: false,
+  started_at_ms: null,
+  finished_at_ms: null,
+  lines: ['secret logs'],
+  error: 'raw diagnostics',
+};
+it('tracks new failures across navigation without resurfacing old tasks or submitting requests', async () => {
+  const store = new NotificationStore();
+  const open = vi.fn();
+  const panel = new PanelIssues(store, open).for('plugins:tasks');
+  const run = new PluginTaskWatch(panel);
+  run.observe([{ ...sample, status: 'failed', id: 'historic' }]);
+  expect(store.read().current).toHaveLength(0);
+  run.observe([sample, { ...sample, id: 'two' }]);
+  run.observe([
+    { ...sample, status: 'failed' },
+    { ...sample, id: 'two', status: 'failed' },
+  ]);
+  expect(store.read().current).toHaveLength(2);
+  expect(JSON.stringify(store.read())).not.toMatch(/private|diagnostics|secret logs/);
+  store.read().current[0].action!.run();
+  expect(open).toHaveBeenCalledWith('plugins:tasks');
+  panel.resolve('task:one');
+  run.observe([
+    { ...sample, status: 'failed' },
+    { ...sample, id: 'two', status: 'failed' },
+  ]);
+  expect(store.read().current).toHaveLength(1);
+  run.observe([{ ...sample, id: 'three', created_at_ms: 2, status: 'done' }]);
+  expect(store.read().current).toHaveLength(0);
+  expect(store.read().recent).toHaveLength(2);
+});
+
+it('does not leak a local installation spec, or poll indefinitely after the task list resets', () => {
+  const store = new NotificationStore();
+  const panel = new PanelIssues(store, vi.fn()).for('plugins:tasks');
+  const run = new PluginTaskWatch(panel);
+  run.observe([]);
+  run.submitted([{ ...sample, plugin_id: '/home/local/package.agipkg' }]);
+  run.observe([{ ...sample, plugin_id: '/home/local/package.agipkg', status: 'failed' }]);
+  expect(store.read().current[0].detail).toBeFalsy();
+  run.submitted([{ ...sample, id: 'two' }]);
+  run.observe([]);
+  expect(store.read().current.every((item) => item.id !== 'task:one')).toBe(true);
+  expect(store.read().current.some((item) => item.title.includes('Request unconfirmed'))).toBe(true);
+  expect(store.read().recent).toHaveLength(0);
+});

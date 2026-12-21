@@ -113,6 +113,10 @@ async fn restart_queries_the_original_remote_task_and_persists_only_its_terminal
                 }))) })
             }),&effects,
         ).unwrap();
+        let (status, page) = multi_review::pending(&kernel, &p, None, 10).await;
+        assert_eq!(status, 200);
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         if pass == 0 {
             assert_eq!(submit(&kernel, &p, "hello").await.1["status"], "accepted");
         } else {

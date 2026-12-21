@@ -25,11 +25,12 @@ it('keeps session deliverables available without a workspace, then follows works
   expect(screen.getByText('Task complete')).toBeInTheDocument();
   expect(host.onOpenFile).not.toHaveBeenCalled();
 
-  act(() => setScope({ folderCount: 1, workspaceRevision: 1 }));
+  await act(async () => setScope({ folderCount: 1, workspaceRevision: 1 }));
   expect(await screen.findByText('+line')).toBeInTheDocument();
   expect(screen.queryByTitle('timeline.openFile')).toBeNull();
-  act(() => setScope({ folderCount: 0, workspaceRevision: undefined }));
+  await act(async () => setScope({ folderCount: 0, workspaceRevision: undefined }));
   expect(screen.queryByText('+line')).toBeNull();
+  expect(screen.getByTitle('Findings')).toBeInTheDocument();
   expect(screen.getByText('rightbar.changes.workspaceRequired')).toBeInTheDocument();
 });
 

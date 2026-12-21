@@ -1,0 +1,155 @@
+.host-bell.btn { position: relative; flex: none; }
+.host-bell-dot {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning-text);
+  box-shadow: 0 0 0 1.5px var(--bg-canvas);
+}
+
+.host-notifications {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  width: min(370px, calc(100vw - 16px));
+  max-width: none;
+  max-height: min(540px, 64dvh);
+  color: var(--text-primary);
+  background: var(--bg-elevated-card);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.host-notifications::backdrop { background: transparent; }
+.host-notifications header,
+.host-notifications summary,
+.host-notifications .notice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.host-notifications header {
+  position: sticky;
+  top: 0;
+  background: var(--bg-elevated-card);
+  padding: 10px 10px 10px 16px;
+  font-size: 14px;
+}
+.host-notifications section {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.host-notifications h3,
+.host-notifications small {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0 0 4px;
+}
+.host-notifications h3 { font-weight: 550; }
+.host-notifications p {
+  margin: 4px 0;
+  color: var(--text-secondary);
+}
+.host-notifications article { padding: 9px 0; }
+.host-notifications article + article { border-top: 1px solid var(--border-subtle); }
+.host-notifications article:last-child { padding-bottom: 3px; }
+.host-notifications article > .notice-row > div { min-width: 0; }
+.host-notifications article p { font-size: 12px; margin: 3px 0 0; }
+.host-notifications article:focus-within button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.host-notifications .notice-group-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 550;
+  margin-bottom: 6px;
+}
+.host-notifications .notice-group-heading + div ~ div { margin-top: 6px; }
+.host-notifications summary {
+  border-radius: var(--radius-sm);
+  list-style: none;
+  padding: 6px;
+  margin: 0 -6px;
+  cursor: pointer;
+}
+.host-notifications summary::-webkit-details-marker { display: none; }
+.host-notifications summary:hover { background: var(--bg-hover); }
+.host-notifications summary svg:last-child { margin-left: auto; }
+.host-notifications details[open] summary svg:last-child { transform: rotate(90deg); }
+.host-notifications details .notice-row { padding: 4px 0 4px 24px; }
+.host-notifications .btn { flex-shrink: 0; max-width: 45%; white-space: normal; }
+.host-notifications time { flex: none; }
+.host-storage {
+  font-size: 12px;
+  color: var(--warning-text);
+  text-align: center;
+  padding: 6px 12px;
+}
+.host-view-unavailable.workspace-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-secondary);
+}
+.host-feedback {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(420px, 90vw);
+  z-index: 80;
+  background: var(--bg-elevated-card);
+  border: 1px solid var(--border-control);
+  box-shadow: var(--shadow-popover);
+  border-radius: var(--radius-sm);
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.host-settings-feedback {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-left: auto;
+}
+.host-pause-over-dock {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 100;
+}
+
+.host-issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+}
+.host-issue[role="alert"] { color: var(--warning-text); }
+.host-issue > svg { flex: none; }
+.host-issue > button { margin-inline-start: auto; }
+.host-issue-list { display: grid; gap: 4px; }
+.host-issue-list:empty { display: none; }

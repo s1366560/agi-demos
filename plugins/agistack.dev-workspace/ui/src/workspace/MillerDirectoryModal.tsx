@@ -15,7 +15,7 @@ export interface MillerDirectoryModalProps {
   onPick?: (paths: string[]) => void;
   onSwitched?: (res: SwitchWorkspaceResponse) => void;
   onWorkspaceUpdated?: (info: WorkspaceInfoDto) => void;
-  onNotify: (msg: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function MillerDirectoryModal(props: MillerDirectoryModalProps): React.JSX.Element | null {

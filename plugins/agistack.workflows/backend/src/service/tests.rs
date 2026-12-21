@@ -456,6 +456,22 @@ async fn policy_failure_after_effect_never_discards_the_completed_prefix() {
             .unwrap(),
         result
     );
+    let issues = svc.attention("s", &[], ("t", "a").into()).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(issues).unwrap(),
+        json!([{"run_id":result.run_id,"status":"failed"}])
+    );
+    for (session, caller) in [
+        ("s", ("t", "other")),
+        ("other", ("t", "a")),
+        ("s", ("other", "a")),
+    ] {
+        assert!(svc
+            .attention(session, &[], caller.into())
+            .await
+            .unwrap()
+            .is_empty());
+    }
     assert_eq!(&*exec.0.lock().unwrap(), &["once"]);
     assert!(!svc.policy_in_use("v1").unwrap());
 }

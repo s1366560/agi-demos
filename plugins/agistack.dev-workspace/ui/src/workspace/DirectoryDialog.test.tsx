@@ -66,3 +66,25 @@ it('allows browsing existing trees and cancels without creating or adding folder
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
 });
+
+it('keeps directory and worktree read errors local without rendering diagnostics or retrying writes', async () => {
+  const { fetch, onClose } = picker();
+  await screen.findByText('/src');
+  fetch.mockRejectedValueOnce(Error('/private/secret-data'));
+  fireEvent.click(screen.getByRole('button', { name: 'docs' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the folder');
+  expect(screen.queryByText(/secret-data/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'docs' }));
+  await screen.findByText('/docs');
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  fetch.mockRejectedValueOnce(Error('/private/secret-data'));
+  fireEvent.click(screen.getByRole('tab', { name:'workspace.tabWorktree' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load branches');
+  expect(screen.queryByText(/secret-data/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name:'common.refresh' }));
+  await screen.findByText('/review');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+});

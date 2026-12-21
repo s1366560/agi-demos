@@ -784,3 +784,6 @@ mod remote;
 
 #[path = "agent_supervision_tests.rs"]
 mod supervision;
+
+#[path = "agent_tool_review_tests.rs"]
+mod multi_review;

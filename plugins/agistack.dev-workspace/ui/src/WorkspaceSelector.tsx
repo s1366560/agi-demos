@@ -3,7 +3,6 @@ import { Check, ChevronDown, CopyPlus, Folder, FolderPlus, GitBranch, GitFork, L
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
 import type { WorkspaceProfileDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceProfileDto';
-import { useWorkspaceRuntime } from './WorkspaceProvider';
 import { useWorkspaceStore } from './activeWorkspace';
 import { folderBasename } from './workspaceUtils';
 import { draftFolder, draftWorkspace, type WorkspaceDraft } from './environment';
@@ -21,7 +20,6 @@ export interface WorkspaceSelectorProps {
 
 export default function WorkspaceSelector({value, onChange, session, disabled, onCopy}: WorkspaceSelectorProps) {
   const { t } = useI18n();
-  const runtime = useWorkspaceRuntime();
   const info = useWorkspaceStore(s => s.workspaceInfo);
   const [open, setOpen] = useState<'workspace'|'folders'|'git'|'tree'>();
   const [add, setAdd] = useState(false);
@@ -162,7 +160,7 @@ export default function WorkspaceSelector({value, onChange, session, disabled, o
     {add && profile && draft && <MillerDirectoryModal open existingOnly mode="add-folder" initialPath={profile.primary_root}
       targetWorkspaceRoot={profile.primary_root} mountedFolders={profile.folders.map(f=>f.path)}
       recentWorkspaces={info?.recent_workspaces ?? []} onClose={()=>setAdd(false)}
-      onNotify={msg=>runtime?.sdk.ui.notify(msg)} onWorkspaceUpdated={updated=>{
+      onWorkspaceUpdated={updated=>{
         const next = draftWorkspace(updated,profile.primary_root);
         if (next) onChange({...next,folders:[...selected,...next.folders.filter(
           f => !profile.folders.some(p => p.path === f.source_root))]});

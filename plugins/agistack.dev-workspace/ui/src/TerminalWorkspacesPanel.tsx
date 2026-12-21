@@ -1,3 +1,4 @@
+import { useFeedbackCopy } from './feedback';
 import { useWorkspacePorts } from './ports';
 import { useWorkspaceRuntime } from './WorkspaceProvider';
 import { TerminalDockTab } from './rightbar/TerminalDockTab';
@@ -16,11 +17,12 @@ export function TerminalWorkspacesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): Re
   const sessionId = useSyncExternalStore(source?.subscribe ?? idle, () => source?.getSnapshot().sessionId ?? null);
   const selections = useRef(new Map<string | null, string>());
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
 
   const [execdName, setExecdName] = useState('');
   const [execdTarget, setExecdTarget] = useState('');
   const [execdWorkspace, setExecdWorkspace] = useState('.');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<'remote' | 'connected' | null>(null);
   const [selectedMode, setExecdMode] = useState('');
   const [execdBusy, setExecdBusy] = useState(false);
   const mountEpoch = useRef(0);
@@ -29,6 +31,7 @@ export function TerminalWorkspacesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): Re
   const execdMode = modes.includes(selectedMode) ? selectedMode : modes[0];
   useEffect(() => {
     const epoch = ++mountEpoch.current;
+    setStatusMsg(null);
     setExecdName('');
     setExecdTarget('');
     setExecdMode('');
@@ -56,15 +59,13 @@ export function TerminalWorkspacesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): Re
         binary_path: null,
         call_timeout_ms: 30000,
       };
-      const mounted = await mcp.mountExecd(req);
+      await mcp.mountExecd(req);
       if (mountEpoch.current !== epoch) return;
-      setStatusMsg(
-        `Mounted ${execdMode} execd workspace "${mounted.name}" (${mounted.tool_count} tools).`,
-      );
+      setStatusMsg('connected');
       setExecdName('');
       setExecdTarget('');
     } catch {
-      if (mountEpoch.current === epoch) setStatusMsg('Mount unconfirmed. Check the MCP server list.');
+      if (mountEpoch.current === epoch) setStatusMsg('remote');
     } finally {
       if (mountEpoch.current === epoch) setExecdBusy(false);
     }
@@ -74,7 +75,8 @@ export function TerminalWorkspacesPanel({ sdk }: { sdk?: PluginUiSdk } = {}): Re
     <div className="panel-stack">
       {statusMsg && (
         <div>
-          <span className="pill ok">{statusMsg}</span>
+          <span className={statusMsg === 'remote' ? 'ws-inline-issue' : 'pill ok'}
+            role={statusMsg === 'remote' ? 'alert' : 'status'}>{copy[statusMsg]}</span>
         </div>
       )}
 

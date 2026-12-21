@@ -1,16 +1,44 @@
 .tool-review {
   min-width: 0;
+}
+
+.tool-review[data-expanded="true"] {
   flex: 1 0 100%;
+}
+
+.tool-review-body {
+  margin-block: 5px;
+  padding-inline: 12px;
+  border-left: 2px solid var(--border-strong);
+  max-width: 560px;
+}
+
+.tool-review p {
+  margin: 4px 0;
+  color: var(--text-secondary);
 }
 
 .tool-review fieldset {
   min-width: 0;
   display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 8px 0 0;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
   border: 0;
   overflow-wrap: anywhere;
+}
+
+.tool-review legend {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.tool-review fieldset[data-selected] legend {
+  color: var(--warning-text);
+}
+
+.tool-review fieldset > button {
+  justify-self: start;
 }
 
 .tool-review .text-input {
@@ -19,6 +47,10 @@
 }
 
 .tool-review textarea {
-  min-height: 70px;
+  min-height: 60px;
   resize: vertical;
+}
+
+.tool-review [role="alert"] {
+  color: var(--warning-text);
 }

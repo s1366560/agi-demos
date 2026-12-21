@@ -1,12 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 import type {
-  RightbarEntry, RightbarLayoutProps, RightbarNavigation, RightbarPresentation,
+  PluginNotice, RightbarEntry, RightbarLayoutProps, RightbarNavigation, RightbarPresentation,
 } from '@agistack/plugin-ui-sdk';
 import { Rightbar } from './Workspace';
+import { defaults, loadLayout, loadPreferences } from './storage';
 
 const notes: RightbarEntry = {
   id: 'third.party:notes', title: 'Notes', icon: 'files', description: 'Take notes', order: 1,
@@ -32,7 +33,12 @@ afterEach(() => {
   window.innerWidth = width;
 });
 
-function setup() {
+function setup(persisted?:RightbarLayoutProps['persisted']) {
+  const focusById = new Map<string,() => void>();
+  const current = new Map<string,PluginNotice>();
+  const publication = {publishNotice:(entry:PluginNotice)=>current.set(entry.id,entry),
+    withdrawNotice:vi.fn((id:string)=>current.delete(id))};
+  const scoped = {...sdk,ui:{ ...sdk.ui, ...publication }};
   let nav!: RightbarNavigation;
   const present = vi.fn<(snap: RightbarPresentation) => void>();
   const release = vi.fn();
@@ -40,22 +46,24 @@ function setup() {
   const usePublishedLayout = vi.fn(async () => {});
   const container = () => document.body.appendChild(document.createElement('div'));
   const props = {
-    storageKey: 'account', sessionId: 'A', entries,
+    storageKey: 'account', sessionId: 'A', entries, persisted,
     right: container(), bottom: container(), overlay: container(),
     bind: (value: RightbarNavigation) => { nav = value; return release; },
     present, onTabClosed, usePublishedLayout,
-    renderTab: (id, props, surface) => surface
-      ? <span data-testid={surface + '-' + id}>{surface}</span>
-      : <input aria-label={id} data-visible={props.visible} />,
+    renderTab: (id, props, surface) => {
+      if (surface) return <span data-testid={surface + '-' + id}>{surface}</span>;
+      if (props.focus) focusById.set(props.id, props.focus);
+      return <input aria-label={id} data-visible={props.visible} />;
+    },
   } satisfies RightbarLayoutProps;
   const view = (items: RightbarEntry[], compact = false) => <StrictMode>
-    <Rightbar props={{ ...props, entries: items, compact }} sdk={sdk} config={{}} scope="root"
+    <Rightbar props={{ ...props, entries: items, compact }} sdk={scoped} config={{}} scope="root"
       sessionId={null} outlet={() => null} inject={() => () => {}} />
   </StrictMode>;
   const ui = render(view(entries));
   act(() => nav.toggleRightbar());
   return {
-    nav, present, release, ui, onTabClosed, usePublishedLayout, change: (items: RightbarEntry[]) => ui.rerender(view(items)),
+    focusById, current, withdraw:scoped.ui.withdrawNotice, nav, present, release, ui, onTabClosed, usePublishedLayout, change: (items: RightbarEntry[]) => ui.rerender(view(items)),
     compact: (value: boolean) => ui.rerender(view(entries, value)),
     right: within(props.right), bottom: within(props.bottom), overlay: within(props.overlay),
   };
@@ -134,7 +142,7 @@ it('offers an explicit layout switch only after all tasks have closed', async ()
   expect(usePublishedLayout).toHaveBeenCalledOnce();
 });
 
-it('orders, hides and resets guide cards including the overflow', () => {
+it('orders, hides and resets guide cards including the overflow', async () => {
   const { right } = setup();
   fireEvent.click(right.getByTestId('rightbar-settings-btn'));
   const source = right.getByTestId('rightbar-preference-shell');
@@ -151,12 +159,13 @@ it('orders, hides and resets guide cards including the overflow', () => {
   expect(right.getByTestId('rightbar-guide-notes')).toBeVisible();
   expect(right.queryByTestId('rightbar-guide-shell')).toBeNull();
   fireEvent.click(right.getByTestId('rightbar-settings-btn'));
-  fireEvent.click(right.getByText('Reset to defaults'));
+  await act(async () => { fireEvent.click(right.getByText('Reset to defaults')); });
+  expect(loadPreferences('account')).toEqual(defaults);
   fireEvent.click(right.getByText('Done'));
   expect(right.getByTestId('rightbar-guide-shell')).toBeVisible();
 });
 
-it('supports keyboard navigation, close others, and reopening a recent tab', () => {
+it('supports keyboard navigation, close others, and reopening a recent tab', async () => {
   const { right, overlay, nav } = setup();
   act(() => {
     nav.openTab({ entryId: notes.id });
@@ -168,18 +177,21 @@ it('supports keyboard navigation, close others, and reopening a recent tab', () 
   fireEvent.contextMenu(right.getByTestId('rightbar-tab-notes'));
   fireEvent.click(overlay.getByTestId('rightbar-close-others'));
   expect(right.queryByTestId('rightbar-tab-files')).toBeNull();
-  fireEvent.keyDown(right.getByTestId('rightbar-tab-notes'), { key: 'T', ctrlKey: true, shiftKey: true });
+  await act(async () => {
+    fireEvent.keyDown(right.getByTestId('rightbar-tab-notes'), { key: 'T', ctrlKey: true, shiftKey: true });
+  });
+  expect(loadLayout('account','A').tabs.some(tab => tab.entryId === files.id)).toBe(true);
   expect(right.getByLabelText(files.id)).toBeVisible();
 });
 
-it('restores a fresh instance with the same navigation and no body text', () => {
+it('restores a fresh instance with the same navigation and no body text', async () => {
   const first = setup();
   fireEvent.click(first.right.getByTestId('rightbar-guide-notes'));
   fireEvent.change(first.right.getByLabelText(notes.id), { target: { value: 'session draft' } });
-  fireEvent.click(first.right.getByTestId('rightbar-split-btn'));
+  await act(async () => { fireEvent.click(first.right.getByTestId('rightbar-split-btn')); });
   first.ui.unmount();
   const next = setup();
-  act(() => next.nav.toggleRightbar());
+  await act(async () => next.nav.toggleRightbar());
   expect(next.right.getByLabelText(notes.id)).toHaveValue('');
   expect(next.right.getByTestId('rightbar-secondary-pane')).toBeVisible();
 });
@@ -328,4 +340,77 @@ it('reports only a real close, not hiding, moving, temporarily losing the entry 
   act(() => { nav.openTab({entryId: files.id}); });
   ui.unmount();
   expect(onTabClosed).toHaveBeenCalledTimes(1);
+});
+
+it('uses an explicit layout save after a failed desktop write and preserves the live panel', async () => {
+  const saveLayout = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const {right,current,withdraw} = setup({layout:null,preferences:null,saveLayout,savePreferences:vi.fn()});
+  await waitFor(()=>expect(current.size).toBe(1));
+  const item = [...current.values()][0];
+  expect(item.inline).toBe(false);
+  expect(item.sessionId).toBe('A');
+  expect(saveLayout).toHaveBeenCalledOnce();
+  await act(async()=>{ await item.action?.run(); });
+  expect(right.getByRole('alert')).toHaveTextContent('layout');
+  expect(saveLayout).toHaveBeenCalledOnce();
+  expect([...current.values()][0].inline).toBe(true);
+  fireEvent.click(right.getByRole('button',{name:'Save again'}));
+  await waitFor(()=>expect(current.size).toBe(0));
+  expect(withdraw).toHaveBeenCalledWith(item.id,'resolved');
+  expect(saveLayout).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a failed layout switch actionable after leaving settings without switching again', async () => {
+  const {right,current,ui,usePublishedLayout} = setup();
+  usePublishedLayout.mockRejectedValueOnce(Error('sensitive diagnostic'));
+  fireEvent.click(right.getByTestId('rightbar-settings-btn'));
+  fireEvent.click(right.getByTestId('rightbar-use-published'));
+  expect(await right.findByRole('alert')).not.toHaveTextContent('sensitive diagnostic');
+  expect([...current.values()][0].inline).toBe(true);
+  fireEvent.click(right.getByRole('button',{name:'Done'}));
+  const hidden = [...current.values()][0];
+  expect(hidden.inline).toBe(false);
+  await act(async()=>{ await hidden.action?.run(); });
+  expect(right.getByTestId('rightbar-settings')).toBeVisible();
+  expect(usePublishedLayout).toHaveBeenCalledOnce();
+  ui.unmount();
+  expect(current.size).toBe(0);
+});
+
+it('lets parked tools return to their own panel without focusing a replacement after close', async () => {
+  const {nav,right,focusById} = setup();
+  let first!: string;
+  act(() => { first = nav.openTab({entryId:notes.id})!; });
+  const resume = focusById.get(first)!;
+  act(() => { nav.openTab({entryId:files.id}); });
+  expect(right.getByLabelText(files.id)).toHaveAttribute('data-visible','true');
+  act(resume);
+  expect(right.getByLabelText(notes.id)).toHaveAttribute('data-visible','true');
+  await act(async () => nav.closeTab(first));
+  act(resume);
+  expect(loadLayout('account','A').tabs.map(tab => tab.entryId)).toEqual([files.id]);
+  expect(right.getByLabelText(files.id)).toHaveAttribute('data-visible','true');
+  expect(right.queryByLabelText(notes.id)).toBeNull();
+});
+
+it('keeps preference errors independent of layout saves and ignores a late failure', async () => {
+  let first!: (ok:boolean) => void;
+  const savePreferences = vi.fn().mockImplementationOnce(() => new Promise<boolean>(resolve => { first = resolve; }))
+    .mockResolvedValueOnce(true).mockRejectedValueOnce(Error('private message')).mockResolvedValue(true);
+  const {right,current,nav} = setup({layout:null,preferences:null,saveLayout:vi.fn(),savePreferences});
+  fireEvent.click(right.getByTestId('rightbar-settings-btn'));
+  fireEvent.click(right.getByLabelText('Hide Shell'));
+  fireEvent.click(right.getByLabelText('Show Shell'));
+  await act(async () => { first(false); });
+  expect(current.size).toBe(0);
+  fireEvent.click(right.getByLabelText('Hide Shell'));
+  expect(await right.findByRole('alert')).not.toHaveTextContent('private message');
+  expect([...current.values()][0].inline).toBe(true);
+  await act(async () => { nav.toggleRightbar(); });
+  expect([...current.values()][0].inline).toBe(false);
+  expect(savePreferences).toHaveBeenCalledTimes(3);
+  await act(async () => { await [...current.values()][0].action?.run(); });
+  expect(savePreferences).toHaveBeenCalledTimes(3);
+  fireEvent.click(right.getByLabelText('Show Shell'));
+  await waitFor(()=>expect(current.size).toBe(0));
 });

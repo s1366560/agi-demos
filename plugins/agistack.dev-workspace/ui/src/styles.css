@@ -5,3 +5,26 @@
 @import './styles/picker.css';
 @import './styles/folders.css';
 @import './styles/workspace-management.css';
+
+.ws-inline-issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--warning-text);
+  overflow-wrap: anywhere;
+}
+.ws-review {
+  width: min(390px, calc(100vw - 28px));
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  background: var(--bg-elevated-card);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  font-size: 13px;
+}
+.ws-review p, .ws-review ul { color: var(--text-secondary); overflow-wrap: anywhere; }
+.ws-review footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

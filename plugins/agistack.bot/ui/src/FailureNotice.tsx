@@ -34,30 +34,35 @@ const messages: Record<string, readonly [string,string]> = {
   CONTEXT_WINDOW_EXCEEDED: ['超出上下文限制，请缩短输入。','Context limit reached. Shorten the input.'],
 };
 
-export function failureSummary(failure: FailureInfo, fallback: string, copy: ReturnType<typeof useCopy>) {
-  const message = messages[failure.code];
-  return message ? copy(...message) : fallback;
+export function failureHint(failure?: FailureInfo): readonly [string,string] {
+  if (failure?.effect === 'unknown') return [
+    '操作可能已执行。请先核对任务记录和实际结果。', 'This action may have run. Check the task records and outcome first.',
+  ];
+  return failure && Object.hasOwn(messages,failure.code) ? messages[failure.code]
+    : ['任务未完成。请核对已保存的进度和操作记录。', 'Task incomplete. Check saved progress and task records.'];
 }
 
-export function FailureNotice({ failure, fallback, compact }: {failure: FailureInfo; fallback: string; compact?: boolean}) {
+export function FailureNotice({ failure, compact }: {failure?: FailureInfo; compact?: boolean}) {
   const copy = useCopy();
   const settings = useContext(BotSettings);
-  const [copied, setCopied] = useState(false);
-  const network = failure.code === 'SSRF_DENIED';
-  return <section className="bot-alert bot-stack" role="status">
-    <strong className="bot-row"><CircleAlert size={16} />{copy('任务未完成','Task incomplete')}</strong>
-    <span className="bot-text">{failureSummary(failure,fallback,copy)}</span>
-    <div className="bot-row bot-wrap">
-      {settings && failure.actions.includes('open_settings') && <button className="btn sm"
-        onClick={() => settings(network ? 'network' : 'models')}>{network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}
-      {!compact && <details>
-        <summary>{copy('查看诊断','View diagnostic')}</summary>
-        <code className="bot-text">{failure.code} · {failure.diagnostic_id}</code>
-        {navigator.clipboard && <button className="btn sm" onClick={() => {
-          void navigator.clipboard.writeText(failure.code + ' ' + failure.diagnostic_id)
-            .then(() => setCopied(true)).catch(() => setCopied(false));
-        }}>{copied ? copy('已复制','Copied') : copy('复制诊断编号','Copy diagnostic ID')}</button>}
-      </details>}
-    </div>
+  const [copied, setCopied] = useState<'ok' | 'failed'>();
+  const network = failure?.code === 'SSRF_DENIED';
+  const known = failure && Object.hasOwn(messages,failure.code);
+  const open = known && settings && (network || failure.domain === 'model') && failure.actions.includes('open_settings');
+  const diagnostic = known && /^(NET-[A-F0-9]{16}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(failure.diagnostic_id)
+    ? failure.code + ' ' + failure.diagnostic_id : undefined;
+  return <section className="bot-failure bot-row bot-wrap" role="status">
+    <CircleAlert size={15} aria-hidden="true" />
+    <span className="bot-text">{copy(...failureHint(failure))}</span>
+    {open && <button className="btn sm" onClick={() => settings(network ? 'network' : 'models')}>
+      {network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}
+    {!compact && diagnostic && <details>
+      <summary>{copy('查看诊断','View diagnostic')}</summary>
+      <code className="bot-text">{diagnostic}</code>
+      {navigator.clipboard && <button className="btn sm" onClick={() => {
+        void navigator.clipboard.writeText(diagnostic).then(() => setCopied('ok')).catch(() => setCopied('failed'));
+      }}>{copied === 'ok' ? copy('已复制','Copied') : copy('复制诊断编号','Copy diagnostic ID')}</button>}
+      {copied === 'failed' && <span role="alert">{copy('无法复制，请手动选择。','Could not copy. Select the ID manually.')}</span>}
+    </details>}
   </section>;
 }

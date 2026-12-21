@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { Activity, CircleAlert, Globe, RefreshCw, RotateCcw, Shield, ShieldCheck, Sliders } from 'lucide-react';
 
+import { usePanel } from '../notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
 
@@ -62,6 +63,8 @@ interface Props {
 
 export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): React.JSX.Element {
   const { t } = useI18n();
+  const panel = usePanel('settings:network');
+  const serial = useRef(0);
   const [server, setServer] = useState<GlobalNetworkPolicyDto | null>(null);
   const [draft, setDraft] = useState<GlobalNetworkPolicyConfigDto>(UNRESTRICTED);
   const [allowlistText, setAllowlistText] = useState('');
@@ -83,20 +86,27 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   }, []);
 
   const load = useCallback(async () => {
+    const current = ++serial.current;
     setLoading(true);
     setError(null);
     try {
       const dto = await hostApiClient.getGlobalNetworkPolicy();
+      if (current !== serial.current) return;
       hydrate(dto);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('settings.network.loadFailed'));
+      panel?.resolve('read');
+      panel?.resolve('write');
+    } catch {
+      if (current !== serial.current) return;
+      setError(t('notice.networkRead'));
+      panel?.report('read','notice.networkRead');
     } finally {
-      setLoading(false);
+      if (current === serial.current) setLoading(false);
     }
-  }, [hydrate, t]);
+  }, [hydrate, t, panel]);
 
   useEffect(() => {
     void load();
+    return () => { serial.current++; };
   }, [load]);
 
   const effectiveDraft: GlobalNetworkPolicyConfigDto = {
@@ -161,14 +171,16 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
         policy: effectiveDraft,
       });
       hydrate(updated);
+      panel?.resolve('write');
       setSavedNotice(true);
       onNotify?.(t('settings.network.saved'));
     } catch (err) {
       const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 0;
+      panel?.report('write',status === 409 ? 'settings.network.conflict' : 'notice.checkChange');
       if (status === 409) {
         setError(t('settings.network.conflict'));
       } else {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(t('notice.checkChange'));
       }
     } finally {
       setSaving(false);
@@ -197,8 +209,9 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
         policy: canManage ? effectiveDraft : null,
       });
       setTestResult(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setTestResult(null);
+      setError(t('notice.networkTest'));
     } finally {
       setTesting(false);
     }
@@ -252,43 +265,27 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
         <div
           role="alert"
           data-testid="network-policy-error"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            padding: '10px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--danger, #e5484d)',
-            color: 'var(--danger, #e5484d)',
-            fontSize: 13,
-          }}
+          className="host-issue"
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <CircleAlert size={15} />
             {error}
           </span>
-          <button type="button" className="btn ghost sm" onClick={() => void load()}>
+          <button type="button" className="btn ghost sm" onClick={() => {
+            if (!dirty || window.confirm(t('settings.network.discard'))) void load();
+          }}>
             <RefreshCw size={12} />
             {t('common.refresh')}
           </button>
         </div>
       )}
 
+      {server && <>
       {savedNotice && (
         <div
           role="status"
           data-testid="network-policy-saved"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '8px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--ok, #30a46c)',
-            color: 'var(--ok, #30a46c)',
-            fontSize: 13,
-          }}
+          className="host-issue"
         >
           <ShieldCheck size={15} />
           {t('settings.network.saved')}
@@ -527,6 +524,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
           </div>
         </div>
       )}
+      </>}
     </div>
   );
 }

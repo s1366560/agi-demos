@@ -54,7 +54,9 @@ test('six signed record panels keep their own leases across independent live upg
     for(const name of other) await publish(name,0);
     browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
       {executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
-    const context=await browser.newContext({viewport:{width:1540,height:1000}});
+    // The release stamps below are injected into the English package strings.
+    // Pin the document language even on machines where Chrome defaults to Chinese.
+    const context=await browser.newContext({viewport:{width:1540,height:1000},locale:'en-US'});
     const origin=new URL(host.url).origin;
     await context.route('**/*',route=>{
       const request=route.request();
@@ -122,10 +124,14 @@ test('six signed record panels keep their own leases across independent live upg
 
     async function check(doc,next,version){
       doc.calls.clear();
-      for(const [name] of panels) await doc.show(name,next);
-      await doc.called('orchestration','/schedules');
-      await doc.called('workflows','/workflows');
-      await doc.called('memory-graph','/memories');
+      // Leaving a panel cancels its pending reads. Verify the lease while
+      // the panel that issued the request is still mounted.
+      for(const [name] of panels){
+        await doc.show(name,next);
+        if(name==='orchestration') await doc.called(name,'/schedules');
+        if(name==='workflows') await doc.called(name,'/workflows');
+        if(name==='memory-graph') await doc.called(name,'/memories');
+      }
       await doc.show('observability',next);
       const audit=doc.page.getByTestId('audit-binding');
       await audit.waitFor();

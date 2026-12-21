@@ -1,6 +1,8 @@
 import { checkpointHints } from './budget';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { botNotices } from './botNotices';
+import { acknowledgedControl, useControlReceipts } from './useControlReceipts';
 import { useRecoveryStore } from './recovery';
 import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureInfo';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
@@ -350,29 +352,21 @@ export function useBotClient(sdk: PluginUiSdk) {
     return receipt;
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    void controlStore.load().then(async ({operations}) => {
-      for (const op of operations) {
-        if (!active || op.kind !== 'control') continue;
-        try {
-          const receipt = await operation(op.id);
-          if (!active) return;
-          if (receipt.status !== 'not_found') void refresh();
-          else setError(copy('未收到操作回执，请核对任务状态。','Control not acknowledged. Check task status.'));
-          await controlStore.forget(op.id);
-        } catch { /* Never repost a decision after reconnect. */ }
-      }
-    });
-    return () => { active=false; };
-  }, [controlStore, operation, refresh, reconnected]);
+  const notices = botNotices(sdk);
+  const {mark,inFlight,count,checkControls,missing,setMissing} = useControlReceipts(
+    controlStore, operation, refresh, reconnected, notices);
 
   const control = useCallback(async (request: BotControl) => {
     const read = request.action === 'read' || request.action === 'read_activity';
     const id = read ? undefined : request.operation_id ?? crypto.randomUUID();
     if (id) {
       setError('');
-      if (!await controlStore.remember({kind:'control', id})) return false;
+      inFlight.current.add(id);
+      if (!await controlStore.remember({kind:'control', id})) {
+        inFlight.current.delete(id);
+        setError(copy('无法保存操作记录，本次操作未发送。', 'Could not save the action locally. Nothing was sent.'));
+        return false;
+      }
     }
     try {
       await post('/control', { ...request, operation_id:id });
@@ -382,10 +376,17 @@ export function useBotClient(sdk: PluginUiSdk) {
       if (id && ![400,401,403,409].includes(statusOf(e))) {
         try {
           const receipt = await operation(id);
+          if (acknowledgedControl(receipt)) {
+            await controlStore.forget(id);
+            void refresh();
+            return true;
+          }
+          if (receipt.status !== 'not_found') { mark(id,true); return false; }
           await controlStore.forget(id);
-          if (receipt.status !== 'not_found') { void refresh(); return true; }
+          setMissing(true);
+          return false;
         } catch {
-          setError(copy('未收到操作回执，请核对任务状态。','No receipt. Check task status before continuing.'));
+          mark(id,true);
           return false;
         }
       }
@@ -398,14 +399,17 @@ export function useBotClient(sdk: PluginUiSdk) {
         setError(errorText(e));
       }
       return false;
+    } finally {
+      if (id) inFlight.current.delete(id);
     }
-  }, [post, operation, refresh, controlStore]);
+  }, [post, operation, refresh, controlStore, inFlight, mark, setMissing]);
 
   const page = useCallback((query: string, before?: number, signal?: AbortSignal) => {
     const path = query + (before == null ? '' : '&before=' + before);
     return http.current.fetch<BotEnvelope[]>(path, { signal, cache: 'no-store' });
   }, []);
   return {
+    notices, checkControls, unchecked:count, missing, setMissing,
     page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),

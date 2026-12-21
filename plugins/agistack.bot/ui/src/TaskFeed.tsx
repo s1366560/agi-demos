@@ -6,7 +6,7 @@ import { inChat, nameFor, type BotClient } from './client';
 import { contextBlocked } from './budget';
 import { StateLabel, useCopy, workspaceLabel } from './shared';
 import { writePreview } from './ActionCard';
-import { failureSummary } from './FailureNotice';
+import { failureHint } from './FailureNotice';
 import type { RequestGroup } from './requests';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
@@ -103,7 +103,7 @@ export function Section({title,tasks,data,select,prompts,control}: FeedProps) {
           : task.blocked_tool && task.failure?.effect === 'none'
             ? copy('本次操作尚未执行。请检查权限。','This operation has not run. Check permissions.') : question
         : write ? copy('写入文件','Write file') + ' · ' + write.path
-        : task.state === 'failed' && task.failure ? failureSummary(task.failure, task.result, copy)
+        : task.state === 'failed' ? copy(...failureHint(task.failure))
         : task.state === 'completed' && task.result ? resultPreview(task.result)
         : task.result || task.progress;
       const time = new Date(task.updated_at);

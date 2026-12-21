@@ -38,6 +38,42 @@ fn unavailable() -> CoreError {
 }
 
 impl Writer {
+    fn decode(row: &JournalEntry) -> CoreResult<WorkflowRunResult> {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&row.body).map_err(|_| unavailable())?;
+        let checkpoint =
+            serde_json::from_value(body["checkpoint"].take()).map_err(|_| unavailable())?;
+        let mut run: WorkflowRunResult = serde_json::from_value(body).map_err(|_| unavailable())?;
+        run.checkpoint = checkpoint;
+        if run.run_id != row.channel {
+            return Err(unavailable());
+        }
+        Ok(run)
+    }
+
+    // The journal is append-only. Only the latest revision for each run
+    // can require attention, even if a previous checkpoint was interrupted.
+    pub(super) async fn recent(&self, sid: &str) -> CoreResult<Vec<WorkflowRunResult>> {
+        let query = JournalQuery {
+            category: CATEGORY.into(),
+            item: sid.to_owned(),
+            through: i64::MAX,
+            reverse: true,
+            limit: 200,
+            ..Default::default()
+        };
+        let rows = self
+            .journal
+            .page(&self.tenant, &self.user, query)
+            .await
+            .map_err(|_| unavailable())?;
+        let mut seen = std::collections::BTreeSet::new();
+        rows.iter()
+            .filter(|row| seen.insert(&row.channel))
+            .map(Self::decode)
+            .collect()
+    }
+
     async fn read(
         &self,
         id: &str,
@@ -62,13 +98,7 @@ impl Writer {
             .map_err(|_| unavailable())?;
         rows.first()
             .map(|row| {
-                let mut body: serde_json::Value =
-                    serde_json::from_str(&row.body).map_err(|_| unavailable())?;
-                let checkpoint =
-                    serde_json::from_value(body["checkpoint"].take()).map_err(|_| unavailable())?;
-                let mut run: WorkflowRunResult =
-                    serde_json::from_value(body).map_err(|_| unavailable())?;
-                run.checkpoint = checkpoint;
+                let run = Self::decode(row)?;
                 if run.run_id != id {
                     return Err(unavailable());
                 }

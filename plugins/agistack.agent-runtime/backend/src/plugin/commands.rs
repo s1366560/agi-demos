@@ -515,11 +515,20 @@ impl AgentRuntimePlugin {
         }
         {
             let h = Arc::clone(&self.harness);
+            let api = host.clone();
             register(
                 TOPIC_AGENT_SUBAGENT_LIST,
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
+                    let api = api.clone();
                     Box::pin(async move {
+                        let authorize = || {
+                            api.check_principal_permission(
+                                &env.to_principal(),
+                                "agistack.agent-runtime:read",
+                            )
+                        };
+                        authorize()?;
                         let sid = env
                             .payload
                             .get("session_id")
@@ -538,6 +547,7 @@ impl AgentRuntimePlugin {
                             .list_subagents_with_pauses(sid, Some(&owner_tenant))
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
+                        authorize()?;
                         Ok(json!({ "subagents": subagents }))
                     })
                 }),

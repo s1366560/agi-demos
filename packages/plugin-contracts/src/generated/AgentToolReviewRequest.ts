@@ -5,4 +5,4 @@ import type { AgentToolReviewAction } from "./AgentToolReviewAction";
 /**
  * An account-scoped observation. It does not authorize a tool call.
  */
-export type AgentToolReviewRequest = { session_id: string, review_id: string, expected_revision: number, call_id: string, action: AgentToolReviewAction, outcome?: AgentToolOutcome, evidence?: string, };
+export type AgentToolReviewRequest = { session_id: string, review_id: string, expected_revision: number, call_id: string, seq?: number, action: AgentToolReviewAction, outcome?: AgentToolOutcome, evidence?: string, };

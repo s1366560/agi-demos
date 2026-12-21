@@ -1,3 +1,4 @@
+import { useFeedbackCopy } from '../feedback';
 import { lazy, Suspense, useLayoutEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Folder, FolderGit2, FolderOpen, FolderPlus, Star, X } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
@@ -18,6 +19,7 @@ interface WorkspaceEditorProps {
 
 export function WorkspaceEditor({ profile, revision, onClose }: WorkspaceEditorProps) {
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
   const { files, pickWorkspace, pickWorkspaceFolders } = useWorkspacePorts();
   const workspace = useWorkspaceStore(s => s.workspaceInfo);
   const [name, setName] = useState(profile.name);
@@ -68,8 +70,8 @@ export function WorkspaceEditor({ profile, revision, onClose }: WorkspaceEditorP
         const path = await pickWorkspace?.();
         if (path) append([path]);
       }
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(copy.folder);
     } finally {
       setBusy(false);
     }
@@ -95,8 +97,8 @@ export function WorkspaceEditor({ profile, revision, onClose }: WorkspaceEditorP
       });
       useWorkspaceStore.getState().setWorkspaceInfo(updated);
       onClose();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      setError(copy.check);
       setBusy(false);
     }
   };
@@ -187,7 +189,7 @@ export function WorkspaceEditor({ profile, revision, onClose }: WorkspaceEditorP
         <FolderPicker open existingOnly mode="add-folder" targetWorkspaceRoot={profile.primary_root}
           initialPath={profile.primary_root} mountedFolders={folders.map(folder => folder.path)}
           recentWorkspaces={workspace?.recent_workspaces ?? []} onPick={append}
-          onClose={() => setBrowsing(false)} onNotify={setError} />
+          onClose={() => setBrowsing(false)} />
       </Suspense>}
     </dialog>
   );

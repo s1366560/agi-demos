@@ -365,6 +365,11 @@ export function useChatScroll({
       }
     };
 
+    // A deliberate jump to an older tool must win over incoming stream deltas.
+    const onReviewFocus = (event: FocusEvent): void => {
+      if (event.target instanceof Element && event.target.closest('[data-review-target]')) detach();
+    };
+
     const onWheel = (ev: WheelEvent): void => {
       if (ev.deltaY < 0) detach();
     };
@@ -392,12 +397,14 @@ export function useChatScroll({
       });
     };
 
+    scrollContainer.addEventListener('focusin', onReviewFocus);
     scrollContainer.addEventListener('wheel', onWheel, { passive: true });
     scrollContainer.addEventListener('pointerdown', onPointerDown, { passive: true });
     scrollContainer.addEventListener('touchstart', detach, { passive: true });
     scrollContainer.addEventListener('scroll', onScroll, { passive: true });
 
     return () => {
+      scrollContainer.removeEventListener('focusin', onReviewFocus);
       scrollContainer.removeEventListener('wheel', onWheel);
       scrollContainer.removeEventListener('pointerdown', onPointerDown);
       scrollContainer.removeEventListener('touchstart', detach);

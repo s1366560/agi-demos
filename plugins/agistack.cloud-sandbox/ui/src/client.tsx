@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientUiContributions, PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import { Box, CheckCircle2, Pause, Play, RefreshCw, Trash2, XCircle } from 'lucide-react';
 
@@ -55,7 +56,7 @@ interface TestResult {
   message: string;
 }
 
-export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
+export function CloudSandboxSettingsView({ sdk, registerCloseGuard, reportIssue }: PluginSettingsViewProps) {
   const [status, setStatus] = useState<SandboxStatus | null>(null);
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [sandboxes, setSandboxes] = useState<SandboxInstance[]>([]);
@@ -73,42 +74,61 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const zh = usePluginScope(sdk).locale.startsWith('zh');
+  const [error, setError] = useState<'read'|'write'|'test'|null>(null);
+  const [loading, setLoading] = useState(true);
+  const busy = loading || saving || testing;
+  const locked = busy || error === 'write' || error === 'read';
 
+  const request = useRef(0);
+  useEffect(() => registerCloseGuard?.(() => !saving), [registerCloseGuard, saving]);
   const loadAll = useCallback(async () => {
+    const token = ++request.current;
     try {
-      setError(null);
+      setLoading(true);
       const [st, provData, sbxData] = await Promise.all([
         sdk.routes.fetch<SandboxStatus>('/status'),
         sdk.routes.fetch<{ providers?: ProviderSummary[] }>('/providers'),
         sdk.routes.fetch<{ sandboxes?: SandboxInstance[] }>('/sandboxes'),
       ]);
-      if (st) {
-        setStatus(st);
-        setActiveProvider(st.active_provider);
-        setLifecycle(st.lifecycle);
-        setIdleTimeout(st.idle_timeout_secs);
-        setAllowInternet(st.allow_internet_access);
-        setCubeApiUrl(st.cubesandbox_api_url);
-        setCubeDomain(st.cubesandbox_domain);
-        setCubeProxyIp(st.cubesandbox_proxy_node_ip);
-        setCubeProxyPort(st.cubesandbox_proxy_port);
-        setCubeTemplate(st.cubesandbox_template_id);
-        setDockerImage(st.docker_image);
+      if (token !== request.current) return;
+      if (!st?.active_provider || !Array.isArray(provData?.providers) || !Array.isArray(sbxData?.sandboxes)) {
+        throw new Error('Incomplete sandbox status');
       }
-      setProviders(Array.isArray(provData?.providers) ? provData.providers : []);
-      setSandboxes(Array.isArray(sbxData?.sandboxes) ? sbxData.sandboxes : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      reportIssue?.('read', false);
+      reportIssue?.('write', false);
+      setError(null);
+      setStatus(st);
+      setActiveProvider(st.active_provider);
+      setLifecycle(st.lifecycle);
+      setIdleTimeout(st.idle_timeout_secs);
+      setAllowInternet(st.allow_internet_access);
+      setCubeApiUrl(st.cubesandbox_api_url);
+      setCubeDomain(st.cubesandbox_domain);
+      setCubeProxyIp(st.cubesandbox_proxy_node_ip);
+      setCubeProxyPort(st.cubesandbox_proxy_port);
+      setCubeTemplate(st.cubesandbox_template_id);
+      setDockerImage(st.docker_image);
+      setProviders(provData.providers);
+      setSandboxes(sbxData.sandboxes);
+    } catch {
+      if (token !== request.current) return;
+      reportIssue?.('read', true);
+      setError(previous => previous === 'write' ? previous : 'read');
+    } finally {
+      if (token === request.current) setLoading(false);
     }
-  }, [sdk]);
+  }, [sdk,reportIssue]);
 
   useEffect(() => {
     void loadAll();
+    return () => { request.current++; };
   }, [loadAll]);
 
   const handleSave = async () => {
+    if (locked) return;
     setSaving(true);
+    setTestResult(null);
     setError(null);
     try {
       const payload: Record<string, unknown> = {
@@ -133,30 +153,44 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
       });
       setCubeApiKey('');
       await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
     } finally {
       setSaving(false);
     }
   };
 
   const handleTest = async () => {
+    if (locked) return;
     setTesting(true);
+    setError(null);
     setTestResult(null);
     try {
       const data = await sdk.routes.fetch<TestResult>('/test', { method: 'POST' });
       setTestResult(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError('test');
     } finally {
       setTesting(false);
     }
   };
 
   const handleSandboxAction = async (sandboxId: string, action: 'pause' | 'resume' | 'delete') => {
-    const path = action === 'delete' ? `/sandboxes/${sandboxId}` : `/sandboxes/${sandboxId}/${action}`;
-    await sdk.routes.fetch(path, { method: action === 'delete' ? 'DELETE' : 'POST' });
-    await loadAll();
+    if (locked) return;
+    const base = '/sandboxes/' + encodeURIComponent(sandboxId);
+    const path = action === 'delete' ? base : base + '/' + action;
+    setSaving(true);
+    setTestResult(null);
+    try {
+      await sdk.routes.fetch(path, { method: action === 'delete' ? 'DELETE' : 'POST' });
+      await loadAll();
+    } catch {
+      reportIssue?.('write', true);
+      setError('write');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -166,14 +200,20 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
           <Box size={18} />
           <h3 style={{ margin: 0 }}>Cloud Sandbox Infrastructure</h3>
         </div>
-        <button type="button" onClick={() => void loadAll()} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <button type="button" disabled={busy} onClick={() => void loadAll()} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <RefreshCw size={14} />
-          Refresh
+          {zh ? '刷新' : 'Refresh'}
         </button>
       </div>
 
       {error && (
-        <div style={{ color: '#ef4444', fontSize: 13 }}>{error}</div>
+        <div role="alert" className="pill err">
+          {error === 'write'
+            ? zh ? '尚未确认沙箱更改结果，请刷新并核对当前状态。' : 'Sandbox change unconfirmed. Refresh to check the current state.'
+            : error === 'test'
+              ? zh ? '连接测试未完成，请检查服务配置。' : 'Could not test the connection. Check the provider settings.'
+              : zh ? '无法读取沙箱状态，请刷新后重试。' : 'Could not load sandbox status. Refresh to try again.'}
+        </div>
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -252,16 +292,17 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
       </label>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <button type="button" disabled={saving} onClick={() => void handleSave()}>
+        <button type="button" disabled={locked} onClick={() => void handleSave()}>
           {saving ? 'Applying...' : 'Apply & Hot-Switch Provider'}
         </button>
-        <button type="button" disabled={testing} onClick={() => void handleTest()}>
+        <button type="button" disabled={locked} onClick={() => void handleTest()}>
           {testing ? 'Testing...' : 'Test Connection'}
         </button>
         {testResult && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
+          <span role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
             {testResult.healthy ? <CheckCircle2 size={14} color="#22c55e" /> : <XCircle size={14} color="#ef4444" />}
-            {testResult.message} ({testResult.latency_ms}ms)
+            {testResult.healthy ? zh ? '连接正常' : 'Connected' : zh ? '连接失败' : 'Connection failed'}
+            {Number.isFinite(testResult.latency_ms) && ` (${testResult.latency_ms}ms)`}
           </span>
         )}
       </div>
@@ -282,16 +323,16 @@ export function CloudSandboxSettingsView({ sdk }: PluginSettingsViewProps) {
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   {s.state === 'running' && (
-                    <button type="button" title="Pause" onClick={() => void handleSandboxAction(s.sandbox_id, 'pause')}>
+                    <button type="button" disabled={locked} title="Pause" onClick={() => void handleSandboxAction(s.sandbox_id, 'pause')}>
                       <Pause size={13} />
                     </button>
                   )}
                   {s.state === 'paused' && (
-                    <button type="button" title="Resume" onClick={() => void handleSandboxAction(s.sandbox_id, 'resume')}>
+                    <button type="button" disabled={locked} title="Resume" onClick={() => void handleSandboxAction(s.sandbox_id, 'resume')}>
                       <Play size={13} />
                     </button>
                   )}
-                  <button type="button" title="Destroy" onClick={() => void handleSandboxAction(s.sandbox_id, 'delete')}>
+                  <button type="button" disabled={locked} title="Destroy" onClick={() => void handleSandboxAction(s.sandbox_id, 'delete')}>
                     <Trash2 size={13} />
                   </button>
                 </div>

@@ -8,13 +8,13 @@ import {
 } from 'lucide-react';
 import type { HostViewContext, PluginUiSdk, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { Button } from '@agistack/ui-primitives';
-import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {
   sdk: PluginUiSdk;
-  host: Pick<HostViewContext, 'onOpenFile' | 'onNotify'>;
+  host?: Pick<HostViewContext, 'onOpenFile' | 'onNotify'>;
   params?: Record<string, unknown>;
+  tab?: RightbarTabProps;
   revision: number;
 }
 
@@ -73,13 +73,14 @@ function buildSplitRows(diff: string): SplitRow[] {
 export function ChangesReviewTab({
   sdk,
   host,
-  params,
+  params, tab,
   revision,
 }: ChangesReviewTabProps): React.JSX.Element {
   const t = sdk.ui.translate;
   const canOpen = sdk.commands.available('workspace.openFile');
-  const { changes, selectedKey, setSelectedKey, busyKey, load, revert, deliverables, isMultiFolder, inspection } =
-    useChanges(sdk, revision);
+  const { failure, copy, changes, selectedKey, setSelectedKey, busyKey, load, requestRevert, deliverables, isMultiFolder, inspection } =
+    useChanges(sdk, revision, tab);
+  const [openError,setOpenError] = useState(false);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [showDeliverables, setShowDeliverables] = useState(false);
   useEffect(() => {
@@ -101,29 +102,21 @@ export function ChangesReviewTab({
     [viewMode, activeChange],
   );
 
-  const handleOpenChangeFile = (change: WorkspaceChangeDto): void => {
-    if (change.folder_root) {
-      void sdk.commands.execute('workspace.openFile', { path: change.path, folderRoot: change.folder_root })
-        .catch(err => host.onNotify(String(err)));
-      return;
-    }
-    host.onOpenFile(change.path);
-  };
-
-  const handleRevert = async (change: WorkspaceChangeDto): Promise<void> => {
+  const openFile = async (path:string, folderRoot?:string|null) => {
+    setOpenError(false);
     try {
-      await revert(change);
-      host.onNotify(
-        change.folder_name ? `Reverted ${change.folder_name}/${change.path}` : `Reverted ${change.path}`,
-      );
-    } catch (err) {
-      host.onNotify(`Revert failed: ${String(err)}`);
-
+      if (!host || folderRoot) {
+        await sdk.commands.execute('workspace.openFile', {path, folderRoot:folderRoot ?? undefined});
+      } else await host.onOpenFile(path);
+    } catch {
+      setOpenError(true);
     }
   };
 
   return (
     <div className="changes-review-tab" data-testid="rightbar-changes-tab">
+      {failure && failure !== 'changes' && <div role="alert" className="pill warn">{copy[failure]}</div>}
+      {openError && <div role="alert" className="pill err">{copy.file}</div>}
       {activeChange && <div className="rightbar-toolbar">
         <div className="rightbar-toolbar-left">
           <FileDiff size={13} />
@@ -176,7 +169,7 @@ export function ChangesReviewTab({
               type="button"
               className="btn ghost sm icon-only"
               title={t('timeline.openFile', { path: activeChange.path })}
-              onClick={() => handleOpenChangeFile(activeChange)}
+              onClick={() => void openFile(activeChange.path, activeChange.folder_root)}
             >
               <FileCode2 size={13} />
             </Button>
@@ -184,8 +177,8 @@ export function ChangesReviewTab({
           <Button
             type="button"
             className="btn ghost sm"
-            disabled={busyKey !== null || inspection === 'loading'}
-            onClick={() => void handleRevert(activeChange)}
+            disabled={busyKey !== null || inspection === 'loading' || failure === 'revert'}
+            onClick={() => void requestRevert(activeChange)}
           >
             <RotateCcw size={12} />
             {t('rightbar.changes.revert')}
@@ -193,7 +186,7 @@ export function ChangesReviewTab({
           <Button
             type="button"
             className="btn ghost sm icon-only"
-            aria-label={t('common.refresh')}
+            aria-label={t('common.refresh')} disabled={busyKey !== null}
             onClick={() => void load()}
           >
             <RefreshCw size={13} />
@@ -221,7 +214,7 @@ export function ChangesReviewTab({
                   <span className="pill">{d.kind}</span>
                 </>;
                 return path && canOpen ? (
-                  <Button key={d.id} className="deliverable-chip" onClick={() => host.onOpenFile(path)}>
+                  <Button key={d.id} className="deliverable-chip" onClick={() => void openFile(path)}>
                     {label}
                   </Button>
                 ) : (
@@ -275,10 +268,5 @@ export function ChangesReviewTab({
 }
 
 export function ChangesTabSlot({ sdk, props }: PluginSlotProps<RightbarTabProps>) {
-  return <ChangesReviewTab sdk={sdk} params={props.params} revision={props.revision}
-    host={{
-      onNotify: sdk.ui.notify,
-      onOpenFile: (path, line) => void sdk.commands.execute('workspace.openFile', { path, line })
-        .catch(error => sdk.ui.notify(String(error))),
-    }} />;
+  return <ChangesReviewTab sdk={sdk} tab={props} params={props.params} revision={props.revision} />;
 }

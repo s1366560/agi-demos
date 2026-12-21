@@ -139,7 +139,7 @@ function Activity({ messages, bots, task, page }: ActivityProps) {
           <time>{new Date(event.created_at).toLocaleString(locale)}</time>
         </div>
         <span className="bot-text">
-          {by} · {event.payload.text || event.payload.objective || nameFor(event.to, bots)}
+          {by}{event.type !== 'task.failed' && <> · {event.payload.text || event.payload.objective || nameFor(event.to, bots)}</>}
         </span>
       </section>;
     })}
@@ -236,7 +236,7 @@ export function Inspector({ center, sdk, conversation, client, exchange, data, b
             unknown: copy('收件情况待核实', 'Receipt unconfirmed'),
           }[item.status]}
         </small>)}
-        {task.failure && task.state === 'failed' ? <FailureNotice failure={task.failure} fallback={task.result} />
+        {task.state === 'failed' ? <FailureNotice failure={task.failure} />
           : task.result && task.state !== 'unknown' && task.state !== 'waiting_input' && <MarkdownBody text={task.result} variant="compact" allowImages={false} />}
         <div className="bot-row bot-wrap">
           {task.state !== 'cancelling' && task.state !== 'unknown' && !task.budget_block && !task.blocked_tool && !task.workspace_choices?.length &&

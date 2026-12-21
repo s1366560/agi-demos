@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { feedbackCopy, reviewScope, useReviewNotice, type Failure } from './feedback';
+import { usePluginScope, type PluginUiSdk, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import type { RevertFileRequest } from '@agistack/dev-workspace-contracts/generated/RevertFileRequest';
 import { useDeliverables } from './provider';
@@ -29,15 +30,35 @@ async function inspectChanges(sdk: PluginUiSdk, signal: AbortSignal, sessionId: 
   }
 }
 
-export function useChanges(sdk: PluginUiSdk, revision?: number) {
-  const { workspaceRevision, workspaceGeneration, sessionId, folderCount } = usePluginScope(sdk);
+export function useChanges(sdk: PluginUiSdk, revision?: number, tab?:RightbarTabProps) {
+  const snapshot = usePluginScope(sdk);
+  const { workspaceRevision, workspaceGeneration, sessionId, folderCount } = snapshot;
+  const scope = reviewScope(snapshot);
+  const copy = feedbackCopy(snapshot.locale);
   const autoInspect = workspaceRevision !== undefined || folderCount > 0;
-  const { id, items, refreshDeliverables } = useDeliverables();
+  const { id, items, failed, report, refreshDeliverables } = useDeliverables();
   const [changes, setChanges] = useState<WorkspaceChangeDto[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [inspection, setInspection] = useState<'loading' | 'ready' | 'unavailable' | 'failed'>('loading');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const current = useRef<AbortController | null>(null);
+  const [issue, setIssue] = useState<{owner:PluginUiSdk;scope:string;kind:Failure}>();
+  const validIssue = issue?.owner === sdk && issue.scope === scope ? issue.kind : undefined;
+  const failure = validIssue ?? (id === sessionId && failed ? 'artifacts' : undefined);
+  const writing = useRef<symbol | undefined>(undefined);
+  const mounted = useRef(false);
+  useReviewNotice(sdk, tab && failure, tab);
+  useLayoutEffect(() => {
+    if (tab || inspection === 'loading') return;
+    report(failure ? {owner:sdk, scope, failure} : undefined);
+  }, [report, sdk, scope, !!tab, failure, inspection]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    setIssue(undefined);
+    setBusyKey(null);
+    writing.current = undefined;
+    return () => { mounted.current = false; };
+  },[sdk, scope]);
   const load = useCallback(async () => {
     current.current?.abort();
     const request = new AbortController();
@@ -47,6 +68,7 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
     try {
       const next = await inspectChanges(sdk, request.signal, sessionId);
       if (request.signal.aborted) return;
+      setIssue(undefined);
       setChanges(next);
       setInspection('ready');
       setSelectedKey(prev => prev && next.some(c => changeKey(c) === prev) ? prev :
@@ -54,9 +76,10 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
     } catch {
       if (request.signal.aborted) return;
       setChanges([]);
+      setIssue(old => old?.scope === scope && old.kind === 'revert' ? old : {owner:sdk,scope,kind:'changes'});
       setInspection('failed');
     }
-  }, [sessionId, refreshDeliverables, sdk]);
+  }, [sessionId, refreshDeliverables, sdk, scope]);
 
   useEffect(() => {
     setChanges([]);
@@ -77,23 +100,45 @@ export function useChanges(sdk: PluginUiSdk, revision?: number) {
     if (workspaceGeneration !== active.workspaceGeneration || workspaceRevision !== active.workspaceRevision ||
         sessionId !== active.sessionId ||
         (revision !== undefined && workspaceRevision !== undefined && revision !== workspaceRevision)) {
+      if (scope === reviewScope(active)) {
+        setChanges([]);
+        setInspection('failed');
+        setIssue({ owner:sdk, scope, kind:'changes' });
+      }
       throw new Error('Workspace changed, refresh the diff');
     }
+    if (writing.current || validIssue === 'revert') throw new Error(copy.revert);
+    const operation = Symbol();
+    writing.current = operation;
+    current.current?.abort();
     setBusyKey(changeKey(file));
     try {
       const result = await sdk.routes.fetch<{ path: string; reverted: boolean }>('/revert' + sessionScope(sessionId), {
         method: 'POST',
         body: JSON.stringify({ path, folder_root, revision, file_version } satisfies RevertFileRequest),
       });
-      if (sessionId === sdk.scope.getSnapshot().sessionId && !current.current?.signal.aborted) await load();
+      if (mounted.current && writing.current === operation && reviewScope(sdk.scope.getSnapshot()) === scope) await load();
       return result;
+    } catch (error) {
+      if (writing.current === operation && reviewScope(sdk.scope.getSnapshot()) === scope) {
+        setIssue({owner:sdk,scope,kind:'revert'});
+        if (!tab) report({owner:sdk,scope,failure:'revert'});
+      }
+      throw error;
     } finally {
-      setBusyKey(null);
+      if (writing.current === operation && reviewScope(sdk.scope.getSnapshot()) === scope) {
+        writing.current = undefined;
+        setBusyKey(null);
+      }
     }
   }
 
+  // The interactive views render the failure set by revert. Keep the
+  // original rejecting promise available to SDK callers.
+  const requestRevert = (file:WorkspaceChangeDto) => revert(file).catch(() => undefined);
+
   return {
-    changes, selectedKey, setSelectedKey, busyKey, load, inspection, revert,
+    requestRevert, failure, copy, changes, selectedKey, setSelectedKey, busyKey, load, inspection, revert,
     deliverables: id === sessionId ? items : [], isMultiFolder: folderCount > 1,
   };
 }
