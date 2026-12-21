@@ -40,7 +40,7 @@ export function signedPackages() {
   function pack(id, source = resolve('plugins', 'agistack.' + id), { prebuilt = false, cacheKey = source } = {}) {
     if (packs.has(cacheKey)) return packs.get(cacheKey);
     const out = mkdtempSync(join(stage,'build-'));
-    if (!prebuilt) cli('check',source,'--strict');
+    // Source packing already performs the strict checks and builds the guest and UI.
     cli('pack',source,...(prebuilt ? ['--prebuilt'] : []),'--out-dir',out);
     const archives = readdirSync(out).filter(x => x.endsWith('.agipkg'));
     assert.equal(archives.length,1);

@@ -55,6 +55,40 @@ fn cli_uses_a_disjoint_command_parser_and_rejects_unknown_flags() {
 }
 
 #[test]
+fn source_pack_enforces_strict_locale_and_permission_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let assert_strict_rejection = |id: &str, expected: &str| {
+        // The fixture must pass ordinary validation to exercise a strict-only rule.
+        run(root, &["check", id]);
+        for args in [
+            &["check", id, "--strict"][..],
+            &["pack", id, "--out-dir", "dist"],
+        ] {
+            let output = invoke(root, args);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+            assert!(error.contains(expected), "{args:?} failed with {error}");
+        }
+        assert!(!root.join("dist").exists());
+    };
+
+    run(root, &["init", "acme.locale", "--template", "declarative"]);
+    fs::remove_file(root.join("acme.locale/locale/zh-CN.json")).unwrap();
+    assert_strict_rejection("acme.locale", "strict locale validation");
+
+    run(root, &["init", "acme.grant", "--template", "declarative"]);
+    let path = root.join("acme.grant/agistack-plugin.toml");
+    let source = fs::read_to_string(&path).unwrap();
+    let unused = source.replace(
+        "[permissions]",
+        "[permissions]\noptional = [\"event:publish:unused\"]",
+    );
+    fs::write(path, unused).unwrap();
+    assert_strict_rejection("acme.grant", "unused permission: event:publish:unused");
+}
+
+#[test]
 fn independent_project_reproducible_pack_and_public_key_verification() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
