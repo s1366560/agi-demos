@@ -63,6 +63,23 @@ make dev-web
 make dev-desktop
 ```
 
+### Browser Bridge and LSP in desktop development
+
+Install and enable MCP, Browser Bridge and LSP in the desktop plugin manager.
+With the default bridge URL, `make dev-desktop` checks for a compatible bridge
+on loopback port 9229. If none answers and Google Chrome is installed, the
+development shell provides an authenticated loopback bridge on a random port.
+The first browser operation starts sandboxed headless Chrome with a temporary
+profile. Personal tabs and cookies stay separate. The profile lasts for the
+connection. Custom plugin URLs take precedence. Set
+`AGISTACK_DESKTOP_BROWSER_BRIDGE=0` to disable the built-in bridge.
+
+LSP uses the active workspace and starts the language server on demand. For
+Rust, run `rustup component add rust-analyzer`, check `rust-analyzer --version`
+and open a workspace containing `Cargo.toml`. Initial indexing can take time.
+A connected MCP process confirms tool discovery. Verify a symbol with
+`goToDefinition` or `hover` to check the language server itself.
+
 ### Desktop Computer Use on macOS
 
 On macOS 14 or later with Xcode, run `make plugin-local PLUGIN=agistack.cua`

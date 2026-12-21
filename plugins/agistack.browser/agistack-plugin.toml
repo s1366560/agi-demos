@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.browser"
 name = "Browser Bridge Automation (MCP Sidecar)"
-version = "0.3.2"
+version = "0.3.3"
 description = "Control Chrome through a connected Browser Bridge. Requires the MCP plugin and a host that allows local stdio processes."
 category = "automation"
 keywords = ["browser", "automation", "mcp", "chrome"]

@@ -54,6 +54,7 @@ interface DesktopInfo {
 }
 
 let hostProcess: ChildProcess | null = null;
+let activeBridge: { close(): Promise<void> } | null = null;
 let mainWindow: BrowserWindow | null = null;
 let activeHandshake: HostHandshake | null = null;
 let activeIpcSecret = '';
@@ -199,7 +200,7 @@ async function ensureHostEnv(): Promise<NodeJS.ProcessEnv> {
   return cachedHostEnv;
 }
 
-function spawnHost(
+async function spawnHost(
   ipcSecret: string,
   options: {
     disableExternalPlugins: boolean;
@@ -212,14 +213,10 @@ function spawnHost(
   const webDist = resolveWebDist();
 
   const args = [
-    '--profile',
-    'desktop',
-    '--bind',
-    '127.0.0.1:0',
-    '--data-dir',
-    options.dataDir,
-    '--workspace',
-    options.workspace,
+    '--profile', 'desktop',
+    '--bind', '127.0.0.1:0',
+    '--data-dir', options.dataDir,
+    '--workspace', options.workspace,
   ];
   if (webDist) {
     args.push('--web-dist', webDist);
@@ -229,13 +226,21 @@ function spawnHost(
   }
 
   hostStopping = false;
-  const child = spawn(hostBin, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...options.baseEnv,
-      AGISTACK_IPC_SECRET: ipcSecret,
-    },
-  });
+  const env: NodeJS.ProcessEnv = { ...options.baseEnv, AGISTACK_IPC_SECRET: ipcSecret };
+  delete env.AGISTACK_DESKTOP_BRIDGE_TOKEN;
+  delete env.AGISTACK_DESKTOP_BRIDGE_PORT;
+  const bridge = app.isPackaged || options.disableExternalPlugins ? null :
+    await import('./desktopBridge').then(m => m.startDevelopmentBridge(env)).catch(() => {
+      hostLogBuffer.pushLine('DESKTOP_BROWSER_BRIDGE_UNAVAILABLE');
+      return null;
+    });
+  if (bridge) {
+    env.AGISTACK_DESKTOP_BRIDGE_TOKEN = bridge.token;
+    env.AGISTACK_DESKTOP_BRIDGE_PORT = String(bridge.port);
+  }
+  activeBridge = bridge;
+  const child = spawn(hostBin, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+  if (bridge) child.once('close', () => void bridge.close());
   hostProcess = child;
 
   const started = Date.now();
@@ -243,7 +248,7 @@ function spawnHost(
   return new Promise<HostHandshake>((resolve, reject) => {
     let settled = false;
     let stdoutRemainder = '';
-    const secrets = [ipcSecret];
+    const secrets = bridge ? [ipcSecret, bridge.token] : [ipcSecret];
 
     // The debug host compiles installed Wasm plugins before reporting readiness.
     const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
@@ -348,8 +353,10 @@ function stopHost(): Promise<void> {
   const child = hostProcess;
   hostProcess = null;
   hostStopping = true;
+  const closingBridge = activeBridge?.close();
+  activeBridge = null;
   if (!child || !isProcessAlive(child)) {
-    return pendingStop ?? Promise.resolve();
+    return Promise.all([pendingStop, closingBridge]).then(() => {});
   }
   const previousStop = pendingStop;
   const stopPromise = (async () => {
@@ -387,9 +394,7 @@ function stopHost(): Promise<void> {
         done();
       }
     });
-    if (previousStop) {
-      await previousStop;
-    }
+    await Promise.all([previousStop, closingBridge]);
   })().finally(() => {
     if (pendingStop === stopPromise) {
       pendingStop = null;
@@ -777,7 +782,7 @@ if (!gotSingleInstanceLock) {
 
 app.on('before-quit', (event) => {
   if (appQuitting) return;
-  if ((hostProcess && isProcessAlive(hostProcess)) || pendingStop) {
+  if ((hostProcess && isProcessAlive(hostProcess)) || pendingStop || activeBridge) {
     event.preventDefault();
     appQuitting = true;
     void stopHost().finally(() => {
