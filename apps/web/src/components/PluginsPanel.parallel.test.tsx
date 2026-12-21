@@ -16,12 +16,14 @@ it('rolls back the revision shown to the administrator even for two builds of th
   vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({
     ...sampleOverview, plugins: [{ ...plugin, release }], patchRevision: 6,
   });
+  const preview = vi.spyOn(hostApiClient, 'previewPluginRollback').mockResolvedValue(null);
   const rollback = vi.spyOn(hostApiClient, 'rollbackPlugin').mockResolvedValue(sampleOverview.tasks[0]);
   render(<PluginsPanel access={admin} />);
   fireEvent.click(await screen.findByTestId('details-' + plugin.id));
   expect(screen.getByText(/demo.optional/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Roll back to bbbbbbbbbbbb/ }));
-  await waitFor(() => expect(rollback).toHaveBeenCalledWith(plugin.id, release.revision));
+  await waitFor(() => expect(rollback).toHaveBeenCalledExactlyOnceWith(plugin.id, release.revision));
+  expect(preview).toHaveBeenCalledExactlyOnceWith(plugin.id, release.revision, expect.any(AbortSignal));
 });
 
 it('explains why a prepared update is waiting without claiming activation', () => {

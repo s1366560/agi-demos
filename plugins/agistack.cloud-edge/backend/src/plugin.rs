@@ -15,6 +15,8 @@ use agistack_plugin_sdk::native::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use crate::cloud_client::hub::HubRequest;
+use crate::cloud_client::proxy::ExecutionRoute;
 use crate::cloud_client::{CloudEdgeClient, RemoteTurn, SharedCloudEdgeClient};
 use crate::device_registry::{DeviceRegistry, SharedDeviceRegistry};
 use crate::task_dispatcher::{SharedTaskDispatcher, TaskDispatcher};
@@ -130,12 +132,14 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         // ---- Goal 1: Bail hooks for Local vs. Cloud / Device execution routing ----
         {
             let c = Arc::clone(&client);
+            let t = Arc::clone(&tasks);
             host.events_handle_bail_with_journal(
                 TOPIC_AGENT_EXECUTION_DISPATCH,
                 50,
                 "agistack.cloud-edge:read",
                 move |env, journal| {
                     let c = Arc::clone(&c);
+                    let t = Arc::clone(&t);
                     async move {
                         let sid = env
                             .payload
@@ -152,10 +156,20 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                                 "execution target scope mismatch".into(),
                             ));
                         }
-                        let target = c.get_session_target(tenant_id, sid, journal).await?;
+                        let target = c
+                            .get_session_target(tenant_id, sid, journal.as_ref().ok())
+                            .await?;
                         if target == ExecutionTarget::Local {
                             return Ok(None);
                         }
+                        let route = ExecutionRoute {
+                            client: &c,
+                            tasks: &t,
+                            journal,
+                            principal: env.to_principal(),
+                            sid,
+                            target: &target,
+                        };
                         let msg = env
                             .payload
                             .get("message")
@@ -173,17 +187,12 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                         {
                             return Err(RuntimeError::Other("unsupported remote request".into()));
                         }
-                        let delegated = c
-                            .proxy_turn_to_cloud(
-                                &env.to_principal(),
-                                sid,
-                                &target,
-                                RemoteTurn::Dispatch {
-                                    message: msg,
-                                    preset_id: preset,
-                                    operation_id: operation,
-                                },
-                            )
+                        let delegated = route
+                            .turn(RemoteTurn::Dispatch {
+                                message: msg,
+                                preset_id: preset,
+                                operation_id: operation,
+                            })
                             .await?;
                         Ok(Some(delegated))
                     }
@@ -192,12 +201,14 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
         {
             let c = Arc::clone(&client);
+            let t = Arc::clone(&tasks);
             host.events_handle_bail_with_journal(
                 TOPIC_AGENT_EXECUTION_CONTROL,
                 50,
                 "agistack.cloud-edge:read",
                 move |env, journal| {
                     let c = Arc::clone(&c);
+                    let t = Arc::clone(&t);
                     async move {
                         let sid = env
                             .payload
@@ -214,10 +225,20 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                                 "execution target scope mismatch".into(),
                             ));
                         }
-                        let target = c.get_session_target(tenant_id, sid, journal).await?;
+                        let target = c
+                            .get_session_target(tenant_id, sid, journal.as_ref().ok())
+                            .await?;
                         if target == ExecutionTarget::Local {
                             return Ok(None);
                         }
+                        let route = ExecutionRoute {
+                            client: &c,
+                            tasks: &t,
+                            journal,
+                            principal: env.to_principal(),
+                            sid,
+                            target: &target,
+                        };
                         if env.payload["action"] == "query_operation" {
                             let (Some(operation_id), Some(task_id)) = (
                                 env.payload["operation_id"].as_str(),
@@ -227,19 +248,14 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                                     "remote receipt identity missing".into(),
                                 ));
                             };
-                            return c
-                                .proxy_turn_to_cloud(
-                                    &env.to_principal(),
-                                    sid,
-                                    &target,
-                                    RemoteTurn::Query {
-                                        operation_id,
-                                        task_id,
-                                        include_final_text: env.source_plugin
-                                            == "agistack.agent-runtime"
-                                            && env.payload["include_final_text"] == true,
-                                    },
-                                )
+                            return route
+                                .turn(RemoteTurn::Query {
+                                    operation_id,
+                                    task_id,
+                                    include_final_text: env.source_plugin
+                                        == "agistack.agent-runtime"
+                                        && env.payload["include_final_text"] == true,
+                                })
                                 .await
                                 .map(Some);
                         }
@@ -256,15 +272,7 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let message = env.payload.get("message").and_then(Value::as_str);
-                        let res = c
-                            .proxy_control_to_cloud(
-                                &env.to_principal(),
-                                sid,
-                                &target,
-                                action,
-                                message,
-                            )
-                            .await?;
+                        let res = route.control(action, message).await?;
                         Ok(Some(res))
                     }
                 },
@@ -291,27 +299,36 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         )?;
 
         {
+            let c = Arc::clone(&client);
             let d = Arc::clone(&devices);
-            host.events_handle(
+            host.events_handle_with_journal(
                 "tools.invoke.list_user_devices",
-                Arc::new(move |env| {
+                "agistack.cloud-edge:read",
+                move |_env, journal| {
+                    let c = Arc::clone(&c);
                     let d = Arc::clone(&d);
-                    Box::pin(async move {
-                        let list = d.list_for_principal(&env.to_principal()).await?;
-                        let out = serde_json::to_string_pretty(&json!({ "devices": list }))
-                            .unwrap_or_else(|_| "[]".into());
-                        Ok(json!({ "output": out }))
-                    })
-                }),
+                    async move {
+                        // Tool envelopes identify the session. The journal holds
+                        // the authenticated user who actually started this turn.
+                        let principal = journal?.bound_principal()?;
+                        let value = match c.hub_tool(&principal, HubRequest::Devices).await? {
+                            Some(value) => value,
+                            None => json!({"devices":d.list_for_principal(&principal).await?}),
+                        };
+                        Ok(json!({"output":value.to_string()}))
+                    }
+                },
             )?;
         }
 
         {
+            let c = Arc::clone(&client);
             let t = Arc::clone(&tasks);
             host.events_handle_with_journal(
                 "tools.invoke.dispatch_device_task",
                 "agistack.cloud-edge:dispatch",
                 move |env, journal| {
+                    let c = Arc::clone(&c);
                     let t = Arc::clone(&t);
                     async move {
                         let args = env
@@ -322,6 +339,12 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                         let req: DispatchTaskRequest = serde_json::from_value(args)
                             .map_err(|e| RuntimeError::Other(format!("invalid arguments: {e}")))?;
                         let journal = journal?;
+                        if let Some(value) = c
+                            .hub_tool(&journal.bound_principal()?, HubRequest::Dispatch(&req))
+                            .await?
+                        {
+                            return Ok(json!({"output":value.to_string()}));
+                        }
                         let task = t
                             .dispatch_task(&journal.bound_principal()?, &journal, req)
                             .await?;
@@ -367,7 +390,6 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         {
             let d = Arc::clone(&devices);
             let c = Arc::clone(&client);
-            let is_desktop = self.runtime_profile.eq_ignore_ascii_case("desktop");
             host.routes_register(
                 "GET",
                 "/devices",
@@ -375,10 +397,9 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                     let d = Arc::clone(&d);
                     let c = Arc::clone(&c);
                     async move {
-                        if is_desktop && c.status().connected {
-                            if let Ok(remote) = c.list_cloud_devices(&req.principal).await {
-                                return PluginHttpResponse::ok_json(&remote);
-                            }
+                        if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await
+                        {
+                            return res;
                         }
                         match d.list_for_principal(&req.principal).await {
                             Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
@@ -413,11 +434,13 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
 
         {
+            let c = Arc::clone(&client);
             let d = Arc::clone(&devices);
             host.routes_register(
                 "DELETE",
                 "/devices/{device_id}",
                 route_handler(move |req| {
+                    let c = Arc::clone(&c);
                     let d = Arc::clone(&d);
                     async move {
                         let device_id = req
@@ -425,6 +448,12 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .get("device_id")
                             .cloned()
                             .unwrap_or_default();
+                        if let Some(res) = c
+                            .hub_response(&req.principal, HubRequest::Forget(&device_id))
+                            .await
+                        {
+                            return res;
+                        }
                         match d.forget_device(&req.principal, &device_id).await {
                             Ok(removed) => PluginHttpResponse::ok_json(&json!({
                                 "ok": true,
@@ -439,8 +468,10 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
 
         {
+            let c = Arc::clone(&client);
             let t = Arc::clone(&tasks);
             host.routes_register_with_journal("POST", "/tasks", move |req, journal| {
+                let c = Arc::clone(&c);
                 let t = Arc::clone(&t);
                 async move {
                     let Ok(journal) = journal else {
@@ -450,6 +481,12 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                         Ok(v) => v,
                         Err(e) => return json_err(400, format!("invalid dispatch payload: {e}")),
                     };
+                    if let Some(res) = c
+                        .hub_response(&req.principal, HubRequest::Dispatch(&body))
+                        .await
+                    {
+                        return res;
+                    }
                     match t.dispatch_task(&req.principal, &journal, body).await {
                         Ok(task) => PluginHttpResponse::ok_json(&task),
                         Err(e) => json_err(400, e.to_string()),
@@ -459,13 +496,18 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
 
         {
+            let c = Arc::clone(&client);
             let t = Arc::clone(&tasks);
             host.routes_register_with_journal("GET", "/tasks", move |req, journal| {
+                let c = Arc::clone(&c);
                 let t = Arc::clone(&t);
                 async move {
                     let Ok(journal) = journal else {
                         return json_err(403, "task journal denied");
                     };
+                    if let Some(res) = c.hub_response(&req.principal, HubRequest::Tasks).await {
+                        return res;
+                    }
                     match t.list_tasks(&req.principal, &journal).await {
                         Ok(list) => PluginHttpResponse::ok_json(&json!({ "tasks": list })),
                         Err(e) => json_err(500, e.to_string()),
@@ -475,14 +517,22 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
 
         {
+            let c = Arc::clone(&client);
             let t = Arc::clone(&tasks);
             host.routes_register_with_journal("GET", "/tasks/{task_id}", move |req, journal| {
+                let c = Arc::clone(&c);
                 let t = Arc::clone(&t);
                 async move {
                     let Ok(journal) = journal else {
                         return json_err(403, "task journal denied");
                     };
                     let task_id = req.path_params.get("task_id").cloned().unwrap_or_default();
+                    if let Some(res) = c
+                        .hub_response(&req.principal, HubRequest::Task(&task_id))
+                        .await
+                    {
+                        return res;
+                    }
                     match t.get_task(&req.principal, &journal, &task_id).await {
                         Ok(Some(task)) => PluginHttpResponse::ok_json(&task),
                         Ok(None) => json_err(404, format!("task '{task_id}' not found")),
@@ -493,17 +543,25 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         }
 
         {
+            let c = Arc::clone(&client);
             let t = Arc::clone(&tasks);
             host.routes_register_with_journal(
                 "POST",
                 "/tasks/{task_id}/cancel",
                 move |req, journal| {
+                    let c = Arc::clone(&c);
                     let t = Arc::clone(&t);
                     async move {
                         let Ok(journal) = journal else {
                             return json_err(403, "task journal denied");
                         };
                         let task_id = req.path_params.get("task_id").cloned().unwrap_or_default();
+                        if let Some(res) = c
+                            .hub_response(&req.principal, HubRequest::Cancel(&task_id))
+                            .await
+                        {
+                            return res;
+                        }
                         match t.cancel_task(&req.principal, &journal, &task_id).await {
                             Ok(task) => PluginHttpResponse::ok_json(&task),
                             Err(e) => json_err(400, e.to_string()),
@@ -619,7 +677,11 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             .cloned()
                             .unwrap_or_default();
                         let Ok(target) = c
-                            .get_session_target(&req.principal.tenant_id, &sid, journal)
+                            .get_session_target(
+                                &req.principal.tenant_id,
+                                &sid,
+                                journal.as_ref().ok(),
+                            )
                             .await
                         else {
                             return PluginHttpResponse::error(503, "execution target unavailable");

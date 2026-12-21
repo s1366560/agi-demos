@@ -1,5 +1,6 @@
 use super::*;
 use crate::CLOUD_EDGE_PLUGIN_ID as ID;
+use agistack_runtime::journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalScope};
 use agistack_runtime::{ChannelWsSink, ChannelWsStream, ScopedIdentityPort, ScopedJournalPort};
 use tokio::time::{timeout, Duration};
 
@@ -213,6 +214,119 @@ async fn one_tunnel_dispatch_across_hosts_and_lost_ack() {
     check(Arc::new(store.journal())).await;
 }
 
+struct FailDispatchUpdate(agistack_storage_sqlite::SqliteStore);
+
+#[async_trait]
+impl ScopedJournalPort for FailDispatchUpdate {
+    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
+        self.0.journal().load(scope).await
+    }
+    async fn page(
+        &self,
+        scope: JournalScope,
+        query: JournalQuery,
+    ) -> RuntimeResult<Vec<JournalEntry>> {
+        self.0.journal().page(scope, query).await
+    }
+    async fn due(&self, _: &str, _: i64, _: Option<DueKey>) -> RuntimeResult<Vec<DueKey>> {
+        panic!("dispatch attempted scheduling")
+    }
+    async fn compare_and_append(
+        &self,
+        scope: JournalScope,
+        batch: JournalBatch,
+    ) -> RuntimeResult<bool> {
+        if batch.append.iter().any(|entry| {
+            let body: Value = serde_json::from_str(&entry.body).unwrap();
+            body["task"]["status"] == "dispatched"
+        }) {
+            return Err(RuntimeError::Other("injected post-enqueue failure".into()));
+        }
+        self.0.journal().compare_and_append(scope, batch).await
+    }
+}
+
+#[tokio::test]
+async fn post_enqueue_journal_failure_preserves_the_original_query_binding() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(FailDispatchUpdate(store))).await;
+    let owner = user_principal("tenant", "alice");
+    let (mut tx, mut rx) = tunnel(&host, &owner, "mac").await;
+    let path = "/sessions/work/target";
+    let route = host.routes().match_route(ID, "PUT", path).unwrap();
+    let mut req = http_req(
+        "PUT",
+        path,
+        json!({"mode":"device","device_id":"mac"}),
+        owner.clone(),
+    );
+    req.path_params = route.path_params;
+    assert_eq!((route.handler)(req).await.status, 200);
+    let event = |topic, payload| {
+        agistack_runtime::EventEnvelope::new(topic, "agistack.agent-runtime", &owner, payload)
+    };
+    let send = |message: &str| {
+        event(
+            TOPIC_AGENT_EXECUTION_DISPATCH,
+            json!({
+                "session_id":"work", "operation_id":"original", "message":message
+            }),
+        )
+    };
+    let result = host.events().request_bail(send("once")).await;
+    let Some(WsFrame::Text(text)) = timeout(Duration::from_secs(3), rx.next_frame())
+        .await
+        .unwrap()
+    else {
+        panic!("device did not receive the task");
+    };
+    let frame: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(frame["type"], "task_dispatch");
+    let id = frame["task_id"].as_str().unwrap();
+    let pending = result.unwrap().unwrap();
+    assert_eq!(pending["operation_id"], "original");
+    assert_eq!(pending["reason"], "unknown");
+    assert_eq!(pending["task"]["task_id"], id);
+    assert_eq!(pending["task"]["status"], "queued");
+    assert!(host.events().request_bail(send("conflict")).await.is_err());
+    let replay = host
+        .events()
+        .request_bail(send("once"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay["task"]["task_id"], id);
+    assert!(timeout(Duration::from_millis(100), rx.next_frame())
+        .await
+        .is_err());
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"task_completed","task_id":id,"final_text":"done"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"heartbeat","device_id":"mac","active_tasks":0,"ts_ms":1}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let next = timeout(Duration::from_secs(3), rx.next_frame())
+        .await
+        .unwrap();
+    assert!(matches!(next, Some(WsFrame::Text(s)) if s.contains("heartbeat_ack")));
+    let query = event(
+        TOPIC_AGENT_EXECUTION_CONTROL,
+        json!({
+            "action":"query_operation","session_id":"work","operation_id":"original",
+            "task_id":id,"include_final_text":true
+        }),
+    );
+    let reply = host.events().request_bail(query).await.unwrap().unwrap();
+    assert_eq!(reply["task"]["task_id"], id);
+    assert_eq!(reply["reason"], "completed");
+    assert_eq!(reply["final_text"], "done");
+    host.dispose().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated AGISTACK_EDGE_TEST_DATABASE_URL"]
 async fn postgres_tunnel_handoff_deduplicates_dispatch_and_reconciles_remote_completion() {
@@ -263,4 +377,73 @@ async fn postgres_target_does_not_fall_back_to_local_after_host_handoff() {
         "local"
     );
     b.dispose().await;
+}
+
+#[tokio::test]
+async fn browser_presence_cannot_replace_a_desktop_or_advertise_execution() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(store.journal())).await;
+    let owner = user_principal("tenant", "alice");
+    let (_tx, _rx) = tunnel(&host, &owner, "desktop").await;
+    let presence = |id: &str| {
+        json!({
+            "device_id":id,"device_name":"Browser","kind":"desktop",
+            "capabilities":["local_agent"],"workspaces":["private"]
+        })
+    };
+    for id in ["desktop", "web-../x", "web-", " "] {
+        assert_eq!(
+            request(&host, &owner, "/devices/presence", presence(id))
+                .await
+                .0,
+            400
+        );
+    }
+    let (code, web) = request(&host, &owner, "/devices/presence", presence("web-123")).await;
+    assert_eq!(code, 200);
+    assert_eq!(web["kind"], "web");
+    assert_eq!(web["capabilities"], json!([]));
+    assert_eq!(web["workspaces"], json!([]));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(list["devices"][0]["device_name"], "desktop");
+    assert_ne!(
+        request(
+            &host,
+            &owner,
+            "/tasks",
+            json!({"device_id":"web-123","prompt":"no"})
+        )
+        .await
+        .0,
+        200
+    );
+    host.dispose().await;
+}
+
+#[tokio::test]
+async fn replacement_closes_the_previous_socket_and_fences_repeated_hellos() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(store.journal())).await;
+    let owner = user_principal("tenant", "alice");
+    let (_old, mut old_rx) = tunnel(&host, &owner, "mac").await;
+    let (mut tx, mut rx) = tunnel(&host, &owner, "mac").await;
+    assert!(matches!(
+        timeout(Duration::from_secs(1), old_rx.next_frame()).await,
+        Ok(None | Some(WsFrame::Close))
+    ));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"][0]["status"], "online");
+    tx.send_frame(WsFrame::Text(json!({
+        "type":"device_hello","device_id":"different","device_name":"renamed","kind":"desktop",
+        "platform":"linux","arch":"x86_64","app_version":"test","capabilities":[],"workspaces":[]
+    }).to_string())).await.unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(1), rx.next_frame()).await,
+        Ok(None | Some(WsFrame::Close))
+    ));
+    let (_, list) = request(&host, &owner, "/devices", Value::Null).await;
+    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["status"], "offline");
+    host.dispose().await;
 }

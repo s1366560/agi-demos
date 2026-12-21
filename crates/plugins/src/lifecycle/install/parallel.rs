@@ -12,6 +12,7 @@ use crate::log_store::ParallelRelease;
 use crate::market_packs::provides;
 
 pub(super) struct Candidate<'a> {
+    pub rollback: bool,
     pub manifest: PluginManifestV2,
     pub source: &'a str,
     pub staging_dir: &'a Path,
@@ -65,23 +66,38 @@ impl PluginManager {
         id: &str,
         expected_revision: u64,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.queue_rollback(id, expected_revision, None)
+    }
+
+    pub(super) fn rollback_target(
+        &self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<InstalledVersionRecord, String> {
         if self.external_plugins_disabled() {
             return Err("external plugins disabled".into());
         }
-        let previous = {
-            let ledger = self
-                .ledger
-                .read()
-                .map_err(|_| "package ledger unavailable")?;
-            let release = ledger.parallel.get(id).ok_or("no parallel release")?;
-            if release.revision != expected_revision {
-                return Err(STALE.into());
-            }
-            release
-                .previous
-                .clone()
-                .ok_or("no previous parallel release")?
-        };
+        let ledger = self
+            .ledger
+            .read()
+            .map_err(|_| "package ledger unavailable")?;
+        let release = ledger.parallel.get(id).ok_or("no parallel release")?;
+        if release.revision != expected_revision {
+            return Err(STALE.into());
+        }
+        release
+            .previous
+            .clone()
+            .ok_or_else(|| "no previous parallel release".into())
+    }
+
+    pub(super) fn queue_rollback(
+        self: &Arc<Self>,
+        id: &str,
+        expected_revision: u64,
+        approval: Option<approval::Approval>,
+    ) -> Result<PluginTaskSnapshot, String> {
+        let previous = self.rollback_target(id, expected_revision)?;
         let manager = self.clone();
         let id = id.to_owned();
         self.tasks.enqueue(
@@ -97,6 +113,7 @@ impl PluginManager {
                     risk_reason: None,
                 };
                 let options = UpdateExecutionOptions {
+                    approval,
                     expected_release: Some(expected_revision),
                     allow_downgrade: true,
                     force: true,
@@ -129,6 +146,7 @@ impl PluginManager {
         candidate: Candidate<'_>,
     ) -> Result<(impl Future<Output = ()> + Send + 'static, TaskCompletion), String> {
         let Candidate {
+            rollback,
             manifest,
             source,
             staging_dir,
@@ -260,6 +278,10 @@ impl PluginManager {
         if prior.is_some()
             && self.disk_package_for(id).is_some_and(|old| {
                 let before = &old.manifest;
+                let restoring = rollback && previous.is_some_and(|saved| saved.sha256 == sha256);
+                if restoring && restores_panel(before, &manifest) {
+                    return false;
+                }
                 // A page can call the current command endpoint after cutover.
                 // Preserve its adapter and declared entry points across both slots.
                 agistack_runtime::session_module(before)
@@ -272,7 +294,8 @@ impl PluginManager {
                             || before.runtime.kind != manifest.runtime.kind))
                     || ((stream_service(before) || stream_service(&manifest))
                         && (service_name(before).ok() != service_name(&manifest).ok()
-                            || before.ui != manifest.ui))
+                            || (before.ui != manifest.ui
+                                && !settings_transition(before, &manifest, approved, restoring))))
             })
         {
             return Err(
@@ -291,21 +314,30 @@ impl PluginManager {
                 release.previous = Some(old.clone());
             }
         }
-        // Ordinary activation validates the pair against the live ledger.
-        // Disabled packages skip activation and an imported predecessor has
-        // no ledger slot yet. Check their prospective pair before publication.
-        if let Some(old) = release
-            .previous
-            .as_ref()
-            .filter(|_| !intent.enabled || legacy)
-        {
-            if agistack_runtime::session_module(&manifest)
-                || self
+        // A signed service changing journal authority must not load either
+        // guest under the other's permissions. Block new runs before checking
+        // pins and keep admission frozen through publication. The remote store
+        // rechecks retirement atomically during prepare_policy_change.
+        let mut retiring: Vec<_> = evicted.map(|r| r.sha256.clone()).into_iter().collect();
+        let mut _admission = None;
+        if let Some(old) = release.previous.as_ref() {
+            let retained = self
+                .kernel
+                .retains_policy(&manifest)
+                .map_err(|e| e.to_string())?;
+            let check = retained
+                || (agistack_runtime::session_module(&manifest) && (!intent.enabled || legacy));
+            if check && self.open_session_predecessor(&manifest, old)?.is_none() {
+                _admission = Some(self.kernel.freeze_policy_runs(id).map_err(|_| BUSY)?);
+                if self
                     .kernel
-                    .retains_policy(&manifest)
+                    .policy_in_use(&manifest, &old.sha256)
+                    .await
                     .map_err(|e| e.to_string())?
-            {
-                self.open_session_predecessor(&manifest, old)?;
+                {
+                    return Err(BUSY.into());
+                }
+                retiring.push(old.sha256.clone());
             }
         }
         let drain_legacy = legacy
@@ -313,7 +345,6 @@ impl PluginManager {
                 .kernel
                 .active_manifest(id)
                 .is_some_and(|old| can_drain_legacy(&old, &manifest, approved));
-        let retiring: Vec<_> = evicted.map(|r| r.sha256.clone()).into_iter().collect();
         let retain = release.previous.is_some() || prior.is_some() || drain_legacy;
         next.parallel.insert(id.clone(), release);
         next.packages.insert(id.clone(), record);
@@ -501,6 +532,95 @@ fn check_dependencies<'a>(
     Ok(())
 }
 
+// A parallel service can expose its existing client module in Settings
+// after explicit consent. Only rollback to the retained build can remove it.
+// All prior entry points stay identical for pages with outstanding leases.
+fn settings_transition(
+    before: &PluginManifestV2,
+    next: &PluginManifestV2,
+    approved: &[&str],
+    restoring: bool,
+) -> bool {
+    use agistack_runtime::{PluginRuntimeKind, PluginUiRenderer};
+    let (base, extended) = match (&before.ui.settings_view, &next.ui.settings_view) {
+        (None, Some(_)) if approved.contains(&"ui:view") => (before, next),
+        (Some(_), None) if restoring => (next, before),
+        _ => return false,
+    };
+    if base.id != extended.id
+        || !stream_service(base)
+        || !stream_service(extended)
+        || service_name(base).ok() != service_name(extended).ok()
+        || base.runtime.kind != PluginRuntimeKind::WasmModule
+        || base.runtime.kind != extended.runtime.kind
+        || base.assets.ui_dir.is_none()
+        || base.assets.ui_dir != extended.assets.ui_dir
+        || !base.ui.views.is_empty()
+    {
+        return false;
+    }
+    let mut ui = extended.ui.clone();
+    let Some(settings) = ui.settings_view.take() else {
+        return false;
+    };
+    let [slot] = base.ui.slots.as_slice() else {
+        return false;
+    };
+    // Reuse the client module and settings entry checks from UI migration.
+    let declared = |m: &PluginManifestV2| {
+        session_approval::ui_grants(m).is_some_and(|required| {
+            required
+                .iter()
+                .all(|cap| m.permissions.required.iter().any(|p| p == cap))
+        })
+    };
+    ui == base.ui
+        && slot.renderer == PluginUiRenderer::ClientModule
+        && slot.entry.as_deref().is_some_and(|entry| !entry.is_empty())
+        && settings.id == slot.id
+        && settings.nav_group == "settings"
+        && settings.declarative_spec.is_none()
+        && declared(base)
+        && declared(extended)
+}
+
+#[cfg(test)]
+#[path = "parallel_settings_tests.rs"]
+mod parallel_settings_tests;
+
+// A panel may add a read-only layout helper to an otherwise declarative UI.
+// Only a revision-checked rollback to its retained artifact can remove that
+// helper. Existing leases keep their signed UI and cannot call another handler.
+fn restores_panel(current: &PluginManifestV2, previous: &PluginManifestV2) -> bool {
+    use agistack_runtime::PluginRuntimeKind;
+    if current.runtime.kind != PluginRuntimeKind::WasmModule
+        || previous.runtime.kind != PluginRuntimeKind::Declarative
+        || previous.runtime.entry.is_some()
+        || previous.ui.slots.is_empty()
+        || !previous.routes.is_empty()
+        || current.routes.is_empty()
+        || current.routes.iter().any(|r| r.method != "GET")
+        || !previous
+            .permissions
+            .required
+            .iter()
+            .all(|grant| grant.starts_with("ui:"))
+        || !previous.permissions.optional.is_empty()
+    {
+        return false;
+    }
+    let mut panel = current.clone();
+    panel.version.clone_from(&previous.version);
+    panel.description.clone_from(&previous.description);
+    panel.runtime.kind = PluginRuntimeKind::Declarative;
+    panel.runtime.entry = None;
+    for route in panel.routes.drain(..) {
+        let grant = format!("route:register:{}", route.path);
+        panel.permissions.required.retain(|cap| cap != &grant);
+    }
+    &panel == previous
+}
+
 // A validated service can keep its existing consumers and drain old calls
 // when the only change to its authority is an explicitly approved extension.
 // The retiring generation retains its original grants.
@@ -546,6 +666,45 @@ mod tests {
         assert!(can_drain_legacy(&old, &new, &[added]));
         new.permissions.required.remove(1);
         assert!(!can_drain_legacy(&old, &new, &[added]));
+    }
+
+    #[test]
+    fn only_an_unchanged_declarative_panel_can_retire_a_read_only_helper() {
+        use agistack_runtime::PluginRuntimeKind;
+        let mut panel = PluginManifestV2::new(
+            "test.panel",
+            "Panel",
+            "1.0.0",
+            PluginRuntimeKind::Declarative,
+        );
+        panel.runtime.parallel = true;
+        panel.permissions.required =
+            vec!["ui:client_module".into(), "ui:slot:header.actions".into()];
+        panel.ui.slots = serde_json::from_value(json!([{
+            "slot":"header.actions", "id":"panel", "title":"Panel", "renderer":"client_module",
+            "scope":"root", "entry":"ui/main.mjs", "export_name":"Panel"
+        }]))
+        .unwrap();
+        let mut helper = panel.clone();
+        helper.version = "2.0.0".into();
+        helper.description = "With automatic sizing".into();
+        helper.runtime.kind = PluginRuntimeKind::WasmModule;
+        helper.runtime.entry = Some("backend/plugin.wasm".into());
+        helper
+            .permissions
+            .required
+            .insert(0, "route:register:/size".into());
+        helper.routes = serde_json::from_value(json!([{"method":"GET","path":"/size"}])).unwrap();
+        assert!(restores_panel(&helper, &panel));
+        assert!(!restores_panel(&panel, &helper));
+        let mut changed = panel.clone();
+        changed.ui.slots.clear();
+        assert!(!restores_panel(&helper, &changed));
+        let mut changed = helper.clone();
+        changed.permissions.required.push("storage:kv:self".into());
+        assert!(!restores_panel(&changed, &panel));
+        helper.routes[0].method = "POST".into();
+        assert!(!restores_panel(&helper, &panel));
     }
 
     #[test]

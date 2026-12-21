@@ -294,8 +294,14 @@ impl ZeroPrivilegePlugin for CuaPlugin {
         )?;
 
         // 1b. Register `computer-use` runtime skill and re-register if `agistack.skills-rules` mounts later.
-        skill::register_computer_use_skill(host).await;
+        if host
+            .manifest()
+            .events
+            .subscribes
+            .iter()
+            .any(|event| event.topic == "host.plugin.activated")
         {
+            skill::register_computer_use_skill(host).await;
             let api = host.clone();
             host.events_subscribe(
                 "host.plugin.activated",
@@ -542,6 +548,32 @@ impl CuaFactory {
 impl PluginFactory for CuaFactory {
     fn guest_contract(&self) -> PluginManifestV2 {
         crate::manifest()
+    }
+
+    fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
+        // These parallel releases predate runtime skills. The kernel compares
+        // the entire authorization surface and mounts the original grants.
+        if !matches!(version, "0.3.2" | "0.3.3" | "0.3.4") {
+            return None;
+        }
+        let mut previous = self.guest_contract();
+        previous.version = version.into();
+        previous
+            .dependencies
+            .retain(|d| d.target != "capability:skills" || !d.optional);
+        previous
+            .events
+            .subscribes
+            .retain(|s| s.topic != "host.plugin.activated");
+        previous.permissions.required.retain(|cap| {
+            !matches!(
+                cap.as_str(),
+                "event:subscribe:host.plugin.activated"
+                    | "event:request:skills.register_runtime"
+                    | "event:request:skills.unregister_runtime"
+            )
+        });
+        Some(previous)
     }
 
     fn manifest(&self) -> PluginManifestV2 {

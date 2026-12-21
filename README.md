@@ -122,6 +122,9 @@ docker compose up --build
 
 Services started: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio`), and `agistack-host --profile cloud` serving both the API and static web console on port `8000`. Enable optional Neo4j graph backing with `docker compose --profile graph up`.
 
+See the [Cloud and Desktop guide](docs/cloud-edge.md) to connect a device,
+choose a session target, verify remote tasks, and recover after a disconnect.
+
 ## Plugin development
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency

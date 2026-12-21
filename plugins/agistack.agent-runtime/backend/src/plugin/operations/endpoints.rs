@@ -184,7 +184,9 @@ impl Operations {
         if record.receipt.revision != receipt.revision {
             return Err(stale());
         }
-        let text = self.local_final_text(store, sid, &record).await?;
+        let text = self
+            .verified_final_text(store, sid, &record, Default::default())
+            .await?;
         let mut value = json!(receipt);
         value["final_text"] = json!(text);
         Ok(value)
@@ -228,7 +230,8 @@ impl Operations {
                                 && receipt.successor_id.is_none() =>
                         {
                             match ops.completed_answer(&store, sid, &receipt).await {
-                                Ok(value) => Response::ok_json(&value),
+                                Ok(value) => Response::ok_json(&value)
+                                    .with_header("Cache-Control", "no-store"),
                                 Err(err) => response(Err(err), Some(id)),
                             }
                         }

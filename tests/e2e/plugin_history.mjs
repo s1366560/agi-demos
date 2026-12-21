@@ -132,6 +132,15 @@ test('signed historical Agent and model clients work without expanding the servi
       assert.equal(second.status,'done',second.error);
       assert.equal(readVersions()[agent.id].version,agent.version);
       await exercise(host,[model,agent]);
+      // The 0.2.6 client first declares execution routing. A local package
+      // replacement must not silently grant those new permissions.
+      const routing = ['event:request:agent.execution.control','event:request:agent.execution.dispatch'];
+      const {update_review:review} = await host.json('POST','/api/v1/plugins/inspect',{json:{spec:newer.path}});
+      assert.equal(review.plugin_id,agent.id);
+      assert.equal(review.current_version,agent.version);
+      assert.equal(review.target_version,newer.version);
+      assert.equal(review.signer_key_id,newer.signer);
+      assert.deepEqual(review.missing_permissions.toSorted(),routing);
       const updated = await install(newer);
       assert.equal(updated.status,'done',updated.error);
       const versions = readVersions();
@@ -143,6 +152,11 @@ test('signed historical Agent and model clients work without expanding the servi
         assert.equal(row.package_trust.signer_key_id,item.signer);
         assert.equal(plugins.find(p=>p.id===item.id && p.version===item.version)?.state,'active');
       }
+      const grants = plugins.find(p=>p.id===newer.id).permissions_granted;
+      assert.ok(routing.every(cap=>!grants.includes(cap)));
+      await host.json('PUT','/api/v1/plugins/'+newer.id+'/permissions',{
+        json:{granted_permissions:[...grants,...routing]},
+      });
       await exercise(host,[model,newer]);
       t.diagnostic('Chrome checked both signed client entries, translations, model panel and local echo');
     } finally {

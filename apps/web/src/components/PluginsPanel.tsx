@@ -370,23 +370,25 @@ export function PluginsPanel({
   };
 
   const handleUpdate = async (
-    pluginId: string, req?: PluginUpdateRequestDto, rollbackRevision?: string,
+    pluginId: string, req?: PluginUpdateRequestDto,
+    rollback?: [revision: string, review?: PluginUpdateReviewDto],
   ): Promise<void> => {
     const request = previewRequest.current;
     try {
       setError(null);
-      const task = rollbackRevision
-        ? await hostApiClient.rollbackPlugin(pluginId, rollbackRevision)
+      const task = rollback
+        ? await hostApiClient.rollbackPlugin(pluginId, ...rollback)
         : await hostApiClient.updatePlugin(pluginId, req);
       tracking?.submitted([task]);
       if (request && previewRequest.current !== request) return;
       setPendingUpdate(null);
-      setNotice({ key: 'plugin.hub.updateQueued', params: { task: task.id, id: pluginId } });
+      const key = rollback ? 'plugin.rollback.queued' : 'plugin.hub.updateQueued';
+      setNotice({ key, params: { task: task.id, id: pluginId } });
       await showQueuedTasks([task]);
     } catch (err) {
       // A preview can expire after submitting. Keep the original tab's write outcome.
-      const key = err instanceof HttpError && [400,409].includes(err.status)
-        ? 'plugin.update.stale' : 'notice.checkTask';
+      const stale = rollback ? 'plugin.rollback.stale' : 'plugin.update.stale';
+      const key = err instanceof HttpError && [400,409].includes(err.status) ? stale : 'notice.checkTask';
       panel.report('update:' + pluginId, key);
     }
   };
@@ -708,7 +710,7 @@ export function PluginsPanel({
             onToggle={handleToggle}
             onUpdatePermissions={handleUpdatePermissions}
             onUpdate={handleReviewUpdate}
-            onRollback={(id, revision) => handleUpdate(id, undefined, revision)}
+            onRollback={(id, ...args) => handleUpdate(id, undefined, args)}
             onCheckUpdates={handleCheckUpdates}
             onUpdateAll={handleUpdateAll}
             onUninstall={handleUninstall}

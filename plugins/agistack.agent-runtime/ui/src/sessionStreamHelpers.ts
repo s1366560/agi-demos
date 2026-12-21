@@ -1,3 +1,4 @@
+import type { RemoteDelivery } from './remoteDelivery';
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
 import type { StreamFrameDto } from '@agistack/plugin-contracts/generated/StreamFrameDto';
 
@@ -23,6 +24,7 @@ export interface ActiveStreamState {
 
 export interface PendingUserInput {
   remoteTask?: string;
+  remote?: RemoteDelivery;
   operationId?: string;
   deferred?: boolean;
   id: string;

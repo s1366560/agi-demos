@@ -389,7 +389,13 @@ impl PluginManager {
 
         self.check_release_transition(&manifest, options.expected_release)?;
         let approved = if let Some(approval) = &options.approval {
-            self.verify_approval(&manifest, &trust, binding.expected_sha256, approval)?
+            self.verify_approval(
+                &manifest,
+                &trust,
+                binding.expected_sha256,
+                approval,
+                options.expected_release,
+            )?
         } else {
             self.verify_migrations(&manifest, &trust, binding.expected_sha256, options)?
         };
@@ -403,6 +409,16 @@ impl PluginManager {
                 .ok()
                 .and_then(|l| l.packages.get(&manifest.id).cloned());
             if let Some(prev) = current_record {
+                if options.expected_release.is_some()
+                    && options.approval.is_none()
+                    && prev
+                        .package_trust
+                        .as_ref()
+                        .and_then(|t| t.signer_key_id.as_ref())
+                        != trust.signer_key_id.as_ref()
+                {
+                    return Err("rollback requires publisher approval".into());
+                }
                 // Selecting the same bytes from another source changes which
                 // index may supply future updates.
                 if !options.force
@@ -465,6 +481,7 @@ impl PluginManager {
 
         if manifest.runtime.parallel {
             let pending = parallel::Candidate {
+                rollback: options.expected_release.is_some(),
                 manifest,
                 trust,
                 source: source_label,

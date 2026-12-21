@@ -56,13 +56,17 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   const lease = ticket.lease;
   const loaded = useClientModule(id, page || (scoped && session) ? lease?.entry : current,
     viewOnly ? key : undefined, undefined, viewOnly ? 'views' : 'adapter', lease?.generation ?? assembly.plugin_generations?.[id],lease,false);
-  return { id, active, entry, scoped, page, lease, backendOnly, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
+  return { id, active, entry, scoped, page, lease, backendOnly, viaSlot: !!slot, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
     denied: active && !current };
 }
 
 type Entry = { scoped: boolean; loaded?: { exports?:object; version?:string } };
+function loadedModule(entry: Entry) {
+  return entry.loaded?.exports as {agistackUi?: ClientUiContributions} | undefined;
+}
+
 function compatible<T extends object>(entry: Entry, fields: (keyof T)[]): T | undefined {
-  const module = entry.loaded?.exports as {agistackUi?: ClientUiContributions} | undefined;
+  const module = loadedModule(entry);
   if (!module || (entry.scoped && !module.agistackUi?.sessionProvider)) return undefined;
   const ports = module.agistackUi?.ports;
   const version = entry.loaded?.version;
@@ -173,7 +177,14 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
     a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
   const sections = assembly.settings_sections.filter(section => {
     const owner = status.find(row => row.id === section.plugin_id && row.page);
-    return !owner || (pages.has(owner.id) && section.settings_view?.entry === owner.entry && !!settingsModuleUrl(section));
+    if (!owner) return true;
+    const view = section.settings_view;
+    if (!pages.has(owner.id) || !view || view.entry !== owner.entry || !settingsModuleUrl(section)) return false;
+    // A release may add Settings at the existing slot URL while an open
+    // page still runs the previous module. Keep its slot and lease intact.
+    if (!owner.viaSlot) return true;
+    const settings = loadedModule(owner)?.agistackUi?.settings;
+    return !!settings && Object.hasOwn(settings, view.id);
   });
   // A session module can load, fail or change without rebuilding the shell's
   // provider tree. Its ports remain empty until the module is authorized.

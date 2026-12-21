@@ -253,7 +253,10 @@ export function ChatWorkbench({
   const streamingToolChars = streaming?.toolCallDeltas
     ? Object.values(streaming.toolCallDeltas).reduce((sum, v) => sum + v.length, 0)
     : 0;
+  const [remoteUpdates,setRemoteUpdates] = useState(0);
+  const onRemoteReply = useCallback(() => setRemoteUpdates(n => n + 1), []);
   const contentSignal =
+    remoteUpdates +
     events.length * 1_000_000 +
     (streaming?.text.length ?? 0) +
     (streaming?.thinking.length ?? 0) +
@@ -272,7 +275,7 @@ export function ChatWorkbench({
     preparePrependAnchor,
   } = useChatScroll({
     sessionId: activeSessionId,
-    turnCount: timelineTurns.length,
+    turnCount: timelineTurns.length + pendingInputs.filter(item => item.deferred).length,
     contentSignal,
     isStreaming: isTurnActivelyRunning,
     oldestEventSeq,
@@ -623,7 +626,8 @@ export function ChatWorkbench({
                   </div>
 
                   {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>
-                    <DeliveryNotice key={input.id} input={input} sid={activeSessionId} routes={routes}
+                    <DeliveryNotice key={JSON.stringify([activeSessionId,input.id])} input={input} sid={activeSessionId}
+                      routes={routes} onReply={onRemoteReply}
                       restore={text => setDraft(draft ? draft + '\n' + text : text)} />)}
                   <RunningStatus
                     active={isTurnActivelyRunning}

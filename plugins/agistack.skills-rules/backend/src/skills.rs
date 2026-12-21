@@ -154,6 +154,56 @@ impl SkillCatalog {
     }
 
     /// Resolve name collisions after restricting discovery to the session's workspace roots.
+    /// The original guest could only read directory bundles from .agents,
+    /// mounted packages and the desktop user's .agistack directory.
+    pub(crate) fn legacy_view(
+        &self,
+        roots: &[PathBuf],
+        mounts: Vec<(String, PathBuf)>,
+        toggles: &BTreeMap<String, bool>,
+        cloud: bool,
+    ) -> Self {
+        let mut sources: Vec<_> = roots
+            .iter()
+            .map(|root| ConfiguredRoot {
+                dir: root.join(".agents/skills"),
+                scope: "workspace".into(),
+                rank: ranks::PROJECT_AGENTS,
+                skip_system: false,
+                workspace_boundary: Some(root.clone()),
+                editable: false,
+            })
+            .collect();
+        sources.extend(mounts.into_iter().map(|(id, dir)| ConfiguredRoot {
+            dir,
+            scope: format!("plugin:{id}"),
+            rank: ranks::PLUGIN,
+            skip_system: false,
+            workspace_boundary: None,
+            editable: false,
+        }));
+        if !cloud {
+            if let Ok(configured) = self.roots.read() {
+                sources.extend(configured.iter().filter(|r| r.scope == "user").cloned());
+            }
+        }
+        let mut report = ScanReport::default();
+        let mut bundles = BTreeMap::new();
+        for (idx, source) in sources.iter().enumerate() {
+            scan_dir_into(source, idx, &mut bundles, &mut report, true);
+        }
+        for (name, enabled) in toggles {
+            if let Some(skill) = bundles.get_mut(name) {
+                skill.summary.enabled = *enabled;
+            }
+        }
+        Self {
+            skills: Arc::new(RwLock::new(bundles)),
+            scan: Arc::new(RwLock::new(report)),
+            ..Self::new()
+        }
+    }
+
     pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
         self.with_mounts(roots, vec![])
     }
@@ -374,7 +424,7 @@ impl SkillCatalog {
         let mut report = ScanReport::default();
         let mut fresh = BTreeMap::<String, LoadedSkill>::new();
         for (provider_order, root) in roots.iter().enumerate() {
-            scan_dir_into(root, provider_order, &mut fresh, &mut report);
+            scan_dir_into(root, provider_order, &mut fresh, &mut report, false);
         }
         for (name, skill) in &mut fresh {
             if let Some(prev) = prev_enabled.get(name) {

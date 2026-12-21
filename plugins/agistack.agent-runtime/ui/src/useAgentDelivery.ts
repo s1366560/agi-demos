@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useRecovery } from './recovery';
-import { remotePause } from './supervision';
+import { remoteTracking, rememberRemote } from './remoteDelivery';
+import { receiptPath } from './ReviewInbox';
 import type { LocalOperation } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { ClientWireCommand } from '@agistack/plugin-contracts/generated/ClientWireCommand';
@@ -9,7 +10,7 @@ import type { OperationReceipt } from '@agistack/plugin-contracts/generated/Oper
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
 import type { SessionSocket } from './ports';
-import { useSessionStore } from './sessionStore';
+import { getSessionStoreResetEpoch, useSessionStore } from './sessionStore';
 import { discardedSteerId } from './sessionStreamHelpers';
 import type { AgentRuntimeClient } from './agentRuntimeClient';
 
@@ -88,7 +89,8 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     state().ingestWireFrame(frame);
   }, [owner, refresh]);
 
-  const reconcile = useCallback(async (sid: string, op: LocalOperation, currentRun: () => boolean) => {
+  const reconcile = useCallback(async (sid: string, op: LocalOperation, currentRun: () => boolean,
+    retry: (delay: number) => void, attempt: number) => {
     const storage = owner(sid);
     const resolved = () => state().eventsBySession[sid]?.some(e =>
       (e.payload.type === 'user_message' && e.payload.data.message_id === 'op-' + op.id) ||
@@ -97,11 +99,27 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     let receipt: OperationReceipt | undefined;
     try {
       receipt = await sdk.routes.fetch<OperationReceipt>(
-        '/operations/' + encodeURIComponent(op.id) + '?session_id=' + encodeURIComponent(sid));
+        receiptPath(sid,op.id));
     } catch { /* A failed lookup cannot prove non-delivery. */ }
     if (!currentRun()) return;
     if (resolved()) return storage.forget(op.id);
-    if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
+    const previous = state().pendingInputsBySession[sid]?.find(item => item.id === op.id)?.remote;
+    const remote = remoteTracking(op,sid,receipt,state().sessionSummaries[sid]?.created_at_ms,previous);
+    if (remote) {
+      // Show the verified status immediately. Recovery writes and forgets are
+      // serialized per session, so a later Stop tracking always wins.
+      void rememberRemote(storage,op);
+    } else if (op.kind === 'send' && attempt === 0) {
+      // An early probe may precede the journal commit. Keep the normal
+      // local acknowledgement window and never submit another command.
+      return retry(8500);
+    } else if (op.kind === 'send' && attempt < 20 && receipt?.operation_id === op.id &&
+        receipt.session_id === sid && !receipt.task_id && !receipt.successor_id &&
+        ['accepted','running','pending'].includes(receipt.status)) {
+      // A cloud POST may still be running. Its task ID is assigned when
+      // routing finishes. A matching local frame cancels this timer.
+      return retry(Math.min(1500 * 2 ** attempt, 15000));
+    } else if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
         ['accepted','running','completed','cancelled','failed','awaiting_user'].includes(receipt.status)) {
       await refresh(sid);
       if (!currentRun()) return;
@@ -111,30 +129,39 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         return storage.forget(op.id);
       }
     }
-    const remoteTask = receipt?.operation_id === op.id && receipt.session_id === sid && remotePause(receipt)
-      ? receipt.task_id : undefined;
+    const remoteTask = remote?.task_id;
     const current = state().pendingInputsBySession[sid] ?? [];
     if (!current.some(p => p.id === op.id)) {
       state().addPendingInput(sid, {
         id:op.id, operationId:op.id, text:op.text ?? '', attachmentIds:op.attachmentIds ?? [],
-        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, remoteTask, createdAtMs:Date.now(),
+        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, remote, remoteTask, createdAtMs:Date.now(),
       });
     } else {
       useSessionStore.setState(s => ({pendingInputsBySession:{...s.pendingInputsBySession,
-        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true,remoteTask:remoteTask ?? p.remoteTask} : p)}}));
+        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true,remote,remoteTask} : p)}}));
     }
   }, [owner, refresh, sdk]);
 
-  const check = useCallback(async (sid: string, op: LocalOperation) => {
+  const check = useCallback(async function check(sid: string, op: LocalOperation, attempt = 1) {
     let stopped = false;
     const dispose = watch(sid, op.id, () => { stopped = true; });
-    const currentRun = () => !stopped && mounted.current && state().activeSessionId === sid;
+    const epoch = getSessionStoreResetEpoch();
+    const currentRun = () => !stopped && mounted.current && state().activeSessionId === sid &&
+      epoch === getSessionStoreResetEpoch();
     try {
       // An earlier entry in the reconnect batch may have been awaiting I/O
       // while this one was stopped. Never revive it from the stale batch.
       const saved = await owner(sid).load();
-      if (currentRun() && saved.operations.some(item => item.id === op.id))
-        await reconcile(sid,op,currentRun);
+      const original = saved.operations.find(item => item.id === op.id);
+      if (currentRun() && original) await reconcile(sid,original,currentRun,delay => {
+        const timer = setTimeout(() => {
+          clear();
+          if (state().activeSessionId === sid && epoch === getSessionStoreResetEpoch()) {
+            void check(sid,original,attempt + 1);
+          }
+        },delay);
+        const clear = watch(sid,op.id,() => clearTimeout(timer));
+      },attempt);
     } finally { dispose(); }
   }, [owner,watch,reconcile]);
 
@@ -155,6 +182,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
 
   const send = useCallback(async (sid: string, op: LocalOperation) => {
     const storage = owner(sid);
+    if (op.kind === 'remote') return false;
     const ws = socket.current;
     const pending = attempts.current;
     // Double clicks must not queue distinct cancellations for the same live turn.
@@ -182,9 +210,9 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const sent = ws && socket.current === ws && ws.send(command);
     const reconcileLater = () => {
       clear();
-      if (mounted.current && state().activeSessionId === sid) void check(sid,op);
+      if (mounted.current && state().activeSessionId === sid) void check(sid,op,sent && op.kind === 'send' ? 0 : 1);
     };
-    let timer = setTimeout(reconcileLater,sent ? 10000 : 0);
+    let timer = setTimeout(reconcileLater,sent ? (op.kind === 'send' ? 1500 : 10000) : 0);
     const clear = watch(sid,op.id,() => {
       clearTimeout(timer);
       pending.delete(op.id);

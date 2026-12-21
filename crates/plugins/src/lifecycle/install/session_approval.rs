@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub(super) const DOCUMENT: &str = "event:request:host.session.document";
 pub(super) const STALE: &str = "plugin migration requires a fresh authorized preview";
-fn ui_grants(candidate: &PluginManifestV2) -> Option<Vec<&'static str>> {
+pub(super) fn ui_grants(candidate: &PluginManifestV2) -> Option<Vec<&'static str>> {
     let [slot] = candidate.ui.slots.as_slice() else {
         return None;
     };

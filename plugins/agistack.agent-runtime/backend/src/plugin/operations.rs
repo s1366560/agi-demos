@@ -544,8 +544,12 @@ impl Operations {
                 return Err(error("OPERATION_CONFLICT"));
             }
         }
-        let direct = record.sender.is_none() && !record.remote;
+        let remote = record.remote;
+        let direct = record.sender.is_none() && !remote;
         let mut result = self.reconcile(store, record).await?;
+        if remote {
+            result.session_created_at_ms = Some(created);
+        }
         if direct && supervision::is_pause(&result) {
             self.supervision_actions(store, &mut result).await?;
         }
