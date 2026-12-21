@@ -128,6 +128,8 @@ test-plugin-catalog: plugin-test-host
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
 
 test-plugin-tools: plugin-test-host
+	# Both guest builds run offline. The native host build omits wasm-only crates.
+	cargo fetch --locked --target wasm32-unknown-unknown
 	cargo test --locked -p agistack-plugins --test parallel_tools -- --ignored
 	cargo test --locked -p agistack-host --bin agistack-host guest_idle_timeout_does_not_stall_a_second_call_or_fall_back -- --ignored
 	node --test --test-concurrency=2 tests/e2e/plugin_workspace.mjs tests/e2e/plugin_process_upgrade.mjs tests/e2e/plugin_mcp_upgrade.mjs tests/e2e/plugin_workspace_upgrade.mjs
