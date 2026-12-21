@@ -55,9 +55,8 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
   if (!receipt || receipt.operation_id !== operationId || receipt.status !== 'failed' ||
       !receipt.failure?.actions.includes('resume')) return null;
   const partial = receipt.failure.code === 'PARTIAL_RESPONSE';
-  return <div role="status" className="turn-terminal-notice warn">
-    {partial ? (zh ? '回复中断，已保留可见内容。' : 'Response interrupted. Visible text was preserved.')
-      : (zh ? '已保存断点' : 'Checkpoint saved')} · {receipt.failure.code}
+  return <div role="status" className="turn-resume">
+    {partial ? (zh ? '保留原回答' : 'Original answer retained') : (zh ? '已保存断点' : 'Checkpoint saved')}
     <button type="button" className="btn sm" disabled={busy} onClick={() => void resume()}>
       {partial ? (zh ? '确认重新生成' : 'Confirm regeneration') : (zh ? '继续' : 'Continue')}
     </button>
@@ -81,7 +80,7 @@ export function TurnProgress({events, turn, status, sessionId, operationId, rout
     }
     if (status === 'running' && e.data.event_type === 'model.retry.v1' &&
         'attempt' in data && typeof data.attempt === 'number' && 'code' in data && typeof data.code === 'string') {
-      return <p role="status">{zh ? '模型重试' : 'Model retry'} · {data.attempt}/6 · {data.code}</p>;
+      return <p role="status">{zh ? '模型重试' : 'Model retry'} · {data.attempt}/6</p>;
     }
   }
   return status === 'failed' && operationId

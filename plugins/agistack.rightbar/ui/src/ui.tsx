@@ -20,6 +20,7 @@ export interface Popup {
 
 export interface Workspace {
   model: DockModel;
+  issues: ReturnType<typeof import('./useLayoutIssues').useLayoutIssues>;
   layout: Layout;
   port: RightbarLayoutProps;
   sdk: PluginUiSdk;

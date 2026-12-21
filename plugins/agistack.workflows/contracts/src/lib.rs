@@ -125,3 +125,12 @@ pub struct WorkflowAgentStep {
     pub reserved_supervision_action: Option<String>,
     pub actions: Vec<String>,
 }
+
+/// Reauthorize a run by ID before opening any output or decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../src/generated/"))]
+pub struct WorkflowIssueDto {
+    pub run_id: String,
+    pub status: String,
+}

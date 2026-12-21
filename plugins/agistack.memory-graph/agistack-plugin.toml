@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.memory-graph"
 name = "Memory & Knowledge Graph"
-version = "0.3.2"
+version = "0.3.3"
 description = "Save and search memories, explore related knowledge and distill session history."
 category = "memory"
 keywords = ["memory", "graph", "knowledge", "vector"]

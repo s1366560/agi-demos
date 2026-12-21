@@ -155,15 +155,21 @@ export async function compete(kit, next, mode) {
         return button;
       }),
     );
-    const requests = Promise.all(
-      pages.map((page) =>
-        page.waitForRequest(
-          (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/build-request/review') &&
-            new URL(r.url()).searchParams.get('action') === 'resume',
-        ),
-      ),
+    // Both clients must submit the same checkpoint. Otherwise the first POST
+    // can advance the other timeline over WS before its button is clicked.
+    // Hold only the transport. Both clicks and both server responses are real.
+    const resume = (url) => url.pathname === parent + '/review' && url.searchParams.get('action') === 'resume';
+    const release = Promise.withResolvers();
+    await Promise.all(pages.map((page) => page.route(resume, async (route) => {
+      await release.promise;
+      await route.continue();
+    }, { times: 1 })));
+    const requests = pages.map((page) =>
+      page.waitForRequest((r) => r.method() === 'POST' && resume(new URL(r.url()))),
     );
-    const [posts] = await Promise.all([requests, Promise.all(buttons.map((button) => button.click()))]);
+    const [posts] = await Promise.all([
+      Promise.all(requests), Promise.all(buttons.map((button) => button.click())),
+    ]).finally(release.resolve);
     const bodies = posts.map((r) => r.postDataJSON());
     await waitUntil(() => started > 0, { timeoutMs: 15000, label: 'resumed model' });
     // The owner is blocked in the model. The contender must have reached

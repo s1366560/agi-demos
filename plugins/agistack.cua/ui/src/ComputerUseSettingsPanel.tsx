@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 
 import { usePluginScope } from '@agistack/plugin-ui-sdk';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
 import type { CuaApplicationGrantDto } from '@agistack/cua-contracts/generated/CuaApplicationGrantDto';
 import type { CuaApplicationStateDto } from '@agistack/cua-contracts/generated/CuaApplicationStateDto';
@@ -51,7 +51,9 @@ function statusBadgeLabel(status: CuaPermissionStatus, zh: boolean): string {
   }
 }
 
-export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
+type PanelProps = Pick<PluginSettingsViewProps,'sdk'|'reportIssue'|'registerCloseGuard'>;
+
+export function ComputerUseSettingsPanel({ sdk, reportIssue, registerCloseGuard }: PanelProps) {
   const { locale } = usePluginScope(sdk);
   const zh = locale === 'zh-CN';
 
@@ -61,11 +63,32 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   const [apps, setApps] = useState<CuaApplicationStateDto | null>(null);
   const [appsError, setAppsError] = useState<string | null>(null);
   const appRead = useRef(0);
+  const reads = useRef(0);
+  const uncertain = useRef(0);
+  const [checked,setChecked] = useState(0);
   const [icons, setIcons] = useState<Record<string, string>>({});
   const [sysInput, setSysInput] = useState<CuaSystemInputConfigDto | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => registerCloseGuard?.(() => !busyAction), [registerCloseGuard, busyAction]);
+  const report = useCallback((kind:'read'|'write', active:boolean) => {
+    if (kind === 'write' && active) uncertain.current++;
+    if (reportIssue) return reportIssue(kind,active);
+    // The normal contribution is a page. Its SDK outlives the page, so the
+    // notice can route back without keeping a permission or request around.
+    const id = 'permissions-' + kind;
+    const viewId = sdk.pluginId + ':computer-use';
+    if (!active) return sdk.ui?.withdrawNotice?.(id,'resolved');
+    sdk.ui?.publishNotice?.({
+      id, viewId, suppressWhenVisible:true,
+      title:kind === 'read'
+        ? zh ? '未能读取电脑操作权限。' : 'Could not load computer use permissions.'
+        : zh ? '尚未确认电脑操作权限更改。' : 'Computer use permission change unconfirmed.',
+      action:{label:zh ? '核对权限' : 'Check permissions', run:() => sdk.ui.navigate(viewId)},
+    });
+  }, [reportIssue,sdk,zh]);
   const helperSupportsInput = sysPerms?.helper_available && sysPerms.supports_system_input === true;
   const canToggleInput = sysInput?.supported && sysInput.writable &&
     (!sysInput.blocked || helperSupportsInput) && busyAction === null;
@@ -73,45 +96,63 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   // Query status, system permissions, saved applications, policy, and icons independently
   // so each section renders immediately as its query completes (matching DSH behavior).
   const refreshAll = useCallback(() => {
-    void fetchCuaStatus(sdk).then(setStatus).catch(() => null);
-    void fetchSystemPermissions(sdk)
-      .then((res) => {
-        setSysPerms(res);
-        setSysError(null);
-      })
-      .catch((err) => {
-        setSysPerms(null);
-        setSysError(err instanceof Error ? err.message : String(err));
-      });
+    const token = ++reads.current;
+    const previous = uncertain.current;
+    const latest = () => token === reads.current;
     const current = ++appRead.current;
-    void fetchSavedApplications(sdk)
-      .then((res) => {
-        if (appRead.current !== current) return;
-        setApps(res);
-        setAppsError(null);
-      })
-      .catch((err) => {
-        if (appRead.current !== current) return;
-        setApps(null);
-        setAppsError(err instanceof Error ? err.message : String(err));
-      });
-    void fetchSystemInputConfig(sdk)
-      .then((res) => {
-        setSysInput(res);
-        setInputError(null);
-      })
-      .catch((err) => {
-        setSysInput(null);
-        setInputError(err instanceof Error ? err.message : String(err));
-      });
-    void fetchApplicationIcons(sdk).then(setIcons).catch(() => {});
-  }, [sdk]);
+    const system = fetchSystemPermissions(sdk).then(res => {
+      if (!latest()) return;
+      setSysPerms(res);
+      setSysError(null);
+    }, () => {
+      if (!latest()) return;
+      setSysPerms(null);
+      setSysError(zh ? '无法读取系统权限。' : 'Could not load system permissions.');
+      return false;
+    });
+    const applications = fetchSavedApplications(sdk).then(res => {
+      if (appRead.current !== current) return;
+      setApps(res);
+      setAppsError(null);
+    }, () => {
+      if (appRead.current !== current) return;
+      setApps(null);
+      setAppsError(zh ? '无法读取应用授权列表。' : 'Could not load application permissions.');
+      return false;
+    });
+    const input = fetchSystemInputConfig(sdk).then(res => {
+      if (!latest()) return;
+      setSysInput(res);
+      setInputError(null);
+    }, () => {
+      if (!latest()) return;
+      setSysInput(null);
+      setInputError(zh ? '无法读取系统输入策略。' : 'Could not load the system input policy.');
+      return false;
+    });
+    void Promise.all([system,applications,input]).then(outcomes => {
+      if (!latest() || current !== appRead.current) return;
+      const failed = outcomes.includes(false);
+      report('read',failed);
+      if (!failed && previous === uncertain.current) {
+        report('write',false);
+        setChecked(previous);
+        if (previous) setActionError(null);
+      }
+    });
+    void fetchCuaStatus(sdk).then(value => { if (latest()) setStatus(value); }).catch(() => null);
+    void fetchApplicationIcons(sdk).then(value => { if (latest()) setIcons(value); }).catch(() => {});
+  }, [sdk, zh, report]);
 
   useEffect(() => {
     refreshAll();
     const onFocus = () => refreshAll();
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      reads.current++;
+      appRead.current++;
+      window.removeEventListener('focus', onFocus);
+    };
   }, [refreshAll]);
 
   const handleToggleSystemInput = async () => {
@@ -119,6 +160,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
     const nextBlocked = !sysInput.blocked;
     setBusyAction('system-input');
     setNotice(null);
+    setActionError(null);
     try {
       const updated = await setSystemInputBlocked(sdk, nextBlocked);
       setSysInput(updated);
@@ -132,8 +174,9 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
             : 'System mouse and keyboard input requests allowed',
       );
       refreshAll();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+    } catch {
+      report('write',true);
+      setActionError(zh ? '尚未确认系统输入策略是否更改，请刷新后核对。' : 'Input policy change unconfirmed. Refresh to check the current policy.');
     } finally {
       setBusyAction(null);
     }
@@ -142,12 +185,15 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   const handleRequestPerm = async (permission: CuaSystemPermission) => {
     if (busyAction) return;
     setBusyAction(`req:${permission}`);
+    setActionError(null);
+    setNotice(null);
     try {
       const updated = await requestSystemPermission(sdk, permission, locale || 'en');
       setSysPerms(updated);
       setSysError(null);
-    } catch (err) {
-      setSysError(err instanceof Error ? err.message : String(err));
+    } catch {
+      report('write',true);
+      setSysError(zh ? '尚未确认系统权限请求结果，请刷新后核对。' : 'Permission request unconfirmed. Refresh to check system permissions.');
     } finally {
       setBusyAction(null);
     }
@@ -156,10 +202,12 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   const handleOpenSettings = async (permission: CuaSystemPermission) => {
     if (busyAction) return;
     setBusyAction(`open:${permission}`);
+    setActionError(null);
+    setNotice(null);
     try {
       await openSystemPermissionSettings(sdk, permission, locale || 'en');
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+    } catch {
+      setActionError(zh ? '无法打开系统设置，请在系统设置中检查权限。' : 'Could not open system settings. Check permissions there.');
     } finally {
       setBusyAction(null);
     }
@@ -168,12 +216,16 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
   const handleDecision = async (request: CuaApplicationDecisionRequest) => {
     setBusyAction('decision');
     setNotice(null);
+    setActionError(null);
     try {
       const updated = await saveApplicationDecision(sdk, request);
       // A slower focus refresh must not replace this newer decision.
       appRead.current++;
       setApps(updated);
       setAppsError(null);
+    } catch (error) {
+      report('write',true);
+      throw error;
     } finally {
       setBusyAction(null);
     }
@@ -183,6 +235,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
     if (busyAction) return;
     setBusyAction(`app:${row.id}`);
     setNotice(null);
+    setActionError(null);
     try {
       if (row.decision === 'always_allow') {
         await revokeApplicationGrant(sdk, row.id);
@@ -190,8 +243,9 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
         await retryApplicationApproval(sdk, row.id);
       }
       refreshAll();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+    } catch {
+      report('write',true);
+      setActionError(zh ? '尚未确认应用授权是否更改，请刷新列表后核对。' : 'Application permission change unconfirmed. Refresh the list to check.');
     } finally {
       setBusyAction(null);
     }
@@ -220,7 +274,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
         <button
           type="button"
           className="cua-btn-secondary"
-          onClick={refreshAll}
+          onClick={() => { setActionError(null); setNotice(null); refreshAll(); }}
           disabled={busyAction !== null}
           data-testid="cua-refresh-btn"
         >
@@ -229,6 +283,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
         </button>
       </header>
 
+      {actionError && <div role="alert" className="cua-error-banner">{actionError}</div>}
       {notice && (
         <div className="cua-notice" role="status" data-testid="cua-notice">
           {notice}
@@ -257,7 +312,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           <div className="cua-warning-banner" data-testid="cua-helper-warning">
             <AlertTriangle size={14} />
             <div>
-              {sysPerms.helper_error && <div>{sysPerms.helper_error}</div>}
+              {sysPerms.helper_error && <div>{zh ? '桌面辅助进程不可用。' : 'The desktop helper is unavailable.'}</div>}
               {sysPerms.recovery_guidance && (
                 <div className="cua-muted">
                   {platform === 'unsupported' && zh
@@ -416,7 +471,7 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           <ApplicationDecisionEditor
             zh={zh}
             busy={busyAction !== null}
-            onDecision={handleDecision}
+            checked={checked} onDecision={handleDecision}
           />
         ) : apps && (
           <p className="cua-muted">

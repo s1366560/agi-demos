@@ -14,6 +14,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
+import { useFeedbackCopy, useTabIssue } from '../feedback';
 import { useSessionFolders } from '../useSessionFolders';
 
 import { MarkdownBody } from '@agistack/ui-primitives';
@@ -23,7 +24,7 @@ import {
   getActiveWorkspaceFolders,
   normalizeWorkspaceInfo,
 } from '../workspace/workspaceUtils';
-import type { HostViewContext, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
+import type { HostViewContext, PluginSlotProps, PluginUiSdk, RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { useWorkspaceStore } from '../activeWorkspace';
 
@@ -33,9 +34,11 @@ import type { WorkspaceFileEntryDto } from '@agistack/dev-workspace-contracts/ge
 import type { WorkspaceFolderDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceFolderDto';
 
 export interface FilesExplorerTabProps {
-  host: Pick<HostViewContext, 'onNotify'>;
+  host?: Pick<HostViewContext, 'onNotify'>;
+  sdk?: PluginUiSdk;
+  tab?: RightbarTabProps;
   sessionId?: string | null;
-  navigateFile?: (path: string, line?: number, folderRoot?: string) => void;
+  navigateFile?: (path: string, line?: number, folderRoot?: string) => void | Promise<unknown>;
   params?: Record<string, unknown>;
   revision: number;
 }
@@ -50,13 +53,16 @@ function relativeToRoot(absPath: string, root: string): string {
 }
 
 export function FilesExplorerTab({
-  host,
+  sdk, tab,
   sessionId,
   navigateFile,
   params,
   revision,
 }: FilesExplorerTabProps): React.JSX.Element {
   const { t } = useI18n();
+  const copy = useFeedbackCopy();
+  const [actionError, setActionError] = useState('');
+  const [directoryFailed, setDirectoryFailed] = useState(false);
 
   const { files: workspaceClient, openPathInApp } = useWorkspacePorts();
   const { routes } = workspaceClient;
@@ -116,16 +122,24 @@ export function FilesExplorerTab({
   ]);
 
   const folderVersion = useRef(0);
-  useEffect(() => { folderVersion.current++; }, [folderSignature]);
+  const listings = useRef(new Map<string, symbol>());
+  useEffect(() => {
+    folderVersion.current++;
+    listings.current.clear();
+    return () => { listings.current.clear(); };
+  }, [folderSignature]);
   const loadFolderEntries = useCallback(async (folderPath: string) => {
-    const version = folderVersion.current;
+    const token = Symbol();
+    listings.current.set(folderPath, token);
     try {
       const listed = await workspaceClient.listDirectory(folderPath, false, folderPath, sessionId);
-      if (version !== folderVersion.current) return;
+      if (listings.current.get(folderPath) !== token) return;
       setRootEntriesByPath((prev) => ({ ...prev, [folderPath]: listed.entries }));
     } catch {
-      if (version !== folderVersion.current) return;
+      if (listings.current.get(folderPath) !== token) return;
       setRootEntriesByPath((prev) => ({ ...prev, [folderPath]: null }));
+    } finally {
+      if (listings.current.get(folderPath) === token) listings.current.delete(folderPath);
     }
   }, [workspaceClient, sessionId]);
 
@@ -177,6 +191,8 @@ export function FilesExplorerTab({
     setExpandedDirs({});
     setRootEntriesByPath({});
     setSearchResults(null);
+    setActionError('');
+    setDirectoryFailed(false);
   }, [folderSignature]);
 
   useEffect(() => {
@@ -192,27 +208,27 @@ export function FilesExplorerTab({
       setSelectedFolderRoot(folderRoot ?? null);
       setHighlightLine(line ?? null);
       setLoadingFile(true);
-      setFileError(null);
       try {
         const res = await workspaceClient.readWorkspaceFileContent(
           relOrAbsPath,
           folderRoot ?? undefined, sessionId,
         );
         if (ticket !== requestId.current) return;
+        setFileError(null);
         setSelectedPath(res.path);
         setFileData(res);
         if (res.folder_root) {
           setSelectedFolderRoot(res.folder_root);
         }
-      } catch (err) {
+      } catch {
         if (ticket !== requestId.current) return;
         setFileData(null);
-        setFileError(String(err));
+        setFileError(copy.preview);
       } finally {
         if (ticket === requestId.current) setLoadingFile(false);
       }
     },
-    [workspaceClient, sessionId],
+    [workspaceClient, sessionId, copy],
   );
 
   // Respond to timeline / diff / sidebar folder deep-links
@@ -263,7 +279,13 @@ export function FilesExplorerTab({
   }, [filter, folderSignature, routes, sessionId]);
 
   const preview = (path: string, line?: number, root?: string) => {
-    if (navigateFile) navigateFile(path, line, root);
+    if (navigateFile) {
+      setActionError('');
+      const version = folderVersion.current;
+      void Promise.resolve().then(() => navigateFile(path, line, root)).catch(() => {
+        if (version === folderVersion.current) setActionError(copy.preview);
+      });
+    }
     else void openFile(path, line, root);
   };
 
@@ -285,24 +307,25 @@ export function FilesExplorerTab({
       });
       return;
     }
+    const version = folderVersion.current;
     try {
-      const version = folderVersion.current;
       const listed = await workspaceClient.listDirectory(relativeToRoot(dirPath, folderRoot), false, folderRoot, sessionId);
       if (version !== folderVersion.current) return;
+      setDirectoryFailed(false);
       setExpandedDirs((prev) => ({ ...prev, [key]: listed.entries }));
     } catch {
-      // Ignore unreadable dir
+      if (version === folderVersion.current) setDirectoryFailed(true);
     }
   };
 
   const handleRemoveFolder = async (folderPath: string): Promise<void> => {
     if (folders.length <= 1) return;
+    const version = folderVersion.current;
     try {
       const updated = await workspaceClient.removeWorkspaceFolder(folderPath, primaryRoot);
       setWorkspaceInfo(updated);
-      host.onNotify(`Removed ${folderBasename(folderPath)} from workspace`);
-    } catch (err) {
-      host.onNotify(String(err));
+    } catch {
+      if (version === folderVersion.current) setActionError(copy.remove);
     }
   };
 
@@ -382,11 +405,12 @@ export function FilesExplorerTab({
       const path = isMultiFolder && resolvedFolderRoot
         ? `${resolvedFolderRoot}/${selectedPath}`
         : selectedPath;
-      await navigator.clipboard?.writeText(path);
+      await navigator.clipboard.writeText(path);
+      setActionError('');
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard unavailable
+      setActionError(copy.copy);
     }
   };
 
@@ -394,6 +418,18 @@ export function FilesExplorerTab({
   const hasPreview = !!(selectedPath || fileError);
   const treeVisible = !hasPreview || (compact ? compactTree : treeOpen);
   const previewVisible = !compact || !treeVisible;
+  // The page provider owns workspace metadata errors. Only report directory
+  // listings from this tab, and bring a collapsed failed root back into view.
+  const failedRoot = folders.find(folder => rootEntriesByPath[folder.path] === null);
+  const listVisible = treeVisible && !filter.trim() && (!isMultiFolder || !!(failedRoot && expandedRoots[failedRoot.path]));
+  useTabIssue(sdk, tab, sessionId, 'files', fileError || (failedRoot ? copy.files : undefined),
+    fileError ? previewVisible : listVisible, () => {
+      setCompactTree(!fileError);
+      if (fileError || !failedRoot) return;
+      setTreeOpen(true);
+      setFilter('');
+      setExpandedRoots(previous => ({...previous, [failedRoot.path]:true}));
+    });
   const lines = fileData ? fileData.content.split('\n') : [];
 
   return (
@@ -466,7 +502,7 @@ export function FilesExplorerTab({
               onClick={() =>
                 void openPathInApp?.(
                   resolvedFolderRoot ? `${resolvedFolderRoot}/${selectedPath}` : selectedPath,
-                )
+                ).then(ok => setActionError(ok ? '' : copy.open), () => setActionError(copy.open))
               }
             >
               <ExternalLink size={13} />
@@ -477,6 +513,7 @@ export function FilesExplorerTab({
             className="btn ghost icon-only"
             aria-label={t('common.refresh')}
             onClick={() => {
+              setDirectoryFailed(false);
               void loadWorkspaceRoots();
               if (selectedPath) void openFile(selectedPath, highlightLine, selectedFolderRoot);
             }}
@@ -576,7 +613,9 @@ export function FilesExplorerTab({
             <div className="rightbar-empty">{t('common.loading')}</div>
           ) : fileError ? (
             <div className="rightbar-empty">
-              <span className="pill err">{fileError}</span>
+              <span role="alert">{fileError}</span>
+              {selectedPath && <button type="button" className="btn sm"
+                onClick={()=>void openFile(selectedPath,highlightLine,selectedFolderRoot)}>{copy.retry}</button>}
             </div>
           ) : !fileData ? (
             <div className="rightbar-empty">{t('rightbar.files.empty')}</div>
@@ -616,6 +655,11 @@ export function FilesExplorerTab({
         </div>
       </div>
 
+      {(actionError || directoryFailed) && <div className="ws-inline-issue" role="alert">
+        {actionError || copy.folder}
+        <button type="button" className="btn sm" onClick={()=>{setActionError('');setDirectoryFailed(false);}}>
+          {copy.close}</button>
+      </div>}
       <MillerDirectoryModal
         open={addFolderOpen}
         mode="add-folder"
@@ -624,11 +668,7 @@ export function FilesExplorerTab({
         mountedFolders={folders.map((f) => f.path)}
         recentWorkspaces={normalizedWs?.recent_workspaces ?? []}
         onClose={() => setAddFolderOpen(false)}
-        onWorkspaceUpdated={(info) => {
-          setWorkspaceInfo(info);
-          host.onNotify(t('workspace.foldersCount', { count: info.folders.length }));
-        }}
-        onNotify={host.onNotify}
+        onWorkspaceUpdated={setWorkspaceInfo}
       />
     </div>
   );
@@ -638,10 +678,7 @@ export function FilesTabSlot({ sdk, props, sessionId }: PluginSlotProps<Rightbar
   useEffect(() => {
     if (!props.params?.path) props.update({contentId: 'guide'});
   }, [props.params?.path, props.update]);
-  return <FilesExplorerTab host={{ onNotify: sdk.ui.notify }} sessionId={sessionId}
+  return <FilesExplorerTab sdk={sdk} tab={props} sessionId={sessionId}
     params={props.params} revision={props.revision}
-    navigateFile={(path, line, folderRoot) => {
-      void sdk.commands.execute('workspace.openFile', { path, line, folderRoot })
-        .catch(error => sdk.ui.notify(String(error)));
-    }} />;
+    navigateFile={(path, line, folderRoot) => sdk.commands.execute('workspace.openFile', { path, line, folderRoot })} />;
 }

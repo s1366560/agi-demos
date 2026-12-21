@@ -71,3 +71,14 @@ it('distinguishes an unreadable workspace from an empty folder and allows refres
   expect(await screen.findByText('rightbar.files.emptyFolder')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('ignores a stale listing rejection after the latest refresh succeeds', async () => {
+  let reject!: (error: Error) => void;
+  const pending = new Promise<unknown>((_, fail) => { reject = fail; });
+  setup(vi.fn().mockReturnValueOnce(pending).mockResolvedValue({entries:[]}));
+  fireEvent.click(screen.getByLabelText('common.refresh'));
+  await screen.findByText('rightbar.files.emptyFolder');
+  await act(async () => { reject(Error('late failure')); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('rightbar.files.emptyFolder')).toBeVisible();
+});

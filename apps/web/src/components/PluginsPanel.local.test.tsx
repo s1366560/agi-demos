@@ -112,7 +112,8 @@ describe('host-configured local market', () => {
     vi.mocked(hostApiClient.listMarketIndexes).mockRejectedValueOnce(new Error('No index information'));
     render(<PluginsPanel access={admin} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Market' }));
-    await screen.findByText(/No index information/);
+    await screen.findByText(/Could not load the plugin market/);
+    expect(screen.queryByText(/No index information/)).toBeNull();
     expect(hostApiClient.searchPluginMarket).not.toHaveBeenCalled();
     expect(hostApiClient.listMarketPacks).not.toHaveBeenCalled();
   });
@@ -140,11 +141,11 @@ describe('host-configured local market', () => {
         signature_verified: false, fetched_at_ms: 1000 }]);
     await openMarket();
     fireEvent.click(screen.getByTestId('local-market-refresh'));
-    await screen.findByText(/Local rescan failed/);
+    await screen.findByText(/Could not refresh the local index/);
     expect(screen.queryByTestId(`market-card-${item.id}`)).toBeNull();
     fireEvent.click(screen.getByTestId('local-market-refresh'));
     await screen.findByTestId(`market-card-${item.id}`);
-    expect(screen.queryByText(/Local rescan failed/)).toBeNull();
+    expect(screen.queryByText(/Could not refresh the local index/)).toBeNull();
   });
 
   it('labels older builds and keeps only their details available on the local card', async () => {
@@ -214,4 +215,16 @@ describe('host-configured local market', () => {
     fireEvent.click(remove);
     await waitFor(() => expect(save).toHaveBeenCalledWith([]));
   });
+});
+
+it('does not leak a failed plugin search into the installed plugins tab', async () => {
+  mockPluginPanel();
+  vi.mocked(hostApiClient.searchPluginMarket).mockRejectedValueOnce(new Error('private backend diagnostic'));
+  render(<PluginsPanel access={admin} />);
+  fireEvent.click(screen.getByRole('tab', { name:'Market' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Could not load the plugin market');
+  expect(alert).not.toHaveTextContent('private backend diagnostic');
+  await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /Installed/ })); });
+  expect(screen.queryByRole('alert')).toBeNull();
 });

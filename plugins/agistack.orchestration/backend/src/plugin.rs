@@ -387,10 +387,21 @@ impl OrchestrationPlugin {
             }
         };
         if let Err(resp) = authorize_session_via_bus(&host, &req.principal, sid).await {
-            if resp.status == 404 && req.principal.is_platform_superadmin() {
+            if resp.status == 404
+                && req.principal.is_platform_superadmin()
+                && req.query_param("view") != Some("attention")
+            {
                 return PluginHttpResponse::ok_json(&json!([]));
             }
             return resp;
+        }
+        if req.query_param("view") == Some("attention") {
+            return match self.jobs.issues_for_session(sid) {
+                Ok(rows) => {
+                    PluginHttpResponse::ok_json(&rows).with_header("Cache-Control", "no-store")
+                }
+                Err(_) => PluginHttpResponse::error(503, "job state unavailable"),
+            };
         }
         PluginHttpResponse::ok_json(&self.jobs.list_for_session(sid))
     }

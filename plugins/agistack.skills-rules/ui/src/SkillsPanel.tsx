@@ -1,66 +1,112 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, FileCode2, RefreshCw } from 'lucide-react';
-import { useSkillRoutes } from './SkillsProvider';
+import { useSkillWorkspace } from './SkillsProvider';
 import type { ProjectRuleDto } from '@agistack/skills-rules-contracts/generated/ProjectRuleDto';
 import type { SkillSummaryDto } from '@agistack/skills-rules-contracts/generated/SkillSummaryDto';
 import type { ToggleSkillRequest } from '@agistack/skills-rules-contracts/generated/ToggleSkillRequest';
 
-export function SkillsPanel({ rescan, countWorkflows }: {
+type PanelProps = {
   rescan?: () => Promise<void>;
   countWorkflows: () => Promise<number>;
+};
+
+export function SkillsPanel(props: PanelProps) {
+  const workspace = useSkillWorkspace();
+  if (!workspace) return null;
+  return <Panel {...props} workspace={workspace} />;
+}
+
+function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
+  workspace: NonNullable<ReturnType<typeof useSkillWorkspace>>;
 }) {
-  const skillRoutes = useSkillRoutes();
+  const { owner, issue, report, text, zh } = workspace;
+  const routes = owner.sdk.routes;
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [rules, setRules] = useState<ProjectRuleDto[]>([]);
-  const [status, setStatus] = useState<string | null>(null);
-  const [rescanBusy, setRescanBusy] = useState(false);
+  const [status, setStatus] = useState<string>();
+  const [busy, setBusy] = useState<'read' | 'rescan' | 'toggle' | null>('read');
+  const [ready, setReady] = useState<typeof owner>();
 
   const load = useCallback(async () => {
-    const [sk, rl] = await Promise.all([
-      skillRoutes?.fetch<SkillSummaryDto[]>('/skills').catch(() => []) ?? [],
-      skillRoutes?.fetch<ProjectRuleDto[]>('/rules').catch(() => []) ?? [],
-    ]);
-    setSkills(sk);
-    setRules(rl);
-    return { sk, rl };
-  }, [skillRoutes]);
-  useEffect(() => { void load(); }, [load]);
+    const reading = owner.reading = Symbol();
+    const current = () => owner.active && owner.reading === reading;
+    setBusy('read');
+    setStatus(undefined);
+    try {
+      if (owner.writing) await owner.writing;
+      if (!current()) return;
+      const [sk, rl] = await Promise.all([
+        routes.fetch<SkillSummaryDto[]>('/skills'),
+        routes.fetch<ProjectRuleDto[]>('/rules'),
+      ]);
+      if (!current()) return;
+      setSkills(sk);
+      setRules(rl);
+      setReady(owner);
+      report();
+      return { sk, rl };
+    } catch {
+      if (current()) report('read');
+    } finally {
+      if (current()) setBusy(null);
+    }
+  }, [routes, report, owner]);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    void load();
+    return () => { mounted.current = false; };
+  }, [load]);
 
+  const blocked = !!busy || !!issue;
+  function write(kind: 'rescan' | 'toggle', run: () => Promise<void>) {
+    if (blocked || !owner.active || owner.writing || owner.raised) return;
+    owner.reading = undefined;
+    setBusy(kind);
+    setStatus(undefined);
+    owner.writing = run().then(() => true, () => {
+      report(kind);
+      return false;
+    }).finally(() => {
+      owner.writing = undefined;
+      if (owner.active) setBusy(null);
+    });
+    return owner.writing;
+  }
   const handleRescanWorkspace = async () => {
     if (!rescan) return;
-    setRescanBusy(true);
-    try {
-      await rescan();
-      const [{ sk, rl }, workflows] = await Promise.all([load(), countWorkflows().catch(() => 0)]);
-      setStatus(
-        `Workspace rescanned: ${sk.length} skills, ${workflows} workflows, ${rl.length} project rules.`,
-      );
-    } catch (err) {
-      setStatus(`Workspace rescan failed: ${String(err)}`);
-    } finally {
-      setRescanBusy(false);
-    }
+    const scanned = await write('rescan', rescan);
+    if (!scanned || !mounted.current || !owner.active) return;
+    const [data, workflows] = await Promise.all([load(), countWorkflows().catch(() => null)]);
+    if (!data || !owner.active) return;
+    const { sk, rl } = data;
+    setStatus(zh
+      ? `工作区已重新扫描，找到 ${sk.length} 项技能${workflows == null ? '' : '、' + workflows + ' 个工作流'}、${rl.length} 项项目规则。`
+      : `Workspace rescanned: ${sk.length} skills, ${workflows == null ? '' : workflows + ' workflows, '}${rl.length} project rules.`);
   };
-  const handleToggleSkill = async (name: string, enabled: boolean): Promise<void> => {
-    try {
-      if (!skillRoutes) return;
-      const updated = await skillRoutes.fetch<SkillSummaryDto>(
+  const handleToggleSkill = (name: string, enabled: boolean) => {
+    write('toggle', async () => {
+      const updated = await routes.fetch<SkillSummaryDto>(
         `/skills/${encodeURIComponent(name)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ enabled } satisfies ToggleSkillRequest),
-        },
+        { method: 'PUT', body: JSON.stringify({ enabled } satisfies ToggleSkillRequest) },
       );
-      setSkills((prev) => prev.map((s) => (s.name === name ? updated : s)));
-      setStatus(`Skill "${name}" ${updated.enabled ? 'enabled' : 'disabled'}.`);
-    } catch (err) {
-      setStatus(`Skill toggle failed: ${String(err)}`);
-    }
+      if (!owner.active) return;
+      setSkills(prev => prev.map(s => s.name === name ? updated : s));
+      setStatus(zh ? `技能“${name}”已${updated.enabled ? '启用' : '停用'}。`
+        : `Skill "${name}" ${updated.enabled ? 'enabled' : 'disabled'}.`);
+    });
   };
 
-  if (!skillRoutes) return null;
+  const warning = issue && <div className="card" role="alert">
+    <span>{text[issue]}</span>{' '}
+    <button className="btn sm" type="button" disabled={!!busy} onClick={() => void load()}>
+      <RefreshCw size={12} />{text.refresh}
+    </button>
+  </div>;
+  if (ready !== owner) return warning ?? null;
   return (
     <>
+      {warning}
       {status && (
         <div>
           <span className="pill neutral" role="status">{status}</span>
@@ -77,12 +123,12 @@ export function SkillsPanel({ rescan, countWorkflows }: {
             <button
               type="button"
               className="btn sm"
-              disabled={rescanBusy || !rescan}
+              disabled={blocked || !rescan}
               onClick={() => void handleRescanWorkspace()}
               title="Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart"
             >
               <RefreshCw size={12} />
-              {rescanBusy ? 'Scanning...' : 'Rescan Workspace'}
+              {busy === 'rescan' ? (zh ? '扫描中…' : 'Scanning...') : (zh ? '重新扫描工作区' : 'Rescan Workspace')}
             </button>
           </div>
         </div>
@@ -138,6 +184,7 @@ export function SkillsPanel({ rescan, countWorkflows }: {
                       type="checkbox"
                       aria-label={`Enable skill ${sk.name}`}
                       checked={sk.enabled}
+                      disabled={blocked}
                       onChange={(e) => void handleToggleSkill(sk.name, e.target.checked)}
                     />
                     <span className="toggle-track" aria-hidden="true">

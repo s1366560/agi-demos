@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import type { SlotRegistry } from '@/slots/SlotRegistry';
+import type { NotificationStore } from './notifications/store';
+import { localeRuntime } from '@/i18n/localeRuntime';
 
 export const SESSION_DYNAMIC_PLUGIN_TOPICS = [
   'host.session_plugin.proposed',
@@ -39,6 +41,7 @@ export function useSessionDynamicPlugins(
   onAssemblyChanged: () => Promise<void>,
   managedExternally = false,
   restoreTenantId?: string,
+  notices?: NotificationStore,
 ): (frame: EventStreamFrameDto) => void {
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
@@ -112,7 +115,7 @@ export function useSessionDynamicPlugins(
                               rev: item.rev,
                               reason: null,
                             })
-                            .catch((err) => onNotify(String(err)));
+                            .catch(() => onNotify(localeRuntime.translate('notice.failed')));
                         }}
                       >
                         Approve
@@ -128,7 +131,7 @@ export function useSessionDynamicPlugins(
                               rev: item.rev,
                               reason: 'denied by user',
                             })
-                            .catch((err) => onNotify(String(err)));
+                            .catch(() => onNotify(localeRuntime.translate('notice.failed')));
                         }}
                       >
                         Deny
@@ -238,7 +241,7 @@ export function useSessionDynamicPlugins(
                               recDisposers.delete(rec.recommendation_id);
                               return onAssemblyChanged();
                             })
-                            .catch((err) => onNotify(String(err)));
+                            .catch(() => onNotify(localeRuntime.translate('notice.failed')));
                         }}
                       >
                         {rec.action === 'install' ? 'Install' : 'Enable'}
@@ -269,24 +272,41 @@ export function useSessionDynamicPlugins(
     // reading the host snapshot take precedence over the corresponding rows.
     let restoring: { sid: string; changed: Set<string> } | undefined;
     restoreRef.current = (sid, tenant) => {
-      const request = { sid, changed: new Set<string>() };
-      restoring = request;
-      void hostApiClient.listSessionPlugins(sid).then(snapshot => {
-        if (restoring !== request || snapshot.session_id !== sid) return;
-        for (const row of snapshot.plugins) {
-          if (row.session_id !== sid || row.tenant_id !== tenant) continue;
-          if (row.status === 'mounted' && !request.changed.has(String(row.plugin_id))) {
-            apply('host.session_plugin.mounted', row);
-          } else if (row.status === 'pending_approval' && !request.changed.has(`${row.plugin_id}@${row.rev}`)) {
-            apply('host.session_plugin.proposed', row);
+      const controller = new AbortController();
+      const publication = notices?.connect('', controller.signal);
+      const restore = async () => {
+        if (controller.signal.aborted || restoring || sid !== activeSessionRef.current) return;
+        const request = { sid, changed: new Set<string>() };
+        restoring = request;
+        try {
+          const snapshot = await hostApiClient.listSessionPlugins(sid);
+          if (restoring !== request || snapshot.session_id !== sid) return;
+          for (const row of snapshot.plugins) {
+            if (row.session_id !== sid || row.tenant_id !== tenant) continue;
+            if (row.status === 'mounted' && !request.changed.has(String(row.plugin_id))) {
+              apply('host.session_plugin.mounted', row);
+            } else if (row.status === 'pending_approval' && !request.changed.has(`${row.plugin_id}@${row.rev}`)) {
+              apply('host.session_plugin.proposed', row);
+            }
           }
+          publication?.withdrawNotice('restore', 'resolved');
+        } catch {
+          if (restoring !== request) return;
+          const title = localeRuntime.translate('notice.session');
+          if (!publication) onNotify(title);
+          else publication.publishNotice({
+            id: 'restore', title,
+            action: { label: localeRuntime.translate('auth.retry'), run: restore },
+          });
+        } finally {
+          if (restoring === request) restoring = undefined;
         }
-      }).catch(err => {
-        if (restoring === request) onNotify(String(err));
-      }).finally(() => {
-        if (restoring === request) restoring = undefined;
-      });
-      return () => { if (restoring === request) restoring = undefined; };
+      };
+      void restore();
+      return () => {
+        controller.abort();
+        if (restoring?.sid === sid) restoring = undefined;
+      };
     };
 
     const handleFrame = (frame: EventStreamFrameDto) => {
@@ -315,13 +335,13 @@ export function useSessionDynamicPlugins(
       unsubEvents?.();
       disposeSessionEntries();
     };
-  }, [enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry]);
+  }, [enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry, notices]);
 
   useEffect(() => {
     if (enabled && activeSessionId && restoreTenantId) {
       return restoreRef.current?.(activeSessionId, restoreTenantId);
     }
-  }, [activeSessionId, restoreTenantId, enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry]);
+  }, [activeSessionId, restoreTenantId, enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry, notices]);
 
   return useCallback((frame: EventStreamFrameDto) => {
     frameHandlerRef.current?.(frame);

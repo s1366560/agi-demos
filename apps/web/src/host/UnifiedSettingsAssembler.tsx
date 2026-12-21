@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   clientPluginRegistry, createPluginUiSdk, disposePluginUiSdk, forSettingsEditor,
   type HostViewContext, type PluginSettingsViewProps, type PluginUiSdk,
@@ -9,6 +9,7 @@ import { useClientModule } from './useClientModule';
 import { usePackageBindings } from '@/plugins/packages/composition';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
 import { SchemaSettingsRenderer } from '@/host/SchemaSettingsRenderer';
+import { usePanel } from './notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { HttpError } from '@/services/httpBase';
 import { hostApiClient, type ConfigSnapshot } from '@/services/hostApiClient';
@@ -40,6 +41,8 @@ export function UnifiedSettingsAssembler(props: UnifiedSettingsAssemblerProps) {
 function Editor(props: UnifiedSettingsAssemblerProps) {
   const { section, canManageConfig, registerCloseGuard, initialTarget, inactive, onClose, makeSdk } = props;
   const id = section.plugin_id;
+  const panel = usePanel(`config:${id}`, !inactive);
+  const issues = inactive ? undefined : panel;
   const { t } = useI18n();
   const view = section.settings_view;
   const page = usePackageBindings().pages?.get(id);
@@ -59,13 +62,24 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     notify: message => latest.current.onNotify(message),
     onSettingsUpdated: refresh,
   }), [inactive, shared, id]);
+  useEffect(() => {
+    if (!moduleUrl) return;
+    if (loaded?.error) issues?.report('module','notice.configRead');
+    else if (loaded?.component) issues?.resolve('module');
+  },[moduleUrl,loaded?.component,loaded?.error,issues]);
   const [snapshot, setSnapshot] = useState<ConfigSnapshot>();
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const needsRead = canManageConfig && !!section.schema && (moduleUrl != null || !section.settings_asset_url);
   const writing = useRef(false);
   const current = useRef(false);
-  useEffect(() => {
+  const reportIssue = useCallback<NonNullable<PluginSettingsViewProps['reportIssue']>>((kind, active) => {
+    if (!current.current || !issues || (kind !== 'read' && kind !== 'write')) return;
+    const key = 'editor:' + kind;
+    if (!active) issues.resolve(key);
+    else issues.report(key, kind === 'read' ? 'notice.configRead' : 'notice.checkChange');
+  }, [issues]);
+  useLayoutEffect(() => {
     current.current = true;
     return () => {
       current.current = false;
@@ -81,10 +95,17 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     const controller = new AbortController();
     void hostApiClient.getPluginConfigVersioned(id, controller.signal).then(result => {
       if (result.patchRevision == null) throw new Error('Missing profile revision');
-      if (!controller.signal.aborted) setSnapshot(result);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+      if (controller.signal.aborted) return;
+      setSnapshot(result);
+      issues?.resolve('read');
+      issues?.resolve('write');
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setFailed(true);
+      issues?.report('read','notice.configRead');
+    });
     return () => controller.abort();
-  }, [id, needsRead, attempt]);
+  }, [id, needsRead, attempt, issues]);
 
   const invalidateOnDenial = (error: unknown) => {
     if (current.current && error instanceof HttpError && [401, 403, 404].includes(error.status)) {
@@ -99,8 +120,11 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
       const result = await hostApiClient.getPluginConfigVersioned(id);
       if (!current.current || result.patchRevision == null) throw new Error(t('settings.unavailable'));
       setSnapshot(result);
+      issues?.resolve('write');
       return result;
     } catch (error) {
+      if (current.current) issues?.report('write', error instanceof HttpError && error.status === 409
+        ? 'settings.conflict' : 'notice.checkChange');
       invalidateOnDenial(error);
       throw error;
     }
@@ -118,10 +142,13 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
         : await hostApiClient.updatePluginConfig(id, { config, ...versions });
       if (current.current) {
         setSnapshot(result);
+        issues?.resolve('write');
         refresh();
       }
       return result;
     } catch (error) {
+      if (current.current) issues?.report('write', error instanceof HttpError && error.status === 409
+        ? 'settings.conflict' : 'notice.checkChange');
       invalidateOnDenial(error);
       throw error;
     } finally { writing.current = false; }
@@ -169,7 +196,7 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     if (moduleUrl && !Component) return status(t('common.loading'));
     if (sdk && Component) return <PluginSdkProvider sdk={sdk}><div data-plugin={id} style={{display:'contents'}}>
       <Component {...legacy}
-      sdk={sdk} initialTarget={initialTarget?.viewId === viewId ? initialTarget : undefined}
+      sdk={sdk} reportIssue={reportIssue} initialTarget={initialTarget?.viewId === viewId ? initialTarget : undefined}
       section={{ ...section, value, revision }} onClose={onClose} registerCloseGuard={registerCloseGuard}
       canManageConfig={canManageConfig} onRefreshAssembly={props.onRefreshAssembly}
       onReloadConfig={canManageConfig ? async () => (await reload()).config : undefined}
@@ -196,7 +223,7 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   }
 
   return <div data-testid="unified-settings-assembler">
-    <SlotEntryBoundary entryId={'settings:' + id} onAbdicate={() => props.onNotify(t('shell.viewIsolated'))}
+    <SlotEntryBoundary entryId={'settings:' + id}
       fallback={status(t('shell.viewIsolated'))}>
       <Suspense fallback={status(t('common.loading'))}>{content()}</Suspense>
     </SlotEntryBoundary>

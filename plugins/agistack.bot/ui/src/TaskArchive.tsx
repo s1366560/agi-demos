@@ -1,3 +1,4 @@
+import { FailureNotice } from './FailureNotice';
 import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
@@ -97,7 +98,8 @@ export function TaskArchive({sdk,conversation,bots,live,search,jump}: Props) {
             <small>{nameFor(task.target,bots)} · {new Date(task.updated_at).toLocaleString(locale)}</small>
           </span>
         </summary>
-        <div className="bot-text"><MathText text={task.result || task.progress} /></div>
+        {task.state === 'failed' ? <FailureNotice compact failure={task.failure} />
+          : <div className="bot-text"><MathText text={task.result || task.progress} /></div>}
         {task.workspace && <small className="bot-text">{workspaceLabel(task.workspace,copy)}</small>}
         {jump && <button className="btn sm" onClick={() => jump(task)}>{copy('查看对话','View in chat')}</button>}
       </details>)}

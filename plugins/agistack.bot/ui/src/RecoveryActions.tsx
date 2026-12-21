@@ -77,6 +77,7 @@ export function RecoveryActions({task, tasks, control, bots, settings, reply, co
   if (!waiting && task.once_workspace) return <small className="bot-text">{copy(
     '本次只读授权已结束。请在新请求中重新选择目录。',
     'One-time access has ended. Choose the folder again in a new request.')}</small>;
+  if (!waiting && task.failure?.effect === 'unknown') return null;
   const canRetry = !waiting && !task.parent_task_id && !task.control;
   const kind = task.pending_control;
   const select = waiting && (kind === 'status' || kind === 'cancel' || kind === 'append');

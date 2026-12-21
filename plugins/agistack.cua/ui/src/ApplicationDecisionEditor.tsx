@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CuaApplicationDecision } from '@agistack/cua-contracts/generated/CuaApplicationDecision';
 import type { CuaApplicationDecisionRequest } from '@agistack/cua-contracts/generated/CuaApplicationDecisionRequest';
 
 type Props = {
   zh: boolean;
+  checked?: number;
   busy: boolean;
   onDecision: (request: CuaApplicationDecisionRequest) => Promise<void>;
 };
 
-export function ApplicationDecisionEditor({ zh, busy, onDecision }: Props) {
+export function ApplicationDecisionEditor({ zh, busy, onDecision, checked }: Props) {
   const [id, setId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setError(null); }, [checked]);
   const disabled = busy || !id.trim();
 
   const save = async (decision: CuaApplicationDecision) => {
@@ -19,8 +21,9 @@ export function ApplicationDecisionEditor({ zh, busy, onDecision }: Props) {
     try {
       await onDecision({ id: id.trim(), decision });
       setId('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(zh ? '尚未确认应用授权结果，请刷新列表后再决定。'
+        : 'Application permission unconfirmed. Refresh the list before deciding again.');
     }
   };
 

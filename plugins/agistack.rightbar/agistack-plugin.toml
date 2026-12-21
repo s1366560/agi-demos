@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.rightbar"
 name = "Workspace panels"
-version = "0.3.1"
+version = "0.3.2"
 description = "Move plugin tabs between the sidebar, bottom panel and floating windows while keeping session layouts separate."
 category = "developer-tools"
 keywords = ["sidebar", "tabs", "panels", "workspace"]

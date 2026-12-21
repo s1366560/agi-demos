@@ -166,7 +166,8 @@ export const variants = {
       }
     },
     async verify(root, next) {
-      const gate = await control(root.locator('label').filter({hasText: 'Add HITL Approval Gate'}), next);
+      const zh = await root.evaluate(el => el.ownerDocument.documentElement.lang.startsWith('zh'));
+      const gate = await control(root.locator('label').filter({hasText: zh ? '添加人工审批步骤' : 'Add HITL Approval Gate'}), next);
       assert.equal(await gate.locator('input').isChecked(), next);
       return gate;
     },
@@ -176,10 +177,8 @@ export const variants = {
       ['backend/src/team_tasks.rs', 'view["provider_version"] = json!(crate::manifest().version);',
         '$&\n        let ready: Vec<_> = view["tasks"].as_array().into_iter().flatten().filter(|row| row["ready"] == true).map(|row| row["id"].clone()).collect();' +
         '\n        view["ready_ids"] = json!(ready);'],
-      ['ui/src/TeamBoardPanel.tsx', 'return <TeamBoardPanel tasks={Array.isArray(tasks) ? tasks : []} />;',
-        'const rows = Array.isArray(tasks) ? tasks : [];\n' +
-        '  return <><output data-dual="next">Ready · {rows.filter(t => t.status === "pending" && !t.blocked_by.length).length}</output>' +
-        '<TeamBoardPanel tasks={rows} /></>;'],
+      ['ui/src/TeamBoardPanel.tsx', '<div className="dag-summary">',
+        '$&<output data-dual="next">Ready · {tasks.filter(t => t.status === "pending" && !t.blocked_by.length).length}</output>'],
     ],
     async probe(ctx) {
       const task = await invoke(ctx, 'team_task_create', {id: 'first', subject: 'Read'});
@@ -191,8 +190,9 @@ export const variants = {
       assert.deepEqual(board.ready_ids, ctx.next ? ['first'] : undefined);
     },
     async verify(root, next) {
-      const board = root.locator('.panel-stack').filter({hasText: /No Team DAG tasks|Write Scopes/});
-      await board.waitFor({state: 'visible'});
+      const zh = await root.evaluate(el => el.ownerDocument.documentElement.lang.startsWith('zh'));
+      const board = root.locator('.panel-stack:has(> .dag-board)');
+      await board.getByRole('button', {name: zh ? '写入范围' : 'Write Scopes', exact: true}).waitFor({state:'visible'});
       const ready = board.locator('.dag-column').first().locator('.dag-task-card:not(:has(.dag-blocked-callout))');
       const count = await ready.count();
       const badge = root.locator('output[data-dual="next"]');

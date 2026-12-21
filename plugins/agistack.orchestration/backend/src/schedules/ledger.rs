@@ -26,6 +26,42 @@ pub(super) struct Delivery {
     pub received: bool,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Failures(BTreeMap<String, Failure>);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Failure {
+    tenant: String,
+    pub(super) session_created_at_ms: Option<u64>,
+    pub(super) session_id: String,
+    pub(super) due_ms: i64,
+    pub(super) schedule_id: String,
+}
+
+impl Failures {
+    pub(super) fn record(&mut self, delivery: &Delivery, status: &str) {
+        let id = &delivery.schedule_id;
+        if !delivery.cancelled && matches!(status, "failed" | "rejected") {
+            self.0.insert(
+                id.clone(),
+                Failure {
+                    tenant: delivery.tenant.clone(),
+                    session_created_at_ms: delivery.session_created_at_ms,
+                    session_id: delivery.session_id.clone(),
+                    due_ms: delivery.due_ms,
+                    schedule_id: id.clone(),
+                },
+            );
+        } else {
+            self.0.remove(id);
+        }
+    }
+
+    pub(super) fn notices<'a>(&'a self, tenant: &'a str) -> impl Iterator<Item = &'a Failure> {
+        self.0.values().filter(move |f| f.tenant == tenant)
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct State {
     #[serde(default)]
@@ -33,6 +69,8 @@ pub(super) struct State {
     pub records: BTreeMap<String, ManagedSchedule>,
     pub owners: BTreeMap<String, ScheduleOwnerMeta>,
     pub pending: BTreeMap<String, Delivery>,
+    #[serde(default)]
+    pub failures: Failures,
 }
 
 #[derive(Clone)]
@@ -41,6 +79,7 @@ pub(crate) struct Revision {
     pub(super) writer: Option<Writer>,
     pub(super) number: i64,
     pub(super) pending: BTreeMap<String, Delivery>,
+    pub(super) failures: Failures,
 }
 
 fn invalid() -> RuntimeError {
@@ -108,6 +147,7 @@ impl ScheduleService {
                     writer: state.writer,
                     number,
                     pending: state.pending,
+                    failures: state.failures,
                 }),
                 ..Self::default()
             },
@@ -149,7 +189,12 @@ impl ScheduleService {
             records: self.records.read().map_err(|_| invalid())?.clone(),
             owners: owners.clone(),
             pending: revision.pending.clone(),
+            failures: revision.failures.clone(),
         };
+        state
+            .failures
+            .0
+            .retain(|id, f| is_schedule_owned_by(owners, id, &f.tenant));
         for delivery in state.pending.values_mut() {
             if !is_schedule_owned_by(owners, &delivery.schedule_id, &delivery.tenant) {
                 delivery.cancelled = true;
@@ -202,6 +247,7 @@ impl ScheduleService {
             .map_err(|e| RuntimeError::Other(e.to_string()))?;
         if changed {
             if let Some(rev) = &mut self.revision {
+                rev.failures.0.remove(id);
                 for d in rev.pending.values_mut().filter(|d| d.schedule_id == id) {
                     d.cancelled = true;
                 }
@@ -216,5 +262,42 @@ impl ScheduleService {
             }
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_occurrences_survive_reload_without_prompts_and_clear_on_success() {
+        let mut state = State::decode(r#"{"records":{},"owners":{},"pending":{}}"#).unwrap();
+        let delivery = Delivery {
+            tenant: "tenant".into(),
+            schedule_id: "a".into(),
+            session_id: "s".into(),
+            due_ms: 17,
+            require_existing: true,
+            operation_id: "op".into(),
+            message: "private prompt".into(),
+            session_created_at_ms: Some(3),
+            retry_at_ms: 0,
+            title: "private title".into(),
+            cancelled: false,
+            received: true,
+        };
+        for status in ["failed", "rejected"] {
+            state.failures.record(&delivery, status);
+            let raw = state.encode().unwrap();
+            assert!(!raw.contains("private"));
+            let mut restored = State::decode(&raw).unwrap();
+            assert_eq!(
+                restored.failures.notices("tenant").next().unwrap().due_ms,
+                17
+            );
+            assert!(restored.failures.notices("other").next().is_none());
+            restored.failures.record(&delivery, "completed");
+            assert!(restored.failures.notices("tenant").next().is_none());
+        }
     }
 }

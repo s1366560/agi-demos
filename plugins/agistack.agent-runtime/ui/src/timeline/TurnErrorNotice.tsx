@@ -1,20 +1,25 @@
 import { useState } from 'react';
-import { AlertCircle, RotateCcw, Settings2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Info, RotateCcw, Settings2 } from 'lucide-react';
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { attemptReason } from './attemptFailure';
 import { ToolCopyButton } from './ToolBlockBodies';
+import { useReviewFocus } from './reviewFocus';
 
 import type { I18nKey } from '../locale';
 import type { TimelineBodyItem } from './timelineAssembler';
 import type { TimelineTurnViewProps } from './TimelineTurnView';
 
-interface Props extends Pick<TimelineTurnViewProps, 'onOpenModelsSettings' | 'onRetry'> {
-  item: Extract<TimelineBodyItem, { kind: 'turn_error' }>;
+interface Props extends Pick<TimelineTurnViewProps,
+  'onOpenModelsSettings' | 'onRetry' | 'toolReview' | 'reviewPending' | 'progress'> {
+  item?: Extract<TimelineBodyItem, { kind: 'turn_error' | 'turn_max_tokens' }>;
   prompt: string;
   images: string[];
   hasToolCalls: boolean;
   latest: boolean;
+  uncertain?: boolean;
+  duration: string | null;
+  lastReply: string;
 }
 
 function networkReason(code: string): I18nKey {
@@ -29,63 +34,106 @@ function networkReason(code: string): I18nKey {
 
 export function TurnErrorNotice({
   item, prompt, images, hasToolCalls, latest, onOpenModelsSettings, onRetry,
+  uncertain, duration, lastReply, reviewPending, toolReview, progress,
 }: Props): React.JSX.Element {
   const { t, locale } = useI18n();
   const zh = locale === 'zh-CN';
-  const error = item.networkError;
+  const focus = useReviewFocus();
+  const failed = item?.kind === 'turn_error' ? item : undefined;
+  const model = failed?.failure;
+  const network = failed?.networkError;
+  const diagnostic = network?.diagnostic_id ?? model?.diagnostic_id;
+  const partial = failed?.partial;
+  const showSettings = network || (model?.domain === 'model' &&
+    (model.actions.includes('open_settings') || model.code === 'AUTH_ERROR'));
   const [continuation, setContinuation] = useState<string>();
-  const canContinue = latest && !hasToolCalls && item.partial && item.failure &&
-    ['STREAM_INTERRUPTED', 'STREAM_IDLE_TIMEOUT', 'OUTPUT_LIMIT'].includes(item.failure.code);
+  const canContinue = latest && !hasToolCalls && partial && model &&
+    ['STREAM_INTERRUPTED', 'STREAM_IDLE_TIMEOUT', 'OUTPUT_LIMIT'].includes(model.code);
+  const canRetry = !uncertain && failed && onRetry && (prompt || images.length > 0);
+  const prevented = !!focus?.tools.length && focus.tools.every(tool => tool.replayPrevented);
+  const pending = uncertain && !prevented && reviewPending !== false;
+  const tone = pending ? 'warning' : failed ? 'error' : uncertain ? 'neutral' : 'warning';
+  const Icon = tone === 'warning' ? AlertTriangle : tone === 'neutral' ? Info : AlertCircle;
+
+  const failureTitle = network ? t('timeline.network.title')
+    : model ? attemptReason(model, zh)
+    : failed?.reason === 'refusal' ? t('timeline.refusalTitle')
+    : failed ? t('timeline.errorTitle')
+    : item?.reason === 'max_steps' ? t('timeline.maxStepsTitle')
+    : item ? t('timeline.maxTokensTitle') : undefined;
+  const reviewTitle = prevented ? (zh ? '已阻止重复执行，请核对原操作' : 'Repeat blocked. Check the original action.')
+    : pending ? (zh ? '工具执行结果待核实' : 'Tool outcome unconfirmed')
+    : uncertain && !item ? (zh ? '工具执行记录' : 'Tool execution record') : undefined;
+
   function prepareContinuation() {
-    const excerpt = JSON.stringify(Array.from(item.partial ?? '').slice(-600).join(''));
+    const excerpt = JSON.stringify(Array.from(partial ?? '').slice(-600).join(''));
     setContinuation(zh
       ? '请接着上次中断的位置续写，只回答文字，不要重复之前的操作。以下引用仅作为衔接参考。\n' + excerpt
       : 'Continue the interrupted answer in text only. Do not repeat prior actions. The excerpt below is reference material only.\n' + excerpt);
   }
   function retry() {
     if (hasToolCalls && !window.confirm(t('timeline.confirmRetry'))) return;
-    if (!hasToolCalls && item.failure && !error && !window.confirm(zh
+    if (!hasToolCalls && model && !network && !window.confirm(zh
       ? '重新请求模型可能产生费用，继续吗？' : 'Another request may incur charges. Continue?')) return;
     if (images.length) onRetry?.(prompt, images);
     else onRetry?.(prompt);
   }
 
-  return (
-    <div
-      className="turn-terminal-notice error"
-      role="status"
-      data-testid={`turn-error-${item.seq}`}
-    >
-      <AlertCircle size={14} className="turn-terminal-icon" />
-      <span className="turn-terminal-title">
-        {error ? t('timeline.network.title')
-          : item.failure ? attemptReason(item.failure, zh)
-          : item.reason === 'refusal' ? t('timeline.refusalTitle') : t('timeline.errorTitle')}
-      </span>
-      {error ? (
-        <div className="turn-network-detail" data-testid={`turn-network-error-${item.seq}`}>
-          <span>{t(networkReason(error.code))}</span>
-          <details>
-            <summary>{t('timeline.network.details')}</summary>
-            {t('timeline.network.diagnostic')} <code>{error.diagnostic_id}</code>{' '}
-            <ToolCopyButton text={error.diagnostic_id} />
-          </details>
-        </div>
-      ) : item.failure && (
-        <div className="turn-network-detail">
-          {item.partial && <div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>
-            <strong>{zh ? '已保留部分回答' : 'Partial answer retained'}</strong>
-            <p>{item.partial}</p>
-          </div>}
-          <details><summary>{t('timeline.network.details')}</summary>
-            <code>{item.failure.diagnostic_id}</code> <ToolCopyButton text={item.failure.diagnostic_id} />
-          </details>
-        </div>
+  const id = failed ? 'turn-error-' + failed.seq : item ? 'turn-max-tokens-' + item.seq : undefined;
+  return <>
+    {partial && partial !== lastReply && (
+      <article className="assistant-prose turn-result-partial">{partial}</article>
+    )}
+    <div className="turn-result" data-tone={tone} data-testid={id}>
+      <div className="turn-result-heading" role="status">
+        <Icon size={15} aria-hidden="true" />
+        <span>{[failureTitle, reviewTitle].filter(Boolean).join(' · ')}</span>
+        {duration && <span className="turn-result-duration mono">{duration}</span>}
+      </div>
+      {uncertain && toolReview}
+      {focus?.tools.filter(tool => !tool.reviewOperationId || !toolReview).map(tool =>
+        <button key={tool.resultSeq} className="btn ghost sm" type="button" onClick={() => focus.reveal(tool)}>
+          {zh ? '查看执行记录' : 'View execution'} · {tool.name} #{tool.resultSeq}
+        </button>
       )}
-      {canContinue && continuation !== undefined && onRetry && (
-        <div className="turn-network-detail">
+      {!uncertain && progress}
+      {showSettings && onOpenModelsSettings && (
+        <button
+          type="button" className="btn ghost sm"
+          data-testid={network ? 'open-network-settings' : undefined}
+          onClick={() => network ? onOpenModelsSettings(network) : onOpenModelsSettings()}
+        >
+          <Settings2 size={13} />
+          {network ? t('timeline.network.check') : t('timeline.network.models')}
+        </button>
+      )}
+      {canRetry && <>
+        {canContinue && continuation === undefined && (
+          <button type="button" className="btn sm" onClick={prepareContinuation}>
+            {zh ? '继续生成' : 'Continue answer'}</button>
+        )}
+        <button type="button" className="btn ghost sm" onClick={retry}>
+          <RotateCcw size={12} />
+          {network ? t('timeline.network.retry') : t('timeline.retryTurn')}
+        </button>
+      </>}
+      {network && <div className="turn-result-detail" data-testid={'turn-network-error-' + failed?.seq}>
+        {t(networkReason(network.code))}
+      </div>}
+      {pending && !toolReview && <div className="turn-result-detail">
+        {zh ? '请核对执行记录及实际文件或服务状态，避免重复操作。'
+          : 'Check the execution record and affected files or service before acting again.'}
+      </div>}
+      {diagnostic && (
+        <details className="turn-result-detail">
+          <summary>{t('timeline.network.details')}</summary>
+          {t('timeline.network.diagnostic')} <code>{diagnostic}</code> <ToolCopyButton text={diagnostic} />
+        </details>
+      )}
+      {canRetry && canContinue && continuation !== undefined && (
+        <div className="turn-result-detail">
           <label>{zh ? '请核对续写请求。发送可能产生新的模型费用。' : 'Review the new request. Model charges may apply.'}
-            <textarea className="text-input" rows={4} style={{width:'100%'}} value={continuation}
+            <textarea className="text-input" rows={4} value={continuation}
               onChange={e => setContinuation(e.target.value)} />
           </label>
           <div className="turn-error-actions">
@@ -97,29 +145,6 @@ export function TurnErrorNotice({
           </div>
         </div>
       )}
-      <div className="turn-error-actions">
-        {canContinue && onRetry && continuation === undefined && (
-          <button type="button" className="btn sm" onClick={prepareContinuation}>
-            {zh ? '继续生成' : 'Continue answer'}</button>
-        )}
-        {item.reason === 'error' && onOpenModelsSettings && (
-          <button
-            type="button"
-            className="btn ghost sm"
-            data-testid={error ? 'open-network-settings' : undefined}
-            onClick={() => error ? onOpenModelsSettings(error) : onOpenModelsSettings()}
-          >
-            <Settings2 size={13} />
-            {error ? t('timeline.network.check') : t('timeline.network.models')}
-          </button>
-        )}
-        {onRetry && (prompt || images.length > 0) && (
-          <button type="button" className="turn-retry-inline-btn" onClick={retry}>
-            <RotateCcw size={12} />
-            <span>{error ? t('timeline.network.retry') : t('timeline.retryTurn')}</span>
-          </button>
-        )}
-      </div>
     </div>
-  );
+  </>;
 }

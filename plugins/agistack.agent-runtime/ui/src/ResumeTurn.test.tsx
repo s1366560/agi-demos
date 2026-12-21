@@ -49,3 +49,12 @@ it('keeps the parent resume action when a reserved successor never started', asy
     '/operations/o1?session_id=s1','/operations/o1/review?action=resume',
   ]);
 });
+
+it('keeps progress inline and never exposes raw failure codes in a checkpoint', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce({operation_id:'o1',session_id:'s1',revision:4,status:'failed',
+    failure:{code:'PARTIAL_RESPONSE',actions:['resume']}});
+  render(<ResumeTurn operationId="o1" sessionId="s1" routes={{fetch}} />);
+  await screen.findByText('Confirm regeneration');
+  expect(screen.queryByText(/PARTIAL_RESPONSE/)).toBeNull();
+  expect(document.querySelector('.turn-terminal-notice')).toBeNull();
+});

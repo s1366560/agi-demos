@@ -62,7 +62,8 @@ it('recovers a bound continuation with no user message and skips only via the ve
   fireEvent.change(screen.getByRole('textbox',{name:'Additional guidance'}),{target:{value:'Check the output first'}});
   fireEvent.click(button);
   fireEvent.click(button);
-  await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('Task completed')).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[0][0]).toBe('/operations/original?session_id=s');
   expect(fetch.mock.calls[1][0]).toBe('/operations/original/review?action=supervision');
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
@@ -94,7 +95,8 @@ it('offers reassessment alone on older history and does not require a composer d
   expect(screen.getByText(/未记录具体原因/)).toBeVisible();
   expect(screen.queryByRole('button',{name:/跳过/})).toBeNull();
   fireEvent.click(button);
-  await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('任务已继续')).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
     session_id:'s',request_id:expect.any(String),expected_revision:7,action:'reassess',
   });
@@ -102,7 +104,9 @@ it('offers reassessment alone on older history and does not require a composer d
 
 it('never promotes a valid pause to a skip and requires bounded guidance', async () => {
   seed([bound,custom('supervisor.review.v1',{decision:'paused'})]);
-  const {fetch} = open(vi.fn().mockResolvedValue({...paused,failure:{code:'LOOP_PAUSED',actions:['guide','skip_once','end_task']}}));
+  const {fetch} = open(vi.fn().mockResolvedValueOnce({...paused,
+    failure:{code:'LOOP_PAUSED',actions:['guide','skip_once','end_task']},
+  }).mockResolvedValueOnce({session_id:'s',operation_id:'child',status:'running'}));
   const button = await screen.findByRole('button',{name:'Send guidance and replan'});
   expect(button).toBeDisabled();
   expect(screen.queryByRole('button',{name:skip})).toBeNull();
@@ -112,6 +116,7 @@ it('never promotes a valid pause to a skip and requires bounded guidance', async
   fireEvent.change(box,{target:{value:'Inspect logs'}});
   expect(button).toBeEnabled();
   fireEvent.click(button);
+  expect(await screen.findByText('Continuing task')).toBeVisible();
   expect(JSON.parse(fetch.mock.calls[1][1].body).action).toBe('guide');
 });
 
@@ -164,6 +169,7 @@ it('requires explicit confirmation of a changed provider and never confirms endi
   expect(screen.queryByRole('button',{name:skip})).toBeNull();
   fireEvent.click(confirm);
   fireEvent.click(screen.getByRole('button',{name:'Reassess'}));
+  expect(await screen.findByText('Continuing task')).toBeVisible();
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({action:'reassess',confirmed_binding:'verified'});
 });
 
@@ -175,7 +181,8 @@ it.each(['REMOTE_SUPERVISOR_UNAVAILABLE','REMOTE_LOOP_PAUSED','REMOTE_AWAITING_H
     expect(screen.queryByRole('button',{name:'Reassess'})).toBeNull();
     expect(screen.queryByRole('button',{name:'End task'})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'Check progress'}));
-    await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/original remote session/)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls.every(row=>row.length===1 && row[0]==='/operations/original?session_id=s')).toBe(true);
   },
 );

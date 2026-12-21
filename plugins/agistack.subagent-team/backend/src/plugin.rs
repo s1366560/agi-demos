@@ -102,9 +102,29 @@ impl AgiStackPlugin for SubagentTeamPlugin {
     async fn handle_route(
         &self,
         req: PluginHttpRequest,
-        _host: &GuestHostApi,
+        host: &GuestHostApi,
     ) -> Result<PluginHttpResponse, PluginError> {
         if req.method == "GET" && req.relative_path == "/status" {
+            if req.query.get("view").is_some_and(|v| v == "failures") {
+                let Some(sid) = req.query.get("session_id").filter(|s| !s.trim().is_empty()) else {
+                    return Ok(PluginHttpResponse::not_found());
+                };
+                // Reuse the tenant-fenced, read-only Agent request. Do not expose
+                // child identities, prompts, paths or output to the notification.
+                let rows = host
+                    .events_request(TOPIC_AGENT_SUBAGENT_LIST, json!({"session_id":sid}))
+                    .await;
+                let result = rows.as_ref().ok().and_then(failure_count);
+                return Ok(PluginHttpResponse {
+                    status: if result.is_some() { 200 } else { 403 },
+                    headers: [
+                        ("content-type".into(), "application/json".into()),
+                        ("cache-control".into(), "no-store".into()),
+                    ]
+                    .into(),
+                    body: json!(result).to_string().into_bytes(),
+                });
+            }
             return Ok(PluginHttpResponse {
                 status: 200,
                 headers: [("content-type".into(), "application/json".into())].into(),
@@ -183,6 +203,16 @@ impl AgiStackPlugin for SubagentTeamPlugin {
             format!("unsupported topic '{}'", env.topic),
         ))
     }
+}
+
+fn failure_count(rows: &Value) -> Option<usize> {
+    Some(
+        rows["subagents"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["status"] == "failed")
+            .count(),
+    )
 }
 
 // Treat both session identity and argument shape as part of the tool contract.
@@ -287,6 +317,13 @@ mod tests {
             env.source_plugin = "unrelated.plugin".into();
             assert!(checked_request(tool, &env).is_err());
         }
+    }
+
+    #[test]
+    fn failure_count_excludes_active_and_settled_agents_and_all_content() {
+        let rows = json!({"subagents":[{"status":"failed","summary":"private"},{"status":"active"},{"status":"settled"}]});
+        assert_eq!(failure_count(&rows), Some(1));
+        assert_eq!(failure_count(&json!({})), None);
     }
 
     #[test]

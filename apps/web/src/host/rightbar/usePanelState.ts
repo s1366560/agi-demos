@@ -25,11 +25,26 @@ export function usePanelState(bridge: AgiStackDesktopBridge['panelState'], owner
         // changing its scope. Keep its latest snapshot without rerendering
         // the entire shell on each resize event.
         const latest = { preferences: prefs, layout: tabs };
+        const saved = { ...latest };
+        const writes = new Map<keyof typeof latest, Promise<boolean>>();
         const save = (part: keyof typeof latest, value: string) => {
-          if (!active || value === latest[part]) return;
+          if (!active) return;
+          const current = writes.get(part);
+          if (value === latest[part] && current) return current;
+          const unchanged = value === latest[part];
           latest[part] = value;
           const key = scope[part];
-          if (key) void bridge(key, value).catch(() => { /* Keep the in-memory snapshot. */ });
+          if (!key || (unchanged && value === saved[part])) return;
+          // Keep the live layout on failure. Only a confirmed save suppresses
+          // a later explicit retry, including one with identical content.
+          const write = bridge(key, value).then(result => result != null, () => false);
+          writes.set(part, write);
+          void write.then(ok => {
+            if (writes.get(part) !== write) return;
+            writes.delete(part);
+            saved[part] = ok ? value : null;
+          });
+          return write;
         };
         setRestored({ scope, snapshot: {
           get preferences() { return latest.preferences; },

@@ -77,6 +77,44 @@ impl SqliteStateStore {
         })
     }
 
+    /// Visit the current checkpoint of every run in one session, independently
+    /// of the display limit. Release the connection before calling the visitor,
+    /// which may need to look up the definition or other persisted state.
+    pub fn visit_session_workflow_runs(
+        &self,
+        session_id: &str,
+        visit: &mut dyn FnMut(StoredWorkflowRunRow) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        const PAGE: usize = 32;
+        let mut through = i64::MAX;
+        loop {
+            let batch = self.db.read_sync(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT run_id, workflow_id, session_id, status, steps_json, created_at_ms, rowid
+                         FROM workflow_runs WHERE session_id = ?1 AND rowid <= ?2
+                         ORDER BY rowid DESC LIMIT ?3",
+                    )
+                    .map_err(storage)?;
+                let rows = stmt
+                    .query_map(params![session_id, through, PAGE], |r| {
+                        Ok((r.get::<_, i64>(6)?, read_row(r)?))
+                    })
+                    .map_err(storage)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(storage)
+            })?;
+            let next = batch.last().and_then(|(id, _)| id.checked_sub(1));
+            let done = batch.len() < PAGE;
+            for (_, run) in batch {
+                visit(run)?;
+            }
+            match next {
+                Some(id) if !done => through = id,
+                _ => return Ok(()),
+            }
+        }
+    }
+
     pub fn load_workflow_run(
         &self,
         run_id: &str,
@@ -247,6 +285,65 @@ mod tests {
             steps_json: steps.into(),
             created_at_ms: 1,
         }
+    }
+
+    #[test]
+    fn session_workflow_visit_reaches_old_checkpoints_without_loading_other_sessions_or_receipts() {
+        let store = SqliteStore::open_in_memory().unwrap().state();
+        let waiting = row("awaiting_approval", "[]");
+        let running = row("running", "[1]");
+        let failed = row("failed", "[2]");
+        store.insert_workflow_run(&waiting).unwrap();
+        assert!(store
+            .compare_and_set_workflow_run(&waiting, &running, "gate")
+            .unwrap());
+        assert!(store
+            .compare_and_set_workflow_run(&running, &failed, "gate")
+            .unwrap());
+        for n in 0..402 {
+            let mut newer = row("completed", "[]");
+            newer.run_id = format!("new-{n}");
+            if n % 2 == 0 {
+                newer.session_id = "other".into();
+            }
+            newer.created_at_ms = 2;
+            store.insert_workflow_run(&newer).unwrap();
+        }
+        let history = store.load_workflow_runs(1_000).unwrap();
+        assert_eq!(history.len(), 200);
+        assert!(history.iter().all(|run| run.run_id != failed.run_id));
+        let mut seen = std::collections::HashSet::new();
+        store
+            .visit_session_workflow_runs("session", &mut |run| {
+                assert_eq!(run.session_id, "session");
+                assert!(seen.insert(run.run_id.clone()));
+                if run.run_id == failed.run_id {
+                    assert_eq!(run, failed);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen.len(), 202);
+        assert!(seen.contains(&failed.run_id));
+    }
+
+    #[test]
+    fn session_workflow_visit_propagates_failure_and_stops_immediately() {
+        let store = SqliteStore::open_in_memory().unwrap().state();
+        for id in ["one", "two"] {
+            let mut entry = row("failed", "[]");
+            entry.run_id = id.into();
+            store.insert_workflow_run(&entry).unwrap();
+        }
+        let mut calls = 0;
+        let error = store
+            .visit_session_workflow_runs("session", &mut |_| {
+                calls += 1;
+                Err(CoreError::Storage("stop".into()))
+            })
+            .unwrap_err();
+        assert!(matches!(error, CoreError::Storage(msg) if msg == "stop"));
+        assert_eq!(calls, 1);
     }
 
     #[test]

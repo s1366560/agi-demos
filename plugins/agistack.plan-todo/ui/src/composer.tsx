@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, FileText, RefreshCw } from 'lucide-react';
 import { Button } from '@agistack/ui-primitives';
-import { PlanDecision } from './Decision';
+import { ModeIssue, PlanDecision } from './Decision';
+import { en, zhCN } from './locale';
 import { usePlan } from './provider';
 
 function checklistProgress(markdown: string) {
@@ -37,6 +38,7 @@ export function PlanReviewCard({ onApprovePlan }: {
   const planFeedback = feedbackDraft?.key === key ? feedbackDraft.text : '';
   const [submitting, setPlanBusy] = useState(false);
   const planBusy = submitting || !!deciding;
+  const [openFailure, setOpenFailure] = useState<string>();
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const submit = (accepted: boolean) => {
@@ -113,11 +115,17 @@ export function PlanReviewCard({ onApprovePlan }: {
             {t('hitl.planRevise')}
           </Button>
           {sdk.commands.available('plan.open') && (
-            <Button type="button" className="btn ghost" onClick={() => void sdk.commands.execute('plan.open')}>
+            <Button type="button" className="btn ghost" onClick={() => {
+              setOpenFailure(undefined);
+              void sdk.commands.execute('plan.open').catch(() => setOpenFailure(key));
+            }}>
               {t('hitl.openPlanSidebar')}
             </Button>
           )}
         </div>
+        {openFailure === key && <span role="alert">
+          {(sdk.scope.getSnapshot().locale.startsWith('zh') ? zhCN : en)['plan.openFailed']}
+        </span>}
       </section>
     )}
   </div>;
@@ -188,10 +196,11 @@ type ModeProps = {
 };
 
 export function ModeToggle({ draftMode, onChangeExecutionMode }: ModeProps) {
-  const { mode, sdk, refreshPlanAndMode } = usePlan();
+  const { mode, sdk, modeUnconfirmed, refreshPlanAndMode } = usePlan();
   if (!sdk) return null;
   const t = sdk.ui.translate;
   const sessionId = sdk.scope.getSnapshot().sessionId;
+  if (modeUnconfirmed && !draftMode) return <ModeIssue compact />;
   const executionMode = draftMode ?? (sessionId ? mode : undefined);
   if (executionMode !== 'plan' && executionMode !== 'execute') {
     if (!sessionId) return null;

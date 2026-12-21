@@ -1,8 +1,10 @@
+import { useWorkspaceHealth } from '../WorkspaceHealth';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useI18n, type PluginSlotProps, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
+import { useI18n, type PluginSlotProps, type PluginUiSdk, type RightbarTabProps } from '@agistack/plugin-ui-sdk';
 import type { CreateTerminalRequest } from '@agistack/dev-workspace-contracts/generated/CreateTerminalRequest';
 import type { TerminalSessionDto } from '@agistack/dev-workspace-contracts/generated/TerminalSessionDto';
+import { useFeedbackCopy, useTabIssue } from '../feedback';
 import { useSessionFolders } from '../useSessionFolders';
 import { useWorkspacePorts } from '../ports';
 import { folderBasename, getActiveWorkspaceFolders } from '../workspaceUtils';
@@ -14,12 +16,12 @@ function terminalName(item: TerminalSessionDto) {
 }
 
 /** Closing, moving or hiding a tab only detaches the stream. Only Terminate deletes a PTY. */
-export function TerminalTabSlot({ props, sessionId }: PluginSlotProps<RightbarTabProps>) {
-  if (!props.visible) return null;
-  return <TerminalDockTab key={JSON.stringify([sessionId, props.id])} sessionId={sessionId} tab={props} />;
+export function TerminalTabSlot({ sdk, props, sessionId }: PluginSlotProps<RightbarTabProps>) {
+  return <TerminalDockTab key={JSON.stringify([sessionId, props.id])} sessionId={sessionId} sdk={sdk} tab={props} />;
 }
 
-export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
+export function TerminalDockTab({ sessionId = null, tab, selected, onSelect, sdk }: {
+  sdk?: PluginUiSdk;
   sessionId?: string | null;
   tab?: RightbarTabProps;
   selected?: string;
@@ -34,7 +36,19 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
   const [items, setItems] = useState<TerminalSessionDto[]>();
   const [exited, setExited] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<'start'|'end'|'terminal'>();
+  const [offline, setOffline] = useState(false);
+  const visible = tab?.visible !== false;
+  const wasVisible = useRef(visible);
+  const copy = useFeedbackCopy();
+  const failure = error ?? (offline ? 'offline' : undefined);
+  useTabIssue(sdk, tab, sessionId, 'terminal', failure && copy[failure]);
+  const report = useWorkspaceHealth()?.terminal;
+  useEffect(() => {
+    if (!tab && report && !busy && (failure || items)) {
+      report(failure ? {session: sessionId, failure} : undefined);
+    }
+  }, [failure, items, busy, sessionId, report, tab]);
   const [refresh, setRefresh] = useState(0);
   const serial = useRef(0);
   const focusRequested = useRef(false);
@@ -49,6 +63,13 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
     setItems(list => list?.map(item => item.terminal_id === id ? { ...item, alive: false } : item));
   }, []);
 
+  // Keep failures while a tab is parked. Detach the stream, then verify
+  // the list on return without creating or terminating a terminal.
+  useEffect(() => {
+    if (visible && !wasVisible.current && !busy) setRefresh(n => n + 1);
+    wasVisible.current = visible;
+  }, [visible, busy]);
+
   // The saved layout intentionally omits titles. Derive the chip from the verified PTY.
   useEffect(() => {
     if (active) update?.({ title: terminalName(active) });
@@ -58,21 +79,24 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
     const request = ++serial.current;
     const controller = new AbortController();
     setBusy(false);
-    setError(undefined);
     setItems(undefined);
     setExited(undefined);
     void routes.fetch<TerminalSessionDto[]>('/terminals' + scope, { signal: controller.signal }).then(list => {
       if (serial.current !== request) return;
       // Never resume an unbound or foreign shell from a stale server response.
-      setItems(list.filter(item => (item.session_id ?? null) === sessionId));
-    }).catch(reason => {
-      if (serial.current === request) setError(String(reason));
+      const current = list.filter(item => (item.session_id ?? null) === sessionId);
+      setItems(current);
+      setError(undefined);
+      if (!current.some(item=>item.terminal_id === terminalId && item.alive)) setOffline(false);
+    }).catch(() => {
+      if (serial.current === request) setError(previous => previous ?? 'terminal');
     });
     return () => { serial.current++; controller.abort(); };
   }, [routes, scope, sessionId, info?.revision, refresh]);
 
   const bind = (item?: TerminalSessionDto) => {
     setExited(undefined);
+    setOffline(false);
     focusRequested.current = !!item?.alive;
     setBound(item?.terminal_id);
     onSelect?.(item?.terminal_id);
@@ -84,7 +108,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
   };
 
   const mutate = async (end?: TerminalSessionDto) => {
-    if (busy) return;
+    if (busy || error) return;
     const request = ++serial.current;
     setBusy(true);
     setError(undefined);
@@ -106,13 +130,14 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
         setItems(list => [...(list ?? []), created]);
         bind(created);
       }
-    } catch (reason) {
-      if (request === serial.current) setError(String(reason));
+    } catch {
+      if (request === serial.current) setError(end ? 'end' : 'start');
     } finally {
       if (request === serial.current) setBusy(false);
     }
   };
 
+  if (!visible) return null;
   return <div className="terminal-dock-tab" data-testid="rightbar-terminal-tab">
     <div className="pty-actions">
       {canChoose && !!items?.length && <select
@@ -134,7 +159,7 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
         <option value="">{t('terminal.defaultFolder')}</option>
         {folders.map(folder => <option key={folder.path} value={folder.path}>{folder.name}</option>)}
       </select>}
-      {canChoose && <button className="btn primary sm" type="button" disabled={busy}
+      {canChoose && <button className="btn primary sm" type="button" disabled={busy || !!error}
         data-testid="terminal-create" onClick={() => void mutate()}>
         <Plus size={13} />{t('terminal.new')}
       </button>}
@@ -143,15 +168,15 @@ export function TerminalDockTab({ sessionId = null, tab, selected, onSelect }: {
         <RefreshCw size={13} />
       </button>
       {active && <button type="button" className="btn ghost sm" data-testid="terminal-terminate"
-        disabled={busy} title={t('terminal.terminate')} aria-label={t('terminal.terminate')}
+        disabled={busy || !!error} title={t('terminal.terminate')} aria-label={t('terminal.terminate')}
         onClick={() => void mutate(active)}>
         <Trash2 size={13} />
       </button>}
     </div>
-    {error && <div className="pty-feedback" role="alert">{error}</div>}
+    {error && <div className="pty-feedback" role="alert">{copy[error]}</div>}
     {active && (active.alive || exited === active.terminal_id) ? <Suspense fallback={<div className="pty-feedback">{t('common.loading')}</div>}>
       <TerminalScreen key={active.terminal_id} terminalId={active.terminal_id} sessionId={sessionId}
-        focusRequested={focusRequested} onExit={markExited} />
+        focusRequested={focusRequested} onExit={markExited} onOffline={setOffline} />
     </Suspense> : !error && <div className="pty-feedback" role="status">
       {!items ? t('common.loading') : active ? t('terminal.exited') :
         terminalId ? t('terminal.missing') : t('terminal.choose')}

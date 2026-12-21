@@ -63,9 +63,15 @@
 .bot-main { container: bot-main / inline-size; display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; }
 .bot-top { min-height: 56px; padding: 0 18px 0 24px; justify-content: space-between; font-size: 15px; }
 .bot-banner {
-  display: flex; align-items: center; padding: 10px 16px; gap: 8px;
-  font-size: 13px; background: var(--warning-soft); color: var(--warning-text); overflow-wrap: anywhere;
+  display: flex; align-items: center; padding: 5px 16px; gap: 8px; min-width: 0;
+  font-size: 12px; line-height: 1.55; color: var(--text-muted); overflow-wrap: anywhere;
 }
+.bot-banner[role="alert"] { color: var(--danger-text); }
+.bot-banner > svg, .bot-failure > svg { color: var(--warning-text); flex-shrink: 0; }
+.bot-failure { gap: 6px; padding-block: 4px; color: var(--text-secondary); font-size: 13px; line-height: 1.55; }
+.bot-failure > span { flex: 1 1 180px; overflow-wrap: anywhere; }
+.bot-failure > details { flex-basis: 100%; margin-inline-start: 21px; font-size: 12px; }
+.bot-failure summary { cursor: pointer; color: var(--text-muted); }
 .bot-banner span { flex: 1; max-height: 70px; overflow-y: auto; }
 .bot-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-inline: var(--bot-gutter); }
 .bot-thread { max-width: var(--bot-measure); margin-inline: auto; padding: 36px 0; }

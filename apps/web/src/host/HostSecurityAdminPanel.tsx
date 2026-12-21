@@ -1,3 +1,5 @@
+import { InlineIssues } from './notifications/InlineIssues';
+import { usePanel } from './notifications/panels';
 import type { Access } from './settings/catalog';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Building2, KeyRound, Plus, RefreshCw, Shield, Trash2, Users } from 'lucide-react';
@@ -39,30 +41,27 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyRole, setNewKeyRole] = useState('member');
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const panel = usePanel('settings:security');
 
   const loadAll = useCallback(async () => {
     const id = ++request.current;
-    try {
-      setError(null);
-      const [ts, us, ks, cat, aud] = await Promise.all([
-        !access.can_admin_tenants ? [] : hostApiClient.listTenants().catch(() => [] as TenantDto[]),
-        !access.can_manage_users ? [] : hostApiClient.listUsers().catch(() => [] as UserDto[]),
-        !access.can_admin_tenants ? [] : hostApiClient.listApiKeys().catch(() => [] as ApiKeySummaryDto[]),
-        hostApiClient.listPermissionCatalog().catch(() => [] as PermissionCatalogDto[]),
-        !access.can_inspect_events ? [] : hostApiClient.listSecurityAudit(100).catch(() => [] as SecurityAuditDto[]),
-      ]);
-      if (id !== request.current) return;
-      setTenants(ts);
-      setUsers(us);
-      setApiKeys(ks);
-      setCatalog(cat);
-      setAudit(aud);
-      setRefreshMembers(count => count + 1);
-    } catch (err) {
-      if (id === request.current) setError(String(err));
-    }
-  }, [access]);
+    const results = await Promise.allSettled([
+      !access.can_admin_tenants ? [] : hostApiClient.listTenants(),
+      !access.can_manage_users ? [] : hostApiClient.listUsers(),
+      !access.can_admin_tenants ? [] : hostApiClient.listApiKeys(),
+      hostApiClient.listPermissionCatalog(),
+      !access.can_inspect_events ? [] : hostApiClient.listSecurityAudit(100),
+    ]);
+    if (id !== request.current) return;
+    if (results.some(r => r.status === 'rejected')) panel.report('read','notice.adminRead');
+    else panel.resolve('read');
+    setTenants(results[0].status === 'fulfilled' ? results[0].value : []);
+    setUsers(results[1].status === 'fulfilled' ? results[1].value : []);
+    setApiKeys(results[2].status === 'fulfilled' ? results[2].value : []);
+    setCatalog(results[3].status === 'fulfilled' ? results[3].value : []);
+    setAudit(results[4].status === 'fulfilled' ? results[4].value : []);
+    setRefreshMembers(count => count + 1);
+  }, [access, panel]);
 
   useEffect(() => {
     void loadAll();
@@ -73,13 +72,19 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
     if (!access.can_admin_tenants || !selectedTenant || !refreshMembers) return;
     let active = true;
     void hostApiClient.listTenantMembers(selectedTenant).then(items => {
-      if (active) setMembers(items.filter(item => item.tenant_id === selectedTenant));
-    }).catch(() => { if (active) setMembers([]); });
+      if (!active) return;
+      setMembers(items.filter(item => item.tenant_id === selectedTenant));
+      panel.resolve('members');
+    }).catch(() => { if (active) {
+      setMembers([]);
+      panel.report('members','notice.membersRead');
+    } });
     return () => { active = false; };
-  }, [access.can_admin_tenants, refreshMembers, selectedTenant]);
+  }, [access.can_admin_tenants, refreshMembers, selectedTenant, panel]);
 
   const switchTenant = (id: string) => {
     if (selectedTenant === id) return;
+    panel.resolve('members','removed');
     setSelectedTenant(id);
     setMembers([]);
     setMemberUserId('');
@@ -97,8 +102,8 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       setNewTenantId('');
       setNewTenantName('');
       await loadAll();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      panel.report('tenant','notice.checkChange');
     }
   };
 
@@ -117,8 +122,8 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       setNewUserName('');
       setNewUserPass('');
       await loadAll();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      panel.report('user','notice.checkChange');
     }
   };
 
@@ -132,8 +137,8 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       });
       setMemberUserId('');
       await loadAll();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      panel.report('assignment','notice.checkChange');
     }
   };
 
@@ -148,8 +153,8 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       setMintedSecret(minted.plaintext_key);
       setNewKeyLabel('');
       await loadAll();
-    } catch (err) {
-      setError(String(err));
+    } catch {
+      panel.report('key','notice.checkChange');
     }
   };
 
@@ -206,7 +211,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
         ))}
       </div>
 
-      {error && <div className="pill err">{error}</div>}
+      <InlineIssues panel={panel} reload={() => void loadAll()} />
 
       {subTab === 'tenants' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -407,7 +412,8 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
                 <button
                   type="button"
                   className="btn ghost sm"
-                  onClick={() => void hostApiClient.revokeApiKey(k.id).then(() => loadAll())}
+                  onClick={() => void hostApiClient.revokeApiKey(k.id).then(loadAll)
+                    .catch(() => panel.report('revoke','notice.checkChange'))}
                 >
                   <Trash2 size={12} />
                   Revoke

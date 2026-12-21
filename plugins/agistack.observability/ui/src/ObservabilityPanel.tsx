@@ -3,9 +3,27 @@ import { Activity, Cpu, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { Button, Panel } from '@agistack/ui-primitives';
 import type { CapabilitiesStatusDto, DistillSessionResponse } from '@agistack/plugin-contracts';
-import type { AuditEntryDto } from '@agistack/observability-contracts/generated/AuditEntryDto';
 import type { ObservabilityRefreshDto } from '@agistack/observability-contracts/generated/ObservabilityRefreshDto';
-import type { TelemetrySummaryDto } from '@agistack/observability-contracts/generated/TelemetrySummaryDto';
+
+const VIEW_ID = 'agistack.observability:observability';
+
+function loadFailure(stage: string, zh: boolean) {
+  if (stage === 'audit') return zh ? '无法刷新审计记录。' : 'Audit records could not be refreshed.';
+  if (stage === 'binding') return zh ? '运行实例已切换，请刷新以查看当前数据。'
+    : 'The runtime changed. Refresh to see current data.';
+  return zh ? '无法刷新运行统计和审计记录。' : 'Telemetry and audit records could not be refreshed.';
+}
+
+function distillationOutcome(result: DistillSessionResponse, zh: boolean) {
+  const warning = result.index_failures
+    ? zh ? `${result.index_failures} 项索引更新失败。` : `${result.index_failures} index update${result.index_failures === 1 ? '' : 's'} failed. `
+    : '';
+  const text = result.skipped
+    ? zh ? '已跳过本次提炼。' : 'Distillation skipped.'
+    : zh ? `已保存 ${result.memories_saved} 条记忆，更新 ${result.graph_edges_upserted} 条图谱关系（${result.latency_ms} 毫秒）。`
+      : `Saved ${result.memories_saved} memories, upserted ${result.graph_edges_upserted} graph facts (${result.latency_ms}ms)`;
+  return warning + text;
+}
 
 const AUDIT_KINDS = [
   { id: 'all', label: 'All' },
@@ -17,30 +35,41 @@ const AUDIT_KINDS = [
 ] as const;
 
 export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Element {
-  const { routes, commands } = sdk;
-  const { sessionId: activeSessionId, capabilityGeneration } = usePluginScope(sdk);
+  const { routes, commands, ui } = sdk;
+  const { sessionId: activeSessionId, capabilityGeneration, locale } = usePluginScope(sdk);
+  const zh = locale.startsWith('zh');
   const canDistill = commands.available('memory.distill');
-  const [binding, setBinding] = useState<string | null>(null);
-  const [telemetry, setTelemetry] = useState<TelemetrySummaryDto | null>(null);
-  const [averageTurns, setAverageTurns] = useState<number | null>(null);
+  const [report, setReport] = useState<ObservabilityRefreshDto | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
-  const [auditEntries, setAuditEntries] = useState<AuditEntryDto[]>([]);
+  const telemetry = report?.summary;
+  const averageTurns = report?.average_turns_per_session ?? null;
+  const auditEntries = report?.audit ?? [];
+  const binding = report?.source_instance ? `v${report.version} · Agent #${report.source_instance}` : null;
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [loading, setLoading] = useState(false);
   const [distilling, setDistilling] = useState(false);
   const [distillResult, setDistillResult] = useState<DistillSessionResponse | null>(null);
+  const [distillError, setDistillError] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const generation = useRef(0);
   const pending = useRef<AbortController | null>(null);
   const load = useCallback(
-    async (selectedKind: string) => {
+    async (selectedKind: string, source: 'auto' | 'filter' | 'refresh' = 'auto') => {
       pending.current?.abort();
       const request = new AbortController();
       const { signal } = request;
       pending.current = request;
       setLoading(true);
+      function reportFailure(stage: string) {
+        const title = loadFailure(stage, zh);
+        setError(title);
+        if (source === 'auto') ui.publishNotice?.({
+          id: 'audit-load', title, viewId: VIEW_ID, suppressWhenVisible: true,
+          action: { label: zh ? '查看审计' : 'View audit', run: () => ui.navigate(VIEW_ID) },
+        });
+      }
       try {
-        setError(null);
         const auditParams = new URLSearchParams({ include_audit: 'true', limit: '100' });
         if (selectedKind !== 'all') auditParams.set('kind', selectedKind);
         const [snapshot, cap] = await Promise.all([
@@ -49,38 +78,67 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             ? commands.execute<CapabilitiesStatusDto>('capabilities.status').catch(() => null) : null,
         ]);
         if (signal.aborted) return;
-        setBinding(snapshot.source_instance ? `v${snapshot.version} · Agent #${snapshot.source_instance}` : null);
-        if (snapshot.failed_stage) setError(`Refresh failed during ${snapshot.failed_stage}`);
-        setTelemetry(snapshot.summary);
-        setAverageTurns(snapshot.average_turns_per_session ?? null);
+        setReport(snapshot);
+        if (snapshot.failed_stage) reportFailure(snapshot.failed_stage);
+        else {
+          setError(null);
+          if (source === 'refresh') setDistillError(false);
+          ui.withdrawNotice?.('audit-load', 'resolved');
+        }
         setCapabilities(cap);
-        setAuditEntries(snapshot.audit);
       } catch (err) {
-        if (!signal.aborted) setError(String(err));
+        if (signal.aborted) return;
+        setReport(null);
+        setCapabilities(null);
+        if (err && typeof err === 'object' && 'status' in err && (err.status === 401 || err.status === 403)) {
+          ui.withdrawNotice?.('audit-load', 'removed');
+          setError(zh ? '当前无法访问运行统计和审计记录。' : 'Access to telemetry and audit records is unavailable.');
+        } else reportFailure('summary');
       } finally {
         if (!signal.aborted) setLoading(false);
       }
     },
-    [routes, commands],
+    [routes, commands, ui, zh],
   );
 
   useEffect(() => {
-    void load(kindFilter);
+    setReport(null);
+    setCapabilities(null);
+    setError(null);
+    setDistilling(false);
+    setDistillResult(null);
+    setDistillError(false);
+    return () => { generation.current++; };
+  }, [sdk, activeSessionId]);
+
+  const lastFilter = useRef(kindFilter);
+  useEffect(() => {
+    const passive = lastFilter.current === kindFilter;
+    lastFilter.current = kindFilter;
+    void load(kindFilter, passive ? 'auto' : 'filter');
     return () => pending.current?.abort();
-  }, [kindFilter, load, capabilityGeneration]);
+  }, [kindFilter, load, capabilityGeneration, activeSessionId, sdk]);
 
   const handleDistill = async (): Promise<void> => {
-    if (!activeSessionId || !canDistill) return;
+    if (!activeSessionId || !canDistill || distilling || distillError) return;
+    const started = generation.current;
+    const current = () => started === generation.current && sdk.scope.getSnapshot().sessionId === activeSessionId;
     setDistilling(true);
+    setDistillResult(null);
+    setDistillError(false);
     try {
-      setError(null);
-      const res = await commands.execute<DistillSessionResponse>('memory.distill');
-      if (activeSessionId === sdk.scope.getSnapshot().sessionId) setDistillResult(res);
+      const result = await commands.execute<DistillSessionResponse>('memory.distill');
+      if (!current()) return;
+      if (result.session_id !== activeSessionId) {
+        setDistillError(true);
+        return;
+      }
+      setDistillResult(result);
       await load(kindFilter);
-    } catch (err) {
-      setError(`Memory distillation failed: ${String(err)}`);
+    } catch {
+      if (current()) setDistillError(true);
     } finally {
-      setDistilling(false);
+      if (current()) setDistilling(false);
     }
   };
 
@@ -88,7 +146,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
 
   return (
     <Panel className="workspace-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {error && <div className="pill err">{error}</div>}
+      {error && <div role="status" className="pill warn">{error}</div>}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
@@ -99,15 +157,15 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
         <Button
           type="button"
           className="btn"
-          disabled={loading}
-          onClick={() => void load(kindFilter)}
+          disabled={loading || distilling}
+          onClick={() => void load(kindFilter, 'refresh')}
         >
           <RefreshCw size={13} />
-          {loading ? 'Refreshing...' : 'Refresh'}
+          {loading ? zh ? '刷新中…' : 'Refreshing...' : zh ? '刷新' : 'Refresh'}
         </Button>
       </div>
 
-      <div className="panel-grid">
+      {(!error || telemetry) && <div className="panel-grid">
         <div className="card">
           <div className="card-title">KV-Cache Hit Rate</div>
           <div className="mono" data-testid="kv-cache-rate" style={{ fontSize: 26, fontWeight: 700 }}>
@@ -139,7 +197,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             {telemetry?.audit_events_count ?? 0} audited decisions recorded
           </div>
         </div>
-      </div>
+      </div>}
 
       {capabilities && (
         <div className="card">
@@ -185,11 +243,11 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             <Button
               type="button"
               className="btn primary"
-              disabled={!activeSessionId || distilling}
+              disabled={!activeSessionId || distilling || distillError}
               onClick={() => void handleDistill()}
             >
               <Sparkles size={13} />
-              {distilling ? 'Distilling...' : 'Distill Active Session'}
+              {distilling ? zh ? '提炼中…' : 'Distilling...' : zh ? '提炼当前会话' : 'Distill Active Session'}
             </Button>
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -197,16 +255,20 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             `skip_distillation` tools to distill durable facts from session{' '}
             <span className="mono">{activeSessionId ?? '(none)'}</span> with full audit logging.
           </div>
+          {distillError && (
+            <div role="alert" className="pill err">
+              {zh ? '未能确认提炼结果。请先刷新并核对记忆和审计记录。'
+                : 'Distillation could not be confirmed. Refresh and check memories and audit records before trying again.'}
+            </div>
+          )}
           {distillResult && distillResult.session_id === activeSessionId && (
             <div
               data-testid="distill-outcome"
-              className={distillResult.skipped ? 'pill' : 'pill ok'}
+              role="status"
+              className={distillResult.index_failures ? 'pill warn' : distillResult.skipped ? 'pill' : 'pill ok'}
               style={{ alignSelf: 'flex-start' }}
             >
-              {distillResult.index_failures ? `${distillResult.index_failures} index updates failed. ` : ''}
-              {distillResult.skipped
-                ? `Skipped (${distillResult.latency_ms}ms): ${distillResult.rationale}`
-                : `Saved ${distillResult.memories_saved} memories, upserted ${distillResult.graph_edges_upserted} graph facts (${distillResult.latency_ms}ms)`}
+              {distillationOutcome(distillResult, zh)}
             </div>
           )}
         </div>
@@ -228,6 +290,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
               type="button"
               className={`btn ${kindFilter === k.id ? 'primary' : ''}`}
               style={{ padding: '3px 9px', fontSize: 12 }}
+              disabled={distilling}
               onClick={() => setKindFilter(k.id)}
             >
               {k.label}
@@ -236,7 +299,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
         </div>
 
         {auditEntries.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+          !error && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
             No audited decisions recorded for this filter yet.
           </div>
         ) : (

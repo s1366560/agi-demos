@@ -1,3 +1,4 @@
+import { usePageIssue, type PageIssue } from './feedback';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { DeliverableDto } from '@agistack/deliverables-contracts/generated/DeliverableDto';
@@ -5,6 +6,8 @@ import type { DeliverablePage } from '@agistack/deliverables-contracts/generated
 
 const Context = createContext({
   active: false,
+  failed:false,
+  report: (_issue:PageIssue|undefined) => {},
   id: null as string | null,
   items: [] as DeliverableDto[],
   refreshDeliverables: async (_id: string) => {},
@@ -12,7 +15,9 @@ const Context = createContext({
 export const useDeliverables = () => useContext(Context);
 
 export function DeliverablesProvider({ sdk, children }: { sdk: PluginUiSdk; children: ReactNode }) {
-  const [state, setState] = useState<{ id: string | null; items: DeliverableDto[] }>({ id: null, items: [] });
+  const report = usePageIssue(sdk);
+  const [state, setState] = useState<{ id: string | null; items: DeliverableDto[]; failed:boolean }>(
+    { id: null, items: [], failed:false });
   const generation = useRef(0);
   const refreshDeliverables = useCallback(async (id: string) => {
     const seq = ++generation.current;
@@ -37,13 +42,13 @@ export function DeliverablesProvider({ sdk, children }: { sdk: PluginUiSdk; chil
       } while (current());
       // Reverse after joining pages so the newest submission is always
       // first, even when several cards share a timestamp.
-      if (current()) setState({ id, items: items.reverse() });
+      if (current()) setState({ id, items: items.reverse(), failed:false });
     } catch {
       // Never leave another session's history visible after access changes.
-      if (current()) setState({ id, items: [] });
+      if (current()) setState({ id, items: [], failed:true });
     }
   }, [sdk]);
-  return <Context.Provider value={{ ...state, active: true, refreshDeliverables }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ ...state, active: true, report, refreshDeliverables }}>{children}</Context.Provider>;
 }
 
 export function useDeliverablesHydration() {

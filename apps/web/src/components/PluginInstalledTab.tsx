@@ -221,7 +221,7 @@ export function PluginInstalledTab({
                 </div>}
                 {!!preconfigure && <small>{t('settings.inactive')}</small>}
                 {!plugin.enabled && plugin.has_settings_view && !preconfigure && <small>{t('plugin.needsActive')}</small>}
-                {plugin.last_error && <div role="alert">{plugin.last_error}</div>}
+                {plugin.last_error && <div role="alert" className="host-issue">{t('notice.pluginIssue')}</div>}
                 <div className="plugin-summary">
                   <strong>{t('settings.privileges')}</strong>
                   <span>{plugin.permissions_granted.length}/{plugin.permissions_required.length}</span>

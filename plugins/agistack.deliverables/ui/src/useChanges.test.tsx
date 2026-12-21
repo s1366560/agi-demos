@@ -37,8 +37,12 @@ it('rejects stale reviews after a workspace switch and preserves exact reviewed 
   await act(async () => { await revert(file); });
   expect(requests).toEqual([entry]);
   await act(async () => host.setScope({ workspaceRevision: 4 }));
-  await expect(revert(file)).rejects.toThrow(/Workspace changed/);
-  await expect(result.current.revert(file)).rejects.toThrow(/Workspace changed/);
+  await act(async () => {
+    await expect(revert(file)).rejects.toThrow(/Workspace changed/);
+    await expect(result.current.revert(file)).rejects.toThrow(/Workspace changed/);
+  });
+  expect(result.current.inspection).toBe('failed');
+  expect(result.current.changes).toEqual([]);
   expect(requests).toEqual([entry]);
   unmount();
 });

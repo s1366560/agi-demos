@@ -128,7 +128,15 @@ test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000,
     writeFileSync(seed('tools-workspace'), 'invalid local seed');
     const { host, adminAuth, page, core, preview, verify } = await openProfile(child, kit, browser, seeds, false);
     const setup = page.getByTestId('first-boot-setup-overlay');
-    await setup.getByRole('button', { name: 'Import Local .agipkg' }).click();
+    const badge = page.getByRole('button', { name: 'Notifications, items need attention' });
+    const importLocal = setup.getByRole('button', { name: 'Import Local .agipkg' });
+    await importLocal.or(badge).first().waitFor();
+    if (!await importLocal.isVisible()) {
+      await badge.click();
+      await page.locator('.host-notifications article').filter({ hasText:'Startup setup is incomplete' })
+        .getByRole('button', { name:'View details' }).click();
+    }
+    await importLocal.click();
     await page.getByLabel('Custom plugin spec or local path').waitFor();
     await setup.getByRole('button', { name: 'Browse Market' }).click();
     await core.getByText('2/3', { exact: true }).waitFor();
