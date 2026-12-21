@@ -333,6 +333,8 @@ impl PluginManager {
     /// lease recovery. Never wait for a patch reader while holding a table
     /// that the same reader may need to finish.
     pub(crate) fn lock_install_publication(&self) -> Result<InstallPublication<'_>, String> {
+        // No new overview may select the old revision once publication starts.
+        self.retire_update_view();
         let patch = self.patch.write().map_err(|_| RECOVERY_PENDING)?;
         let ledger = self
             .ledger

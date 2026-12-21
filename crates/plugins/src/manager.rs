@@ -47,6 +47,19 @@ pub enum PluginRowOp {
     Remove,
 }
 
+type PluginOverview = (Vec<InstalledPluginView>, u64);
+type UpdateFeed = tokio::sync::watch::Sender<Option<Arc<PluginOverview>>>;
+
+// Always retire the read view before unlocking the profile, including on
+// early return, cancellation and rollback.
+struct UpdateView<'a>(&'a UpdateFeed);
+
+impl Drop for UpdateView<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
 /// Unified zero-privilege runtime plugin manager.
 ///
 /// Treats statically packaged `native_module` plugins and disk-installed
@@ -67,6 +80,7 @@ pub struct PluginManager {
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
     pub(crate) patch: RwLock<ProfileState>,
+    update_view: UpdateFeed,
     pub(crate) config_serial: tokio::sync::Mutex<()>,
     pub(crate) compatibility: RwLock<CompatibilityStore>,
     pub(crate) ledger: RwLock<InstalledVersionsLedger>,
@@ -137,6 +151,7 @@ impl PluginManager {
             native_factories: RwLock::new(BTreeMap::new()),
             default_enabled: RwLock::new(BTreeSet::new()),
             patch: RwLock::new(patch),
+            update_view: tokio::sync::watch::channel(None).0,
             config_serial: tokio::sync::Mutex::new(()),
             compatibility: RwLock::new(compatibility),
             ledger: RwLock::new(ledger),
@@ -404,8 +419,47 @@ impl PluginManager {
             .unwrap_or_default()
     }
 
+    /// An update can hold the profile through signature verification and
+    /// activation. Keep one redacted, committed read view under that lock so
+    /// overview requests cannot occupy all the renderer connections.
+    pub(crate) async fn lock_install_profile(
+        &self,
+        updating: bool,
+    ) -> Result<impl Send + '_, String> {
+        let serial = self.lock_profile().await?;
+        let view = if updating {
+            let snapshot = self.collect_plugin_views().await?;
+            self.update_view.send_replace(Some(Arc::new(snapshot)));
+            Some(UpdateView(&self.update_view))
+        } else {
+            None
+        };
+        // Tuple fields drop in order. Readers cannot outlive this transaction.
+        Ok((view, serial))
+    }
+
+    pub(crate) fn retire_update_view(&self) {
+        self.update_view
+            .send_if_modified(|view| view.take().is_some());
+    }
+
     pub async fn list_plugins_versioned(&self) -> Result<(Vec<InstalledPluginView>, u64), String> {
-        let _serial = self.lock_profile().await?;
+        // Subscribe before waiting for the lock so a request arriving while
+        // the snapshot is being prepared can also use it.
+        let mut views = self.update_view.subscribe();
+        let _serial = tokio::select! {
+            biased;
+            Ok(view) = views.wait_for(Option::is_some) => {
+                let snapshot = Arc::clone(view.as_ref().expect("matched a published view"));
+                drop(view);
+                return Ok((*snapshot).clone());
+            }
+            locked = self.lock_profile() => locked?,
+        };
+        self.collect_plugin_views().await
+    }
+
+    async fn collect_plugin_views(&self) -> Result<PluginOverview, String> {
         let revision = self.patch_revision()?;
         let mut views = Vec::new();
         let all = self.all_known_manifests();

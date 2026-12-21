@@ -157,3 +157,61 @@ async fn parallel_publication_survives_process_exit() {
         assert!(!reopened.patch_path.with_extension("rollback").exists());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overview_bursts_do_not_wait_for_a_staged_upgrade() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let pm = trusted_manager(dir.path());
+    install(&pm, dir.path(), "1.0.0").await;
+    let before = pm.list_plugins_versioned().await.unwrap();
+    assert_eq!(before.0[0].version, "1.0.0");
+
+    // Keep the same exclusive profile guard as a real upgrade. The renderer
+    // must be able to release every HTTP connection before verification ends.
+    // Model a reader arriving after the installer queues for the profile,
+    // but before it has captured the read view.
+    let occupied = pm.lock_profile().await.unwrap();
+    let mut install_lock = std::pin::pin!(pm.lock_install_profile(true));
+    let mut racing_reader = std::pin::pin!(pm.list_plugins_versioned());
+    assert!(futures::poll!(&mut install_lock).is_pending());
+    assert!(futures::poll!(&mut racing_reader).is_pending());
+    drop(occupied);
+    let updating = install_lock.await.unwrap();
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..32 {
+        let manager = pm.clone();
+        requests.spawn(async move { manager.list_plugins_versioned().await.unwrap() });
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        assert_eq!(racing_reader.await.unwrap(), before);
+        while let Some(result) = requests.join_next().await {
+            assert_eq!(result.unwrap(), before);
+        }
+    })
+    .await
+    .expect("overview requests occupied all renderer connections");
+    // A failed or cancelled install never leaves a snapshot behind.
+    drop(updating);
+    let mut tx = pm.begin_patch(None).unwrap();
+    tx.next.set_enabled(ID, false, true);
+    pm.publish_patch(tx).unwrap();
+    assert_eq!(pm.list_plugins_versioned().await.unwrap().1, before.1 + 1);
+    // At publication the view must be gone, even before the profile
+    // unlocks. A new reader must observe the committed revision.
+    let updating = pm.lock_install_profile(true).await.unwrap();
+    let tx = pm.begin_patch(Some(before.1 + 1)).unwrap();
+    {
+        let mut publication = pm.lock_install_publication().unwrap();
+        let next = publication.ledger.clone();
+        publication.publish(tx, next).unwrap();
+    }
+    let mut at_commit = std::pin::pin!(pm.list_plugins_versioned());
+    assert!(futures::poll!(&mut at_commit).is_pending());
+    drop(updating);
+    assert_eq!(at_commit.await.unwrap().1, before.1 + 2);
+    install(&pm, dir.path(), "2.0.0").await;
+    let (views, revision) = pm.list_plugins_versioned().await.unwrap();
+    assert_eq!(views[0].version, "2.0.0");
+    assert_eq!(revision, before.1 + 3);
+}
