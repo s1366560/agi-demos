@@ -1,7 +1,9 @@
+use std::sync::LazyLock;
+
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use agistack_core::ports::{CoreResult, ToolHost};
+use agistack_core::ports::{CoreResult, ToolDefinition, ToolHost};
 
 use crate::actions::{
     TOOL_CLAIM_TAB, TOOL_CLICK, TOOL_MARK_TAB, TOOL_NAVIGATE, TOOL_NEW_TAB, TOOL_SCROLL, TOOL_TYPE,
@@ -313,6 +315,18 @@ impl<E: BridgeEndpoint> ToolHost for BrowserToolHost<E> {
             crate::facade::TOOL_WRITE.to_string(),
             crate::facade::TOOL_CDP.to_string(),
         ]
+    }
+
+    fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+        // The default ToolHost catalog requests one definition per advertised
+        // name. Build the static browser schemas only once across those lookups.
+        static METADATA: LazyLock<Vec<Value>> = LazyLock::new(super::list_tool_metadata);
+        let item = METADATA.iter().find(|entry| entry["name"] == name)?;
+        Some(ToolDefinition::new(
+            name,
+            item["description"].as_str()?,
+            item.get("inputSchema")?.clone(),
+        ))
     }
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
