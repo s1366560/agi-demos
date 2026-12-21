@@ -14,11 +14,15 @@ use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 
 mod configs;
+#[cfg(all(test, unix))]
+mod desktop_tests;
 mod graph;
 mod revocation;
 #[cfg(all(test, unix))]
 mod revocation_tests;
 mod session;
+#[cfg(all(test, unix))]
+mod test_support;
 pub use session::UiLeaseRequest;
 
 const TTL_MS: u64 = 24 * 60 * 60 * 1000;
@@ -59,6 +63,26 @@ struct Lease {
 
 type Rows = BTreeMap<String, Lease>;
 
+impl Lease {
+    /// SessionLease uses crypto.randomUUID() for the lifetime of a renderer.
+    /// Durable panels and unknown scope formats must survive a restart.
+    fn renderer_scoped(&self) -> bool {
+        let prefix = if self.session.is_some() {
+            "session-"
+        } else {
+            "page-"
+        };
+        let Some(suffix) = self.scope.strip_prefix(prefix) else {
+            return false;
+        };
+        uuid::Uuid::try_parse(suffix).is_ok_and(|id| {
+            id.get_variant() == uuid::Variant::RFC4122
+                && id.get_version() == Some(uuid::Version::Random)
+                && id.hyphenated().to_string() == suffix
+        })
+    }
+}
+
 pub(crate) struct UiLeases {
     path: PathBuf,
     boot: uuid::Uuid,
@@ -97,6 +121,24 @@ impl UiLeases {
 }
 
 impl PluginManager {
+    /// Only the exclusive Electron host may call this, once before serving IPC.
+    /// A previous renderer can no longer release its references after host exit.
+    pub async fn reclaim_desktop_renderer_leases(&self, project_id: &str) -> Result<usize, String> {
+        if self.profile_name() != "desktop" {
+            return Ok(0);
+        }
+        let owner = UiLeaseOwner::new(project_id, &PrincipalContext::local_desktop(), "");
+        let _guard = self.lock_lease_profile().await?;
+        let mut rows = self.ui_leases.read()?;
+        let before = rows.len();
+        rows.retain(|_, row| row.owner != owner || !row.renderer_scoped());
+        let removed = before - rows.len();
+        if removed > 0 {
+            self.ui_leases.save(&rows)?;
+        }
+        Ok(removed)
+    }
+
     /// Reuse only the parsed file index. Callers verify the complete package
     /// digest and signature separately. Grants and imports remain live checks.
     pub(crate) fn parallel_client_index(
