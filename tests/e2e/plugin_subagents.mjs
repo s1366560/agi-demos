@@ -145,7 +145,12 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.equal(paused.status, 'awaiting_human', paused.error);
     assert.equal(paused.reason, 'LOOP_PAUSED');
     assert.equal(paused.operation_id, paused.child_session_id);
+    const firstWaitRequest = mock.requests.length;
     const pending = await invoke('wait-pending', 'wait_subagent', { target: paused.child_session_id });
+    const firstWaitMessages = mock.requests.slice(firstWaitRequest)
+      .find(request => request.body?.messages?.length)?.body.messages;
+    assert.ok(JSON.stringify(firstWaitMessages?.at(-1) ?? {}).includes('Tool request wait-pending'),
+      'a child pause notice must not displace the actual user prompt');
     assert.equal(pending.status, 'awaiting_human');
     assert.equal(pending.operation_id, paused.operation_id);
     assert.equal(pending.stop_reason, paused.reason);

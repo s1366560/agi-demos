@@ -75,33 +75,6 @@ async fn supervision_decisions_survive_restart_and_admit_exactly_one_continuatio
             if !restart {
                 let (_, receipt) = submit(&kernel, &p, "preserve this original goal").await;
                 assert_eq!(receipt["status"], "awaiting_user", "{receipt}");
-                let log = rt.load_session("demo").await.unwrap();
-                let mut events = log.events().to_vec();
-                for e in &mut events {
-                    if let SessionEventPayload::PluginCustom {
-                        event_type,
-                        payload,
-                        ..
-                    } = &mut e.payload
-                    {
-                        if event_type == "supervisor.review.v1" {
-                            *payload = json!({"turn":payload["turn"],"step":payload["step"],"decision":"unavailable",
-                                "trigger":payload["trigger"],"verdict":null,"tool":"submit_supervisor_verdict","transcript_entries":2});
-                        } else if event_type == "operation.bound.v1" {
-                            payload.as_object_mut().unwrap().remove("model_binding");
-                        }
-                    }
-                }
-                let legacy =
-                    agistack_core::agent::session::SessionLog::from_events("demo", events, 0)
-                        .unwrap();
-                let pause =
-                    agistack_harness::runtime::SupervisionPause::read(&legacy, "op-op123").unwrap();
-                use agistack_contracts::recovery::SupervisionAction;
-                assert!(pause.permits(SupervisionAction::Reassess));
-                assert!(!pause.permits(SupervisionAction::SkipOnce));
-                assert!(!pause.permits(SupervisionAction::Guide));
-                assert!(pause.binding.is_none());
                 kernel.dispose().await;
                 continue;
             }
@@ -526,5 +499,188 @@ async fn shared_message_id_does_not_transfer_supervision_to_another_writer() {
         decide(&kernel, &second, "op123", end(&current)).await.1["status"],
         "cancelled"
     );
+    kernel.dispose().await;
+}
+
+/// Pause after reserving an ID, before acquiring the session writer. Both
+/// authenticated operations will therefore have the very same event floor.
+struct HoldReservation<T> {
+    inner: T,
+    reserved: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl<T: ScopedJournalPort> ScopedJournalPort for HoldReservation<T> {
+    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
+        self.inner.load(scope).await
+    }
+
+    async fn page(
+        &self,
+        scope: JournalScope,
+        query: JournalQuery,
+    ) -> RuntimeResult<Vec<JournalEntry>> {
+        self.inner.page(scope, query).await
+    }
+
+    async fn due(
+        &self,
+        plugin: &str,
+        now: i64,
+        after: Option<DueKey>,
+    ) -> RuntimeResult<Vec<DueKey>> {
+        self.inner.due(plugin, now, after).await
+    }
+
+    async fn compare_and_append(
+        &self,
+        scope: JournalScope,
+        batch: JournalBatch,
+    ) -> RuntimeResult<bool> {
+        let hold = scope.user == "held-writer"
+            && batch
+                .append
+                .iter()
+                .any(|row| row.category == "operation.input.v1" && row.channel.ends_with(":op123"));
+        let committed = self.inner.compare_and_append(scope, batch).await?;
+        if hold && committed {
+            self.reserved.notify_one();
+            self.release.notified().await;
+        }
+        Ok(committed)
+    }
+}
+
+#[tokio::test]
+async fn overlapping_operation_ids_reconcile_only_their_own_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, _pm, rt, sqlite) =
+        boot_cloud_agent_stack(dir.path(), &dir.path().join("overlap.db")).await;
+    let journal = Arc::new(HoldReservation {
+        inner: sqlite.journal(),
+        reserved: Default::default(),
+        release: Default::default(),
+    });
+    kernel.attach_journal_port(journal.clone());
+    kernel.attach_identity_port(Arc::new(Members));
+    let first = make_principal("tenant-a", "member");
+    let mut held = first.clone();
+    held.user_id = "held-writer".into();
+    let interleave = async {
+        journal.reserved.notified().await;
+        let (_, completed) = submit(&kernel, &first, "first writer").await;
+        assert_eq!(completed["status"], "completed", "{completed}");
+        let (_, pending) = lookup(&kernel, &held).await;
+        rt.rebind_model("test", "test", Arc::new(Review::default()), true);
+        journal.release.notify_one();
+        pending
+    };
+    let ((_, paused), pending) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(submit(&kernel, &held, "second writer"), interleave)
+    })
+    .await
+    .expect("held writer should acquire the session after the first turn");
+    assert_eq!(paused["status"], "awaiting_user", "{paused}");
+    assert!(
+        matches!(pending["status"].as_str(), Some("accepted" | "running")),
+        "{pending}"
+    );
+    let (_, current) = lookup(&kernel, &held).await;
+    assert!(
+        current["failure"]["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("skip_once")),
+        "{current}"
+    );
+    let end = json!({"session_id":"demo","expected_revision":current["revision"],"request_id":"close","action":"end_task"});
+    assert_eq!(decide(&kernel, &first, "op123", end.clone()).await.0, 409);
+    assert_eq!(
+        decide(&kernel, &held, "op123", end).await.1["status"],
+        "cancelled"
+    );
+    assert_eq!(lookup(&kernel, &first).await.1["status"], "completed");
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn legacy_supervision_binding_reassesses_only_after_confirmation() {
+    let p = make_principal("tenant-a", "member");
+    let dir = tempfile::tempdir().unwrap();
+    let model = Arc::new(Review::default());
+    let (kernel, _pm, rt, sqlite) =
+        boot_cloud_agent_stack(dir.path(), &dir.path().join("source.db")).await;
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    rt.rebind_model("test", "test", model.clone(), true);
+    let prompt = "preserve this original goal";
+    assert_eq!(
+        submit(&kernel, &p, prompt).await.1["status"],
+        "awaiting_user"
+    );
+    let log = rt.load_session("demo").await.unwrap();
+    let mut events = log.events().to_vec();
+    events.retain(|event| !matches!(&event.payload,
+                    SessionEventPayload::PluginCustom {event_type,..} if event_type == "supervisor.attempt.v1"
+                ));
+    for (seq, e) in events.iter_mut().enumerate() {
+        e.seq = seq as u64;
+        if let SessionEventPayload::PluginCustom {
+            event_type,
+            payload,
+            ..
+        } = &mut e.payload
+        {
+            if event_type == "supervisor.review.v1" {
+                *payload = json!({"turn":payload["turn"],"step":payload["step"],"decision":"unavailable",
+                                "trigger":payload["trigger"],"verdict":null,"tool":"submit_supervisor_verdict","transcript_entries":2});
+            } else if event_type == "operation.bound.v1" {
+                let fields = payload.as_object_mut().unwrap();
+                fields.remove("model_binding");
+                fields.remove("operation_attempt");
+            }
+        }
+    }
+    let legacy = agistack_core::agent::session::SessionLog::from_events("demo", events, 0).unwrap();
+    let pause = agistack_harness::runtime::SupervisionPause::read(&legacy, "op-op123").unwrap();
+    use agistack_contracts::recovery::SupervisionAction;
+    assert!(pause.permits(SupervisionAction::Reassess));
+    assert!(!pause.permits(SupervisionAction::SkipOnce));
+    assert!(!pause.permits(SupervisionAction::Guide));
+    assert!(pause.binding.is_none());
+
+    kernel.dispose().await;
+    // Install the pre-upgrade history with a journal reservation stranded
+    // before settlement, so lookup must derive both status and ownership.
+    let db = dir.path().join("legacy.db");
+    let (kernel, _pm, _rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+    kernel.attach_journal_port(Arc::new(LostAck {
+        inner: sqlite.journal(),
+        before_dispatch: true,
+    }));
+    kernel.attach_identity_port(Arc::new(Members));
+    assert_eq!(submit(&kernel, &p, prompt).await.0, 503);
+    sqlite
+        .sessions()
+        .append_events("demo", legacy.events())
+        .await
+        .unwrap();
+    kernel.dispose().await;
+    let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    rt.rebind_model("test", "test", model.clone(), true);
+    let (_, parent) = lookup(&kernel, &p).await;
+    assert_eq!(parent["status"], "awaiting_user", "{parent}");
+    let actions = parent["failure"]["actions"].as_array().unwrap();
+    assert!(actions.contains(&json!("reassess")), "{parent}");
+    assert!(!actions.contains(&json!("skip_once")), "{parent}");
+    let mut input = json!({"session_id":"demo","request_id":"confirm-target","action":"reassess","expected_revision":parent["revision"]});
+    assert_eq!(decide(&kernel, &p, "op123", input.clone()).await.0, 409);
+    input["confirmed_binding"] = parent["supervision_target"]["binding"].clone();
+    let (_, child) = decide(&kernel, &p, "op123", input).await;
+    assert_eq!(child["status"], "completed", "{child}");
+    assert_eq!(model.assessments.load(Ordering::SeqCst), 2);
     kernel.dispose().await;
 }

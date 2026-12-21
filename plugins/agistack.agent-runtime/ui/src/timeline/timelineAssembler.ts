@@ -94,7 +94,7 @@ export function applyTimelineEvent(
     resolvedCallIds,
     turnHasExplicitLifecycle,
     userMessageTextsBySeq,
-    committedMessageIds,
+    settledMessageIds,
     cursor,
   } = state;
 
@@ -367,7 +367,7 @@ export function applyTimelineEvent(
         const uncommitted = inserted.filter((item) => {
           if (!item || typeof item !== 'object') return false;
           const mid = (item as Record<string, unknown>).message_id;
-          return !(typeof mid === 'string' && committedMessageIds.has(mid));
+          return !(typeof mid === 'string' && settledMessageIds.has(mid));
         });
         const txt = uncommitted.map(extractQueuedInputText).filter(Boolean).join('\n');
         if (!txt) break;

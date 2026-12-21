@@ -1,6 +1,7 @@
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
 import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
 import type { ToolCardDto } from '@agistack/plugin-contracts/generated/ToolCardDto';
+import { discardedSteerMessageId } from '../sessionStreamHelpers';
 import type {
   ActiveStreamState,
   PendingUserInput,
@@ -34,7 +35,7 @@ export interface TimelineBuilderState {
   readonly resolvedCallIds: Set<string>;
   readonly turnHasExplicitLifecycle: WeakSet<TimelineTurn>;
   readonly userMessageTextsBySeq: Map<number, string>;
-  readonly committedMessageIds: Set<string>;
+  readonly settledMessageIds: Set<string>;
   readonly cursor: { activeTurn: TimelineTurn | null };
   inferredTurnNum: number;
 }
@@ -128,8 +129,16 @@ export function applyHitlResolutionToTools(
 export interface CreateTimelineBuilderOptions {
   startIdx?: number;
   endIdx?: number;
-  seedCommittedMessageIds?: Iterable<string>;
+  seedSettledMessageIds?: Iterable<string>;
   cardByCallId?: Map<string, ToolCardDto>;
+}
+
+// Both delivery and explicit discard settle a queued preview. Only a durable
+// user_message can contribute to conversation history or the HITL projection.
+export function settledInboxMessageId(ev: SessionEventDto): string | undefined {
+  if (ev.event_type !== 'user_message') return discardedSteerMessageId(ev);
+  const { message_id } = unwrapPayloadData(ev);
+  return typeof message_id === 'string' ? message_id : undefined;
 }
 
 export function createTimelineBuilderState(
@@ -144,19 +153,16 @@ export function createTimelineBuilderState(
     }
   }
 
-  // Track committed user_message ids & texts so LoopDriver's audit `inbox_spliced`
-  // events (both pre-turn `next_turn` and mid-turn `next_step`) never duplicate durable messages.
   const userMessageTextsBySeq = new Map<number, string>();
-  const committedMessageIds = new Set<string>(options?.seedCommittedMessageIds);
+  const settledMessageIds = new Set<string>(options?.seedSettledMessageIds);
   const startIdx = Math.max(0, options?.startIdx ?? 0);
   const endIdx = Math.min(events.length, options?.endIdx ?? events.length);
   for (let i = startIdx; i < endIdx; i += 1) {
     const ev = events[i];
+    const mid = settledInboxMessageId(ev);
+    if (mid) settledMessageIds.add(mid);
     if (ev.event_type === 'user_message') {
       const data = unwrapPayloadData(ev);
-      if (typeof data.message_id === 'string' && data.message_id) {
-        committedMessageIds.add(data.message_id);
-      }
       const source = data.source as Record<string, unknown> | undefined;
       const sourceKind = typeof source?.kind === 'string' ? source.kind : 'user';
       if (sourceKind === 'user') {
@@ -179,7 +185,7 @@ export function createTimelineBuilderState(
     resolvedCallIds: new Set(),
     turnHasExplicitLifecycle: new WeakSet(),
     userMessageTextsBySeq,
-    committedMessageIds,
+    settledMessageIds,
     cursor: { activeTurn: null },
     inferredTurnNum: 0,
   };

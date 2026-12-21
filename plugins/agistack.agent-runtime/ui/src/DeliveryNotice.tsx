@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useRecoveryStore } from './recovery';
 import { remotePause } from './supervision';
+import { discardedSteerId } from './sessionStreamHelpers';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SendMessageRequest } from '@agistack/plugin-contracts/generated/SendMessageRequest';
@@ -59,9 +60,10 @@ export function DeliveryNotice({sid, input, routes, restore}: {
       if (state().activeSessionId !== sid) return;
       state().hydrateSession(sid, events, snapshot);
       const applied = events.some(e => e.payload.type === 'user_message' && e.payload.data.message_id === 'op-'+input.id);
-      if (input.placement === 'steering' && !applied && receipt.status === 'completed') {
+      const discarded = input.placement === 'steering' && events.some(e => discardedSteerId(e) === input.id);
+      if (input.placement === 'steering' && !applied && !discarded && receipt.status === 'completed') {
         setMessage(zh ? '指导已送达，尚未确认生效。' : 'Guidance delivered. Application unconfirmed.');
-      } else if (applied || (receipt.operation_id === input.id && ['completed','failed','cancelled'].includes(receipt.status))) {
+      } else if (applied || discarded || (receipt.operation_id === input.id && ['completed','failed','cancelled'].includes(receipt.status))) {
         await storage.forget(input.id);
         state().clearPendingInput(sid,input.id);
       } else setMessage(receipt.status === 'rejected' ? (zh ? '请求被拒绝' : 'Request rejected')

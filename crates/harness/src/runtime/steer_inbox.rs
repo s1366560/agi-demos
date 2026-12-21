@@ -267,6 +267,7 @@ impl HarnessRuntime {
                             now_ms,
                         )?;
                     }
+                    super::SupervisionPause::discard_stopped_operations(&mut session, now_ms)?;
                     self.flush_and_broadcast(
                         slot,
                         &session,
@@ -712,6 +713,8 @@ impl HarnessRuntime {
                 }
 
                 if session.events().len() > prev_len {
+                    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                    super::SupervisionPause::discard_stopped_operations(&mut session, now)?;
                     let expected_tenant = tenant_scoped_write.then_some(active_tenant.as_str());
                     let (lease_guard, fenced_p) = self
                         .acquire_turn_lease_and_persistence(&session_id, expected_tenant)

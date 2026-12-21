@@ -18,7 +18,7 @@ use agistack_core::agent::loop_driver::{
 use agistack_core::agent::projections::enqueue_session_input;
 use agistack_core::agent::session::{
     ContentBlock, EpochHeader, InboxTarget, MessageSource, QueuedInput, SessionEventPayload,
-    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp,
+    SessionHeader, SessionLog, SessionMetaUpdate, SessionPersistencePort, SurfaceOp, TurnEndReason,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use agistack_runtime::PrincipalContext;
@@ -244,6 +244,7 @@ impl HarnessRuntime {
         }
 
         if enqueue_user_prompt {
+            super::SupervisionPause::discard_paused_steering(&mut session, now_ms)?;
             slot.inbox.live.open(operation.as_ref(), cancel);
             let user_blocks = self.build_user_content_blocks(session_id, prompt, attachment_ids)?;
             enqueue_session_input(
@@ -495,6 +496,11 @@ impl HarnessRuntime {
                 }
             } else if flushed_first {
                 break;
+            }
+
+            if turn_res.as_ref().is_ok_and(|r| matches!(r.reason, TurnEndReason::Aborted | TurnEndReason::MaxSteps)) {
+                let end_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                super::SupervisionPause::discard_paused_steering(&mut session, end_ms)?;
             }
 
             let already_persisted = if !flushed_first {

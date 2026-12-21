@@ -14,6 +14,7 @@ import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/genera
 
 import {
   applyStreamFrame,
+  discardedSteerId,
   extractUserEventTexts,
   isHumanUserMessage,
   mergeOlderEvents,
@@ -106,6 +107,10 @@ function consumeMatchingPendingInput(
   pendingList: readonly PendingUserInput[],
   event: SessionEventDto,
 ): PendingUserInput[] {
+  const discarded = discardedSteerId(event);
+  if (discarded) {
+    return pendingList.filter(item => item.placement !== 'steering' || item.operationId !== discarded);
+  }
   if (pendingList.length === 0 || !isHumanUserMessage(event)) {
     return pendingList as PendingUserInput[];
   }
@@ -584,7 +589,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
           let nextPending = s.pendingInputsBySession;
           const pendingList = s.pendingInputsBySession[session_id];
-          if (pendingList && pendingList.length > 0 && isHumanUserMessage(event)) {
+          if (pendingList && pendingList.length > 0) {
             const remaining = consumeMatchingPendingInput(pendingList, event);
             if (remaining !== pendingList) {
               nextPending = { ...s.pendingInputsBySession };

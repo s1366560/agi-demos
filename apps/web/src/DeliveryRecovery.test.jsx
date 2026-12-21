@@ -230,6 +230,35 @@ test('Agent repeats only the original rejected command after a verified update, 
   hook.unmount();
 });
 
+test('only a runtime discard clears the matching queued steering operation', async () => {
+  const {wrapper,store} = await recovery(agent);
+  const {useAgentDelivery,useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+  useSessionStore.setState({activeSessionId:sid});
+  const socket = {current:{send:vi.fn(()=>true)}};
+  const hook = renderHook(() => useAgentDelivery({},{},socket,sid,true), {wrapper});
+  await act(async () => { await store.load(); });
+  await act(async () => {
+    await hook.result.current.send(sid,{id:'old',kind:'steer',text,turn:1});
+    await hook.result.current.send(sid,{id:'other',kind:'steer',text,turn:2});
+  });
+  const discard = (plugin,seq,id='old') => ({wire:'session_event',session_id:sid,
+    event:{event_type:'plugin_custom',seq,payload:{type:'plugin_custom',
+      data:{plugin_id:plugin,event_type:'supervisor.steering_discarded.v1',payload:{message:'op-'+id}}}}});
+  const pending = () => useSessionStore.getState().pendingInputsBySession[sid]?.map(op=>op.id) ?? [];
+  act(()=>hook.result.current.ingest(discard('unrelated.plugin',1)));
+  expect(pending()).toEqual(['old','other']);
+  act(()=>hook.result.current.ingest(discard(agent,2)));
+  expect(pending()).toEqual(['other']);
+  await waitFor(async()=>expect((await store.load()).operations.map(op=>op.id)).toEqual(['other']));
+  await act(async () => {
+    await hook.result.current.send(sid,{id:'fresh',kind:'send',text});
+    hook.result.current.ingest(discard(agent,3,'fresh'));
+  });
+  expect(pending()).toEqual(['other','fresh']);
+  expect((await store.load()).operations.map(op=>op.id)).toEqual(['other','fresh']);
+  hook.unmount();
+});
+
 test('Agent upgrade retry is disarmed by unknown effects, cancellation or disconnect', async () => {
   const {wrapper,store} = await recovery(agent);
   const {useAgentDelivery,useSessionStore} = await import('@agistack/agent-runtime-ui/testing');

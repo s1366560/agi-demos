@@ -17,6 +17,7 @@ const agent='agistack.agent-runtime';
 const root='/api/v1/p/'+agent;
 const paused='supervision-replan', cancelled='supervision-stop';
 const reassessed='supervision-reassess', ended='supervision-end';
+const abandoned='supervision-discard-steering';
 const prompt='Inspect the workspace and keep the original task in context.';
 const guidance='Check the current state before writing marker-429.';
 const liveGuidance='Keep marker-808 from live steering in the plan.';
@@ -31,7 +32,7 @@ async function seed(host,kit,mock,auth) {
   await host.configureMockLlm(mock,{auth});
   await host.json('PUT',root+'/permissions',{auth,json:{preset:'workspace_write'}});
   for (let n=1;n<=7;n++) writeFileSync(join(host.workspaceDir,'note-'+n),'note '+n);
-  for (const id of [paused,cancelled,reassessed,ended]) await host.createSession({session_id:id,title:id},auth);
+  for (const id of [paused,cancelled,reassessed,ended,abandoned]) await host.createSession({session_id:id,title:id},auth);
 }
 
 function scenario(mock,stop,cloud=false,pauseAt=Infinity) {
@@ -101,11 +102,20 @@ async function run(page,mock,get,workspace,kit,t,login) {
   try {
     await send(cancelled);
     await waitUntil(()=>stop.reviews.length===2,{label:'second review in flight'});
+    await page.locator('.composer-textarea').fill(liveGuidance);
+    await page.locator('.composer-textarea').press('Enter');
+    const queued=page.locator('[data-testid^="pending-steer-"]').filter({hasText:liveGuidance});
+    await queued.waitFor();
+    const queuedId=(await queued.getAttribute('data-testid')).slice('pending-steer-'.length);
+    await waitUntil(async()=> (await operation(cancelled,queuedId)).status==='completed',
+      {label:'queued steering before stopping the review'});
     await page.locator('.composer-stop-btn').click();
     await waitUntil(async()=>eventsOf(await events(cancelled),'turn_end').at(-1)?.reason==='aborted',
       {label:'stop bound to the live turn'});
     const rows=await events(cancelled);
     assert.equal(audit(rows,'supervisor.review.v1').at(-1).decision,'cancelled');
+    assert.deepEqual(audit(rows,'supervisor.steering_discarded.v1').map(x=>x.message),['op-'+queuedId]);
+    await queued.waitFor({state:'hidden'});
     assert.equal(stop.steps.length,8);
     assert.equal(stop.reviews.length,2);
     checkSkipped(rows);
@@ -241,6 +251,39 @@ async function run(page,mock,get,workspace,kit,t,login) {
   assert.equal(end.reviews.length,1);
   assert.equal(end.steps.length,8);
   checkSkipped(await events(ended));
+
+  const old=scenario(mock,true,cloud,2);
+  let oldSteer;
+  try {
+    await send(abandoned);
+    await waitUntil(()=>old.reviews.length===2,{label:'hold review before ending'});
+    await page.locator('.composer-textarea').fill(liveGuidance);
+    await page.locator('.composer-textarea').press('Enter');
+    await pending.waitFor();
+    oldSteer=(await pending.getAttribute('data-testid')).slice('pending-steer-'.length);
+    await waitUntil(async()=> (await operation(abandoned,oldSteer)).status==='completed',
+      {label:'guidance accepted before ending'});
+  } finally { old.release(); }
+  await terminate.click();
+  await terminal.waitFor();
+  await page.getByText(liveGuidance).waitFor({state:'hidden'});
+  await page.reload();
+  if (login) await login();
+  await open(page,abandoned);
+  await terminal.waitFor();
+  const fresh='Summarize the workspace. This is a new independent task.';
+  await page.locator('.composer-textarea').fill(fresh);
+  await page.locator('.composer-send-btn').click();
+  await waitUntil(async()=>eventsOf(await events(abandoned),'turn_end').at(-1)?.reason==='completed',
+    {label:'new task after ending with queued guidance'});
+  const independent=await events(abandoned);
+  assert.equal(old.steps.length,9);
+  assert.ok(JSON.stringify(old.steps[8].messages).includes(fresh));
+  assert.ok(!JSON.stringify(old.steps[8].messages).includes(liveGuidance));
+  assert.equal(eventsOf(independent,'user_message').filter(x=>x.message_id==='op-'+oldSteer).length,0);
+  assert.deepEqual(audit(independent,'supervisor.steering_discarded.v1').map(x=>x.message),['op-'+oldSteer]);
+  await page.getByText(liveGuidance).waitFor({state:'hidden'});
+  checkSkipped(independent);
 }
 
 test('Chrome stops supervision and replans once without bypassing approval',{timeout:600000},async t=>{

@@ -286,6 +286,14 @@ pub struct QueuedInput {
     pub source: MessageSource,
 }
 
+impl QueuedInput {
+    /// A managed child pause is a notice for the parent, not a user prompt.
+    pub fn is_subagent_pause_notice(&self) -> bool {
+        matches!(&self.source, MessageSource::Injected { producer } if producer == "runtime-subagent")
+            && self.message_id.starts_with("sub-pause-v1:")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentCatalogEntry {
     pub child_session_id: String,

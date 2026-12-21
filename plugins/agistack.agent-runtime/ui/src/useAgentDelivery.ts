@@ -10,6 +10,7 @@ import type { SessionEventDto } from '@agistack/plugin-contracts/generated/Sessi
 import type { ServerWireFrame } from '@agistack/plugin-contracts/generated/ServerWireFrame';
 import type { SessionSocket } from './ports';
 import { useSessionStore } from './sessionStore';
+import { discardedSteerId } from './sessionStreamHelpers';
 import type { AgentRuntimeClient } from './agentRuntimeClient';
 
 const state = useSessionStore.getState;
@@ -76,6 +77,11 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         if (p?.type === 'user_message' && p.data?.message_id?.startsWith('op-')) {
           void owner(sid).forget(p.data.message_id.slice(3));
         }
+        const discarded = discardedSteerId(frame.event);
+        if (discarded && state().pendingInputsBySession[sid]?.some(item =>
+            item.placement === 'steering' && item.operationId === discarded)) {
+          void owner(sid).forget(discarded);
+        }
         if (last !== undefined && frame.event.seq > last + 1) void refresh(sid);
       } else if (frame.snapshot.event_count > events.length) void refresh(sid);
     }
@@ -84,21 +90,22 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
 
   const reconcile = useCallback(async (sid: string, op: LocalOperation, currentRun: () => boolean) => {
     const storage = owner(sid);
-    const echoed = () => state().eventsBySession[sid]?.some(e => e.payload.type === 'user_message'
-      && e.payload.data.message_id === 'op-' + op.id);
-    if (echoed()) return storage.forget(op.id);
+    const resolved = () => state().eventsBySession[sid]?.some(e =>
+      (e.payload.type === 'user_message' && e.payload.data.message_id === 'op-' + op.id) ||
+      (op.kind === 'steer' && discardedSteerId(e) === op.id));
+    if (resolved()) return storage.forget(op.id);
     let receipt: OperationReceipt | undefined;
     try {
       receipt = await sdk.routes.fetch<OperationReceipt>(
         '/operations/' + encodeURIComponent(op.id) + '?session_id=' + encodeURIComponent(sid));
     } catch { /* A failed lookup cannot prove non-delivery. */ }
     if (!currentRun()) return;
-    if (echoed()) return storage.forget(op.id);
+    if (resolved()) return storage.forget(op.id);
     if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
         ['accepted','running','completed','cancelled','failed','awaiting_user'].includes(receipt.status)) {
       await refresh(sid);
       if (!currentRun()) return;
-      if (echoed() || (['cancel','approval'].includes(op.kind) &&
+      if (resolved() || (['cancel','approval'].includes(op.kind) &&
           ['failed','cancelled','completed'].includes(receipt.status))) {
         state().clearPendingInput(sid, op.id);
         return storage.forget(op.id);

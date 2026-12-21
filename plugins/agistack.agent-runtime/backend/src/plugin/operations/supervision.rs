@@ -77,39 +77,8 @@ impl Operations {
             return Err(stale());
         }
         let record = store.lookup(&r.operation_id).await?.ok_or_else(stale)?;
-        // Message IDs are scoped by user in the journal but shared across
-        // the session log. Require the same server-issued attempt. For old
-        // rows, only an unambiguous binding or its upgrade chain is usable.
-        let mut last_turn = None;
-        for seq in record.floor..pause.tail {
-            let Event::PluginCustom {
-                plugin_id,
-                event_type,
-                payload,
-            } = &log.event(seq).ok_or_else(stale)?.payload
-            else {
-                continue;
-            };
-            if plugin_id != "agistack.agent-runtime"
-                || event_type != "operation.bound.v1"
-                || payload["message"] != message
-            {
-                continue;
-            }
-            if !payload["operation_attempt"].is_null()
-                && payload["operation_attempt"] != record.attempt
-            {
-                return Err(stale());
-            }
-            if let Some(previous) = last_turn {
-                if payload["parent"]["message"] != message || payload["parent"]["turn"] != previous
-                {
-                    return Err(stale());
-                }
-            }
-            last_turn = Some(payload["turn"].as_u64().ok_or_else(stale)?);
-        }
-        if last_turn != Some(u64::from(pause.turn)) {
+        let events = (record.floor..pause.tail).filter_map(|seq| log.event(seq));
+        if OperationBinding::read(&record, events).owned_turn != Some(pause.turn) {
             return Err(stale());
         }
         if pause.restriction.is_none() {

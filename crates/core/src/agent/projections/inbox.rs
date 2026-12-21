@@ -95,7 +95,10 @@ pub fn claim_session_step_batch(
         let mut claim_count = snap
             .next_turn
             .iter()
-            .take_while(|item| matches!(item.source, MessageSource::SubagentSettled { .. }))
+            .take_while(|item| {
+                matches!(item.source, MessageSource::SubagentSettled { .. })
+                    || item.is_subagent_pause_notice()
+            })
             .count();
         if claim_count < snap.next_turn.len() {
             claim_count += 1;

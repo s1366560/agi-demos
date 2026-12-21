@@ -36,6 +36,7 @@ pub(super) fn successor(r: &OperationReceipt) -> RuntimeResult<String> {
 impl Operations {
     pub(super) async fn checkpoint<'a>(
         &self,
+        store: &Store,
         r: &'a OperationReceipt,
     ) -> RuntimeResult<ResumeCheckpoint<'a>> {
         let stale = || error("STALE_OPERATION");
@@ -53,20 +54,14 @@ impl Operations {
         else {
             return Err(stale());
         };
+        let record = store.lookup(&r.operation_id).await?.ok_or_else(stale)?;
+        if OperationBinding::read(&record, log.iter_events()).owned_turn != Some(*turn) {
+            return Err(stale());
+        }
         let mut pending = BTreeSet::new();
-        let mut bound = false;
         let mut failed = None;
         for e in log.iter_events() {
             match &e.payload {
-                Event::PluginCustom {
-                    plugin_id,
-                    event_type,
-                    payload,
-                } if plugin_id == "agistack.agent-runtime"
-                    && event_type == "operation.bound.v1" =>
-                {
-                    bound = payload["message"] == parent_message && payload["turn"] == *turn;
-                }
                 Event::ToolCall { call_id, .. } => {
                     pending.insert(call_id);
                 }
@@ -97,7 +92,7 @@ impl Operations {
                 _ => {}
             }
         }
-        if !bound || !pending.is_empty() {
+        if !pending.is_empty() {
             return Err(stale());
         }
         Ok(ResumeCheckpoint {
@@ -199,7 +194,7 @@ impl Operations {
         let checkpoint = if let Some(d) = &decision {
             self.supervision_checkpoint(store, &r, d).await
         } else {
-            self.checkpoint(&r).await
+            self.checkpoint(store, &r).await
         };
         let cp = match checkpoint {
             Ok(cp) => cp,
@@ -254,6 +249,16 @@ impl Operations {
             record = old;
         }
         let Some(binding) = binding else {
+            // The cancellation receipt is final. New independent admissions
+            // also drop the old guidance if this best-effort flush loses a race.
+            let _ = Box::pin(self.rt.discard_ended_steering(
+                sid,
+                &record.session_owner,
+                record.session_created,
+                &cp,
+                &|| store.authorized(),
+            ))
+            .await;
             return Ok(record.receipt);
         };
         let admitted = self

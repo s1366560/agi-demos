@@ -8,7 +8,9 @@ use agistack_contracts::{
     wire::valid_operation_id,
     ClientWireCommand as Command,
 };
-use agistack_core::agent::session::{SessionEventPayload as Event, TurnEndReason};
+use agistack_core::agent::session::{
+    SessionEventEnvelope, SessionEventPayload as Event, TurnEndReason,
+};
 use agistack_harness::{runtime::InputFence, HarnessRuntime};
 use agistack_plugin_sdk::native::{RuntimeError, RuntimeResult, SessionSender};
 use sha2::{Digest, Sha256};
@@ -29,6 +31,73 @@ mod store;
 mod supervision;
 mod tool_origin;
 use store::{Record, Store};
+
+/// The journal is per user, but a session can have concurrent writers with
+/// the same client message ID and event floor. A foreign binding also rules
+/// out falling back to the UserMessage that follows it.
+#[derive(Default)]
+struct OperationBinding {
+    present: bool,
+    owned_turn: Option<u32>,
+}
+
+impl OperationBinding {
+    fn read<'a>(
+        record: &Record,
+        events: impl IntoIterator<Item = &'a SessionEventEnvelope>,
+    ) -> Self {
+        let mut binding = Self::default();
+        let Some(message) = record.receipt.message_id.as_deref() else {
+            return binding;
+        };
+        let mut modern = false;
+        let mut ambiguous = false;
+        for event in events {
+            if event.seq < record.floor {
+                continue;
+            }
+            let Event::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } = &event.payload
+            else {
+                continue;
+            };
+            if plugin_id != "agistack.agent-runtime"
+                || event_type != "operation.bound.v1"
+                || payload["message"] != message
+            {
+                continue;
+            }
+            binding.present = true;
+            if let Some(attempt) = payload.get("operation_attempt") {
+                if !modern {
+                    modern = true;
+                    binding.owned_turn = None;
+                    ambiguous = false;
+                }
+                if attempt != &record.attempt {
+                    continue;
+                }
+            } else if modern {
+                continue;
+            }
+            // A legacy log without attempts can identify only one binding
+            // or a linked upgrade chain. Repeated IDs alone are insufficient.
+            if let Some(previous) = binding.owned_turn {
+                ambiguous |= payload["parent"]["message"] != message
+                    || payload["parent"]["turn"] != previous;
+            }
+            binding.owned_turn = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
+            ambiguous |= binding.owned_turn.is_none();
+        }
+        if ambiguous {
+            binding.owned_turn = None;
+        }
+        binding
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Operations {
@@ -484,7 +553,7 @@ impl Operations {
             }
             let unstarted = next.is_none()
                 || (reserved && next.is_some_and(|n| n.receipt.status == Status::Accepted));
-            if unstarted && self.checkpoint(&result).await.is_ok() {
+            if unstarted && self.checkpoint(store, &result).await.is_ok() {
                 if let Some(f) = result.failure.as_mut() {
                     f.actions
                         .push(agistack_contracts::recovery::RecoveryAction::Resume);
@@ -503,14 +572,14 @@ impl Operations {
         if record.remote {
             return remote::query(store, record).await;
         }
-        let mut r = record.receipt;
         if !matches!(
-            r.status,
+            record.receipt.status,
             Status::Accepted | Status::Unknown | Status::Cancelling | Status::AwaitingUser
         ) {
-            return Ok(r);
+            return Ok(record.receipt);
         }
-        let sid = r
+        let sid = record
+            .receipt
             .session_id
             .as_deref()
             .ok_or_else(|| error("OPERATION_STORAGE"))?;
@@ -523,29 +592,15 @@ impl Operations {
             .load_events_range(sid, record.floor, None)
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
+        let binding = OperationBinding::read(&record, &rows);
+        let mut r = record.receipt;
         let mut current = None;
-        let mut target = None;
+        let mut target = binding.owned_turn;
         let mut cause = None;
         let mut pause = None;
         let mut upgrade_pending = false;
         for event in rows {
             match event.payload {
-                Event::PluginCustom {
-                    plugin_id,
-                    event_type,
-                    payload,
-                } if (record.parent.is_some()
-                    || (payload["message"].is_string()
-                        && payload["parent"]["message"] == payload["message"]))
-                    && plugin_id == "agistack.agent-runtime"
-                    && event_type == "operation.bound.v1"
-                    && payload["message"].as_str() == r.message_id.as_deref() =>
-                {
-                    target = payload["turn"].as_u64().and_then(|n| u32::try_from(n).ok());
-                    upgrade_pending = false;
-                    cause = None;
-                    pause = None;
-                }
                 Event::PluginCustom {
                     plugin_id,
                     event_type,
@@ -581,7 +636,7 @@ impl Operations {
                 }
                 Event::TurnStart { turn } => current = Some(turn),
                 Event::UserMessage { message_id, .. }
-                    if Some(&message_id) == r.message_id.as_ref() =>
+                    if !binding.present && Some(&message_id) == r.message_id.as_ref() =>
                 {
                     target = current
                 }
@@ -641,6 +696,10 @@ impl Operations {
             }
         }
         let cancelling = if let Some(turn) = record.cancel_turn {
+            let sid = r
+                .session_id
+                .as_deref()
+                .ok_or_else(|| error("OPERATION_STORAGE"))?;
             self.rt
                 .active_turn_token_for_tenant(sid, &record.session_owner, turn)
                 .await
