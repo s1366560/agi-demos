@@ -307,3 +307,27 @@ it('leaves the selected tab alone when the original-source request finishes afte
   await act(async () => finish(sampleOverview.tasks[0]));
   expect(screen.getByRole('tab', { name: 'Market' })).toHaveAttribute('aria-selected', 'true');
 });
+
+it('shows queued updates and polls progress while installation blocks the plugin overview', async () => {
+  await check();
+  const unchanged = { ...reviews[1], previous_signer_key_id: reviews[1].signer_key_id };
+  const task = { ...sampleOverview.tasks[0], id: 'batch-1', kind: 'update', plugin_id: unchanged.plugin_id };
+  vi.mocked(hostApiClient.previewPluginUpdates).mockResolvedValueOnce([unchanged]);
+  vi.mocked(hostApiClient.applyPluginUpdates).mockResolvedValueOnce([{ ...task, status: 'pending', progress: 0 }]);
+  const poll = vi.spyOn(hostApiClient, 'listPluginTasks')
+    .mockResolvedValueOnce([{ ...task, status: 'running', progress: 47 }])
+    .mockResolvedValue([task]);
+  const overview = vi.mocked(hostApiClient.getPluginsOverview);
+  let release!: (value: Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>>) => void;
+  overview.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+    .mockResolvedValue({ ...sampleOverview, patchRevision: 7, tasks: [task] });
+  fireEvent.click(screen.getByText('Compiled WASM (1)'));
+  fireEvent.click(screen.getByText('Update All (1)'));
+  const card = await screen.findByTestId('plugin-task-batch-1');
+  expect(within(card).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  await within(card).findByText(/47%/, {}, { timeout: 2500 });
+  await act(async () => release({ ...sampleOverview, patchRevision: 6, tasks: [] }));
+  await within(card).findByText(/100%/, {}, { timeout: 2500 });
+  expect(screen.getByTestId('plugin-task-batch-1')).toBeVisible();
+  expect(poll).toHaveBeenCalledTimes(2);
+});
