@@ -10,9 +10,12 @@ const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
 const networkFailure = /error sending request|plugin or package path not found|failed to download/;
 
-// Only the catalog's pre-skills releases need consent for new event grants.
-// Older dual-mount pairs use the same authority on both sides.
-const skillChanges = new Map([
+// Only approve the exact changes between the pinned public baselines
+// and the new releases. A different permission set needs a fresh review.
+const grantChanges = new Map([
+  ['agistack.orchestration', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
+  ['agistack.workflows', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
+  ['agistack.rightbar', {from:'0.2.3', added:['route:register:/layout'], removed:[]}],
   ['agistack.cua', {
     from: '0.3.2',
     added: [
@@ -52,8 +55,8 @@ function checkReview(review, from, target, digest, permissions) {
   assert.deepEqual(review.missing_permissions.toSorted(), permissions.toSorted());
 }
 
-function approvedSkillChange(pkg, report) {
-  const expected = skillChanges.get(pkg.id);
+function approvedGrantChange(pkg, report) {
+  const expected = grantChanges.get(pkg.id);
   if (!expected || report.installed_version !== expected.from) return {};
   assert.deepEqual(report.added_permissions.toSorted(), expected.added.toSorted());
   assert.deepEqual(report.removed_permissions.toSorted(), expected.removed.toSorted());
@@ -99,7 +102,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     assert.match(report.package_sha256, /^[0-9a-f]{64}$/);
     return {
       expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false,
-      ...(updating ? approvedSkillChange(pkg, report) : {}),
+      ...(updating ? approvedGrantChange(pkg, report) : {}),
     };
   }
 
@@ -136,7 +139,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     { target_version: pkg.version, ...await inspect(pkg, true) }, rejection);
   async function rollback(id, revision, pair) {
     const path = plugins + '/' + id + '/rollback/' + revision;
-    const removed = skillChanges.get(id)?.removed;
+    const removed = grantChanges.get(id)?.removed;
     if (!pair || !removed?.length) return change(path);
 
     // The retired tools lost their grants during upgrade. A rollback must

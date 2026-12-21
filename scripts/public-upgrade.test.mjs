@@ -105,3 +105,24 @@ test('Skills rollback checks the untouched release before approving the two old 
   await assert.rejects(api.rollback(id, next.revision, {original, updated, next}));
   assert.deepEqual(requests.slice(3), ['POST', 'GET']);
 });
+
+test('catalog upgrades review only the new journal or layout grant', async t => {
+  for (const [name, from, version, permission] of [
+    ['orchestration', '0.3.0', '0.3.5', 'storage:journal:self'],
+    ['workflows', '0.3.0', '0.3.5', 'storage:journal:self'],
+    ['rightbar', '0.2.3', '0.3.2', 'route:register:/layout'],
+  ]) {
+    const {api, report, sent} = fixture(t);
+    const id = 'agistack.' + name;
+    const target = {id, version, signer:pkg.signer, spec:id+'@'+version};
+    Object.assign(report, {id, version, installed_version:from, added_permissions:[permission]});
+    Object.assign(report.update_review, {
+      plugin_id:id, current_version:from, target_version:version, missing_permissions:[permission],
+    });
+    await api.update(target);
+    assert.ok(sent[0].approved_review === report.update_review, name);
+    report.update_review.missing_permissions.push('storage:kv:self');
+    await assert.rejects(api.update(target));
+    assert.equal(sent.length, 1);
+  }
+});
