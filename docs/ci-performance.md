@@ -74,6 +74,14 @@ gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=1
 
 [#223 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50773554720) 与[市场验证](https://github.com/s1366560/agi-demos/actions/runs/50773554676)合计用时 17 分 32 秒、74.10 Runner 分钟。相对同类 PR，Runner 分钟减少 6.3%，等待增加 90 秒。最后完成的是 Automation，耗时可拆为共享构建 5 分 26 秒、排队 5 分 57 秒、套件执行 6 分 09 秒。只看套件执行时间会漏掉大部分等待。
 
+### 市场验证最晚结束时
+
+#223 合入后，按每个 PR 最新提交的全部检查完成时间排序，最先成功的五个新流程样本为 #226、#228、#229、#227、#231。#226 只改文档，仅运行 CI。其余四个含市场验证，等待 P50 为 15 分 14 秒，Runner 分钟 P50 为 74.56。与上表同组相比，分别下降 5.0% 和 5.7%。样本少，#229 还更换了工具链，不能据此推断长期收益。
+
+若 `build-and-verify` 最晚完成，先算它比 CI 晚结束多久，再打开该作业的 `Cache Cargo artifacts` 日志。市场工作流独立编译 Host 和导出器，CI 的 `plugin-host` 命中缓存时，市场作业仍可能从头编译。区分 `No cache found` 和通过 `restore-key` 恢复，分别比较 `Build agistack-host CLI and curated exporter` 与 `Generate and verify static market index` 两步的耗时，再决定是否调整并行度。
+
+例如 [#231 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50801066731) 共享 Host 精确命中缓存，[市场作业](https://github.com/s1366560/agi-demos/actions/runs/50801066695/job/156776623851)却没有找到 Cargo 缓存。六平台编译结束后仅等待 8 秒，构建 Host 和导出器用时 402 秒，生成并验证索引用时 437 秒。另三个市场样本恢复了部分缓存，构建用时 110–141 秒。市场作业比 CI 晚结束的 176 秒是两个工作流的结束时间差，不能全部归因于冷缓存。
+
 ### 主分支对照
 
 按 `push` 事件单独比较 `CI` 工作流，排除市场发布和定时任务。#212–221 对应的 10 次推送中，9 次首次成功，另一次有重跑。用这 9 次作为基线，对比优化后连续 3 次首次成功的推送。
