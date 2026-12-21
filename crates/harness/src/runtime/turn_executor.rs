@@ -123,7 +123,6 @@ impl HarnessRuntime {
         let header_workspace_root = header.as_ref().and_then(|h| h.workspace_root.as_deref());
         let workspace_binding = header.as_ref().and_then(|h| h.workspace_binding.as_ref());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
-        let selected = self.turn_model()?;
         let (turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
             .await?;
@@ -131,6 +130,13 @@ impl HarnessRuntime {
             guard.cancel_on_loss(cancel);
         }
         let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = async {
+        let selected = self.turn_model()?;
+        let model_binding = operation.as_ref().and_then(|_|selected.supervision_target()).map(|t|t.binding);
+        if let Some(i) = resume.as_ref().and_then(|cp| cp.intervention.as_ref()) {
+            if selected.supervisor.is_none() || Some(&i.binding) != model_binding.as_ref() {
+                return Err(CoreError::Storage("supervision target changed".into()));
+            }
+        }
             let turn_spill = self.spill_for_tenant(&session_tenant_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let preset = preset_id
@@ -148,6 +154,11 @@ impl HarnessRuntime {
         }
 
         let mut session = self.load_session(session_id).await?;
+        // A different host may have committed a pause between the local
+        // wakeup check and acquisition of this session's write lease.
+        if !enqueue_user_prompt && resume.is_none() && super::SupervisionPause::blocks_idle_wakeup(&session) {
+            return Err(CoreError::Checkpoint("SUPERVISOR_DECISION_REQUIRED".into()));
+        }
         let pinned = session.fold_workspace_root(header_workspace_root);
         let roots = self.resolve_turn_workspace(&session_tenant_id, pinned, workspace_binding).await?;
         let effective_workspace_root = roots.first().map(|p| p.to_string_lossy().into_owned());
@@ -162,6 +173,7 @@ impl HarnessRuntime {
             .map_or(preset.max_iterations, |m| preset.max_iterations.min(m))
             .min(self.config.max_steps_per_turn);
         let identity = operation.as_ref().map(|f| f.message_id);
+        let operation_attempt = operation.as_ref().and_then(|f| f.operation_attempt);
         let policy_digest = if identity.is_some() {
             let data = serde_json::to_string(&(&roots, workspace_binding, &preset))
                 .map_err(|_| CoreError::Storage("invalid checkpoint policy".into()))?;
@@ -414,8 +426,13 @@ impl HarnessRuntime {
             }));
             session.append(SessionEventPayload::PluginCustom{
                 plugin_id:"agistack.agent-runtime".into(),event_type:"operation.bound.v1".into(),
-                payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent})
+                payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent,
+                    "operation_attempt":operation_attempt,
+                    "model_binding":model_binding})
             },now_ms,None,vec![],"harness-v2",true)?;
+            if let Some(i)=resume.as_ref().and_then(|cp|cp.intervention.as_ref()) {
+                i.record(&mut session,turn,now_ms)?;
+            }
         }
 
         let driver = AgentLoopDriver {

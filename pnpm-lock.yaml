@@ -835,6 +835,9 @@ importers:
       '@agistack/orchestration-contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
       '@agistack/plugin-ui-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-ui-sdk
@@ -1089,6 +1092,9 @@ importers:
 
   plugins/agistack.workflows/ui:
     dependencies:
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
       '@agistack/plugin-ui-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-ui-sdk

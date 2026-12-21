@@ -146,6 +146,15 @@ impl Operations {
                         if kind != "send_message" {
                             return Err(error("INVALID_OPERATION"));
                         }
+                        if matches!(
+                            env.source_plugin.as_str(),
+                            "agistack.workflows" | "agistack.orchestration"
+                        ) {
+                            return ops.automation_message(&env, store).await;
+                        }
+                        if env.source_plugin == "agistack.cloud-edge" {
+                            return ops.device_command(&env, store).await;
+                        }
                         return ops.session_message(&provider, &env, store).await;
                     }
                     let input = command(kind, env.payload)?;
@@ -203,6 +212,16 @@ impl Operations {
                             return Err(error("INVALID_OPERATION"));
                         }
                         match req.query_param("action") {
+                            Some("supervision_retry") => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                Box::pin(ops.retry_supervision(&store, id, input)).await
+                            }
+                            Some("supervision") => {
+                                let input =
+                                    req.json_body().map_err(|_| error("INVALID_OPERATION"))?;
+                                ops.supervise(&store, id, input).await
+                            }
                             Some("resume") if req.body.len() <= 4096 => {
                                 let input =
                                     req.json_body().map_err(|_| error("INVALID_OPERATION"))?;

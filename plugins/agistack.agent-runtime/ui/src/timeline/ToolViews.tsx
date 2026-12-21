@@ -227,7 +227,8 @@ export function SpecializedToolRow({
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
-  const view = tool.card?.view;
+  const skipped = tool.status === 'skipped';
+  const view = skipped ? undefined : tool.card?.view;
   const isPreparing = tool.status === 'preparing';
   const isRunning = tool.status === 'running' || isPreparing;
   const isAwaitingHuman = tool.status === 'awaiting_human';
@@ -345,6 +346,7 @@ export function SpecializedToolRow({
   }, [command, filePath, onOpenChanges, onOpenFile, parsedFields, startLine, t, tool, view]);
 
   const trailingNode = useMemo<React.ReactNode>(() => {
+    if (skipped) return <span className="stopped-inline-pill">{t('timeline.tool.skipped')}</span>;
     const items: React.ReactNode[] = [];
 
     if (isPreparing && partialByteSize) {
@@ -407,7 +409,7 @@ export function SpecializedToolRow({
     }
 
     return items.length > 0 ? <>{items}</> : null;
-  }, [isAwaitingHuman, isPreparing, isStopped, partialByteSize, t, tool.hitlDecision, tool.name, view]);
+  }, [skipped, isAwaitingHuman, isPreparing, isStopped, partialByteSize, t, tool.hitlDecision, tool.name, view]);
 
   const isProgramCall = tool.category === 'code' || tool.subCalls.length > 0;
   const activeSubCall =
@@ -416,6 +418,7 @@ export function SpecializedToolRow({
       : null;
 
   const renderExpandedBody = (): React.ReactNode => {
+    if (skipped) return <pre className="mono">{command ?? tool.rawArguments}</pre>;
     if (isProgramCall) {
       return (
         <ProgramCallBranchBody

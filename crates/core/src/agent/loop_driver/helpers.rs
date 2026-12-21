@@ -228,8 +228,15 @@ pub(crate) fn canonical_call_fingerprint(name: &str, raw_arguments: &str) -> Str
 pub(crate) fn build_supervisor_transcript(
     session: &mut SessionLog,
     max_entries: usize,
+    through: Option<u64>,
 ) -> Vec<TranscriptEntry> {
-    let derived = session.derive_messages();
+    let mut derived = session.derive_messages();
+    if let Some(seq) = through {
+        let Some(index) = derived.iter().rposition(|message| message.seq == seq) else {
+            return Vec::new();
+        };
+        derived.truncate(index + 1);
+    }
     let start = derived.len().saturating_sub(max_entries);
     derived[start..]
         .iter()

@@ -45,3 +45,11 @@ it('limits package dictionary visibility to the authorized contribution', async 
     expect(await packageTranslations('agistack.' + id, '0.3.0', {})).toBeUndefined();
   }
 });
+
+it('does not tell users of legacy agent plugins to authorize a tool in the composer', async () => {
+  const messages = await packageTranslations('agistack.agent-runtime', '0.2.6', {});
+  for (const locale of ['en','zh-CN']) {
+    expect(lookupMessage(messages, locale, 'hitl.fallbackTitle', {calls:'hitl'})).not.toContain('hitl');
+    expect(lookupMessage(messages, locale, 'hitl.fallbackHint')).toMatch(/approval card|审批卡/);
+  }
+});

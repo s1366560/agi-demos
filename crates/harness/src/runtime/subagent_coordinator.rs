@@ -180,6 +180,16 @@ impl SubagentCoordinator {
         req: SubagentSpawnRequest,
         expected_tenant: Option<&str>,
     ) -> CoreResult<SubagentSpawnOutcome> {
+        self.spawn_until(runtime, req, expected_tenant, None).await
+    }
+
+    async fn spawn_until(
+        self: &Arc<Self>,
+        runtime: &Arc<HarnessRuntime>,
+        req: SubagentSpawnRequest,
+        expected_tenant: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> CoreResult<SubagentSpawnOutcome> {
         let parent_session_id = req.parent_session_id.clone();
         let external_provider = if req.mode == SubagentMode::External {
             let backend = req
@@ -558,7 +568,22 @@ impl SubagentCoordinator {
             ));
         }
 
-        let settled = await_settled_watch(settled_rx, ctx.active_parent_cancel.as_ref()).await?;
+        let wait = await_settled_watch(settled_rx, ctx.active_parent_cancel.as_ref());
+        let settled = match deadline {
+            None => wait.await?,
+            Some(until) => match tokio::time::timeout_at(until, wait).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    // Only the watch expires. The child has a durable identity
+                    // and keeps its own cancellation, limits and settlement.
+                    return Ok(active_spawn_outcome(
+                        child_session_id,
+                        path,
+                        ctx.resolved_preset,
+                    ));
+                }
+            },
+        };
         let (turn, steps_executed) = outcome_rx.await.unwrap_or((1, 0));
         Ok(settled_spawn_outcome(
             child_session_id,
@@ -646,5 +671,20 @@ impl SubagentCoordinator {
                 let _ = tx.send_replace(Some(settled));
             }
         }
+    }
+}
+
+impl HarnessRuntime {
+    /// Finish a bounded tool request without losing a launched child when
+    /// supervision takes longer than the caller's transport deadline.
+    pub async fn spawn_subagent_until(
+        self: &Arc<Self>,
+        req: SubagentSpawnRequest,
+        tenant: &str,
+        deadline: tokio::time::Instant,
+    ) -> CoreResult<SubagentSpawnOutcome> {
+        self.subagents
+            .spawn_until(self, req, Some(tenant), Some(deadline))
+            .await
     }
 }

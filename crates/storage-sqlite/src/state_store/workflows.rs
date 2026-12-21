@@ -23,6 +23,20 @@ fn same_steps(actual: &str, expected: &str) -> bool {
     actual == expected || matches!((parse(actual), parse(expected)), (Ok(a), Ok(b)) if a == b)
 }
 
+// Recovering a running claim may reseal its status, never change an approval,
+// the operation binding, or any completed step.
+fn same_interrupted_steps(expected: &str, next: &str) -> bool {
+    let parse = |raw: &str| {
+        let mut value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        if let Some(checkpoint) = value.get_mut("checkpoint")?.as_object_mut() {
+            checkpoint.remove("progress_digest");
+        }
+        Some(value)
+    };
+    same_steps(expected, next)
+        || matches!((parse(expected), parse(next)), (Some(a), Some(b)) if a == b)
+}
+
 impl SqliteStateStore {
     pub fn insert_workflow_run(&self, row: &StoredWorkflowRunRow) -> CoreResult<()> {
         self.db.write_sync(|conn| {
@@ -181,13 +195,15 @@ impl SqliteStateStore {
                     [&expected.run_id], |row| row.get(0),
                 ).map_err(storage)?;
                 if claimed {
-                    if next.status != "interrupted" {
+                    if !matches!(next.status.as_str(), "interrupted" | "resumable")
+                        || !same_interrupted_steps(&expected.steps_json, &next.steps_json)
+                    {
                         return Ok(false);
                     }
                     let count=tx.execute(
-                        "UPDATE workflow_decision_receipts SET status='interrupted', steps_json=?1
+                        "UPDATE workflow_decision_receipts SET status=?3, steps_json=?1
                          WHERE run_id=?2 AND status='running'",
-                        params![next.steps_json, next.run_id],
+                        params![next.steps_json, next.run_id, next.status],
                     ).map_err(storage)?;
                     if count != 1 { return Ok(false); }
                 }
@@ -245,6 +261,37 @@ mod tests {
             .unwrap());
         assert!(store.advance_workflow_run(&paused, &run).unwrap());
         assert!(!store.advance_workflow_run(&paused, &run).unwrap());
+    }
+
+    #[test]
+    fn interrupted_agent_resume_keeps_the_approved_prefix_and_receipt() {
+        let store = SqliteStore::open_in_memory().unwrap().state();
+        let waiting = row("awaiting_approval", "[]");
+        let steps = r#"[{"kind":"approval_gate","status":"completed"},{"kind":"agent_prompt","status":"resumable","output":"{\"operation_id\":\"wfstep-test\"}"}]"#;
+        let running = row("running", steps);
+        let paused = row("resumable", steps);
+        store.insert_workflow_run(&waiting).unwrap();
+        assert!(store
+            .compare_and_set_workflow_run(&waiting, &running, "approved")
+            .unwrap());
+        assert_eq!(store.running_workflow_ids().unwrap(), ["run"]);
+        assert!(!store
+            .advance_workflow_run(&running, &row("resumable", "[]"))
+            .unwrap());
+        assert!(store.advance_workflow_run(&running, &paused).unwrap());
+        assert_eq!(
+            store.load_workflow_run("run", Some("approved")).unwrap(),
+            Some(paused.clone())
+        );
+        assert!(store.advance_workflow_run(&paused, &running).unwrap());
+        assert!(!store.advance_workflow_run(&paused, &running).unwrap());
+        assert!(store
+            .advance_workflow_run(&running, &row("completed", "[]"))
+            .unwrap());
+        assert_eq!(
+            store.load_workflow_run("run", Some("approved")).unwrap(),
+            Some(paused)
+        );
     }
 
     #[test]

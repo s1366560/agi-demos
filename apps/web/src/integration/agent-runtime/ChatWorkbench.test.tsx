@@ -36,7 +36,7 @@ describe('ChatWorkbench', () => {
     expect(input).toHaveFocus();
   });
 
-  it('renders HITL awaiting_human banner, usage metrics, and submits messages', async () => {
+  it('reloads missing approval details and keeps ordinary chat separate from approval', async () => {
     const onSend = vi.fn();
     const onSteer = vi.fn();
     const onCancel = vi.fn();
@@ -104,6 +104,9 @@ describe('ChatWorkbench', () => {
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent(/call-deploy/);
+    expect(screen.getByRole('button', { name: 'Reload approval' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve Once' })).toBeNull();
+    expect(screen.queryByText(/Type your approval/)).toBeNull();
     expect(screen.getByText('Deploy release build')).toBeInTheDocument();
     expect(screen.queryByText('Cache write')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));

@@ -131,7 +131,8 @@ it('resumes only the returned run without submitting a new input', async () => {
     requests.push(JSON.parse(String(init?.body)));
     const status = requests.length === 1 ? 'resumable' : 'completed';
     return { run_id: 'wf-1', workflow_id: 'wf', session_id: 'sid', status,
-      steps: [{step_id: 'b', kind: 'agent_prompt', status, output: ''}] };
+      steps: [{step_id: 'b', kind: 'agent_prompt', status, output: status==='resumable' ?
+        JSON.stringify({operation_id:'wfstep-1',status:'failed',revision:4,actions:['resume']}) : ''}] };
   });
   const scope = createTestUiSdk('agistack.workflows', { fetch, scope: { sessionId: 'sid' } });
   render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
@@ -139,4 +140,68 @@ it('resumes only the returned run without submitting a new input', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
   expect(await screen.findByText('[completed]')).toBeInTheDocument();
   expect(requests[1]).toEqual({ session_id: 'sid', resume_run_id: 'wf-1' });
+});
+
+it('keeps an unverified legacy step read-only', async () => {
+  const fetch = vi.fn(async (path:string) => path.endsWith('/run')
+    ? {workflow_id:'w',run_id:'wf-1',session_id:'s',status:'resumable',
+      steps:[{step_id:'agent',kind:'agent_prompt',status:'resumable',output:'{"index":0}'}]}
+    : [{id:'w',name:'Legacy',step_count:1}]);
+  const scope=createTestUiSdk('agistack.workflows',{fetch,scope:{sessionId:'s'}});
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  fireEvent.click(await screen.findByRole('button',{name:'Run'}));
+  expect(await screen.findByText(/no verified operation ID/)).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:/Resume|Check original step/})).toBeNull();
+  expect(fetch.mock.calls.filter(([url])=>url.endsWith('/run'))).toHaveLength(1);
+});
+
+it('reuses an accepted workflow decision without accepting replacement guidance',async()=>{
+  const sent:unknown[]=[];
+  const fetch=vi.fn(async(path:string,init?:RequestInit)=>{
+    if (!path.endsWith('/run')) return [{id:'w',name:'Steps',step_count:1}];
+    sent.push(JSON.parse(String(init?.body)));
+    if(sent.length>1) return {workflow_id:'w',run_id:'wf-a',session_id:'s',status:'completed',steps:[]};
+    return {workflow_id:'w',run_id:'wf-a',session_id:'s',status:'resumable',
+      steps:[{step_id:'agent',kind:'agent_prompt',status:'resumable',output:JSON.stringify({
+        operation_id:'wf-step',current_operation_id:'child',status:'awaiting_user',revision:3,
+        actions:['guide','skip_once'],reserved_supervision_action:'guide',
+      })}]};
+  });
+  const scope=createTestUiSdk('agistack.workflows',{fetch,scope:{sessionId:'s'}});
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  fireEvent.click(await screen.findByRole('button',{name:'Run'}));
+  const retry=await screen.findByRole('button',{name:'Resume saved decision'});
+  expect(screen.queryByLabelText('Step guidance')).toBeNull();
+  expect(screen.queryByRole('button',{name:/skip/i})).toBeNull();
+  fireEvent.click(retry);
+  await screen.findAllByText('completed');
+  expect(sent[1]).toEqual({session_id:'s',resume_run_id:'wf-a',
+    intervention:{operation_id:'child',supervision:{
+      action:'guide',request_id:expect.any(String),session_id:'s',expected_revision:3,
+    }}});
+});
+
+it('sends guidance only to the bound step and never approves a paused supervision check',async()=>{
+  const sent:unknown[]=[];
+  const fetch=vi.fn(async(path:string,init?:RequestInit)=>{
+    if (!path.endsWith('/run')) return [{id:'w',name:'Steps',step_count:2}];
+    sent.push(JSON.parse(String(init?.body)));
+    if(sent.length>1) return {workflow_id:'w',run_id:'wf-a',session_id:'s',status:'completed',steps:[]};
+    return {workflow_id:'w',run_id:'wf-a',session_id:'s',status:'resumable',
+      steps:[{step_id:'agent',kind:'agent_prompt',status:'resumable',output:JSON.stringify({
+        operation_id:'wf-step',status:'awaiting_user',code:'LOOP_PAUSED',actions:['guide','end_task'],revision:7,
+      })}]};
+  });
+  const scope=createTestUiSdk('agistack.workflows',{fetch,scope:{sessionId:'s'}});
+  render(<WorkflowProvider sdk={scope.sdk} hostRuntime={hostRuntime}><WorkflowPanel /></WorkflowProvider>);
+  fireEvent.click(await screen.findByRole('button',{name:'Run'}));
+  expect(await screen.findByText(/LOOP_PAUSED/)).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
+  expect(screen.queryByRole('button',{name:/skip/i})).toBeNull();
+  fireEvent.change(screen.getByLabelText('Step guidance'),{target:{value:'Use existing data'}});
+  fireEvent.click(screen.getByRole('button',{name:'Send guidance'}));
+  await screen.findAllByText('completed');
+  expect(sent[1]).toMatchObject({session_id:'s',resume_run_id:'wf-a',
+    intervention:{operation_id:'wf-step',supervision:{session_id:'s',action:'guide',
+      expected_revision:7,guidance:'Use existing data'}}});
 });

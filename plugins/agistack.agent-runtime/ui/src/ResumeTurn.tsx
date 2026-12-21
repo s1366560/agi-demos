@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { latestReceipt, operationPath } from './supervision';
 import type { AgentResumeRequest } from '@agistack/plugin-contracts/generated/AgentResumeRequest';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SessionEventDto } from '@agistack/plugin-contracts/generated/SessionEventDto';
@@ -13,7 +14,7 @@ interface Props {
 
 export function ResumeTurn({sessionId, operationId, routes}: Props) {
   const zh = useI18n().locale === 'zh-CN';
-  const path = '/operations/' + encodeURIComponent(operationId);
+  const path = operationPath(operationId);
   const [receipt, setReceipt] = useState<OperationReceipt>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -22,17 +23,11 @@ export function ResumeTurn({sessionId, operationId, routes}: Props) {
   useEffect(() => {
     let stopped = false;
     setError(false);
-    routes.fetch<OperationReceipt>(path + '?session_id=' + encodeURIComponent(sessionId))
-      .then(async r => {
-        if (stopped || r.operation_id !== operationId || r.session_id !== sessionId) return;
-        if (r.successor_id && !r.failure?.actions.includes('resume')) {
-          const next = await routes.fetch<OperationReceipt>('/operations/' +
-            encodeURIComponent(r.successor_id) + '?session_id=' + encodeURIComponent(sessionId));
-          if (!stopped && next.operation_id === r.successor_id && next.session_id === sessionId) setReceipt(next);
-        } else setReceipt(r);
-      }).catch(() => { if (!stopped) setError(true); });
+    latestReceipt(routes, sessionId, operationId)
+      .then(r => { if (!stopped) setReceipt(r); })
+      .catch(() => { if (!stopped) setError(true); });
     return () => { stopped = true; };
-  }, [sessionId, operationId, path, routes, refresh]);
+  }, [sessionId, operationId, routes, refresh]);
 
   async function resume() {
     if (busy || receipt?.revision == null) return;
@@ -87,10 +82,6 @@ export function TurnProgress({events, turn, status, sessionId, operationId, rout
     if (status === 'running' && e.data.event_type === 'model.retry.v1' &&
         'attempt' in data && typeof data.attempt === 'number' && 'code' in data && typeof data.code === 'string') {
       return <p role="status">{zh ? '模型重试' : 'Model retry'} · {data.attempt}/6 · {data.code}</p>;
-    }
-    if (status === 'awaiting_human' && e.data.event_type === 'supervisor.review.v1' && 'decision' in data) {
-      if (data.decision === 'unavailable') return <p>{zh ? '无法评估执行进度，已暂停。' : 'Review unavailable. Progress saved.'}</p>;
-      if (data.decision === 'paused') return <p>{zh ? '调整后仍无进展，请补充指令。' : 'No progress after adjustment. Add instructions.'}</p>;
     }
   }
   return status === 'failed' && operationId

@@ -347,6 +347,7 @@ where
                                         "jsonrpc": "2.0",
                                         "id": id,
                                         "result": {
+                                            "pauseCode":val.get("pause_code"),
                                             "stopReason": val.get("reason").and_then(Value::as_str).unwrap_or("completed"),
                                             "turn": val.get("turn").and_then(Value::as_u64).unwrap_or(0),
                                             "text": val.get("final_text").cloned().unwrap_or(Value::Null),
@@ -623,7 +624,8 @@ async fn run_prompt_via_bus(
                         "id": id,
                         "result": {
                             "sessionId": sid,
-                            "stopReason": val.get("reason").and_then(Value::as_str).unwrap_or("completed"),
+                            "pauseCode":val.get("pause_code"),
+                                            "stopReason": val.get("reason").and_then(Value::as_str).unwrap_or("completed"),
                             "turn": val.get("turn").and_then(Value::as_u64).unwrap_or(0),
                             "steps_executed": val.get("steps_executed").and_then(Value::as_u64).unwrap_or(0),
                             "text": val.get("final_text").cloned().unwrap_or(Value::Null),

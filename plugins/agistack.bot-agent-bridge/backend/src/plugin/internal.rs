@@ -60,6 +60,7 @@ fn replay(events: &[Value]) -> Value {
     let mut answer = String::new();
     let mut end = "";
     let mut interrupted = false;
+    let mut pause = None;
     for event in events {
         let payload = &event["payload"];
         match payload["type"].as_str() {
@@ -67,6 +68,17 @@ fn replay(events: &[Value]) -> Value {
                 answer.clear();
                 end = "";
                 interrupted = false;
+                pause = None;
+            }
+            Some("plugin_custom")
+                if payload["data"]["plugin_id"] == "agistack.agent-runtime"
+                    && payload["data"]["event_type"] == "supervisor.review.v1" =>
+            {
+                pause = match payload["data"]["payload"]["decision"].as_str() {
+                    Some("paused") => Some("LOOP_PAUSED"),
+                    Some("unavailable") => Some("SUPERVISOR_UNAVAILABLE"),
+                    _ => None,
+                }
             }
             Some("assistant_attempt") => interrupted = true,
             Some("assistant_message") => {
@@ -82,6 +94,9 @@ fn replay(events: &[Value]) -> Value {
             Some("turn_end") => end = payload["data"]["reason"].as_str().unwrap_or(""),
             _ => {}
         }
+    }
+    if end == "awaiting_human" {
+        return agistack_bot_bridge::intervention(pause, false);
     }
     if interrupted && end == "completed" {
         return update(
@@ -325,6 +340,11 @@ async fn run_turn(
             .await
             .unwrap_or(Value::Null);
             return result(status.as_str().unwrap_or_default(), reason, text);
+        }
+        if let Some(code @ ("SUPERVISOR_UNAVAILABLE" | "LOOP_PAUSED")) =
+            reply["pause_code"].as_str()
+        {
+            return agistack_bot_bridge::intervention(Some(code), false);
         }
         // Older providers instead end the turn and require a second request
         // to resume it. Do not send a new user message for either protocol.

@@ -24,6 +24,10 @@ use super::{events, parse_approval_decision, AgentRuntimePlugin};
 
 mod authorize;
 
+// Return the existing child reference before the default five-second guest
+// deadline. This budget only limits waiting for a reply, never child runtime.
+const CHILD_REPLY: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl AgentRuntimePlugin {
     pub(super) fn register_event_handlers(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.register_targets(host)?;
@@ -185,6 +189,9 @@ impl AgentRuntimePlugin {
                             "reason": format_turn_end_reason(res.reason),
                             "final_text": res.final_text,
                         });
+                        if reply["reason"] == "awaiting_human" {
+                            effects::pause_code(&rt, sid, res.turn, &mut reply).await;
+                        }
                         if matches!(
                             env.source_plugin.as_str(),
                             "agistack.workflows" | "agistack.orchestration"
@@ -346,12 +353,16 @@ impl AgentRuntimePlugin {
                             .resolve_approval_for_tenant(sid, &owner_tenant, call_id, decision)
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        Ok(json!({
+                        let mut reply = json!({
                             "session_id": sid,
                             "turn": res.turn,
                             "reason": format_turn_end_reason(res.reason),
                             "final_text": res.final_text,
-                        }))
+                        });
+                        if reply["reason"] == "awaiting_human" {
+                            effects::pause_code(&rt, sid, res.turn, &mut reply).await;
+                        }
+                        Ok(reply)
                     })
                 }),
             )?;
@@ -392,6 +403,7 @@ impl AgentRuntimePlugin {
                     let provider = provider.clone();
                     let rt = Arc::clone(&h);
                     Box::pin(async move {
+                        let until = tokio::time::Instant::now() + CHILD_REPLY;
                         let parent = env
                             .payload
                             .get("parent_session_id")
@@ -490,11 +502,13 @@ impl AgentRuntimePlugin {
                         };
                         provider.require_capability(&parent_tenant, "llm:use")?;
                         let outcome = rt
-                            .spawn_subagent_managed(req, Some(&parent_tenant))
+                            .spawn_subagent_until(req, &parent_tenant, until)
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        serde_json::to_value(&outcome)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
+                        let mut result = serde_json::to_value(&outcome)
+                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        result["operation_id"] = json!(outcome.child_session_id);
+                        Ok(result)
                     })
                 }),
             )?;
@@ -520,7 +534,10 @@ impl AgentRuntimePlugin {
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
-                        let subagents = rt.list_subagents_for_tenant(sid, Some(&owner_tenant));
+                        let subagents = rt
+                            .list_subagents_with_pauses(sid, Some(&owner_tenant))
+                            .await
+                            .map_err(|e| map_tenant_write_runtime_error(&e))?;
                         Ok(json!({ "subagents": subagents }))
                     })
                 }),
@@ -533,6 +550,7 @@ impl AgentRuntimePlugin {
                 Arc::new(move |env| {
                     let rt = Arc::clone(&h);
                     Box::pin(async move {
+                        let until = tokio::time::Instant::now() + CHILD_REPLY;
                         let sid = env
                             .payload
                             .get("session_id")
@@ -554,17 +572,17 @@ impl AgentRuntimePlugin {
                             .unwrap_or("");
                         let active_cancel =
                             rt.active_cancel_token_for_tenant(sid, &owner_tenant).await;
-                        let settled = rt
-                            .wait_subagent_for_tenant(
-                                sid,
-                                target,
-                                active_cancel.as_ref(),
-                                Some(&owner_tenant),
-                            )
-                            .await
-                            .map_err(|e| map_tenant_write_runtime_error(&e))?;
-                        serde_json::to_value(&settled)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
+                        let watch = rt.wait_subagent_for_tenant(
+                            sid,
+                            target,
+                            active_cancel.as_ref(),
+                            Some(&owner_tenant),
+                        );
+                        let settled = match tokio::time::timeout_at(until, watch).await {
+                            Ok(result) => result.map_err(|e| map_tenant_write_runtime_error(&e))?,
+                            Err(_) => return Ok(json!({"status":"pending","target":target})),
+                        };
+                        Ok(settled.tool_result())
                     })
                 }),
             )?;

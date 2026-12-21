@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useRecovery } from './recovery';
+import { remotePause } from './supervision';
 import type { LocalOperation } from '@agistack/plugin-ui-sdk';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { ClientWireCommand } from '@agistack/plugin-contracts/generated/ClientWireCommand';
@@ -32,6 +33,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     retry: (failure?: FailureInfo) => boolean;
   }>());
   const syncing = useRef(new Set<string>());
+  const stopping = useRef(new Set<string>());
   const timers = useRef(new Set<() => void>());
   const watch = useCallback((sid: string, id: string, stop: () => void) => {
     const dispose = () => {
@@ -102,15 +104,17 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         return storage.forget(op.id);
       }
     }
+    const remoteTask = receipt?.operation_id === op.id && receipt.session_id === sid && remotePause(receipt)
+      ? receipt.task_id : undefined;
     const current = state().pendingInputsBySession[sid] ?? [];
     if (!current.some(p => p.id === op.id)) {
       state().addPendingInput(sid, {
         id:op.id, operationId:op.id, text:op.text ?? '', attachmentIds:op.attachmentIds ?? [],
-        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, createdAtMs:Date.now(),
+        placement:op.kind === 'steer' ? 'steering' : 'turn', deferred:true, remoteTask, createdAtMs:Date.now(),
       });
     } else {
       useSessionStore.setState(s => ({pendingInputsBySession:{...s.pendingInputsBySession,
-        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true} : p)}}));
+        [sid]:current.map(p => p.id === op.id ? {...p,deferred:true,remoteTask:remoteTask ?? p.remoteTask} : p)}}));
     }
   }, [owner, refresh, sdk]);
 
@@ -146,10 +150,19 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const storage = owner(sid);
     const ws = socket.current;
     const pending = attempts.current;
-    if (op.kind === 'cancel') {
+    // Double clicks must not queue distinct cancellations for the same live turn.
+    const stopKey = op.kind === 'cancel' ? JSON.stringify([sid,op.turn]) : undefined;
+    if (stopKey) {
+      if (stopping.current.has(stopKey)) return false;
+      stopping.current.add(stopKey);
       for (const attempt of pending.values()) if (attempt.sid === sid) attempt.stop();
     }
-    if (!await storage.remember(op, true)) return false;
+    let saved = false;
+    try { saved = await storage.remember(op, true); }
+    finally {
+      if (stopKey && (!saved || !mounted.current)) stopping.current.delete(stopKey);
+    }
+    if (!saved) return false;
     if (!mounted.current) return true;
     if (op.kind !== 'cancel') state().addPendingInput(sid, {
       id:op.id, operationId:op.id, text:op.text ?? '', placement:op.kind === 'steer' ? 'steering' : 'turn',
@@ -168,6 +181,7 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const clear = watch(sid,op.id,() => {
       clearTimeout(timer);
       pending.delete(op.id);
+      if (stopKey) stopping.current.delete(stopKey);
     });
     if (sent && (op.kind === 'send' || op.kind === 'steer')) {
       const rejected = new Set<string>();

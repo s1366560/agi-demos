@@ -67,6 +67,26 @@ fn default_idle_timeout_secs() -> u64 {
 }
 
 impl LlmProviderConfig {
+    /// Bind only the protocol and normalized inference endpoint. Multi-use
+    /// credentials and custom headers never enter the operation log or digest.
+    pub(crate) fn endpoint_binding(&self, endpoint: &str) -> Option<String> {
+        let url = agistack_net_guard::url::Url::parse(endpoint).ok()?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        let identity = serde_json::json!([
+            "model-endpoint.v1",
+            self.kind,
+            url.as_str(),
+            self.default_model
+        ]);
+        agistack_core::ports::permission_input_digest(&identity.to_string()).ok()
+    }
+
     pub fn openai(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             kind: ProviderKind::OpenAi,

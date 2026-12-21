@@ -71,8 +71,15 @@ impl SubagentMode {
 pub enum SubagentStatus {
     Active,
     Idle,
+    AwaitingHuman,
     Settled,
     Failed,
+}
+
+impl SubagentStatus {
+    pub(super) fn can_execute(self) -> bool {
+        matches!(self, Self::Active | Self::Idle)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +117,32 @@ pub struct SubagentSettledEvent {
     pub summary: String,
     pub stop_reason: String,
     pub failed: bool,
+}
+
+impl SubagentSettledEvent {
+    pub fn is_pause(reason: &str) -> bool {
+        matches!(
+            reason,
+            "awaiting_human" | "awaitinghuman" | "SUPERVISOR_UNAVAILABLE" | "LOOP_PAUSED"
+        )
+    }
+
+    pub fn waiting(&self) -> bool {
+        Self::is_pause(&self.stop_reason)
+    }
+
+    /// A waiting child has no success/failure bit or final summary to consume.
+    pub fn tool_result(&self) -> serde_json::Value {
+        if self.waiting() {
+            serde_json::json!({
+                "status":"awaiting_human", "path":self.path, "parent_path":self.parent_path,
+                "child_session_id":self.child_session_id,"operation_id":self.child_session_id,
+                "stop_reason":self.stop_reason,
+            })
+        } else {
+            serde_json::json!(self)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

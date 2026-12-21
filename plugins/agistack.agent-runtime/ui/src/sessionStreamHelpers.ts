@@ -22,6 +22,7 @@ export interface ActiveStreamState {
 }
 
 export interface PendingUserInput {
+  remoteTask?: string;
   operationId?: string;
   deferred?: boolean;
   id: string;

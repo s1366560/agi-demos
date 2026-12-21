@@ -26,7 +26,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
         arr.push(json!({
             "plugin_id": TEAM_PLUGIN_ID,
             "name": SPAWN_SUBAGENT_TOOL,
-            "description": "Spawn or zero-copy fork an isolated child subagent (supports wait=false and external_backend).",
+            "description": "Spawn or fork an isolated child. Preserve its child_session_id. An active child is still running even when wait was requested. A child awaiting human input is unfinished. Do not respawn it or treat its pause as a success.",
             "input_schema": {
                 "type": "object",
                 "required": ["prompt"],
@@ -51,7 +51,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
     arr.push(json!({
         "plugin_id": TEAM_PLUGIN_ID,
         "name": WAIT_SUBAGENT_TOOL,
-        "description": "Wait for a background subagent to settle and return its summary.",
+        "description": "Return a child result or a pending human decision. For pending, wait again on the original target. For awaiting_human, show the child_session_id and stop_reason to its owner. Do not repeat the task.",
         "input_schema": {
             "type": "object",
             "required": ["target"],
@@ -74,7 +74,7 @@ fn catalog_tools(can_spawn: bool) -> Vec<Value> {
     arr.push(json!({
         "plugin_id": TEAM_PLUGIN_ID,
         "name": CANCEL_SUBAGENT_TOOL,
-        "description": "Cancel an active subagent and all of its descendants.",
+        "description": "Cancel an active subtree or end a direct child paused for supervision. Use its original child_session_id.",
         "input_schema": {
             "type": "object",
             "required": ["target"],

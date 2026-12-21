@@ -100,6 +100,8 @@ impl CloudDocuments {
 }
 
 struct EventBusWorkflowExecutor {
+    session_identity: Option<String>,
+    intervention: Option<agistack_workflows_contracts::WorkflowIntervention>,
     session: Option<BoundSession>,
     host: ScopedHostApi,
     principal: PrincipalContext,
@@ -174,6 +176,32 @@ impl EventBusWorkflowExecutor {
 
 #[async_trait]
 impl WorkflowExecutorPort for EventBusWorkflowExecutor {
+    fn tracks_operations(&self) -> bool {
+        self.session_identity.is_some()
+    }
+    fn intervention(&self) -> Option<&agistack_workflows_contracts::WorkflowIntervention> {
+        self.intervention.as_ref()
+    }
+    async fn agent_operation(
+        &self,
+        mut command: serde_json::Value,
+    ) -> CoreResult<serde_json::Value> {
+        let invalid = || CoreError::Storage("workflow operation unavailable".into());
+        let sid = command["session_id"].as_str().ok_or_else(invalid)?;
+        self.verify_session(sid).await?;
+        command["expected_session_identity"] =
+            json!(self.session_identity.as_ref().ok_or_else(invalid)?);
+        self.host
+            .events_request_to(
+                &self.principal,
+                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                TOPIC_AGENT_CMD_SEND,
+                command,
+            )
+            .await
+            .map_err(|_| invalid())
+    }
+
     async fn policy(
         &self,
         artifact: &str,
@@ -361,6 +389,8 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             None => None,
                         };
                         let exec = EventBusWorkflowExecutor {
+                            intervention: None,
+                            session_identity: None,
                             session,
                             host: h,
                             principal: req.principal.clone(),
@@ -487,6 +517,11 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
+                        if body.intervention.is_some()
+                            && (body.resume_run_id.is_none() || req.body.len() > 32 * 1024)
+                        {
+                            return PluginHttpResponse::error(400, "invalid workflow intervention");
+                        }
                         let create = body.session_id.is_none();
                         if (create && (body.decision.is_some() || body.resume_run_id.is_some()))
                             || (body.decision.is_some() && body.resume_run_id.is_some())
@@ -513,7 +548,35 @@ impl ZeroPrivilegePlugin for WorkflowsPlugin {
                             },
                             None => None,
                         };
+                        let session_identity = if h.journal("agistack.workflows:write").is_ok() {
+                            let answer = h
+                                .events_request_to(
+                                    &req.principal,
+                                    agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                                    agistack_agent_runtime_contracts::TOPIC_AGENT_CMD_AUTHORIZE,
+                                    json!({"session_id":sid}),
+                                )
+                                .await;
+                            let Some(identity) = answer
+                                .ok()
+                                .filter(|v| {
+                                    v["session_id"] == sid
+                                        && v["tenant_id"] == req.principal.tenant_id
+                                })
+                                .and_then(|v| v["session_identity"].as_str().map(str::to_owned))
+                            else {
+                                return PluginHttpResponse::error(
+                                    409,
+                                    "workflow session unavailable",
+                                );
+                            };
+                            Some(identity)
+                        } else {
+                            None
+                        };
                         let exec = EventBusWorkflowExecutor {
+                            intervention: body.intervention.clone(),
+                            session_identity,
                             session,
                             host: h,
                             principal: req.principal,

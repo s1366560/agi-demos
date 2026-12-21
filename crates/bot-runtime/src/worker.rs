@@ -329,6 +329,12 @@ impl Account {
                 j.set(BotState::Cancelling, Phase::Bridge("poll".into()));
                 j.due += 150;
             }
+            Some("waiting_intervention") => {
+                // Unknown is deliberately non-terminal and wakes the owner.
+                // Do not create an approval or poll a completed transport.
+                j.task.approval = None;
+                self.finish(j, BotState::Unknown, text);
+            }
             Some("completed") if changes => {
                 if let Err(reason) = self.propose_changes(j, reply) {
                     self.finish(j, BotState::Unknown, &reason);

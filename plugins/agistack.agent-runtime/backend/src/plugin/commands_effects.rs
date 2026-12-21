@@ -91,3 +91,37 @@ pub(super) fn occurrence_receipt(
     record_turn_effects(&mut reply, turn, events);
     (reply["effect_unconfirmed"] == false).then_some(reply)
 }
+
+/// Only a machine code crosses a delegation boundary, never model evidence.
+pub(super) async fn pause_code(
+    rt: &agistack_harness::HarnessRuntime,
+    sid: &str,
+    turn: u32,
+    reply: &mut Value,
+) {
+    use agistack_core::agent::session::SessionEventPayload as Event;
+    if let Ok(events) = rt.load_events_range(sid, 0, None).await {
+        for e in events.iter().rev() {
+            if let Event::PluginCustom {
+                plugin_id,
+                event_type,
+                payload,
+            } = &e.payload
+            {
+                if plugin_id == "agistack.agent-runtime"
+                    && event_type == "supervisor.review.v1"
+                    && payload["turn"] == turn
+                {
+                    match payload["decision"].as_str() {
+                        Some("paused") => reply["pause_code"] = json!("LOOP_PAUSED"),
+                        Some("unavailable") => {
+                            reply["pause_code"] = json!("SUPERVISOR_UNAVAILABLE")
+                        }
+                        _ => (),
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}

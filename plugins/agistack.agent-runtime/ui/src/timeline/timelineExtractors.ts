@@ -19,6 +19,7 @@ export type ProcessCategory =
   | 'tools';
 
 export type TimelineToolStatus =
+  | 'skipped'
   | 'preparing'
   | 'running'
   | 'awaiting_human'

@@ -473,6 +473,19 @@ impl HarnessRuntime {
         self.check_pending_delete_pre_lock(req.session_id, req.expected_tenant)
             .await?;
         let (slot, turn_guard) = self.acquire_live_slot_for_turn(req.session_id).await?;
+        if let Some(fence) = &req.operation {
+            let header = self
+                .persistence
+                .read_header(req.session_id)
+                .await?
+                .ok_or(CoreError::NotFound)?;
+            if header.created_at_ms != fence.session_created_at_ms
+                || !matches!(&req.source,MessageSource::AgentMessage{sender_session_id}
+                    if header.parent_session_id.as_deref()==Some(sender_session_id.as_str()))
+            {
+                return Err(CoreError::Storage("child owner changed".into()));
+            }
+        }
         self.execute_turn_with_post_unlock_drain(req, slot, turn_guard, Some(child_cancel))
             .await
     }
@@ -759,6 +772,12 @@ impl HarnessRuntime {
         target: &str,
         expected_tenant: Option<&str>,
     ) -> CoreResult<Vec<String>> {
+        if let Some(id) = self
+            .end_paused_subagent(caller_session_id, target, expected_tenant)
+            .await?
+        {
+            return Ok(vec![id]);
+        }
         self.subagents
             .cancel_subagent_for_tenant(self, caller_session_id, target, expected_tenant)
             .await

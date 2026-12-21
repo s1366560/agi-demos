@@ -11,6 +11,8 @@ async fn remote_dispatch_with_lost_or_mismatched_receipt_never_falls_back_to_loc
         ("op123", "unknown", "unknown"),
         ("op123", "accepted", "accepted"),
         ("op123", "completed", "completed"),
+        ("op123", "supervisor_unavailable", "awaiting_user"),
+        ("op123", "loop_paused", "awaiting_user"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("agent.db");
@@ -48,6 +50,14 @@ async fn remote_dispatch_with_lost_or_mismatched_receipt_never_falls_back_to_loc
             lookup(&kernel, &p).await,
         ] {
             assert_eq!(result.1["status"], expected, "{result:?}");
+            if expected == "awaiting_user" {
+                assert_eq!(
+                    result.1["failure"]["code"],
+                    format!("REMOTE_{}", reason.to_ascii_uppercase())
+                );
+                assert!(!result.1.to_string().contains("skip_once"));
+                assert_eq!(result.1["task_id"], "remote123");
+            }
         }
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert!(!rt
@@ -95,9 +105,11 @@ async fn restart_queries_the_original_remote_task_and_persists_only_its_terminal
                 assert_eq!(event.payload["task_id"],"remote123");
                 assert_eq!(event.payload["tenant_id"],"tenant-a");
                 assert!(event.payload.get("message").is_none());
-                let task = if observed.fetch_add(1,Ordering::SeqCst) == 0 {"different"} else {"remote123"};
+                let (task,reason) = match observed.fetch_add(1,Ordering::SeqCst) {
+                    0=>("different","completed"),1=>("remote123","supervisor_unavailable"),_=>("remote123","completed")
+                };
                 Box::pin(async move { Ok(Some(json!({
-                    "operation_id":"op123","session_id":"demo","reason":"completed","task":{"task_id":task}
+                    "operation_id":"op123","session_id":"demo","reason":reason,"task":{"task_id":task}
                 }))) })
             }),&effects,
         ).unwrap();
@@ -109,11 +121,14 @@ async fn restart_queries_the_original_remote_task_and_persists_only_its_terminal
                 other.user_id = "other".into();
                 assert_eq!(lookup(&kernel, &other).await.1["status"], "not_found");
                 assert_eq!(lookup(&kernel, &p).await.1["status"], "accepted");
+                let paused = lookup(&kernel, &p).await.1;
+                assert_eq!(paused["status"], "awaiting_user");
+                assert_eq!(paused["failure"]["code"], "REMOTE_SUPERVISOR_UNAVAILABLE");
             }
             assert_eq!(lookup(&kernel, &p).await.1["status"], "completed");
             assert_eq!(submit(&kernel, &p, "hello").await.1["status"], "completed");
         }
-        assert_eq!(calls.load(Ordering::SeqCst), if pass == 1 { 2 } else { 0 });
+        assert_eq!(calls.load(Ordering::SeqCst), if pass == 1 { 3 } else { 0 });
         effects.dispose_sync();
         kernel.dispose().await;
     }

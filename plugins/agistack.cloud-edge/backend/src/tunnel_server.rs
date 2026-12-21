@@ -102,7 +102,7 @@ pub(crate) async fn handle_device_tunnel(
                                     let _ = tx_sink.send_frame(WsFrame::Text(ack_text)).await;
                                 }
                             }
-                            DeviceTunnelFrame::TaskAck {..} | DeviceTunnelFrame::TaskCompleted {..} | DeviceTunnelFrame::TaskFailed {..} =>{
+                            DeviceTunnelFrame::TaskAck {..} | DeviceTunnelFrame::TaskPaused {..} | DeviceTunnelFrame::TaskCompleted {..} | DeviceTunnelFrame::TaskFailed {..} =>{
                                 let (Some(journal),Some(id))=(&journal,&registered_device_id) else {continue};
                                 if tasks.apply_frame(&principal,journal,id,&connection_id,&frame).await.is_err() {
                                     tracing::warn!("could not persist device receipt");

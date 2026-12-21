@@ -259,3 +259,79 @@ test('Agent upgrade retry is disarmed by unknown effects, cancellation or discon
   expect(ws.send.mock.calls.map(args => args[0].operation_id)).toEqual(['effect','stop','cancel','disconnect']);
   hook.unmount();
 });
+
+test('the same live review receives only one stop command even with a double click', async () => {
+  const {wrapper,store} = await recovery(agent);
+  const {useAgentDelivery,useSessionStore} = await import('@agistack/agent-runtime-ui/testing');
+  useSessionStore.setState({activeSessionId:sid});
+  const ws = {send:vi.fn(() => true)};
+  const socket = {current:ws};
+  const hook = renderHook(() => useAgentDelivery({},{},socket,sid,true),{wrapper});
+  await act(async () => {await store.load();});
+  await act(async () => {
+    await Promise.all(['first','second'].map(id=>hook.result.current.send(sid,{id,kind:'cancel',turn:7})));
+    await hook.result.current.send(sid,{id:'other-turn',kind:'cancel',turn:8});
+  });
+  expect(ws.send.mock.calls.map(([request])=>[request.operation_id,request.expected_turn])).toEqual([
+    ['first',7], ['other-turn',8],
+  ]);
+  hook.unmount();
+});
+
+test('steering is never resubmitted or marked applied solely on an operation receipt', async () => {
+  const {wrapper,store}=await recovery(agent);
+  const {DeliveryNotice,useSessionStore}=await import('@agistack/agent-runtime-ui/testing');
+  const id='steering-review';
+  const input={id,text,placement:'steering',deferred:true,operationId:id};
+  useSessionStore.setState({activeSessionId:sid,pendingInputsBySession:{[sid]:[input]}});
+  await store.remember({id,text,kind:'steer',turn:4});
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+  const receipt={session_id:sid,operation_id:id,status:'not_found'};
+  const fetch=vi.fn().mockResolvedValueOnce(receipt)
+    .mockResolvedValueOnce({...receipt,status:'completed'})
+    .mockResolvedValueOnce([]).mockResolvedValueOnce({session_id:sid,current_turn:4,event_count:0});
+  try {
+    render(<DeliveryNotice sid={sid} routes={{fetch}} input={input} restore={()=>{}}/>,{wrapper});
+    const check=screen.getByRole('button',{name:'Check receipt'});
+    fireEvent.click(check);
+    await waitFor(()=>expect(check.disabled).toBe(false));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(check);
+    await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(4));
+    expect((await store.load()).operations.some(entry=>entry.id===id)).toBe(true);
+    expect(fetch.mock.calls.every(args=>args.length===1)).toBe(true);
+  } finally {confirm.mockRestore();}
+});
+
+test('a remote supervision pause with no local turn can only be queried', async () => {
+  const {wrapper,store}=await recovery(agent);
+  const {DeliveryNotice,useAgentDelivery,useSessionStore}=await import('@agistack/agent-runtime-ui/testing');
+  const id='remote-review';
+  const socket={current:{send:vi.fn(()=>true)}};
+  const sdk={routes:{fetch:vi.fn().mockResolvedValueOnce({
+    session_id:sid,operation_id:id,status:'awaiting_user',task_id:'remote-task',
+    failure:{code:'REMOTE_SUPERVISOR_UNAVAILABLE',actions:[]},
+  }).mockResolvedValueOnce({session_id:sid,operation_id:id,status:'not_found'})}};
+  useSessionStore.setState({activeSessionId:sid,pendingInputsBySession:{}});
+  const hook=renderHook(()=>useAgentDelivery(sdk,{},socket,sid,true),{wrapper});
+  await act(async()=>{await store.load();});
+  vi.useFakeTimers();
+  await act(async()=>{
+    await hook.result.current.send(sid,{id,text,kind:'send'});
+    await vi.advanceTimersByTimeAsync(10000);
+    await store.load();
+  });
+  const [input]=useSessionStore.getState().pendingInputsBySession[sid];
+  expect(input.remoteTask).toBe('remote-task');
+  render(<DeliveryNotice sid={sid} input={input} routes={sdk.routes} restore={()=>{}}/>,{wrapper});
+  expect(screen.getByText(/original remote session/)).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Copy to draft'})).toBeNull();
+  await act(async()=>{
+    fireEvent.click(screen.getByRole('button',{name:'Check receipt'}));
+    await store.load();
+  });
+  expect(sdk.routes.fetch.mock.calls.every(args=>args.length===1)).toBe(true);
+  expect(socket.current.send).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});

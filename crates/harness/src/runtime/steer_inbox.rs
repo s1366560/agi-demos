@@ -563,6 +563,9 @@ impl HarnessRuntime {
         let Ok(session) = self.load_session(session_id).await else {
             return;
         };
+        if super::SupervisionPause::blocks_idle_wakeup(&session) {
+            return;
+        }
         let has_in_mem_next_step = live_slot
             .inbox
             .has_target_for_tenant(InboxTarget::NextStep, Some(&resolved_tenant));

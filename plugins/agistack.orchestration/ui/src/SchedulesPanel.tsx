@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { OccurrenceReview } from './OccurrenceReview';
 import { CalendarClock, Plus, Trash2 } from 'lucide-react';
 import type { ScheduleDto } from '@agistack/orchestration-contracts/generated/ScheduleDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
@@ -133,6 +134,7 @@ export function SchedulesPanel({ sdk, children }: {
         </form>
       </section>
 
+      <OccurrenceReview sdk={sdk} />
       {schedules.length === 0 ? (
         <div className="empty-state">No active schedules registered.</div>
       ) : (

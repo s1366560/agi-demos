@@ -45,9 +45,19 @@ test('signed subagent tools create, wait for and cancel children within the pare
   const {session_id: parent} = await host.createSession({ title: 'Subagent parent' });
   const events = sid => get(sessions + sid + '/events');
   const blocked = Promise.withResolvers();
+  const slow=Promise.withResolvers();
+  let holdingReview=false, slowReviews=0;
   let started = false;
-  mock.setDefaultTurn(({body}) => {
+  mock.setDefaultTurn(async ({body}) => {
     const last = body.messages?.at(-1);
+    if (body.tools?.some(tool => tool.function?.name === 'submit_supervisor_verdict')) {
+      if (holdingReview) { slowReviews++; await slow.promise; }
+      return { toolCalls: [{ id: 'review', name: 'submit_supervisor_verdict',
+        arguments: { health: 'goal_drift', next: 'escalate', rationale: 'Request owner guidance.' } }] };
+    }
+    if (last?.role === 'user' && JSON.stringify(last).includes('paused-child')) {
+      return { toolCalls: [1, 2, 3].map(n => ({ id: 'paused-' + n, name: 'list_subagents', arguments: {} })) };
+    }
     if (last?.role === 'user' && JSON.stringify(last).includes('blocked-child')) {
       return { text: 'must never commit', beforeChunk: async () => { started = true; await blocked.promise; } };
     }
@@ -131,6 +141,42 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.deepEqual(entries.map(item => item.child_session_id), [target, second.child_session_id]);
     assert.ok(entries.every(item => item.parent_session_id === parent));
 
+    const paused = await invoke('create-pending', 'spawn_subagent', { mode: 'spawn', prompt: 'paused-child', wait: true });
+    assert.equal(paused.status, 'awaiting_human', paused.error);
+    assert.equal(paused.reason, 'LOOP_PAUSED');
+    assert.equal(paused.operation_id, paused.child_session_id);
+    const pending = await invoke('wait-pending', 'wait_subagent', { target: paused.child_session_id });
+    assert.equal(pending.status, 'awaiting_human');
+    assert.equal(pending.operation_id, paused.operation_id);
+    assert.equal(pending.stop_reason, paused.reason);
+    assert.ok(!Object.hasOwn(pending, 'failed'));
+    assert.ok((await invoke('other-end', 'cancel_subagent', { target: paused.child_session_id }, other)).error);
+    const ended = await invoke('end-pending', 'cancel_subagent', { target: paused.child_session_id });
+    assert.deepEqual(ended.cancelled, [paused.child_session_id]);
+    const stopped = await invoke('wait-ended', 'wait_subagent', { target: paused.child_session_id });
+    assert.equal(stopped.stop_reason, 'aborted');
+    assert.equal(stopped.failed, true);
+
+    // The review may outlive a single guest invocation. Only wait for the
+    // original child, even when no verdict is ready at the first poll.
+    holdingReview=true;
+    const running = await invoke('create-slow','spawn_subagent',{mode:'spawn',prompt:'paused-child slow',wait:true});
+    assert.equal(running.status,'active',running.error);
+    assert.equal(running.operation_id,running.child_session_id);
+    assert.ok(running.child_session_id);
+    const slowWait = await invoke('wait-slow','wait_subagent',{target:running.child_session_id});
+    assert.equal(slowWait.status,'pending',slowWait.error);
+    assert.equal(slowWait.target,running.child_session_id);
+    assert.equal(slowReviews,1);
+    holdingReview=false;
+    slow.resolve();
+    const pendingSlow = await invoke('slow-settled','wait_subagent',{target:running.child_session_id});
+    assert.equal(pendingSlow.status,'awaiting_human',pendingSlow.error);
+    assert.equal(pendingSlow.operation_id,running.operation_id);
+    assert.equal(pendingSlow.stop_reason,'LOOP_PAUSED');
+    assert.deepEqual((await invoke('end-slow','cancel_subagent',{target:running.child_session_id})).cancelled,[running.child_session_id]);
+    assert.equal((await catalog()).filter(entry=>entry.child_session_id===running.child_session_id).length,1);
+
     const edit = { id: task.id, expected_revision: 1, status: 'in_progress', owner_id: target };
     const changed = await invoke('change', 'team_task_update', edit);
     assert.equal(changed.revision, 2);
@@ -156,5 +202,5 @@ test('signed subagent tools create, wait for and cancel children within the pare
     assert.deepEqual(findEventsByType(await events(parent), 'team_task_updated')
       .map(event => getEventData(event).snapshot.revision), [1, 2]);
     assert.equal(host.child.pid, pid);
-  } finally { blocked.resolve(); }
+  } finally { blocked.resolve(); slow.resolve(); }
 });

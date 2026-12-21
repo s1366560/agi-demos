@@ -261,7 +261,7 @@ function TurnTriggerRow({
   const [open, setOpen] = useState(false);
   const title =
     trigger.kind === 'subagent_settled'
-      ? t('timeline.triggerSubagent')
+      ? t(trigger.stopReason === 'awaiting_human' ? 'timeline.triggerSubagentPaused' : 'timeline.triggerSubagent')
       : t('timeline.triggerAgent');
 
   return (
@@ -295,16 +295,17 @@ function ProcessGroupRow({
   const flatUncapped =
     timelineDensity === 'verbose' || (timelineDensity === 'detailed' && group.running);
   const userToggledRef = useRef(false);
-  const [open, setOpen] = useState(flatUncapped || group.running);
+  const skippedCount = group.tools.filter(tool => tool.status === 'skipped').length;
+  const [open, setOpen] = useState(flatUncapped || group.running || skippedCount > 0);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
 
   useEffect(() => {
-    if (flatUncapped || (group.running && !userToggledRef.current)) {
+    if (flatUncapped || ((group.running || skippedCount > 0) && !userToggledRef.current)) {
       setOpen(true);
     }
-  }, [flatUncapped, group.running]);
+  }, [flatUncapped, group.running, skippedCount]);
 
   const updateFades = (): void => {
     const el = scrollBodyRef.current;
@@ -331,12 +332,13 @@ function ProcessGroupRow({
   );
 
   const rawTitle = useMemo(() => {
+    if (skippedCount) return t('timeline.toolsWithSkipped', {count: skippedCount});
     if (group.categories.length > 0) {
       const joined = group.categories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
       return group.running ? t('timeline.process.running', { label: joined }) : joined;
     }
     return group.running ? t('timeline.runningThinking') : t('timeline.thoughtLabel');
-  }, [group.categories, group.running, t]);
+  }, [group.categories, group.running, skippedCount, t]);
 
   const rawDetail = useMemo(() => {
     if (group.running && activeTool) {

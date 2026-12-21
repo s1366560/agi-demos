@@ -422,11 +422,15 @@ for line in sys.stdin:
     if method == "initialize":
         auth = [] if phase == "generic" else [{"id":"cursor_login"}]
         msg["result"] = {"protocolVersion":1,"authMethods":auth}
+        if phase == "paused":
+            msg["result"]["agentInfo"] = {"name":"agistack-host"}
     elif method == "session/new" and phase != "new":
         msg["result"] = {"sessionId":"s"}
     elif method == "session/prompt" and phase != "prompt":
         msg["result"] = {"stopReason":"end_turn"}
-        if phase == "timeout":
+        if phase == "paused":
+            msg["result"] = {"stopReason":"awaiting_human","pauseCode":"SUPERVISOR_UNAVAILABLE","turn":1}
+        elif phase == "timeout":
             msg["result"]["text"] = "Error: w: [unavailable] connect ETIMEDOUT 192.0.2.1:443"
         elif phase != "empty":
             diagnostics = {
@@ -454,6 +458,7 @@ for line in sys.stdin:
     for (phase, expected) in [
         ("new", "failed"),
         ("prompt", "unknown"),
+        ("paused", "waiting_intervention"),
         ("closed", "unknown"),
         ("empty", "unknown"),
         ("plan", "failed"),
@@ -497,6 +502,10 @@ for line in sys.stdin:
         }
         let result = poll(&k, ACP, target, expected).await;
         assert!(!result.to_string().contains("sensitive peer detail"));
+        if phase == "paused" {
+            assert_eq!(result["code"], "SUPERVISOR_UNAVAILABLE");
+            assert!(result["approval_id"].is_null());
+        }
         if matches!(phase, "dns" | "timeout") {
             assert!(!result.to_string().contains("cursor.sh"));
             assert!(!result.to_string().contains("192.0.2.1"));
@@ -782,3 +791,6 @@ async fn waiting_permission_obeys_endpoint_timeout_and_live_revocation() {
 
 #[path = "tests_parallel.rs"]
 mod parallel;
+
+#[path = "supervision_tests.rs"]
+mod supervision;

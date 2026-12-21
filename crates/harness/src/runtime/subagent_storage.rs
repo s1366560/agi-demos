@@ -26,6 +26,7 @@ use crate::runtime::HarnessRuntime;
 use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{SubagentRunnerPort, SubagentSpawnOutcome, SubagentSpawnRequest};
 
+mod pause;
 mod recovery;
 pub(super) use recovery::previous_spawn;
 
@@ -91,7 +92,8 @@ impl SubagentRunnerPort for WeakHarnessSubagentRunner {
             .runtime
             .upgrade()
             .ok_or_else(|| CoreError::Tool("harness runtime dropped".into()))?;
-        Ok(rt.list_subagents_for_tenant(parent_session_id, self.expected_tenant.as_deref()))
+        rt.list_subagents_with_pauses(parent_session_id, self.expected_tenant.as_deref())
+            .await
     }
 
     async fn cancel_child(&self, parent_session_id: &str, target: &str) -> CoreResult<Vec<String>> {
@@ -257,7 +259,7 @@ pub(crate) async fn prepare_child_storage(
 /// `slot.lock` (e.g. inside `wait_subagent` / `spawn_subagent(wait: true)`) break
 /// immediately without deadlock and drain at the next step / post-turn boundary.
 pub(crate) async fn deliver_parent_receipt(
-    runtime: &Arc<HarnessRuntime>,
+    runtime: &HarnessRuntime,
     parent_session_id: &str,
     expected_tenant: Option<&str>,
     settled: &SubagentSettledEvent,
@@ -275,7 +277,7 @@ pub(crate) async fn deliver_parent_receipt(
 /// Two-phase parent receipt delivery with optional automatic idle-parent wakeup
 /// so background subagent completions/errors proactively notify idle coordinators.
 pub(crate) async fn deliver_parent_receipt_with_wakeup(
-    runtime: &Arc<HarnessRuntime>,
+    runtime: &HarnessRuntime,
     parent_session_id: &str,
     expected_tenant: Option<&str>,
     settled: &SubagentSettledEvent,
@@ -314,24 +316,33 @@ pub(crate) async fn deliver_parent_receipt_with_wakeup(
         }
     };
 
-    let receipt = QueuedInput {
-        message_id: format!(
-            "sub-settled-v2:{}",
-            serde_json::json!([
-                settled.child_session_id,
-                settled.path,
-                settled.parent_path,
-                settled.failed
-            ])
-        ),
-        content: vec![ContentBlock::Text {
-            text: settled.summary.clone(),
-        }],
-        source: MessageSource::SubagentSettled {
-            sender_session_id: settled.child_session_id.clone(),
-            summary: settled.summary.clone(),
-            stop_reason: settled.stop_reason.clone(),
-        },
+    let auto_wakeup = auto_wakeup && !settled.waiting();
+    let receipt = if settled.waiting() {
+        let Some(notice) = pause::notice(runtime, parent_session_id, &resolved_tenant, settled)
+        else {
+            return;
+        };
+        notice
+    } else {
+        QueuedInput {
+            message_id: format!(
+                "sub-settled-v2:{}",
+                serde_json::json!([
+                    settled.child_session_id,
+                    settled.path,
+                    settled.parent_path,
+                    settled.failed
+                ])
+            ),
+            content: vec![ContentBlock::Text {
+                text: settled.summary.clone(),
+            }],
+            source: MessageSource::SubagentSettled {
+                sender_session_id: settled.child_session_id.clone(),
+                summary: settled.summary.clone(),
+                stop_reason: settled.stop_reason.clone(),
+            },
+        }
     };
 
     let slot = runtime.actors.slot_for(parent_session_id).await;
@@ -571,13 +582,39 @@ pub(crate) async fn execute_managed_child(
                 }
             }
         } else {
+            // The server-assigned child id is also its single managed operation
+            // id. This binds an agent message, never an end-user identity.
+            let Ok(Some(header)) = runtime
+                .persistence
+                .read_header(&spec.child_session_id)
+                .await
+            else {
+                return (
+                    "Child session unavailable".into(),
+                    "error".into(),
+                    true,
+                    0,
+                    0,
+                );
+            };
+            if header.parent_session_id.as_deref() != Some(spec.parent_session_id.as_str()) {
+                return ("Child session changed".into(), "error".into(), true, 0, 0);
+            }
+            let authorized = || !spec.cancel.is_cancelled();
             match runtime
                 .run_managed_child_turn(
                     TurnInput {
                         session_id: &spec.child_session_id,
                         expected_tenant: spec.expected_tenant.as_deref(),
                         prompt: &spec.prompt,
-                        operation: None,
+                        operation: Some(super::InputFence {
+                            operation_attempt: None,
+                            sender: None,
+                            admission: None,
+                            message_id: &spec.child_session_id,
+                            session_created_at_ms: header.created_at_ms,
+                            authorized: &authorized,
+                        }),
                         resume: None,
                         enqueue_user_prompt: true,
                         preset_id: Some(&spec.preset_id),
@@ -590,15 +627,22 @@ pub(crate) async fn execute_managed_child(
                             .then_some(spec.allowed_tools),
                         max_steps_override: (spec.max_steps > 0).then_some(spec.max_steps),
                     },
-                    spec.cancel,
+                    spec.cancel.clone(),
                 )
                 .await
             {
                 Ok(res) => {
-                    let failed = matches!(
-                        res.reason,
-                        TurnEndReason::Error | TurnEndReason::Refusal | TurnEndReason::Aborted
-                    );
+                    if res.reason == TurnEndReason::AwaitingHuman {
+                        let reason = pause::reason(runtime, &spec.child_session_id).await;
+                        return (
+                            String::new(),
+                            reason.into(),
+                            false,
+                            res.turn,
+                            res.steps_executed,
+                        );
+                    }
+                    let failed = res.reason != TurnEndReason::Completed;
                     let summary = res
                         .final_text
                         .unwrap_or_else(|| format!("subagent {} finished", spec.path));
@@ -688,6 +732,7 @@ pub(crate) fn settled_spawn_outcome(
         child_session_id,
         path,
         status: match (settled.failed, settled.stop_reason.as_str()) {
+            _ if settled.waiting() => "awaiting_human",
             (true, "provider_error") => "unknown",
             (true, _) => "failed",
             (false, _) => "settled",
@@ -696,8 +741,8 @@ pub(crate) fn settled_spawn_outcome(
         preset_id,
         turn,
         steps_executed,
+        final_text: (!settled.waiting()).then_some(settled.summary),
         reason: settled.stop_reason,
-        final_text: Some(settled.summary),
     }
 }
 
@@ -711,3 +756,6 @@ pub(crate) fn turn_end_reason_str(reason: TurnEndReason) -> &'static str {
         TurnEndReason::AwaitingHuman => "awaiting_human",
     }
 }
+
+#[cfg(test)]
+mod pause_tests;

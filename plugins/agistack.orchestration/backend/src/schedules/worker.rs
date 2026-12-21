@@ -353,10 +353,19 @@ async fn deliver(
     } else {
         reply["status"].clone()
     };
-    let receipt = json!({"tenant":d.tenant,"schedule_id":d.schedule_id,"session_id":d.session_id,"due_ms":d.due_ms,"operation_id":id,"status":status});
+    let receipt = json!({"code":reply["failure"]["code"],"revision":reply["revision"],"tenant":d.tenant,"schedule_id":d.schedule_id,"session_id":d.session_id,"due_ms":d.due_ms,"operation_id":id,"status":status});
     for _ in 0..8 {
         let (mut latest, metas) = root.view(owners, host, &p.tenant_id).await?;
         let pending = &mut latest.revision.as_mut().ok_or_else(stale)?.pending;
+        if pending.get(id).is_none_or(|row| {
+            row.schedule_id != d.schedule_id
+                || row.due_ms != d.due_ms
+                || row.tenant != d.tenant
+                || row.session_id != d.session_id
+                || row.retry_at_ms != d.retry_at_ms
+        }) {
+            return Err(stale());
+        }
         if final_action == "done" || cancelled {
             pending.remove(id).ok_or_else(stale)?;
         } else {

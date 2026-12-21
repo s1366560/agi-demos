@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::{parse_approval_decision, policy};
 use serde_json::json;
+mod automation;
 mod endpoints;
 mod recovery;
 mod remote;
@@ -25,11 +26,13 @@ mod review;
 mod schedule;
 mod session;
 mod store;
+mod supervision;
 mod tool_origin;
 use store::{Record, Store};
 
 #[derive(Clone)]
 pub(crate) struct Operations {
+    device_local: bool,
     rt: Arc<HarnessRuntime>,
     live: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -62,6 +65,7 @@ impl Operations {
     pub(super) fn new(rt: Arc<HarnessRuntime>) -> Self {
         Self {
             rt,
+            device_local: false,
             live: Default::default(),
         }
     }
@@ -310,7 +314,7 @@ impl Operations {
             return Status::Rejected;
         }
         // Session-signed senders and scheduler identities are local-only.
-        if sender.is_none() && store.principal.auth_method != "schedule" {
+        if !self.device_local && sender.is_none() && store.principal.auth_method != "schedule" {
             if let Some(outcome) = Box::pin(remote::dispatch(store, cmd, record)).await {
                 return outcome;
             }
@@ -319,6 +323,7 @@ impl Operations {
             }
         }
         let fence = InputFence {
+            operation_attempt: Some(&record.attempt),
             admission: recovery::track(admission, store, record),
             message_id: record.receipt.message_id.as_deref().unwrap_or_default(),
             session_created_at_ms: record.session_created,
@@ -463,8 +468,11 @@ impl Operations {
                 return Err(error("OPERATION_CONFLICT"));
             }
         }
-        let direct = record.sender.is_none();
+        let direct = record.sender.is_none() && !record.remote;
         let mut result = self.reconcile(store, record).await?;
+        if direct && supervision::is_pause(&result) {
+            self.supervision_actions(store, &mut result).await?;
+        }
         if direct && result.status == Status::Failed && resume::retryable(&result) {
             let child = resume::successor(&result)?;
             let next = store.lookup(&child).await?;

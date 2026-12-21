@@ -143,6 +143,10 @@ fn strip_legacy_rules(text: &mut String) {
 
 #[async_trait]
 impl SurfaceModelPort for WorkspaceModel {
+    fn supervision_binding(&self) -> Option<String> {
+        self.inner.supervision_binding()
+    }
+
     async fn generate_step(
         &self,
         header: &EpochHeader,
@@ -168,6 +172,14 @@ impl SurfaceModelPort for WorkspaceModel {
         cancel: Option<&LoopCancellation>,
         route: &StepRoute,
     ) -> CoreResult<ModelStepOutput> {
+        if route.supervisor_target.is_some() {
+            // Supervision receives only the bounded transcript, even if this
+            // adapter wraps a supervised port at the time of a rebind.
+            return self
+                .inner
+                .stream_attempt(request, on_frame, cancel, route)
+                .await;
+        }
         let view = self
             .scoped(request.messages, request.turn, request.step)
             .await;

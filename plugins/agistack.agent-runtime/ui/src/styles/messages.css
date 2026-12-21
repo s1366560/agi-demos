@@ -179,3 +179,29 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+
+.supervision-panel {
+  max-height: 42vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.supervision-panel textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--bg-control);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.supervision-panel .btn {
+  white-space: normal;
+  height: auto;
+}

@@ -29,6 +29,8 @@ pub(super) const TENANT_SCOPE_PREFIX: &str = "tenant:";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct ScheduleOwnerMeta {
     pub(super) owner_tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_user_id: Option<String>,
     pub(super) scope_id: String,
     #[serde(default)]
     pub(super) purged: bool,
@@ -110,14 +112,6 @@ pub(super) fn is_schedule_owned_by_in_scope(
             && m.scope_id == scope_id
             && normalize_tenant_id(&m.owner_tenant_id) == caller_tenant
     })
-}
-
-fn denied_write(reason: impl Into<String>) -> RuntimeError {
-    RuntimeError::PermissionDenied {
-        plugin: PLUGIN_ID.to_string(),
-        capability: format!("{PLUGIN_ID}:write"),
-        reason: reason.into(),
-    }
 }
 
 fn principal_from_envelope(env: &EventEnvelope) -> PrincipalContext {
@@ -264,6 +258,7 @@ pub(super) async fn rollback_schedule(
             schedule_id.to_string(),
             ScheduleOwnerMeta {
                 owner_tenant_id: owner_tenant.to_string(),
+                owner_user_id: None,
                 scope_id: scope_id.to_string(),
                 purged: true,
                 tenant_wide: Some(false),
@@ -281,7 +276,7 @@ async fn create_and_record_schedule(
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
     scope: &str,
-    owner_tenant: &str,
+    owner: (&str, Option<String>),
     tenant_wide: bool,
     payload: Value,
 ) -> Result<agistack_core::ports::ScheduledTriggerInfo, String> {
@@ -290,7 +285,8 @@ async fn create_and_record_schedule(
         owners,
         host,
         ScheduleOwnerMeta {
-            owner_tenant_id: owner_tenant.into(),
+            owner_tenant_id: owner.0.into(),
+            owner_user_id: owner.1,
             scope_id: scope.into(),
             purged: false,
             tenant_wide: Some(tenant_wide),
@@ -393,13 +389,14 @@ pub(super) async fn handle_schedule_tool(
     owners: &ScheduleOwnersMap,
     host: &ScopedHostApi,
     env: &EventEnvelope,
-    name: &str,
+    tool: (&str, Option<String>),
     sid: &str,
     args: Value,
 ) -> RuntimeResult<String> {
     let (mut snapshot, local_owners) = schedules.view(owners, host, &env.tenant_id).await?;
     let (schedules, owners) = (&mut snapshot, &local_owners);
     let caller_tenant = normalize_tenant_id(&env.tenant_id);
+    let (name, actor) = tool;
     match name {
         "schedule_list" => {
             let list = schedules
@@ -433,7 +430,7 @@ pub(super) async fn handle_schedule_tool(
                 is_schedule_owned_by_in_scope(&guard, schedule_id, &caller_tenant, sid)
             };
             if !allowed {
-                return Err(denied_write(format!(
+                return Err(delivery::denied_write(format!(
                     "cross-tenant or unowned cancel denied for schedule '{schedule_id}'"
                 )));
             }
@@ -442,14 +439,14 @@ pub(super) async fn handle_schedule_tool(
         }
         "schedule_create" => {
             if is_tenant_schedule_scope(sid) {
-                return Err(denied_write(format!(
+                return Err(delivery::denied_write(format!(
                     "reserved tenant schedule scope '{sid}' is not allowed for session tool schedule_create"
                 )));
             }
             let caller = principal_from_envelope(env);
             let map_auth = |r: PluginHttpResponse| {
                 if r.status == 403 {
-                    denied_write(format!(
+                    delivery::denied_write(format!(
                         "cross-tenant schedule creation denied for session '{sid}'"
                     ))
                 } else {
@@ -462,10 +459,17 @@ pub(super) async fn handle_schedule_tool(
             let owner = authorize_session_via_bus(host, &caller, sid)
                 .await
                 .map_err(map_auth)?;
-            let created =
-                create_and_record_schedule(schedules, owners, host, sid, &owner, false, args)
-                    .await
-                    .map_err(RuntimeError::Other)?;
+            let created = create_and_record_schedule(
+                schedules,
+                owners,
+                host,
+                sid,
+                (&owner, actor),
+                false,
+                args,
+            )
+            .await
+            .map_err(RuntimeError::Other)?;
             verify_session_schedule_or_rollback(
                 schedules,
                 owners,
@@ -587,6 +591,12 @@ pub(super) async fn handle_create_schedule(
     req: PluginHttpRequest,
     journal: Option<ScopedJournal>,
 ) -> PluginHttpResponse {
+    if let Some(action) = req.query_param("action") {
+        if action != "supervision" {
+            return PluginHttpResponse::error(400, "invalid schedule action");
+        }
+        return delivery::intervene(&schedules, &owners, &host, &req, journal.as_ref()).await;
+    }
     #[derive(Deserialize)]
     struct ScheduleCreatePayload {
         #[serde(default)]
@@ -639,7 +649,10 @@ pub(super) async fn handle_create_schedule(
         &owners,
         &host,
         &scope,
-        &owner_tenant,
+        (
+            &owner_tenant,
+            (owner_tenant == req.principal.tenant_id).then(|| req.principal.user_id.clone()),
+        ),
         !is_session_scoped,
         parsed.spec,
     )

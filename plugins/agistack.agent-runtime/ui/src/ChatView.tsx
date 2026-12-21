@@ -18,7 +18,7 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       sdk={sdk}
       onSend={agentRuntime.handleSendMessage}
       onSteer={agentRuntime.handleSteer}
-      onCancel={() => void agentRuntime.handleCancel()}
+      onCancel={turn => void agentRuntime.handleCancel(turn)}
       onFork={() => void agentRuntime.handleFork()}
       onResolveApproval={(callId, decision, text) =>
         void agentRuntime.handleResolveApproval(callId, decision, text)

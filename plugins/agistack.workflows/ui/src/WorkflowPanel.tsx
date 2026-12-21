@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, Plus, Workflow } from 'lucide-react';
-import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { AgentStep, boundStep } from './AgentStep';
+import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
 import { useWorkflowSdk } from './WorkflowProvider';
 import type { RegisterWorkflowRequest } from '@agistack/workflows-contracts/generated/RegisterWorkflowRequest';
 import type { RunWorkflowRequest } from '@agistack/workflows-contracts/generated/RunWorkflowRequest';
@@ -49,6 +50,7 @@ function readInput(raw: string): RunWorkflowRequest['input'] {
 function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
   const { sessionId: activeSessionId, workspaceRevision: revision, workspaceGeneration } = usePluginScope(sdk);
   const workflowRoutes = sdk.routes;
+  const zh = useI18n().locale==='zh-CN';
   const generation = useRef(0);
   const [workflows, setWorkflows] = useState<WorkflowSummaryDto[]>([]);
   const [wfId, setWfId] = useState('');
@@ -198,6 +200,9 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
     }
   };
 
+  const steps = lastRun?.steps.map(s=>s.kind==='agent_prompt' && s.status==='resumable' ? boundStep(s.output) : undefined) ?? [];
+  const bound = steps.some(Boolean);
+  const retry = steps.some(s=>s?.status==='failed' && s.actions.includes('resume'));
   return (
     <>
       {error && (
@@ -353,10 +358,14 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 {lastRun.status}
               </span>
             </div>
-            {lastRun.status === 'resumable' && (
+            {lastRun.status === 'resumable' && !bound && (
+              <p role="status">{zh ? '旧步骤没有可核对的操作编号，请先检查原会话的执行结果。' :
+                'This step has no verified operation ID. Check the original session before proceeding.'}</p>
+            )}
+            {bound && ['running','resumable'].includes(lastRun.status) && (
               <button type="button" className="btn sm" disabled={busy} onClick={() => void handleRunWorkflow(lastRun.workflow_id, {
                 session_id: lastRun.session_id, resume_run_id: lastRun.run_id,
-              })}>Resume</button>
+              })}>{retry ? (zh?'继续':'Resume') : (zh?'核对原步骤':'Check original step')}</button>
             )}
             {lastRun.status === 'interrupted' && (
               <p role="status">The run stopped before the last step was confirmed. Check its effects before starting another run.</p>
@@ -376,6 +385,11 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 <span style={{ color: 'var(--text-primary)' }}>{st.step_id}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>({st.kind}):</span>{' '}
                 <span style={{ color: 'var(--text-secondary)' }}>
+                  {steps[idx] && ['running','resumable'].includes(lastRun.status) ?
+                    <AgentStep key={JSON.stringify([lastRun.run_id,steps[idx]])} data={steps[idx]} session={lastRun.session_id}
+                      busy={busy} submit={intervention=>void handleRunWorkflow(lastRun.workflow_id,{
+                        session_id:lastRun.session_id,resume_run_id:lastRun.run_id,intervention,
+                      })}/> :
                   <GateOutput step={st} busy={busy}
                     decide={lastRun.status === 'awaiting_approval' ? (call, approve) => {
                       void handleRunWorkflow(lastRun.workflow_id, {
@@ -383,7 +397,7 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                         decision: { run_id: lastRun.run_id, approval_call_id: call, approve },
                       });
                     } : undefined}
-                  />
+                  />}
                 </span>
               </div>
             ))}
@@ -398,7 +412,9 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
                 <span className="mono">
                   {run.workflow_id} · {run.run_id} · {run.session_id} · {run.steps.length} steps
                 </span>
-                {(run.status === 'awaiting_approval' || run.status === 'resumable') && run.run_id !== lastRun?.run_id && (
+                {(run.status === 'awaiting_approval' || run.status === 'resumable' ||
+                  (run.status === 'running' && run.steps.some(s=>s.kind==='agent_prompt' && s.status==='resumable' && boundStep(s.output)))) &&
+                  run.run_id !== lastRun?.run_id && (
                   <button type="button" className="btn sm" disabled={busy} onClick={() => activeSessionId ? void restore(run.run_id) : showRun(run)}>Review</button>
                 )}
                 <span className={run.status === 'completed' ? 'pill ok' : 'pill warn'}>
