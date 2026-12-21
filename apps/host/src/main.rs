@@ -427,6 +427,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await;
 
+    // The exclusive desktop profile lock is held and no renderer can connect yet.
+    let desktop_ipc = match cli.profile {
+        HostProfile::Desktop => std::env::var("AGISTACK_IPC_SECRET")
+            .ok()
+            .filter(|secret| !secret.is_empty()),
+        _ => None,
+    };
+    if desktop_ipc.is_some() {
+        match plugin_manager
+            .reclaim_desktop_renderer_leases(&project_id)
+            .await
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "reclaimed previous desktop renderer leases"),
+            Err(_) => tracing::warn!("could not reclaim previous desktop renderer leases"),
+        }
+    }
+
     if !cli.disable_external_plugins {
         plugin_manager
             .provision_missing(&cli.plugin_packages)
@@ -505,12 +523,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .load_from_storage(&kernel, cli.profile.as_str())
                 .await;
 
-            if cli.profile == HostProfile::Desktop {
-                if let Ok(secret) = std::env::var("AGISTACK_IPC_SECRET") {
-                    if !secret.is_empty() {
-                        state = state.with_ipc_secret(secret);
-                    }
-                }
+            if let Some(secret) = desktop_ipc {
+                state = state.with_ipc_secret(secret);
             }
             if let Some(policy) = cloud_auth_policy {
                 if !policy.require_auth {
