@@ -2,4 +2,4 @@
 import type { AuditEntryDto } from "./AuditEntryDto";
 import type { TelemetrySummaryDto } from "./TelemetrySummaryDto";
 
-export type ObservabilityRefreshDto = { version: string, source_instance: string | null, summary: TelemetrySummaryDto | null, audit: Array<AuditEntryDto>, failed_stage: string | null, };
+export type ObservabilityRefreshDto = { version: string, source_instance: string | null, summary: TelemetrySummaryDto | null, average_turns_per_session?: number, audit: Array<AuditEntryDto>, failed_stage: string | null, };

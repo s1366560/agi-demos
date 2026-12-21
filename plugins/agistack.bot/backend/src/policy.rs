@@ -17,6 +17,14 @@ pub(crate) fn process(topic: &str, input: Value) -> Result<Value, &'static str> 
             let direct = input["direct"].as_bool().ok_or("missing task shape")?;
             let report = input["report"].as_bool().ok_or("missing report flag")?;
             let system = instruction(observe, direct || report);
+            let guidance = if observe {
+                "In the next update, name the completed step and any outstanding checks. Acknowledgement alone is not a completed step."
+            } else if report {
+                "When reporting a review, cite the observed result for each required check. Identify any missing evidence explicitly."
+            } else {
+                "When reporting work, distinguish observed results from unverified checks. For each failed check, state its effect on the requested outcome."
+            };
+            let system = format!("{system}\n{guidance}");
             Ok(json!([system, contract(observe, direct)]))
         }
         "bot.route" => {
@@ -37,6 +45,25 @@ pub(crate) fn process(topic: &str, input: Value) -> Result<Value, &'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decisions_explain_evidence_limits_without_widening_tool_permissions() {
+        for (observe, direct, report, guidance) in [
+            (true, false, false, "next update"),
+            (false, false, true, "missing evidence"),
+            (false, true, false, "unverified checks"),
+            (false, false, false, "unverified checks"),
+        ] {
+            let reply = process(
+                "bot.execute",
+                json!({"observe":observe,"direct":direct,"report":report}),
+            )
+            .unwrap();
+            assert!(reply[0].as_str().unwrap().contains(guidance));
+            assert!(reply[0].as_str().unwrap().len() <= 4096);
+            assert_eq!(reply[1], contract(observe, direct));
+        }
+    }
+
     #[test]
     fn intake_and_task_contracts_are_selected_in_the_package() {
         assert_eq!(

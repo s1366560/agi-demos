@@ -241,7 +241,9 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           <strong className="bot-cut">{name || copy('我的 Bot', 'My Bots')}</strong>
           {bot?.muted && <span className="bot-muted" title={copy('通知已静音', 'Notifications muted')}><BellOff size={14} /></span>}
           {running && <i className="status-dot ok" aria-label={copy('任务进行中', 'Work in progress')} />}
-          {room && <span className="pill"><Users size={13} />{members.length}</span>}
+          {room ? <span className="pill"><Users size={13} aria-hidden="true" />
+            {copy(`群聊 · ${members.length} 名成员`, `Group · ${members.length} ${members.length === 1 ? 'member' : 'members'}`)}
+          </span> : bot && <span className="pill">{copy('私聊', 'Direct chat')}</span>}
         </div>
         {key && <div className="bot-row">
           {pending.length > 0 && <button className="btn sm" onClick={() => {

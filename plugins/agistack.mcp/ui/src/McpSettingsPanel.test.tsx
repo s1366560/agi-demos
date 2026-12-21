@@ -101,6 +101,7 @@ it('disables connection fields and ignores the initial server list after connect
   await act(async () => connect(server));
   expect(name).toBeEnabled();
   expect(screen.getByText('fresh')).toBeVisible();
+  expect(screen.getByText('1 server · 3 tools')).toBeVisible();
   await act(async () => initial([]));
   expect(screen.getByText('fresh')).toBeVisible();
 });

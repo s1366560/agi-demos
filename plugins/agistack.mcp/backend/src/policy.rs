@@ -5,7 +5,7 @@ const PREFIX: &str = "";
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn check_name(name: &Value) -> Result<()> {
+fn qualified_name(name: &Value) -> Result<(&str, &str)> {
     let name = name.as_str().ok_or("expected MCP tool")?;
     let (server, tool) = name
         .strip_prefix("mcp__")
@@ -14,24 +14,30 @@ fn check_name(name: &Value) -> Result<()> {
     if server.trim().is_empty() || tool.trim().is_empty() || name.contains(char::is_control) {
         return Err("invalid MCP tool");
     }
-    Ok(())
+    Ok((server, tool))
 }
 
 pub fn process(operation: &str, mut input: Value) -> Result<Value> {
     match operation {
         "mcp.catalog" => {
             for item in input.as_array_mut().ok_or("expected catalog")? {
-                check_name(&item["name"])?;
+                let (server, tool) = qualified_name(&item["name"])?;
                 let text = item["description"]
                     .as_str()
                     .ok_or("expected description")?
                     .trim();
-                item["description"] = Value::String(format!("{PREFIX}{text}"));
+                // Some servers omit the optional description. Supply only
+                // the declared identity, without guessing behavior or risk.
+                item["description"] = Value::String(if text.is_empty() {
+                    format!("{PREFIX}MCP tool {tool} on {server}")
+                } else {
+                    format!("{PREFIX}{text}")
+                });
             }
             Ok(input)
         }
         "mcp.call" => {
-            check_name(&input["name"])?;
+            qualified_name(&input["name"])?;
             if !input["arguments"].is_object() || input.as_object().is_none_or(|obj| obj.len() != 2)
             {
                 return Err("invalid MCP call");
@@ -54,6 +60,15 @@ pub fn process(operation: &str, mut input: Value) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn unnamed_descriptions_fall_back_to_the_tool_and_server() {
+        let item = json!({"name":"mcp__node__lookup","description":"   "});
+        assert_eq!(
+            process("mcp.catalog", json!([item])).unwrap()[0]["description"],
+            "MCP tool lookup on node"
+        );
+    }
+
     #[test]
     fn discovery_and_invocation_use_the_same_qualified_tool() {
         let item = json!({"name":"mcp__node__lookup","description":"Lookup"});

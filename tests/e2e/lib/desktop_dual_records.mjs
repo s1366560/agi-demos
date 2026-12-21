@@ -9,7 +9,7 @@ import { findToolResults } from './scenario_helpers.mjs';
 const api = '/api/v1/p/';
 const policy = 'backend/src/policy.rs';
 
-async function invoke({get, post, mock, sessionId}, name, args) {
+export async function invoke({get, post, mock, sessionId}, name, args) {
   const path = api + 'agistack.agent-runtime/sessions/' + sessionId;
   const id = randomUUID();
   mock.enqueueTurns([
@@ -35,8 +35,8 @@ export const variants = {
     edits: [
       [policy, 'let title = input["title"].as_str()?.trim();',
         'let title = input["title"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");'],
-      ['ui/src/MemoryGraphPanel.tsx', '<button type="submit" className="btn primary">',
-        '<button type="submit" className="btn primary" data-dual="next" disabled={!title.trim() || !content.trim()}>'],
+      ['ui/src/MemoryGraphPanel.tsx', 'disabled={!title.trim() || !content.trim()}',
+        'data-dual="next" disabled={!title.trim() || !content.trim() || !tags.trim()}'],
     ],
     async probe({id, stage, post, get, next, state}) {
       const path = api + id + '/memories';
@@ -55,7 +55,9 @@ export const variants = {
     },
     async verify(root, next) {
       const save = await control(root.getByRole('button', {name: 'Save', exact: true}), next);
-      assert.equal(await save.isDisabled(), next, 'empty memory form');
+      await root.getByPlaceholder('Title', {exact: true}).fill('Review');
+      await root.getByPlaceholder('Memory content...').fill('Check the totals');
+      assert.equal(await save.isDisabled(), next, 'memory without tags');
       return save;
     },
   },
@@ -172,8 +174,8 @@ export const variants = {
   'subagent-team': {
     edits: [
       ['backend/src/team_tasks.rs', 'view["provider_version"] = json!(crate::manifest().version);',
-        '$&\n        let ready = view["tasks"].as_array().into_iter().flatten().filter(|row| row["ready"] == true).count();' +
-        '\n        view["ready_count"] = json!(ready);'],
+        '$&\n        let ready: Vec<_> = view["tasks"].as_array().into_iter().flatten().filter(|row| row["ready"] == true).map(|row| row["id"].clone()).collect();' +
+        '\n        view["ready_ids"] = json!(ready);'],
       ['ui/src/TeamBoardPanel.tsx', 'return <TeamBoardPanel tasks={Array.isArray(tasks) ? tasks : []} />;',
         'const rows = Array.isArray(tasks) ? tasks : [];\n' +
         '  return <><output data-dual="next">Ready · {rows.filter(t => t.status === "pending" && !t.blocked_by.length).length}</output>' +
@@ -186,7 +188,7 @@ export const variants = {
       const board = await invoke(ctx, 'team_task_list', {});
       assert.equal(board.tasks.length, 2);
       assert.deepEqual(board.tasks.filter(t => t.ready).map(t => t.id), ['first']);
-      assert.equal(board.ready_count, ctx.next ? 1 : undefined);
+      assert.deepEqual(board.ready_ids, ctx.next ? ['first'] : undefined);
     },
     async verify(root, next) {
       const board = root.locator('.panel-stack').filter({hasText: /No Team DAG tasks|Write Scopes/});
@@ -204,8 +206,8 @@ export const variants = {
     edits: [
       [policy, 'format!("{SKILL_PREFIX}{}", input.as_str()?)',
         'format!("{SKILL_PREFIX}{}", input.as_str()?.replace(\'\\t\', "    "))'],
-      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">{skills.length}</span>',
-        '<span className="count-badge" data-dual="next">{skills.filter(sk => sk.enabled).length} enabled / {skills.length}</span>'],
+      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">{skills.filter(skill => skill.enabled).length} enabled / {skills.length}</span>',
+        '<span className="count-badge" data-dual="next">{skills.filter(sk => !sk.enabled).length} disabled / {skills.length}</span>'],
     ],
     async probe(ctx) {
       const name = 'dual-skill';
@@ -226,7 +228,7 @@ export const variants = {
       const total = await panel.locator('article').count();
       const count = await panel.locator('article input:checked').count();
       assert.ok(count > 0);
-      assert.equal(await badge.innerText(), next ? count + ' enabled / ' + total : String(total));
+      assert.equal(await badge.innerText(), (next ? (total-count) + ' disabled' : count + ' enabled') + ' / ' + total);
       return badge;
     },
   },

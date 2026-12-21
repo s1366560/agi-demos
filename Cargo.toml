@@ -36,6 +36,7 @@ members = [
     "plugins/agistack.plugin-tools/backend",
     "plugins/agistack.ptc-wasm/backend",
     "plugins/agistack.ptc-wasm/contracts",
+    "plugins/agistack.rightbar/backend",
     "plugins/agistack.skills-rules/backend",
     "plugins/agistack.skills-rules/contracts",
     "plugins/agistack.subagent-team/backend",

@@ -53,7 +53,23 @@ pub fn dispatch(op: &str, input: Value) -> Option<Value> {
             }
             Some(json!(sections))
         }
-        "skills.instructions" => Some(json!(format!("{SKILL_PREFIX}{}", input.as_str()?))),
+        "skills.instructions" => {
+            let instructions = format!("{SKILL_PREFIX}{}", input.as_str()?);
+            Some(json!(instructions.replace("\r\n", "\n")))
+        }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instructions_normalize_windows_newlines_and_preserve_markdown_indentation() {
+        assert_eq!(
+            dispatch("skills.instructions", json!("Review  \r\n\t- totals")),
+            Some(json!("Review  \n\t- totals"))
+        );
     }
 }

@@ -211,7 +211,14 @@ impl ZeroPrivilegePlugin for DeliverablesPlugin {
                         {
                             return resp;
                         }
-                        PluginHttpResponse::ok_json(&d.list(sid))
+                        let cards = d.list(sid);
+                        if req.query_param("latest") == Some("true")
+                            && req.query_param("limit").is_none()
+                            && req.query_param("cursor").is_none()
+                        {
+                            return PluginHttpResponse::ok_json(&cards.last().as_slice());
+                        }
+                        PluginHttpResponse::ok_json(&cards)
                     }
                 }),
             )?;

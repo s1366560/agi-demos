@@ -19,6 +19,7 @@ it('renders rules only while mounted and cannot rescan without an active workspa
   expect(fetch).not.toHaveBeenCalled();
   rerender(<SkillsProvider sdk={sdk} hostRuntime={hostRuntime}>{resources}</SkillsProvider>);
   expect(await screen.findByText('AGENTS.md (14 B)')).toBeInTheDocument();
+  expect(screen.getByText('0 enabled / 0')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Rescan Workspace' })).toBeDisabled();
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/skills', '/rules']);
   await act(async () => rerender(resources));

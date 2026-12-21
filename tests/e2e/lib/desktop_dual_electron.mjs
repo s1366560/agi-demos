@@ -83,6 +83,8 @@ export async function launch(t, kit, web, mock, gates) {
     await page.locator('.composer-textarea').waitFor({timeout:90000});
     const host = transport(page,app);
     const api = publicHost({t,host,profile:'desktop',dataDir});
+    await kit.firstInstall?.(api);
+    host.alive();
     await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
     await page.getByTestId('session-item-'+session).locator('.session-item-hit, .ws-session-main').first().click();
     await page.locator('[data-session-id="'+session+'"]').first().waitFor();

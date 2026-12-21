@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronRight, ChevronUp, Ellipsis, Eye, EyeOff, GripVertical, PanelBottom, PanelRight,
   RotateCcw, SlidersHorizontal,
@@ -98,6 +98,22 @@ function Card({ entry, region }: { entry: RightbarEntry; region: Region }) {
   </button>;
 }
 
+function useColumns(width: number) {
+  const { sdk } = useWorkspace();
+  const [layout, setLayout] = useState<{ width: number; count: number }>();
+  useEffect(() => {
+    if (width <= 0) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void sdk.routes.fetch<number>('/layout?width=' + width).then(count => {
+        if (active && Number.isInteger(count) && count >= 1 && count <= 3) setLayout({ width, count });
+      }).catch(() => { /* Keep the local layout during a temporary outage. */ });
+    }, 100);
+    return () => { active = false; clearTimeout(timer); };
+  }, [sdk, width]);
+  return layout?.width === width ? layout.count : (width >= 552 ? 2 : 1);
+}
+
 export function Guide({ region }: { region: Region }) {
   const { t, prefs, port } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
@@ -110,7 +126,7 @@ export function Guide({ region }: { region: Region }) {
     a.order - b.order || a.id.localeCompare(b.id));
   const available = region === 'right' ? sorted : sorted.filter(item => item.locations.includes('bottom'));
   const items = available.filter(item => !prefs.hidden.includes(item.id));
-  const columns = width >= 552 ? 2 : 1;
+  const columns = useColumns(width);
   const capacity = columns * prefs.rows;
   const shown = items.slice(0, expanded ? undefined : capacity);
   const RegionIcon = region === 'right' ? PanelRight : PanelBottom;
@@ -126,7 +142,7 @@ export function Guide({ region }: { region: Region }) {
           {region === 'right' ? t.workspace : t.bottomWorkspace}
         </div>
         <div className="rb-line">
-          <h3>{t.cardTitle}</h3>
+          <h3>{t.cardTitle} <small>({shown.length} / {items.length})</small></h3>
           <Tool title={t.settings} data-testid="rightbar-settings-btn" onClick={() => setEditing(true)}>
             <SlidersHorizontal size={15} />
           </Tool>

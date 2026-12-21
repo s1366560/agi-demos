@@ -108,7 +108,7 @@ export function SkillsPanel({ rescan, countWorkflows }: {
             <BookOpen size={15} />
             Progressive Skills (SKILL.md)
           </span>
-          <span className="count-badge">{skills.length}</span>
+          <span className="count-badge">{skills.filter(skill => skill.enabled).length} enabled / {skills.length}</span>
         </div>
         {skills.length === 0 ? (
           <div className="empty-state">

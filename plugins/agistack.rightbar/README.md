@@ -1,9 +1,12 @@
 # Workspace panels
 
-This UI-only plugin owns the right sidebar, the bottom panel and floating
+This plugin owns the right sidebar, the bottom panel and floating
 windows in the Web and Electron clients. The host allocates space and resolves
 the current account, session and enabled contributions. The layout has no
-filesystem, terminal, session or network permission.
+filesystem, terminal, session or network permission. The signed Wasm module
+uses only the supplied CSS pixel width on its authenticated read-only
+`GET /layout?width=...` route. Wide panels fit up to three columns, and the title shows how many of the available tools are displayed. The guide falls back to a local two-column
+layout on wide panels if the recommendation is unavailable.
 
 ## Use the panels
 

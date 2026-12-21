@@ -78,6 +78,14 @@ pub(super) async fn read(
     };
     let legacy = legacy_items(host, sid).await?;
     let (_, keys) = records(host, sid).await?;
+    // Read the most recently appended card directly, even when a full
+    // history would exceed the response budget. Keep cursor paging unchanged.
+    if !paged && query.get("latest").is_some_and(|value| value == "true") {
+        return match keys.last() {
+            Some(key) => ok_json(&[read_card(host, sid, key).await?]),
+            None => ok_json(&legacy.last().as_slice()),
+        };
+    }
     let total = keys.len() + legacy.len();
     if offset > total || !(1..=64).contains(&limit) {
         return Ok(error_json(400, "invalid cursor or limit"));

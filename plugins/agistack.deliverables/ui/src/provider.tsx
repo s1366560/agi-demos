@@ -35,7 +35,9 @@ export function DeliverablesProvider({ sdk, children }: { sdk: PluginUiSdk; chil
         if (page.next_cursor <= cursor) throw new Error('Invalid deliverables cursor');
         cursor = page.next_cursor;
       } while (current());
-      if (current()) setState({ id, items });
+      // Reverse after joining pages so the newest submission is always
+      // first, even when several cards share a timestamp.
+      if (current()) setState({ id, items: items.reverse() });
     } catch {
       // Never leave another session's history visible after access changes.
       if (current()) setState({ id, items: [] });

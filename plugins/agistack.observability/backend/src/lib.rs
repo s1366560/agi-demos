@@ -23,6 +23,7 @@ async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityR
         version: ObservabilityPlugin::build_manifest().version,
         source_instance: None,
         summary: None,
+        average_turns_per_session: None,
         audit: Vec::new(),
         failed_stage: Some("summary".into()),
     };
@@ -51,6 +52,11 @@ async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityR
         return panel;
     }
     if let Ok(entries) = serde_json::from_value(audit) {
+        panel.average_turns_per_session = panel
+            .summary
+            .as_ref()
+            .filter(|summary| summary.total_sessions > 0)
+            .map(|summary| summary.total_turns as f64 / summary.total_sessions as f64);
         panel.audit = entries;
         panel.failed_stage = None;
     }

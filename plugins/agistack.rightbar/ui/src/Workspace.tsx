@@ -83,7 +83,7 @@ function surface(children: ReactNode, target: HTMLElement, key: string) {
   </div>, target, key);
 }
 
-export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) {
+export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutProps>) {
   const { storageKey, sessionId, persisted, entries, renderTab, bind, present } = port;
   const [model] = useState(() => new DockModel(storageKey, sessionId, entries, persisted?.layout));
   useLayoutEffect(() => { model.entries = entries; }, [model, entries]);
@@ -151,7 +151,7 @@ export function Rightbar({ props: port }: PluginSlotProps<RightbarLayoutProps>) 
   }, [layout.tabs, nodes]);
 
   return <Context.Provider value={{
-    port, model, layout, entries: byId, prefs, setPrefs, t: locale.startsWith('zh') ? zhCN : en,
+    port, sdk, model, layout, entries: byId, prefs, setPrefs, t: locale.startsWith('zh') ? zhCN : en,
     mobile, nodes, menu, dragging,
   }}>
     {show.right && right && surface(<Panel region="right" />, right, 'right')}

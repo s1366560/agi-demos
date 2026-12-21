@@ -39,7 +39,10 @@ export function TeamBoardPanel({ tasks }: TeamBoardPanelProps): React.JSX.Elemen
 
   const activeCount = tasks.filter((t) => t.status === 'in_progress').length;
   const blockedCount = tasks.filter((t) => t.status === 'blocked').length;
-  const completedCount = tasks.filter((t) => t.status === 'completed').length;
+  const completed = new Set(tasks.filter((t) => t.status === 'completed').map((t) => t.id));
+  const readyCount = tasks.filter((t) =>
+    t.status === 'pending' && t.blocked_by.every((id) => completed.has(id)),
+  ).length;
 
   return (
     <div className="panel-stack">
@@ -47,11 +50,13 @@ export function TeamBoardPanel({ tasks }: TeamBoardPanelProps): React.JSX.Elemen
         <div className="dag-summary">
           <span>{tasks.length} tasks</span>
           <span>·</span>
+          <span>{readyCount} ready</span>
+          <span>·</span>
           <span style={{ color: 'var(--warning-text)' }}>{activeCount} active</span>
           <span>·</span>
           <span style={{ color: 'var(--danger-text)' }}>{blockedCount} blocked</span>
           <span>·</span>
-          <span style={{ color: 'var(--success-text)' }}>{completedCount} completed</span>
+          <span style={{ color: 'var(--success-text)' }}>{completed.size} completed</span>
         </div>
         <div className="dag-filters" role="group" aria-label="Filter DAG tasks">
           <button

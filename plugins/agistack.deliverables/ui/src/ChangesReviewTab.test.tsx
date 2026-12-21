@@ -10,7 +10,8 @@ afterEach(cleanup);
 it('keeps session deliverables available without a workspace, then follows workspace activation and removal', async () => {
   const fetch = vi.fn(async (path: string) => {
     if (path === '/changes?session_id=s1') return [{ path: 'src/lib.rs', diff: '+line' }];
-    return [{ id: 'report', title: 'Findings', content: 'Task complete', kind: 'text', path: null }];
+    return [{ id: 'draft', title: 'Draft', content: 'Work in progress', kind: 'text', path: null },
+      { id: 'report', title: 'Findings', content: 'Task complete', kind: 'text', path: null }];
   });
   const { sdk, setScope } = createTestUiSdk('agistack.deliverables', { scope: { sessionId: 's1' }, fetch });
   const host = { onNotify: vi.fn(), onOpenFile: vi.fn() };
@@ -19,6 +20,7 @@ it('keeps session deliverables available without a workspace, then follows works
   expect(screen.getByText('rightbar.changes.workspaceRequired')).toBeInTheDocument();
   expect(screen.queryByText('rightbar.changes.clean')).toBeNull();
   expect(fetch.mock.calls.some(([url]) => url.startsWith('/changes'))).toBe(false);
+  expect(screen.getAllByTitle(/Draft|Findings/).map(el => el.textContent)).toEqual(['Findings', 'Draft']);
   fireEvent.click(screen.getByText('Findings'));
   expect(screen.getByText('Task complete')).toBeInTheDocument();
   expect(host.onOpenFile).not.toHaveBeenCalled();

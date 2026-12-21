@@ -114,7 +114,12 @@ impl Program<'_> {
             let Some((key, tail)) = token.split_once("}}") else {
                 return false;
             };
-            let Some(value) = self.input.get(key) else {
+            // Literal keys containing dots predate nested object lookups.
+            let Some(value) = self.input.get(key).or_else(|| {
+                let mut path = key.split('.');
+                let root = self.input.get(path.next()?)?;
+                path.try_fold(root, |item, part| item.as_object()?.get(part))
+            }) else {
                 return false;
             };
             rendered.push_str(text);
@@ -152,6 +157,19 @@ mod tests {
             process("workflow.prepare", request.clone()).unwrap()["steps"],
             request["definition"]["steps"]
         );
+    }
+
+    #[test]
+    fn nested_inputs_respect_literal_keys_and_do_not_expand_twice() {
+        let mut request = json!({"input":{"project":{"name":"{{input.x}}"},"x":"secret"},
+        "definition":{"id":"check","name":"test","steps":[
+            {"kind":"approval_gate","id":"review","prompt":"Check {{input.project.name}}?"}
+        ]}});
+        let prompt =
+            |value| process("workflow.prepare", value).unwrap()["steps"][0]["prompt"].clone();
+        assert_eq!(prompt(request.clone()), "Check {{input.x}}?");
+        request["input"]["project.name"] = json!("literal");
+        assert_eq!(prompt(request), "Check literal?");
     }
 
     #[test]
