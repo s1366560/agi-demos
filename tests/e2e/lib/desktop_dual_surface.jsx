@@ -1,5 +1,5 @@
-// Compiled only by the Electron test. All panels are children of the original
-// Desktop document. No additional window or frame is given IPC access.
+// Compiled only for dual-mount tests in Electron or Chrome. All panels are
+// children of the original document with its existing authentication context.
 import { useEffect, useMemo, useState } from 'react';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { useClientModule } from '@/host/useClientModule';
