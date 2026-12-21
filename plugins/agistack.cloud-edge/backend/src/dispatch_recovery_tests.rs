@@ -1,5 +1,6 @@
 use super::*;
 use crate::CLOUD_EDGE_PLUGIN_ID as ID;
+use agistack_runtime::journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalScope};
 use agistack_runtime::{ChannelWsSink, ChannelWsStream, ScopedIdentityPort, ScopedJournalPort};
 use tokio::time::{timeout, Duration};
 
@@ -211,6 +212,119 @@ async fn check(port: Arc<dyn ScopedJournalPort>) {
 async fn one_tunnel_dispatch_across_hosts_and_lost_ack() {
     let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
     check(Arc::new(store.journal())).await;
+}
+
+struct FailDispatchUpdate(agistack_storage_sqlite::SqliteStore);
+
+#[async_trait]
+impl ScopedJournalPort for FailDispatchUpdate {
+    async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
+        self.0.journal().load(scope).await
+    }
+    async fn page(
+        &self,
+        scope: JournalScope,
+        query: JournalQuery,
+    ) -> RuntimeResult<Vec<JournalEntry>> {
+        self.0.journal().page(scope, query).await
+    }
+    async fn due(&self, _: &str, _: i64, _: Option<DueKey>) -> RuntimeResult<Vec<DueKey>> {
+        panic!("dispatch attempted scheduling")
+    }
+    async fn compare_and_append(
+        &self,
+        scope: JournalScope,
+        batch: JournalBatch,
+    ) -> RuntimeResult<bool> {
+        if batch.append.iter().any(|entry| {
+            let body: Value = serde_json::from_str(&entry.body).unwrap();
+            body["task"]["status"] == "dispatched"
+        }) {
+            return Err(RuntimeError::Other("injected post-enqueue failure".into()));
+        }
+        self.0.journal().compare_and_append(scope, batch).await
+    }
+}
+
+#[tokio::test]
+async fn post_enqueue_journal_failure_preserves_the_original_query_binding() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(FailDispatchUpdate(store))).await;
+    let owner = user_principal("tenant", "alice");
+    let (mut tx, mut rx) = tunnel(&host, &owner, "mac").await;
+    let path = "/sessions/work/target";
+    let route = host.routes().match_route(ID, "PUT", path).unwrap();
+    let mut req = http_req(
+        "PUT",
+        path,
+        json!({"mode":"device","device_id":"mac"}),
+        owner.clone(),
+    );
+    req.path_params = route.path_params;
+    assert_eq!((route.handler)(req).await.status, 200);
+    let event = |topic, payload| {
+        agistack_runtime::EventEnvelope::new(topic, "agistack.agent-runtime", &owner, payload)
+    };
+    let send = |message: &str| {
+        event(
+            TOPIC_AGENT_EXECUTION_DISPATCH,
+            json!({
+                "session_id":"work", "operation_id":"original", "message":message
+            }),
+        )
+    };
+    let result = host.events().request_bail(send("once")).await;
+    let Some(WsFrame::Text(text)) = timeout(Duration::from_secs(3), rx.next_frame())
+        .await
+        .unwrap()
+    else {
+        panic!("device did not receive the task");
+    };
+    let frame: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(frame["type"], "task_dispatch");
+    let id = frame["task_id"].as_str().unwrap();
+    let pending = result.unwrap().unwrap();
+    assert_eq!(pending["operation_id"], "original");
+    assert_eq!(pending["reason"], "unknown");
+    assert_eq!(pending["task"]["task_id"], id);
+    assert_eq!(pending["task"]["status"], "queued");
+    assert!(host.events().request_bail(send("conflict")).await.is_err());
+    let replay = host
+        .events()
+        .request_bail(send("once"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay["task"]["task_id"], id);
+    assert!(timeout(Duration::from_millis(100), rx.next_frame())
+        .await
+        .is_err());
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"task_completed","task_id":id,"final_text":"done"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"heartbeat","device_id":"mac","active_tasks":0,"ts_ms":1}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let next = timeout(Duration::from_secs(3), rx.next_frame())
+        .await
+        .unwrap();
+    assert!(matches!(next, Some(WsFrame::Text(s)) if s.contains("heartbeat_ack")));
+    let query = event(
+        TOPIC_AGENT_EXECUTION_CONTROL,
+        json!({
+            "action":"query_operation","session_id":"work","operation_id":"original",
+            "task_id":id,"include_final_text":true
+        }),
+    );
+    let reply = host.events().request_bail(query).await.unwrap().unwrap();
+    assert_eq!(reply["task"]["task_id"], id);
+    assert_eq!(reply["reason"], "completed");
+    assert_eq!(reply["final_text"], "done");
+    host.dispose().await;
 }
 
 #[tokio::test]

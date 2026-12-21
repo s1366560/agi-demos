@@ -219,6 +219,16 @@ impl TaskDispatcher {
         })
         .await
         .map(|(task, _)| task)
+        .or_else(|err| {
+            if !enqueued {
+                return Err(err);
+            }
+            // The reservation is durable and the device may already be running.
+            // Preserve its query key without claiming delivery or sending again.
+            journal.check(&principal.tenant_id, &principal.user_id)?;
+            tracing::warn!("could not persist device dispatch status");
+            Ok(saved)
+        })
     }
 
     /// Read the owner revision *before* the task. On a competing update,
