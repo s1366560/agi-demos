@@ -214,7 +214,11 @@ export function ComposerDock({
     let cancelled = false;
     void listSkills(activeSessionId,selection)
       .then((list) => {
-        if (!cancelled) setSkills(list.filter((s) => s.enabled));
+        if (!cancelled) {
+          setSkills(
+            list.filter((s) => s.enabled && (s.invocation?.user_invocable ?? true)),
+          );
+        }
       })
       .catch(() => {
         if (!cancelled) setSkills([]);
@@ -296,6 +300,9 @@ export function ComposerDock({
               section: 'skills',
               label: `/${s.name}`,
               description: s.description,
+              shortcut: s.invocation && !s.invocation.model_invocable
+                ? t('composer.skill.userOnly')
+                : undefined,
               icon: 'skill',
               value: `/${s.name} `,
             }))

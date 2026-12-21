@@ -13,13 +13,15 @@ use agistack_tools_builtin::BuiltinToolsHost;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+mod skills_discover;
+
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (workspace, sandbox_mode) = parse_cli_args();
     let project_id = std::env::var("AGISTACK_PROJECT_ID").unwrap_or_else(|_| "sandbox".to_string());
-    let host = BuiltinToolsHost::new(workspace, project_id).with_sandbox_mode(sandbox_mode);
+    let host = BuiltinToolsHost::new(workspace.clone(), project_id).with_sandbox_mode(sandbox_mode);
 
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -42,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
 
-        let response = handle_rpc(&host, req_id, method, params).await;
+        let response = handle_rpc(&host, &workspace, req_id, method, params).await;
         let out = serde_json::to_string(&response)?;
         stdout.write_all(out.as_bytes()).await?;
         stdout.write_all(b"\n").await?;
@@ -74,17 +76,48 @@ fn parse_cli_args() -> (PathBuf, SandboxMode) {
     (workspace, sandbox_mode)
 }
 
-async fn handle_rpc(host: &BuiltinToolsHost, id: Value, method: &str, params: Value) -> Value {
+async fn handle_rpc(
+    host: &BuiltinToolsHost,
+    workspace: &std::path::Path,
+    id: Value,
+    method: &str,
+    params: Value,
+) -> Value {
     match method {
         "initialize" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": false }, "skills": { "discover": true } },
                 "serverInfo": { "name": "agistack-execd", "version": env!("CARGO_PKG_VERSION") }
             }
         }),
+        "skills/discover" => {
+            let parsed: skills_discover::DiscoverSkillsParams =
+                serde_json::from_value(params).unwrap_or_default();
+            let result = skills_discover::discover_skills_batched(workspace, &parsed);
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result,
+            })
+        }
+        "skills/load" => match serde_json::from_value::<skills_discover::LoadSkillParams>(params) {
+            Ok(parsed) => match skills_discover::load_remote_skill(workspace, &parsed) {
+                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                Err(err) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": err }
+                }),
+            },
+            Err(err) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32602, "message": format!("invalid skills/load params: {err}") }
+            }),
+        },
         "tools/list" => {
             let tools: Vec<Value> = host
                 .tool_definitions()

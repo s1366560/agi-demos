@@ -147,10 +147,14 @@ export function buildCommandItems(opts: {
 export function filterTriggerItems(items: readonly TriggerItem[], query: string): TriggerItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...items];
-  return items.filter(
-    (item) =>
+  return items.filter((item) => {
+    if (item.section === 'skills') {
+      return item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q);
+    }
+    return (
       item.label.toLowerCase().includes(q) ||
       item.value.toLowerCase().includes(q) ||
-      (item.shortcut?.toLowerCase().includes(q) ?? false),
-  );
+      (item.shortcut?.toLowerCase().includes(q) ?? false)
+    );
+  });
 }

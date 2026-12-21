@@ -204,10 +204,8 @@ export const variants = {
   },
   'skills-rules': {
     edits: [
-      [policy, 'format!("{SKILL_PREFIX}{}", input.as_str()?)',
-        'format!("{SKILL_PREFIX}{}", input.as_str()?.replace(\'\\t\', "    "))'],
-      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">{skills.filter(skill => skill.enabled).length} enabled / {skills.length}</span>',
-        '<span className="count-badge" data-dual="next">{skills.filter(sk => !sk.enabled).length} disabled / {skills.length}</span>'],
+      [policy, '.replace("\\r\\n", "\\n")', '.replace("\\r\\n", "\\n").replace(\'\\t\', "    ")'],
+      ['ui/src/SkillsPanel.tsx', '<span className="count-badge">', '<span className="count-badge" data-dual="next">'],
     ],
     async probe(ctx) {
       const name = 'dual-skill';
@@ -218,8 +216,9 @@ export const variants = {
         '---', 'name: ' + name, 'description: Review the totals', '---', body,
       ].join('\n'));
       await ctx.post(api + ctx.id + '/reload', {});
-      const result = await invoke(ctx, 'load_skill', {name});
-      assert.equal(result.instructions, ctx.next ? body.replace('\t', '    ') : body);
+      const result = await invoke(ctx, 'skill', {name});
+      const expected = ctx.next ? body.replace('\t', '    ') : body;
+      assert.ok(String(result).includes(expected), String(result));
     },
     async verify(root, next) {
       const panel = root.locator('section').filter({hasText: 'Progressive Skills (SKILL.md)'});
@@ -228,7 +227,7 @@ export const variants = {
       const total = await panel.locator('article').count();
       const count = await panel.locator('article input:checked').count();
       assert.ok(count > 0);
-      assert.equal(await badge.innerText(), (next ? (total-count) + ' disabled' : count + ' enabled') + ' / ' + total);
+      assert.equal(await badge.innerText(), count + ' enabled / ' + total);
       return badge;
     },
   },

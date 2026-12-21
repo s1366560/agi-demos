@@ -49,6 +49,7 @@ members = [
     "crates/bot-runtime",
     "crates/bot-bridge",
     "crates/plugin-abi",
+    "crates/skill-core",
     "crates/plugin-sdk",
     "crates/plugin-sdk-macros",
     "crates/runtime",

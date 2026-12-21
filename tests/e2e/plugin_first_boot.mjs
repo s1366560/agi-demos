@@ -14,8 +14,9 @@ const root = '/api/v1/plugins';
 const bootstrap = root + '/bootstrap';
 const tasks = root + '/tasks';
 const core = ['agistack.llm-router','agistack.agent-runtime','agistack.tools-workspace'];
-const cloud = [...core,'agistack.cloud-sandbox','agistack.cloud-edge','agistack.rightbar'];
-const desktop = [...core,'agistack.cloud-edge','agistack.rightbar','agistack.dev-workspace'];
+const headless = [...core,'agistack.skills-rules'];
+const cloud = [...core,'agistack.cloud-sandbox','agistack.cloud-edge','agistack.rightbar','agistack.skills-rules'];
+const desktop = [...core,'agistack.cloud-edge','agistack.rightbar','agistack.dev-workspace','agistack.skills-rules'];
 const agent = '/api/v1/p/agistack.agent-runtime';
 
 async function settled(host, auth) {
@@ -173,7 +174,7 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
         ...(profile==='headless'?['--prompt',message]:[]),
       ],{input,encoding:'utf8',timeout:DEFAULT_TIMEOUT_MS,cwd:workspaceDir,env:{...env,AGISTACK_SEED_PLUGINS_DIR:seeds,AGISTACK_MODELS_DEV_OFFLINE:'1'}});
       assert.equal(result.status,0,result.stderr.slice(-450));
-      assert.deepEqual(diskState(profile).installed_plugins,core);
+      assert.deepEqual(diskState(profile).installed_plugins,headless);
       assert.ok(diskState(profile).completed);
       const frames=result.stdout.trim().split('\n').map(line=>JSON.parse(line));
       const output=profile==='acp'?frames.find(f=>f.id===2)?.result?.text:frames.at(-1).final_text;

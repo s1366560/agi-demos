@@ -80,9 +80,7 @@ pub fn drain_agent_inbox_to_session(
             };
             let source = match lane {
                 InboxLane::FollowUp | InboxLane::Steer => MessageSource::User,
-                InboxLane::Inject => MessageSource::Injected {
-                    producer: "agent_inbox".into(),
-                },
+                InboxLane::Inject => MessageSource::injected("agent_inbox"),
             };
             enqueue_session_input(
                 session,

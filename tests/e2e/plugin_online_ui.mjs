@@ -21,7 +21,7 @@ async function checkBootstrap(t, profile, dataDir, get, releases) {
   assert.deepEqual(Object.keys(state.failed_plugins), []);
   assert.ok(state.completed);
   const expected = [model, agent, 'agistack.tools-workspace', 'agistack.cloud-edge', 'agistack.rightbar',
-    profile === 'desktop' ? 'agistack.dev-workspace' : 'agistack.cloud-sandbox'].sort();
+    'agistack.skills-rules', profile === 'desktop' ? 'agistack.dev-workspace' : 'agistack.cloud-sandbox'].sort();
   assert.deepEqual([...state.requested_plugins].sort(), expected);
   assert.deepEqual([...state.installed_plugins].sort(), expected);
   const { plugins } = await get('/api/v1/plugins');

@@ -236,9 +236,7 @@ pub(super) fn advice(
         SessionEventPayload::UserMessage {
             message_id: format!("supervisor-{}-{step}", options.turn),
             content: vec![ContentBlock::Text { text }],
-            source: MessageSource::Injected {
-                producer: "runtime-supervisor".into(),
-            },
+            source: MessageSource::injected("runtime-supervisor"),
         },
         now,
         Some(SurfaceOp::Append),

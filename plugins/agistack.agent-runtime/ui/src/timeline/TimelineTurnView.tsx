@@ -28,6 +28,7 @@ import {
   UserAttachments,
 } from './MessagePrimitives';
 import { extractPartialField } from './partialJson';
+import { SkillContextRow, UserInvokedSkillChips } from './SkillTimelineViews';
 import { DisclosureRow, SpecializedToolRow } from './ToolViews';
 import { TurnReviewFocus, useReviewFocus, type ReviewTarget } from './reviewFocus';
 import { TurnErrorNotice } from './TurnErrorNotice';
@@ -233,6 +234,9 @@ function ContextRow({
   item: TimelineContextItem;
   onOpenFile?: (path: string, line?: number) => void;
 }): React.JSX.Element {
+  if (item.producer === 'skill-catalog' || item.producer === 'skill-invocation') {
+    return <SkillContextRow item={item} onOpenFile={onOpenFile} />;
+  }
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const preview = item.text.replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -658,6 +662,7 @@ function TimelineTurnViewImpl({
           {u.text && (
             <article className="message-card user">
               <MarkdownBody text={u.text} onOpenFile={onOpenFile} />
+              <UserInvokedSkillChips skills={u.invokedSkills} />
             </article>
           )}
           <MessageIconActions

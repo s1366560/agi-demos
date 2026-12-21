@@ -279,12 +279,10 @@ impl HarnessRuntime {
             ),
         };
 
-        let source = MessageSource::Injected {
-            producer: format!(
-                "hitl_resolution|{}|{}|{}",
-                decision_tag, pending.call_id, pending.tool_name
-            ),
-        };
+        let source = MessageSource::injected(format!(
+            "hitl_resolution|{}|{}|{}",
+            decision_tag, pending.call_id, pending.tool_name
+        ));
         self.execute_turn_with_post_unlock_drain(
             TurnInput {
                 session_id,
@@ -560,7 +558,7 @@ impl HarnessRuntime {
         }
         let is_hitl_resolution = matches!(
             &req.source,
-            MessageSource::Injected { producer } if producer.starts_with("hitl_resolution|")
+            MessageSource::Injected { producer, .. } if producer.starts_with("hitl_resolution|")
         );
         if req.resume.is_some() {
             if !self.approvals.allows_resume(session_id) {

@@ -283,6 +283,16 @@ export const en = {
   'timeline.network.diagnostic': 'Diagnostic ID',
   'timeline.network.retry': 'Retry',
   'timeline.confirmRetry': 'This turn already called tools. Retrying may repeat changes. Retry anyway?',
+  'timeline.skill.loading': 'Loading skill',
+  'timeline.skill.loaded': 'Loaded skill',
+  'timeline.skill.failed': 'Skill load failed',
+  'timeline.skill.baseDir': 'Resource base',
+  'timeline.skill.catalogInitial': 'Available skills ({count})',
+  'timeline.skill.catalogUpdated': 'Skills updated ({count})',
+  'timeline.skill.catalogCleared': 'No skills available',
+  'timeline.skill.catalogIncomplete': 'Some skill sources could not be checked',
+  'timeline.skill.invokedBadge': 'Invoked /{name}',
+  'composer.skill.userOnly': 'User only',
 } as const;
 
 export type I18nKey = keyof typeof en;
@@ -564,4 +574,14 @@ export const zhCN: Record<I18nKey, string> = {
   'timeline.network.diagnostic': '诊断编号',
   'timeline.network.retry': '重试',
   'timeline.confirmRetry': '本轮已调用工具，重试可能重复执行此前的操作。仍要重试吗？',
+  'timeline.skill.loading': '正在加载技能',
+  'timeline.skill.loaded': '已加载技能',
+  'timeline.skill.failed': '技能加载失败',
+  'timeline.skill.baseDir': '资源基址',
+  'timeline.skill.catalogInitial': '可用技能 ({count})',
+  'timeline.skill.catalogUpdated': '技能目录已更新 ({count})',
+  'timeline.skill.catalogCleared': '当前无可用技能',
+  'timeline.skill.catalogIncomplete': '部分技能来源暂时不可用',
+  'timeline.skill.invokedBadge': '已调用 /{name}',
+  'composer.skill.userOnly': '仅手动触发',
 };

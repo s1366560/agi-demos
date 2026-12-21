@@ -18,11 +18,11 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
   const files=[
     ['dev-workspace','TerminalWorkspacesPanel',"{t('rightbar.tab.terminal')}"],
     ['mcp','McpSettingsPanel','            MCP Servers'],
-    ['skills-rules','SkillsPanel','Progressive Skills (SKILL.md)'],
+    ['skills-rules','locale.ts','Progressive Skills (SKILL.md)'],
   ];
   const feeds=files.map(([name,file,before])=>({
     id:'agistack.'+name,
-    packages:release(kit,name,[['ui/src/'+file+'.tsx',before,before+' generation-two-'+name],
+    packages:release(kit,name,[['ui/src/'+(file.includes('.') ? file : file+'.tsx'),before,before+' generation-two-'+name],
       ...(name==='dev-workspace' ? [['backend/src/policy.rs','DEFAULT_COLS: u16 = 100','DEFAULT_COLS: u16 = 132']] : [])]),
   }));
   const host=await startHost({...kit.options,extraArgs:['--web-dist',web]});

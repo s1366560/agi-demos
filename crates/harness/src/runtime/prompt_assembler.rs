@@ -49,7 +49,7 @@ impl SystemPromptAssembler {
                 continue;
             };
             if let SessionEventPayload::UserMessage {
-                source: MessageSource::Injected { producer },
+                source: MessageSource::Injected { producer, .. },
                 content,
                 ..
             } = &ev.payload
@@ -102,9 +102,7 @@ impl SystemPromptAssembler {
             SessionEventPayload::UserMessage {
                 message_id: format!("reminder-{}", Uuid::new_v4()),
                 content: vec![ContentBlock::Text { text: rendered }],
-                source: MessageSource::Injected {
-                    producer: RUNTIME_REMINDER_PRODUCER.into(),
-                },
+                source: MessageSource::injected(RUNTIME_REMINDER_PRODUCER),
             },
             chrono::Utc::now().timestamp_millis().max(0) as u64,
             Some(SurfaceOp::Append),

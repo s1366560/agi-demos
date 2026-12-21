@@ -23,6 +23,7 @@ import {
   formatByteSize,
   scanTopLevelPartialStrings,
 } from './partialJson';
+import { SkillToolRow } from './SkillTimelineViews';
 import {
   DiffBlockBody,
   GenericToolBody,
@@ -476,38 +477,41 @@ export function SpecializedToolRow({
     return <GenericToolBody tool={tool} />;
   };
 
-  const defaultRow = (
-    <div className="tool-item-wrap" ref={row} data-review-target={token ? true : undefined}>
-      <DisclosureRow
-        icon={pickToolIcon(tool)}
-        title={view?.title && !filePath ? view.title : tool.name}
-        summary={summaryNode}
-        trailing={trailingNode}
-        running={isRunning}
-        failed={isFailed && !tool.unknownOutcome}
-        awaiting={isAwaitingHuman}
-        expandable={!isPreparing}
-        open={!isPreparing && expanded}
-        onToggle={() => setExpanded((v) => !v)}
-        testId={`timeline-tool-${tool.callId}`}
-        ariaLabel={`${t('timeline.inspectRaw')} ${tool.name}`}
-      >
-        <div className="disclosure-indent-body">{renderExpandedBody()}</div>
-      </DisclosureRow>
+  const defaultRow =
+    tool.name === 'skill' ? (
+      <SkillToolRow tool={tool} onOpenFile={onOpenFile} />
+    ) : (
+      <div className="tool-item-wrap" ref={row} data-review-target={token ? true : undefined}>
+        <DisclosureRow
+          icon={pickToolIcon(tool)}
+          title={view?.title && !filePath ? view.title : tool.name}
+          summary={summaryNode}
+          trailing={trailingNode}
+          running={isRunning}
+          failed={isFailed && !tool.unknownOutcome}
+          awaiting={isAwaitingHuman}
+          expandable={!isPreparing}
+          open={!isPreparing && expanded}
+          onToggle={() => setExpanded((v) => !v)}
+          testId={`timeline-tool-${tool.callId}`}
+          ariaLabel={`${t('timeline.inspectRaw')} ${tool.name}`}
+        >
+          <div className="disclosure-indent-body">{renderExpandedBody()}</div>
+        </DisclosureRow>
 
-      {activeSubCall && (
-        <div className="current-subcall-row" aria-hidden="true">
-          <span className="current-subcall-dot" />
-          <TextShimmer active className="mono">
-            {activeSubCall.name}
-            {extractPartialField(activeSubCall.rawArguments)
-              ? ` · ${extractPartialField(activeSubCall.rawArguments)}`
-              : ''}
-          </TextShimmer>
-        </div>
-      )}
-    </div>
-  );
+        {activeSubCall && (
+          <div className="current-subcall-row" aria-hidden="true">
+            <span className="current-subcall-dot" />
+            <TextShimmer active className="mono">
+              {activeSubCall.name}
+              {extractPartialField(activeSubCall.rawArguments)
+                ? ` · ${extractPartialField(activeSubCall.rawArguments)}`
+                : ''}
+            </TextShimmer>
+          </div>
+        )}
+      </div>
+    );
 
   return (
     <SlotHost

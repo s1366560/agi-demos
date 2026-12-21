@@ -149,7 +149,7 @@ async fn handle(
         }
         if let Some(input) = inserted.iter().find(|i| i.message_id.starts_with(&prefix)) {
             if input.message_id != key
-                || !matches!(&input.source, MessageSource::Injected {producer} if producer=="private-delegation")
+                || !matches!(&input.source, MessageSource::Injected {producer, ..} if producer=="private-delegation")
                 || !matches!(input.content.as_slice(), [ContentBlock::Text{text}] if hash(text)==digest)
             {
                 return Ok(reply("rejected", None));

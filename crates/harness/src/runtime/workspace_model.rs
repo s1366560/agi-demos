@@ -47,7 +47,7 @@ impl WorkspaceModel {
                 matches!(
                     session.event(*seq).map(|event| &event.payload),
                     Some(SessionEventPayload::UserMessage {
-                        source: MessageSource::Injected { producer }, ..
+                        source: MessageSource::Injected { producer, .. }, ..
                     }) if producer == RUNTIME_REMINDER_PRODUCER
                 )
             })
@@ -80,14 +80,18 @@ impl WorkspaceModel {
                     strip_legacy_rules(text);
                 } else if self.legacy_reminders.contains(&message.seq) {
                     // Only change previously injected reminders, never user-authored content.
-                    const SKILLS: &str =
-                        "Available Skills (call `load_skill` to read full instructions when relevant):";
-                    if let Some((prefix, tail)) = text.split_once(SKILLS) {
-                        let suffix = tail
-                            .split_once("\n\n")
-                            .map(|(_, section)| section)
-                            .unwrap_or("</system-reminder>");
-                        *text = format!("{prefix}{suffix}");
+                    const LEGACY_SKILLS: [&str; 2] = [
+                        "Available Skills (call `load_skill` to read full instructions when relevant):",
+                        "Available Skills (call `skill` to read full instructions when relevant):",
+                    ];
+                    for marker in LEGACY_SKILLS {
+                        if let Some((prefix, tail)) = text.split_once(marker) {
+                            let suffix = tail
+                                .split_once("\n\n")
+                                .map(|(_, section)| section)
+                                .unwrap_or("</system-reminder>");
+                            *text = format!("{prefix}{suffix}");
+                        }
                     }
                 }
             }

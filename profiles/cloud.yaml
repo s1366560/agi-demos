@@ -8,6 +8,7 @@ default_plugins:
   - agistack.cloud-sandbox
   - agistack.cloud-edge
   - agistack.rightbar
+  - agistack.skills-rules
 host:
   bind: "0.0.0.0:8000"
   cors_origins:

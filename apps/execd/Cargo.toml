@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 agistack-core = { path = "../../crates/core" }
+agistack-skill-core = { path = "../../crates/skill-core" }
 agistack-tools-builtin = { path = "../../crates/tools-builtin" }
 serde.workspace = true
 serde_json.workspace = true

@@ -19,7 +19,7 @@ pub use summarizers::{
     PrefixReusingLlmSummarizer,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -50,6 +50,7 @@ pub struct CompactionPolicy {
     pub target_tokens: u64,
     pub protect_recent_nodes: usize,
     pub stage1_inline_bytes: usize,
+    pub tool_inline_byte_overrides: BTreeMap<String, usize>,
 }
 
 impl Default for CompactionPolicy {
@@ -60,14 +61,15 @@ impl Default for CompactionPolicy {
             target_tokens: 64_000,
             protect_recent_nodes: 4,
             stage1_inline_bytes: 1024,
+            tool_inline_byte_overrides: BTreeMap::new(),
         }
     }
 }
 
 impl CompactionPolicy {
     /// Derive a dynamic policy scaled to `context_limit` (~75% pressure, ~50% target),
-    /// preserving `protect_recent_nodes` and `stage1_inline_bytes`. A `0` limit preserves
-    /// `self` unchanged so unknown models retain their configured fallback.
+    /// preserving `protect_recent_nodes`, `stage1_inline_bytes`, and `tool_inline_byte_overrides`.
+    /// A `0` limit preserves `self` unchanged so unknown models retain their configured fallback.
     pub fn with_context_limit(&self, context_limit: u64) -> Self {
         if context_limit == 0 {
             return self.clone();
@@ -84,11 +86,25 @@ impl CompactionPolicy {
             target_tokens,
             protect_recent_nodes: self.protect_recent_nodes,
             stage1_inline_bytes: self.stage1_inline_bytes,
+            tool_inline_byte_overrides: self.tool_inline_byte_overrides.clone(),
         }
     }
 
     pub fn from_context_limit(context_limit: u64) -> Self {
         Self::default().with_context_limit(context_limit)
+    }
+
+    pub fn with_tool_inline_limit(mut self, tool_name: impl Into<String>, bytes: usize) -> Self {
+        self.tool_inline_byte_overrides
+            .insert(tool_name.into(), bytes);
+        self
+    }
+
+    pub fn inline_bytes_for_tool(&self, tool_name: Option<&str>) -> usize {
+        tool_name
+            .and_then(|name| self.tool_inline_byte_overrides.get(name))
+            .copied()
+            .unwrap_or(self.stage1_inline_bytes)
     }
 }
 
@@ -329,6 +345,16 @@ impl CompactionSeam {
         let mut spilled_tool_results = 0usize;
         let mut offloaded_images = 0usize;
 
+        let call_names: BTreeMap<String, String> = session
+            .events()
+            .iter()
+            .filter_map(|ev| match &ev.payload {
+                SessionEventPayload::AssistantMessage { tool_calls, .. } => Some(tool_calls),
+                _ => None,
+            })
+            .flat_map(|calls| calls.iter().map(|c| (c.call_id.clone(), c.name.clone())))
+            .collect();
+
         for &seq in candidates {
             if !visited.insert(seq) {
                 continue;
@@ -339,16 +365,17 @@ impl CompactionSeam {
             let mut active_seq = seq;
 
             if let Some(spills) = &self.spills {
-                if let SessionEventPayload::ToolResult { content, .. } = &event.payload {
+                if let SessionEventPayload::ToolResult {
+                    call_id, content, ..
+                } = &event.payload
+                {
+                    let inline_limit =
+                        policy.inline_bytes_for_tool(call_names.get(call_id).map(String::as_str));
                     let oversized_blocks: Vec<usize> = content
                         .iter()
                         .enumerate()
                         .filter_map(|(idx, block)| match block {
-                            ContentBlock::Text { text }
-                                if text.len() > policy.stage1_inline_bytes =>
-                            {
-                                Some(idx)
-                            }
+                            ContentBlock::Text { text } if text.len() > inline_limit => Some(idx),
                             _ => None,
                         })
                         .collect();
@@ -361,7 +388,7 @@ impl CompactionSeam {
                             ToolResultBlocksSpillRequest {
                                 target_seq: active_seq,
                                 text_blocks: &oversized_blocks,
-                                inline_bytes: policy.stage1_inline_bytes,
+                                inline_bytes: inline_limit,
                                 timestamp_ms,
                                 generation_digest: &self.generation_digest,
                             },

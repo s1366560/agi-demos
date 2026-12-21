@@ -221,6 +221,7 @@ impl HarnessRuntime {
     /// Attach the Host's [`HostEventBus`] for dynamic per-step tool discovery,
     /// `tools.pipeline` guards, `prompt.assemble` sections, and `agent.pre_step` admission.
     pub fn with_event_bus(mut self, bus: HostEventBus) -> Self {
+        self.fs_observations.set_event_bus(bus.clone());
         let mut next = ToolExecutionPipeline::new(SpillPolicyConfig::default());
         attach_guardrails(
             &mut next,

@@ -39,14 +39,12 @@ pub(super) fn notice(
         content: vec![ContentBlock::Text {
             text: ev.tool_result().to_string(),
         }],
-        source: MessageSource::Injected {
-            producer: PRODUCER.into(),
-        },
+        source: MessageSource::injected(PRODUCER),
     })
 }
 
 pub(super) fn parse(input: &QueuedInput, parent: &str) -> Option<SubagentRecordSummary> {
-    if !matches!(&input.source,MessageSource::Injected{producer} if producer==PRODUCER) {
+    if !matches!(&input.source, MessageSource::Injected { producer, .. } if producer == PRODUCER) {
         return None;
     }
     let record: SubagentRecordSummary =

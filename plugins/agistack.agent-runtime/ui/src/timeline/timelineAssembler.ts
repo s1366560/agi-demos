@@ -264,12 +264,29 @@ export function applyTimelineEvent(
 
         if (sourceKind === 'injected') {
           const turn = ensureTurn(state, evTurn, ev.seq, ev.timestamp_ms);
+          const producer = typeof source?.producer === 'string' ? source.producer : 'system';
+          const form = typeof source?.form === 'string' ? source.form : undefined;
+          const metadata =
+            source?.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
+              ? (source.metadata as Record<string, unknown>)
+              : null;
+          if (producer === 'skill-invocation' && typeof metadata?.name === 'string' && metadata.name) {
+            const latestUser = turn.userMessages[turn.userMessages.length - 1];
+            if (latestUser) {
+              if (!latestUser.invokedSkills) latestUser.invokedSkills = [];
+              if (!latestUser.invokedSkills.includes(metadata.name)) {
+                latestUser.invokedSkills.push(metadata.name);
+              }
+            }
+          }
           if (text) {
             const group = ensureProcessGroup(turn, ev.seq);
             const ctxItem: TimelineContextItem = {
               id: `ctx-${ev.seq}`,
               seq: ev.seq,
-              producer: typeof source?.producer === 'string' ? source.producer : 'system',
+              producer,
+              form,
+              metadata,
               text,
             };
             group.contexts.push(ctxItem);

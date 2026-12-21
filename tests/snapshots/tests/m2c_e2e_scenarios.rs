@@ -176,6 +176,7 @@ async fn m2c_02_surface_prompt_reminder_dedups_across_restart_and_reemits_after_
                     target_tokens: 50_000,
                     protect_recent_nodes: 2,
                     stage1_inline_bytes: 8_192,
+                    ..CompactionPolicy::default()
                 },
                 ..HarnessConfig::default()
             },
@@ -198,6 +199,7 @@ async fn m2c_02_surface_prompt_reminder_dedups_across_restart_and_reemits_after_
                     target_tokens: 50_000,
                     protect_recent_nodes: 2,
                     stage1_inline_bytes: 8_192,
+                    ..CompactionPolicy::default()
                 },
                 ..HarnessConfig::default()
             },
@@ -213,7 +215,7 @@ async fn m2c_02_surface_prompt_reminder_dedups_across_restart_and_reemits_after_
                 matches!(
                     &e.payload,
                     SessionEventPayload::UserMessage {
-                        source: MessageSource::Injected { producer },
+                        source: MessageSource::Injected { producer, .. },
                         ..
                     } if producer == "runtime_reminder"
                 )
@@ -238,6 +240,7 @@ async fn m2c_02_surface_prompt_reminder_dedups_across_restart_and_reemits_after_
                     target_tokens: 200,
                     protect_recent_nodes: 2,
                     stage1_inline_bytes: 8_192,
+                    ..CompactionPolicy::default()
                 },
                 ..HarnessConfig::default()
             },
@@ -261,7 +264,7 @@ async fn m2c_02_surface_prompt_reminder_dedups_across_restart_and_reemits_after_
                 matches!(
                     &e.payload,
                     SessionEventPayload::UserMessage {
-                        source: MessageSource::Injected { producer },
+                        source: MessageSource::Injected { producer, .. },
                         ..
                     } if producer == "runtime_reminder"
                 )

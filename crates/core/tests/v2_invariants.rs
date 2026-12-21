@@ -230,7 +230,7 @@ fn doom_loop_supervisor_receives_real_transcript_and_recovers_orphaned_tool_call
         .collect();
     assert_eq!(decisions, ["corrected", "paused"]);
     assert_eq!(session.iter_events().filter(|event| matches!(&event.payload,
-      SessionEventPayload::UserMessage{source: MessageSource::Injected {producer}, ..} if producer == "runtime-supervisor")).count(), 1);
+      SessionEventPayload::UserMessage{source: MessageSource::Injected {producer, ..}, ..} if producer == "runtime-supervisor")).count(), 1);
     assert_eq!(session.iter_events().filter(|event| matches!(&event.payload,
       SessionEventPayload::ToolResult{error:Some(e), ..} if e.code=="TOOL_BATCH_SKIPPED" && !e.outcome_unknown())).count(), 6);
     // Supervisor MUST receive non-empty real transcript!

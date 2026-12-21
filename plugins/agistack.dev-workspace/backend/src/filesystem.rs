@@ -334,15 +334,46 @@ pub fn read_workspace_file_content_in_roots(
 
 pub fn inspect_workspace_metadata(dir: &Path) -> WorkspaceMetadataDto {
     let git_branch = read_git_branch(dir);
-    let mut skills_count = 0usize;
-    let skills_dir = dir.join(".agents").join("skills");
-    if let Ok(rd) = fs::read_dir(&skills_dir) {
+    let mut skill_names = std::collections::BTreeSet::new();
+    for rel in [
+        [".agistack", "skills"],
+        [".dsh", "skills"],
+        [".agents", "skills"],
+    ] {
+        let skills_dir = dir.join(rel[0]).join(rel[1]);
+        if skills_dir.is_symlink() {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&skills_dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
-            if entry.path().join("SKILL.md").is_file() {
-                skills_count += 1;
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                let skill_md = path.join("SKILL.md");
+                if skill_md.is_file() && !skill_md.is_symlink() {
+                    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                        skill_names.insert(name.to_string());
+                    }
+                }
+            } else if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+            {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !stem.eq_ignore_ascii_case("readme") && !stem.eq_ignore_ascii_case("skill") {
+                        skill_names.insert(stem.to_string());
+                    }
+                }
             }
         }
     }
+    let skills_count = skill_names.len();
 
     let mut rules_count = 0usize;
     for rule_name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {

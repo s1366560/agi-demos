@@ -75,6 +75,8 @@ export interface TimelineContextItem {
   id: string;
   seq: number;
   producer: string;
+  form?: string;
+  metadata?: Record<string, unknown> | null;
   text: string;
 }
 
@@ -102,6 +104,7 @@ export interface TimelineUserMessage {
   timestampMs: number;
   pending?: boolean;
   pendingId?: string;
+  invokedSkills?: string[];
 }
 
 export interface TimelineTurnTrigger {

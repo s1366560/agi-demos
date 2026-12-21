@@ -74,8 +74,14 @@ impl From<&MessageSource> for MessageSourceDto {
     fn from(s: &MessageSource) -> Self {
         match s {
             MessageSource::User => Self::User,
-            MessageSource::Injected { producer } => Self::Injected {
+            MessageSource::Injected {
+                producer,
+                form,
+                metadata,
+            } => Self::Injected {
                 producer: producer.clone(),
+                form: form.clone(),
+                metadata: metadata.clone(),
             },
             MessageSource::CompactionCheckpoint { compaction_id } => Self::CompactionCheckpoint {
                 compaction_id: compaction_id.clone(),
