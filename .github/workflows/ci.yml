@@ -14,7 +14,7 @@ env:
 
 jobs:
   rust:
-    name: Rust Workspace, Wasm32 & Benchmarks
+    name: Rust Workspace & Wasm32
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,15 +55,8 @@ jobs:
             exit 1
           fi
 
-      - name: Run compiled latency and RSS benchmarks
-        run: make bench
-
-  signed-packages:
-    name: Signed packages and isolated runtime profiles (${{ matrix.suite }})
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [catalog, tools, sessions, automation]
+  bench:
+    name: Compiled latency and RSS benchmarks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +64,46 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Run compiled latency and RSS benchmarks
+        run: make bench
+
+  # Keep the original required check names. A skipped dependency must not pass.
+  rust-check:
+    name: Rust Workspace, Wasm32 & Benchmarks
+    needs: [rust, bench]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.rust.result }}" = success && test "${{ needs.bench.result }}" = success
+
+  tools-rust:
+    name: Tools native tests with offline Wasm guests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: make test-plugin-tools-rust
+
+  signed-packages:
+    name: Signed packages and isolated runtime profiles (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [catalog, sessions, automation]
+    runs-on: ubuntu-latest
+    env:
+      SUITE: ${{ matrix.suite }}
+    steps: &signed-steps
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: signed-packages
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -78,18 +111,36 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Install JS and language server dependencies
+      - name: Install JS workspace dependencies
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
+      - name: Install clangd for workspace definition lookups
+        if: env.SUITE == 'tools-e2e'
         run: |
-          pnpm install --frozen-lockfile
           test -x /usr/bin/clangd || (sudo apt-get update && sudo apt-get install -y clangd)
+          test -x /usr/bin/clangd
       - name: Build, sign and exercise local packages
         env:
           # The unoptimized host compiles each guest during inspection and mount.
           AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
           AGISTACK_E2E_TIMEOUT_MS: "120000"
-        run: make test-plugin-${{ matrix.suite }}
+        run: make "test-plugin-$SUITE"
+
+  tools-e2e:
+    name: Signed tools E2E
+    runs-on: ubuntu-latest
+    env:
+      SUITE: tools-e2e
+    steps: *signed-steps
+
+  tools-check:
+    name: Signed packages and isolated runtime profiles (tools)
+    needs: [tools-rust, tools-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.tools-rust.result }}" = success && test "${{ needs.tools-e2e.result }}" = success
 
   frontend:
     name: Web SPA & Electron Shell
@@ -104,6 +155,9 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Check architectural constraints
+        run: make check-arch
+
       - name: Install JS workspace dependencies
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
@@ -115,12 +169,5 @@ jobs:
       - name: Test Web, plugin packages and import boundaries
         run: make test-web
 
-      - name: Check architectural constraints
-        run: make check-arch
-
       - name: Build web SPA and enforce <500 KB gzipped JS budget
-        run: |
-          pnpm --filter @agistack/web build
-          total_gz=$(gzip -c apps/web/dist/assets/*.js | wc -c)
-          echo "Total gzipped JS bytes: $total_gz"
-          test "$total_gz" -lt 512000
+        run: make ci-web-bundle
