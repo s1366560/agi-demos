@@ -481,6 +481,7 @@ impl PluginManager {
 
         if manifest.runtime.parallel {
             let pending = parallel::Candidate {
+                rollback: options.expected_release.is_some(),
                 manifest,
                 trust,
                 source: source_label,

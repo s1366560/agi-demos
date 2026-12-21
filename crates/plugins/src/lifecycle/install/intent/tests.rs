@@ -95,6 +95,18 @@ impl PluginFactory for Durable {
         Arc::new(self.clone())
     }
 
+    fn legacy_guest_contract(&self, _: &str, version: &str) -> Option<PluginManifestV2> {
+        (version == "0.9.0").then(|| {
+            let mut prior = self.0.clone();
+            prior.version = version.into();
+            prior
+                .permissions
+                .required
+                .retain(|p| p != "storage:journal:self");
+            prior
+        })
+    }
+
     fn retains_policy(&self) -> bool {
         true
     }
