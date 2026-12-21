@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
+pub(crate) use crate::agipkg::sha256 as sha256_hex;
 use crate::market_index::{
     oci::Reference,
     transport::{self, Client, Fetch},
     MAX_PACKAGE,
 };
 use agistack_net_guard::NetGuardPolicy;
-use sha2::{Digest, Sha256};
 
 use crate::manifest::CompatibilityStore;
 use crate::market::{MarketSearchQuery, PluginMarketService};
@@ -261,15 +261,6 @@ fn normalize_expected_sha256(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(stripped)
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
 }
 
 fn split_plugin_spec_version(spec: &str) -> (&str, Option<&str>) {

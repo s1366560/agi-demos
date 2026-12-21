@@ -13,9 +13,9 @@ pub use publishers::{TrustedPublisherEntry, TrustedPublisherStore};
 use std::{collections::BTreeMap, path::Path};
 
 use agistack_runtime::{PluginManifestV2, PluginRuntimeKind, PLUGIN_SCHEMA_VERSION_V2_1};
+use ring::digest;
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 pub(crate) use signature::{
     key_id_from_public, parse_public_key as parse_public_key_b64, read_signature_timestamp,
@@ -42,9 +42,21 @@ fn err(error: impl std::fmt::Display) -> String {
 fn canonical(value: &impl Serialize) -> Result<Vec<u8>, String> {
     serde_jcs::to_vec(value).map_err(err)
 }
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+// Native package tools already use ring for signatures. Use its optimized
+// SHA-256 implementation for large payloads in development builds too.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    digest_hex(digest::digest(&digest::SHA256, bytes))
 }
+
+pub(crate) fn digest_hex(digest: digest::Digest) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    out
+}
+
 fn checksums(files: &Files) -> Vec<u8> {
     let mut table = Vec::new();
     for (name, bytes) in files {

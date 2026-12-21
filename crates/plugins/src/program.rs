@@ -1,8 +1,8 @@
 //! Signed, target-specific stdio programs. Only the CLI looks for build
 //! outputs. Installation never resolves a signed entry via PATH or settings.
 use agistack_runtime::{PluginManifestV2, PluginRuntimeKind};
+use ring::digest;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -153,7 +153,7 @@ pub fn stage_program(source: &Path, stage: &Path, raw: &mut Value) -> Result<(),
         }
         rows.insert(
             platform,
-            json!({"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))}),
+            json!({"bytes":bytes.len(),"sha256":crate::agipkg::sha256(&bytes)}),
         );
     }
     raw["program_variants"] = json!(rows);
@@ -193,7 +193,7 @@ pub(crate) fn validate(
                 return Err("invalid MCP program target".into());
             }
             let size = checked_size(row)?;
-            let mut hash = Sha256::new();
+            let mut hash = digest::Context::new(&digest::SHA256);
             for i in 0..size.div_ceil(CHUNK) {
                 let part = part_path(name, platform, i);
                 let bytes = files.get(&part).ok_or("missing program fragment")?;
@@ -202,7 +202,7 @@ pub(crate) fn validate(
                     return Err("missing or invalid program fragment".into());
                 }
             }
-            if row["sha256"] != format!("{:x}", hash.finalize()) {
+            if row["sha256"] != crate::agipkg::digest_hex(hash.finish()) {
                 return Err("signed MCP program digest mismatch".into());
             }
         }
@@ -235,7 +235,7 @@ pub(crate) fn resolve(root: &Path, raw: &Value) -> Result<Option<Program>, Strin
         .write(true)
         .open(&path)
         .map_err(err)?;
-    let mut hash = Sha256::new();
+    let mut hash = digest::Context::new(&digest::SHA256);
     let base = root.canonicalize().map_err(err)?;
     for i in 0..size.div_ceil(CHUNK) {
         let part = base.join(part_path(name, &platform, i));
@@ -250,7 +250,7 @@ pub(crate) fn resolve(root: &Path, raw: &Value) -> Result<Option<Program>, Strin
         hash.update(&chunk);
         output.write_all(&chunk).map_err(err)?;
     }
-    let sha256 = format!("{:x}", hash.finalize());
+    let sha256 = crate::agipkg::digest_hex(hash.finish());
     if row["sha256"] != sha256 {
         return Err("signed MCP program digest mismatch".into());
     }
