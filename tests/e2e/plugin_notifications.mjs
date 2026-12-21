@@ -343,11 +343,23 @@ for (const native of [false, true])
       await run(review);
       await run(resume);
       await run(async (page, reload) => {
-        const [checked] = await Promise.all([
-          page.waitForResponse((r) => r.url().includes('/operations/pending?view=tool-reviews') && r.ok()),
-          reload(),
-        ]);
-        assert.deepEqual((await checked.json()).items, []);
+        // A scan from the old document can finish during reload. Only read a
+        // response whose request started after the new main frame committed.
+        const scan = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(async () => {
+          const requests = new WeakSet();
+          const track = (request) => {
+            if (request.url().includes('/operations/pending?view=tool-reviews')) requests.add(request);
+          };
+          page.on('request', track);
+          try {
+            const response = await page.waitForResponse((r) => requests.has(r.request()) && r.ok());
+            return await response.json();
+          } finally {
+            page.off('request', track);
+          }
+        });
+        const [checked] = await Promise.all([scan, reload()]);
+        assert.deepEqual(checked.items, []);
         await bell(page).waitFor();
         assert.equal(await bell(page).locator('.host-bell-dot').count(), 0);
       });

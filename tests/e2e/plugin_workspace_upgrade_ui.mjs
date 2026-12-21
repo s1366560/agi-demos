@@ -39,7 +39,8 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
   const browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
     {executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
   try{
-    const context=await browser.newContext({viewport:{width:1540,height:1000}});
+    // The signed generation marker above is in the English Skills dictionary.
+    const context=await browser.newContext({viewport:{width:1540,height:1000},locale:'en-US'});
     // Restrict the disposable Desktop credential to the host's loopback origin.
     const origin=new URL(host.url).origin;
     await context.route('**/*',route=>{
@@ -83,6 +84,19 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
         assert.equal(await page.getByText('generation-two-'+name,{exact:false}).count(),Number(v2));
       }
       await waitUntil(()=>feeds.every(f=>calls.has(tickets.get(f.id))),{label:'requests from each leased provider',timeoutMs:5000});
+
+      // Settings and the MCP resource slot must share the same signed page.
+      const skills='agistack.skills-rules';
+      const lease=tickets.get(skills);
+      await page.getByTestId('nav-host:settings').click();
+      const request=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/p/'+skills+'/skills' && r.ok());
+      await page.getByTestId('settings-cat-section:'+skills).click();
+      const dialog=page.getByTestId('settings-modal');
+      await dialog.getByText('Progressive Skills',{exact:false}).waitFor();
+      assert.equal(await dialog.getByText('generation-two-skills-rules',{exact:false}).count(),Number(v2));
+      assert.equal((await request).request().headers()['x-agistack-ui-lease'],lease);
+      assert.equal(tickets.get(skills),lease);
+      await page.getByTestId('settings-close-btn').click();
     }
     const a=await open();
     await verify(a,false,100);
@@ -97,5 +111,9 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
       assert.equal(a.tickets.get(id),original.get(id));
       assert.notEqual(b.tickets.get(id),original.get(id));
     }
+    await b.page.getByTestId('nav-host:settings').click();
+    await b.page.getByTestId('settings-locale-select').selectOption('zh-CN');
+    await b.page.getByTestId('settings-close-btn').click();
+    await b.page.getByText('渐进式技能 (SKILL.md)',{exact:true}).waitFor();
   }finally{await browser.close();}
 });
