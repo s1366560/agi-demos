@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { waitUntil } from './env.mjs';
-import { findEventsByType } from './scenario_helpers.mjs';
+import { findEventsByType, getEventData } from './scenario_helpers.mjs';
 import { connectRawWs, connectTicketWs } from './ws_client.mjs';
 
 const agent = 'agistack.agent-runtime';
@@ -50,7 +50,9 @@ export function heldTurns({ host, auth, get, mock, sockets, gates }) {
     const body = mock.requests.filter(r => r.body?.messages).at(-1).body;
     assert.equal(body.stream, true);
     assert.equal(body.model, 'mock-gpt-4');
-    assert.ok(JSON.stringify(body.messages.findLast(m => m.role === 'user')).includes(command.message));
+    const inputs = body.messages.filter(m => m.role === 'user');
+    const textOf = content => typeof content === 'string' ? content : content.map(part => part.text).join('');
+    assert.equal(textOf(inputs[0].content), command.message);
     const events = () => get('/api/v1/p/' + agent + '/sessions/' + id + '/events');
     return {
       async pending() {
@@ -62,7 +64,19 @@ export function heldTurns({ host, auth, get, mock, sockets, gates }) {
         await ws.waitForJson(f => projection(f) && f.snapshot.last_turn_end_reason === 'completed', 15000);
         assert.equal(text(), prefix + suffix);
         const rows = await events();
-        assert.equal(findEventsByType(rows, 'user_message').length, 1);
+        // The provider encodes injected context as user messages too. Check
+        // the durable source of each input and its position on the wire.
+        const messages = findEventsByType(rows, 'user_message').map(getEventData);
+        assert.equal(messages[0].source.kind, 'user');
+        assert.equal(messages.length, inputs.length);
+        const allowed = new Set(['skill-catalog', 'runtime_reminder']);
+        for (const [index, message] of messages.entries()) {
+          if (index > 0) {
+            assert.equal(message.source.kind, 'injected');
+            assert.ok(allowed.delete(message.source.producer), 'Unexpected or repeated injected message');
+          }
+          assert.equal(textOf(message.content), textOf(inputs[index].content));
+        }
         assert.equal(findEventsByType(rows, 'turn_end').length, 1);
         const answers = findEventsByType(rows, 'assistant_message');
         assert.equal(answers.length, 1);
