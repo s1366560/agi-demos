@@ -225,6 +225,7 @@ pub(super) async fn connect(
         }
     }
     let device_id = configure(&mut cfg, &req, hash)?;
+    let isolated_chrome = desktop_bridge::configure(host, &req, &mut cfg, hash);
     let manager = Arc::new(McpManager::new());
     let owner = format!("{}:{}", req.plugin_id, req.instance_id);
     let tools = manager
@@ -255,6 +256,7 @@ pub(super) async fn connect(
             manager,
             device_id,
             signed,
+            isolated_chrome,
         },
     )?;
     Ok(tools.len())

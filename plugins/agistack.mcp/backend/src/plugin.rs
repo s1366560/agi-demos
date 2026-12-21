@@ -17,6 +17,7 @@ use agistack_mcp::{McpError, McpManager, McpSecretStore, McpServerConfig, McpTra
 use agistack_mcp_contracts::{
     AddMcpServerRequest, ConnectExecdRequest, McpCapabilitiesDto, McpServerSummaryDto,
 };
+mod desktop_bridge;
 mod dispatch;
 mod pool;
 mod sidecars;

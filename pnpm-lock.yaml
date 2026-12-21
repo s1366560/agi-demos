@@ -11,12 +11,21 @@ importers:
       '@types/node':
         specifier: ^22.15.2
         version: 22.20.7
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       electron:
         specifier: ^35.2.0
         version: 35.7.5
+      playwright-core:
+        specifier: ^1.66.0
+        version: 1.66.0
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
+      ws:
+        specifier: ^8.23.1
+        version: 8.23.1
 
   apps/web:
     dependencies:
@@ -1659,6 +1668,9 @@ packages:
   '@types/responselike@1.0.3':
     resolution: {integrity: sha512-H/+L+UkTV33uf49PH5pCAUBVPNj2nDBXTN+qS1dOwyyg24l3CcicicCA7ca+HMvJBZcFgl5r8e+RR6elsb4Lyw==}
 
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
   '@types/yauzl@2.10.3':
     resolution: {integrity: sha512-oJoftv0LSuaDZE3Le4DbKX+KS9G36NzOeSap90UIK0yMA/NhKJhqlSGtNDORNRaIbQfzjXDrQa0ytJ6mNRGz/Q==}
 
@@ -2878,6 +2890,10 @@ snapshots:
       csstype: 3.2.4
 
   '@types/responselike@1.0.3':
+    dependencies:
+      '@types/node': 22.20.7
+
+  '@types/ws@8.18.2':
     dependencies:
       '@types/node': 22.20.7
 
