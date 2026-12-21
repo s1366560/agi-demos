@@ -315,13 +315,13 @@ impl DynamicEventBusToolStepProvider {
         let mut event_host_arc = None;
         if let Some(bus) = &self.event_bus {
             let skill_state = collect_session_skill_state(session);
-            let eb = EventBusToolHost::discover_for_step(
+            let eb = Box::pin(EventBusToolHost::discover_for_step(
                 &self.session_id,
                 bus.clone(),
                 self.tool_principal.clone(),
                 self.can_spawn_subagents,
                 &skill_state.all_activated_skills,
-            )
+            ))
             .await
             .with_workspace_root(self.effective_workspace_root.clone())
             .with_workspace_snapshot(self.workspace_snapshot.clone())

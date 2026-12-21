@@ -3,13 +3,14 @@
 //!
 //! Strictly a Host identity responsibility: zero business domain logic.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{mint_api_key, verify_api_key_hash, MintedApiKey, TenantRole};
+use crate::auth::TenantRole;
 use crate::secrets::{hash_password, verify_password};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,11 +55,13 @@ pub struct VerifiedApiKey {
     pub user_id: String,
     pub role: TenantRole,
     pub label: String,
+    pub token_kind: String,
+    pub device_id: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct TenantUserStore {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 impl std::fmt::Debug for TenantUserStore {
@@ -114,16 +117,59 @@ impl TenantUserStore {
                  key_prefix TEXT NOT NULL,
                  key_hash TEXT NOT NULL,
                  role TEXT NOT NULL,
-                 created_at_ms INTEGER NOT NULL
+                 created_at_ms INTEGER NOT NULL,
+                 token_kind TEXT NOT NULL DEFAULT 'api_key',
+                 device_id TEXT,
+                 revoked_at_ms INTEGER,
+                 expires_at_ms INTEGER
              );",
         )
         .map_err(|e| format!("init host identity schema: {e}"))?;
+
+        Self::migrate_api_keys_schema(&conn)?;
 
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         let _ = store.ensure_tenant("default", "Default Workspace Tenant");
         Ok(store)
+    }
+
+    fn migrate_api_keys_schema(conn: &Connection) -> Result<(), String> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(host_api_keys)")
+            .map_err(|e| format!("inspect host_api_keys schema: {e}"))?;
+        let existing: HashSet<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("query host_api_keys columns: {e}"))?
+            .flatten()
+            .collect();
+        drop(stmt);
+
+        for (col, ddl) in [
+            (
+                "token_kind",
+                "ALTER TABLE host_api_keys ADD COLUMN token_kind TEXT NOT NULL DEFAULT 'api_key'",
+            ),
+            (
+                "device_id",
+                "ALTER TABLE host_api_keys ADD COLUMN device_id TEXT",
+            ),
+            (
+                "revoked_at_ms",
+                "ALTER TABLE host_api_keys ADD COLUMN revoked_at_ms INTEGER",
+            ),
+            (
+                "expires_at_ms",
+                "ALTER TABLE host_api_keys ADD COLUMN expires_at_ms INTEGER",
+            ),
+        ] {
+            if !existing.contains(col) {
+                conn.execute(ddl, [])
+                    .map_err(|e| format!("migrate host_api_keys column '{col}': {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn ensure_tenant(&self, id: &str, name: &str) -> Result<TenantRecord, String> {
@@ -497,238 +543,24 @@ impl TenantUserStore {
         }
         Ok(out)
     }
-
-    pub fn mint_tenant_api_key(
-        &self,
-        tenant_id: &str,
-        user_id: &str,
-        label: &str,
-        role: TenantRole,
-    ) -> Result<(ApiKeySummary, MintedApiKey), String> {
-        let minted = mint_api_key();
-        let id = format!("key-{}", random_hex_suffix());
-        let now = now_ms();
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
-        conn.execute(
-            "INSERT INTO host_api_keys (id, tenant_id, user_id, label, key_prefix, key_hash, role, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                tenant_id,
-                user_id,
-                label,
-                minted.key_prefix,
-                minted.key_hash,
-                role.as_str(),
-                now
-            ],
-        )
-        .map_err(|e| format!("insert api key: {e}"))?;
-
-        Ok((
-            ApiKeySummary {
-                id,
-                tenant_id: tenant_id.to_string(),
-                user_id: user_id.to_string(),
-                label: label.to_string(),
-                key_prefix: minted.key_prefix.clone(),
-                role,
-                created_at_ms: now,
-            },
-            minted,
-        ))
-    }
-
-    pub fn verify_api_key(&self, raw_key: &str) -> Option<VerifiedApiKey> {
-        let conn = self.conn.lock().ok()?;
-        let mut stmt = conn
-            .prepare("SELECT id, tenant_id, user_id, label, key_hash, role FROM host_api_keys")
-            .ok()?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })
-            .ok()?;
-        for row in rows.flatten() {
-            let (id, tenant_id, user_id, label, hash, role_str) = row;
-            if verify_api_key_hash(raw_key, &hash) {
-                return Some(VerifiedApiKey {
-                    id,
-                    tenant_id,
-                    user_id,
-                    label,
-                    role: TenantRole::parse(&role_str).unwrap_or(TenantRole::Member),
-                });
-            }
-        }
-        None
-    }
-
-    pub fn list_api_keys(&self, tenant_id: &str) -> Result<Vec<ApiKeySummary>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, tenant_id, user_id, label, key_prefix, role, created_at_ms
-                 FROM host_api_keys WHERE tenant_id = ?1 ORDER BY created_at_ms DESC",
-            )
-            .map_err(|e| format!("prepare list_api_keys: {e}"))?;
-        let rows = stmt
-            .query_map(params![tenant_id], |r| {
-                let role_str: String = r.get(5)?;
-                Ok(ApiKeySummary {
-                    id: r.get(0)?,
-                    tenant_id: r.get(1)?,
-                    user_id: r.get(2)?,
-                    label: r.get(3)?,
-                    key_prefix: r.get(4)?,
-                    role: TenantRole::parse(&role_str).unwrap_or(TenantRole::Member),
-                    created_at_ms: r.get(6)?,
-                })
-            })
-            .map_err(|e| format!("query list_api_keys: {e}"))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(|e| format!("read api key row: {e}"))?);
-        }
-        Ok(out)
-    }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
-fn random_hex_suffix() -> String {
+pub(crate) fn random_hex_suffix() -> String {
     let mut bytes = [0u8; 8];
     let _ = getrandom::getrandom(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[path = "tenant_store_keys.rs"]
+mod keys;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manages_tenants_users_memberships_and_api_keys() {
-        let store = TenantUserStore::open_in_memory().unwrap();
-        let tenants = store.list_tenants().unwrap();
-        assert_eq!(tenants.len(), 1);
-        assert_eq!(tenants[0].id, "default");
-
-        let acme = store.ensure_tenant("acme", "Acme Corp").unwrap();
-        assert_eq!(acme.id, "acme");
-
-        let (alice, mem) = store
-            .create_user(
-                "alice@acme.io",
-                "Alice",
-                "s3cret123",
-                "acme",
-                TenantRole::Admin,
-            )
-            .unwrap();
-        assert_eq!(mem.role, TenantRole::Admin);
-
-        let (authed, tid, role) = store
-            .authenticate_user("alice@acme.io", "s3cret123", Some("acme"))
-            .unwrap();
-        assert_eq!(authed.id, alice.id);
-        assert_eq!(tid, "acme");
-        assert_eq!(role, TenantRole::Admin);
-        assert!(store
-            .authenticate_user("alice@acme.io", "wrong", Some("acme"))
-            .is_err());
-
-        let (summary, minted) = store
-            .mint_tenant_api_key("acme", &alice.id, "ci-bot", TenantRole::Member)
-            .unwrap();
-        let verified = store.verify_api_key(&minted.plaintext_once).unwrap();
-        assert_eq!(verified.id, summary.id);
-        assert_eq!(verified.tenant_id, "acme");
-        assert_eq!(verified.role, TenantRole::Member);
-    }
-
-    #[test]
-    fn authenticate_fails_closed_on_empty_store_and_explicit_bootstrap_provisions_once() {
-        let store = TenantUserStore::open_in_memory().unwrap();
-        // Anonymous caller on an empty user table MUST fail closed (never auto-provision Owner).
-        assert!(store
-            .authenticate_user("attacker@evil.test", "pw123456", None)
-            .is_err());
-        assert!(store.list_users().unwrap().is_empty());
-
-        // Explicit operator bootstrap creates initial Owner once and is idempotent thereafter.
-        assert!(store
-            .bootstrap_owner_if_empty("admin@local.test", "Admin", "Str0ngPass!", "default")
-            .unwrap());
-        assert!(!store
-            .bootstrap_owner_if_empty("other@local.test", "Other", "Str0ngPass!", "default")
-            .unwrap());
-        let (_, tid, role) = store
-            .authenticate_user("admin@local.test", "Str0ngPass!", None)
-            .unwrap();
-        assert_eq!(tid, "default");
-        assert_eq!(role, TenantRole::Owner);
-    }
-
-    #[test]
-    fn bootstrap_superadmin_and_api_key_roundtrip() {
-        let store = TenantUserStore::open_in_memory().unwrap();
-        assert!(store
-            .bootstrap_superadmin_if_empty("root@cloud.test", "Root", "Str0ngPass!", "default")
-            .unwrap());
-        assert!(!store
-            .bootstrap_superadmin_if_empty("root2@cloud.test", "Root2", "Str0ngPass!", "default")
-            .unwrap());
-
-        let (user, tid, role) = store
-            .authenticate_user("root@cloud.test", "Str0ngPass!", None)
-            .unwrap();
-        assert_eq!(tid, "default");
-        assert_eq!(role, TenantRole::Superadmin);
-
-        let (_summary, minted) = store
-            .mint_tenant_api_key("default", &user.id, "root-key", TenantRole::Superadmin)
-            .unwrap();
-        let verified = store.verify_api_key(&minted.plaintext_once).unwrap();
-        assert_eq!(verified.role, TenantRole::Superadmin);
-        assert_eq!(verified.tenant_id, "default");
-
-        assert!(store.user_has_superadmin_role(&user.id).unwrap());
-        assert_eq!(
-            store.get_membership_role("default", &user.id).unwrap(),
-            Some(TenantRole::Superadmin)
-        );
-        assert_eq!(store.get_membership_role("acme", &user.id).unwrap(), None);
-
-        // Pure-whitespace passwords must fail closed.
-        assert!(store
-            .create_user(
-                "spaces@cloud.test",
-                "Spaces",
-                "    ",
-                "default",
-                TenantRole::Member
-            )
-            .is_err());
-        assert!(store
-            .create_user(
-                "short@cloud.test",
-                "Short",
-                "  ab  ",
-                "default",
-                TenantRole::Member
-            )
-            .is_err());
-    }
-}
+#[path = "tenant_store_tests.rs"]
+mod tests;

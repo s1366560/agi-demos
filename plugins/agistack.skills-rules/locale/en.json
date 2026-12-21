@@ -3,5 +3,11 @@
     "title": "Skills & Project Rules",
     "description": "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
   },
-  "ui": {}
+  "ui": {
+    "rulesTitle": "Project Rules (AGENTS.md / .agistack/rules)",
+    "rescanWorkspace": "Rescan Workspace",
+    "sectionTitle": "Progressive Skills (SKILL.md)",
+    "enabled": "Enabled",
+    "disabled": "Disabled"
+  }
 }

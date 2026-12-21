@@ -138,7 +138,6 @@ describe('SettingsModal', () => {
     const sections = ['one', 'two'].map(plugin_id => ({ ...sampleSections[0], plugin_id, plugin_name: plugin_id }));
     const read = vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockImplementation(async plugin_id =>
       ({ plugin_id, config: { model: plugin_id }, revision: 2, patchRevision: 5 }));
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const modal = (manage: boolean, items = sections) => <SettingsModal open initialCategory="models"
       principal={null} sections={items} access={{ can_manage_plugins: manage }} onNotify={vi.fn()}
       onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} onClose={vi.fn()} />;
@@ -150,7 +149,9 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByTestId('settings-cat-models'));
     expect(input).toHaveValue('draft');
     fireEvent.click(screen.getByRole('button', { name: 'one' }));
-    expect(confirm).toHaveBeenCalledOnce();
+    const dialog = screen.getByRole('dialog', { name: 'Discard unsaved changes?' });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.getByLabelText('Model')).toHaveValue('draft');
     view.rerender(modal(false));
     expect(screen.getByLabelText('Model')).toBeDisabled();
@@ -171,21 +172,69 @@ describe('SettingsModal', () => {
     const update = vi.spyOn(hostApiClient,'updatePluginConfig').mockResolvedValue({
       plugin_id:item.plugin_id, revision:5, patchRevision:10, config:{ model:'privileged' }, applied:false,
     });
-    const confirm = vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValue(true);
     render(<SettingsModal open principal={null} sections={[]} access={{can_manage_plugins:true}}
       initialTarget={{viewId:'example.off:config',tab:''}} inactiveSection={item} makeSdk={makeSdk}
       onClose={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn()} onNavigateView={vi.fn()} />);
     fireEvent.change(await screen.findByLabelText('Model'), {target:{value:'privileged'}});
     const save = screen.getByRole('button',{name:'Save Settings'});
     fireEvent.click(save);
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog', { name: 'Confirm sensitive setting change' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(update).not.toHaveBeenCalled();
     fireEvent.click(save);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(await screen.findByRole('status')).toHaveTextContent('activated');
     expect(makeSdk).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledWith(item.plugin_id, {
       config:{model:'privileged'}, expected_revision:4, expected_patch_revision:9,
     });
+  });
+
+  it('surfaces workspace category plugins with placement=plugin so tools-workspace and lsp settings are editable', async () => {
+    const workspaceSections: UiAssemblySettingsSectionDto[] = [
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.tools-workspace',
+        plugin_name: 'Workspace & Sandbox Tools',
+        category: 'workspace',
+        placement: 'plugin',
+        schema: { type: 'object', properties: { backend: { type: 'string', title: 'Sandbox Backend' } } },
+        value: { backend: 'local' },
+      },
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.lsp',
+        plugin_name: 'LSP',
+        category: 'workspace',
+        placement: 'plugin',
+        schema: { type: 'object', properties: { language: { type: 'string', title: 'Language ID' } } },
+        value: { language: 'rust' },
+      },
+    ];
+    vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockImplementation(async (plugin_id) => ({
+      plugin_id,
+      config: plugin_id === 'agistack.lsp' ? { language: 'rust' } : { backend: 'local' },
+      revision: 1,
+      patchRevision: 3,
+    }));
+    render(
+      <SettingsModal
+        open
+        principal={null}
+        sections={workspaceSections}
+        access={{ can_manage_plugins: true }}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onRefreshAssembly={vi.fn()}
+        onNavigateView={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('settings-cat-workspace'));
+    expect(await screen.findByTestId('schema-settings-agistack.tools-workspace')).toBeInTheDocument();
+    expect(screen.getByLabelText('Sandbox Backend')).toHaveValue('local');
+    fireEvent.click(screen.getByRole('button', { name: 'LSP' }));
+    expect(await screen.findByTestId('schema-settings-agistack.lsp')).toBeInTheDocument();
+    expect(screen.getByLabelText('Language ID')).toHaveValue('rust');
   });
 
   it('finds plugin fields across languages and focuses the matching setting', async () => {

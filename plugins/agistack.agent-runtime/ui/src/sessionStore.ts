@@ -27,12 +27,25 @@ import {
   type SessionEventsPaginationMeta,
 } from './sessionStreamHelpers';
 
+import {
+  applySessionLru,
+  consumeMatchingPendingInput as consumePendingInput,
+  deriveSessionStatus,
+  insertEventOrdered,
+  MAX_CACHED_SESSIONS,
+  mergeHydratedEvents,
+  touchLruOrder,
+  type SessionRuntimeStatus,
+} from './sessionCache';
+
+export { MAX_CACHED_SESSIONS, mergeHydratedEvents };
 export type {
   ActiveStreamState,
   ActiveStreamToolCall,
   PendingUserInput,
   ResolvingApproval,
   SessionEventsPaginationMeta,
+  SessionRuntimeStatus,
 };
 
 interface PendingStreamBatch {
@@ -62,78 +75,31 @@ export function getSessionStoreResetEpoch(): number {
   return storeResetEpoch;
 }
 
-function insertEventOrdered(
-  existing: readonly SessionEventDto[],
-  event: SessionEventDto,
-): SessionEventDto[] {
-  const n = existing.length;
-  if (n === 0 || existing[n - 1].seq < event.seq) {
-    return [...existing, event];
-  }
-  for (let i = n - 1; i >= 0; i -= 1) {
-    if (existing[i].seq === event.seq) {
-      return existing as SessionEventDto[];
-    }
-    if (existing[i].seq < event.seq) {
-      return [...existing.slice(0, i + 1), event, ...existing.slice(i + 1)];
-    }
-  }
-  return [event, ...existing];
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
-export function mergeHydratedEvents(
-  existing: readonly SessionEventDto[] | undefined,
-  incoming: readonly SessionEventDto[],
-): SessionEventDto[] {
-  const bySeq = new Map<number, SessionEventDto>();
-  let maxIncomingSeq = -1;
-  for (const ev of incoming) {
-    bySeq.set(ev.seq, ev);
-    if (ev.seq > maxIncomingSeq) {
-      maxIncomingSeq = ev.seq;
-    }
-  }
-  if (existing) {
-    for (const ev of existing) {
-      if (ev.seq > maxIncomingSeq) {
-        bySeq.set(ev.seq, ev);
-      }
-    }
-  }
-  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
-}
-
-function consumeMatchingPendingInput(
+const consumeMatchingPendingInput = (
   pendingList: readonly PendingUserInput[],
   event: SessionEventDto,
-): PendingUserInput[] {
+): PendingUserInput[] => {
   const discarded = discardedSteerId(event);
   if (discarded) {
-    return pendingList.filter(item => item.placement !== 'steering' || item.operationId !== discarded);
+    return pendingList.filter(
+      (item) => item.placement !== 'steering' || item.operationId !== discarded,
+    );
   }
-  if (pendingList.length === 0 || !isHumanUserMessage(event)) {
-    return pendingList as PendingUserInput[];
-  }
-  const { fullText, firstText, hasImages } = extractUserEventTexts(event);
-  const messageId = unwrapEventData(event).message_id;
-  const matchIdx = pendingList.findIndex((item) => {
-    if (item.operationId) return messageId === 'op-' + item.operationId;
-    // Only legacy, pre-upgrade optimistic rows may need a text fallback.
-    if (typeof messageId === 'string' && messageId.startsWith('op-')) return false;
-    const t = item.text.trim();
-    if (t && (t === fullText || t === firstText)) return true;
-    if (
-      !t &&
-      item.attachmentIds.length > 0 &&
-      (hasImages || fullText === '' || firstText.startsWith('[Attachment '))
-    ) {
-      return true;
-    }
-    return false;
-  });
-  if (matchIdx < 0) return pendingList as PendingUserInput[];
-  return pendingList.filter((_, idx) => idx !== matchIdx);
-}
+  return consumePendingInput(
+    pendingList,
+    event,
+    isHumanUserMessage,
+    extractUserEventTexts,
+    unwrapEventData,
+  );
+};
 
 export interface SessionStoreState {
   health: HealthResponse | null;
@@ -154,6 +120,9 @@ export interface SessionStoreState {
   attachmentsBySession: Record<string, AttachmentMetaDto[]>;
   streamingBySession: Record<string, ActiveStreamState>;
   pendingInputsBySession: Record<string, PendingUserInput[]>;
+  cachedSessionOrder: string[];
+  errorsBySession: Record<string, string>;
+  sessionStatusById: Record<string, SessionRuntimeStatus>;
   lastError: string | null;
 
   setHealth: (health: HealthResponse) => void;
@@ -229,6 +198,9 @@ const initialState = {
   attachmentsBySession: {} as Record<string, AttachmentMetaDto[]>,
   streamingBySession: {} as Record<string, ActiveStreamState>,
   pendingInputsBySession: {} as Record<string, PendingUserInput[]>,
+  cachedSessionOrder: [] as string[],
+  errorsBySession: {} as Record<string, string>,
+  sessionStatusById: {} as Record<string, SessionRuntimeStatus>,
   lastError: null as string | null,
 };
 
@@ -307,46 +279,28 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   removeSessionLocal: (sessionId) =>
     set((s) => {
       const nextSessions = s.sessions.filter((id) => id !== sessionId);
-      const nextSummaries = { ...s.sessionSummaries };
-      delete nextSummaries[sessionId];
-      const presetOverrides = { ...s.presetOverrides };
-      delete presetOverrides[sessionId];
-      const nextEvents = { ...s.eventsBySession };
-      delete nextEvents[sessionId];
-      const nextHasMore = { ...s.hasMoreEventsBySession };
-      delete nextHasMore[sessionId];
-      const nextOldest = { ...s.oldestEventSeqBySession };
-      delete nextOldest[sessionId];
-      const nextLoadingOlder = { ...s.loadingOlderEventsBySession };
-      delete nextLoadingOlder[sessionId];
-      const nextSnaps = { ...s.snapshotsBySession };
-      delete nextSnaps[sessionId];
-      const nextApprovals = { ...s.approvalsBySession };
-      delete nextApprovals[sessionId];
-      const nextResolving = { ...s.resolvingApprovalsBySession };
-      delete nextResolving[sessionId];
-      const nextAttachments = { ...s.attachmentsBySession };
-      delete nextAttachments[sessionId];
-      const nextStreaming = { ...s.streamingBySession };
-      delete nextStreaming[sessionId];
-      const nextPending = { ...s.pendingInputsBySession };
-      delete nextPending[sessionId];
+      const nextErrors = omitKey(s.errorsBySession, sessionId);
+      const nextActive =
+        s.activeSessionId === sessionId ? (nextSessions[0] ?? null) : s.activeSessionId;
       return {
         sessions: nextSessions,
-        presetOverrides,
-        sessionSummaries: nextSummaries,
-        eventsBySession: nextEvents,
-        hasMoreEventsBySession: nextHasMore,
-        oldestEventSeqBySession: nextOldest,
-        loadingOlderEventsBySession: nextLoadingOlder,
-        snapshotsBySession: nextSnaps,
-        approvalsBySession: nextApprovals,
-        resolvingApprovalsBySession: nextResolving,
-        attachmentsBySession: nextAttachments,
-        streamingBySession: nextStreaming,
-        pendingInputsBySession: nextPending,
-        activeSessionId:
-          s.activeSessionId === sessionId ? (nextSessions[0] ?? null) : s.activeSessionId,
+        presetOverrides: omitKey(s.presetOverrides, sessionId),
+        sessionSummaries: omitKey(s.sessionSummaries, sessionId),
+        eventsBySession: omitKey(s.eventsBySession, sessionId),
+        hasMoreEventsBySession: omitKey(s.hasMoreEventsBySession, sessionId),
+        oldestEventSeqBySession: omitKey(s.oldestEventSeqBySession, sessionId),
+        loadingOlderEventsBySession: omitKey(s.loadingOlderEventsBySession, sessionId),
+        snapshotsBySession: omitKey(s.snapshotsBySession, sessionId),
+        approvalsBySession: omitKey(s.approvalsBySession, sessionId),
+        resolvingApprovalsBySession: omitKey(s.resolvingApprovalsBySession, sessionId),
+        attachmentsBySession: omitKey(s.attachmentsBySession, sessionId),
+        streamingBySession: omitKey(s.streamingBySession, sessionId),
+        pendingInputsBySession: omitKey(s.pendingInputsBySession, sessionId),
+        cachedSessionOrder: s.cachedSessionOrder.filter((id) => id !== sessionId),
+        errorsBySession: nextErrors,
+        sessionStatusById: omitKey(s.sessionStatusById, sessionId),
+        activeSessionId: nextActive,
+        lastError: nextActive ? (nextErrors[nextActive] ?? null) : null,
       };
     }),
 
@@ -355,12 +309,23 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
     })),
 
-  setActiveSession: (activeSessionId) => set((s) => ({
-    activeSessionId,
-    lastError: activeSessionId && coveredByNetworkNotice(s.lastError, s.eventsBySession[activeSessionId])
+  setActiveSession: (activeSessionId) => set((s) => {
+    const switching = activeSessionId !== s.activeSessionId;
+    const candidateErr = activeSessionId
+      ? (s.errorsBySession[activeSessionId] ?? (switching ? null : s.lastError))
+      : (switching ? null : s.lastError);
+    const nextLastError = activeSessionId && coveredByNetworkNotice(candidateErr, s.eventsBySession[activeSessionId])
       ? null
-      : s.lastError,
-  })),
+      : candidateErr;
+    const nextOrder = activeSessionId && (s.eventsBySession[activeSessionId] || s.snapshotsBySession[activeSessionId])
+      ? touchLruOrder(s.cachedSessionOrder, activeSessionId)
+      : s.cachedSessionOrder;
+    return {
+      activeSessionId,
+      cachedSessionOrder: nextOrder,
+      lastError: nextLastError,
+    };
+  }),
 
   setPresets: (presets) => set({ presets }),
 
@@ -373,6 +338,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   setApprovals: (sessionId, approvals) =>
     set((s) => ({
       approvalsBySession: { ...s.approvalsBySession, [sessionId]: approvals },
+      sessionStatusById: {
+        ...s.sessionStatusById,
+        [sessionId]: deriveSessionStatus({
+          approvals,
+          snapshot: s.snapshotsBySession[sessionId],
+          streaming: s.streamingBySession[sessionId],
+          error: s.errorsBySession[sessionId],
+        }),
+      },
     })),
 
   markApprovalResolving: (sessionId, callId, toolName, decision, text) =>
@@ -496,16 +470,39 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           nextOldest > 0,
       );
 
-      return {
-        sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
-        lastError: sessionId === s.activeSessionId && coveredByNetworkNotice(s.lastError, mergedEvents)
-          ? null
-          : s.lastError,
+      let nextErrors = s.errorsBySession;
+      if (nextErrors[sessionId] && coveredByNetworkNotice(nextErrors[sessionId], mergedEvents)) {
+        nextErrors = { ...nextErrors };
+        delete nextErrors[sessionId];
+      }
+      const nextStatuses = {
+        ...s.sessionStatusById,
+        [sessionId]: deriveSessionStatus({
+          approvals: s.approvalsBySession[sessionId],
+          snapshot: nextSnap,
+          streaming: nextStreaming[sessionId],
+          error: nextErrors[sessionId],
+        }),
+      };
+      const evicted = applySessionLru(s, sessionId, {
         eventsBySession: { ...s.eventsBySession, [sessionId]: mergedEvents },
         hasMoreEventsBySession: { ...s.hasMoreEventsBySession, [sessionId]: nextHasMore },
         oldestEventSeqBySession: { ...s.oldestEventSeqBySession, [sessionId]: nextOldest },
         loadingOlderEventsBySession: { ...s.loadingOlderEventsBySession, [sessionId]: false },
         snapshotsBySession: { ...s.snapshotsBySession, [sessionId]: nextSnap },
+        streamingBySession: nextStreaming,
+        pendingInputsBySession: nextPending,
+        sessionStatusById: nextStatuses,
+      });
+
+      return {
+        sessions: s.sessions.includes(sessionId) ? s.sessions : [sessionId, ...s.sessions],
+        lastError: sessionId === s.activeSessionId && coveredByNetworkNotice(s.lastError, mergedEvents)
+          ? null
+          : s.lastError,
+        ...evicted,
+        errorsBySession: nextErrors,
+        sessionStatusById: nextStatuses,
         pendingInputsBySession: nextPending,
         streamingBySession: nextStreaming,
       };
@@ -542,13 +539,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     pendingStreamQueue = [];
     set((s) => {
       const nextStreaming = { ...s.streamingBySession };
+      const nextStatuses = { ...s.sessionStatusById };
       for (const item of batch) {
-        nextStreaming[item.sessionId] = applyStreamFrame(
+        const updated = applyStreamFrame(
           nextStreaming[item.sessionId],
           item.frame,
         );
+        nextStreaming[item.sessionId] = updated;
+        nextStatuses[item.sessionId] = deriveSessionStatus({
+          approvals: s.approvalsBySession[item.sessionId],
+          snapshot: s.snapshotsBySession[item.sessionId],
+          streaming: updated,
+          error: s.errorsBySession[item.sessionId],
+        });
       }
-      return { streamingBySession: nextStreaming };
+      return { streamingBySession: nextStreaming, sessionStatusById: nextStatuses };
     });
   },
 
@@ -602,16 +607,43 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           }
 
           let nextResolving = s.resolvingApprovalsBySession;
+          const endReason = String(data.reason ?? '').toLowerCase();
           if (
             nextResolving[session_id] &&
             (evType === 'user_message' ||
               evType === 'assistant_message' ||
               ((evType === 'turn_end' || evType === 'turn_ended') &&
-                String(data.reason ?? '').toLowerCase() !== 'awaiting_human'))
+                endReason !== 'awaiting_human'))
           ) {
             nextResolving = { ...s.resolvingApprovalsBySession };
             delete nextResolving[session_id];
           }
+
+          let nextErrors = s.errorsBySession;
+          if (
+            nextErrors[session_id] &&
+            (evType === 'turn_end' || evType === 'assistant_attempt') &&
+            coveredByNetworkNotice(nextErrors[session_id], nextEvents)
+          ) {
+            nextErrors = { ...nextErrors };
+            delete nextErrors[session_id];
+          }
+          const nextStatus: SessionRuntimeStatus =
+            (evType === 'turn_end' || evType === 'turn_ended') && endReason === 'awaiting_human'
+              ? 'awaiting_approval'
+              : deriveSessionStatus({
+                  approvals: s.approvalsBySession[session_id],
+                  snapshot: s.snapshotsBySession[session_id],
+                  streaming: nextStreaming[session_id],
+                  error: nextErrors[session_id],
+                });
+          const nextStatuses = { ...s.sessionStatusById, [session_id]: nextStatus };
+          const evicted = applySessionLru(s, session_id, {
+            eventsBySession: { ...s.eventsBySession, [session_id]: nextEvents },
+            streamingBySession: nextStreaming,
+            pendingInputsBySession: nextPending,
+            sessionStatusById: nextStatuses,
+          });
 
           return {
             sessions: s.sessions.includes(session_id)
@@ -622,7 +654,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               coveredByNetworkNotice(s.lastError, nextEvents)
                 ? null
                 : s.lastError,
-            eventsBySession: { ...s.eventsBySession, [session_id]: nextEvents },
+            ...evicted,
+            errorsBySession: nextErrors,
+            sessionStatusById: nextStatuses,
             streamingBySession: nextStreaming,
             pendingInputsBySession: nextPending,
             resolvingApprovalsBySession: nextResolving,
@@ -670,11 +704,22 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               nextResolving[sid] = nextForSession;
             }
           }
+          const nextStatuses = {
+            ...s.sessionStatusById,
+            [sid]: deriveSessionStatus({
+              approvals: s.approvalsBySession[sid],
+              snapshot: wireFrame.snapshot,
+              streaming: s.streamingBySession[sid],
+              error: s.errorsBySession[sid],
+            }),
+          };
+          const evicted = applySessionLru(s, sid, {
+            snapshotsBySession: { ...s.snapshotsBySession, [sid]: wireFrame.snapshot },
+            sessionStatusById: nextStatuses,
+          });
           return {
-            snapshotsBySession: {
-              ...s.snapshotsBySession,
-              [sid]: wireFrame.snapshot,
-            },
+            ...evicted,
+            sessionStatusById: nextStatuses,
             resolvingApprovalsBySession: nextResolving,
           };
         });
@@ -684,7 +729,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         set((s) => {
           const sid = wireFrame.session_id;
           const id = wireFrame.operation_id;
-          if (sid && sid !== s.activeSessionId) return s;
           if (id && sid) {
             const pending = s.pendingInputsBySession[sid];
             if (pending?.some(item => item.operationId === id)) {
@@ -695,16 +739,43 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             if (s.eventsBySession[sid]?.some(ev => ev.payload.type === 'user_message' &&
               ev.payload.data.message_id === 'op-' + id)) return s;
           }
-          if (isTerminalNetworkError(wireFrame.message) && s.activeSessionId &&
-            coveredByNetworkNotice(wireFrame.message, s.eventsBySession[s.activeSessionId])) return s;
-          return { lastError: wireFrame.failure?.code ?? wireFrame.message };
+          const targetEvents = sid ? s.eventsBySession[sid] : (s.activeSessionId ? s.eventsBySession[s.activeSessionId] : undefined);
+          if (isTerminalNetworkError(wireFrame.message) && coveredByNetworkNotice(wireFrame.message, targetEvents)) return s;
+          const code = wireFrame.failure?.code ?? wireFrame.message;
+          const nextErrors = sid ? { ...s.errorsBySession, [sid]: code } : s.errorsBySession;
+          const nextStatuses = sid
+            ? { ...s.sessionStatusById, [sid]: 'error' as SessionRuntimeStatus }
+            : s.sessionStatusById;
+          const updateActive = !sid || sid === s.activeSessionId;
+          return {
+            errorsBySession: nextErrors,
+            sessionStatusById: nextStatuses,
+            lastError: updateActive ? code : s.lastError,
+          };
         });
         break;
       }
     }
   },
 
-  clearError: () => set({ lastError: null }),
+  clearError: () => set((s) => {
+    const sid = s.activeSessionId;
+    if (!sid || !s.errorsBySession[sid]) return { lastError: null };
+    const nextErrors = { ...s.errorsBySession };
+    delete nextErrors[sid];
+    return {
+      lastError: null,
+      errorsBySession: nextErrors,
+      sessionStatusById: {
+        ...s.sessionStatusById,
+        [sid]: deriveSessionStatus({
+          approvals: s.approvalsBySession[sid],
+          snapshot: s.snapshotsBySession[sid],
+          streaming: s.streamingBySession[sid],
+        }),
+      },
+    };
+  }),
 
   reset: () => {
     storeResetEpoch += 1;

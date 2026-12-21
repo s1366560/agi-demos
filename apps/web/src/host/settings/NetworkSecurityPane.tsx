@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { Activity, CircleAlert, Globe, RefreshCw, RotateCcw, Shield, ShieldCheck, Sliders } from 'lucide-react';
+import { ConfirmDialog } from '@agistack/ui-primitives';
 
 import { usePanel } from '../notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -57,7 +58,7 @@ function samePolicy(a: GlobalNetworkPolicyConfigDto, b: GlobalNetworkPolicyConfi
 }
 
 interface Props {
-  registerCloseGuard?: (guard: () => boolean) => () => void;
+  registerCloseGuard?: (guard: () => boolean | string) => () => void;
   onNotify?: (message: string) => void;
 }
 
@@ -76,6 +77,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   const [testUrl, setTestUrl] = useState('');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestGlobalNetworkPolicyResponse | null>(null);
+  const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
 
   const hydrate = useCallback((dto: GlobalNetworkPolicyDto) => {
     setServer(dto);
@@ -120,7 +122,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
 
   useEffect(() => {
     if (!registerCloseGuard) return;
-    return registerCloseGuard(() => !saving && (!dirty || window.confirm(t('settings.network.discard'))));
+    return registerCloseGuard(() => (saving ? false : dirty ? t('settings.network.discard') : true));
   }, [registerCloseGuard, saving, dirty, t]);
 
   const selectMode = (mode: Mode) => {
@@ -272,7 +274,11 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
             {error}
           </span>
           <button type="button" className="btn ghost sm" onClick={() => {
-            if (!dirty || window.confirm(t('settings.network.discard'))) void load();
+            if (!dirty) {
+              void load();
+            } else {
+              setConfirmRefreshOpen(true);
+            }
           }}>
             <RefreshCw size={12} />
             {t('common.refresh')}
@@ -332,8 +338,8 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
                   textAlign: 'left',
                   padding: 12,
                   cursor: canManage ? 'pointer' : 'default',
-                  borderColor: active ? 'var(--accent, #3b82f6)' : undefined,
-                  boxShadow: active ? '0 0 0 1px var(--accent, #3b82f6)' : undefined,
+                  borderColor: active ? 'var(--accent)' : undefined,
+                  boxShadow: active ? '0 0 0 1px var(--accent)' : undefined,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
@@ -467,7 +473,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
               className="settings-row"
               style={{
                 borderTop: '1px solid var(--border-subtle)',
-                color: testResult.allowed ? 'var(--ok, #30a46c)' : 'var(--danger, #e5484d)',
+                color: testResult.allowed ? 'var(--success-text)' : 'var(--danger-text)',
                 fontSize: 12,
               }}
             >
@@ -525,6 +531,19 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
         </div>
       )}
       </>}
+      <ConfirmDialog
+        open={confirmRefreshOpen}
+        tone="danger"
+        title={t('common.refresh')}
+        description={t('settings.network.discard')}
+        confirmLabel={t('common.refresh')}
+        cancelLabel={t('common.cancel')}
+        onCancel={() => setConfirmRefreshOpen(false)}
+        onConfirm={() => {
+          setConfirmRefreshOpen(false);
+          void load();
+        }}
+      />
     </div>
   );
 }

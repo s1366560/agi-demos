@@ -127,12 +127,64 @@ fn canonical(event: HarnessEvent) -> (String, Option<String>, &'static str, Serv
     }
 }
 
+const SESSION_META_CACHE_CAP: usize = 512;
+const SESSION_META_CACHE_TTL: Duration = Duration::from_secs(5);
+
+struct CachedSessionMeta {
+    tenant: String,
+    is_public: bool,
+    fetched_at: tokio::time::Instant,
+}
+
+type SessionMetaCache = std::collections::HashMap<String, CachedSessionMeta>;
+
+async fn resolve_session_meta(
+    cache: &mut SessionMetaCache,
+    rt: &HarnessRuntime,
+    sid: &str,
+    force_refresh: bool,
+) -> Option<(String, bool)> {
+    let now = tokio::time::Instant::now();
+    if !force_refresh {
+        if let Some(entry) = cache.get(sid) {
+            if now.duration_since(entry.fetched_at) < SESSION_META_CACHE_TTL {
+                return Some((entry.tenant.clone(), entry.is_public));
+            }
+        }
+    }
+    let header = rt.read_session_header(sid).await.ok()??;
+    let tenant = normalize_tenant_id(&header.tenant_id);
+    let is_public = header.visibility.is_public();
+    if cache.len() >= SESSION_META_CACHE_CAP && !cache.contains_key(sid) {
+        cache.retain(|_, v| now.duration_since(v.fetched_at) < SESSION_META_CACHE_TTL);
+        if cache.len() >= SESSION_META_CACHE_CAP {
+            if let Some(evict_key) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.fetched_at)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&evict_key);
+            }
+        }
+    }
+    cache.insert(
+        sid.to_string(),
+        CachedSessionMeta {
+            tenant: tenant.clone(),
+            is_public,
+            fetched_at: now,
+        },
+    );
+    Some((tenant, is_public))
+}
+
 async fn run(
     dispatcher: Weak<WireDispatcher>,
     rt: Arc<HarnessRuntime>,
     mut rx: Receiver<HarnessEvent>,
 ) {
     let mut recent = VecDeque::with_capacity(RECENT_WIRE_SESSIONS_CAP);
+    let mut meta_cache: SessionMetaCache = SessionMetaCache::with_capacity(64);
     // The bounded broadcast is the sole queue. Process at most one delivery
     // at a time, resyncing from the journal instead of buffering slow readers.
     loop {
@@ -142,12 +194,17 @@ async fn run(
         };
         let resync = match result {
             Ok(event) => {
+                let is_stream_frame = matches!(event, HarnessEvent::StreamFrame { .. });
                 let (sid, embedded, topic, frame) = canonical(event);
-                let Ok(Some(header)) = rt.read_session_header(&sid).await else {
+                // Stream frames reuse short-TTL cached session ownership metadata to avoid
+                // issuing a DB round-trip per token delta; lifecycle/projection frames refresh.
+                let Some((tenant, is_public)) =
+                    resolve_session_meta(&mut meta_cache, &rt, &sid, !is_stream_frame).await
+                else {
+                    meta_cache.remove(&sid);
                     continue;
                 };
-                let tenant = normalize_tenant_id(&header.tenant_id);
-                if !header.visibility.is_public()
+                if !is_public
                     || embedded
                         .as_deref()
                         .is_some_and(|t| !t.trim().is_empty() && normalize_tenant_id(t) != tenant)
@@ -163,6 +220,7 @@ async fn run(
             }
             Err(RecvError::Lagged(skipped)) => {
                 tracing::warn!(skipped, "agent wire bridge lagged, resyncing projections");
+                meta_cache.clear();
                 lagged_sessions(&rt, &recent).await
             }
             Err(RecvError::Closed) => break,

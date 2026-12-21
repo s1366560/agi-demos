@@ -3,5 +3,11 @@
     "title": "Plan Mode & Todo Checklist",
     "description": "Review and approve execution plans, track tasks and resume approved work in the original session."
   },
-  "ui": {}
+  "ui": {
+    "tabTitle": "Plan",
+    "approved": "Approved",
+    "rejected": "Revision requested",
+    "retry": "Retry delivery",
+    "verify": "Check status"
+  }
 }

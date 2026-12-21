@@ -48,7 +48,6 @@ describe('versioned settings recovery', () => {
 
   it('checks privileged values against the reloaded base after a conflict', async () => {
     const onSave = vi.fn().mockRejectedValue(new HttpError(409, ''));
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockResolvedValue({
       plugin_id: initial.pluginId, config: { ...initial.value, label: 'restricted' }, revision: 2, patchRevision: 7,
     });
@@ -60,7 +59,8 @@ describe('versioned settings recovery', () => {
     fireEvent.click(await screen.findByText('Discard edits and reload'));
     fireEvent.change(await screen.findByDisplayValue('restricted'), { target: { value: 'previous' } });
     fireEvent.click(save);
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog', { name: 'Confirm sensitive setting change' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onSave).toHaveBeenCalledOnce();
   });
 

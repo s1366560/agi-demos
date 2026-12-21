@@ -661,7 +661,30 @@ return null;"#,
                 if let Some(obj) = outcome.output.as_object() {
                     if let Some(status) = obj.get("status").and_then(Value::as_u64) {
                         let body = obj.get("body").cloned().unwrap_or(Value::Null);
-                        return PluginHttpResponse::json(status as u16, &body);
+                        let mut resp = PluginHttpResponse::json(status as u16, &body);
+                        if let Some(headers) = obj.get("headers").and_then(Value::as_object) {
+                            for (name, val) in headers {
+                                let lower = name.trim().to_ascii_lowercase();
+                                if lower.is_empty()
+                                    || matches!(
+                                        lower.as_str(),
+                                        "content-length"
+                                            | "transfer-encoding"
+                                            | "connection"
+                                            | "host"
+                                            | "set-cookie"
+                                    )
+                                {
+                                    continue;
+                                }
+                                if let Some(v) = val.as_str() {
+                                    if !v.bytes().any(|b| b == b'\r' || b == b'\n') {
+                                        resp.headers.insert(lower, v.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        return resp;
                     }
                 }
                 PluginHttpResponse::ok_json(&outcome.output)

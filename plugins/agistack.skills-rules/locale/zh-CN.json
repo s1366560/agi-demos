@@ -3,5 +3,11 @@
     "title": "技能与项目规则",
     "description": "浏览工作区技能，从 SKILL.md、AGENTS.md 和 .agistack/rules 加载项目指引。"
   },
-  "ui": {}
+  "ui": {
+    "rulesTitle": "项目规则（AGENTS.md / .agistack/rules）",
+    "rescanWorkspace": "重新扫描工作区",
+    "sectionTitle": "渐进式技能（SKILL.md）",
+    "enabled": "已启用",
+    "disabled": "已停用"
+  }
 }

@@ -1,96 +1,50 @@
-//! Per-session isolated cloud sandbox lifecycle manager with hot-switchable providers.
+//! Per-session isolated cloud sandbox lifecycle manager with hot-switchable providers,
+//! circuit-breaker fallback degradation (CubeSandbox default -> hardened Docker fallback),
+//! RAII ephemeral cleanup, and lock pruning.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use agistack_runtime::{SandboxExecRequest, SandboxExecResult, SandboxFsRequest, SandboxFsResult};
-use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::provider::{
-    now_ms, CloudSandboxProvider, ProviderHealth, SandboxCreateSpec, SandboxInstance,
-    SandboxProviderCapabilities, SandboxProviderError, SandboxProviderRegistry,
-    SandboxProviderResult, SandboxState,
+    now_ms, CloudSandboxProvider, ProviderHealth, SandboxCreateSpec, SandboxProviderCapabilities,
+    SandboxProviderError, SandboxProviderRegistry, SandboxProviderResult, SandboxState,
+};
+use crate::session_fallback::{
+    combine_dual_failure_error, is_degradable_error, is_forbidden_fallback_id, FallbackCircuitState,
 };
 
-/// Lifecycle strategy for cloud sandboxes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SandboxLifecycleMode {
-    #[default]
-    PerSession,
-    Ephemeral,
-}
-
-impl SandboxLifecycleMode {
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ephemeral" | "per_command" => Self::Ephemeral,
-            _ => Self::PerSession,
-        }
-    }
-}
-
-/// Active lease binding one `(tenant_id, session_id)` to a provisioned cloud sandbox.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionSandboxLease {
-    pub tenant_id: String,
-    pub session_id: String,
-    pub provider_id: String,
-    pub sandbox_id: String,
-    pub template_id: String,
-    pub state: SandboxState,
-    pub workdir: String,
-    pub created_at_ms: u64,
-    pub last_used_at_ms: u64,
-}
-
-impl From<&SandboxInstance> for SessionSandboxLease {
-    fn from(inst: &SandboxInstance) -> Self {
-        Self {
-            tenant_id: inst.tenant_id.clone(),
-            session_id: inst.session_id.clone(),
-            provider_id: inst.provider_id.clone(),
-            sandbox_id: inst.sandbox_id.clone(),
-            template_id: inst.template_id.clone(),
-            state: inst.state,
-            workdir: inst.workdir.clone(),
-            created_at_ms: inst.created_at_ms,
-            last_used_at_ms: inst.last_used_at_ms,
-        }
-    }
-}
-
-/// Configuration for [`SessionSandboxManager`].
-#[derive(Debug, Clone)]
-pub struct SessionSandboxConfig {
-    pub lifecycle: SandboxLifecycleMode,
-    pub idle_timeout_secs: u64,
-    pub default_template_id: Option<String>,
-    pub allow_internet_access: bool,
-}
-
-impl Default for SessionSandboxConfig {
-    fn default() -> Self {
-        Self {
-            lifecycle: SandboxLifecycleMode::PerSession,
-            idle_timeout_secs: 600,
-            default_template_id: None,
-            allow_internet_access: false,
-        }
-    }
-}
+pub use crate::session_fallback::{
+    DegradationCallback, DegradationEvent, SandboxFallbackStatus, SandboxLifecycleMode,
+    SessionSandboxConfig, SessionSandboxLease, DEFAULT_FALLBACK_COOLDOWN_MS,
+};
 
 type SessionKey = (String, String);
 type SessionLockMap = Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>;
 
-/// Manages per-session isolated cloud sandboxes and supports runtime switching across providers.
+struct MidSessionFallbackParams<'a> {
+    key: &'a SessionKey,
+    primary_id: &'a str,
+    dead_sandbox_id: &'a str,
+    fallback: &'a Arc<dyn CloudSandboxProvider>,
+    template_override: Option<&'a str>,
+    cfg: &'a SessionSandboxConfig,
+    primary_err: &'a SandboxProviderError,
+}
+
+/// Manages per-session isolated cloud sandboxes and supports runtime switching and
+/// transparent circuit-breaker degradation across providers.
 pub struct SessionSandboxManager {
-    registry: SandboxProviderRegistry,
+    pub(crate) registry: SandboxProviderRegistry,
     active_provider: RwLock<Arc<dyn CloudSandboxProvider>>,
     config: RwLock<SessionSandboxConfig>,
-    leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
-    session_locks: SessionLockMap,
+    pub(crate) leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
+    pub(crate) session_locks: SessionLockMap,
+    circuit: RwLock<FallbackCircuitState>,
+    on_degraded: RwLock<Option<DegradationCallback>>,
 }
 
 impl SessionSandboxManager {
@@ -106,11 +60,19 @@ impl SessionSandboxManager {
             config: RwLock::new(config),
             leases: RwLock::new(HashMap::new()),
             session_locks: Mutex::new(HashMap::new()),
+            circuit: RwLock::new(FallbackCircuitState::default()),
+            on_degraded: RwLock::new(None),
         }
     }
 
     pub fn registry(&self) -> &SandboxProviderRegistry {
         &self.registry
+    }
+
+    pub fn set_degradation_hook(&self, cb: DegradationCallback) {
+        if let Ok(mut guard) = self.on_degraded.write() {
+            *guard = Some(cb);
+        }
     }
 
     pub fn active_provider(&self) -> Arc<dyn CloudSandboxProvider> {
@@ -135,7 +97,100 @@ impl SessionSandboxManager {
             .unwrap_or_else(|e| e.into_inner().clone())
     }
 
-    /// Hot-switch the active sandbox infrastructure provider at runtime.
+    pub fn fallback_status(&self) -> SandboxFallbackStatus {
+        let configured = self.active_provider_id();
+        let cfg = self.config();
+        let circuit = self
+            .circuit
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone());
+        let effective = if circuit.degraded {
+            circuit
+                .effective_provider_id
+                .unwrap_or_else(|| configured.clone())
+        } else {
+            configured.clone()
+        };
+        SandboxFallbackStatus {
+            configured_provider: configured,
+            effective_provider: effective,
+            fallback_provider: cfg.fallback_provider,
+            fallback_enabled: cfg.fallback_enabled,
+            degraded: circuit.degraded,
+            fallback_reason: if circuit.degraded {
+                circuit.last_primary_error
+            } else {
+                None
+            },
+        }
+    }
+
+    pub(crate) fn reset_circuit(&self) {
+        if let Ok(mut guard) = self.circuit.write() {
+            *guard = FallbackCircuitState::default();
+        }
+    }
+
+    pub(crate) fn trip_circuit(&self, primary_id: &str, fallback_id: &str, reason: String) {
+        let now = now_ms();
+        if let Ok(mut guard) = self.circuit.write() {
+            guard.degraded = true;
+            guard.degraded_since_ms = Some(now);
+            guard.effective_provider_id = Some(fallback_id.to_string());
+            guard.last_primary_error = Some(reason.clone());
+        }
+        tracing::warn!(
+            primary = %primary_id,
+            fallback = %fallback_id,
+            reason = %reason,
+            "primary cloud sandbox provider unavailable; degrading to fallback"
+        );
+        let cb = self.on_degraded.read().ok().and_then(|g| g.clone());
+        if let Some(hook) = cb {
+            hook(DegradationEvent {
+                primary_provider: primary_id.to_string(),
+                fallback_provider: fallback_id.to_string(),
+                reason,
+            });
+        }
+    }
+
+    pub(crate) fn should_fast_path_fallback(&self, cfg: &SessionSandboxConfig) -> bool {
+        let circuit = self
+            .circuit
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone());
+        if !circuit.degraded {
+            return false;
+        }
+        let Some(since) = circuit.degraded_since_ms else {
+            return false;
+        };
+        now_ms().saturating_sub(since) < cfg.fallback_cooldown_ms
+    }
+
+    pub(crate) fn resolve_fallback_provider(
+        &self,
+        primary_id: &str,
+        cfg: &SessionSandboxConfig,
+    ) -> Option<Arc<dyn CloudSandboxProvider>> {
+        if !cfg.fallback_enabled {
+            return None;
+        }
+        let fallback_id = cfg
+            .fallback_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if is_forbidden_fallback_id(fallback_id) || fallback_id.eq_ignore_ascii_case(primary_id) {
+            return None;
+        }
+        self.registry.get(fallback_id)
+    }
+
+    /// Hot-switch the active sandbox infrastructure provider at runtime and reset circuit state.
     pub fn switch_provider(
         &self,
         provider: Arc<dyn CloudSandboxProvider>,
@@ -150,6 +205,28 @@ impl SessionSandboxManager {
                 *guard = cfg;
             }
         }
+        self.reset_circuit();
+    }
+
+    /// Atomically refresh ALL providers in the registry, update active provider/config,
+    /// and reset fallback circuit state.
+    pub fn refresh_providers(
+        &self,
+        providers: Vec<Arc<dyn CloudSandboxProvider>>,
+        active: Arc<dyn CloudSandboxProvider>,
+        new_config: Option<SessionSandboxConfig>,
+    ) {
+        self.registry.replace_all(providers);
+        self.registry.register(Arc::clone(&active));
+        if let Ok(mut guard) = self.active_provider.write() {
+            *guard = active;
+        }
+        if let Some(cfg) = new_config {
+            if let Ok(mut guard) = self.config.write() {
+                *guard = cfg;
+            }
+        }
+        self.reset_circuit();
     }
 
     pub async fn health_check(&self) -> SandboxProviderResult<ProviderHealth> {
@@ -165,7 +242,26 @@ impl SessionSandboxManager {
         )
     }
 
-    fn resolve_provider(
+    pub(crate) async fn prune_session_lock(&self, key: &SessionKey) {
+        let mut locks = self.session_locks.lock().await;
+        if let Some(entry) = locks.get(key) {
+            if Arc::strong_count(entry) == 1 {
+                locks.remove(key);
+            }
+        }
+    }
+
+    pub(crate) async fn prune_orphan_session_locks(&self) {
+        let active_keys: HashSet<SessionKey> = self
+            .leases
+            .read()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut locks = self.session_locks.lock().await;
+        locks.retain(|k, v| active_keys.contains(k) || Arc::strong_count(v) > 1);
+    }
+
+    pub(crate) fn resolve_provider(
         &self,
         provider_override: Option<&str>,
     ) -> SandboxProviderResult<Arc<dyn CloudSandboxProvider>> {
@@ -181,6 +277,94 @@ impl SessionSandboxManager {
         }
     }
 
+    pub(crate) fn build_create_spec(
+        tenant_id: &str,
+        session_id: &str,
+        template_override: Option<&str>,
+        allow_network: bool,
+        cfg: &SessionSandboxConfig,
+        is_fallback: bool,
+    ) -> SandboxCreateSpec {
+        // CRITICAL: Never forward primary's `default_template_id` (e.g. CubeSandbox `"base"`)
+        // to the fallback provider (e.g. Docker `"agistack/execd:latest"`).
+        let template_id = if is_fallback {
+            template_override.map(str::to_string)
+        } else {
+            template_override
+                .map(str::to_string)
+                .or_else(|| cfg.default_template_id.clone())
+        };
+        SandboxCreateSpec {
+            tenant_id: tenant_id.to_string(),
+            session_id: session_id.to_string(),
+            template_id,
+            timeout_secs: Some(cfg.idle_timeout_secs.max(60)),
+            allow_internet_access: allow_network || cfg.allow_internet_access,
+            ..Default::default()
+        }
+    }
+
+    async fn destroy_superseded_lease(&self, superseded: Option<SessionSandboxLease>) {
+        let Some(old) = superseded else {
+            return;
+        };
+        if let Some(provider) = self.registry.get(&old.provider_id) {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                provider.destroy_sandbox(&old.sandbox_id),
+            )
+            .await;
+        }
+    }
+
+    async fn provision_or_reuse_on_provider(
+        &self,
+        key: &SessionKey,
+        provider: &Arc<dyn CloudSandboxProvider>,
+        template_override: Option<&str>,
+        cfg: &SessionSandboxConfig,
+        is_fallback: bool,
+    ) -> SandboxProviderResult<SessionSandboxLease> {
+        let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
+        if let Some(ref lease) = existing {
+            if lease.provider_id == provider.provider_id() {
+                if lease.state == SandboxState::Paused
+                    && provider.capabilities().supports_pause_resume
+                {
+                    let resumed = provider.resume_sandbox(&lease.sandbox_id).await?;
+                    let updated = SessionSandboxLease::from(&resumed);
+                    if let Ok(mut leases) = self.leases.write() {
+                        leases.insert(key.clone(), updated.clone());
+                    }
+                    return Ok(updated);
+                }
+                if let Ok(Some(live)) = provider.get_sandbox(&lease.sandbox_id).await {
+                    if live.state == SandboxState::Running {
+                        let mut updated = lease.clone();
+                        updated.last_used_at_ms = now_ms();
+                        if let Ok(mut leases) = self.leases.write() {
+                            leases.insert(key.clone(), updated.clone());
+                        }
+                        return Ok(updated);
+                    }
+                }
+            }
+        }
+
+        let spec =
+            Self::build_create_spec(&key.0, &key.1, template_override, false, cfg, is_fallback);
+        let created = provider.create_sandbox(spec).await?;
+        let lease = SessionSandboxLease::from(&created);
+        let superseded = self
+            .leases
+            .write()
+            .ok()
+            .and_then(|mut leases| leases.insert(key.clone(), lease.clone()))
+            .filter(|old| old.sandbox_id != lease.sandbox_id);
+        self.destroy_superseded_lease(superseded).await;
+        Ok(lease)
+    }
+
     /// Lazily create or resume the isolated sandbox bound to `(tenant_id, session_id)`.
     pub async fn ensure_session_sandbox(
         &self,
@@ -192,55 +376,107 @@ impl SessionSandboxManager {
         let key = (tenant_id.to_string(), session_id.to_string());
         let lock = self.session_lock(&key).await;
         let _guard = lock.lock().await;
+        let cfg = self.config();
 
-        let target_provider = self.resolve_provider(provider_override)?;
+        // Explicit provider override bypasses circuit breaker & fallback completely.
+        if provider_override.is_some_and(|s| !s.trim().is_empty()) {
+            let target = self.resolve_provider(provider_override)?;
+            let lease = self
+                .provision_or_reuse_on_provider(&key, &target, template_override, &cfg, false)
+                .await?;
+            return Ok((target, lease));
+        }
 
-        if let Some(existing) = self.leases.read().ok().and_then(|g| g.get(&key).cloned()) {
-            let lease_provider = self
-                .registry
-                .get(&existing.provider_id)
-                .unwrap_or_else(|| Arc::clone(&target_provider));
-            if existing.provider_id == target_provider.provider_id() {
-                if existing.state == SandboxState::Paused
-                    && lease_provider.capabilities().supports_pause_resume
-                {
-                    let resumed = lease_provider.resume_sandbox(&existing.sandbox_id).await?;
-                    let lease = SessionSandboxLease::from(&resumed);
-                    if let Ok(mut leases) = self.leases.write() {
-                        leases.insert(key, lease.clone());
-                    }
-                    return Ok((lease_provider, lease));
-                }
-                if let Ok(Some(live)) = lease_provider.get_sandbox(&existing.sandbox_id).await {
-                    if live.state == SandboxState::Running {
-                        let mut updated = existing;
-                        updated.last_used_at_ms = now_ms();
-                        if let Ok(mut leases) = self.leases.write() {
-                            leases.insert(key, updated.clone());
-                        }
-                        return Ok((lease_provider, updated));
-                    }
-                }
+        let primary = self.active_provider();
+        let primary_id = primary.provider_id().to_string();
+        let fallback = self.resolve_fallback_provider(&primary_id, &cfg);
+
+        // Fast-path directly to fallback while circuit is degraded within cooldown window.
+        if self.should_fast_path_fallback(&cfg) {
+            if let Some(fb) = fallback {
+                let lease = self
+                    .provision_or_reuse_on_provider(&key, &fb, template_override, &cfg, true)
+                    .await?;
+                return Ok((fb, lease));
             }
         }
 
-        let cfg = self.config();
-        let spec = SandboxCreateSpec {
-            tenant_id: tenant_id.to_string(),
-            session_id: session_id.to_string(),
-            template_id: template_override
-                .map(str::to_string)
-                .or(cfg.default_template_id),
-            timeout_secs: Some(cfg.idle_timeout_secs.max(60)),
-            allow_internet_access: cfg.allow_internet_access,
-            ..Default::default()
-        };
-        let created = target_provider.create_sandbox(spec).await?;
-        let lease = SessionSandboxLease::from(&created);
-        if let Ok(mut leases) = self.leases.write() {
-            leases.insert(key, lease.clone());
+        // Closed circuit or half-open recovery probe after cooldown elapsed.
+        match self
+            .provision_or_reuse_on_provider(&key, &primary, template_override, &cfg, false)
+            .await
+        {
+            Ok(lease) => {
+                self.reset_circuit();
+                Ok((primary, lease))
+            }
+            Err(primary_err) if is_degradable_error(&primary_err) => {
+                let Some(fb) = fallback else {
+                    return Err(primary_err);
+                };
+                let fallback_id = fb.provider_id().to_string();
+                self.trip_circuit(&primary_id, &fallback_id, primary_err.to_string());
+                match self
+                    .provision_or_reuse_on_provider(&key, &fb, template_override, &cfg, true)
+                    .await
+                {
+                    Ok(lease) => Ok((fb, lease)),
+                    Err(fb_err) => Err(combine_dual_failure_error(
+                        &primary_id,
+                        &primary_err,
+                        &fallback_id,
+                        &fb_err,
+                    )),
+                }
+            }
+            Err(err) => Err(err),
         }
-        Ok((target_provider, lease))
+    }
+
+    fn touch_lease(&self, key: &SessionKey) {
+        if let Ok(mut leases) = self.leases.write() {
+            if let Some(entry) = leases.get_mut(key) {
+                entry.last_used_at_ms = now_ms();
+            }
+        }
+    }
+
+    async fn evict_dead_primary_lease(&self, key: &SessionKey, dead_sandbox_id: &str) {
+        let removed = self.leases.write().ok().and_then(|mut g| {
+            if g.get(key).is_some_and(|l| l.sandbox_id == dead_sandbox_id) {
+                g.remove(key)
+            } else {
+                None
+            }
+        });
+        self.destroy_superseded_lease(removed).await;
+    }
+
+    async fn provision_fallback_after_primary_failure(
+        &self,
+        params: MidSessionFallbackParams<'_>,
+    ) -> SandboxProviderResult<SessionSandboxLease> {
+        let fallback_id = params.fallback.provider_id();
+        let lock = self.session_lock(params.key).await;
+        let _guard = lock.lock().await;
+        self.evict_dead_primary_lease(params.key, params.dead_sandbox_id)
+            .await;
+        self.trip_circuit(
+            params.primary_id,
+            fallback_id,
+            params.primary_err.to_string(),
+        );
+        self.provision_or_reuse_on_provider(
+            params.key,
+            params.fallback,
+            params.template_override,
+            params.cfg,
+            true,
+        )
+        .await
+        .map_err(|fb_err| {
+            combine_dual_failure_error(params.primary_id, params.primary_err, fallback_id, &fb_err)
+        })
     }
 
     /// Execute a command inside the session's isolated sandbox (or an ephemeral sandbox).
@@ -257,24 +493,17 @@ impl SessionSandboxManager {
             .map(str::to_string);
 
         if cfg.lifecycle == SandboxLifecycleMode::Ephemeral || effective_session.is_none() {
-            let provider = self.resolve_provider(req.provider.as_deref())?;
-            let ephemeral_session = effective_session
-                .unwrap_or_else(|| format!("ephemeral-{}", uuid::Uuid::new_v4().simple()));
-            let spec = SandboxCreateSpec {
-                tenant_id: tenant_id.to_string(),
-                session_id: ephemeral_session,
-                template_id: req.template.clone().or(cfg.default_template_id),
-                timeout_secs: Some(cfg.idle_timeout_secs.max(60)),
-                allow_internet_access: req.allow_network || cfg.allow_internet_access,
-                ..Default::default()
-            };
-            let inst = provider.create_sandbox(spec).await?;
-            let result = provider.exec(&inst.sandbox_id, req).await;
-            let _ = provider.destroy_sandbox(&inst.sandbox_id).await;
-            return result;
+            return self
+                .exec_ephemeral(tenant_id, effective_session, req, &cfg)
+                .await;
         }
 
         let sid = effective_session.unwrap_or_default();
+        let key = (tenant_id.to_string(), sid.clone());
+        let has_override = req
+            .provider
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let (provider, lease) = self
             .ensure_session_sandbox(
                 tenant_id,
@@ -283,13 +512,44 @@ impl SessionSandboxManager {
                 req.template.as_deref(),
             )
             .await?;
-        let res = provider.exec(&lease.sandbox_id, req).await;
-        if let Ok(mut leases) = self.leases.write() {
-            if let Some(entry) = leases.get_mut(&(tenant_id.to_string(), sid)) {
-                entry.last_used_at_ms = now_ms();
+
+        let primary_id = self.active_provider_id();
+        let res = provider.exec(&lease.sandbox_id, req.clone()).await;
+        match res {
+            Ok(out) => {
+                self.touch_lease(&key);
+                Ok(out)
             }
+            Err(primary_err)
+                if !has_override
+                    && provider.provider_id() == primary_id
+                    && is_degradable_error(&primary_err) =>
+            {
+                let Some(fb) = self.resolve_fallback_provider(&primary_id, &cfg) else {
+                    return Err(primary_err);
+                };
+                let fallback_id = fb.provider_id().to_string();
+                let fb_lease = self
+                    .provision_fallback_after_primary_failure(MidSessionFallbackParams {
+                        key: &key,
+                        primary_id: &primary_id,
+                        dead_sandbox_id: &lease.sandbox_id,
+                        fallback: &fb,
+                        template_override: req.template.as_deref(),
+                        cfg: &cfg,
+                        primary_err: &primary_err,
+                    })
+                    .await?;
+                let fb_res = fb.exec(&fb_lease.sandbox_id, req).await;
+                if fb_res.is_ok() {
+                    self.touch_lease(&key);
+                }
+                fb_res.map_err(|fb_err| {
+                    combine_dual_failure_error(&primary_id, &primary_err, &fallback_id, &fb_err)
+                })
+            }
+            Err(err) => Err(err),
         }
-        res
     }
 
     /// Execute a filesystem operation inside the session's isolated sandbox.
@@ -299,136 +559,87 @@ impl SessionSandboxManager {
         session_id: Option<&str>,
         req: SandboxFsRequest,
     ) -> SandboxProviderResult<SandboxFsResult> {
+        let cfg = self.config();
         let sid = session_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("default");
+        let key = (tenant_id.to_string(), sid.to_string());
+        let has_override = req
+            .provider
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let (provider, lease) = self
             .ensure_session_sandbox(tenant_id, sid, req.provider.as_deref(), None)
             .await?;
-        let res = provider.fs_op(&lease.sandbox_id, req).await;
-        if let Ok(mut leases) = self.leases.write() {
-            if let Some(entry) = leases.get_mut(&(tenant_id.to_string(), sid.to_string())) {
-                entry.last_used_at_ms = now_ms();
+
+        let primary_id = self.active_provider_id();
+        let res = provider.fs_op(&lease.sandbox_id, req.clone()).await;
+        match res {
+            Ok(out) => {
+                self.touch_lease(&key);
+                Ok(out)
             }
-        }
-        res
-    }
-
-    pub fn list_leases(&self, tenant_id: Option<&str>) -> Vec<SessionSandboxLease> {
-        self.leases
-            .read()
-            .map(|guard| {
-                guard
-                    .values()
-                    .filter(|l| tenant_id.is_none_or(|t| l.tenant_id == t))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub async fn pause_sandbox_by_id(
-        &self,
-        tenant_id: &str,
-        sandbox_id: &str,
-    ) -> SandboxProviderResult<()> {
-        let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
-        let provider = self.resolve_provider(Some(&lease.provider_id))?;
-        provider.pause_sandbox(sandbox_id).await?;
-        if let Ok(mut leases) = self.leases.write() {
-            if let Some(entry) = leases.get_mut(&(lease.tenant_id, lease.session_id)) {
-                entry.state = SandboxState::Paused;
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn resume_sandbox_by_id(
-        &self,
-        tenant_id: &str,
-        sandbox_id: &str,
-    ) -> SandboxProviderResult<SessionSandboxLease> {
-        let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
-        let provider = self.resolve_provider(Some(&lease.provider_id))?;
-        let resumed = provider.resume_sandbox(sandbox_id).await?;
-        let updated = SessionSandboxLease::from(&resumed);
-        if let Ok(mut leases) = self.leases.write() {
-            leases.insert((lease.tenant_id, lease.session_id), updated.clone());
-        }
-        Ok(updated)
-    }
-
-    pub async fn destroy_sandbox_by_id(
-        &self,
-        tenant_id: &str,
-        sandbox_id: &str,
-    ) -> SandboxProviderResult<()> {
-        let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
-        let provider = self.resolve_provider(Some(&lease.provider_id))?;
-        provider.destroy_sandbox(sandbox_id).await?;
-        if let Ok(mut leases) = self.leases.write() {
-            leases.remove(&(lease.tenant_id, lease.session_id));
-        }
-        Ok(())
-    }
-
-    /// Reap sandboxes idle longer than `idle_timeout_secs` (pause if supported, else destroy).
-    pub async fn reap_idle(&self) -> usize {
-        let timeout_ms = self.config().idle_timeout_secs.saturating_mul(1000);
-        let cutoff = now_ms().saturating_sub(timeout_ms);
-        let candidates: Vec<SessionSandboxLease> = self
-            .leases
-            .read()
-            .map(|g| {
-                g.values()
-                    .filter(|l| l.state == SandboxState::Running && l.last_used_at_ms < cutoff)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut reaped = 0;
-        for lease in candidates {
-            let Ok(provider) = self.resolve_provider(Some(&lease.provider_id)) else {
-                continue;
-            };
-            if provider.capabilities().supports_pause_resume {
-                if provider.pause_sandbox(&lease.sandbox_id).await.is_ok() {
-                    if let Ok(mut leases) = self.leases.write() {
-                        if let Some(entry) = leases.get_mut(&(lease.tenant_id, lease.session_id)) {
-                            entry.state = SandboxState::Paused;
-                        }
-                    }
-                    reaped += 1;
+            Err(primary_err)
+                if !has_override
+                    && provider.provider_id() == primary_id
+                    && is_degradable_error(&primary_err) =>
+            {
+                let Some(fb) = self.resolve_fallback_provider(&primary_id, &cfg) else {
+                    return Err(primary_err);
+                };
+                let fallback_id = fb.provider_id().to_string();
+                let fb_lease = self
+                    .provision_fallback_after_primary_failure(MidSessionFallbackParams {
+                        key: &key,
+                        primary_id: &primary_id,
+                        dead_sandbox_id: &lease.sandbox_id,
+                        fallback: &fb,
+                        template_override: None,
+                        cfg: &cfg,
+                        primary_err: &primary_err,
+                    })
+                    .await?;
+                let fb_res = fb.fs_op(&fb_lease.sandbox_id, req).await;
+                if fb_res.is_ok() {
+                    self.touch_lease(&key);
                 }
-            } else if provider.destroy_sandbox(&lease.sandbox_id).await.is_ok() {
-                if let Ok(mut leases) = self.leases.write() {
-                    leases.remove(&(lease.tenant_id, lease.session_id));
-                }
-                reaped += 1;
+                fb_res.map_err(|fb_err| {
+                    combine_dual_failure_error(&primary_id, &primary_err, &fallback_id, &fb_err)
+                })
             }
+            Err(err) => Err(err),
         }
-        reaped
     }
 
-    fn find_lease_by_sandbox_id(
+    #[cfg(test)]
+    pub(crate) async fn session_lock_count(&self) -> usize {
+        self.session_locks.lock().await.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_lease_last_used_for_test(
         &self,
         tenant_id: &str,
-        sandbox_id: &str,
-    ) -> SandboxProviderResult<SessionSandboxLease> {
-        let guard = self
-            .leases
-            .read()
-            .map_err(|_| SandboxProviderError::Execution("sandbox leases lock poisoned".into()))?;
-        guard
-            .values()
-            .find(|l| l.sandbox_id == sandbox_id && l.tenant_id == tenant_id)
-            .cloned()
-            .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))
+        session_id: &str,
+        ts_ms: u64,
+    ) {
+        if let Ok(mut g) = self.leases.write() {
+            if let Some(entry) = g.get_mut(&(tenant_id.to_string(), session_id.to_string())) {
+                entry.last_used_at_ms = ts_ms;
+            }
+        }
     }
 }
 
 /// Zero-copy wrapper stored inside `HostKernel::active_sandbox_provider`.
 #[derive(Clone)]
 pub struct BoundCloudSandboxHandle(pub Arc<SessionSandboxManager>);
+
+#[cfg(test)]
+#[path = "session_manager_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "session_manager_edge_tests.rs"]
+mod edge_tests;

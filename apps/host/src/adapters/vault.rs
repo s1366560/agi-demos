@@ -52,6 +52,29 @@ impl ScopedSecretPort for VaultScopedSecretAdapter {
             .map(|()| true)
             .map_err(|e| RuntimeError::Other(e.to_string()))
     }
+
+    async fn purge_plugin(&self, plugin_id: &str) -> RuntimeResult<u64> {
+        let keys = self
+            .vault
+            .list_record_keys_with_prefix("tenant:")
+            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+        let mut removed = 0u64;
+        for record_key in keys {
+            // Format: tenant:{tenant_id}:plugin:{plugin_id}:{key}
+            let mut parts = record_key.splitn(5, ':');
+            if parts.next() == Some("tenant")
+                && parts.next().is_some()
+                && parts.next() == Some("plugin")
+                && parts.next() == Some(plugin_id)
+            {
+                self.vault
+                    .clear(&record_key)
+                    .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 /// Boot-only provider reader, restricted to the legacy router namespace.

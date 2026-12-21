@@ -92,3 +92,115 @@ fn scheduled_tool_has_no_human_journal_and_rechecks_service_authority() {
         assert!(check("acme").is_err());
     });
 }
+
+struct SwitchableIdentity {
+    live_role: RwLock<String>,
+    live_auth_method: RwLock<String>,
+}
+
+impl SwitchableIdentity {
+    fn new(role: &str, auth_method: &str) -> Self {
+        Self {
+            live_role: RwLock::new(role.into()),
+            live_auth_method: RwLock::new(auth_method.into()),
+        }
+    }
+
+    fn set(&self, role: &str, auth_method: &str) {
+        *self.live_role.write().unwrap() = role.into();
+        *self.live_auth_method.write().unwrap() = auth_method.into();
+    }
+}
+
+impl ScopedIdentityPort for SwitchableIdentity {
+    fn principal_for(&self, tenant: &str, user: &str) -> Option<PrincipalContext> {
+        if tenant != "acme" || user != "usr-1" {
+            return None;
+        }
+        Some(PrincipalContext {
+            tenant_id: tenant.into(),
+            user_id: user.into(),
+            email: "alice@acme.io".into(),
+            role: self.live_role.read().unwrap().clone(),
+            permissions: Default::default(),
+            auth_method: self.live_auth_method.read().unwrap().clone(),
+        })
+    }
+}
+
+#[test]
+fn verify_live_member_supports_device_token_and_superadmin_restricted_keys_fail_closed() {
+    futures::executor::block_on(async {
+        let kernel = HostKernel::new("cloud");
+        kernel.attach_journal_port(Arc::new(NoIo));
+        let identity = Arc::new(SwitchableIdentity::new("member", "jwt"));
+        kernel.attach_identity_port(identity.clone());
+        let runner = Arc::new(Runner(OnceLock::new()));
+        kernel
+            .mount_plugin(runner.clone(), None, None)
+            .await
+            .unwrap();
+        let host = runner.0.get().unwrap().clone();
+        let journal = host.journal(WRITE).unwrap();
+
+        let make_principal = |role: &str, auth_method: &str| PrincipalContext {
+            tenant_id: "acme".into(),
+            user_id: "usr-1".into(),
+            email: "alice@acme.io".into(),
+            role: role.into(),
+            permissions: Default::default(),
+            auth_method: auth_method.into(),
+        };
+
+        // 1. device_token (role = "member") succeeds when live membership is member/admin/owner/superadmin.
+        for live_role in ["member", "admin", "owner", "superadmin"] {
+            identity.set(live_role, "jwt");
+            let dev_p = make_principal("member", "device_token");
+            assert!(
+                host.verify_identity(&dev_p).is_ok(),
+                "device_token(member) must pass when live role is {live_role}"
+            );
+            assert!(
+                journal.for_principal(&dev_p).is_ok(),
+                "journal.for_principal must bind device_token(member) when live role is {live_role}"
+            );
+        }
+
+        // 2. event_bus (role = "member") succeeds when live membership is superadmin (cloud WS proxy turn).
+        identity.set("superadmin", "jwt");
+        let eb_member = make_principal("member", "event_bus");
+        assert!(host.verify_identity(&eb_member).is_ok());
+        assert!(journal.for_principal(&eb_member).is_ok());
+
+        // 3. Demotion to viewer fails closed for both device_token and event_bus member principals.
+        identity.set("viewer", "jwt");
+        assert!(host
+            .verify_identity(&make_principal("member", "device_token"))
+            .is_err());
+        assert!(host
+            .verify_identity(&make_principal("member", "event_bus"))
+            .is_err());
+
+        // 4. Privilege escalation blocked: device_token claiming admin/owner/superadmin on live member.
+        identity.set("member", "jwt");
+        for elevated in ["admin", "owner", "superadmin"] {
+            assert!(
+                host.verify_identity(&make_principal(elevated, "device_token"))
+                    .is_err(),
+                "device_token claiming {elevated} must be rejected"
+            );
+        }
+
+        // 5. Local IPC isolation preserved: device_token must never validate against local_ipc identity.
+        identity.set("owner", "local_ipc");
+        assert!(host
+            .verify_identity(&make_principal("member", "device_token"))
+            .is_err());
+
+        // 6. device_tunnel remains unprivileged / rejected for journal identity verification.
+        identity.set("member", "jwt");
+        assert!(host
+            .verify_identity(&make_principal("member", "device_tunnel"))
+            .is_err());
+    });
+}

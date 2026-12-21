@@ -12,7 +12,9 @@ use agistack_core::ports::{
 };
 use agistack_harness::RuntimeProfileConfig;
 use agistack_storage_graph::Neo4jGraphStore;
-use agistack_storage_pg::PgStore;
+use agistack_storage_pg::{
+    PgPoolConfig, PgStore, DEFAULT_PG_LEASE_POOL_CONNECTIONS, DEFAULT_PG_MAX_CONNECTIONS,
+};
 use agistack_storage_s3::{connect_with_config, S3ObjectStore, S3SpillStore};
 use agistack_storage_sqlite::SqliteStore;
 
@@ -20,8 +22,8 @@ use crate::cli::{HostCli, HostProfile};
 use crate::wiring::SqliteDurableInboxAdapter;
 
 pub use crate::storage_adapters::{
-    PgSpillReservationAdapter, PgTenantMemoryResolver, StaticTenantMemoryResolver, StorageBundle,
-    TenantMemoryResolver,
+    PgDurableInboxAdapter, PgSpillReservationAdapter, PgTenantMemoryResolver,
+    StaticTenantMemoryResolver, StorageBundle, TenantMemoryResolver,
 };
 pub use crate::storage_plan::{
     resolve_cloud_storage_plan, sanitize_uri_for_log, CloudStorageEnvSnapshot, CloudStoragePlan,
@@ -31,6 +33,30 @@ pub use crate::storage_plan::{
 const PG_CONNECT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const PG_BOOT_HARD_TIMEOUT: Duration = Duration::from_secs(10);
 const NEO4J_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn resolve_pg_pool_config() -> PgPoolConfig {
+    let max_connections = std::env::var("AGISTACK_PG_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(DEFAULT_PG_MAX_CONNECTIONS)
+        .clamp(4, 256);
+    let lease_max_connections = std::env::var("AGISTACK_PG_LEASE_POOL_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(DEFAULT_PG_LEASE_POOL_CONNECTIONS)
+        .clamp(2, 32);
+    let statement_timeout_ms = std::env::var("AGISTACK_PG_STATEMENT_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .or(Some(30_000));
+    PgPoolConfig {
+        max_connections,
+        lease_max_connections,
+        acquire_timeout: PG_CONNECT_ACQUIRE_TIMEOUT,
+        statement_timeout_ms,
+        ..PgPoolConfig::default()
+    }
+}
 
 async fn connect_remote_graph(
     plan: &GraphStoragePlan,
@@ -120,9 +146,10 @@ pub async fn prepare_cloud_storage(
             graph_plan,
         } => {
             let remote_graph = connect_remote_graph(&graph_plan).await?;
+            let pool_cfg = resolve_pg_pool_config();
             let pg = tokio::time::timeout(
                 PG_BOOT_HARD_TIMEOUT,
-                PgStore::connect_with_timeout(&database_url, 16, PG_CONNECT_ACQUIRE_TIMEOUT),
+                PgStore::connect_with_pool_config(&database_url, &pool_cfg),
             )
             .await
             .map_err(|_| "cloud PostgreSQL connection timed out after 10s".to_string())?
@@ -168,6 +195,11 @@ fn sqlite_storage_bundle(sqlite: &SqliteStore, graph: Arc<dyn GraphStore>) -> St
         spills: Arc::new(sqlite.spills()),
         projection_checkpoints: Some(Arc::new(sqlite.projection_checkpoints())),
         durable_inbox: Some(Arc::new(SqliteDurableInboxAdapter(sqlite.state()))),
+        scoped_storage: None,
+        attachments: None,
+        image_resolver: None,
+        audit_persistence: None,
+        ws_ticket_backend: None,
     }
 }
 
@@ -226,6 +258,10 @@ pub fn open_storage(
             let graph = remote_graph.unwrap_or_else(|| Arc::new(sqlite.graph()));
             let reservation_ledger =
                 Arc::new(PgSpillReservationAdapter::new(pg.spill_reservations()));
+            let s3_attachment_blobs = agistack_storage_s3::S3AttachmentBlobStore::new(
+                Arc::new(s3_obj.clone()),
+                s3_key_prefix.as_deref(),
+            )?;
             let s3_spills = S3SpillStore::new(s3_obj, "default", &pg_project_id, "default")?
                 .with_key_prefix(s3_key_prefix.as_deref())?
                 .with_ledger(reservation_ledger);
@@ -238,6 +274,19 @@ pub fn open_storage(
             let plugin_documents = Arc::new(pg.plugin_documents(&pg_project_id));
             let pg_sessions = Arc::new(pg.multi_tenant_sessions(&pg_project_id));
             let pg_checkpoints = Arc::new(pg.multi_tenant_projection_checkpoints(&pg_project_id));
+            let pg_durable_inbox =
+                Arc::new(PgDurableInboxAdapter::new(pg.durable_inbox(&pg_project_id)));
+            let pg_scoped_storage = Arc::new(pg.scoped_storage());
+            let pg_s3_attachments = Arc::new(crate::storage_adapters::PgS3AttachmentAdapter::new(
+                pg.attachments(&pg_project_id),
+                s3_attachment_blobs,
+            ));
+            let pg_audit = Arc::new(crate::storage_adapters::PgAuditAdapter::new(
+                pg.audit_store(&pg_project_id),
+            ));
+            let pg_ws_tickets = Arc::new(crate::storage_adapters::PgWsTicketBackend::new(
+                pg.ws_tickets(),
+            ));
             let pg_multi_mem = Arc::new(pg.multi_tenant_memories());
             let memory_resolver: Arc<dyn TenantMemoryResolver> =
                 Arc::new(PgTenantMemoryResolver::new(pg));
@@ -245,7 +294,7 @@ pub fn open_storage(
             tracing::info!(
                 project_id = %pg_project_id,
                 s3_bucket = %s3_bucket,
-                "connected cloud PostgreSQL (multi-tenant + lease fencing + checkpoints + vectors) and S3 spill store"
+                "connected cloud PostgreSQL (multi-tenant + lease fencing + checkpoints + vectors + durable inbox + scoped kv + audit + ws tickets) and S3 spill/attachment store"
             );
 
             Ok(StorageBundle {
@@ -259,7 +308,12 @@ pub fn open_storage(
                 vectors: Some(pg_multi_mem as Arc<dyn VectorIndexPort>),
                 spills: Arc::new(s3_spills),
                 projection_checkpoints: Some(pg_checkpoints as Arc<dyn ProjectionCheckpointPort>),
-                durable_inbox: None,
+                durable_inbox: Some(pg_durable_inbox),
+                scoped_storage: Some(pg_scoped_storage),
+                attachments: Some(Arc::clone(&pg_s3_attachments) as _),
+                image_resolver: Some(pg_s3_attachments as _),
+                audit_persistence: Some(pg_audit),
+                ws_ticket_backend: Some(pg_ws_tickets),
             })
         }
     }

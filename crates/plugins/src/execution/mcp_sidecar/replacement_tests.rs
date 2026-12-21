@@ -103,22 +103,50 @@ async fn replace_with_workspace(
     }))
     .unwrap();
     if let Some(next) = next {
-        let initial = AtomicBool::new(true);
+        struct MockWorkspace {
+            initial: Arc<AtomicBool>,
+            next: (&'static str, u64),
+        }
+        #[async_trait::async_trait]
+        impl agistack_runtime::ZeroPrivilegePlugin for MockWorkspace {
+            fn manifest(&self) -> PluginManifestV2 {
+                serde_json::from_value(json!({
+                    "schema_version": "2.1",
+                    "id": "agistack.dev-workspace",
+                    "name": "Mock Workspace",
+                    "version": "0.1.0",
+                    "provides": ["capability:dev-workspace"],
+                    "runtime": { "kind": "native_module", "entry": "mock" },
+                    "permissions": { "required": ["event:handle:workspace.snapshot"] }
+                }))
+                .unwrap()
+            }
+            async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+                let initial = Arc::clone(&self.initial);
+                let next = self.next;
+                host.events_handle(
+                    "workspace.snapshot",
+                    Arc::new(move |_| {
+                        let (root, revision) = if initial.swap(false, Ordering::Relaxed) {
+                            ("/one", 1)
+                        } else {
+                            next
+                        };
+                        Box::pin(async move { Ok(json!({"root":root, "revision":revision})) })
+                    }),
+                )
+            }
+        }
         kernel
-            .events()
-            .handle(
-                "agistack.dev-workspace",
-                "workspace.snapshot",
-                Arc::new(move |_| {
-                    let (root, revision) = if initial.swap(false, Ordering::Relaxed) {
-                        ("/one", 1)
-                    } else {
-                        next
-                    };
-                    Box::pin(async move { Ok(json!({"root":root, "revision":revision})) })
+            .mount_plugin(
+                Arc::new(MockWorkspace {
+                    initial: Arc::new(AtomicBool::new(true)),
+                    next,
                 }),
-                kernel.context().effects(),
+                None,
+                None,
             )
+            .await
             .unwrap();
         manifest.runtime.mcp_servers[0]["workspace_snapshot"] = json!(true);
         manifest.permissions.required.extend([

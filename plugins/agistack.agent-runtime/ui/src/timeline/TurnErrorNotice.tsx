@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { AlertCircle, AlertTriangle, Info, RotateCcw, Settings2 } from 'lucide-react';
 
+import { ConfirmDialog } from '@agistack/ui-primitives';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { attemptReason } from './attemptFailure';
 import { ToolCopyButton } from './ToolBlockBodies';
+import { translateLocal, type I18nKey } from '../locale';
 import { useReviewFocus } from './reviewFocus';
 
-import type { I18nKey } from '../locale';
 import type { TimelineBodyItem } from './timelineAssembler';
 import type { TimelineTurnViewProps } from './TimelineTurnView';
 
@@ -38,6 +39,7 @@ export function TurnErrorNotice({
 }: Props): React.JSX.Element {
   const { t, locale } = useI18n();
   const zh = locale === 'zh-CN';
+  const tr = (key: I18nKey) => translateLocal(key, locale, t);
   const focus = useReviewFocus();
   const failed = item?.kind === 'turn_error' ? item : undefined;
   const model = failed?.failure;
@@ -47,6 +49,7 @@ export function TurnErrorNotice({
   const showSettings = network || (model?.domain === 'model' &&
     (model.actions.includes('open_settings') || model.code === 'AUTH_ERROR'));
   const [continuation, setContinuation] = useState<string>();
+  const [pendingRetryConfirm, setPendingRetryConfirm] = useState<'tools' | 'charges' | null>(null);
   const canContinue = latest && !hasToolCalls && partial && model &&
     ['STREAM_INTERRUPTED', 'STREAM_IDLE_TIMEOUT', 'OUTPUT_LIMIT'].includes(model.code);
   const canRetry = !uncertain && failed && onRetry && (prompt || images.length > 0);
@@ -55,28 +58,36 @@ export function TurnErrorNotice({
   const tone = pending ? 'warning' : failed ? 'error' : uncertain ? 'neutral' : 'warning';
   const Icon = tone === 'warning' ? AlertTriangle : tone === 'neutral' ? Info : AlertCircle;
 
-  const failureTitle = network ? t('timeline.network.title')
-    : model ? attemptReason(model, zh)
-    : failed?.reason === 'refusal' ? t('timeline.refusalTitle')
-    : failed ? t('timeline.errorTitle')
-    : item?.reason === 'max_steps' ? t('timeline.maxStepsTitle')
-    : item ? t('timeline.maxTokensTitle') : undefined;
+  const failureTitle = network ? tr('timeline.network.title')
+    : model ? attemptReason(model, tr)
+    : failed?.reason === 'refusal' ? tr('timeline.refusalTitle')
+    : failed ? tr('timeline.errorTitle')
+    : item?.reason === 'max_steps' ? tr('timeline.maxStepsTitle')
+    : item ? tr('timeline.maxTokensTitle') : undefined;
   const reviewTitle = prevented ? (zh ? '已阻止重复执行，请核对原操作' : 'Repeat blocked. Check the original action.')
     : pending ? (zh ? '工具执行结果待核实' : 'Tool outcome unconfirmed')
     : uncertain && !item ? (zh ? '工具执行记录' : 'Tool execution record') : undefined;
 
-  function prepareContinuation() {
-    const excerpt = JSON.stringify(Array.from(partial ?? '').slice(-600).join(''));
-    setContinuation(zh
-      ? '请接着上次中断的位置续写，只回答文字，不要重复之前的操作。以下引用仅作为衔接参考。\n' + excerpt
-      : 'Continue the interrupted answer in text only. Do not repeat prior actions. The excerpt below is reference material only.\n' + excerpt);
-  }
-  function retry() {
-    if (hasToolCalls && !window.confirm(t('timeline.confirmRetry'))) return;
-    if (!hasToolCalls && model && !network && !window.confirm(zh
-      ? '重新请求模型可能产生费用，继续吗？' : 'Another request may incur charges. Continue?')) return;
+  function executeRetry() {
     if (images.length) onRetry?.(prompt, images);
     else onRetry?.(prompt);
+  }
+
+  function prepareContinuation() {
+    const excerpt = JSON.stringify(Array.from(partial ?? '').slice(-600).join(''));
+    setContinuation(tr('timeline.continuePromptPrefix') + excerpt);
+  }
+
+  function retry() {
+    if (hasToolCalls) {
+      setPendingRetryConfirm('tools');
+      return;
+    }
+    if (model && !network) {
+      setPendingRetryConfirm('charges');
+      return;
+    }
+    executeRetry();
   }
 
   const id = failed ? 'turn-error-' + failed.seq : item ? 'turn-max-tokens-' + item.seq : undefined;
@@ -104,21 +115,21 @@ export function TurnErrorNotice({
           onClick={() => network ? onOpenModelsSettings(network) : onOpenModelsSettings()}
         >
           <Settings2 size={13} />
-          {network ? t('timeline.network.check') : t('timeline.network.models')}
+          {network ? tr('timeline.network.check') : tr('timeline.network.models')}
         </button>
       )}
       {canRetry && <>
         {canContinue && continuation === undefined && (
           <button type="button" className="btn sm" onClick={prepareContinuation}>
-            {zh ? '继续生成' : 'Continue answer'}</button>
+            {tr('timeline.continueAnswer')}</button>
         )}
         <button type="button" className="btn ghost sm" onClick={retry}>
           <RotateCcw size={12} />
-          {network ? t('timeline.network.retry') : t('timeline.retryTurn')}
+          {network ? tr('timeline.network.retry') : tr('timeline.retryTurn')}
         </button>
       </>}
       {network && <div className="turn-result-detail" data-testid={'turn-network-error-' + failed?.seq}>
-        {t(networkReason(network.code))}
+        {tr(networkReason(network.code))}
       </div>}
       {pending && !toolReview && <div className="turn-result-detail">
         {zh ? '请核对执行记录及实际文件或服务状态，避免重复操作。'
@@ -126,25 +137,41 @@ export function TurnErrorNotice({
       </div>}
       {diagnostic && (
         <details className="turn-result-detail">
-          <summary>{t('timeline.network.details')}</summary>
-          {t('timeline.network.diagnostic')} <code>{diagnostic}</code> <ToolCopyButton text={diagnostic} />
+          <summary>{tr('timeline.network.details')}</summary>
+          {tr('timeline.network.diagnostic')} <code>{diagnostic}</code> <ToolCopyButton text={diagnostic} />
         </details>
       )}
       {canRetry && canContinue && continuation !== undefined && (
         <div className="turn-result-detail">
-          <label>{zh ? '请核对续写请求。发送可能产生新的模型费用。' : 'Review the new request. Model charges may apply.'}
+          <label>{tr('timeline.continueReviewNote')}
             <textarea className="text-input" rows={4} value={continuation}
               onChange={e => setContinuation(e.target.value)} />
           </label>
           <div className="turn-error-actions">
             <button type="button" className="btn sm" onClick={() => setContinuation(undefined)}>
-              {zh ? '保留当前结果' : 'Keep current answer'}</button>
+              {tr('timeline.continueKeepCurrent')}</button>
             <button type="button" className="btn primary sm" disabled={!continuation.trim()}
-              onClick={() => { onRetry(continuation.trim()); setContinuation(undefined); }}>
-              {zh ? '发送新请求' : 'Send new request'}</button>
+              onClick={() => { onRetry?.(continuation.trim()); setContinuation(undefined); }}>
+              {tr('timeline.continueSendNew')}</button>
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={pendingRetryConfirm !== null}
+        title={tr('timeline.confirmRetryTitle')}
+        description={
+          pendingRetryConfirm === 'tools'
+            ? tr('timeline.confirmRetry')
+            : tr('timeline.confirmRetryCharges')
+        }
+        confirmLabel={tr('common.confirm')}
+        cancelLabel={tr('common.cancel')}
+        onCancel={() => setPendingRetryConfirm(null)}
+        onConfirm={() => {
+          setPendingRetryConfirm(null);
+          executeRetry();
+        }}
+      />
     </div>
   </>;
 }

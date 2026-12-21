@@ -106,7 +106,7 @@ export function FirstBootSetupOverlay({
         overflow: 'auto',
         overflowWrap: 'anywhere',
         flexShrink: 0,
-        borderColor: bootstrap.status === 'failed' ? 'var(--danger, #e5484d)' : 'var(--accent)',
+        borderColor: bootstrap.status === 'failed' ? 'var(--danger)' : 'var(--accent)',
       }}
     >
       <div
@@ -135,7 +135,7 @@ export function FirstBootSetupOverlay({
         style={{
           height: 6,
           borderRadius: 999,
-          background: 'var(--bg-muted, rgba(127,127,127,0.2))',
+          background: 'var(--bg-track)',
           overflow: 'hidden',
           marginBottom: 10,
         }}
@@ -144,7 +144,7 @@ export function FirstBootSetupOverlay({
           style={{
             width: `${pct}%`,
             height: '100%',
-            background: bootstrap.status === 'failed' ? 'var(--danger, #e5484d)' : 'var(--accent)',
+            background: bootstrap.status === 'failed' ? 'var(--danger)' : 'var(--accent)',
             transition: 'width 200ms ease',
           }}
         />

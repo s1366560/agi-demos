@@ -7,7 +7,11 @@ pub fn manifest() -> agistack_plugin_sdk::PluginManifestV2 {
 }
 
 #[cfg(feature = "in-host")]
+mod config;
+#[cfg(feature = "in-host")]
 mod plugin;
+#[cfg(feature = "in-host")]
+mod routes;
 
 #[cfg(feature = "in-host")]
 pub use plugin::{CloudSandboxFactory, CloudSandboxPlugin};

@@ -419,7 +419,7 @@ export function PluginMarketTab({
                       gap: 8,
                       fontSize: 12,
                       padding: '4px 8px',
-                      background: 'var(--bg-subtle)',
+                      background: 'var(--bg-subcard)',
                       borderRadius: 6,
                     }}
                   >
@@ -461,7 +461,7 @@ export function PluginMarketTab({
                 whiteSpace: 'pre-wrap',
                 fontSize: 12,
                 padding: 10,
-                background: 'var(--bg-subtle)',
+                background: 'var(--bg-subcard)',
                 borderRadius: 8,
                 maxHeight: 240,
                 overflow: 'auto',

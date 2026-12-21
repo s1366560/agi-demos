@@ -54,6 +54,10 @@ pub struct SandboxPolicy {
     /// confinement backend is available and `mode != SandboxMode::DangerFullAccess`.
     #[serde(default = "default_true")]
     pub require_os_confinement: bool,
+    /// Additional sensitive paths (e.g. `data_dir/credential-vault`, `~/.ssh`) masked
+    /// from read access inside OS-confined sandboxes.
+    #[serde(default)]
+    pub denied_read_paths: Vec<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -68,6 +72,54 @@ fn default_max_output_bytes() -> usize {
     256 * 1024
 }
 
+fn registered_denied_read_paths() -> &'static std::sync::RwLock<Vec<PathBuf>> {
+    static PATHS: std::sync::OnceLock<std::sync::RwLock<Vec<PathBuf>>> = std::sync::OnceLock::new();
+    PATHS.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+/// Register a host-level sensitive path (such as `data_dir/credential-vault`) to be
+/// denied read access in all subsequent local OS sandboxes.
+pub fn register_default_denied_read_path(path: impl Into<PathBuf>) {
+    let path = path.into();
+    if let Ok(mut guard) = registered_denied_read_paths().write() {
+        if !guard.contains(&path) {
+            guard.push(path);
+        }
+    }
+}
+
+/// Sensitive user credential directories shadowed from sandbox read access by default.
+pub fn default_sensitive_read_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let base = PathBuf::from(home);
+        for rel in [
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".config/gcloud",
+        ] {
+            paths.push(base.join(rel));
+        }
+    }
+    if let Ok(data_dir) = std::env::var("AGISTACK_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            paths.push(PathBuf::from(trimmed).join("credential-vault"));
+        }
+    }
+    if let Ok(guard) = registered_denied_read_paths().read() {
+        for p in guard.iter() {
+            if !paths.contains(p) {
+                paths.push(p.clone());
+            }
+        }
+    }
+    paths
+}
+
 impl SandboxPolicy {
     pub fn for_workspace(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
@@ -80,6 +132,7 @@ impl SandboxPolicy {
             env_allowlist: Vec::new(),
             extra_env: BTreeMap::new(),
             require_os_confinement: true,
+            denied_read_paths: Vec::new(),
         }
     }
 
@@ -103,6 +156,29 @@ impl SandboxPolicy {
             }
         }
     }
+
+    /// Deduplicated sensitive paths that must never be readable by confined subprocesses,
+    /// skipping any path that overlaps with `workspace_root` or `writable_paths`.
+    pub fn effective_denied_read_paths(&self) -> Vec<PathBuf> {
+        let mut allowed = vec![self.workspace_root.clone()];
+        allowed.extend(self.writable_paths.iter().cloned());
+        let mut out = Vec::new();
+        for candidate in default_sensitive_read_paths()
+            .into_iter()
+            .chain(self.denied_read_paths.iter().cloned())
+        {
+            if allowed
+                .iter()
+                .any(|w| w.starts_with(&candidate) || candidate.starts_with(w))
+            {
+                continue;
+            }
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+        out
+    }
 }
 
 /// Construct `bwrap` command-line arguments confining writes to `policy.all_writable_paths()`.
@@ -124,6 +200,22 @@ pub fn build_bwrap_args(
     if policy.mode != SandboxMode::ReadOnly {
         cmd.push("--tmpfs".to_string());
         cmd.push("/tmp".to_string());
+    }
+    // Shadow sensitive user credential directories/files so `--ro-bind / /`
+    // cannot expose ~/.ssh, ~/.aws, ~/.gnupg, or credential-vault secrets.
+    for denied in policy.effective_denied_read_paths() {
+        let Ok(meta) = std::fs::symlink_metadata(&denied) else {
+            continue;
+        };
+        let s = denied.to_string_lossy().to_string();
+        if meta.is_dir() && policy.mode != SandboxMode::ReadOnly {
+            cmd.push("--tmpfs".to_string());
+            cmd.push(s);
+        } else if meta.is_file() {
+            cmd.push("--ro-bind".to_string());
+            cmd.push("/dev/null".to_string());
+            cmd.push(s);
+        }
     }
     cmd.extend([
         "--unshare-pid".to_string(),
@@ -160,6 +252,13 @@ pub fn build_macos_seatbelt_profile(policy: &SandboxPolicy) -> String {
         "(allow file-read*)".to_string(),
         "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\"))".to_string(),
     ];
+    for denied in policy.effective_denied_read_paths() {
+        let escaped = denied
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        lines.push(format!("(deny file-read* (subpath \"{escaped}\"))"));
+    }
     if policy.allow_network {
         lines.push("(allow network*)".to_string());
     } else {
@@ -220,6 +319,10 @@ pub mod linux_landlock {
     const ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
     const ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
 
+    // Landlock ABI v4 TCP network access rights (`<linux/landlock.h>`).
+    pub const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+    pub const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+
     const ALL_FS_V1: u64 = ACCESS_FS_EXECUTE
         | ACCESS_FS_WRITE_FILE
         | ACCESS_FS_READ_FILE
@@ -241,10 +344,27 @@ pub mod linux_landlock {
         handled_access_fs: u64,
     }
 
+    #[repr(C)]
+    struct RulesetAttrV4 {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+    }
+
     #[repr(C, packed)]
     struct PathBeneathAttr {
         allowed_access: u64,
         parent_fd: i32,
+    }
+
+    /// Compute the Landlock ABI v4 `handled_access_net` bitmask.
+    /// When `abi >= 4` and `!allow_network`, handling bind+connect without adding
+    /// any net-port rules denies all TCP egress and listening sockets in the child.
+    pub const fn handled_access_net_for_policy(abi: i32, allow_network: bool) -> u64 {
+        if abi >= 4 && !allow_network {
+            LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+        } else {
+            0
+        }
     }
 
     pub fn probe_landlock_abi() -> Option<i32> {
@@ -263,19 +383,61 @@ pub mod linux_landlock {
         }
     }
 
-    /// Enforce Landlock in the current (child) process: allow read-only access
-    /// across `/`, and read-write access strictly under `writable_paths` plus `/dev/null`.
-    pub fn enforce_child_landlock(writable_paths: &[std::path::PathBuf]) -> std::io::Result<()> {
-        let attr = RulesetAttr {
-            handled_access_fs: ALL_FS_V1,
-        };
-        let ruleset_fd = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                &attr as *const RulesetAttr,
-                std::mem::size_of::<RulesetAttr>(),
-                0u32,
-            )
+    const SYSTEM_READ_ONLY_DIRS: &[&str] = &[
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/etc",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/opt",
+        "/go",
+        "/nix",
+        "/run",
+        "/var/lib",
+        "/var/cache",
+    ];
+
+    /// Enforce Landlock in the current (child) process: allow read-only access only
+    /// under standard system directories and `read_only_paths` (never `/` or `$HOME`),
+    /// read-write strictly under `writable_paths` plus `/dev/null`, and block TCP
+    /// egress/bind on ABI >= 4 when `allow_network` is `false`.
+    pub fn enforce_child_landlock(
+        read_only_paths: &[std::path::PathBuf],
+        writable_paths: &[std::path::PathBuf],
+        allow_network: bool,
+    ) -> std::io::Result<()> {
+        let abi = probe_landlock_abi().unwrap_or(1);
+        let handled_access_net = handled_access_net_for_policy(abi, allow_network);
+        let ruleset_fd = if handled_access_net != 0 {
+            let attr = RulesetAttrV4 {
+                handled_access_fs: ALL_FS_V1,
+                handled_access_net,
+            };
+            unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    &attr as *const RulesetAttrV4,
+                    std::mem::size_of::<RulesetAttrV4>(),
+                    0u32,
+                )
+            }
+        } else {
+            let attr = RulesetAttr {
+                handled_access_fs: ALL_FS_V1,
+            };
+            unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    &attr as *const RulesetAttr,
+                    std::mem::size_of::<RulesetAttr>(),
+                    0u32,
+                )
+            }
         };
         if ruleset_fd < 0 {
             return Err(std::io::Error::last_os_error());
@@ -312,8 +474,12 @@ pub mod linux_landlock {
             Ok(())
         };
 
-        // Allow read/execute across root filesystem, write strictly inside workspace + /dev/null.
-        add_path(Path::new("/"), READ_ONLY_FS)?;
+        for sys_dir in SYSTEM_READ_ONLY_DIRS {
+            add_path(Path::new(sys_dir), READ_ONLY_FS)?;
+        }
+        for path in read_only_paths {
+            add_path(path, READ_ONLY_FS)?;
+        }
         add_path(
             Path::new("/dev/null"),
             ACCESS_FS_WRITE_FILE | ACCESS_FS_READ_FILE,
@@ -608,5 +774,24 @@ mod tests {
             classify_denial(ConfinementBackend::ProcessGroupOnly, 1, "Permission denied"),
             None
         );
+    }
+
+    #[test]
+    fn sensitive_credential_paths_are_denied_in_seatbelt_and_landlock_v4_blocks_tcp() {
+        let mut policy = SandboxPolicy::for_workspace("/Users/dev/project");
+        policy
+            .denied_read_paths
+            .push(PathBuf::from("/var/lib/agistack/credential-vault"));
+        let sbpl = build_macos_seatbelt_profile(&policy);
+        assert!(sbpl.contains("(deny file-read* (subpath \"/var/lib/agistack/credential-vault\"))"));
+
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(linux_landlock::handled_access_net_for_policy(3, false), 0);
+            assert_eq!(linux_landlock::handled_access_net_for_policy(4, true), 0);
+            let mask = linux_landlock::handled_access_net_for_policy(4, false);
+            assert_ne!(mask & linux_landlock::LANDLOCK_ACCESS_NET_CONNECT_TCP, 0);
+            assert_ne!(mask & linux_landlock::LANDLOCK_ACCESS_NET_BIND_TCP, 0);
+        }
     }
 }

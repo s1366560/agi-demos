@@ -3,5 +3,14 @@
     "title": "Bot 助手",
     "description": "管理 Bot 对话，委派任务并跟踪进度和审批状态。"
   },
-  "ui": {}
+  "ui": {
+    "title": "我的 Bot",
+    "createBot": "新建 Bot",
+    "manage": "管理 Bot 和群组",
+    "connections": "连接",
+    "routines": "例行任务",
+    "library": "资料库",
+    "tasks": "任务",
+    "activity": "动态"
+  }
 }

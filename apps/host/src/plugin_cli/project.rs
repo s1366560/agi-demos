@@ -129,12 +129,24 @@ fn stage_assets(dir: &Path, stage: &Path) -> Result<(), String> {
 
 /// A fresh stage shared by check, pack and dev. No package manager hooks run here.
 pub(super) fn build(dir: &Path, stage: &Path, strict: bool) -> Result<PluginManifestV2, String> {
+    build_checked(dir, stage, strict, false)
+}
+
+/// Same staging build as [`build`], optionally enforcing cross-layer version
+/// parity across `agistack-plugin.toml`, `backend/Cargo.toml` and `ui/package.json`
+/// for `plugin check --strict`.
+pub(super) fn build_checked(
+    dir: &Path,
+    stage: &Path,
+    strict: bool,
+    enforce_version_parity: bool,
+) -> Result<PluginManifestV2, String> {
     let dir = dir.canonicalize().map_err(io)?;
     let stage = stage.canonicalize().map_err(io)?;
     if fs::read_dir(&stage).map_err(io)?.next().is_some() {
         return Err("build stage is not empty".into());
     }
-    let mut manifest = check::source(&dir, strict)?;
+    let mut manifest = check::source(&dir, strict, enforce_version_parity)?;
     stage_assets(&dir, &stage)?;
     check::locales(&stage, strict)?;
     for subdir in ["backend", "ui"] {

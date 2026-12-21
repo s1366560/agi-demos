@@ -187,7 +187,8 @@ impl SqliteStateStore {
             || approval_call_id.is_some_and(|call| call.trim().is_empty())
             || !match (approval_call_id, expected.status.as_str()) {
                 (_, "running") | (Some(_), "awaiting_approval") => true,
-                (None, "resumable") => next.status == "running",
+                (None, "awaiting_approval") => next.status == "cancelled",
+                (None, "resumable") => next.status == "running" || next.status == "cancelled",
                 _ => false,
             }
         {
@@ -233,17 +234,23 @@ impl SqliteStateStore {
                     [&expected.run_id], |row| row.get(0),
                 ).map_err(storage)?;
                 if claimed {
-                    if !matches!(next.status.as_str(), "interrupted" | "resumable")
-                        || !same_interrupted_steps(&expected.steps_json, &next.steps_json)
+                    if !matches!(
+                        next.status.as_str(),
+                        "interrupted" | "resumable" | "cancelled"
+                    ) || !same_interrupted_steps(&expected.steps_json, &next.steps_json)
                     {
                         return Ok(false);
                     }
-                    let count=tx.execute(
-                        "UPDATE workflow_decision_receipts SET status=?3, steps_json=?1
-                         WHERE run_id=?2 AND status='running'",
-                        params![next.steps_json, next.run_id, next.status],
-                    ).map_err(storage)?;
-                    if count != 1 { return Ok(false); }
+                    let count = tx
+                        .execute(
+                            "UPDATE workflow_decision_receipts SET status=?1, steps_json=?2
+                             WHERE run_id=?3 AND status='running'",
+                            params![next.status, next.steps_json, next.run_id],
+                        )
+                        .map_err(storage)?;
+                    if count != 1 {
+                        return Ok(false);
+                    }
                 }
                 tx.commit().map_err(storage)?;
                 return Ok(true);

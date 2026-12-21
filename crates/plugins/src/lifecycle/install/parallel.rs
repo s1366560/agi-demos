@@ -412,6 +412,7 @@ impl PluginManager {
                 return Err(format!("parallel mount failed (rolled back): {error}"));
             }
         };
+        self.artifact_cache.invalidate_plugin(id);
         self.collect_unselected(id, None);
         let summary = format!(
             "Installed '{}' v{} ({})",

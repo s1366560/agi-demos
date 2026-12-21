@@ -132,6 +132,7 @@ struct EffectState {
     pending: bool,
     unknown: bool,
     closed: bool,
+    mutating_started: bool,
 }
 
 impl PtcEffects {
@@ -144,6 +145,7 @@ impl PtcEffects {
             return None;
         }
         state.pending = true;
+        state.mutating_started = true;
         Some(PendingCall {
             effects: self,
             _slot: slot,
@@ -162,6 +164,23 @@ impl PtcEffects {
             ));
         }
         Ok(())
+    }
+
+    /// Finalize effect tracking after the PTC program exited with `err`.
+    /// When no nested mutating tool call was started, pure JS/Wasm failures
+    /// (such as `PTC_TIMEOUT`, `PTC_FUEL_EXHAUSTED`, or `PTC_TOOL_NOT_ALLOWED`)
+    /// cannot have caused unknown external side effects and downgrade to
+    /// `CoreError::ToolRejected` so the agent turn can recover cleanly.
+    pub fn finish_error(&self, err: CoreError) -> CoreError {
+        let mut state = self.state.lock().expect("PTC effects");
+        state.closed = true;
+        if state.unknown || state.pending || state.mutating_started {
+            return err;
+        }
+        match err {
+            CoreError::Tool(msg) => CoreError::ToolRejected(msg),
+            other => other,
+        }
     }
 }
 

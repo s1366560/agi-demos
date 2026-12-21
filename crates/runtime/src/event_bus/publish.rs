@@ -15,6 +15,7 @@ struct Publication {
     env: EventEnvelope,
     audit: AuditScope,
     targets: Vec<EventSubscriber>,
+    host_targets: Vec<EventSubscriber>,
 }
 
 impl HostEventBus {
@@ -116,6 +117,27 @@ impl HostEventBus {
         );
     }
 
+    /// Register a host-internal security/platform observer that receives matching events across
+    /// all scopes without registering as a plugin/client subscriber in `active_subscribers_summary`.
+    pub fn subscribe_host_hook(
+        &self,
+        pattern: impl Into<String>,
+        handler: EventSubscriber,
+        effects: &EffectStack,
+    ) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let pattern = pattern.into();
+        self.inner.edit(|g| {
+            g.host_hooks.insert(id, (pattern.clone(), handler.clone()));
+        });
+        let inner = Arc::clone(&self.inner);
+        effects.push_registration(move || {
+            inner.edit(|g| {
+                g.host_hooks.remove(&id);
+            });
+        });
+    }
+
     fn add_subscription(&self, scope: &ScopePath, entry: SubscriptionEntry, effects: &EffectStack) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.edit(|g| {
@@ -142,13 +164,19 @@ impl HostEventBus {
         envelope: EventEnvelope,
         mode: DispatchMode,
     ) -> RuntimeResult<Publication> {
-        let env = self.stamp_envelope(envelope);
+        let mut env = self.stamp_envelope(envelope);
         let mut audit = self.audit_scope();
+        let mut host_targets = Vec::new();
         let targets = Self::lineage(scope, &env).and_then(|path| {
             let g = self.inner.read().map_err(bus_poisoned)?;
             let g = self.execution_view(&g);
             g.check_mode(&path, &env, mode)?;
             audit.private = g.protect(&path, &env, None);
+            for (pattern, hook) in g.host_hooks.values() {
+                if topic_matches(pattern, &env.topic) {
+                    host_targets.push(Arc::clone(hook));
+                }
+            }
             let mut entries: Vec<_> = path
                 .iter()
                 .filter_map(|s| g.layers.get(s).map(|layer| (s, layer)))
@@ -180,10 +208,12 @@ impl HostEventBus {
         if targets.is_err() {
             self.record_result(audit, &env, TopicKind::Publish, 0, &targets);
         }
+        env.metadata_only = audit.private;
         Ok(Publication {
             env,
             audit,
             targets: targets?,
+            host_targets,
         })
     }
 
@@ -246,6 +276,15 @@ impl HostEventBus {
         let _ = self.emit_spawner.set(Box::new(spawn));
     }
 
+    /// Dedicated background cleanup spawner for retired plugin teardown so `Retired::drop`
+    /// never contends with bounded `emit_spawner` permits.
+    pub fn set_cleanup_spawner(
+        &self,
+        spawn: impl Fn(BoxFuture<'static, ()>) + Send + Sync + 'static,
+    ) {
+        let _ = self.cleanup_spawner.set(Box::new(spawn));
+    }
+
     pub fn emit(&self, env: EventEnvelope) -> RuntimeResult<usize> {
         self.emit_in(&ScopePath::Global, env)
     }
@@ -277,6 +316,7 @@ impl HostEventBus {
             env,
             audit,
             targets,
+            host_targets,
         } = publication;
         let count = targets.len();
         // Guard both synchronous callback creation and polling. Don't record panic payloads.
@@ -291,6 +331,12 @@ impl HostEventBus {
             for call in calls {
                 failed |= call.await.is_err();
             }
+        }
+        for hook in host_targets {
+            let event = env.clone();
+            let _ = AssertUnwindSafe(async move { hook(event).await })
+                .catch_unwind()
+                .await;
         }
         let result = if failed {
             Err(RuntimeError::Other("event subscriber failed".into()))

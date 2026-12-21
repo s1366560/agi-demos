@@ -1,6 +1,6 @@
 [package]
 name = "agistack-agent-runtime"
-version = "0.2.0"
+version = "0.3.10"
 edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"

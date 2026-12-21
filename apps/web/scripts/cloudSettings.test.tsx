@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import { createPluginUiSdk } from '@/host/PluginUiSdk';
 import { CloudEdgeSettingsView, DevicesAndTasksView } from '../../../plugins/agistack.cloud-edge/ui/src/client';
@@ -30,6 +30,7 @@ it('keeps cloud connection diagnostics out of settings and rechecks a disconnect
   const button = await screen.findByRole('button',{name:'Disconnect'});
   expect(screen.queryByText(/private diagnostic/)).toBeNull();
   fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Disconnect'}));
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private diagnostic');
   expect(reportIssue).toHaveBeenLastCalledWith('write',true);
   fireEvent.click(screen.getByRole('button',{name:'Refresh'}));
@@ -55,6 +56,7 @@ it('does not show sandbox diagnostics or replay a failed deletion on refresh', a
   await screen.findByText(/42ms/);
   expect(screen.queryByText(/private diagnostic/)).toBeNull();
   fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Destroy'}));
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private diagnostic');
   expect(reportIssue).toHaveBeenLastCalledWith('write',true);
   fireEvent.click(screen.getByRole('button',{name:'Refresh'}));
@@ -72,6 +74,7 @@ it.each([false,true])('keeps write warnings when the status read fails, includin
   const button = await screen.findByRole('button',{name:'Disconnect'});
   reportIssue.mockClear();
   fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Disconnect'}));
   await screen.findByRole('alert');
   expect(button).toBeDisabled();
   fireEvent.click(screen.getByRole('button',{name:'Refresh'}));

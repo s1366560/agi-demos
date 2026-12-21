@@ -8,12 +8,12 @@ import {
 } from 'lucide-react';
 
 import { managementCapabilities } from './McpProvider';
+import { lookupMcpMessage, type McpMessageKey } from './locale';
 import type { McpCapabilitiesDto } from '@agistack/mcp-contracts/generated/McpCapabilitiesDto';
-import { usePluginScope } from '@agistack/plugin-ui-sdk';
+import { SlotHost, useI18n, usePluginScope, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { AddMcpServerRequest } from '@agistack/mcp-contracts/generated/AddMcpServerRequest';
 import type { CapabilitiesStatusDto } from '@agistack/plugin-contracts/generated/CapabilitiesStatusDto';
 import type { McpServerSummaryDto } from '@agistack/mcp-contracts/generated/McpServerSummaryDto';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 const transportLabels = {
   stdio: 'stdio',
@@ -26,8 +26,16 @@ export function McpSettingsPanel({ sdk, resources }: {
   resources?: React.ReactNode;
 }) {
   const { routes, commands } = sdk;
-  const { capabilityGeneration, locale } = usePluginScope(sdk);
-  const zh = locale === 'zh-CN';
+  const { capabilityGeneration } = usePluginScope(sdk);
+  const i18n = useI18n();
+  const tr = useCallback(
+    (key: McpMessageKey, params?: Record<string, string | number>): string => {
+      const hostVal = i18n.t(key, params);
+      if (hostVal !== key) return hostVal;
+      return lookupMcpMessage(i18n.locale, key, params);
+    },
+    [i18n],
+  );
   const [access, setAccess] = useState<{
     sdk: PluginUiSdk;
     generation?: number;
@@ -98,9 +106,9 @@ export function McpSettingsPanel({ sdk, resources }: {
       if (generation === listGeneration.current) setServers(srv);
     } catch {
       if (generation !== listGeneration.current) return;
-      setStatus(zh ? '无法读取 MCP 服务器。' : 'Could not load MCP servers.');
+      setStatus(tr('mcp.loadError'));
     }
-  }, [routes, zh]);
+  }, [routes, tr]);
 
   useEffect(() => {
     void load();
@@ -120,7 +128,7 @@ export function McpSettingsPanel({ sdk, resources }: {
       setStatus(accepted(result));
     } catch {
       if (pending.current !== operation) return;
-      setStatus(zh ? '操作未确认，请检查服务器列表。' : 'Change unconfirmed. Check the server list.');
+      setStatus(tr('mcp.changeUnconfirmed'));
     }
     await load();
     if (pending.current !== operation) return;
@@ -148,8 +156,7 @@ export function McpSettingsPanel({ sdk, resources }: {
       }),
       added => {
         clearDraft();
-        return zh ? `已连接 MCP 服务器 “${added.name}”（${added.tool_count} 个工具）。`
-          : `Connected MCP server "${added.name}" (${added.tool_count} tools).`;
+        return tr('mcp.connected', { name: added.name, count: added.tool_count });
       },
     );
   };
@@ -158,12 +165,12 @@ export function McpSettingsPanel({ sdk, resources }: {
     () => routes.fetch<Pick<McpServerSummaryDto, 'name' | 'tool_count'>>(
       `/servers/${encodeURIComponent(name)}/reload`, { method: 'POST' },
     ),
-    res => zh ? `已重载 “${res.name}”（${res.tool_count} 个工具）。` : `Reloaded "${res.name}" (${res.tool_count} tools).`,
+    res => tr('mcp.reloaded', { name: res.name, count: res.tool_count }),
   );
 
   const handleDeleteMcp = (name: string) => changeServer(
     () => routes.fetch(`/servers/${encodeURIComponent(name)}`, { method: 'DELETE' }),
-    () => zh ? `已断开 MCP 服务器 “${name}”。` : `Disconnected MCP server "${name}".`,
+    () => tr('mcp.disconnected', { name }),
   );
 
   return (
@@ -174,45 +181,48 @@ export function McpSettingsPanel({ sdk, resources }: {
         </div>
       )}
 
+      {resources ?? <SlotHost name="workspace.resources" props={{}} />}
 
-      {resources}
       <section className="card">
         <div className="card-title">
           <span className="card-title-left">
             <Plug size={15} />
-            MCP Servers
+            {tr('mcp.title')}
           </span>
           <span className="count-badge">
-            {zh
-              ? `${servers.length} 个服务器 · ${toolCount} 个工具`
-              : `${servers.length} ${servers.length === 1 ? 'server' : 'servers'} · ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`}
+            {tr('mcp.summaryBadge', {
+              servers: servers.length,
+              serverUnit: tr(servers.length === 1 ? 'mcp.serverOne' : 'mcp.serverMany'),
+              tools: toolCount,
+              toolUnit: tr(toolCount === 1 ? 'mcp.toolOne' : 'mcp.toolMany'),
+            })}
           </span>
         </div>
 
         {current === null && <div role="alert">
-          {zh ? '未确认管理权限，仅显示服务器列表。' : 'Management access unconfirmed. Showing servers only.'}
+          {tr('mcp.accessUnconfirmed')}
           <button type="button" className="btn ghost sm" onClick={() => retry(n => n + 1)}>
-            {zh ? '重试' : 'Retry'}
+            {tr('mcp.retry')}
           </button>
         </div>}
-        {current && !canManage && <p className="card-subtitle">{zh ? '服务器列表只读' : 'Server list is read-only'}</p>}
+        {current && !canManage && <p className="card-subtitle">{tr('mcp.readOnly')}</p>}
         {transports.length > 0 && <form onSubmit={(e) => void handleAddMcp(e)} className="plugin-form-grid">
           <div className="form-row">
-            <span className="form-label">Server Name</span>
+            <span className="form-label">{tr('mcp.serverNameLabel')}</span>
             <input
-              aria-label="MCP server name"
+              aria-label={tr('mcp.serverNameAria')}
               disabled={mcpBusy}
               className="text-input"
-              placeholder="e.g. github"
+              placeholder={tr('mcp.serverNamePlaceholder')}
               value={mcpName}
               onChange={(e) => setMcpName(e.target.value)}
               required
             />
           </div>
           <div className="form-row">
-            <span className="form-label">Transport</span>
+            <span className="form-label">{tr('mcp.transportLabel')}</span>
             <select
-              aria-label="MCP transport"
+              aria-label={tr('mcp.transportAria')}
               disabled={mcpBusy}
               className="select-input"
               value={mcpTransport}
@@ -226,24 +236,24 @@ export function McpSettingsPanel({ sdk, resources }: {
           {mcpTransport === 'stdio' ? (
             <>
               <div className="form-row">
-                <span className="form-label">Command</span>
+                <span className="form-label">{tr('mcp.commandLabel')}</span>
                 <input
-                  aria-label="MCP command"
+                  aria-label={tr('mcp.commandAria')}
                   disabled={mcpBusy}
                   className="text-input mono"
-                  placeholder="e.g. npx"
+                  placeholder={tr('mcp.commandPlaceholder')}
                   value={mcpCommand}
                   onChange={(e) => setMcpCommand(e.target.value)}
                   required
                 />
               </div>
               <div className="form-row">
-                <span className="form-label">Args</span>
+                <span className="form-label">{tr('mcp.argsLabel')}</span>
                 <input
-                  aria-label="MCP args"
+                  aria-label={tr('mcp.argsAria')}
                   disabled={mcpBusy}
                   className="text-input mono"
-                  placeholder="Space separated"
+                  placeholder={tr('mcp.argsPlaceholder')}
                   value={mcpArgs}
                   onChange={(e) => setMcpArgs(e.target.value)}
                 />
@@ -252,9 +262,9 @@ export function McpSettingsPanel({ sdk, resources }: {
           ) : (
             <>
               <div className="form-row">
-                <span className="form-label">Endpoint URL</span>
+                <span className="form-label">{tr('mcp.endpointUrlLabel')}</span>
                 <input
-                  aria-label="MCP URL"
+                  aria-label={tr('mcp.endpointUrlAria')}
                   disabled={mcpBusy}
                   className="text-input mono"
                   placeholder={mcpTransport === 'http' ? 'https://.../mcp' : 'wss://.../mcp'}
@@ -264,13 +274,13 @@ export function McpSettingsPanel({ sdk, resources }: {
                 />
               </div>
               <div className="form-row">
-                <span className="form-label">Bearer Token</span>
+                <span className="form-label">{tr('mcp.bearerTokenLabel')}</span>
                 <input
-                  aria-label="MCP bearer token"
+                  aria-label={tr('mcp.bearerTokenAria')}
                   disabled={mcpBusy}
                   className="text-input"
                   type="password"
-                  placeholder="Optional"
+                  placeholder={tr('mcp.optionalPlaceholder')}
                   value={mcpToken}
                   onChange={(e) => setMcpToken(e.target.value)}
                 />
@@ -279,13 +289,13 @@ export function McpSettingsPanel({ sdk, resources }: {
           )}
           <button type="submit" className="btn primary" disabled={mcpBusy || !mcpName.trim()}>
             <Plus size={14} />
-            Connect MCP
+            {tr('mcp.connectAction')}
           </button>
         </form>}
 
         {servers.length === 0 ? (
           <div className="empty-state">
-            {zh ? '暂无已连接的 MCP 服务器。' : 'No connected MCP servers.'}
+            {tr('mcp.empty')}
           </div>
         ) : (
           <div className="panel-grid-2">
@@ -304,7 +314,7 @@ export function McpSettingsPanel({ sdk, resources }: {
                     <strong>{s.name}</strong>
                     <span className={s.enabled ? 'pill ok' : 'pill'}>
                       <span className={`status-dot ${s.enabled ? 'ok' : ''}`} />
-                      {s.transport} · {s.tool_count} tools
+                      {tr('mcp.transportTools', { transport: s.transport, count: s.tool_count })}
                     </span>
                   </div>
                   {canManage && <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -315,7 +325,7 @@ export function McpSettingsPanel({ sdk, resources }: {
                       onClick={() => void handleReloadMcp(s.name)}
                     >
                       <RefreshCw size={12} />
-                      Reload
+                      {tr('mcp.reload')}
                     </button>
                     <button
                       type="button"
@@ -324,12 +334,12 @@ export function McpSettingsPanel({ sdk, resources }: {
                       onClick={() => void handleDeleteMcp(s.name)}
                     >
                       <Trash2 size={12} />
-                      Remove
+                      {tr('mcp.remove')}
                     </button>
                   </div>}
                 </div>
                 <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
-                  timeout: {s.call_timeout_ms}ms
+                  {tr('mcp.timeout', { ms: s.call_timeout_ms })}
                 </div>
               </article>
             ))}
@@ -339,28 +349,40 @@ export function McpSettingsPanel({ sdk, resources }: {
 
       {capabilities && (
         <details className="card" data-testid="capabilities-summary">
-          <summary className="card-title" style={{cursor: 'pointer'}}>
+          <summary className="card-title" style={{ cursor: 'pointer' }}>
             <span className="card-title-left">
               <Cpu size={15} />
-              Runtime Capabilities &amp; Sandbox Status
+              {tr('mcp.capabilitiesTitle')}
             </span>
-            <span className="pill neutral">{capabilities.sandbox_backend} sandbox</span>
+            <span className="pill neutral">
+              {tr('mcp.sandboxBadge', { backend: capabilities.sandbox_backend })}
+            </span>
           </summary>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span className={capabilities.lsp_active ? 'pill ok' : 'pill'}>
-              LSP: {capabilities.lsp_active ? (capabilities.lsp_language ?? 'active') : 'idle'}
+              {tr('mcp.lspStatus', {
+                state: capabilities.lsp_active ? (capabilities.lsp_language ?? tr('mcp.stateActive')) : tr('mcp.stateIdle'),
+              })}
             </span>
             <span className={capabilities.docker_available ? 'pill ok' : 'pill'}>
-              Docker: {capabilities.docker_available ? 'available' : 'unavailable'}
+              {tr('mcp.dockerStatus', {
+                state: capabilities.docker_available ? tr('mcp.stateAvailable') : tr('mcp.stateUnavailable'),
+              })}
             </span>
             <span className={capabilities.browser_mounted ? 'pill ok' : 'pill'}>
-              Browser: {capabilities.browser_mounted ? 'mounted' : 'off'}
+              {tr('mcp.browserStatus', {
+                state: capabilities.browser_mounted ? tr('mcp.stateMounted') : tr('mcp.stateOff'),
+              })}
             </span>
             <span className={capabilities.cua_mounted ? 'pill ok' : 'pill'}>
-              CUA: {capabilities.cua_mounted ? 'mounted' : 'off'}
+              {tr('mcp.cuaStatus', {
+                state: capabilities.cua_mounted ? tr('mcp.stateMounted') : tr('mcp.stateOff'),
+              })}
             </span>
             <span className={capabilities.vector_index_enabled ? 'pill ok' : 'pill'}>
-              Hybrid Vector Index: {capabilities.vector_index_enabled ? 'on' : 'off'}
+              {tr('mcp.vectorStatus', {
+                state: capabilities.vector_index_enabled ? tr('mcp.stateOn') : tr('mcp.stateOff'),
+              })}
             </span>
           </div>
         </details>

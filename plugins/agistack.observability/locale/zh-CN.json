@@ -3,5 +3,11 @@
     "title": "可观测性与审计",
     "description": "查看当前 Agent 的令牌用量、缓存命中情况、模型路由决策和监督审计记录。"
   },
-  "ui": {}
+  "ui": {
+    "title": "可观测性、KV 缓存遥测与 Agent-First 审计台账",
+    "kvCacheTitle": "KV 缓存命中率",
+    "tokensTitle": "Token 消耗",
+    "sessionsTurnsTitle": "会话与轮次",
+    "auditTitle": "Agent-First 决策审计台账"
+  }
 }

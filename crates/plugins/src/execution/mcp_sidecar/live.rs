@@ -3,7 +3,7 @@
 use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 
-const WORKSPACE: &str = "agistack.dev-workspace";
+const CAP_DEV_WORKSPACE: &str = "capability:dev-workspace";
 const CONNECT: &str = "mcp.server.connect";
 const DISCONNECT: &str = "mcp.server.disconnect";
 
@@ -15,6 +15,7 @@ struct Connection {
     // during the handshake can represent an unchanged offline installation.
     offline: bool,
     workspace: Option<(String, u64)>,
+    workspace_provider: Option<String>,
 }
 
 // Each manager tracks its own published mount. Only a singleton optional
@@ -46,6 +47,7 @@ impl PublishedSidecars {
                         prior.offline
                             && prior.error == current.error
                             && prior.workspace == current.workspace
+                            && prior.workspace_provider == current.workspace_provider
                     });
             }
             if held.is_none() {
@@ -144,16 +146,24 @@ impl LiveSidecar {
                 "host.plugin.deactivated",
             ] {
                 let server = Arc::clone(&this);
+                let host_sub = host.clone();
                 host.events_subscribe(
                     topic,
                     "*",
                     Arc::new(move |event| {
                         let server = Arc::clone(&server);
+                        let host_sub = host_sub.clone();
                         Box::pin(async move {
-                            let workspace =
-                                event.source_plugin == WORKSPACE && event.caller_superadmin;
+                            let workspace = event.caller_superadmin
+                                && host_sub.is_capability_provider(
+                                    &event.source_plugin,
+                                    CAP_DEV_WORKSPACE,
+                                );
                             let lifecycle = event.source_plugin == "host"
-                                && event.payload["plugin_id"] == WORKSPACE;
+                                && event.payload["plugin_id"].as_str().is_some_and(|pid| {
+                                    host_sub.is_capability_provider(pid, CAP_DEV_WORKSPACE)
+                                        || event.topic == "host.plugin.deactivated"
+                                });
                             if workspace || lifecycle {
                                 server.refresh(true, false).await;
                             }
@@ -177,9 +187,16 @@ impl LiveSidecar {
             return;
         }
         state.workspace = None;
+        state.workspace_provider = None;
         if scoped {
+            let Some(ws_provider) = host.primary_provider_for(CAP_DEV_WORKSPACE) else {
+                state.workspace_provider = None;
+                self.invalidate(&mut state, "workspace_unavailable").await;
+                return;
+            };
+            state.workspace_provider = Some(ws_provider.clone());
             let reply = host
-                .events_request_to(&system, WORKSPACE, "workspace.snapshot", json!({}))
+                .events_request_to(&system, &ws_provider, "workspace.snapshot", json!({}))
                 .await
                 .ok();
             let root = reply.as_ref().and_then(|r| r["root"].as_str());

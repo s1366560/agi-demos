@@ -204,7 +204,9 @@ impl LocalSandboxRunner {
         #[cfg(unix)]
         {
             let use_landlock = self.backend == ConfinementBackend::LinuxLandlock;
+            let read_only_for_child = vec![ws_canon.clone()];
             let writable_for_child = canonical_writable.clone();
+            let allow_network = self.policy.allow_network;
             // SAFETY: pre_exec runs between fork and exec; only async-signal-safe syscalls
             // (`setpgid`, `prctl`, `open`, `close`, `syscall`) are invoked.
             unsafe {
@@ -216,11 +218,18 @@ impl LocalSandboxRunner {
                     #[cfg(target_os = "linux")]
                     if use_landlock {
                         crate::confinement::linux_landlock::enforce_child_landlock(
+                            &read_only_for_child,
                             &writable_for_child,
+                            allow_network,
                         )?;
                     }
                     #[cfg(not(target_os = "linux"))]
-                    let _ = (use_landlock, &writable_for_child);
+                    let _ = (
+                        use_landlock,
+                        &read_only_for_child,
+                        &writable_for_child,
+                        allow_network,
+                    );
                     Ok(())
                 });
             }

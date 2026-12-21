@@ -82,6 +82,7 @@ pub enum ScheduleSpec {
         time_zone: String,
     },
     /// RFC-5545 recurrence rule subset (`DAILY` | `WEEKLY` | `MONTHLY`) in IANA time zone.
+    #[serde(rename = "rrule", alias = "r_rule")]
     RRule {
         freq: RRuleFreq,
         #[serde(default = "default_interval")]
@@ -94,6 +95,10 @@ pub enum ScheduleSpec {
         time_zone: String,
         #[serde(default)]
         until_utc: Option<DateTime<Utc>>,
+        #[serde(default)]
+        dtstart_utc: Option<DateTime<Utc>>,
+        #[serde(default)]
+        dtstart_ms: Option<i64>,
     },
 }
 
@@ -221,6 +226,8 @@ impl ScheduleSpec {
                 time,
                 time_zone,
                 until_utc,
+                dtstart_utc,
+                dtstart_ms,
             } => {
                 if *interval == 0 {
                     return Err(ScheduleError::InvalidInterval(
@@ -234,7 +241,13 @@ impl ScheduleSpec {
                 } else {
                     validate_weekdays(by_weekday)?
                 };
-                let start_date = observed_at.with_timezone(&tz).date_naive();
+                let start_date = dtstart_utc
+                    .or_else(|| dtstart_ms.and_then(DateTime::from_timestamp_millis))
+                    .unwrap_or(observed_at)
+                    .with_timezone(&tz)
+                    .date_naive();
+                let anchor_monday = start_date
+                    - Duration::days(i64::from(start_date.weekday().num_days_from_monday()));
                 let candidate = next_wall_clock_matching(
                     observed_at,
                     tz,
@@ -242,25 +255,29 @@ impl ScheduleSpec {
                     366 * 4,
                     |date| match freq {
                         RRuleFreq::Daily => {
-                            let days = (date - start_date).num_days().max(0) as u32;
-                            days.is_multiple_of(*interval)
+                            let days = (date - start_date).num_days();
+                            days >= 0 && (days as u32).is_multiple_of(*interval)
                         }
                         RRuleFreq::Weekly => {
-                            let weeks = ((date - start_date).num_days().max(0) as u32) / 7;
+                            let date_monday = date
+                                - Duration::days(i64::from(date.weekday().num_days_from_monday()));
+                            let week_days = (date_monday - anchor_monday).num_days();
                             let iso = date.weekday().number_from_monday() as u8;
-                            weeks.is_multiple_of(*interval)
+                            week_days >= 0
+                                && ((week_days / 7) as u32).is_multiple_of(*interval)
                                 && (weekdays.is_empty() || weekdays.contains(&iso))
                         }
                         RRuleFreq::Monthly => {
-                            let month_diff = ((date.year() - start_date.year()) * 12
-                                + (date.month() as i32 - start_date.month() as i32))
-                                .max(0) as u32;
+                            let month_diff = (date.year() - start_date.year()) * 12
+                                + (date.month() as i32 - start_date.month() as i32);
                             let day_match = if by_month_day.is_empty() {
                                 date.day() == start_date.day()
                             } else {
                                 by_month_day.contains(&date.day())
                             };
-                            month_diff.is_multiple_of(*interval) && day_match
+                            month_diff >= 0
+                                && (month_diff as u32).is_multiple_of(*interval)
+                                && day_match
                         }
                     },
                 )?;
@@ -403,8 +420,57 @@ mod tests {
             time: "10:00".into(),
             time_zone: "UTC".into(),
             until_utc: None,
+            dtstart_utc: None,
+            dtstart_ms: None,
         };
         let next_rrule = rrule.next_fire_after(now).unwrap().unwrap();
         assert_eq!(next_rrule.day(), 15);
+    }
+
+    #[test]
+    fn rrule_weekly_interval_gt_1_preserves_dtstart_anchor() {
+        let anchor = DateTime::parse_from_rfc3339("2026-03-02T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc); // Monday
+        let rrule = ScheduleSpec::RRule {
+            freq: RRuleFreq::Weekly,
+            interval: 2,
+            by_weekday: vec![1, 3], // Mon, Wed
+            by_month_day: vec![],
+            time: "09:00".into(),
+            time_zone: "UTC".into(),
+            until_utc: None,
+            dtstart_utc: Some(anchor),
+            dtstart_ms: None,
+        };
+        // After Monday week 0 -> Wednesday week 0 (2026-03-04)
+        let wed_w0 = rrule.next_fire_after(anchor).unwrap().unwrap();
+        assert_eq!(wed_w0.to_rfc3339(), "2026-03-04T09:00:00+00:00");
+        // After Wednesday week 0 -> MUST skip week 1 and fire Monday week 2 (2026-03-16)
+        let mon_w2 = rrule.next_fire_after(wed_w0).unwrap().unwrap();
+        assert_eq!(mon_w2.to_rfc3339(), "2026-03-16T09:00:00+00:00");
+        // After Monday week 2 -> Wednesday week 2 (2026-03-18)
+        let wed_w2 = rrule.next_fire_after(mon_w2).unwrap().unwrap();
+        assert_eq!(wed_w2.to_rfc3339(), "2026-03-18T09:00:00+00:00");
+    }
+
+    #[test]
+    fn rrule_dtstart_ms_preserves_biweekly_anchor() {
+        let anchor = DateTime::parse_from_rfc3339("2026-03-02T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let rrule = ScheduleSpec::RRule {
+            freq: RRuleFreq::Weekly,
+            interval: 2,
+            by_weekday: vec![1],
+            by_month_day: vec![],
+            time: "09:00".into(),
+            time_zone: "UTC".into(),
+            until_utc: None,
+            dtstart_utc: None,
+            dtstart_ms: Some(anchor.timestamp_millis()),
+        };
+        let mon_w2 = rrule.next_fire_after(anchor).unwrap().unwrap();
+        assert_eq!(mon_w2.to_rfc3339(), "2026-03-16T09:00:00+00:00");
     }
 }

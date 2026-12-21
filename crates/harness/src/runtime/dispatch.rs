@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use agistack_core::agent::loop_driver::{LoopCancellation, LoopTurnResult};
 use agistack_core::agent::session::{MessageSource, TurnEndReason};
-use agistack_core::agent::subagent::{SubagentRecordSummary, SubagentSettledEvent};
+use agistack_core::agent::subagent::SubagentRecordSummary;
 use agistack_core::ports::{CoreError, CoreResult};
 
 use crate::runtime::actor_registry::{ActiveTurnGuard, SessionSlot, SlotLockGuard};
@@ -201,10 +201,14 @@ impl HarnessRuntime {
                     }
                 }
             } else {
-                let (has_waiter, has_staged, has_pending) =
+                let (has_waiter, has_staged, mut has_pending) =
                     self.approvals.call_presence(session_id, call_id);
                 if has_waiter {
                     continue;
+                }
+                if !has_staged && !has_pending {
+                    let _ = self.hydrate_pending_approvals(session_id).await;
+                    has_pending = self.approvals.has_pending(session_id, call_id);
                 }
                 if !has_staged && !has_pending {
                     return Err(CoreError::Tool(format!(
@@ -232,13 +236,25 @@ impl HarnessRuntime {
             }
         }
         let pending = self
-            .approvals
-            .take_pending(session_id, call_id)
+            .take_pending_durable(session_id, call_id)
+            .await
             .ok_or_else(|| {
                 CoreError::Tool(format!(
                     "no pending approval '{call_id}' for session '{session_id}'"
                 ))
             })?;
+        let ttl_ms = i64::try_from(self.config.approval_ttl_ms).unwrap_or(i64::MAX);
+        if ttl_ms > 0
+            && pending.created_at_ms > 1_000_000_000_000
+            && chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(pending.created_at_ms)
+                >= ttl_ms
+        {
+            return Err(CoreError::Tool(format!(
+                "pending approval '{call_id}' for session '{session_id}' has expired"
+            )));
+        }
 
         let (decision_tag, continuation) = match decision {
             ApprovalDecision::ApproveOnce => {
@@ -247,24 +263,38 @@ impl HarnessRuntime {
                     &pending.tool_name,
                     &pending.raw_arguments,
                 );
-                (
-                    "approve_once",
-                    format!(
+                let executed = self
+                    .execute_approved_pending_tool(session_id, expected_tenant, &pending)
+                    .await;
+                let msg = match executed {
+                    Some(out) => format!(
+                        "[HITL Approved Once] Executed '{}' (call_id={}). Output:\n{out}\nSummarize the result.",
+                        pending.tool_name, pending.call_id
+                    ),
+                    None => format!(
                         "[HITL Approved Once] User approved tool '{}' (call_id={}) with arguments {}. Proceed to execute it now.",
                         pending.tool_name, pending.call_id, pending.raw_arguments
                     ),
-                )
+                };
+                ("approve_once", msg)
             }
             ApprovalDecision::ApproveSession => {
                 self.approvals
                     .grant_session_tool(session_id, &pending.tool_name);
-                (
-                    "approve_session",
-                    format!(
+                let executed = self
+                    .execute_approved_pending_tool(session_id, expected_tenant, &pending)
+                    .await;
+                let msg = match executed {
+                    Some(out) => format!(
+                        "[HITL Approved Session] Executed '{}' (call_id={}). Output:\n{out}\nSummarize the result.",
+                        pending.tool_name, pending.call_id
+                    ),
+                    None => format!(
                         "[HITL Approved Session] User approved tool '{}' (call_id={}) for the rest of this session. Proceed now.",
                         pending.tool_name, pending.call_id
                     ),
-                )
+                };
+                ("approve_session", msg)
             }
             ApprovalDecision::Deny { reason } => (
                 "deny",
@@ -583,13 +613,13 @@ impl HarnessRuntime {
                 "session '{session_id}' was deleted"
             )));
         }
-        let turn = self.run_locked_turn(req, &slot, &cancel);
+        let turn = Box::pin(self.run_locked_turn(req, &slot, &cancel));
         let turn_out = if let Some(bus) = self.event_bus() {
             let scope = agistack_runtime::ScopePath::for_session(&resolved_tenant, session_id);
             let principal =
                 crate::event_bridge::session_tool_principal(&resolved_tenant, session_id);
             match bus.bind_session_turn(&scope, &principal) {
-                Ok(execution) => execution.run(Box::pin(turn)).await,
+                Ok(execution) => execution.run(turn).await,
                 Err(err) => Err(CoreError::Tool(err.to_string())),
             }
         } else {
@@ -707,77 +737,5 @@ impl HarnessRuntime {
             Some(active) if active == target.as_str() => cancel,
             _ => None,
         }
-    }
-
-    pub async fn wait_subagent(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        cancel: Option<&LoopCancellation>,
-    ) -> CoreResult<SubagentSettledEvent> {
-        self.wait_subagent_for_tenant(caller_session_id, target, cancel, None)
-            .await
-    }
-
-    pub async fn wait_subagent_for_tenant(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        cancel: Option<&LoopCancellation>,
-        expected_tenant: Option<&str>,
-    ) -> CoreResult<SubagentSettledEvent> {
-        let active_cancel = if cancel.is_none() {
-            match expected_tenant {
-                Some(exp) => {
-                    self.active_cancel_token_for_tenant(caller_session_id, exp)
-                        .await
-                }
-                None => self.active_cancel_token(caller_session_id).await,
-            }
-        } else {
-            None
-        };
-        let token = cancel.or(active_cancel.as_ref());
-        let result = self
-            .subagents
-            .wait_subagent_for_tenant(caller_session_id, target, token, expected_tenant)
-            .await;
-        if matches!(result, Err(CoreError::Plan(_)))
-            && !token.is_some_and(LoopCancellation::is_cancelled)
-        {
-            if let Some(receipt) = self
-                .stored_child_receipt(caller_session_id, target, expected_tenant)
-                .await?
-            {
-                return Ok(receipt);
-            }
-        }
-        result
-    }
-
-    pub async fn cancel_subagent(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-    ) -> CoreResult<Vec<String>> {
-        self.cancel_subagent_for_tenant(caller_session_id, target, None)
-            .await
-    }
-
-    pub async fn cancel_subagent_for_tenant(
-        &self,
-        caller_session_id: &str,
-        target: &str,
-        expected_tenant: Option<&str>,
-    ) -> CoreResult<Vec<String>> {
-        if let Some(id) = self
-            .end_paused_subagent(caller_session_id, target, expected_tenant)
-            .await?
-        {
-            return Ok(vec![id]);
-        }
-        self.subagents
-            .cancel_subagent_for_tenant(self, caller_session_id, target, expected_tenant)
-            .await
     }
 }

@@ -16,6 +16,7 @@ function lease(scope:string,generation:string,lifetime=86_400_000) {
 
 afterEach(() => {
   cleanup();
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   vi.useRealTimers();
   setHostAuthToken(null);
   vi.unstubAllGlobals();
@@ -139,4 +140,94 @@ it('drops the previous actor before requesting the same session under different 
   ui.rerender('viewer');
   expect(ui.result.current.lease).toBeUndefined();
   await waitFor(()=>expect(ui.result.current.error).toBeTruthy());
+});
+
+it('keeps a page lease mounted across >100s sleep by deferring expiry until synchronized renew-batch settles', async () => {
+  vi.useFakeTimers();
+  let scope = '';
+  let batchCalls = 0;
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    if (path === '/api/v1/ui/leases/renew-batch') {
+      batchCalls += 1;
+      const body = JSON.parse(String(init.body)) as { lease_ids: string[] };
+      expect(body.lease_ids).toEqual([uuid]);
+      return Response.json({
+        results: [
+          {
+            lease_id: uuid,
+            status: 200,
+            lease: {
+              lease_id: uuid,
+              plugin_id: plugin,
+              scope,
+              entry,
+              generation: 'old',
+              expires_at_ms: Date.now() + 180_000,
+              assembly: { active_plugins: [plugin] },
+              graph: { plugins: [{ plugin_id: plugin, rev, external_imports: [], entries: [entry] }] },
+            },
+          },
+        ],
+      });
+    }
+    scope = JSON.parse(String(init.body)).scope;
+    return lease(scope, 'old', 120_000);
+  });
+  vi.stubGlobal('fetch', fetch);
+
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  const ui = renderHook(() => useSessionLease(plugin, url, null, 'owner', true));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(ui.result.current.lease?.generation).toBe('old');
+
+  // Hide tab and sleep 120s (past the 100s client deadline)
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(batchCalls).toBe(0);
+  expect(ui.result.current.lease?.generation).toBe('old');
+
+  // Wake up: synchronized batch renewal succeeds and plugin NEVER unmounts
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(batchCalls).toBe(1);
+  expect(ui.result.current.lease?.generation).toBe('old');
+  expect(ui.result.current.error).toBeUndefined();
+});
+
+it('handles 409 replacement and immediate 403/404 denials delivered via renew-batch', async () => {
+  vi.useFakeTimers();
+  setHostAuthToken('test');
+  let generation = 0;
+  let batchStatus = 409;
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    if (path === '/api/v1/ui/leases/renew-batch') {
+      return Response.json({
+        results: [{ lease_id: uuid, status: batchStatus, error: 'status-' + batchStatus }],
+      });
+    }
+    return lease(JSON.parse(String(init.body)).scope, String(++generation), 120_000);
+  });
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('crypto', { randomUUID: () => uuid });
+
+  const ui = renderHook(() => useSessionLease(plugin, url, 'sess-batch'));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(ui.result.current.lease?.generation).toBe('1');
+
+  // 50s renew-batch returns 409 -> releases old lease and acquires generation 2
+  await act(async () => vi.advanceTimersByTimeAsync(50_000));
+  expect(ui.result.current.lease?.generation).toBe('2');
+
+  // Next 50s renew-batch returns 404 -> immediately drops lease with missing=true
+  batchStatus = 404;
+  await act(async () => vi.advanceTimersByTimeAsync(50_000));
+  expect(ui.result.current.lease).toBeUndefined();
+  expect(ui.result.current.error).toBeTruthy();
+  expect(ui.result.current.missing).toBe(true);
 });

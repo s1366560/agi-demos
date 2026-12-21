@@ -1,0 +1,11 @@
+{
+  "name": "@agistack/cloud-sandbox-contracts",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./generated/*": {
+      "types": "./src/generated/*.ts"
+    }
+  }
+}

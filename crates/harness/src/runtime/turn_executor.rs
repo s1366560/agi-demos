@@ -199,7 +199,7 @@ impl HarnessRuntime {
         )
         .await;
 
-        let mut persisted_len = session.events().len();
+        let mut persisted_len = session.event_count();
 
         if session.surface().nodes().is_empty() {
             self.initialize_first_surface_turn(
@@ -236,7 +236,7 @@ impl HarnessRuntime {
                 }
                 Err(err)?;
             } else {
-                let threshold = session.events().len();
+                let threshold = session.event_count();
                 pending_lane_marks.record(threshold, item.target, item.seq);
                 if let Some(key) = item.durable_key {
                     pending_durable_acks.record(threshold, key);
@@ -290,9 +290,13 @@ impl HarnessRuntime {
                 })
         };
 
+        let board_source = match header.as_ref().and_then(|h| h.parent_session_id.as_deref()) {
+            Some(parent_id) if depth > 0 => self.load_session(parent_id).await.ok(),
+            _ => None,
+        };
         let coordination = Arc::new(CoordinationTools::new(
             session_id,
-            &session,
+            board_source.as_ref().unwrap_or(&session),
             preset.can_spawn,
             depth,
             effective_max_spawn_depth,
@@ -438,7 +442,7 @@ impl HarnessRuntime {
                 "message":cp.parent_message,"tail":cp.tail,"revision":cp.revision,"turn":cp.turn,"step":cp.step
             }));
             session.append(SessionEventPayload::PluginCustom{
-                plugin_id:"agistack.agent-runtime".into(),event_type:"operation.bound.v1".into(),
+                plugin_id:agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID.into(),event_type:"operation.bound.v1".into(),
                 payload:serde_json::json!({"message":message,"turn":turn,"policy":policy_digest,"limit":max_steps,"parent":parent,
                     "operation_attempt":operation_attempt,
                     "model_binding":model_binding})
@@ -459,7 +463,19 @@ impl HarnessRuntime {
             max_steps_per_turn: max_steps,
         };
 
-        let budget = CostBudget::rounds(max_steps as u64);
+        let wall_cap = match (self.config.max_turn_wall_ms, self.config.subagent_wall_timeout_ms) {
+            (0, sub) if depth > 0 => sub,
+            (turn_cap, sub) if depth > 0 && sub > 0 => turn_cap.min(sub),
+            (turn_cap, _) => turn_cap,
+        };
+        let budget = CostBudget {
+            max_rounds: Some(max_steps as u64),
+            max_tokens: (self.config.max_turn_tokens > 0).then_some(self.config.max_turn_tokens),
+            max_tool_calls: None,
+            max_cost_micro_usd: (self.config.max_turn_cost_micro_usd > 0)
+                .then_some(self.config.max_turn_cost_micro_usd),
+            max_wall_ms: (wall_cap > 0).then_some(wall_cap),
+        };
         let turn_res = driver
             .run_admitted_turn(
                 &mut session,
@@ -559,7 +575,7 @@ impl HarnessRuntime {
                     break;
                 }
             }
-            persisted_len = session.events().len();
+            persisted_len = session.event_count();
             broadcasted_len.store(persisted_len, Ordering::SeqCst);
             pending_requeue.discard_ready(persisted_len);
             post_turn_next_step |= straggler_next_step;

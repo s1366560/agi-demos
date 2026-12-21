@@ -1,4 +1,4 @@
-const en = {
+export const en = {
   rulesTitle: 'Project Rules (AGENTS.md / .agistack/rules)',
   activeCount: '{count} active',
   rescanWorkspace: 'Rescan Workspace',
@@ -6,6 +6,7 @@ const en = {
   rescanTooltip: 'Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart',
   rulesEmpty:
     'No workspace rule files detected. Add `AGENTS.md` or `.agistack/rules/*.md` for automatic KV-cached system guidance.',
+  ruleSize: '{name} ({bytes} B)',
   skillsTitle: 'Progressive Skills (SKILL.md)',
   enabledSummary: '{enabled} enabled / {total}',
   skillsEmpty:
@@ -45,6 +46,28 @@ const en = {
   saveDone: 'Skill "{name}" saved.',
   saveFailed: 'Failed to save skill: {err}',
   noSearchMatches: 'No skills match the current filter.',
+  'skills.rulesTitle': 'Project Rules (AGENTS.md / .agistack/rules)',
+  'skills.rulesActiveCount': '{count} active',
+  'skills.rescanTooltip':
+    'Hot-reload SKILL.md, workflows, and AGENTS.md project rules without restart',
+  'skills.scanning': 'Scanning...',
+  'skills.rescanWorkspace': 'Rescan Workspace',
+  'skills.rulesEmpty':
+    'No workspace rule files detected. Add `AGENTS.md` or `.agistack/rules/*.md` for automatic KV-cached system guidance.',
+  'skills.ruleSize': '{name} ({bytes} B)',
+  'skills.sectionTitle': 'Progressive Skills (SKILL.md)',
+  'skills.empty':
+    'Place skill folders under `.agents/skills/<name>/SKILL.md` or `~/.agistack/skills/<name>/SKILL.md` to expose progressive on-demand instructions.',
+  'skills.enableAria': 'Enable skill {name}',
+  'skills.enabled': 'Enabled',
+  'skills.disabled': 'Disabled',
+  'skills.resourcesCount': '{count} resources',
+  'skills.rescanSuccess':
+    'Workspace rescanned: {skills} skills, {workflows} workflows, {rules} project rules.',
+  'skills.rescanFailed': 'Workspace rescan failed: {error}',
+  'skills.toggledEnabled': 'Skill "{name}" enabled.',
+  'skills.toggledDisabled': 'Skill "{name}" disabled.',
+  'skills.toggleFailed': 'Skill toggle failed: {error}',
   scanIssuesTitle: 'Skill scan diagnostics',
   scanOversized: '{count} oversized (>256 KiB)',
   scanInvalidFrontmatter: '{count} invalid frontmatter',
@@ -54,15 +77,17 @@ const en = {
   viewRaw: 'Raw',
 } as const;
 
-type Key = keyof typeof en;
+export type SkillsMessageKey = keyof typeof en;
 
-const zhCN: Record<Key, string> = {
+export const zhCN: Record<SkillsMessageKey, string> = {
   rulesTitle: '项目规则 (AGENTS.md / .agistack/rules)',
   activeCount: '{count} 项生效',
   rescanWorkspace: '重新扫描工作区',
   scanning: '扫描中...',
   rescanTooltip: '无需重启即可热重载 SKILL.md、工作流与 AGENTS.md 项目规则',
-  rulesEmpty: '未检测到工作区规则文件。添加 AGENTS.md 或 .agistack/rules/*.md 以自动注入项目规范。',
+  rulesEmpty:
+    '未检测到工作区规则文件。添加 AGENTS.md 或 .agistack/rules/*.md 以自动注入项目规范。',
+  ruleSize: '{name} ({bytes} B)',
   skillsTitle: '渐进式技能 (SKILL.md)',
   enabledSummary: '已启用 {enabled} / 共 {total}',
   skillsEmpty:
@@ -102,6 +127,26 @@ const zhCN: Record<Key, string> = {
   saveDone: '已保存技能「{name}」。',
   saveFailed: '保存技能失败：{err}',
   noSearchMatches: '没有符合当前筛选条件的技能。',
+  'skills.rulesTitle': '项目规则（AGENTS.md / .agistack/rules）',
+  'skills.rulesActiveCount': '{count} 项生效',
+  'skills.rescanTooltip': '无需重启，热重载 SKILL.md、工作流和 AGENTS.md 项目规则',
+  'skills.scanning': '正在扫描...',
+  'skills.rescanWorkspace': '重新扫描工作区',
+  'skills.rulesEmpty':
+    '未检测到工作区规则文件。添加 `AGENTS.md` 或 `.agistack/rules/*.md` 可自动提供 KV 缓存的系统指引。',
+  'skills.ruleSize': '{name} ({bytes} B)',
+  'skills.sectionTitle': '渐进式技能（SKILL.md）',
+  'skills.empty':
+    '将技能目录放入 `.agents/skills/<name>/SKILL.md` 或 `~/.agistack/skills/<name>/SKILL.md` 即可按需加载技能说明。',
+  'skills.enableAria': '启用技能 {name}',
+  'skills.enabled': '已启用',
+  'skills.disabled': '已停用',
+  'skills.resourcesCount': '{count} 个资源',
+  'skills.rescanSuccess': '工作区已重新扫描：{skills} 个技能、{workflows} 个工作流、{rules} 条项目规则。',
+  'skills.rescanFailed': '工作区重新扫描失败：{error}',
+  'skills.toggledEnabled': '技能 “{name}” 已启用。',
+  'skills.toggledDisabled': '技能 “{name}” 已停用。',
+  'skills.toggleFailed': '切换技能状态失败：{error}',
   scanIssuesTitle: '技能扫描诊断告警',
   scanOversized: '{count} 个文件超过 256 KiB 上限',
   scanInvalidFrontmatter: '{count} 个无效 Frontmatter',
@@ -111,9 +156,27 @@ const zhCN: Record<Key, string> = {
   viewRaw: '源码',
 };
 
+const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  en,
+  'zh-CN': zhCN,
+};
+
+export function lookupSkillsMessage(
+  locale: string,
+  key: SkillsMessageKey,
+  params?: Record<string, string | number>,
+): string {
+  const dict = locale.startsWith('zh') ? zhCN : (DICTIONARIES[locale] ?? en);
+  const template = dict[key] ?? en[key] ?? key;
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (match, token) =>
+    Object.hasOwn(params, token) ? String(params[token]) : match,
+  );
+}
+
 export function createSkillsT(locale: string) {
-  const dict = locale === 'zh-CN' ? zhCN : en;
-  return (key: Key, params?: Record<string, string | number>): string => {
+  const dict = locale.startsWith('zh') ? zhCN : en;
+  return (key: SkillsMessageKey, params?: Record<string, string | number>): string => {
     let template: string = dict[key] ?? en[key];
     if (params) {
       for (const [k, v] of Object.entries(params)) {

@@ -4,8 +4,8 @@ use agistack_runtime::{RuntimeError, SessionInvocation};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct DocumentScope {
-    id: String,
-    incarnation: String,
+    pub(super) id: String,
+    pub(super) incarnation: String,
 }
 
 pub struct UiLeaseRequest<'a> {
@@ -87,13 +87,12 @@ impl PluginManager {
         sid: &str,
         generation: &str,
     ) -> Option<SessionInvocation> {
-        let rows = self.ui_leases.read().ok()?;
-        let row = rows.get(key)?;
+        let row = self.ui_leases.get_cached(key).ok()??;
         let scope = row.session.as_ref()?;
         if &row.owner != owner
             || row.plugin_id != id
             || sid != scope.id
-            || self.ui_leases.generation(row) != generation
+            || self.ui_leases.generation(&row) != generation
         {
             return None;
         }

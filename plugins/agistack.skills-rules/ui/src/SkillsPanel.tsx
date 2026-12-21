@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, Eye, FileCode2, Plus, RefreshCw, Search } from 'lucide-react';
 import type { PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
-import { SkillsProvider, useSkillWorkspace } from './SkillsProvider';
-import { SkillDetailDrawer } from './SkillDetailDrawer';
-import { createSkillsT } from './locale';
 import type { ProjectRuleDto } from '@agistack/skills-rules-contracts/generated/ProjectRuleDto';
 import type { SkillDetailDto } from '@agistack/skills-rules-contracts/generated/SkillDetailDto';
 import type { SkillSummaryDto } from '@agistack/skills-rules-contracts/generated/SkillSummaryDto';
 import type { ToggleSkillRequest } from '@agistack/skills-rules-contracts/generated/ToggleSkillRequest';
 import type { UpsertSkillRequest } from '@agistack/skills-rules-contracts/generated/UpsertSkillRequest';
+import { SkillsProvider, useSkillWorkspace } from './SkillsProvider';
+import { SkillDetailDrawer } from './SkillDetailDrawer';
+import { createSkillsT } from './locale';
 
 type FilterKind = 'all' | 'workspace' | 'user' | 'user_only';
 
@@ -87,7 +87,11 @@ export function SkillsSettingsView({ sdk }: PluginSettingsViewProps) {
   );
 }
 
-function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
+function Panel({
+  rescan,
+  countWorkflows,
+  workspace,
+}: PanelProps & {
   workspace: NonNullable<ReturnType<typeof useSkillWorkspace>>;
 }) {
   const { owner, issue, skillsRevision, report, text, zh } = workspace;
@@ -109,7 +113,7 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
   const [createBusy, setCreateBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const reading = owner.reading = Symbol();
+    const reading = (owner.reading = Symbol());
     const current = () => owner.active && owner.reading === reading;
     setBusy('read');
     setStatus(undefined);
@@ -162,13 +166,18 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
     owner.reading = undefined;
     setBusy(kind);
     setStatus(undefined);
-    owner.writing = run().then(() => true, () => {
-      report(kind);
-      return false;
-    }).finally(() => {
-      owner.writing = undefined;
-      if (owner.active) setBusy(null);
-    });
+    owner.writing = run()
+      .then(
+        () => true,
+        () => {
+          report(kind);
+          return false;
+        },
+      )
+      .finally(() => {
+        owner.writing = undefined;
+        if (owner.active) setBusy(null);
+      });
     return owner.writing;
   }
 
@@ -246,7 +255,11 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
   const visibleSkills = useMemo(() => {
     const q = query.trim().toLowerCase();
     return skills.filter((sk) => {
-      if (filter === 'workspace' && !sk.source_scope.startsWith('workspace') && sk.source_scope !== 'project') {
+      if (
+        filter === 'workspace' &&
+        !sk.source_scope.startsWith('workspace') &&
+        sk.source_scope !== 'project'
+      ) {
         return false;
       }
       if (filter === 'user' && !sk.source_scope.startsWith('user')) {
@@ -302,7 +315,7 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
               title={tr('rescanTooltip')}
             >
               <RefreshCw size={12} />
-              {busy === 'rescan' ? (zh ? '扫描中…' : 'Scanning...') : (zh ? '重新扫描工作区' : 'Rescan Workspace')}
+              {busy === 'rescan' ? tr('scanning') : tr('rescanWorkspace')}
             </button>
           </div>
         </div>
@@ -312,7 +325,7 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {rules.map((r) => (
               <span key={r.path} className="pill ok" title={r.path}>
-                {r.name} ({r.byte_len} B)
+                {tr('ruleSize', { name: r.name, bytes: r.byte_len })}
               </span>
             ))}
           </div>
@@ -358,10 +371,10 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
               flexWrap: 'wrap',
               gap: 8,
               marginBottom: 12,
-              borderColor: 'var(--warn-border, var(--border-strong))',
+              borderColor: 'var(--warning-border)',
             }}
           >
-            <AlertTriangle size={14} style={{ color: 'var(--warn-text, var(--text-primary))' }} />
+            <AlertTriangle size={14} style={{ color: 'var(--warning-text)' }} />
             <strong style={{ fontSize: 12 }}>{tr('scanIssuesTitle')}:</strong>
             {(scanDiagnostics.invalid_frontmatter ?? 0) > 0 && (
               <span className="pill warn">
@@ -524,9 +537,20 @@ function Panel({ rescan, countWorkflows, workspace }: PanelProps & {
                       gap: 8,
                     }}
                   >
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                      }}
+                    >
                       <strong>{sk.name}</strong>
-                      <span className={sk.source_scope.startsWith('user') ? 'pill neutral' : 'pill violet'}>
+                      <span
+                        className={
+                          sk.source_scope.startsWith('user') ? 'pill neutral' : 'pill violet'
+                        }
+                      >
                         {sk.source_scope}
                       </span>
                       {userOnly && <span className="pill warn">{tr('userOnlyBadge')}</span>}

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Command, CornerDownLeft, Search } from 'lucide-react';
+import { useI18n } from '@/i18n/localeRuntime';
 
 export interface CommandAction {
   id: string;
@@ -21,10 +22,13 @@ export function CommandPalette({
   onClose,
   actions,
 }: CommandPaletteProps): React.JSX.Element | null {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -34,19 +38,56 @@ export function CommandPalette({
     );
   }, [actions, query]);
 
-  useEffect(() => {
-    if (open) {
-      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setQuery('');
-      setSelectedIndex(0);
-      const focus = setTimeout(() => inputRef.current?.focus(), 0);
-      return () => clearTimeout(focus);
+  useLayoutEffect(() => {
+    if (!open) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery('');
+    setSelectedIndex(0);
+    const dialog = dialogRef.current;
+    if (dialog) {
+      if (typeof dialog.showModal === 'function') {
+        try {
+          if (!dialog.open) dialog.showModal();
+        } catch {
+          dialog.setAttribute('open', '');
+        }
+      } else {
+        dialog.setAttribute('open', '');
+      }
     }
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      clearTimeout(focusTimer);
+      if (dialog) {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          try {
+            dialog.close();
+          } catch {
+            dialog.removeAttribute('open');
+          }
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+      const prev = opener.current;
+      opener.current = null;
+      if (prev && prev.isConnected) {
+        queueMicrotask(() => prev.focus({ preventScroll: true }));
+      }
+    };
   }, [open]);
 
   useEffect(() => {
     setSelectedIndex((idx) => (filtered.length === 0 ? 0 : Math.min(idx, filtered.length - 1)));
   }, [filtered.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const item = activeItemRef.current;
+    if (item && typeof item.scrollIntoView === 'function') {
+      item.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, selectedIndex, filtered.length]);
 
   if (!open) return null;
 
@@ -58,21 +99,28 @@ export function CommandPalette({
   };
 
   return (
-    <div
-      className="cmdk-backdrop"
-      role="dialog"
-      aria-label="Command palette"
+    <dialog
+      ref={dialogRef}
+      className="cmdk-layer"
+      aria-label={t('shell.commandPalette')}
+      aria-modal="true"
       data-testid="command-palette"
-      onClick={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
     >
       <div className="cmdk-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="cmdk-search-row">
-          <Search size={15} style={{ color: 'var(--text-muted)' }} />
+          <Search size={15} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
           <input
             ref={inputRef}
-            aria-label="Filter commands"
+            aria-label={t('palette.filterLabel')}
             className="cmdk-input"
-            placeholder="Type a command, tab, or session..."
+            placeholder={t('palette.placeholder')}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -99,38 +147,44 @@ export function CommandPalette({
             }}
           />
           <span className="pill" style={{ fontSize: 10 }}>
-            <Command size={10} />K
+            <Command size={10} aria-hidden="true" />K
           </span>
         </div>
 
-        <div className="cmdk-list">
+        <div className="cmdk-list" role="listbox" aria-label={t('shell.commandPalette')}>
           {filtered.length === 0 ? (
             <div style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
-              No matching commands
+              {t('palette.empty')}
             </div>
           ) : (
-            filtered.map((action, idx) => (
-              <button
-                key={action.id}
-                type="button"
-                className={`cmdk-item ${idx === selectedIndex ? 'active' : ''}`}
-                onMouseEnter={() => setSelectedIndex(idx)}
-                onClick={() => execute(action)}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <span className="pill" style={{ fontSize: 10 }}>
-                    {action.group}
+            filtered.map((action, idx) => {
+              const active = idx === selectedIndex;
+              return (
+                <button
+                  key={action.id}
+                  ref={active ? activeItemRef : undefined}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`cmdk-item ${active ? 'active' : ''}`}
+                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onClick={() => execute(action)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span className="pill" style={{ fontSize: 10 }}>
+                      {action.group}
+                    </span>
+                    <span>{action.label}</span>
                   </span>
-                  <span>{action.label}</span>
-                </span>
-                <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                  {action.shortcut ?? (idx === selectedIndex ? <CornerDownLeft size={12} /> : '')}
-                </span>
-              </button>
-            ))
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {action.shortcut ?? (active ? <CornerDownLeft size={12} aria-hidden="true" /> : '')}
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

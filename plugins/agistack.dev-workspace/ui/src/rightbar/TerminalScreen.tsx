@@ -15,7 +15,7 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
   const { t } = useI18n();
   const { terminal } = useWorkspacePorts();
   const container = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState<'connecting' | 'online' | 'offline' | 'exited'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'online' | 'reconnecting' | 'offline' | 'exited'>('connecting');
   const [attempt, setAttempt] = useState(0);
   useLayoutEffect(() => {
     const node = container.current;
@@ -34,6 +34,7 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
 
     let disposed = false;
     let connected = false;
+    let hadConnected = false;
     let exited = false;
     const socket = terminal(terminalId, frame => {
       if (disposed) return;
@@ -48,9 +49,10 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
     }, online => {
       if (disposed) return;
       connected = online;
+      if (online) hadConnected = true;
       onOffline?.(!connected && !exited);
       emulator.options.disableStdin = !connected || exited;
-      setStatus(exited ? 'exited' : connected ? 'online' : 'offline');
+      setStatus(exited ? 'exited' : connected ? 'online' : hadConnected ? 'reconnecting' : 'offline');
       if (connected) {
         socket.send({ type: 'resize', cols: emulator.cols, rows: emulator.rows });
         if (focusRequested.current) {
@@ -89,7 +91,7 @@ export default function TerminalScreen({ terminalId, sessionId, focusRequested, 
     <div className="pty-screen" ref={container} data-testid="pty-output" data-status={status} />
     {status !== 'online' && <div className="pty-feedback" role="status">
       {status === 'exited' ? t('terminal.exited') : status === 'connecting' ? t('common.loading') : <>
-        {t('shell.offline')}
+        {status === 'reconnecting' ? t('terminal.reconnecting') : t('shell.offline')}
         <button type="button" className="btn sm" onClick={() => setAttempt(n => n + 1)}>{t('terminal.reconnect')}</button>
       </>}
     </div>}

@@ -129,6 +129,27 @@ impl SqliteScheduleStore {
             .map_err(|e| CoreError::Storage(format!("claim schedule occurrence: {e}")))
         })
     }
+
+    pub async fn upsert_async(&self, row: StoredScheduleRow) -> CoreResult<()> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.upsert(&row))
+            .await
+            .map_err(|e| CoreError::Storage(format!("spawn_blocking schedule upsert: {e}")))?
+    }
+
+    pub async fn list_all_async(&self) -> CoreResult<Vec<StoredScheduleRow>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.list_all())
+            .await
+            .map_err(|e| CoreError::Storage(format!("spawn_blocking schedule list: {e}")))?
+    }
+
+    pub async fn cancel_async(&self, id: String, now_ms: i64) -> CoreResult<bool> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.cancel(&id, now_ms))
+            .await
+            .map_err(|e| CoreError::Storage(format!("spawn_blocking schedule cancel: {e}")))?
+    }
 }
 
 #[cfg(test)]

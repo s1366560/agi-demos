@@ -23,6 +23,88 @@ use crate::state::{ApiState, WsAuthOutcome};
 
 const MAX_PLUGIN_BODY_BYTES: usize = 32 * 1024 * 1024;
 
+enum ActivationResolution {
+    Active(Option<agistack_runtime::SessionInvocation>),
+    Stale,
+}
+
+fn resolve_activation(
+    state: &ApiState,
+    id: &str,
+    principal: &agistack_runtime::PrincipalContext,
+    headers: &HeaderMap,
+    query: &BTreeMap<String, String>,
+    session_id: Option<&str>,
+    require_session_binding: bool,
+) -> ActivationResolution {
+    let expected = query.get("__agistack_generation");
+    let header = "x-agistack-plugin-generation";
+    if let Some(key) = query.get("__agistack_lease") {
+        // Media elements cannot attach the SDK request headers. A lease
+        // never authenticates the caller or grants access to a session.
+        if headers.contains_key("x-agistack-ui-lease")
+            || headers.contains_key(header)
+            || !state.plugin_manager.stream_ui(id)
+        {
+            return ActivationResolution::Stale;
+        }
+        let (Some(generation), Ok(owner)) = (
+            expected,
+            crate::client_tickets::lease_owner(state, principal, headers),
+        ) else {
+            return ActivationResolution::Stale;
+        };
+        return match state
+            .plugin_manager
+            .resolve_active_ui_lease(&owner, key, id, generation, None)
+        {
+            Some(_) => ActivationResolution::Active(None),
+            None => ActivationResolution::Stale,
+        };
+    }
+    if let Some(lease) = headers.get("x-agistack-ui-lease") {
+        let (Some(key), Some(generation), Ok(owner)) = (
+            lease.to_str().ok(),
+            headers.get(header).and_then(|h| h.to_str().ok()),
+            crate::client_tickets::lease_owner(state, principal, headers),
+        ) else {
+            return ActivationResolution::Stale;
+        };
+        if headers.get_all("x-agistack-ui-lease").iter().count() != 1
+            || headers.get_all(header).iter().count() != 1
+            || expected.is_some_and(|value| value != generation)
+        {
+            return ActivationResolution::Stale;
+        }
+        let Some(resolved) = state
+            .plugin_manager
+            .resolve_active_ui_lease(&owner, key, id, generation, session_id)
+        else {
+            return ActivationResolution::Stale;
+        };
+        if require_session_binding && resolved.session_invocation.is_none() {
+            return ActivationResolution::Stale;
+        }
+        return ActivationResolution::Active(resolved.session_invocation);
+    }
+    if !headers.contains_key(header) && expected.is_none() {
+        return ActivationResolution::Active(None);
+    }
+    let Some(current) = crate::plugin_events::generation(state, id) else {
+        return ActivationResolution::Stale;
+    };
+    let stale = expected.is_some_and(|v| v != &current)
+        || headers
+            .get_all(header)
+            .iter()
+            .any(|v| v.as_bytes() != current.as_bytes());
+    if stale {
+        ActivationResolution::Stale
+    } else {
+        ActivationResolution::Active(None)
+    }
+}
+
 /// SDK requests include the activation seen in their UI snapshot. This is an
 /// optional version precondition for general clients, never an access grant.
 /// Browser WS and media elements cannot set custom headers.
@@ -33,53 +115,10 @@ pub(crate) fn stale_activation(
     headers: &HeaderMap,
     query: &BTreeMap<String, String>,
 ) -> bool {
-    let expected = query.get("__agistack_generation");
-    let header = "x-agistack-plugin-generation";
-    if let Some(key) = query.get("__agistack_lease") {
-        // Media elements cannot attach the SDK request headers. A lease
-        // never authenticates the caller or grants access to a session.
-        if headers.contains_key("x-agistack-ui-lease")
-            || headers.contains_key(header)
-            || !state.plugin_manager.stream_ui(id)
-        {
-            return true;
-        }
-        let (Some(generation), Ok(owner)) = (
-            expected,
-            crate::client_tickets::lease_owner(state, principal, headers),
-        ) else {
-            return true;
-        };
-        return !state
-            .plugin_manager
-            .ui_lease_target_active(&owner, key, id, generation);
-    }
-    if let Some(lease) = headers.get("x-agistack-ui-lease") {
-        let (Some(key), Some(generation), Ok(owner)) = (
-            lease.to_str().ok(),
-            headers.get(header).and_then(|h| h.to_str().ok()),
-            crate::client_tickets::lease_owner(state, principal, headers),
-        ) else {
-            return true;
-        };
-        return headers.get_all("x-agistack-ui-lease").iter().count() != 1
-            || headers.get_all(header).iter().count() != 1
-            || expected.is_some_and(|value| value != generation)
-            || !state
-                .plugin_manager
-                .ui_lease_target_active(&owner, key, id, generation);
-    }
-    if !headers.contains_key(header) && expected.is_none() {
-        return false;
-    }
-    let Some(current) = crate::plugin_events::generation(state, id) else {
-        return true;
-    };
-    expected.is_some_and(|v| v != &current)
-        || headers
-            .get_all(header)
-            .iter()
-            .any(|v| v.as_bytes() != current.as_bytes())
+    matches!(
+        resolve_activation(state, id, principal, headers, query, None, false),
+        ActivationResolution::Stale
+    )
 }
 
 pub async fn dispatch_plugin_root(
@@ -465,28 +504,19 @@ async fn dispatch_plugin_route_inner(
                 })
         })
         .await;
-    if !unchanged || stale_activation(&state, &plugin_id, &principal, &headers, &query) {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let session = if state.plugin_manager.session_ui(&plugin_id)
-        && headers.contains_key("x-agistack-ui-lease")
-    {
-        let expected = (|| {
-            let owner = crate::client_tickets::lease_owner(&state, &principal, &headers).ok()?;
-            state.plugin_manager.session_route_target(
-                &owner,
-                headers.get("x-agistack-ui-lease")?.to_str().ok()?,
-                &plugin_id,
-                matched.path_params.get("id")?,
-                headers.get("x-agistack-plugin-generation")?.to_str().ok()?,
-            )
-        })();
-        let Some(expected) = expected else {
-            return StatusCode::CONFLICT.into_response();
-        };
-        Some(expected)
-    } else {
-        None
+    let require_session =
+        state.plugin_manager.session_ui(&plugin_id) && headers.contains_key("x-agistack-ui-lease");
+    let session = match resolve_activation(
+        &state,
+        &plugin_id,
+        &principal,
+        &headers,
+        &query,
+        matched.path_params.get("id").map(String::as_str),
+        require_session,
+    ) {
+        ActivationResolution::Active(session) if unchanged => session,
+        _ => return StatusCode::CONFLICT.into_response(),
     };
     let mut header_map = BTreeMap::new();
     for (k, v) in &headers {

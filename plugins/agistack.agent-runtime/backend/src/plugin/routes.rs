@@ -604,7 +604,12 @@ impl AgentRuntimePlugin {
                             Err(e) => return PluginHttpResponse::error(500, e.to_string()),
                         }
                         match rt
-                            .fork_session_for_tenant(parent, &child, &parent_owner)
+                            .fork_session_at_for_tenant(
+                                parent,
+                                &child,
+                                fork_req.at_seq,
+                                &parent_owner,
+                            )
                             .await
                         {
                             Ok(_) => PluginHttpResponse::ok_json(&json!({ "session_id": child })),
@@ -657,7 +662,8 @@ impl AgentRuntimePlugin {
                             return resp;
                         }
                         let list: Vec<PendingApprovalDto> = rt
-                            .list_pending_approvals(sid)
+                            .list_pending_approvals_durable(sid)
+                            .await
                             .into_iter()
                             .map(|p| PendingApprovalDto {
                                 call_id: p.call_id,

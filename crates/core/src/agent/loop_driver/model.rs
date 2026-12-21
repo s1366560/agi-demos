@@ -48,11 +48,50 @@ pub(super) struct ModelStep<'a> {
     pub final_text: &'a mut Option<String>,
 }
 
-fn transient(code: &str) -> bool {
-    matches!(
-        code,
-        "FIRST_TOKEN_TIMEOUT" | "CONNECT_FAILED" | "TRANSPORT_FAILED" | "STREAM_INTERRUPTED"
-    )
+fn transient(code: &str, err: &CoreError) -> bool {
+    match code {
+        "FIRST_TOKEN_TIMEOUT"
+        | "CONNECT_FAILED"
+        | "TRANSPORT_FAILED"
+        | "STREAM_INTERRUPTED"
+        | "RATE_LIMITED" => true,
+        "PROVIDER_FAILURE" => {
+            let text = err.to_string();
+            // Retry explicit 5xx server outages; keep deterministic 4xx or unattributed failures terminal.
+            if let Some(idx) = text.find("HTTP ") {
+                let digits: String = text[idx + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(status) = digits.parse::<u16>() {
+                    return matches!(status, 500 | 502 | 503 | 504 | 529);
+                }
+            }
+            let lower = text.to_ascii_lowercase();
+            lower.contains("overloaded") || lower.contains("service_unavailable")
+        }
+        _ => false,
+    }
+}
+
+fn parse_retry_after_ms(err: &CoreError) -> Option<u64> {
+    let text = err.to_string();
+    let idx = text.find("retry_after_ms=")?;
+    let rest = &text[idx + "retry_after_ms=".len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok().map(|ms| ms.min(120_000))
+}
+
+fn retry_delay_ms(attempt: u32, turn: u32, step: u32, now_ms: u64, err: &CoreError) -> u64 {
+    let base = (250u64 << attempt.saturating_sub(1).min(8)).min(30_000);
+    // Deterministic wasm32-clean +/-15% jitter spread across callers without std::time or rand.
+    let hash = (u64::from(turn).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ (u64::from(step).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ (u64::from(attempt).wrapping_mul(0x94D0_49BB_1331_11EB))
+        ^ now_ms;
+    let span = (base / 6).max(1);
+    let jittered = base.saturating_sub(span / 2).saturating_add(hash % span);
+    parse_retry_after_ms(err).map_or(jittered, |ra| ra.max(jittered))
 }
 
 async fn cancellable<T>(
@@ -226,7 +265,9 @@ impl AgentLoopDriver<'_> {
             frames.retain(|f| matches!(f, CompactStreamFrame::TextDelta { .. }));
             let (mut code, id) =
                 attempt_diagnostic(&err, session.id(), (turn, step, attempt - 1), now);
-            if partial && !err.is_cancelled() {
+            let is_truncated_call =
+                matches!(code.as_str(), "OUTPUT_LIMIT" | "INCOMPLETE_TOOL_CALL");
+            if partial && !err.is_cancelled() && !is_truncated_call {
                 code = "PARTIAL_RESPONSE".into();
             }
             session.append(
@@ -248,7 +289,8 @@ impl AgentLoopDriver<'_> {
                 digest,
                 false,
             )?;
-            if partial {
+            let recover_truncated_call = is_truncated_call && attempt == 1 && !err.is_cancelled();
+            if partial && !recover_truncated_call {
                 let content = reconstruct_partial_content(&frames);
                 if let Some(ContentBlock::Text { text }) = content.first() {
                     *final_text = Some(text.clone());
@@ -274,8 +316,10 @@ impl AgentLoopDriver<'_> {
             if err.is_cancelled() || attempt >= MAX_STARTS || now >= deadline {
                 return Err(err);
             }
-            let delay_ms = if transient(&code) {
-                250u64 << (attempt - 1)
+            let delay_ms = if recover_truncated_call {
+                0
+            } else if transient(&code, &err) {
+                retry_delay_ms(attempt, turn, step, now, &err)
             } else if crate::agent::compaction_seam::can_replan_before_generation(&err)
                 && self
                     .hooks

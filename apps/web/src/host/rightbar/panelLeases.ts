@@ -1,11 +1,13 @@
 import { useLayoutEffect, useState } from 'react';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
+import type { UiLeaseBatchRenewItemDto } from '@/generated/UiLeaseBatchRenewItemDto';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { UiLeaseRequestDto } from '@/generated/UiLeaseRequestDto';
 import { API_BASE, getHostAuthToken, HttpError, onHostAuthTokenChange, requestJson, setHostAuthToken, verifiedPrincipal } from '@/services/httpBase';
 import { disposePluginUiSdk, type PluginUiSdk } from '../PluginUiSdk';
 import { resolveClientEntry } from '../clientBootGraph';
+import { isTransientLeaseError, leaseCoordinator } from '../leaseCoordinator';
 
 export type SdkFactory = (id: string, lease?: UiLeaseDto) => PluginUiSdk;
 type Ready = { lease: UiLeaseDto; sdk: PluginUiSdk };
@@ -98,12 +100,15 @@ class Panel {
   readonly listeners = new Set<Listener>();
   private snapshot: Snapshot;
   private original?: UiLeaseDto;
+  private scope?: string;
   private timer?: number;
   private running = false;
   private last = 0;
   private closed = false;
   private disposed = false;
   private pending?: AbortController;
+  private registeredLeaseId?: string;
+  private unregisterLease?: () => void;
 
   constructor(readonly key: string, private slot: UiAssemblySlotDto, private makeSdk: SdkFactory) {}
 
@@ -114,15 +119,80 @@ class Panel {
     this.listeners.forEach(fn => fn(value));
   }
 
-  private wake = () => {
-    if (!document.hidden && Date.now() - this.last > 45_000) void this.refresh();
-  };
+  private detachCoordinator() {
+    this.unregisterLease?.();
+    this.unregisterLease = undefined;
+    this.registeredLeaseId = undefined;
+  }
+
+  private registerWithCoordinator(leaseId: string) {
+    if (this.disposed) return;
+    if (this.registeredLeaseId === leaseId) {
+      leaseCoordinator.markRenewed(leaseId);
+      return;
+    }
+    this.detachCoordinator();
+    this.registeredLeaseId = leaseId;
+    this.unregisterLease = leaseCoordinator.register({
+      leaseId,
+      onRenewed: (item) => this.handleBatchItem(item),
+      onTransientError: () => this.handleTransientError(),
+      onWakeGraceExpired: () => this.handleWakeGraceExpired(),
+      isStaleAt: (now) => now - this.last > 45_000,
+    });
+  }
+
+  private handleBatchItem(item: UiLeaseBatchRenewItemDto) {
+    if (this.disposed || !this.original || this.original.lease_id !== item.lease_id) return;
+    const id = this.slot.plugin_id;
+    const scope = this.scope;
+    if (item.status === 200 && item.lease && scope) {
+      const lease = item.lease;
+      const expected = recall(this.key, scope)?.id;
+      try {
+        if ((expected && lease.lease_id !== expected) || lease.scope !== scope || lease.plugin_id !== id ||
+            !lease.generation || !lease.assembly.active_plugins.includes(id) ||
+            lease.lease_id !== this.original.lease_id || lease.entry !== this.original.entry) {
+          throw Error('Unexpected panel owner');
+        }
+        resolveClientEntry(lease.graph, id, lease.entry, lease.lease_id);
+      } catch {
+        this.detachCoordinator();
+        this.notify('error');
+        return;
+      }
+      const previous = this.original;
+      remember(this.key, scope, lease.lease_id);
+      this.original = lease;
+      this.last = Date.now();
+      if (typeof this.snapshot !== 'object' || previous.generation !== lease.generation) {
+        this.notify({ lease, sdk: this.makeSdk(id, lease) });
+      }
+      return;
+    }
+    this.detachCoordinator();
+    const missing = isPanelLayout(this.slot.slot) && retained.has(this.key) && item.status === 404;
+    this.notify(missing ? 'layout-missing' : 'error');
+  }
+
+  private handleTransientError() {
+    if (this.disposed || leaseCoordinator.isRecovering()) return;
+    if (Date.now() - this.last > 100_000) {
+      this.notify('error');
+    }
+  }
+
+  private handleWakeGraceExpired() {
+    if (this.disposed) return;
+    if (Date.now() - this.last > 100_000) {
+      this.notify('error');
+    }
+  }
 
   subscribe(fn: Listener) {
     this.listeners.add(fn);
     fn(this.snapshot);
     if (this.listeners.size === 1) {
-      document.addEventListener('visibilitychange', this.wake);
       void this.refresh();
     }
     return () => {
@@ -137,9 +207,9 @@ class Panel {
     this.closed = closing;
     this.disposed = true;
     instances.delete(this.key);
+    this.detachCoordinator();
     if (!closing) this.pending?.abort();
     window.clearTimeout(this.timer);
-    document.removeEventListener('visibilitychange', this.wake);
     this.notify(undefined);
   }
 
@@ -151,10 +221,11 @@ class Panel {
     // An error disposes the SDK, never the binding. A retry must still renew
     // the original lease, even after a 403 or 404.
     const previous = this.original;
-    let timeout = 50_000;
+    let scheduleRetry = false;
     try {
       const scope = await scopeId(this.key);
       if (this.disposed) return;
+      this.scope = scope;
       const id = this.slot.plugin_id;
       const expected = recall(this.key, scope)?.id;
       const body: UiLeaseRequestDto = {
@@ -180,21 +251,25 @@ class Panel {
       remember(this.key, scope, lease.lease_id);
       this.original = lease;
       this.last = Date.now();
+      this.registerWithCoordinator(lease.lease_id);
       if (typeof this.snapshot !== 'object' || previous?.generation !== lease.generation) {
         this.notify({ lease, sdk: this.makeSdk(id, lease) });
       }
     } catch (error) {
       if (this.disposed) return;
-      const transient = error instanceof TypeError || (error instanceof HttpError && error.status >= 500);
-      if (!previous || !transient || Date.now() - this.last > 100_000) {
+      const transient = isTransientLeaseError(error);
+      if (!transient) {
+        this.detachCoordinator();
+      }
+      if (!previous || !transient || (!leaseCoordinator.isRecovering() && Date.now() - this.last > 100_000)) {
         const missing = isPanelLayout(this.slot.slot) && retained.has(this.key) &&
           error instanceof HttpError && error.status === 404;
         this.notify(missing ? 'layout-missing' : 'error');
       }
-      timeout = 10_000;
+      if (!this.original) scheduleRetry = true;
     } finally {
       this.running = false;
-      if (!this.disposed) this.timer = window.setTimeout(this.refresh, timeout);
+      if (!this.disposed && scheduleRetry) this.timer = window.setTimeout(this.refresh, 10_000);
     }
   };
 }

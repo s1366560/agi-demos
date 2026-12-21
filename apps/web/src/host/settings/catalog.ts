@@ -6,6 +6,7 @@ export type Access = Partial<UiHostAccessDto>;
 export const common = ['models', 'agent-loop', 'workspace'];
 export function categoryOf(section: Section) {
   const category = section.category?.trim().toLowerCase() ?? '';
+  if (category === 'workspace') return 'workspace';
   const promoted = section.placement ? section.placement === 'settings' : common.includes(category);
   if (!promoted) return 'plugin';
   return common.includes(category) ? category : 'section:' + section.plugin_id;

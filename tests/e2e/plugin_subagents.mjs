@@ -48,6 +48,7 @@ test('signed subagent tools create, wait for and cancel children within the pare
   const slow=Promise.withResolvers();
   let holdingReview=false, slowReviews=0;
   let started = false;
+  const queuedTools = new Map();
   mock.setDefaultTurn(async ({body}) => {
     const last = body.messages?.at(-1);
     if (body.tools?.some(tool => tool.function?.name === 'submit_supervisor_verdict')) {
@@ -55,28 +56,42 @@ test('signed subagent tools create, wait for and cancel children within the pare
       return { toolCalls: [{ id: 'review', name: 'submit_supervisor_verdict',
         arguments: { health: 'goal_drift', next: 'escalate', rationale: 'Request owner guidance.' } }] };
     }
-    if (last?.role === 'user' && JSON.stringify(last).includes('paused-child')) {
-      return { toolCalls: [1, 2, 3].map(n => ({ id: 'paused-' + n, name: 'list_subagents', arguments: {} })) };
+    if (last?.role === 'user') {
+      const text = JSON.stringify(last);
+      for (const [key, turn] of queuedTools) {
+        if (text.includes(key)) {
+          queuedTools.delete(key);
+          return turn;
+        }
+      }
+      if (text.includes('paused-child')) {
+        return { toolCalls: [1, 2, 3].map(n => ({ id: 'paused-' + n, name: 'list_subagents', arguments: {} })) };
+      }
+      if (text.includes('blocked-child')) {
+        return { text: 'must never commit', beforeChunk: async () => { started = true; await blocked.promise; } };
+      }
+      if (text.includes('first-child')) return { text: 'child summary' };
     }
-    if (last?.role === 'user' && JSON.stringify(last).includes('blocked-child')) {
-      return { text: 'must never commit', beforeChunk: async () => { started = true; await blocked.promise; } };
-    }
-    if (last?.role === 'user' && JSON.stringify(last).includes('first-child')) return { text: 'child summary' };
     return { text: 'parent finished' };
   });
   async function invoke(id, name, args = {}, sid = parent) {
-    mock.enqueueTurn({toolCalls:[{ id, name, arguments: args }]});
-    const turn = await host.json('POST', sessions + sid + '/messages', {json:{message:'Tool request ' + id}});
-    const results = findToolResults(await events(sid), id);
-    assert.equal(results.length, 1, 'one result for ' + id + ', turn status ' + turn.reason);
-    const [result] = results;
-    const text = extractToolResultText(result);
-    if (result.is_error) {
-      assert.ok(text, 'denial includes an error');
-      return { error: text };
+    const prompt = 'Tool request ' + id;
+    queuedTools.set(prompt, {toolCalls:[{ id, name, arguments: args }]});
+    try {
+      const turn = await host.json('POST', sessions + sid + '/messages', {json:{message: prompt}});
+      const results = findToolResults(await events(sid), id);
+      assert.equal(results.length, 1, 'one result for ' + id + ', turn status ' + turn.reason);
+      const [result] = results;
+      const text = extractToolResultText(result);
+      if (result.is_error) {
+        assert.ok(text, 'denial includes an error');
+        return { error: text };
+      }
+      // A repeated call may have a separate loop advisory after the tool output.
+      return JSON.parse(result.content[0].text);
+    } finally {
+      queuedTools.delete(prompt);
     }
-    // A repeated call may have a separate loop advisory after the tool output.
-    return JSON.parse(result.content[0].text);
   }
   const {session_id: other} = await host.createSession({ title: 'Independent parent' });
   const catalog = async () => findEventsByType(await events(parent), 'subagent_catalog_added')

@@ -100,6 +100,9 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     expect(screen.getByText('+new line')).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Revert/i })[1]);
+    const dialog = screen.getByRole('dialog');
+    const dialogButtons = Array.from(dialog.querySelectorAll('button'));
+    fireEvent.click(dialogButtons[dialogButtons.length - 1]);
     await waitFor(() => expect(revertBodies).toEqual([{ path: 'src/lib.rs', folder_root: '/project/b', revision: 7, file_version: 'hash-b' }]));
   });
 

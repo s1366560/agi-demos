@@ -470,6 +470,48 @@ impl ApprovalLedger {
         }
         count
     }
+
+    /// Remove an inline waiter when parking a long-running approval while retaining
+    /// its durable `pending` record so a later `resolve_approval` resumes cleanly.
+    pub fn release_waiter_keep_pending(&self, session_id: &str, call_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard
+                .waiters
+                .remove(&(session_id.to_string(), call_id.to_string()));
+        }
+        self.notify_waiter_change();
+    }
+
+    /// Prune expired non-waiter pending approvals older than `ttl_ms`.
+    pub fn prune_expired_pending(&self, now_ms: i64, ttl_ms: i64) -> usize {
+        if ttl_ms <= 0 {
+            return 0;
+        }
+        let removed = {
+            let Ok(mut guard) = self.inner.write() else {
+                return 0;
+            };
+            let expired: Vec<(String, String)> = guard
+                .pending
+                .iter()
+                .filter(|(key, item)| {
+                    !guard.waiters.contains_key(*key)
+                        && item.created_at_ms > 0
+                        && now_ms.saturating_sub(item.created_at_ms) >= ttl_ms
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            let count = expired.len();
+            for key in expired {
+                guard.pending.remove(&key);
+            }
+            count
+        };
+        if removed > 0 {
+            self.notify_waiter_change();
+        }
+        removed
+    }
 }
 
 /// Callback invoked by [`ApprovalBroker`] right before suspending and after resolving
@@ -519,6 +561,7 @@ pub struct ApprovalBroker {
     persistence: Arc<dyn SessionPersistencePort>,
     notifier: Option<Arc<dyn ApprovalProjectionNotifier>>,
     actors: Option<Arc<SessionActorRegistry>>,
+    inline_park_timeout: Option<std::time::Duration>,
 }
 
 impl ApprovalBroker {
@@ -533,11 +576,17 @@ impl ApprovalBroker {
             persistence,
             notifier,
             actors: None,
+            inline_park_timeout: None,
         }
     }
 
     pub(crate) fn with_actors(mut self, actors: Arc<SessionActorRegistry>) -> Self {
         self.actors = Some(actors);
+        self
+    }
+
+    pub fn with_inline_park_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.inline_park_timeout = timeout.filter(|d| !d.is_zero());
         self
     }
 
@@ -649,6 +698,14 @@ impl ApprovalPort for ApprovalBroker {
                 .await;
         }
 
+        let park_sleep = async {
+            match self.inline_park_timeout {
+                Some(dur) => tokio::time::sleep(dur).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        let mut parked = false;
         let decision = tokio::select! {
             biased;
             _ = token.cancelled() => {
@@ -683,13 +740,30 @@ impl ApprovalPort for ApprovalBroker {
                     cleanup_guard.disarm();
                     PreToolDecision::Cancel
                 }
+            },
+            _ = park_sleep => {
+                // Release the inline waiter and session turn lock while keeping the
+                // pending approval durable so a later resolve_approval resumes cleanly.
+                self.ledger
+                    .release_waiter_keep_pending(&exec.session_id, &exec.call_id);
+                cleanup_guard.disarm();
+                parked = true;
+                PreToolDecision::Deny {
+                    code: "AWAITING_HUMAN".into(),
+                    reason: format!(
+                        "Approval for '{}' parked while awaiting human response; resolve to continue.",
+                        exec.name
+                    ),
+                }
             }
         };
 
-        if let Some(notifier) = &self.notifier {
-            notifier
-                .notify_approval_resolved(&exec.session_id, &tenant_id)
-                .await;
+        if !parked {
+            if let Some(notifier) = &self.notifier {
+                notifier
+                    .notify_approval_resolved(&exec.session_id, &tenant_id)
+                    .await;
+            }
         }
 
         decision
@@ -707,44 +781,5 @@ pub fn canonical_fingerprint_value(name: &str, args: &Value) -> String {
 }
 
 #[cfg(test)]
-mod receipt_tests {
-    use super::*;
-    #[test]
-    fn delayed_approval_and_closed_waiter_never_grant_permission() {
-        let ledger = ApprovalLedger::new();
-        let current = PendingApproval {
-            session_id: "s".into(),
-            call_id: "id".into(),
-            tool_name: "write".into(),
-            kind: "tool_approval".into(),
-            reason: String::new(),
-            raw_arguments: "{}".into(),
-            options: vec![],
-            created_at_ms: 91,
-        };
-        ledger.record_pending(current);
-        let rx = ledger.register_waiter("s", "id", "t", "write");
-        assert!(!ledger
-            .resolve_waiter_at(
-                "s",
-                Some("t"),
-                "id",
-                ApprovalDecision::ApproveSession,
-                Some(90)
-            )
-            .unwrap());
-        assert!(ledger.has_waiter("s", "id"));
-        assert!(!ledger.is_granted_and_consume("s", "write", &json!({})));
-        drop(rx);
-        assert!(!ledger
-            .resolve_waiter_at(
-                "s",
-                Some("t"),
-                "id",
-                ApprovalDecision::ApproveSession,
-                Some(91)
-            )
-            .unwrap());
-        assert!(!ledger.is_granted_and_consume("s", "write", &json!({})));
-    }
-}
+#[path = "approval_broker_tests.rs"]
+mod receipt_tests;

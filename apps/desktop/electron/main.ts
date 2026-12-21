@@ -9,11 +9,16 @@ import {
   session,
   shell,
 } from 'electron';
-import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+  DesktopHostProcessManager,
+  type HostHandshake,
+  installProcessSignalHandlers,
+  isProcessAlive,
+} from './hostProcess';
 import {
   BoundedLogBuffer,
   DEFAULT_LOG_BUFFER_LINES,
@@ -37,14 +42,6 @@ import {
   validateRevealPath,
 } from './securityGuards';
 
-interface HostHandshake {
-  ready: boolean;
-  profile: string;
-  port: number;
-  url: string;
-  safe_mode?: boolean;
-}
-
 interface DesktopInfo {
   platform: NodeJS.Platform;
   appVersion: string;
@@ -53,27 +50,41 @@ interface DesktopInfo {
   safeMode: boolean;
 }
 
-let hostProcess: ChildProcess | null = null;
-let activeBridge: { close(): Promise<void> } | null = null;
+let activeBridge: { token: string; close(): Promise<void> } | null = null;
+let pendingBridgeClose: Promise<void> | null = null;
+let activeBridgeToken = '';
 let mainWindow: BrowserWindow | null = null;
 let activeHandshake: HostHandshake | null = null;
 let activeIpcSecret = '';
 let activeTrustedOrigins = new Set<string>();
 let activeSafeMode = false;
 let cachedHostEnv: NodeJS.ProcessEnv | null = null;
-let hostStopping = false;
 let appQuitting = false;
-let pendingStop: Promise<void> | null = null;
 
 const hostLogBuffer = new BoundedLogBuffer(DEFAULT_LOG_BUFFER_LINES);
+const hostManager = new DesktopHostProcessManager({
+  logBuffer: hostLogBuffer,
+  isAppQuitting: () => appQuitting,
+  onUnexpectedExit: (info) => {
+    const secretsToRedact = activeBridgeToken
+      ? [...info.secretsToRedact, activeBridgeToken]
+      : info.secretsToRedact;
+    void getRecoveryController().handleFailure({
+      phase: 'runtime',
+      safeMode: info.safeMode,
+      errorMessage: `agistack-host exited unexpectedly (code=${info.exitCode}, signal=${info.signal})`,
+      exitCode: info.exitCode,
+      signal: info.signal,
+      recentLogs: info.recentLogs,
+      secretsToRedact,
+      appVersion: app.getVersion(),
+    });
+  },
+});
 const configuredRoots = process.env.AGISTACK_ALLOWED_WORKSPACE_ROOTS;
 const envConfiguredWorkspaceRoots = configuredRoots
   ? new Set(parseAllowedWorkspaceRoots(configuredRoots))
   : null;
-
-function isProcessAlive(child: ChildProcess): boolean {
-  return child.exitCode === null && child.signalCode === null;
-}
 
 function resolveDataDir(): string {
   return process.env.AGISTACK_DATA_DIR || path.join(app.getPath('userData'), 'agistack');
@@ -88,8 +99,8 @@ function resolveInitialWorkspace(): string {
 async function readActiveWorkspaceRoots(): Promise<ReadonlySet<string>> {
   const handshake = activeHandshake;
   const secret = activeIpcSecret;
-  const child = hostProcess;
-  if (!handshake || !secret || !child || !isProcessAlive(child) || hostStopping) {
+  const child = hostManager.child;
+  if (!handshake || !secret || !child || !isProcessAlive(child) || hostManager.stopping) {
     return new Set();
   }
   const controller = new AbortController();
@@ -109,7 +120,10 @@ async function readActiveWorkspaceRoots(): Promise<ReadonlySet<string>> {
     if (!resp.ok) return new Set();
     const payload: unknown = await resp.json();
     if (
-      handshake !== activeHandshake || child !== hostProcess || !isProcessAlive(child) || hostStopping
+      handshake !== activeHandshake ||
+      child !== hostManager.child ||
+      !isProcessAlive(child) ||
+      hostManager.stopping
     ) {
       return new Set();
     }
@@ -138,56 +152,6 @@ function assertTrustedSender(event: Electron.IpcMainInvokeEvent): void {
   assertTrustedIpcSender(event, getMainWindowLike(), activeTrustedOrigins);
 }
 
-function resolveRepoRoot(): string {
-  // dist/main.js -> apps/desktop -> repo root
-  return path.resolve(__dirname, '..', '..', '..');
-}
-
-function resolveHostBinary(): string {
-  const fromEnv = process.env.AGISTACK_HOST_BIN;
-  if (fromEnv && fs.existsSync(fromEnv)) {
-    return fromEnv;
-  }
-
-  const exe = process.platform === 'win32' ? 'agistack-host.exe' : 'agistack-host';
-  const repoRoot = resolveRepoRoot();
-  const candidates = [
-    path.join(process.resourcesPath ?? '', exe),
-    path.join(repoRoot, 'target', 'release', exe),
-    path.join(repoRoot, 'target', 'debug', exe),
-  ];
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  throw new Error(
-    `agistack-host binary not found. Build it with "cargo build -p agistack-host" or set AGISTACK_HOST_BIN.`,
-  );
-}
-
-function resolveWebDist(): string | null {
-  const fromEnv = process.env.AGISTACK_WEB_DIST;
-  if (fromEnv && fs.existsSync(fromEnv)) {
-    return fromEnv;
-  }
-
-  const repoRoot = resolveRepoRoot();
-  const candidates = [
-    path.join(process.resourcesPath ?? '', 'web-dist'),
-    path.join(repoRoot, 'apps', 'web', 'dist'),
-  ];
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(path.join(candidate, 'index.html'))) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
 async function ensureHostEnv(): Promise<NodeJS.ProcessEnv> {
   if (cachedHostEnv) {
     return cachedHostEnv;
@@ -200,208 +164,29 @@ async function ensureHostEnv(): Promise<NodeJS.ProcessEnv> {
   return cachedHostEnv;
 }
 
-async function spawnHost(
-  ipcSecret: string,
-  options: {
-    disableExternalPlugins: boolean;
-    baseEnv: NodeJS.ProcessEnv;
-    dataDir: string;
-    workspace: string;
-  },
-): Promise<HostHandshake> {
-  const hostBin = resolveHostBinary();
-  const webDist = resolveWebDist();
-
-  const args = [
-    '--profile', 'desktop',
-    '--bind', '127.0.0.1:0',
-    '--data-dir', options.dataDir,
-    '--workspace', options.workspace,
-  ];
-  if (webDist) {
-    args.push('--web-dist', webDist);
+function closeActiveBridge(): Promise<void> {
+  const bridge = activeBridge;
+  activeBridge = null;
+  if (!bridge) {
+    return pendingBridgeClose ?? Promise.resolve();
   }
-  if (options.disableExternalPlugins) {
-    args.push(SAFE_MODE_HOST_FLAG);
-  }
-
-  hostStopping = false;
-  const env: NodeJS.ProcessEnv = { ...options.baseEnv, AGISTACK_IPC_SECRET: ipcSecret };
-  delete env.AGISTACK_DESKTOP_BRIDGE_TOKEN;
-  delete env.AGISTACK_DESKTOP_BRIDGE_PORT;
-  const bridge = app.isPackaged || options.disableExternalPlugins ? null :
-    await import('./desktopBridge').then(m => m.startDevelopmentBridge(env)).catch(() => {
-      hostLogBuffer.pushLine('DESKTOP_BROWSER_BRIDGE_UNAVAILABLE');
-      return null;
-    });
-  if (bridge) {
-    env.AGISTACK_DESKTOP_BRIDGE_TOKEN = bridge.token;
-    env.AGISTACK_DESKTOP_BRIDGE_PORT = String(bridge.port);
-  }
-  activeBridge = bridge;
-  const child = spawn(hostBin, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
-  if (bridge) child.once('close', () => void bridge.close());
-  hostProcess = child;
-
-  const started = Date.now();
-  hostLogBuffer.pushLine('HOST_START');
-  return new Promise<HostHandshake>((resolve, reject) => {
-    let settled = false;
-    let stdoutRemainder = '';
-    const secrets = bridge ? [ipcSecret, bridge.token] : [ipcSecret];
-
-    // The debug host compiles installed Wasm plugins before reporting readiness.
-    const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        if (hostProcess === child) {
-          hostLogBuffer.pushLine(`HOST_READY_TIMEOUT ${readyTimeoutMs}ms`);
-          hostLogBuffer.flushPending(secrets);
-          void stopHost();
-        }
-        reject(new Error('Timed out waiting for agistack-host readiness handshake'));
-      }
-    }, readyTimeoutMs);
-
-    // Never persist provider output, user content or arbitrary host stderr.
-    child.stderr?.resume();
-
-    child.once('error', (err: Error) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        if (hostProcess === child) {
-          hostLogBuffer.pushLine('HOST_SPAWN_FAILED');
-          hostProcess = null;
-        }
-        reject(err);
+  const previousClose = pendingBridgeClose;
+  const closePromise = Promise.all([
+    bridge.close().catch(() => undefined),
+    previousClose,
+  ])
+    .then(() => {})
+    .finally(() => {
+      if (pendingBridgeClose === closePromise) {
+        pendingBridgeClose = null;
       }
     });
-
-    child.once('exit', (code, signal) => {
-      if (hostProcess === child) {
-        hostLogBuffer.flushPending(secrets);
-      }
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        if (hostProcess === child) {
-          hostProcess = null;
-        }
-        reject(new Error(`agistack-host exited before ready (code=${code}, signal=${signal})`));
-        return;
-      }
-      if (hostProcess === child && !hostStopping && !appQuitting) {
-        hostProcess = null;
-        void getRecoveryController().handleFailure({
-          phase: 'runtime',
-          safeMode: options.disableExternalPlugins,
-          errorMessage: `agistack-host exited unexpectedly (code=${code}, signal=${signal})`,
-          exitCode: code,
-          signal,
-          recentLogs: hostLogBuffer.snapshot(),
-          secretsToRedact: secrets,
-          appVersion: app.getVersion(),
-        });
-      }
-    });
-
-    if (!child.stdout) {
-      settled = true;
-      clearTimeout(timeout);
-      reject(new Error('agistack-host stdout pipe unavailable'));
-      return;
-    }
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (settled) {
-        return;
-      }
-      stdoutRemainder += chunk.toString('utf8');
-      const lines = stdoutRemainder.split(/\r?\n/);
-      stdoutRemainder = lines.pop() ?? '';
-      for (const line of lines) {
-        if (settled) break;
-        try {
-          const parsed = JSON.parse(line) as Partial<HostHandshake>;
-          if (
-            parsed.ready === true &&
-            typeof parsed.url === 'string' &&
-            typeof parsed.port === 'number'
-          ) {
-            settled = true;
-            clearTimeout(timeout);
-            hostLogBuffer.pushLine(`HOST_READY ${Date.now() - started}ms`);
-            resolve({
-              ready: true,
-              profile: parsed.profile ?? 'desktop',
-              port: parsed.port,
-              url: parsed.url,
-              safe_mode: Boolean(parsed.safe_mode ?? options.disableExternalPlugins),
-            });
-          }
-        } catch {
-          // Ignore non-JSON log lines before handshake
-        }
-      }
-    });
-  });
+  pendingBridgeClose = closePromise;
+  return closePromise;
 }
 
 function stopHost(): Promise<void> {
-  const child = hostProcess;
-  hostProcess = null;
-  hostStopping = true;
-  const closingBridge = activeBridge?.close();
-  activeBridge = null;
-  if (!child || !isProcessAlive(child)) {
-    return Promise.all([pendingStop, closingBridge]).then(() => {});
-  }
-  const previousStop = pendingStop;
-  const stopPromise = (async () => {
-    await new Promise<void>((resolve) => {
-      let finished = false;
-      let sigkillFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-      const done = (): void => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(forceKillTimer);
-        if (sigkillFallbackTimer) {
-          clearTimeout(sigkillFallbackTimer);
-        }
-        resolve();
-      };
-      child.once('exit', done);
-      const forceKillTimer = setTimeout(() => {
-        if (isProcessAlive(child)) {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            done();
-            return;
-          }
-          sigkillFallbackTimer = setTimeout(done, 250);
-          sigkillFallbackTimer.unref();
-        } else {
-          done();
-        }
-      }, 3_000);
-      forceKillTimer.unref();
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        done();
-      }
-    });
-    await Promise.all([previousStop, closingBridge]);
-  })().finally(() => {
-    if (pendingStop === stopPromise) {
-      pendingStop = null;
-    }
-  });
-  pendingStop = stopPromise;
-  return stopPromise;
+  return Promise.all([hostManager.stop(), closeActiveBridge()]).then(() => {});
 }
 
 function attachIpcSecretInjector(
@@ -436,14 +221,14 @@ function windowTitleForSafeMode(safeMode: boolean): string {
 const pageRecovery = new PageRecovery(Date.now, stage => hostLogBuffer.pushLine(stage));
 bindRestoreReports(ipcMain, assertTrustedSender, hostLogBuffer);
 function loadPage(win: BrowserWindow, handshake: HostHandshake): void {
-  if (win.isDestroyed() || activeHandshake !== handshake || hostStopping || appQuitting) return;
+  if (win.isDestroyed() || activeHandshake !== handshake || hostManager.stopping || appQuitting) return;
   const url = process.env.AGISTACK_WEB_DEV_URL || handshake.url;
   hostLogBuffer.pushLine('PAGE_LOADING');
   pageRecovery.watch(() => win.loadURL(url), stage => recoverPage(win, handshake, stage));
 }
 
 function recoverPage(win: BrowserWindow, handshake: HostHandshake, stage: string): void {
-  if (win.isDestroyed() || activeHandshake !== handshake || hostStopping || appQuitting) return;
+  if (win.isDestroyed() || activeHandshake !== handshake || hostManager.stopping || appQuitting) return;
   pageRecovery.reset();
   hostLogBuffer.pushLine(stage);
   if (pageRecovery.canReload()) {
@@ -454,14 +239,54 @@ function recoverPage(win: BrowserWindow, handshake: HostHandshake, stage: string
     errorMessage:stage, recentLogs:hostLogBuffer.snapshot(),appVersion:app.getVersion()});
 }
 
+type ThemeSource = 'light' | 'dark' | 'system';
+
+function themePreferencePath(): string {
+  return path.join(resolveDataDir(), 'theme-source.json');
+}
+
+function loadPersistedThemeSource(): ThemeSource {
+  try {
+    const raw = fs.readFileSync(themePreferencePath(), 'utf8');
+    const parsed = JSON.parse(raw) as { themeSource?: unknown };
+    if (
+      parsed.themeSource === 'light' ||
+      parsed.themeSource === 'dark' ||
+      parsed.themeSource === 'system'
+    ) {
+      return parsed.themeSource;
+    }
+  } catch {
+    // Missing or unreadable preference falls back to OS system theme.
+  }
+  return 'system';
+}
+
+function persistThemeSource(source: ThemeSource): void {
+  try {
+    const target = themePreferencePath();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify({ themeSource: source }), 'utf8');
+  } catch {
+    // Ignore disk persistence errors so theme switching never fails interactively.
+  }
+}
+
+function resolveWindowBackgroundColor(source: ThemeSource): string {
+  const isDark = source === 'dark' || (source === 'system' && nativeTheme.shouldUseDarkColors);
+  return isDark ? '#212121' : '#ffffff';
+}
+
 function createWindow(handshake: HostHandshake): void {
+  const initialTheme = loadPersistedThemeSource();
+  nativeTheme.themeSource = initialTheme;
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 620,
     title: windowTitleForSafeMode(Boolean(handshake.safe_mode)),
-    backgroundColor: '#212121',
+    backgroundColor: resolveWindowBackgroundColor(initialTheme),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -597,18 +422,63 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
   await stopHost();
   session.defaultSession.webRequest.onBeforeSendHeaders(null);
   hostLogBuffer.clear();
+  activeBridgeToken = '';
 
   const baseEnv = await ensureHostEnv();
   const dataDir = resolveDataDir();
   const workspace = resolveInitialWorkspace();
   const ipcSecret = crypto.randomBytes(32).toString('hex');
 
-  const handshake = await spawnHost(ipcSecret, {
-    disableExternalPlugins: opts.disableExternalPlugins,
-    baseEnv,
-    dataDir,
-    workspace,
-  });
+  const hostEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  delete hostEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN;
+  delete hostEnv.AGISTACK_DESKTOP_BRIDGE_PORT;
+  const bridge =
+    app.isPackaged || opts.disableExternalPlugins
+      ? null
+      : await import('./desktopBridge')
+          .then((m) => m.startDevelopmentBridge(hostEnv))
+          .catch(() => {
+            hostLogBuffer.pushLine('DESKTOP_BROWSER_BRIDGE_UNAVAILABLE');
+            return null;
+          });
+  if (bridge) {
+    hostEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN = bridge.token;
+    hostEnv.AGISTACK_DESKTOP_BRIDGE_PORT = String(bridge.port);
+    activeBridgeToken = bridge.token;
+  }
+  activeBridge = bridge;
+
+  const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
+  let handshake: HostHandshake;
+  try {
+    const spawnPromise = hostManager.spawn(ipcSecret, {
+      disableExternalPlugins: opts.disableExternalPlugins,
+      baseEnv: hostEnv,
+      dataDir,
+      workspace,
+      readyTimeoutMs,
+    });
+    const spawnedChild = hostManager.child;
+    if (bridge && spawnedChild) {
+      spawnedChild.once('close', () => {
+        if (activeBridge === bridge) {
+          void closeActiveBridge();
+        } else {
+          void bridge.close().catch(() => undefined);
+        }
+      });
+    }
+    handshake = await spawnPromise;
+  } catch (err) {
+    if (bridge) {
+      if (activeBridge === bridge) {
+        await closeActiveBridge();
+      } else {
+        await bridge.close().catch(() => undefined);
+      }
+    }
+    throw err;
+  }
 
   activeHandshake = handshake;
   activeIpcSecret = ipcSecret;
@@ -651,7 +521,7 @@ function getRecoveryController(): HostRecoveryController {
 }
 
 bindRecoveryStores(ipcMain, assertTrustedSender, () =>
-  activeHandshake && activeIpcSecret && !hostStopping
+  activeHandshake && activeIpcSecret && !hostManager.stopping
     ? { handshake: activeHandshake, secret: activeIpcSecret }
     : undefined, resolveDataDir);
 
@@ -688,10 +558,9 @@ ipcMain.handle('desktop:set-theme-source', (event, rawSource: unknown): boolean 
     return false;
   }
   nativeTheme.themeSource = rawSource;
+  persistThemeSource(rawSource);
   if (mainWindow && !mainWindow.isDestroyed()) {
-    const isDark =
-      rawSource === 'dark' || (rawSource === 'system' && nativeTheme.shouldUseDarkColors);
-    mainWindow.setBackgroundColor(isDark ? '#212121' : '#ffffff');
+    mainWindow.setBackgroundColor(resolveWindowBackgroundColor(rawSource));
   }
   return true;
 });
@@ -768,21 +637,41 @@ if (!gotSingleInstanceLock) {
     try {
       await startAndConnectHost({ disableExternalPlugins: initialSafeMode });
     } catch {
+      const secretsToRedact = [...hostManager.activeSecrets];
+      if (activeIpcSecret) {
+        secretsToRedact.push(activeIpcSecret);
+      }
+      if (activeBridgeToken) {
+        secretsToRedact.push(activeBridgeToken);
+      }
       await getRecoveryController().handleFailure({
         phase: 'startup',
         safeMode: initialSafeMode,
         errorMessage: 'HOST_START_FAILED',
         recentLogs: hostLogBuffer.snapshot(),
-        secretsToRedact: activeIpcSecret ? [activeIpcSecret] : [],
+        secretsToRedact,
         appVersion: app.getVersion(),
       });
     }
   });
 }
 
+installProcessSignalHandlers(
+  async () => {
+    appQuitting = true;
+    await stopHost();
+  },
+  (code) => app.exit(code),
+);
+
 app.on('before-quit', (event) => {
   if (appQuitting) return;
-  if ((hostProcess && isProcessAlive(hostProcess)) || pendingStop || activeBridge) {
+  if (
+    hostManager.isAlive() ||
+    hostManager.hasPendingStop ||
+    activeBridge !== null ||
+    pendingBridgeClose !== null
+  ) {
     event.preventDefault();
     appQuitting = true;
     void stopHost().finally(() => {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useRef } from 'react';
 import type { PackageMessages } from './translations';
 import { settingsModuleUrl } from '@/host/settings/catalog';
 import { useSessionLease } from '@/host/sessionLease';
@@ -32,7 +32,7 @@ export const usePackageBindings = () => useContext(Context);
 // Provider adapters consume the same ESM namespace as the view. A second copy
 // would create unrelated React contexts, Zustand stores and recovery channels.
 function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string|undefined, name: string, key: string,
-  options?:{settings?:boolean; page?:boolean; slot?:string; viewOnly?:boolean}) {
+  options?:{settings?:boolean; page?:boolean; slot?:string; viewOnly?:boolean; enabled?:boolean}) {
   const id = 'agistack.' + name;
   const settings = options?.settings;
   const view = settings ? undefined : assembly.views.find(row => row.plugin_id === id && row.full_view_id === id + ':' + key);
@@ -45,10 +45,11 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   // A non-parallel view has no provider to preload. Let its own view host
   // resolve the public export and own errors, retries and style lifetime.
   const viewOnly = options?.viewOnly;
-  const active = assembly.active_plugins.includes(id) && (!viewOnly || !!assembly.parallel_plugins?.includes(id));
+  const enabled = options?.enabled ?? true;
+  const active = enabled && assembly.active_plugins.includes(id) && (!viewOnly || !!assembly.parallel_plugins?.includes(id));
   const current = entry && active ? url : undefined;
   const scoped = !!assembly.session_plugins?.includes(id);
-  const page = !scoped && !!options?.page && !!assembly.parallel_plugins?.includes(id) && assembly.active_plugins.includes(id);
+  const page = !scoped && !!options?.page && active && !!assembly.parallel_plugins?.includes(id);
   // Skills and workflows shipped without UI before their first slot. Keep
   // absent slots unmounted, but report denied or broken declared entries.
   const backendOnly = !!options?.slot && !page && !scoped && !view && !assembly.slots.some(row => row.plugin_id === id);
@@ -101,7 +102,19 @@ export function deliverablesPorts(entry: Entry) {
   return compatible<NonNullable<Bindings['deliverables']>>(entry, ['DeliverablesProvider', 'useDeliverablesHydration']);
 }
 
-export function usePackageComposition(assembly: UiAssemblyDto, session:string|null = null, authority?:string) {
+export function usePackageComposition(
+  assembly: UiAssemblyDto,
+  session: string | null = null,
+  authority?: string,
+  activeView?: string,
+) {
+  const activatedViewsRef = useRef<Set<string>>(new Set());
+  if (activeView) {
+    activatedViewsRef.current.add(activeView);
+  }
+  const shouldLoadView = (fullViewId: string): boolean =>
+    !activeView || activeView === fullViewId || activatedViewsRef.current.has(fullViewId);
+
   const a = useEntry(assembly, session, authority, 'agent-runtime', 'chat', {page:true});
   const w = useEntry(assembly, session, authority, 'dev-workspace', 'terminal', {page:true});
   const l = useEntry(assembly, session, authority, 'llm-router', 'models-config', {settings:true,page:true});
@@ -109,17 +122,27 @@ export function usePackageComposition(assembly: UiAssemblyDto, session:string|nu
   const m = useEntry(assembly, session, authority, 'mcp', 'mcp', {page:true});
   const s = useEntry(assembly, session, authority, 'skills-rules', 'skills', {page:true,slot:'workspace.resources'});
   const flow = useEntry(assembly, session, authority, 'workflows', 'workflows', {page:true, slot:'orchestration.workflows'});
-  const schedule = useEntry(assembly, session, authority, 'orchestration', 'schedules', {page:true,viewOnly:true});
-  const graph = useEntry(assembly, session, authority, 'memory-graph', 'memory', {page:true,viewOnly:true});
-  const cua = useEntry(assembly, session, authority, 'cua', 'computer-use', {page:true,viewOnly:true});
-  const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {page:true,viewOnly:true});
+  const schedule = useEntry(assembly, session, authority, 'orchestration', 'schedules', {
+    page: true, viewOnly: true,
+  });
+  const graph = useEntry(assembly, session, authority, 'memory-graph', 'memory', {
+    page: true, viewOnly: true, enabled: shouldLoadView('agistack.memory-graph:memory'),
+  });
+  const cua = useEntry(assembly, session, authority, 'cua', 'computer-use', {
+    page: true, viewOnly: true, enabled: shouldLoadView('agistack.cua:computer-use'),
+  });
+  const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {
+    page: true, viewOnly: true,
+  });
   const assistant = useEntry(assembly, session, authority, 'bot', 'workspace', {page:true});
   // Older signed views do not expose these optional ports. The view's own
   // authorization and compatibility remain independent from background reads.
   const schedules = !!schedule.loaded?.component ? compatible<NonNullable<Bindings['schedules']>>(schedule, ['SchedulesProvider']) : undefined;
   const teamPorts = !!team.loaded?.component ? compatible<NonNullable<Bindings['team']>>(team, ['TeamProvider']) : undefined;
   const bot = compatible<NonNullable<Bindings['bot']>>(assistant, ['RecoveryProvider']);
-  const audit = useEntry(assembly, session, authority, 'observability', 'observability', {page:true,viewOnly:true});
+  const audit = useEntry(assembly, session, authority, 'observability', 'observability', {
+    page: true, viewOnly: true, enabled: shouldLoadView('agistack.observability:observability'),
+  });
   const workflows = compatible<NonNullable<Bindings['workflows']>>(flow, [
     'WorkflowPanel', 'WorkflowProvider', 'useWorkflowCount',
   ]);

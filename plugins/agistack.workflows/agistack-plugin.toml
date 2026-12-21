@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.3.5"
+version = "0.3.6"
 description = "Register YAML workflows, review steps that need approval and resume paused runs."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]
@@ -51,6 +51,8 @@ required = [
     "storage:journal:self",
     "route:register:/workflows",
     "route:register:/workflows/{id}/run",
+    "route:register:/runs",
+    "route:register:/runs/{id}/cancel",
     "event:request:workspace.snapshot",
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
@@ -127,6 +129,22 @@ path = "/workflows/{id}/run"
 auth = "required"
 permission = "agistack.workflows:write"
 description = "Execute a workflow via Host Event Bus"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/runs"
+auth = "required"
+permission = "agistack.workflows:read"
+description = "List recent workflow runs authorized for the caller"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/runs/{id}/cancel"
+auth = "required"
+permission = "agistack.workflows:write"
+description = "Cancel an active or awaiting workflow run"
 
 [settings]
 scope = "tenant"

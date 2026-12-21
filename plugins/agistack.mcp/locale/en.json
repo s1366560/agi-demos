@@ -3,5 +3,10 @@
     "title": "MCP Client Manager",
     "description": "Connect MCP tools over Streamable HTTP or WebSocket. Local stdio servers require a host that permits process execution."
   },
-  "ui": {}
+  "ui": {
+    "title": "MCP Servers",
+    "connectAction": "Connect MCP",
+    "empty": "No connected MCP servers.",
+    "capabilitiesTitle": "Runtime Capabilities & Sandbox Status"
+  }
 }

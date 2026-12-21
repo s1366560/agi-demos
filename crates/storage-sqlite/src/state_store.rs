@@ -596,6 +596,27 @@ impl SqliteStateStore {
             Ok(rows)
         })
     }
+
+    pub async fn insert_audit_event_async(&self, row: StoredAuditRow) -> CoreResult<()> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.insert_audit_event(&row))
+            .await
+            .map_err(|e| CoreError::Storage(format!("spawn_blocking audit write: {e}")))?
+    }
+
+    pub async fn load_audit_events_async(
+        &self,
+        kind_filter: Option<String>,
+        session_filter: Option<String>,
+        limit: usize,
+    ) -> CoreResult<Vec<StoredAuditRow>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.load_audit_events(kind_filter.as_deref(), session_filter.as_deref(), limit)
+        })
+        .await
+        .map_err(|e| CoreError::Storage(format!("spawn_blocking audit read: {e}")))?
+    }
 }
 
 #[cfg(test)]

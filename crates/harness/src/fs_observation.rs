@@ -70,6 +70,7 @@ enum AuthorizedWorkspace {
 #[derive(Clone, Default)]
 pub struct FsObservationPolicy {
     observer: Option<effects::LocalObserver>,
+    capabilities: Option<agistack_runtime::CapabilityRegistry>,
     inner: Arc<RwLock<BTreeMap<String, SessionFsState>>>,
     default_workspace: Arc<RwLock<Option<PathBuf>>>,
     fs_factory: Arc<RwLock<Option<FsPortFactory>>>,
@@ -78,8 +79,27 @@ pub struct FsObservationPolicy {
 }
 
 impl FsObservationPolicy {
+    pub fn with_capability_registry(
+        mut self,
+        capabilities: agistack_runtime::CapabilityRegistry,
+    ) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
+    pub(crate) fn is_workspace_tools_provider(&self, provider_id: &str) -> bool {
+        if let Some(caps) = &self.capabilities {
+            let providers = caps.providers_for_capability("capability:workspace-tools");
+            if !providers.is_empty() {
+                return providers.iter().any(|p| p == provider_id);
+            }
+        }
+        provider_id.ends_with(".tools-workspace")
+    }
+
     pub fn new(default_workspace: Option<PathBuf>) -> Self {
         Self {
+            capabilities: None,
             observer: None,
             inner: Arc::new(RwLock::new(BTreeMap::new())),
             default_workspace: Arc::new(RwLock::new(default_workspace)),

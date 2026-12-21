@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { BookOpen, ChartNoAxesCombined, Check, ListChecks, Sparkles } from 'lucide-react';
 
 import { draftBot, errorText, type BotClient } from './client';
-import { useCopy } from './shared';
+import { useBotI18n } from './i18n';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 
@@ -14,7 +14,7 @@ type Props = {
 };
 
 export function Purpose({ value, patch, suggest, recommend }: Props) {
-  const copy = useCopy();
+  const { bt } = useBotI18n();
   const purposeHint = useId();
   const [pending, setPending] = useState(false);
   const [proposal, setProposal] = useState<BotDefinition>();
@@ -22,21 +22,18 @@ export function Purpose({ value, patch, suggest, recommend }: Props) {
   const templates = [
     {
       icon: ListChecks,
-      name: copy('个人助理', 'Personal assistant'),
-      description: copy('帮助我安排工作，跟进未完成的请求，在需要我决定时提醒我。',
-        'Organize my work, follow up on open requests and tell me when I need to make a decision.'),
+      name: bt('bot.purpose.templateAssistantName'),
+      description: bt('bot.purpose.templateAssistantDesc'),
     },
     {
       icon: ChartNoAxesCombined,
-      name: copy('数据分析', 'Data analyst'),
-      description: copy('核实数据来源和计算过程，比较趋势，说明结论的适用范围。',
-        'Check sources and calculations, compare trends and explain the limits of each finding.'),
+      name: bt('bot.purpose.templateAnalystName'),
+      description: bt('bot.purpose.templateAnalystDesc'),
     },
     {
       icon: BookOpen,
-      name: copy('研究助理', 'Research assistant'),
-      description: copy('阅读我提供的资料，引用来源，区分有依据的发现和需要验证的假设。',
-        'Study the sources I provide, cite them and distinguish verified findings from hypotheses.'),
+      name: bt('bot.purpose.templateResearchName'),
+      description: bt('bot.purpose.templateResearchDesc'),
     },
   ];
 
@@ -79,9 +76,9 @@ export function Purpose({ value, patch, suggest, recommend }: Props) {
             recommend([]);
           }}><Icon size={14} />{name}</button>)}
     </div>}
-    <label>{copy('用途', 'Purpose')}
+    <label>{bt('bot.purpose.label')}
       <textarea className="text-area" disabled={pending} value={value.description} rows={2} aria-describedby={purposeHint}
-        placeholder={copy('你希望 Bot 帮你做什么？', 'What would you like this Bot to do?')}
+        placeholder={bt('bot.purpose.placeholder')}
         onChange={event => {
           patch({ description: event.target.value });
           setProposal(undefined);
@@ -90,10 +87,9 @@ export function Purpose({ value, patch, suggest, recommend }: Props) {
     </label>
     <div className="bot-row bot-wrap">
       <button className="btn sm" disabled={pending || !value.description.trim()} onClick={() => void propose()}>
-        <Sparkles size={14} />{pending ? copy('正在生成…', 'Preparing…') : copy('生成建议', 'Suggest setup')}
+        <Sparkles size={14} />{pending ? bt('bot.purpose.preparing') : bt('bot.purpose.suggestSetup')}
       </button>
-      <p id={purposeHint}>{copy('描述 Bot 要完成的工作。模型会据此建议角色、技能和连接。',
-        'Describe the work you want done. The model uses this to suggest a role, skills and connections.')}</p>
+      <p id={purposeHint}>{bt('bot.purpose.hint')}</p>
     </div>
     {error && <p role="alert">{error}</p>}
     {proposal && <section className="bot-proposal bot-stack">
@@ -101,11 +97,10 @@ export function Purpose({ value, patch, suggest, recommend }: Props) {
       {proposal.instructions && <div className="bot-text">{proposal.instructions}</div>}
       {proposal.greeting && <p>{proposal.greeting}</p>}
       {!!proposal.skills.length && <ul>{proposal.skills.map((skill, i) => <li key={i}>{skill}</li>)}</ul>}
-      <p>{copy('应用后将更新角色、行为指令和开场白，并添加建议的技能。保存后可在「连接与协作」中核对建议的连接及授权。',
-        'Applying replaces the role, behavior instructions and greeting, and adds the suggested skills. After saving, review suggested connections in Connections.')}</p>
+      <p>{bt('bot.purpose.applyHint')}</p>
       <div className="bot-row">
-        <button className="btn primary sm" onClick={apply}><Check size={14} />{copy('应用建议', 'Apply suggestions')}</button>
-        <button className="btn ghost sm" onClick={() => setProposal(undefined)}>{copy('忽略', 'Dismiss')}</button>
+        <button className="btn primary sm" onClick={apply}><Check size={14} />{bt('bot.purpose.applySuggestions')}</button>
+        <button className="btn ghost sm" onClick={() => setProposal(undefined)}>{bt('bot.common.dismiss')}</button>
       </div>
     </section>}
   </section>;

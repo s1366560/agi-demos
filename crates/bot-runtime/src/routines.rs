@@ -63,6 +63,8 @@ fn next(rule: &BotSchedule, anchor: i64, at: i64) -> Result<Option<i64>> {
                 by_month_day: vec![u32::from(day)],
                 by_weekday: vec![],
                 until_utc: None,
+                dtstart_utc: None,
+                dtstart_ms: None,
             }
         }
         BotSchedule::Cron {

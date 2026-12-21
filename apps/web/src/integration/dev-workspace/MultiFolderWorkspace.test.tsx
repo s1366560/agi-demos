@@ -428,6 +428,9 @@ describe('Multi-Folder Workspace Support (Quiet Studio v2)', () => {
       expect(screen.getByText('memory-cloud')).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: /Revert/i }));
+    const confirmDlg = screen.getByRole('dialog');
+    const dlgBtns = Array.from(confirmDlg.querySelectorAll('button'));
+    fireEvent.click(dlgBtns[dlgBtns.length - 1]);
     await waitFor(() => {
       expect(revertSpy).toHaveBeenCalledWith({
         revision: 19, file_version: 'reviewed-hash',

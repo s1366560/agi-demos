@@ -234,7 +234,7 @@ impl SessionDynamicPluginManager {
                         let kernel = host.clone();
                         let (tenant, session) = key.clone();
                         Box::pin(async move {
-                            if env.source_plugin != "agistack.agent-runtime"
+                            if !is_agent_runtime_source(&kernel, &env.source_plugin)
                                 || env.tenant_id != tenant
                                 || env.payload.get("tenant_id").and_then(Value::as_str)
                                     != Some(&tenant)
@@ -607,13 +607,15 @@ impl SessionDynamicPluginManager {
         effects: &EffectStack,
     ) {
         let mgr = Arc::clone(self);
+        let kernel_for_cb = kernel.clone();
         kernel.events().intercept(
             TOPIC_PROMPT_ASSEMBLE,
             50,
             Arc::new(move |env, next| {
                 let mgr_inner = Arc::clone(&mgr);
+                let kernel_inner = kernel_for_cb.clone();
                 Box::pin(async move {
-                    let Some(session_id) = feedback_session(&env) else {
+                    let Some(session_id) = feedback_session(&kernel_inner, &env) else {
                         return next(env).await;
                     };
                     let session_id = session_id.to_owned();
@@ -650,8 +652,21 @@ impl SessionDynamicPluginManager {
     }
 }
 
-fn feedback_session(env: &EventEnvelope) -> Option<&str> {
-    if env.source_plugin != "agistack.agent-runtime"
+fn is_agent_runtime_source(kernel: &HostKernel, source_plugin: &str) -> bool {
+    let providers = kernel.providers_for_capability("capability:agent-runtime");
+    if !providers.is_empty() {
+        return providers.iter().any(|p| p == source_plugin);
+    }
+    kernel
+        .events()
+        .handler_owner(kernel.scope(), "agent.command.authorize")
+        .as_deref()
+        == Some(source_plugin)
+        || source_plugin.ends_with(".agent-runtime")
+}
+
+fn feedback_session<'a>(kernel: &HostKernel, env: &'a EventEnvelope) -> Option<&'a str> {
+    if !is_agent_runtime_source(kernel, &env.source_plugin)
         || env
             .payload
             .get("phase")

@@ -136,13 +136,15 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
         "check" | "pack" => {
             let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
             let packing = command == "pack";
+            let strict_flag = args.flags.contains("--strict");
             let manifest = if args.flags.contains("--prebuilt") {
                 agipkg::stage_prebuilt(args.path(), stage.path())?
             } else {
-                project::build(
+                project::build_checked(
                     args.path(),
                     stage.path(),
-                    packing || args.flags.contains("--strict"),
+                    packing || strict_flag,
+                    !packing && strict_flag,
                 )?
             };
             prepare_bytecode(stage.path(), &manifest)?;

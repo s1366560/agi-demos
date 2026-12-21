@@ -116,6 +116,31 @@ impl ScopedStoragePort for SqliteScopedStorageAdapter {
             .filter_map(|key| key.strip_prefix(&base).map(str::to_string))
             .collect())
     }
+
+    async fn purge_plugin(&self, plugin_id: &str) -> RuntimeResult<u64> {
+        let rows = self
+            .state_store
+            .list_setting_keys("kv:".to_string())
+            .await
+            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+        let mut removed = 0u64;
+        for full_key in rows {
+            // Format: kv:{tenant_id}:{plugin_id}:{key}
+            let mut parts = full_key.splitn(4, ':');
+            if parts.next() == Some("kv")
+                && parts.next().is_some()
+                && parts.next() == Some(plugin_id)
+                && self
+                    .state_store
+                    .delete_setting_async(full_key)
+                    .await
+                    .map_err(|e| RuntimeError::Other(e.to_string()))?
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 /// Read any previously saved settings from SQLite so first-boot migration into

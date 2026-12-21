@@ -97,7 +97,11 @@ impl CompactionSummarizerPort for PrefixReusingLlmSummarizer {
             turn: 0,
             step: 0,
         };
-        let out = self.model.stream_step(&req, &|_| {}, None).await?;
+        let out = match self.model.stream_step(&req, &|_| {}, None).await {
+            Ok(out) => out,
+            Err(err) if err.is_cancelled() => return Err(err),
+            Err(_) => return ExtractiveCompactionSummarizer.summarize(messages).await,
+        };
         let text: String = out
             .content
             .iter()
@@ -142,49 +146,55 @@ pub fn select_balanced_compaction_span(
         return None;
     }
 
-    // Track call/result positions across all active surface nodes.
-    let mut call_pos: BTreeMap<String, usize> = BTreeMap::new();
-    let mut result_pos: BTreeMap<String, usize> = BTreeMap::new();
+    // Pair call/result occurrences in FIFO order per call_id so repeated IDs
+    // across separate turns never permanently disable compaction.
+    let mut open_calls: BTreeMap<String, std::collections::VecDeque<usize>> = BTreeMap::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut orphan_results: Vec<usize> = Vec::new();
     for (idx, &seq) in nodes.iter().enumerate() {
         let ev = session.event(seq)?;
         match &ev.payload {
             SessionEventPayload::AssistantMessage { tool_calls, .. } => {
                 for call in tool_calls {
-                    call_pos.insert(call.call_id.clone(), idx);
+                    open_calls
+                        .entry(call.call_id.clone())
+                        .or_default()
+                        .push_back(idx);
                 }
             }
             SessionEventPayload::ToolResult { call_id, .. } => {
-                result_pos.insert(call_id.clone(), idx);
+                if let Some(c_idx) = open_calls
+                    .get_mut(call_id)
+                    .and_then(std::collections::VecDeque::pop_front)
+                {
+                    pairs.push((c_idx, idx));
+                } else {
+                    orphan_results.push(idx);
+                }
             }
             _ => {}
         }
     }
+    let unmatched_calls: Vec<usize> = open_calls
+        .into_values()
+        .flat_map(|q| q.into_iter())
+        .collect();
 
     // Walk backward from `max_end_idx` to find the longest balanced span [start_idx..=end].
     for end_idx in (start_idx..=max_end_idx).rev() {
-        let mut balanced = true;
-        for (id, &c_idx) in &call_pos {
-            let r_idx = result_pos.get(id).copied();
-            let call_in = c_idx >= start_idx && c_idx <= end_idx;
-            let result_in = r_idx.is_some_and(|r| r >= start_idx && r <= end_idx);
-            if call_in != result_in {
-                balanced = false;
-                break;
-            }
-            if call_in && r_idx.is_none_or(|r| r <= c_idx) {
-                balanced = false;
-                break;
-            }
-        }
-        if !balanced {
+        let in_span = |i: usize| i >= start_idx && i <= end_idx;
+        let straddles = pairs
+            .iter()
+            .any(|&(c, r)| in_span(c) != in_span(r) || (in_span(c) && r <= c));
+        if straddles {
             continue;
         }
-        let orphan_result = result_pos.iter().any(|(id, &r_idx)| {
-            r_idx >= start_idx && r_idx <= end_idx && !call_pos.contains_key(id)
-        });
-        if !orphan_result {
-            return Some((nodes[start_idx], nodes[end_idx]));
+        if unmatched_calls.iter().copied().any(in_span)
+            || orphan_results.iter().copied().any(in_span)
+        {
+            continue;
         }
+        return Some((nodes[start_idx], nodes[end_idx]));
     }
     None
 }

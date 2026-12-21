@@ -41,6 +41,17 @@ impl Default for HostNetworkPolicyManager {
     }
 }
 
+/// Return the default global network security policy for a runtime profile.
+/// Cloud defaults to [`NetworkPolicyMode::Strict`] (blocks metadata/loopback/private SSRF);
+/// Desktop and local profiles default to [`NetworkPolicyMode::Unrestricted`].
+pub fn default_policy_for_profile(profile: &str) -> GlobalNetworkPolicyConfig {
+    if profile.trim().eq_ignore_ascii_case("cloud") {
+        GlobalNetworkPolicyConfig::strict()
+    } else {
+        GlobalNetworkPolicyConfig::unrestricted()
+    }
+}
+
 impl HostNetworkPolicyManager {
     pub fn new() -> Self {
         Self {
@@ -51,14 +62,24 @@ impl HostNetworkPolicyManager {
         }
     }
 
+    pub fn for_profile(profile: &str) -> Self {
+        Self {
+            state: Mutex::new(StoredNetworkPolicy {
+                revision: 0,
+                policy: default_policy_for_profile(profile),
+            }),
+        }
+    }
+
     fn storage_key(profile: &str) -> String {
         format!("global_network_policy_v1.{profile}")
     }
 
     /// Load the persisted global policy for `profile` from `HostKernel::storage_port`
-    /// and publish it to `agistack_net_guard`. Falls back to the unrestricted default
-    /// if no policy has been saved yet.
+    /// and publish it to `agistack_net_guard`. Falls back to the profile's default
+    /// (`Strict` on Cloud, `Unrestricted` on Desktop) if no policy has been saved yet.
     pub async fn load_from_storage(&self, kernel: &HostKernel, profile: &str) {
+        let default_policy = default_policy_for_profile(profile);
         let loaded = match kernel.storage_port() {
             Ok(port) => match port
                 .get_value(
@@ -76,15 +97,20 @@ impl HostNetworkPolicyManager {
                     }),
                 Ok(None) => None,
                 Err(err) => {
-                    tracing::warn!(error = %err, "failed to read persisted global network policy; using default unrestricted policy");
+                    tracing::warn!(
+                        error = %err,
+                        profile = %profile,
+                        default_mode = mode_to_str(default_policy.mode),
+                        "failed to read persisted global network policy; using profile default"
+                    );
                     None
                 }
             },
             Err(_) => None,
         };
-        let next = loaded.unwrap_or_else(|| StoredNetworkPolicy {
+        let next = loaded.unwrap_or(StoredNetworkPolicy {
             revision: 0,
-            policy: GlobalNetworkPolicyConfig::unrestricted(),
+            policy: default_policy,
         });
         set_global_policy(next.policy.clone());
         *self.state.lock().await = next;
@@ -238,87 +264,164 @@ pub(crate) fn parse_mode(raw: &str) -> Result<NetworkPolicyMode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agistack_net_guard::ScopedGlobalPolicyGuard;
+    use agistack_net_guard::with_global_policy_async;
     use agistack_runtime::HostKernel;
 
     #[tokio::test]
     async fn manager_persists_reloads_and_detects_revision_conflicts() {
-        let _guard = ScopedGlobalPolicyGuard::install(GlobalNetworkPolicyConfig::unrestricted());
-        let kernel = HostKernel::new("desktop");
-        let mgr = HostNetworkPolicyManager::new();
-        mgr.load_from_storage(&kernel, "desktop").await;
+        with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+            let kernel = HostKernel::new("desktop");
+            let mgr = HostNetworkPolicyManager::for_profile("desktop");
+            mgr.load_from_storage(&kernel, "desktop").await;
 
-        let initial = mgr.get("desktop", true).await;
-        assert_eq!(initial.revision, 0);
-        assert_eq!(initial.policy.mode, "unrestricted");
+            let initial = mgr.get("desktop", true).await;
+            assert_eq!(initial.revision, 0);
+            assert_eq!(initial.policy.mode, "unrestricted");
 
-        // Update to custom policy with blocklist
-        let principal = PrincipalContext::local_desktop();
-        let custom = GlobalNetworkPolicyConfigDto {
-            mode: "custom".into(),
-            allow_loopback: true,
-            allow_private_ips: false,
-            allow_synthetic_dns: true,
-            allow_special_ips: false,
-            allow_redirects: true,
-            allow_system_proxy: false,
-            allowed_hosts: vec![],
-            blocked_hosts: vec!["blocked.example.com".into()],
-        };
-        let updated = mgr
-            .update(
-                &kernel,
-                &principal,
-                "desktop",
-                UpdateGlobalNetworkPolicyRequest {
-                    revision: 0,
-                    policy: custom.clone(),
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(updated.revision, 1);
-        assert_eq!(updated.policy.mode, "custom");
+            // Update to custom policy with blocklist
+            let principal = PrincipalContext::local_desktop();
+            let custom = GlobalNetworkPolicyConfigDto {
+                mode: "custom".into(),
+                allow_loopback: true,
+                allow_private_ips: false,
+                allow_synthetic_dns: true,
+                allow_special_ips: false,
+                allow_redirects: true,
+                allow_system_proxy: false,
+                allowed_hosts: vec![],
+                blocked_hosts: vec!["blocked.example.com".into()],
+            };
+            let updated = mgr
+                .update(
+                    &kernel,
+                    &principal,
+                    "desktop",
+                    UpdateGlobalNetworkPolicyRequest {
+                        revision: 0,
+                        policy: custom.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(updated.revision, 1);
+            assert_eq!(updated.policy.mode, "custom");
 
-        // Stale revision must return 409 CONFLICT
-        let err = mgr
-            .update(
-                &kernel,
-                &principal,
-                "desktop",
-                UpdateGlobalNetworkPolicyRequest {
-                    revision: 0,
-                    policy: custom,
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
+            // Stale revision must return 409 CONFLICT
+            let err = mgr
+                .update(
+                    &kernel,
+                    &principal,
+                    "desktop",
+                    UpdateGlobalNetworkPolicyRequest {
+                        revision: 0,
+                        policy: custom,
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, StatusCode::CONFLICT);
 
-        // Fresh manager reloads persisted state from HostKernel storage
-        let reloaded = HostNetworkPolicyManager::new();
-        reloaded.load_from_storage(&kernel, "desktop").await;
-        let view = reloaded.get("desktop", true).await;
-        assert_eq!(view.revision, 1);
-        assert_eq!(view.policy.blocked_hosts, vec!["blocked.example.com"]);
+            // Fresh manager reloads persisted state from HostKernel storage
+            let reloaded = HostNetworkPolicyManager::for_profile("desktop");
+            reloaded.load_from_storage(&kernel, "desktop").await;
+            let view = reloaded.get("desktop", true).await;
+            assert_eq!(view.revision, 1);
+            assert_eq!(view.policy.blocked_hosts, vec!["blocked.example.com"]);
 
-        // Test URL against active policy
-        let blocked = reloaded
-            .test_url(TestGlobalNetworkPolicyRequest {
-                url: "https://blocked.example.com/v1".into(),
-                policy: None,
-            })
-            .await
-            .unwrap();
-        assert!(!blocked.allowed);
+            // Test URL against active policy
+            let blocked = reloaded
+                .test_url(TestGlobalNetworkPolicyRequest {
+                    url: "https://blocked.example.com/v1".into(),
+                    policy: None,
+                })
+                .await
+                .unwrap();
+            assert!(!blocked.allowed);
 
-        let allowed = reloaded
-            .test_url(TestGlobalNetworkPolicyRequest {
-                url: "http://127.0.0.1:11434/v1".into(),
-                policy: None,
-            })
-            .await
-            .unwrap();
-        assert!(allowed.allowed);
+            let allowed = reloaded
+                .test_url(TestGlobalNetworkPolicyRequest {
+                    url: "http://127.0.0.1:11434/v1".into(),
+                    policy: None,
+                })
+                .await
+                .unwrap();
+            assert!(allowed.allowed);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cloud_profile_defaults_to_strict_and_persisted_override_takes_precedence() {
+        with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+            let kernel = HostKernel::new("cloud");
+            let mgr = HostNetworkPolicyManager::for_profile("cloud");
+            let pre_load = mgr.get("cloud", true).await;
+            assert_eq!(pre_load.policy.mode, "strict");
+
+            mgr.load_from_storage(&kernel, "cloud").await;
+            let loaded = mgr.get("cloud", true).await;
+            assert_eq!(loaded.revision, 0);
+            assert_eq!(loaded.policy.mode, "strict");
+            assert_eq!(global_policy_config().mode, NetworkPolicyMode::Strict);
+
+            let meta = mgr
+                .test_url(TestGlobalNetworkPolicyRequest {
+                    url: "http://169.254.169.254/latest/meta-data/".into(),
+                    policy: None,
+                })
+                .await
+                .unwrap();
+            assert!(!meta.allowed);
+
+            let loopback = mgr
+                .test_url(TestGlobalNetworkPolicyRequest {
+                    url: "http://127.0.0.1:9000".into(),
+                    policy: None,
+                })
+                .await
+                .unwrap();
+            assert!(!loopback.allowed);
+
+            let principal = PrincipalContext::local_desktop();
+            let custom = GlobalNetworkPolicyConfigDto {
+                mode: "custom".into(),
+                allow_loopback: true,
+                allow_private_ips: false,
+                allow_synthetic_dns: false,
+                allow_special_ips: false,
+                allow_redirects: false,
+                allow_system_proxy: false,
+                allowed_hosts: vec![],
+                blocked_hosts: vec![],
+            };
+            let updated = mgr
+                .update(
+                    &kernel,
+                    &principal,
+                    "cloud",
+                    UpdateGlobalNetworkPolicyRequest {
+                        revision: 0,
+                        policy: custom,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(updated.revision, 1);
+
+            let reloaded = HostNetworkPolicyManager::for_profile("cloud");
+            reloaded.load_from_storage(&kernel, "cloud").await;
+            let after = reloaded.get("cloud", true).await;
+            assert_eq!(after.revision, 1);
+            assert_eq!(after.policy.mode, "custom");
+            assert!(after.policy.allow_loopback);
+
+            let desktop = HostNetworkPolicyManager::for_profile("desktop");
+            desktop.load_from_storage(&kernel, "desktop").await;
+            assert_eq!(
+                desktop.get("desktop", true).await.policy.mode,
+                "unrestricted"
+            );
+        })
+        .await;
     }
 }

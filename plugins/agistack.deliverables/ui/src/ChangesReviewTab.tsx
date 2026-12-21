@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  FileCode2,
-  FileDiff,
-  PackageCheck,
-  RefreshCw,
-  RotateCcw,
-} from 'lucide-react';
-import type { HostViewContext, PluginUiSdk, PluginSlotProps, RightbarTabProps } from '@agistack/plugin-ui-sdk';
-import { Button } from '@agistack/ui-primitives';
+import { FileCode2, FileDiff, PackageCheck, RefreshCw, RotateCcw } from 'lucide-react';
+import type {
+  HostViewContext,
+  PluginSlotProps,
+  PluginUiSdk,
+  RightbarTabProps,
+} from '@agistack/plugin-ui-sdk';
+import { Button, ConfirmDialog, MarkdownBody } from '@agistack/ui-primitives';
+import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
+import { lookupDeliverablesMessage } from './locale';
+import type { DeliverablesMessageKey } from './locale';
 import { changeKey, diffLineClass, useChanges } from './useChanges';
 
 export interface ChangesReviewTabProps {
@@ -73,22 +75,43 @@ function buildSplitRows(diff: string): SplitRow[] {
 export function ChangesReviewTab({
   sdk,
   host,
-  params, tab,
+  params,
+  tab,
   revision,
 }: ChangesReviewTabProps): React.JSX.Element {
   const t = sdk.ui.translate;
   const canOpen = sdk.commands.available('workspace.openFile');
-  const { failure, copy, changes, selectedKey, setSelectedKey, busyKey, load, requestRevert, deliverables, isMultiFolder, inspection } =
-    useChanges(sdk, revision, tab);
-  const [openError,setOpenError] = useState(false);
+  const {
+    failure,
+    copy,
+    changes,
+    selectedKey,
+    setSelectedKey,
+    busyKey,
+    load,
+    requestRevert,
+    deliverables,
+    isMultiFolder,
+    inspection,
+  } = useChanges(sdk, revision, tab);
+  const [openError, setOpenError] = useState(false);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [showDeliverables, setShowDeliverables] = useState(false);
+  const [pendingRevert, setPendingRevert] = useState<WorkspaceChangeDto | null>(null);
+  const locale = sdk.scope.getSnapshot().locale;
+  const tr = (key: DeliverablesMessageKey, vars?: Record<string, string | number>) => {
+    const val = t(key, vars);
+    return val !== key ? val : lookupDeliverablesMessage(locale, key, vars);
+  };
+
   useEffect(() => {
     const paramPath = typeof params?.path === 'string' ? params.path : null;
     if (paramPath) {
       const folderRoot = params?.folderRoot;
-      const match = changes.find((c) =>
-        (!folderRoot || c.folder_root === folderRoot) && (c.path === paramPath || changeKey(c) === paramPath),
+      const match = changes.find(
+        (c) =>
+          (!folderRoot || c.folder_root === folderRoot) &&
+          (c.path === paramPath || changeKey(c) === paramPath),
       );
       if (match) {
         setSelectedKey(changeKey(match));
@@ -102,97 +125,120 @@ export function ChangesReviewTab({
     [viewMode, activeChange],
   );
 
-  const openFile = async (path:string, folderRoot?:string|null) => {
+  const openFile = async (path: string, folderRoot?: string | null) => {
     setOpenError(false);
     try {
       if (!host || folderRoot) {
-        await sdk.commands.execute('workspace.openFile', {path, folderRoot:folderRoot ?? undefined});
-      } else await host.onOpenFile(path);
+        await sdk.commands.execute('workspace.openFile', {
+          path,
+          folderRoot: folderRoot ?? undefined,
+        });
+      } else {
+        await host.onOpenFile(path);
+      }
     } catch {
       setOpenError(true);
     }
   };
 
+  const handleConfirmRevert = (): void => {
+    const target = pendingRevert;
+    setPendingRevert(null);
+    if (target) void requestRevert(target);
+  };
+
   return (
     <div className="changes-review-tab" data-testid="rightbar-changes-tab">
-      {failure && failure !== 'changes' && <div role="alert" className="pill warn">{copy[failure]}</div>}
-      {openError && <div role="alert" className="pill err">{copy.file}</div>}
-      {activeChange && <div className="rightbar-toolbar">
-        <div className="rightbar-toolbar-left">
-          <FileDiff size={13} />
-          <select
-            aria-label={t('rightbar.tab.changes')}
-            className="select-input compact-select"
-            value={changeKey(activeChange)}
-            onChange={(e) => setSelectedKey(e.target.value)}
-            title={activeChange.path}
-            disabled={inspection === 'loading'}
-          >
-            {changes.map((c) => {
-              const key = changeKey(c);
-              const folder = isMultiFolder && c.folder_name ? ` [${c.folder_name}]` : '';
-              return (
-                <option key={key} value={key}>
-                  {c.path} (+{c.added_lines}/-{c.removed_lines}){folder}
-                </option>
-              );
-            })}
-          </select>
-          {isMultiFolder && activeChange.folder_name && (
-            <span className="ws-mini-tag" title={activeChange.folder_root ?? undefined}>
-              {activeChange.folder_name}
-            </span>
-          )}
+      {failure && failure !== 'changes' && (
+        <div role="alert" className="pill warn">
+          {copy[failure]}
         </div>
-
-        <div className="rightbar-toolbar-actions">
-          <div className="segmented-sm" role="group" aria-label="Diff view mode">
-            <Button
-              type="button"
-              className={viewMode === 'unified' ? 'active' : ''}
-              aria-pressed={viewMode === 'unified'}
-              onClick={() => setViewMode('unified')}
+      )}
+      {openError && (
+        <div role="alert" className="pill err">
+          {copy.file}
+        </div>
+      )}
+      {activeChange && (
+        <div className="rightbar-toolbar">
+          <div className="rightbar-toolbar-left">
+            <FileDiff size={13} />
+            <select
+              aria-label={t('rightbar.tab.changes')}
+              className="select-input compact-select"
+              value={changeKey(activeChange)}
+              onChange={(e) => setSelectedKey(e.target.value)}
+              title={activeChange.path}
+              disabled={inspection === 'loading'}
             >
-              {t('rightbar.changes.unified')}
-            </Button>
-            <Button
-              type="button"
-              className={viewMode === 'split' ? 'active' : ''}
-              aria-pressed={viewMode === 'split'}
-              onClick={() => setViewMode('split')}
-            >
-              {t('rightbar.changes.split')}
-            </Button>
+              {changes.map((c) => {
+                const key = changeKey(c);
+                const folder = isMultiFolder && c.folder_name ? ` [${c.folder_name}]` : '';
+                return (
+                  <option key={key} value={key}>
+                    {c.path} (+{c.added_lines}/-{c.removed_lines})
+                    {folder}
+                  </option>
+                );
+              })}
+            </select>
+            {isMultiFolder && activeChange.folder_name && (
+              <span className="ws-mini-tag" title={activeChange.folder_root ?? undefined}>
+                {activeChange.folder_name}
+              </span>
+            )}
           </div>
-          {canOpen && (
+
+          <div className="rightbar-toolbar-actions">
+            <div className="segmented-sm" role="group" aria-label={tr('deliverables.diffViewMode')}>
+              <Button
+                type="button"
+                className={viewMode === 'unified' ? 'active' : ''}
+                aria-pressed={viewMode === 'unified'}
+                onClick={() => setViewMode('unified')}
+              >
+                {t('rightbar.changes.unified')}
+              </Button>
+              <Button
+                type="button"
+                className={viewMode === 'split' ? 'active' : ''}
+                aria-pressed={viewMode === 'split'}
+                onClick={() => setViewMode('split')}
+              >
+                {t('rightbar.changes.split')}
+              </Button>
+            </div>
+            {canOpen && (
+              <Button
+                type="button"
+                className="btn ghost sm icon-only"
+                title={t('timeline.openFile', { path: activeChange.path })}
+                onClick={() => void openFile(activeChange.path, activeChange.folder_root)}
+              >
+                <FileCode2 size={13} />
+              </Button>
+            )}
+            <Button
+              type="button"
+              className="btn ghost sm"
+              disabled={busyKey !== null || inspection === 'loading' || failure === 'revert'}
+              onClick={() => setPendingRevert(activeChange)}
+            >
+              <RotateCcw size={12} />
+              {t('rightbar.changes.revert')}
+            </Button>
             <Button
               type="button"
               className="btn ghost sm icon-only"
-              title={t('timeline.openFile', { path: activeChange.path })}
-              onClick={() => void openFile(activeChange.path, activeChange.folder_root)}
+              aria-label={t('common.refresh')}
+              disabled={busyKey !== null}
+              onClick={() => void load()}
             >
-              <FileCode2 size={13} />
+              <RefreshCw size={13} />
             </Button>
-          )}
-          <Button
-            type="button"
-            className="btn ghost sm"
-            disabled={busyKey !== null || inspection === 'loading' || failure === 'revert'}
-            onClick={() => void requestRevert(activeChange)}
-          >
-            <RotateCcw size={12} />
-            {t('rightbar.changes.revert')}
-          </Button>
-          <Button
-            type="button"
-            className="btn ghost sm icon-only"
-            aria-label={t('common.refresh')} disabled={busyKey !== null}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={13} />
-          </Button>
+          </div>
         </div>
-      </div>}
+      )}
 
       {deliverables.length > 0 && (
         <div className="deliverables-strip">
@@ -209,18 +255,31 @@ export function ChangesReviewTab({
             <div className="deliverables-strip-list">
               {deliverables.map((d) => {
                 const { path } = d;
-                const label = <>
-                  <span className="mono" title={d.path ?? d.title}>{d.path ?? d.title}</span>
-                  <span className="pill">{d.kind}</span>
-                </>;
+                const label = (
+                  <>
+                    <span className="mono" title={d.path ?? d.title}>
+                      {d.path ?? d.title}
+                    </span>
+                    <span className="pill">{d.kind}</span>
+                  </>
+                );
                 return path && canOpen ? (
-                  <Button key={d.id} className="deliverable-chip" onClick={() => void openFile(path)}>
+                  <Button
+                    key={d.id}
+                    className="deliverable-chip"
+                    onClick={() => void openFile(path)}
+                  >
                     {label}
                   </Button>
                 ) : (
                   <details key={d.id}>
                     <summary className="deliverable-chip">{label}</summary>
-                    <pre>{d.content || d.path || d.title}</pre>
+                    <div className="deliverable-preview">
+                      <MarkdownBody
+                        text={d.content || d.path || d.title}
+                        onOpenFile={canOpen ? (targetPath) => void openFile(targetPath) : undefined}
+                      />
+                    </div>
                   </details>
                 );
               })}
@@ -233,16 +292,23 @@ export function ChangesReviewTab({
         {!activeChange ? (
           <div className="rightbar-empty">
             <FileDiff size={20} />
-            {inspection === 'loading' ? <span role="status">{t('common.loading')}</span> : <>
-              {inspection === 'ready' ? <span>{t('rightbar.changes.clean')}</span>
-                : inspection === 'unavailable'
-                  ? <span>{t('rightbar.changes.workspaceRequired')}</span>
-                  : <span role="alert">{t('rightbar.changes.failed')}</span>}
-              <Button className="btn ghost sm" onClick={() => void load()}>
-                <RefreshCw size={13} />
-                {t(inspection === 'ready' ? 'common.refresh' : 'rightbar.changes.retry')}
-              </Button>
-            </>}
+            {inspection === 'loading' ? (
+              <span role="status">{t('common.loading')}</span>
+            ) : (
+              <>
+                {inspection === 'ready' ? (
+                  <span>{t('rightbar.changes.clean')}</span>
+                ) : inspection === 'unavailable' ? (
+                  <span>{t('rightbar.changes.workspaceRequired')}</span>
+                ) : (
+                  <span role="alert">{t('rightbar.changes.failed')}</span>
+                )}
+                <Button className="btn ghost sm" onClick={() => void load()}>
+                  <RefreshCw size={13} />
+                  {t(inspection === 'ready' ? 'common.refresh' : 'rightbar.changes.retry')}
+                </Button>
+              </>
+            )}
           </div>
         ) : viewMode === 'unified' ? (
           <pre className="diff-code">
@@ -263,6 +329,26 @@ export function ChangesReviewTab({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingRevert !== null}
+        destructive
+        busy={busyKey !== null}
+        title={tr('deliverables.confirmRevertTitle')}
+        description={
+          pendingRevert
+            ? tr('deliverables.confirmRevertDescription', {
+                path: pendingRevert.folder_name
+                  ? `${pendingRevert.folder_name}/${pendingRevert.path}`
+                  : pendingRevert.path,
+              })
+            : undefined
+        }
+        confirmLabel={tr('deliverables.confirmRevertAction')}
+        cancelLabel={tr('deliverables.cancel')}
+        onConfirm={handleConfirmRevert}
+        onCancel={() => setPendingRevert(null)}
+      />
     </div>
   );
 }

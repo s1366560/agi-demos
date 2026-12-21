@@ -7,6 +7,7 @@
 
 use crate::registry::Registry;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -164,6 +165,7 @@ pub trait ScopedWsPort: Send + Sync {
 
 #[derive(Clone)]
 pub(crate) struct WsRouteEntry {
+    pub(crate) registration_id: u64,
     pub(crate) info: RegisteredRouteInfo,
     segments: Vec<Segment>,
     handler: ScopedWsHandler,
@@ -173,6 +175,7 @@ pub(crate) struct WsRouteEntry {
 #[derive(Clone, Default)]
 pub struct HostWsRouteRegistry {
     pub(crate) entries: Arc<Registry<Vec<WsRouteEntry>>>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for HostWsRouteRegistry {
@@ -223,33 +226,37 @@ impl ScopedWsPort for HostWsRouteRegistry {
             description: spec.description.clone(),
         };
 
-        {
-            let mut guard = self
-                .entries
-                .write()
-                .map_err(|_| RuntimeError::Other("ws route registry lock poisoned".into()))?;
-            if guard
-                .iter()
-                .any(|e| e.info.plugin_id == plugin_id && e.info.relative_path == rel)
-            {
-                return Err(RuntimeError::Other(format!(
-                    "duplicate WS route 'WS {full_path}'"
-                )));
-            }
-            guard.push(WsRouteEntry {
-                info: info.clone(),
-                segments,
-                handler,
-            });
-            guard.sort_by_key(|e| route_specificity_key(&e.segments));
-        }
+        let registration_id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = WsRouteEntry {
+            registration_id,
+            info: info.clone(),
+            segments,
+            handler,
+        };
+        self.entries.try_edit(
+            || RuntimeError::Other("ws route registry lock poisoned".into()),
+            |guard| {
+                if guard
+                    .iter()
+                    .any(|e| e.info.plugin_id == plugin_id && e.info.relative_path == rel)
+                {
+                    return Err(RuntimeError::Other(format!(
+                        "duplicate WS route 'WS {full_path}'"
+                    )));
+                }
+                Ok(())
+            },
+            |guard| {
+                guard.push(entry.clone());
+                guard.sort_by_key(|e| route_specificity_key(&e.segments));
+            },
+        )?;
 
         let entries = Arc::clone(&self.entries);
-        let pid = plugin_id.to_string();
         effects.push_registration(move || {
-            if let Ok(mut guard) = entries.write() {
-                guard.retain(|e| !(e.info.plugin_id == pid && e.info.relative_path == rel));
-            }
+            entries.edit(|guard| {
+                guard.retain(|e| e.registration_id != registration_id);
+            });
         });
 
         Ok(info)

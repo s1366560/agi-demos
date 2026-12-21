@@ -92,7 +92,7 @@ impl SubagentRunnerPort for WeakHarnessSubagentRunner {
             .runtime
             .upgrade()
             .ok_or_else(|| CoreError::Tool("harness runtime dropped".into()))?;
-        rt.list_subagents_with_pauses(parent_session_id, self.expected_tenant.as_deref())
+        rt.list_subagents_durable_with_pauses(parent_session_id, self.expected_tenant.as_deref())
             .await
     }
 
@@ -754,6 +754,41 @@ pub(crate) fn turn_end_reason_str(reason: TurnEndReason) -> &'static str {
         TurnEndReason::MaxSteps => "max_steps",
         TurnEndReason::Refusal => "refusal",
         TurnEndReason::AwaitingHuman => "awaiting_human",
+    }
+}
+
+impl HarnessRuntime {
+    async fn parent_owned_by(&self, parent: &str, target: Option<&str>) -> CoreResult<bool> {
+        let Some(exp) = target else {
+            return Ok(true);
+        };
+        let hdr = self.persistence.read_header(parent).await?;
+        Ok(hdr.is_some_and(|h| normalize_tenant_id(&h.tenant_id) == exp))
+    }
+
+    /// Combine live subagents, reconciled durable pauses, and persisted child lineage.
+    pub async fn list_subagents_durable_with_pauses(
+        &self,
+        parent: &str,
+        tenant: Option<&str>,
+    ) -> CoreResult<Vec<SubagentRecordSummary>> {
+        let mut items = self.list_subagents_with_pauses(parent, tenant).await?;
+        let target = tenant.map(normalize_tenant_id);
+        if !self.parent_owned_by(parent, target.as_deref()).await? {
+            return Ok(Vec::new());
+        }
+        let mut seen: std::collections::BTreeSet<String> =
+            items.iter().map(|r| r.child_session_id.clone()).collect();
+        let durable = self.list_subagents_for_tenant_durable(parent, tenant).await;
+        if !self.parent_owned_by(parent, target.as_deref()).await? {
+            return Ok(Vec::new());
+        }
+        for rec in durable {
+            if seen.insert(rec.child_session_id.clone()) {
+                items.push(rec);
+            }
+        }
+        Ok(items)
     }
 }
 

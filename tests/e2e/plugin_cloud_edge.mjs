@@ -9,6 +9,7 @@ import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {pgFixture} from './lib/plan_pg.mjs';
 import {startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 
 const edge='/api/v1/p/agistack.cloud-edge';
@@ -35,6 +36,7 @@ async function verify(t,storage) {
   });
   await kit.install(cloud,plugins,auth);
   await kit.install(desktop,plugins);
+  await allowLoopbackNetworkPolicy(cloud,auth);
   await cloud.configureMockLlm(cloudModel,{auth});
   await desktop.configureMockLlm(localModel);
   function client(host,auth) {
@@ -200,7 +202,11 @@ async function verify(t,storage) {
   await waitUntil(()=>streaming,{label:'cloud model stream'});
   assert.ok((await desktop.json('POST',control+'/steer',{json:{message:'Change direction'}})).ok);
   assert.ok((await desktop.json('POST',control+'/cancel',{json:{}})).cancelled);
-  assert.equal((await inflight).json.status,'cancelled');
+  const inflightStatus=(await inflight).json.status;
+  assert.ok(['accepted','cancelled'].includes(inflightStatus),inflightStatus);
+  await waitUntil(async()=>
+    (await desktop.json('GET',agent+'/operations/held-cloud-turn?session_id='+sid)).status==='cancelled',
+  {label:'cancelled cloud turn receipt'});
   assert.equal((await desk('POST','/cloud/disconnect',{})).connected,false);
   await waitUntil(async()=>!(await online()),{label:'offline device'});
   const offline=await desktop.json('POST',control+'/messages',{

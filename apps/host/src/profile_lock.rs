@@ -1,24 +1,32 @@
-//! Single-writer ownership of persistent HTTP profile state.
+//! Single-writer ownership of persistent data-directory state across all profiles.
 
 use crate::cli::HostProfile;
 use std::{fs::File, io, path::Path};
 
+pub(super) const DATA_DIR_LOCK_FILE: &str = ".agistack-data.lock";
+
 /// Hold the returned handle until the last local store is closed. Never
 /// unlink the file: concurrent openers must always lock the same inode.
-pub(super) fn acquire(profile: HostProfile, data_dir: &Path) -> io::Result<Option<File>> {
-    let name = match profile {
-        HostProfile::Cloud | HostProfile::Desktop => profile.as_str(),
-        HostProfile::Headless | HostProfile::Acp => return Ok(None),
-    };
-    let path = data_dir.join(format!(".agistack-{name}.lock"));
-    lock_file(&path).map(Some).map_err(|e| {
+pub(super) fn acquire(profile: HostProfile, data_dir: &Path) -> io::Result<File> {
+    let path = data_dir.join(DATA_DIR_LOCK_FILE);
+    let profile_name = profile.as_str();
+    lock_file(&path).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock {
             io::Error::new(
                 e.kind(),
-                format!("another agistack-host owns this data directory for --profile {name}. Stop it or select a different --data-dir"),
+                format!(
+                    "another agistack-host process already holds the lock ({DATA_DIR_LOCK_FILE}) for data directory '{}' (requested --profile {profile_name}). Stop it or select a different --data-dir",
+                    data_dir.display()
+                ),
             )
         } else {
-            io::Error::new(e.kind(), format!("cannot lock data directory for --profile {name}: {e}"))
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot lock data directory '{}' ({DATA_DIR_LOCK_FILE}) for --profile {profile_name}: {e}",
+                    data_dir.display()
+                ),
+            )
         }
     })
 }
@@ -66,38 +74,57 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn ownership_is_scoped_to_directory_and_profile() {
+    fn ownership_is_exclusive_across_all_profiles_per_data_dir() {
         let first = tempdir().unwrap();
         let second = tempdir().unwrap();
-        let _desktop = acquire(HostProfile::Desktop, first.path())
-            .unwrap()
-            .unwrap();
-        let _cloud = acquire(HostProfile::Cloud, first.path()).unwrap().unwrap();
-        let _other = acquire(HostProfile::Cloud, second.path()).unwrap().unwrap();
-        for profile in [HostProfile::Cloud, HostProfile::Desktop] {
+        let _desktop = acquire(HostProfile::Desktop, first.path()).unwrap();
+        let _other = acquire(HostProfile::Cloud, second.path()).unwrap();
+        for profile in [
+            HostProfile::Cloud,
+            HostProfile::Desktop,
+            HostProfile::Headless,
+            HostProfile::Acp,
+        ] {
             let err = acquire(profile, first.path()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-            assert!(err.to_string().contains(profile.as_str()));
+            let msg = err.to_string();
+            assert!(msg.contains(DATA_DIR_LOCK_FILE), "msg={msg}");
+            assert!(msg.contains(profile.as_str()), "msg={msg}");
         }
+    }
+
+    #[test]
+    fn headless_and_acp_acquire_and_release_unified_lock() {
+        let data = tempdir().unwrap();
+        let headless = acquire(HostProfile::Headless, data.path()).unwrap();
+        for profile in [HostProfile::Desktop, HostProfile::Cloud, HostProfile::Acp] {
+            let err = acquire(profile, data.path()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        }
+        drop(headless);
+
+        let acp = acquire(HostProfile::Acp, data.path()).unwrap();
+        for profile in [
+            HostProfile::Desktop,
+            HostProfile::Cloud,
+            HostProfile::Headless,
+        ] {
+            let err = acquire(profile, data.path()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        }
+        drop(acp);
+
+        assert!(acquire(HostProfile::Desktop, data.path()).is_ok());
     }
 
     #[test]
     fn leftover_file_does_not_prevent_restart() {
         let data = tempdir().unwrap();
-        let guard = acquire(HostProfile::Cloud, data.path()).unwrap().unwrap();
+        let guard = acquire(HostProfile::Cloud, data.path()).unwrap();
         drop(guard);
+        assert!(data.path().join(DATA_DIR_LOCK_FILE).is_file());
         assert_eq!(data.path().read_dir().unwrap().count(), 1);
-        assert!(acquire(HostProfile::Cloud, data.path()).unwrap().is_some());
-    }
-
-    #[test]
-    fn non_http_profiles_skip_locking_and_io() {
-        let data = tempdir().unwrap();
-        let missing = data.path().join("missing");
-        for profile in [HostProfile::Headless, HostProfile::Acp] {
-            assert!(acquire(profile, &missing).unwrap().is_none());
-        }
-        assert!(!missing.exists());
+        assert!(acquire(HostProfile::Desktop, data.path()).is_ok());
     }
 
     #[cfg(unix)]
@@ -105,7 +132,7 @@ mod tests {
     fn symlink_is_not_a_lock_file() {
         let data = tempdir().unwrap();
         let outside = data.path().join("unrelated");
-        std::os::unix::fs::symlink(&outside, data.path().join(".agistack-cloud.lock")).unwrap();
+        std::os::unix::fs::symlink(&outside, data.path().join(DATA_DIR_LOCK_FILE)).unwrap();
         assert!(acquire(HostProfile::Cloud, data.path()).is_err());
         assert!(!outside.exists());
     }

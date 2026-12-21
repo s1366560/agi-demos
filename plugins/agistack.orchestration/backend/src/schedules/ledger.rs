@@ -24,6 +24,8 @@ pub(super) struct Delivery {
     pub cancelled: bool,
     #[serde(default)]
     pub received: bool,
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -285,6 +287,7 @@ mod tests {
             title: "private title".into(),
             cancelled: false,
             received: true,
+            attempts: 0,
         };
         for status in ["failed", "rejected"] {
             state.failures.record(&delivery, status);

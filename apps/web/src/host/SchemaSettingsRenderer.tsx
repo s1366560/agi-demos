@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, Save } from 'lucide-react';
+import { ConfirmDialog } from '@agistack/ui-primitives';
 
 import { useSettingsDraft, type SaveSettings } from '@/host/useSettingsDraft';
 import type { PluginSettingsTarget } from '@/host/PluginUiSdk';
@@ -39,7 +40,7 @@ export interface SchemaSettingsRendererProps {
   onReload?: () => Promise<ConfigSnapshot>;
   extraActions?: React.ReactNode;
   patchRevision?: number;
-  registerCloseGuard?: (guard: () => boolean) => () => void;
+  registerCloseGuard?: (guard: () => boolean | string) => () => void;
   readOnly?: boolean;
   focusTarget?: PluginSettingsTarget;
 }
@@ -75,6 +76,7 @@ export function SchemaSettingsRenderer({
     Array.from(controls ?? []).find(el => el.dataset.setting === focusField)?.focus();
   }, [focusTarget]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [pendingConfirm, setPendingConfirm] = useState<string | null>(null);
   const propsMap =
     schema && typeof schema.properties === 'object' && schema.properties !== null
       ? (schema.properties as Record<string, JsonSchemaProperty>)
@@ -84,7 +86,7 @@ export function SchemaSettingsRenderer({
     useSettingsDraft(pluginId, value, revision, !propsMap, onSave, patchRevision, onReload);
   // A denied save unmounts this editor. Remove its guard in that same commit
   // so the replacement alert is never blocked by a discarded secret draft.
-  useLayoutEffect(() => registerCloseGuard?.(() => !saving && (!dirty || window.confirm(t('settings.leave')))),
+  useLayoutEffect(() => registerCloseGuard?.(() => (saving ? false : dirty ? t('settings.leave') : true)),
     [registerCloseGuard, saving, dirty, t]);
 
   // Remember only the non-secret context in which a replacement was entered.
@@ -107,8 +109,10 @@ export function SchemaSettingsRenderer({
     if (readOnly || saving || verify || moved) return;
     for (const key of Object.keys(propsMap ?? {})) {
       const meta = uiSchema[key] as UiFieldMeta | undefined;
-      if (meta?.confirm_value && draft[key] === meta.confirm_value && draft[key] !== baseValue[key] &&
-          !window.confirm(t('settings.confirmField', { field: meta.label ?? key, value: meta.confirm_value }))) return;
+      if (meta?.confirm_value && draft[key] === meta.confirm_value && draft[key] !== baseValue[key]) {
+        setPendingConfirm(t('settings.confirmField', { field: meta.label ?? key, value: meta.confirm_value }));
+        return;
+      }
     }
     setRevealed({});
     void submit();
@@ -350,8 +354,21 @@ export function SchemaSettingsRenderer({
           {saving ? t('common.saving') : t('settings.saveButton')}
         </button>
         {extraActions}
-
       </div>
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        tone="danger"
+        title={t('settings.confirmFieldTitle')}
+        description={pendingConfirm ?? undefined}
+        confirmLabel={t('common.confirm')}
+        cancelLabel={t('common.cancel')}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          setPendingConfirm(null);
+          setRevealed({});
+          void submit();
+        }}
+      />
     </form>
   );
 }

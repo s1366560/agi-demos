@@ -149,7 +149,7 @@ impl EventBusToolHost {
         let catalog = async {
             requests
                 .binding()?
-                .run(bus.run_intercept_in(
+                .run(bus.run_intercept_resilient_in(
                     &scope,
                     env,
                     Arc::new(|e| Box::pin(async move { Ok(e.payload) })),
@@ -615,9 +615,12 @@ impl PreExecutePolicy for EventBusToolPolicy {
             }
         };
         let args: Value = (*exec.arguments).clone();
+        let scope =
+            agistack_runtime::ScopePath::for_session(&principal.tenant_id, &exec.session_id);
         let res = match self
             .bus
-            .run_intercept(
+            .run_intercept_in(
+                &scope,
                 EventEnvelope::new(
                     TOPIC_TOOLS_PIPELINE,
                     agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
@@ -715,7 +718,9 @@ pub(crate) async fn collect_bound_prompt_sections(
     if let Some(digest) = digest {
         payload["workspace_snapshot"] = json!(digest);
     }
-    let sections = bus.run_intercept(
+    let scope = agistack_runtime::ScopePath::for_session(&principal.tenant_id, session_id);
+    let sections = bus.run_intercept_resilient_in(
+        &scope,
         EventEnvelope::new(
             TOPIC_PROMPT_ASSEMBLE,
             agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,

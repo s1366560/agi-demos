@@ -6,11 +6,14 @@
 //! `EffectStack`, and Fail-Closed [`PermissionGrantTable`] grants.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
+mod adapter;
 mod lifecycle;
 mod policy_runs;
 use crate::registry::Registry;
+use adapter::ZeroPrivilegeFiberAdapter;
 pub(crate) use lifecycle::release_retired;
 pub use lifecycle::{LifecycleBatch, LifecycleView};
 pub use policy_runs::PolicyRunGuard;
@@ -19,13 +22,11 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
-use crate::context::{Context, Fiber, Plugin, RuntimeError, RuntimeResult};
-use crate::event_bus::{EventEnvelope, HostEventBus, TopicCatalogEntry, TopicKind};
+use crate::context::{Context, Fiber, RuntimeError, RuntimeResult};
+use crate::event_bus::{EventEnvelope, HostEventBus};
 use crate::manifest::PluginManifestV2;
-use crate::plugin::PluginMetadata;
 use crate::routes::{HostRouteRegistry, PluginRouteHandler};
 use crate::security::{PermissionGrantTable, PrincipalContext};
-use crate::volatile::SettingsNamespaceSpec;
 use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
 use crate::{EffectStack, EffectState, ScopePath};
 
@@ -36,6 +37,12 @@ pub use crate::host_ports::{
     ScopedSecretPort, ScopedStoragePort,
 };
 pub use crate::scoped_api::ScopedHostApi;
+
+#[derive(Clone)]
+pub(super) struct ActiveManifestEntry {
+    pub(super) registration_id: u64,
+    pub(super) manifest: PluginManifestV2,
+}
 
 /// Unified Host Microkernel owning strictly the 5 Host responsibilities:
 /// 1. Plugin lifecycle (`Context` fibers + `EffectStack` + active manifests)
@@ -54,7 +61,8 @@ pub struct HostKernel {
     routes: HostRouteRegistry,
     ws_routes: HostWsRouteRegistry,
     permissions: PermissionGrantTable,
-    active_manifests: Arc<Registry<BTreeMap<String, PluginManifestV2>>>,
+    active_manifests: Arc<Registry<BTreeMap<String, ActiveManifestEntry>>>,
+    next_manifest_id: Arc<AtomicU64>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
     pub(crate) session_artifacts: Arc<std::sync::OnceLock<Arc<dyn crate::SessionArtifactPort>>>,
@@ -98,6 +106,7 @@ impl HostKernel {
             ws_routes: HostWsRouteRegistry::new(),
             permissions,
             active_manifests: Default::default(),
+            next_manifest_id: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
             session_artifacts: Default::default(),
@@ -363,7 +372,7 @@ impl HostKernel {
     pub fn active_manifests(&self) -> Vec<PluginManifestV2> {
         self.active_manifests
             .read()
-            .map(|g| g.values().cloned().collect())
+            .map(|g| g.values().map(|e| e.manifest.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -371,7 +380,33 @@ impl HostKernel {
         self.active_manifests
             .read()
             .ok()
-            .and_then(|g| g.get(plugin_id).cloned())
+            .and_then(|g| g.get(plugin_id).map(|e| e.manifest.clone()))
+    }
+
+    /// Return the capability-based plugin provider resolution registry.
+    pub fn capabilities(&self) -> crate::CapabilityRegistry {
+        self.context.plugin_registry().capability_registry()
+    }
+
+    /// Return all active plugin IDs providing `capability`, ordered by mount sequence.
+    pub fn providers_for_capability(&self, capability: &str) -> Vec<String> {
+        self.context
+            .plugin_registry()
+            .providers_for_capability(capability)
+    }
+
+    /// Return the primary active plugin ID providing `capability`.
+    pub fn primary_provider_for(&self, capability: &str) -> Option<String> {
+        self.context
+            .plugin_registry()
+            .primary_provider_for(capability)
+    }
+
+    /// Return `true` when `plugin_id` is an active provider of `capability`.
+    pub fn is_capability_provider(&self, plugin_id: &str, capability: &str) -> bool {
+        self.context
+            .plugin_registry()
+            .is_capability_provider(plugin_id, capability)
     }
 
     /// Check whether a logical capability, event topic, or plugin ID is currently satisfied.
@@ -386,8 +421,38 @@ impl HostKernel {
         }
         self.active_manifests
             .read()
-            .map(|g| g.values().any(|m| m.provides.iter().any(|p| p == target)))
+            .map(|g| {
+                g.values()
+                    .any(|e| e.manifest.provides.iter().any(|p| p == target))
+            })
             .unwrap_or(false)
+    }
+
+    /// Check whether a dependency target and optional SemVer `version_range` are satisfied.
+    pub fn is_dependency_spec_satisfied(&self, target: &str, version_range: Option<&str>) -> bool {
+        if !self.is_dependency_satisfied(target) {
+            return false;
+        }
+        let Some(range) = version_range.map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        let versions = self.context.plugin_registry().provider_versions(target);
+        if versions.is_empty() {
+            // Event-topic or manifest-only targets without a fiber version fall back to active manifests.
+            return self
+                .active_manifests
+                .read()
+                .map(|g| {
+                    g.values().any(|e| {
+                        (e.manifest.id == target || e.manifest.provides.iter().any(|p| p == target))
+                            && crate::dependency_version_satisfies(&e.manifest.version, range)
+                    })
+                })
+                .unwrap_or(false);
+        }
+        versions
+            .iter()
+            .any(|(_, ver)| crate::dependency_version_satisfies(ver, range))
     }
 
     /// Activate any [`ZeroPrivilegePlugin`] using the exact same lifecycle, schema
@@ -445,11 +510,22 @@ impl HostKernel {
             package_id.clone()
         };
 
-        for dep in manifest.required_dependency_targets() {
-            if !self.is_dependency_satisfied(&dep) {
+        for dep in &manifest.dependencies {
+            if dep.optional {
+                continue;
+            }
+            if !self.is_dependency_spec_satisfied(&dep.target, dep.version_range.as_deref()) {
+                let dependency = match dep
+                    .version_range
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(range) => format!("{} ({range})", dep.target),
+                    None => dep.target.clone(),
+                };
                 return Err(RuntimeError::MissingDependency {
                     plugin: manifest.id.clone(),
-                    dependency: dep,
+                    dependency,
                 });
             }
         }
@@ -567,181 +643,6 @@ pub trait ZeroPrivilegePlugin: Send + Sync {
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()>;
 }
 
-/// Internal bridge mounting any [`ZeroPrivilegePlugin`] as a tracked `Fiber` on [`Context`].
-struct ZeroPrivilegeFiberAdapter {
-    package_id: String,
-    resource_id: String,
-    grants: Vec<String>,
-    plugin: Arc<dyn ZeroPrivilegePlugin>,
-    manifest: PluginManifestV2,
-    initial_config: Option<Value>,
-    kernel: HostKernel,
-}
-
-#[async_trait]
-impl Plugin for ZeroPrivilegeFiberAdapter {
-    fn name(&self) -> &str {
-        &self.manifest.name
-    }
-
-    fn metadata(&self) -> PluginMetadata {
-        let mut provides = self.manifest.provides.clone();
-        for handled in &self.manifest.events.handles {
-            let tag = format!("event:{}", handled.topic);
-            if !provides.contains(&tag) {
-                provides.push(tag);
-            }
-        }
-        PluginMetadata {
-            id: self.manifest.id.clone(),
-            name: self.manifest.name.clone(),
-            version: self.manifest.version.clone(),
-            description: self.manifest.description.clone(),
-            kind: self.manifest.runtime.kind,
-            provides,
-            inject: self.manifest.required_dependency_targets(),
-            config_namespace: Some(format!("plugin:{}", self.manifest.id)),
-        }
-    }
-
-    async fn apply(&self, ctx: &Context) -> RuntimeResult<()> {
-        let plugin_id = self.manifest.id.clone();
-        // Context has reserved this ID and checked dependencies. A rejected
-        // duplicate must never be able to replace another fiber's grants.
-        self.kernel
-            .permissions
-            .set_plugin_grants(&plugin_id, self.grants.clone());
-        let ns = format!("plugin:{plugin_id}");
-        let settings = self.kernel.effective_settings(&self.manifest);
-        let schema = settings
-            .schema
-            .clone()
-            .unwrap_or_else(|| json!({ "type": "object" }));
-        let config_cell = ctx.register_settings(SettingsNamespaceSpec {
-            namespace: ns,
-            title: self.manifest.name.clone(),
-            description: self.manifest.description.clone(),
-            json_schema: schema,
-            default_value: settings.defaults.clone(),
-            secret_fields: self.manifest.settings.effective_secret_fields(),
-        });
-        if let Some(init_cfg) = &self.initial_config {
-            if init_cfg != &settings.defaults {
-                config_cell.set(init_cfg.clone());
-            }
-        }
-
-        // Register plugin-declared domain RBAC permissions (reversibly bound to EffectStack).
-        self.kernel.permissions.register_declared_permissions(
-            &self.package_id,
-            &self.manifest.permissions.declares,
-            ctx.effects(),
-        );
-
-        self.kernel.events.register_metadata_only_in(
-            self.kernel.scope(),
-            &plugin_id,
-            &self.manifest.events.metadata_only_topics,
-            ctx.effects(),
-        );
-
-        // Register event topic catalog entries declared by the plugin.
-        for pub_spec in &self.manifest.events.publishes {
-            self.kernel.events.register_catalog_entry_in(
-                self.kernel.scope(),
-                TopicCatalogEntry {
-                    mode: self.manifest.publish_mode(&pub_spec.topic),
-                    topic: pub_spec.topic.clone(),
-                    kind: TopicKind::Publish,
-                    owner_plugin: plugin_id.clone(),
-                    description: pub_spec.description.clone(),
-                    schema: pub_spec.payload_schema.clone(),
-                },
-                ctx.effects(),
-            );
-        }
-        for sub_spec in &self.manifest.events.subscribes {
-            self.kernel.events.register_catalog_entry_in(
-                self.kernel.scope(),
-                TopicCatalogEntry {
-                    mode: None,
-                    topic: sub_spec.topic.clone(),
-                    kind: TopicKind::Subscribe,
-                    owner_plugin: plugin_id.clone(),
-                    description: sub_spec.description.clone(),
-                    schema: None,
-                },
-                ctx.effects(),
-            );
-        }
-        for handle_spec in &self.manifest.events.handles {
-            self.kernel.events.register_catalog_entry_in(
-                self.kernel.scope(),
-                TopicCatalogEntry {
-                    mode: None,
-                    topic: handle_spec.topic.clone(),
-                    kind: TopicKind::RequestReply,
-                    owner_plugin: plugin_id.clone(),
-                    description: handle_spec.description.clone(),
-                    schema: handle_spec.input_schema.clone(),
-                },
-                ctx.effects(),
-            );
-        }
-        for intercept_spec in &self.manifest.events.intercepts {
-            self.kernel.events.register_catalog_entry_in(
-                self.kernel.scope(),
-                TopicCatalogEntry {
-                    mode: None,
-                    topic: intercept_spec.topic.clone(),
-                    kind: TopicKind::Intercept,
-                    owner_plugin: plugin_id.clone(),
-                    description: intercept_spec.description.clone(),
-                    schema: None,
-                },
-                ctx.effects(),
-            );
-        }
-
-        // O(1) automatic teardown of any active model or sandbox provider binding owned by this plugin.
-        let model_cleanup_kernel = self.kernel.clone();
-        let model_owner_id = plugin_id.clone();
-        ctx.effects().push_registration(move || {
-            model_cleanup_kernel.clear_active_model_if_owner(&model_owner_id);
-            model_cleanup_kernel.clear_active_sandbox_provider_if_owner(&model_owner_id);
-        });
-
-        let scoped_api = ScopedHostApi {
-            service: None,
-            package_id: self.package_id.clone(),
-            resource_id: self.resource_id.clone(),
-            plugin_id: plugin_id.clone(),
-            manifest: self.manifest.clone(),
-            effects: ctx.effects().clone(),
-            config_cell,
-            kernel: self.kernel.clone(),
-        };
-
-        self.kernel
-            .context()
-            .plugin_registry()
-            .attach_effects(&plugin_id, ctx.effects());
-        self.plugin.activate(&scoped_api).await?;
-
-        // Track active manifest (removed automatically when Fiber EffectStack disposes).
-        if let Ok(mut guard) = self.kernel.active_manifests.write() {
-            guard.insert(plugin_id.clone(), self.manifest.clone());
-        }
-        let manifests_ref = Arc::clone(&self.kernel.active_manifests);
-        ctx.effects().push_registration(move || {
-            if let Ok(mut guard) = manifests_ref.write() {
-                guard.remove(&plugin_id);
-            }
-        });
-        Ok(())
-    }
-}
-
 /// Convenience helper for building a [`PluginRouteHandler`] from an async closure.
 pub fn route_handler<F, Fut>(f: F) -> PluginRouteHandler
 where
@@ -754,3 +655,6 @@ where
 #[cfg(test)]
 #[path = "host_api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tx_tests;

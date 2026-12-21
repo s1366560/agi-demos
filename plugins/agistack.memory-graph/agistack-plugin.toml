@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.memory-graph"
 name = "Memory & Knowledge Graph"
-version = "0.3.3"
+version = "0.3.4"
 description = "Save and search memories, explore related knowledge and distill session history."
 category = "memory"
 keywords = ["memory", "graph", "knowledge", "vector"]
@@ -153,7 +153,7 @@ id = "memory"
 title = "Memory & Graph"
 description = "Semantic memory cards, search, and knowledge graph"
 icon = "brain"
-nav_group = "workspace"
+nav_group = "insights"
 order = 50
 chrome = "standard"
 renderer = "client_module"

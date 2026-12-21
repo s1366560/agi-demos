@@ -388,7 +388,7 @@ impl AgentRuntimePlugin {
                         )
                         .await
                         .map_err(|e| e.into_runtime_error())?;
-                        let approvals = rt.list_pending_approvals(sid);
+                        let approvals = rt.list_pending_approvals_durable(sid).await;
                         Ok(json!({ "session_id": sid, "approvals": approvals }))
                     })
                 }),
@@ -544,7 +544,7 @@ impl AgentRuntimePlugin {
                         .await
                         .map_err(|e| e.into_runtime_error())?;
                         let subagents = rt
-                            .list_subagents_with_pauses(sid, Some(&owner_tenant))
+                            .list_subagents_durable_with_pauses(sid, Some(&owner_tenant))
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;
                         authorize()?;

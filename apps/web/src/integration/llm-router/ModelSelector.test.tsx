@@ -72,29 +72,37 @@ describe('ModelSelector', () => {
     });
   });
 
-  it.each([activeDeepSeekStatus, localEchoStatus])('reads only status for $provider and opens model settings', async status => {
+  it.each([activeDeepSeekStatus, localEchoStatus])('reads status for $provider, opens inline popover, and links to model settings', async status => {
     const open = vi.fn();
-    const fetch = vi.fn(async () => jsonRes(status));
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/catalog')) return jsonRes({ providers: [] });
+      return jsonRes(status);
+    });
     globalThis.fetch = fetch;
     render(<ModelSelector llmSdk={testSdk('llm-router')} onOpenModelsSettings={open} />);
     const trigger = screen.getByRole('button', { name: /Global model/ });
     await waitFor(() => expect(trigger).not.toHaveTextContent('Unconfirmed'));
     expect(trigger).toHaveAttribute('title', expect.stringContaining(status.model));
-    fireEvent.click(trigger);
-    expect(open).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId('composer-model-popover')).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith('/api/v1/p/agistack.llm-router/status', expect.anything());
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('composer-model-popover')).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('composer-model-manage-btn'));
+    expect(open).toHaveBeenCalledOnce();
     act(() => useLlmStore.setState({status: {...status, provider: 'auto'}}));
     expect(trigger).toHaveTextContent('AutoBroker');
   });
 
-  it('keeps the settings link available on a failed status read', async () => {
+  it('keeps the settings link available inside popover on a failed status read', async () => {
     globalThis.fetch = vi.fn(async () => jsonRes({}, 503));
     const open = vi.fn();
     render(<ModelSelector llmSdk={testSdk('llm-router')} onOpenModelsSettings={open} />);
     await waitFor(() => expect(useLlmStore.getState().unavailable).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: /Global model.*Unconfirmed/ }));
+    expect(screen.getByTestId('composer-model-popover')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('composer-model-manage-btn'));
     expect(open).toHaveBeenCalledOnce();
   });
 });

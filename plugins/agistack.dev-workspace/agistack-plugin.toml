@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
-version = "0.3.3"
+version = "0.3.4"
 description = "Open local folders on Desktop, manage Git worktrees and run terminals in the selected workspace."
 category = "developer-tools"
 keywords = ["workspace", "terminal", "pty", "worktree", "files"]
@@ -219,7 +219,7 @@ id = "terminal"
 title = "Terminals"
 description = "Embedded PTY shells, Git worktrees, and workspace switcher"
 icon = "terminal"
-nav_group = "workspace"
+nav_group = "environment"
 order = 30
 chrome = "standard"
 renderer = "client_module"

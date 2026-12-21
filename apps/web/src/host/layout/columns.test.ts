@@ -54,11 +54,47 @@ describe('3-column layout solver', () => {
     expect(clampRightWidth(100, 1440)).toBe(300);
   });
 
-  it('overlays the right column when the two sidebars would starve the center', () => {
-    const geometry = computeLayoutColumns({ viewportWidth: 810, leftOpen: true, leftPreferredWidth: 260,
-      rightOpen: true, rightPreferredWidth: 410, rightFullscreen: false });
-    expect(geometry.rightAutoFullscreen).toBe(true);
-    expect(geometry.rightTrack).toBe(0);
+  it('auto-collapses the left sidebar below 1024px when rightbar opens and overlays below 768px', () => {
+    const autoCollapsed = computeLayoutColumns({
+      viewportWidth: 900,
+      leftOpen: true,
+      leftPreferredWidth: 260,
+      rightOpen: true,
+      rightPreferredWidth: 400,
+      rightFullscreen: false,
+    });
+    expect(autoCollapsed.leftDrawer).toBe(false);
+    expect(autoCollapsed.leftAutoCollapsed).toBe(true);
+    expect(autoCollapsed.leftTrack).toBe(0);
+    expect(autoCollapsed.rightAutoFullscreen).toBe(false);
+    expect(autoCollapsed.rightTrack).toBe(400);
+    expect(autoCollapsed.centerMin).toBe(CENTER_MIN);
+
+    const dockedWithoutRight = computeLayoutColumns({
+      viewportWidth: 768,
+      leftOpen: true,
+      leftPreferredWidth: 260,
+      rightOpen: false,
+      rightPreferredWidth: 400,
+      rightFullscreen: false,
+    });
+    expect(dockedWithoutRight.leftDrawer).toBe(false);
+    expect(dockedWithoutRight.leftAutoCollapsed).toBe(false);
+    expect(dockedWithoutRight.leftTrack).toBe(260);
+
+    const mobileOverlay = computeLayoutColumns({
+      viewportWidth: 700,
+      leftOpen: true,
+      leftPreferredWidth: 260,
+      rightOpen: true,
+      rightPreferredWidth: 400,
+      rightFullscreen: false,
+    });
+    expect(mobileOverlay.leftDrawer).toBe(true);
+    expect(mobileOverlay.leftTrack).toBe(0);
+    expect(mobileOverlay.rightAutoFullscreen).toBe(true);
+    expect(mobileOverlay.rightTrack).toBe(0);
+
     expect(needsPanelOverlay(900, true, 260)).toBe(true);
     expect(needsPanelOverlay(900, false, 260)).toBe(false);
     expect(needsPanelOverlay(960, true, 260)).toBe(false);

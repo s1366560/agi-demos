@@ -1,4 +1,5 @@
-import { checkpointHints } from './budget';
+import { checkpointHintKeys } from './budget';
+import { lookupBotMessage } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { botNotices } from './botNotices';
@@ -100,26 +101,23 @@ export function statusOf(e: unknown) {
   return e && typeof e === 'object' && 'status' in e && typeof e.status === 'number' ? e.status : 0;
 }
 
-function copy(zh: string, en: string) {
-  return document.documentElement.lang === 'zh-CN' ? zh : en;
-}
-
 export function errorText(e: unknown) {
+  const locale = typeof document !== 'undefined' && document.documentElement.lang
+    ? document.documentElement.lang : 'en';
   const code = (e as { failure?: FailureInfo } | null)?.failure?.code;
-  if (code && Object.hasOwn(checkpointHints,code)) {
-    const [zh,en] = checkpointHints[code as keyof typeof checkpointHints];
-    return copy(zh,en);
+  if (code && Object.hasOwn(checkpointHintKeys, code)) {
+    return lookupBotMessage(locale, checkpointHintKeys[code as keyof typeof checkpointHintKeys]);
   }
   if (code === 'MEMORY_FULL') {
-    return copy('私人记忆容量不足，未保存。请缩短内容或先移除旧条目。', 'Memory is full. Shorten the note or remove an older entry before saving.');
+    return lookupBotMessage(locale, 'bot.error.memoryFull');
   }
   switch (statusOf(e)) {
-    case 400: return copy('请求未被接受，请核对输入和当前状态。','Request rejected. Check your input and the current state.');
-    case 401: return copy('请重新登录。','Sign in again to continue.');
-    case 403: return copy('没有访问权限，请检查授权。','Access denied. Check your permissions.');
-    case 409: return copy('内容已更改，请刷新并核对后重试。','The item changed. Refresh and review it before trying again.');
-    case 429: return copy('请求过于频繁，请稍后重试。','Too many requests. Please wait before trying again.');
-    default: return copy('操作失败，请检查连接与设置。','Operation failed. Check your connection and settings.');
+    case 400: return lookupBotMessage(locale, 'bot.error.badRequest');
+    case 401: return lookupBotMessage(locale, 'bot.error.unauthorized');
+    case 403: return lookupBotMessage(locale, 'bot.error.forbidden');
+    case 409: return lookupBotMessage(locale, 'bot.error.conflict');
+    case 429: return lookupBotMessage(locale, 'bot.error.rateLimited');
+    default: return lookupBotMessage(locale, 'bot.error.generic');
   }
 }
 
@@ -353,8 +351,9 @@ export function useBotClient(sdk: PluginUiSdk) {
   }, []);
 
   const notices = botNotices(sdk);
-  const {mark,inFlight,count,checkControls,missing,setMissing} = useControlReceipts(
-    controlStore, operation, refresh, reconnected, notices);
+  const { mark, inFlight, count, checkControls, missing, setMissing } = useControlReceipts(
+    controlStore, operation, refresh, reconnected, notices,
+  );
 
   const control = useCallback(async (request: BotControl) => {
     const read = request.action === 'read' || request.action === 'read_activity';
@@ -362,18 +361,20 @@ export function useBotClient(sdk: PluginUiSdk) {
     if (id) {
       setError('');
       inFlight.current.add(id);
-      if (!await controlStore.remember({kind:'control', id})) {
+      if (!await controlStore.remember({ kind: 'control', id })) {
         inFlight.current.delete(id);
-        setError(copy('无法保存操作记录，本次操作未发送。', 'Could not save the action locally. Nothing was sent.'));
+        const locale = sdk.scope?.getSnapshot().locale
+          ?? (typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'en');
+        setError(lookupBotMessage(locale, 'bot.error.localSaveFailed'));
         return false;
       }
     }
     try {
-      await post('/control', { ...request, operation_id:id });
+      await post('/control', { ...request, operation_id: id });
       if (id) await controlStore.forget(id);
       return true;
     } catch (e) {
-      if (id && ![400,401,403,409].includes(statusOf(e))) {
+      if (id && ![400, 401, 403, 409].includes(statusOf(e))) {
         try {
           const receipt = await operation(id);
           if (acknowledgedControl(receipt)) {
@@ -381,12 +382,12 @@ export function useBotClient(sdk: PluginUiSdk) {
             void refresh();
             return true;
           }
-          if (receipt.status !== 'not_found') { mark(id,true); return false; }
+          if (receipt.status !== 'not_found') { mark(id, true); return false; }
           await controlStore.forget(id);
           setMissing(true);
           return false;
         } catch {
-          mark(id,true);
+          mark(id, true);
           return false;
         }
       }
@@ -402,7 +403,7 @@ export function useBotClient(sdk: PluginUiSdk) {
     } finally {
       if (id) inFlight.current.delete(id);
     }
-  }, [post, operation, refresh, controlStore, inFlight, mark, setMissing]);
+  }, [post, operation, refresh, controlStore, inFlight, mark, setMissing, sdk]);
 
   const page = useCallback((query: string, before?: number, signal?: AbortSignal) => {
     const path = query + (before == null ? '' : '&before=' + before);

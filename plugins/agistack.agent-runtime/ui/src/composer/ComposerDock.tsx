@@ -1,4 +1,5 @@
-import { SessionOptions, UsageSummary } from './SessionOptions';
+import { SessionOptions } from './SessionOptions';
+import { ContextMeter } from './ContextMeter';
 import { useAgentRuntime } from '../AgentRuntimeContext';
 import { useSessionStore } from '../sessionStore';
 import { useAgentPorts } from '../ports';
@@ -150,6 +151,7 @@ export function ComposerDock({
   const suggestions = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const canAttach = !isStreaming;
 
   const detected = useMemo(() => detectDraftTrigger(draft), [draft]);
   const activeMode: TriggerMode = plusOpen ? 'plus' : dismissed ||
@@ -231,6 +233,10 @@ export function ComposerDock({
 
   // Document-level drag & drop intake
   useEffect(() => {
+    if (!canAttach) {
+      setDraggingFiles(false);
+      return undefined;
+    }
     let depth = 0;
     const isModalDrop = (e: DragEvent) => e.defaultPrevented ||
       (e.target instanceof Element && e.target.closest('dialog[open], [aria-modal="true"]'));
@@ -253,6 +259,7 @@ export function ComposerDock({
     const onDrop = (e: DragEvent): void => {
       depth = 0;
       setDraggingFiles(false);
+      if (!canAttach) return;
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         const blocked = isModalDrop(e);
         e.preventDefault();
@@ -269,7 +276,7 @@ export function ComposerDock({
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [onAttachFiles]);
+  }, [canAttach, onAttachFiles]);
 
   const popoverItems = useMemo<TriggerItem[]>(() => {
     if (activeMode === 'at') {
@@ -290,8 +297,14 @@ export function ComposerDock({
     if (activeMode === 'plus' || activeMode === 'slash') {
       const base = buildCommandItems({ executionMode, t: (k) => t(k) })
         .filter(item => {
-          if (activeMode === 'plus') return item.section === 'add' &&
-            (item.icon === 'at' ? !!workspace : !!activeSessionId || !!localSession);
+          if (activeMode === 'plus') {
+            if (item.section === 'add') {
+              return item.icon === 'at'
+                ? !!workspace
+                : canAttach && (!!activeSessionId || !!localSession);
+            }
+            return item.section === 'commands' && !!slashCommands.get(item.value);
+          }
           return item.section === 'commands' && !!slashCommands.get(item.value);
         });
       const skillItems: TriggerItem[] =
@@ -312,7 +325,7 @@ export function ComposerDock({
       return filterTriggerItems([...base, ...skillItems], query);
     }
     return [];
-  }, [activeMode, activeSessionId, atFiles, detected, executionMode, slashCommands, skills, t, workspace, localSession]);
+  }, [activeMode, activeSessionId, atFiles, canAttach, detected, executionMode, slashCommands, skills, t, workspace, localSession]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -335,6 +348,7 @@ export function ComposerDock({
     }
     if (item.value === '__attach__') {
       dismiss();
+      if (!canAttach) return;
       fileInputRef.current?.click();
       return;
     }
@@ -546,6 +560,7 @@ export function ComposerDock({
               if (plusOpen) setPlusOpen(false);
             }}
             onPaste={(e) => {
+              if (!canAttach) return;
               const files = e.clipboardData?.files;
               if (files && files.length > 0) {
                 e.preventDefault();
@@ -598,8 +613,10 @@ export function ComposerDock({
                 type="file"
                 aria-label="Attach local file"
                 multiple
+                disabled={isStreaming}
                 style={{ display: 'none' }}
                 onChange={(e) => {
+                  if (!canAttach) return;
                   void onAttachFiles(e.target.files).finally(() => {
                     if (fileInputRef.current) fileInputRef.current.value = '';
                   });
@@ -635,7 +652,11 @@ export function ComposerDock({
               </button>
               {(activeSessionId || localSession) && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
                 onSelectPreset={onSelectPreset} />}
-              <UsageSummary snapshot={snapshot} />
+              <ContextMeter
+                snapshot={snapshot}
+                canCompact={Boolean(slashCommands.get('/compact')) && !isStreaming}
+                onCompact={() => slashCommands.get('/compact')?.()}
+              />
               <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
               <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
             </div>

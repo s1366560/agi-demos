@@ -4,14 +4,13 @@
 //! preventing concurrent filesystem corruption, enforcing monotonic progress
 //! (`0..=100`), exposing bounded log tails, and supporting cooperative cancellation.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 const MAX_TASK_HISTORY: usize = 100;
@@ -93,11 +92,7 @@ impl TaskContext {
     pub fn report(&self, progress: u8, stage: impl Into<String>, line: Option<String>) {
         let stage = stage.into();
         if let Ok(mut guard) = self.queue.state.lock() {
-            if let Some(entry) = guard
-                .tasks
-                .iter_mut()
-                .find(|t| t.snapshot.id == self.task_id)
-            {
+            if let Some(entry) = guard.active_tasks.get_mut(&self.task_id) {
                 let capped = progress.min(100);
                 if capped > entry.snapshot.progress {
                     entry.snapshot.progress = capped;
@@ -164,17 +159,9 @@ impl PreparedTask {
 }
 
 struct TaskEntry {
+    seq: u64,
     snapshot: PluginTaskSnapshot,
     cancelled: Arc<AtomicBool>,
-}
-
-impl TaskEntry {
-    fn active(&self) -> bool {
-        matches!(
-            self.snapshot.status,
-            PluginTaskStatus::Pending | PluginTaskStatus::Running
-        )
-    }
 }
 
 struct QueuedJob {
@@ -184,14 +171,29 @@ struct QueuedJob {
 
 #[derive(Default)]
 struct QueueState {
-    tasks: Vec<TaskEntry>,
+    /// Active tasks (`Pending` or `Running`). Never truncated.
+    active_tasks: HashMap<String, TaskEntry>,
+    /// Monotonic sequence number for deterministic newest-first ordering in `list()`.
+    next_seq: u64,
+    /// Completed/failed/cancelled history, newest at front, capped at `MAX_TASK_HISTORY`.
+    completed_history: VecDeque<PluginTaskSnapshot>,
+    /// FIFO execution queue of pending job runners.
     pending_jobs: VecDeque<QueuedJob>,
+    /// True while a worker task owns draining `pending_jobs`.
     worker_running: bool,
+}
+
+impl QueueState {
+    fn record_completed(&mut self, snapshot: PluginTaskSnapshot) {
+        self.completed_history.push_front(snapshot);
+        while self.completed_history.len() > MAX_TASK_HISTORY {
+            self.completed_history.pop_back();
+        }
+    }
 }
 
 struct PluginTaskQueueInner {
     state: Mutex<QueueState>,
-    notify: Notify,
 }
 
 /// Serialized FIFO background task queue for plugin install/update/uninstall operations.
@@ -211,7 +213,6 @@ impl PluginTaskQueue {
         Self {
             inner: Arc::new(PluginTaskQueueInner {
                 state: Mutex::new(QueueState::default()),
-                notify: Notify::new(),
             }),
         }
     }
@@ -256,43 +257,32 @@ impl PluginTaskQueue {
                 .state
                 .lock()
                 .map_err(|_| "task queue lock poisoned".to_string())?;
-            let mut active: BTreeSet<_> = guard
-                .tasks
-                .iter()
-                .filter(|t| t.active())
-                .map(|t| t.snapshot.plugin_id.as_str())
-                .collect();
-            for task in &batch {
-                let plugin_id = &task.snapshot.plugin_id;
-                if !active.insert(plugin_id) {
-                    return Err(format!(
-                        "a plugin operation is already in progress for '{plugin_id}'"
-                    ));
+            {
+                let mut active: BTreeSet<&str> = guard
+                    .active_tasks
+                    .values()
+                    .map(|t| t.snapshot.plugin_id.as_str())
+                    .collect();
+                for task in &batch {
+                    let plugin_id = &task.snapshot.plugin_id;
+                    if !active.insert(plugin_id.as_str()) {
+                        return Err(format!(
+                            "a plugin operation is already in progress for '{plugin_id}'"
+                        ));
+                    }
                 }
             }
-            let mut history = MAX_TASK_HISTORY
-                .checked_sub(active.len())
-                .ok_or("plugin task queue is full")?;
-            // Only completed entries may be dropped. The worker needs a snapshot
-            // to find the cancellation token of every pending job.
-            guard.tasks.retain(|task| {
-                if task.active() {
-                    return true;
-                }
-                if history == 0 {
-                    return false;
-                }
-                history -= 1;
-                true
-            });
             for PreparedTask { snapshot, runner } in batch {
+                guard.next_seq = guard.next_seq.saturating_add(1);
+                let seq = guard.next_seq;
                 guard.pending_jobs.push_back(QueuedJob {
                     id: snapshot.id.clone(),
                     runner,
                 });
-                guard.tasks.insert(
-                    0,
+                guard.active_tasks.insert(
+                    snapshot.id.clone(),
                     TaskEntry {
+                        seq,
                         snapshot: snapshot.clone(),
                         cancelled: Arc::new(AtomicBool::new(false)),
                     },
@@ -308,12 +298,15 @@ impl PluginTaskQueue {
         };
 
         if should_spawn {
-            let inner = Arc::clone(&self.inner);
+            let worker_guard = WorkerRunningGuard {
+                inner: Arc::clone(&self.inner),
+                in_flight_task_id: None,
+                polled: false,
+                exited_cleanly: false,
+            };
             tokio::spawn(async move {
-                run_worker_loop(inner).await;
+                run_worker_loop(worker_guard).await;
             });
-        } else {
-            self.inner.notify.notify_one();
         }
 
         Ok(snapshots)
@@ -323,16 +316,28 @@ impl PluginTaskQueue {
         self.inner
             .state
             .lock()
-            .map(|g| g.tasks.iter().map(|t| t.snapshot.clone()).collect())
+            .map(|g| {
+                let mut active: Vec<&TaskEntry> = g.active_tasks.values().collect();
+                active.sort_by_key(|a| std::cmp::Reverse(a.seq));
+                let mut out = Vec::with_capacity(active.len() + g.completed_history.len());
+                out.extend(active.into_iter().map(|t| t.snapshot.clone()));
+                out.extend(g.completed_history.iter().cloned());
+                out
+            })
             .unwrap_or_default()
     }
 
     pub fn get(&self, task_id: &str) -> Option<PluginTaskSnapshot> {
         self.inner.state.lock().ok().and_then(|g| {
-            g.tasks
-                .iter()
-                .find(|t| t.snapshot.id == task_id)
+            g.active_tasks
+                .get(task_id)
                 .map(|t| t.snapshot.clone())
+                .or_else(|| {
+                    g.completed_history
+                        .iter()
+                        .find(|t| t.id == task_id)
+                        .cloned()
+                })
         })
     }
 
@@ -343,33 +348,49 @@ impl PluginTaskQueue {
             .state
             .lock()
             .map_err(|_| "task queue lock poisoned".to_string())?;
-        let Some(entry) = guard.tasks.iter_mut().find(|t| t.snapshot.id == task_id) else {
-            return Err(format!("unknown plugin task '{task_id}'"));
-        };
-        match entry.snapshot.status {
-            PluginTaskStatus::Pending => {
-                entry.cancelled.store(true, Ordering::Release);
-                entry.snapshot.status = PluginTaskStatus::Cancelled;
-                entry.snapshot.stage = "cancelled".to_string();
-                entry.snapshot.finished_at_ms = Some(Utc::now().timestamp_millis());
-                entry
-                    .snapshot
-                    .lines
-                    .push("Cancelled before execution".to_string());
-                let snap = entry.snapshot.clone();
-                guard.pending_jobs.retain(|job| job.id != task_id);
-                Ok(snap)
-            }
-            PluginTaskStatus::Running => {
-                entry.cancelled.store(true, Ordering::Release);
-                entry
-                    .snapshot
-                    .lines
-                    .push("Cancellation requested; rolling back at next checkpoint".to_string());
-                Ok(entry.snapshot.clone())
-            }
-            _ => Ok(entry.snapshot.clone()),
+        if let Some(status) = guard.active_tasks.get(task_id).map(|e| e.snapshot.status) {
+            return match status {
+                PluginTaskStatus::Pending => {
+                    let mut entry = guard
+                        .active_tasks
+                        .remove(task_id)
+                        .expect("active task verified present");
+                    entry.cancelled.store(true, Ordering::Release);
+                    entry.snapshot.status = PluginTaskStatus::Cancelled;
+                    entry.snapshot.stage = "cancelled".to_string();
+                    entry.snapshot.finished_at_ms = Some(Utc::now().timestamp_millis());
+                    entry
+                        .snapshot
+                        .lines
+                        .push("Cancelled before execution".to_string());
+                    let snap = entry.snapshot.clone();
+                    guard.pending_jobs.retain(|job| job.id != task_id);
+                    guard.record_completed(entry.snapshot);
+                    Ok(snap)
+                }
+                PluginTaskStatus::Running => {
+                    let entry = guard
+                        .active_tasks
+                        .get_mut(task_id)
+                        .expect("active task verified present");
+                    entry.cancelled.store(true, Ordering::Release);
+                    entry.snapshot.lines.push(
+                        "Cancellation requested; rolling back at next checkpoint".to_string(),
+                    );
+                    Ok(entry.snapshot.clone())
+                }
+                _ => Ok(guard.active_tasks[task_id].snapshot.clone()),
+            };
         }
+        if let Some(snap) = guard
+            .completed_history
+            .iter()
+            .find(|t| t.id == task_id)
+            .cloned()
+        {
+            return Ok(snap);
+        }
+        Err(format!("unknown plugin task '{task_id}'"))
     }
 
     /// Await completion of a specific task (convenience helper for tests & synchronous agent tools).
@@ -405,29 +426,94 @@ pub(crate) fn package_step<T>(step: impl FnOnce() -> T) -> T {
     }
 }
 
-async fn run_worker_loop(inner: Arc<PluginTaskQueueInner>) {
-    loop {
-        let next_job = {
-            let mut guard = match inner.state.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            if let Some(job) = guard.pending_jobs.pop_front() {
-                let cancelled = guard
-                    .tasks
-                    .iter_mut()
-                    .find(|t| t.snapshot.id == job.id)
-                    .map(|t| {
-                        t.snapshot.status = PluginTaskStatus::Running;
-                        t.snapshot.started_at_ms = Some(Utc::now().timestamp_millis());
-                        t.snapshot.stage = "running".to_string();
-                        Arc::clone(&t.cancelled)
-                    });
-                cancelled.map(|c| (job, c))
-            } else {
+/// RAII guard guaranteeing `worker_running` is never wedged if a task runner
+/// panics or the worker future is cancelled/dropped mid-execution or before
+/// its first poll (e.g. during Tokio runtime shutdown).
+struct WorkerRunningGuard {
+    inner: Arc<PluginTaskQueueInner>,
+    in_flight_task_id: Option<String>,
+    polled: bool,
+    exited_cleanly: bool,
+}
+
+impl Drop for WorkerRunningGuard {
+    fn drop(&mut self) {
+        if self.exited_cleanly {
+            return;
+        }
+        let respawn_handle = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.polled {
+                // Dropped before first poll (e.g., runtime shutting down): do NOT respawn
+                // to avoid recursive drop->spawn->drop cycles, and release `worker_running`.
                 guard.worker_running = false;
                 None
+            } else {
+                if let Some(task_id) = self.in_flight_task_id.take() {
+                    if let Some(mut entry) = guard.active_tasks.remove(&task_id) {
+                        entry.snapshot.finished_at_ms = Some(Utc::now().timestamp_millis());
+                        entry.snapshot.status = PluginTaskStatus::Failed;
+                        entry.snapshot.stage = "failed".to_string();
+                        entry.snapshot.error = Some("task runner panicked or aborted".to_string());
+                        entry
+                            .snapshot
+                            .lines
+                            .push("Error: task runner panicked or aborted".to_string());
+                        guard.record_completed(entry.snapshot);
+                    }
+                }
+                if !guard.pending_jobs.is_empty() {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        guard.worker_running = true;
+                        Some(handle)
+                    } else {
+                        guard.worker_running = false;
+                        None
+                    }
+                } else {
+                    guard.worker_running = false;
+                    None
+                }
             }
+        };
+        if let Some(handle) = respawn_handle {
+            let next_guard = WorkerRunningGuard {
+                inner: Arc::clone(&self.inner),
+                in_flight_task_id: None,
+                polled: false,
+                exited_cleanly: false,
+            };
+            handle.spawn(async move {
+                run_worker_loop(next_guard).await;
+            });
+        }
+    }
+}
+
+async fn run_worker_loop(mut worker_guard: WorkerRunningGuard) {
+    worker_guard.polled = true;
+    let inner = Arc::clone(&worker_guard.inner);
+
+    loop {
+        let next_job = {
+            let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut found = None;
+            while let Some(job) = guard.pending_jobs.pop_front() {
+                if let Some(entry) = guard.active_tasks.get_mut(&job.id) {
+                    entry.snapshot.status = PluginTaskStatus::Running;
+                    entry.snapshot.started_at_ms = Some(Utc::now().timestamp_millis());
+                    entry.snapshot.stage = "running".to_string();
+                    let cancelled = Arc::clone(&entry.cancelled);
+                    worker_guard.in_flight_task_id = Some(job.id.clone());
+                    found = Some((job, cancelled));
+                    break;
+                }
+            }
+            if found.is_none() {
+                guard.worker_running = false;
+                worker_guard.exited_cleanly = true;
+            }
+            found
         };
 
         let Some((job, cancelled)) = next_job else {
@@ -443,46 +529,51 @@ async fn run_worker_loop(inner: Arc<PluginTaskQueueInner>) {
         let outcome = std::future::poll_fn(|cx| package_step(|| run.as_mut().poll(cx))).await;
         let finished_ms = Utc::now().timestamp_millis();
 
-        if let Ok(mut guard) = inner.state.lock() {
-            if let Some(entry) = guard.tasks.iter_mut().find(|t| t.snapshot.id == job.id) {
-                entry.snapshot.finished_at_ms = Some(finished_ms);
-                match outcome {
-                    Ok(done) => {
-                        if cancelled.load(Ordering::Acquire) {
-                            entry.snapshot.status = PluginTaskStatus::Cancelled;
-                            entry.snapshot.stage = "cancelled".to_string();
-                        } else {
-                            entry.snapshot.status = PluginTaskStatus::Done;
-                            entry.snapshot.progress = 100;
-                            entry.snapshot.stage = "done".to_string();
-                            entry.snapshot.needs_restart = done.needs_restart;
-                            entry.snapshot.needs_reload = done.needs_reload;
-                            if let Some(line) = done.summary_line {
-                                entry.snapshot.lines.push(line);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        if cancelled.load(Ordering::Acquire) {
-                            entry.snapshot.status = PluginTaskStatus::Cancelled;
-                            entry.snapshot.stage = "cancelled".to_string();
-                            entry.snapshot.error = Some(err.clone());
-                            entry.snapshot.lines.push(format!("Cancelled: {err}"));
-                        } else {
-                            entry.snapshot.status = PluginTaskStatus::Failed;
-                            entry.snapshot.stage = "failed".to_string();
-                            entry.snapshot.error = Some(err.clone());
-                            entry.snapshot.lines.push(format!("Error: {err}"));
+        let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        worker_guard.in_flight_task_id = None;
+        if let Some(mut entry) = guard.active_tasks.remove(&job.id) {
+            entry.snapshot.finished_at_ms = Some(finished_ms);
+            match outcome {
+                Ok(done) => {
+                    if cancelled.load(Ordering::Acquire) {
+                        entry.snapshot.status = PluginTaskStatus::Cancelled;
+                        entry.snapshot.stage = "cancelled".to_string();
+                    } else {
+                        entry.snapshot.status = PluginTaskStatus::Done;
+                        entry.snapshot.progress = 100;
+                        entry.snapshot.stage = "done".to_string();
+                        entry.snapshot.needs_restart = done.needs_restart;
+                        entry.snapshot.needs_reload = done.needs_reload;
+                        if let Some(line) = done.summary_line {
+                            entry.snapshot.lines.push(line);
                         }
                     }
                 }
+                Err(err) => {
+                    if cancelled.load(Ordering::Acquire) {
+                        entry.snapshot.status = PluginTaskStatus::Cancelled;
+                        entry.snapshot.stage = "cancelled".to_string();
+                        entry.snapshot.error = Some(err.clone());
+                        entry.snapshot.lines.push(format!("Cancelled: {err}"));
+                    } else {
+                        entry.snapshot.status = PluginTaskStatus::Failed;
+                        entry.snapshot.stage = "failed".to_string();
+                        entry.snapshot.error = Some(err.clone());
+                        entry.snapshot.lines.push(format!("Error: {err}"));
+                    }
+                }
             }
+            guard.record_completed(entry.snapshot);
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+#[path = "task_queue_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod batch_scheduling_tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -560,63 +651,5 @@ mod tests {
             q.get(&accepted[0].id).unwrap().status,
             PluginTaskStatus::Done
         );
-    }
-
-    #[tokio::test]
-    async fn filling_the_queue_never_evicts_pending_jobs() {
-        let q = PluginTaskQueue::new();
-        for n in 0..MAX_TASK_HISTORY {
-            q.enqueue(
-                PluginTaskKind::Update,
-                format!("plug-{n}"),
-                "release",
-                |_| async { Ok(TaskCompletion::default()) },
-            )
-            .unwrap();
-        }
-        let before = q.list();
-        let extra = q.enqueue(PluginTaskKind::Update, "extra", "release", |_| async {
-            Ok(TaskCompletion::default())
-        });
-        assert!(extra.is_err());
-        assert_eq!(q.list(), before);
-        let last = q.wait_for(&before[0].id, 2_000).await.unwrap();
-        assert_eq!(last.status, PluginTaskStatus::Done);
-    }
-
-    #[tokio::test]
-    async fn serialized_fifo_queue_prevents_duplicates_and_tracks_progress() {
-        let q = PluginTaskQueue::new();
-        let t1 = q
-            .enqueue(
-                PluginTaskKind::Install,
-                "plug-a",
-                "plug-a",
-                |ctx| async move {
-                    ctx.report(40, "verifying", Some("checked manifest".into()));
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    ctx.report(85, "mounting", Some("hot-mounted".into()));
-                    Ok(TaskCompletion {
-                        needs_restart: false,
-                        needs_reload: true,
-                        summary_line: Some("completed".into()),
-                    })
-                },
-            )
-            .unwrap();
-
-        // Duplicate active target is rejected while t1 is running/pending.
-        assert!(q
-            .enqueue(PluginTaskKind::Update, "plug-a", "plug-a", |_| async {
-                Ok(TaskCompletion::default())
-            })
-            .is_err());
-
-        let settled = q.wait_for(&t1.id, 2_000).await.unwrap();
-        assert_eq!(settled.status, PluginTaskStatus::Done);
-        assert_eq!(settled.progress, 100);
-        assert!(!settled.needs_restart);
-        assert!(settled.needs_reload);
-        assert!(settled.lines.iter().any(|l| l.contains("hot-mounted")));
     }
 }

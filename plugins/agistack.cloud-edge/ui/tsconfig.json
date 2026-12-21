@@ -11,7 +11,11 @@
     "noFallthroughCasesInSwitch": true,
     "isolatedModules": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "@agistack/cloud-edge-contracts/generated/*": ["../contracts/src/generated/*"],
+      "@agistack/ui-primitives": ["../../../packages/ui-primitives/src/index.ts"]
+    }
   },
   "include": ["src"]
 }

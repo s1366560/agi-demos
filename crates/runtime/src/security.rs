@@ -186,7 +186,7 @@ impl PermissionGrantTable {
             (
                 HOST_PERM_EVENTS_INSPECT,
                 "Inspect event bus catalog and audit log",
-                vec!["superadmin", "owner", "admin", "member"],
+                vec!["superadmin", "owner", "admin"],
             ),
             (
                 HOST_PERM_EVENTS_PUBLISH,
@@ -196,7 +196,7 @@ impl PermissionGrantTable {
             (
                 HOST_PERM_ROUTES_INSPECT,
                 "Inspect registered dynamic plugin routes",
-                vec!["superadmin", "owner", "admin", "member"],
+                vec!["superadmin", "owner", "admin"],
             ),
             (
                 HOST_PERM_PERMISSIONS_MANAGE,
@@ -599,5 +599,45 @@ mod tests {
         assert!(!admin_perms.contains(HOST_PERM_EVENTS_PUBLISH));
         assert!(admin_perms.contains(HOST_PERM_USERS_MANAGE));
         assert!(admin_perms.contains(HOST_PERM_TENANTS_ADMIN));
+        assert!(admin_perms.contains(HOST_PERM_EVENTS_INSPECT));
+        assert!(admin_perms.contains(HOST_PERM_ROUTES_INSPECT));
+
+        for role in ["member", "viewer"] {
+            let perms = table.effective_permissions_for_role(role);
+            assert!(
+                !perms.contains(HOST_PERM_EVENTS_INSPECT),
+                "{role} must NOT receive {HOST_PERM_EVENTS_INSPECT}"
+            );
+            assert!(
+                !perms.contains(HOST_PERM_ROUTES_INSPECT),
+                "{role} must NOT receive {HOST_PERM_ROUTES_INSPECT}"
+            );
+            let principal = PrincipalContext {
+                tenant_id: "acme".into(),
+                user_id: format!("usr-{role}"),
+                email: format!("{role}@acme.test"),
+                role: role.into(),
+                permissions: perms,
+                auth_method: "jwt".into(),
+            };
+            assert!(table
+                .check_principal_permission(&principal, HOST_PERM_EVENTS_INSPECT)
+                .is_err());
+            assert!(table
+                .check_principal_permission(&principal, HOST_PERM_ROUTES_INSPECT)
+                .is_err());
+        }
+        assert!(table
+            .check_principal_permission(
+                &PrincipalContext::local_desktop(),
+                HOST_PERM_EVENTS_INSPECT
+            )
+            .is_ok());
+        assert!(table
+            .check_principal_permission(
+                &PrincipalContext::local_desktop(),
+                HOST_PERM_ROUTES_INSPECT
+            )
+            .is_ok());
     }
 }

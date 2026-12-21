@@ -60,8 +60,11 @@ impl WasmModuleLimits {
     }
 }
 
+const MAX_CONCURRENT_GUEST_CALLS: usize = 16;
+const MAX_POOLED_GUESTS: usize = 8;
+
 /// Compile once off the request path. Mount through HostKernel::mount_plugin
-/// on a Tokio runtime with a timer. Each mount owns a separate warm instance.
+/// on a Tokio runtime with a timer. Each mount owns a bounded concurrent pool of warm instances.
 #[derive(Clone)]
 pub struct WasmModuleHost {
     artifact: Option<String>,
@@ -74,7 +77,16 @@ pub struct WasmModuleHost {
 
 impl WasmModuleHost {
     pub fn compile(bytes: &[u8], expected: PluginManifestV2) -> Result<Self> {
-        Self::compile_with_limits(bytes, expected, WasmModuleLimits::default())
+        // Default per-call budgets are 16 MiB / 100M fuel / 5s, while manifests may
+        // explicitly request up to the host ceiling (256 MiB / 500M fuel / 30s).
+        let spec = &expected.runtime.limits;
+        let defaults = WasmModuleLimits::default();
+        let limits = WasmModuleLimits {
+            max_memory_bytes: spec.max_memory_bytes.unwrap_or(defaults.max_memory_bytes),
+            max_fuel: spec.max_fuel.unwrap_or(defaults.max_fuel),
+            max_wall_ms: spec.max_wall_ms.unwrap_or(defaults.max_wall_ms),
+        };
+        Self::compile_with_limits(bytes, expected, limits)
     }
 
     pub fn compile_with_limits(
@@ -172,7 +184,8 @@ impl WasmModuleHost {
 struct Mount {
     code: WasmModuleHost,
     host: ScopedHostApi,
-    slot: Mutex<Option<Guest>>,
+    pool: Mutex<Vec<Guest>>,
+    invoke_slots: tokio::sync::Semaphore,
     session_slots: tokio::sync::Semaphore,
 }
 
@@ -194,19 +207,24 @@ impl Mount {
         allow_isolation: bool,
     ) -> Result<R> {
         tokio::time::timeout(self.code.limits.wall(), async {
-            let slot = if allow_isolation {
-                self.slot.try_lock().ok()
+            let permit = if allow_isolation {
+                self.invoke_slots.try_acquire().ok()
             } else {
-                Some(self.slot.lock().await)
+                Some(
+                    self.invoke_slots
+                        .acquire()
+                        .await
+                        .map_err(|_| Error::msg("guest concurrency pool closed"))?,
+                )
             };
             if self.host.effects().state() != EffectState::Active {
                 return Err(Error::msg("guest is no longer active"));
             }
             let settings = self.code.guest_config(&self.host);
-            // A waiting tool owns the warm slot while its child discovers and
-            // invokes tools on the same mount. Never queue the child behind it.
-            let Some(mut slot) = slot else {
-                let _permit = self
+            // A waiting tool may occupy the invoke pool while its child discovers
+            // and invokes tools on the same mount. Never queue the child behind it.
+            let Some(_permit) = permit else {
+                let _session_permit = self
                     .session_slots
                     .try_acquire()
                     .map_err(|_| Error::msg("session guest busy"))?;
@@ -215,19 +233,44 @@ impl Mount {
                 guest.dispose().await;
                 return result;
             };
-            // Never reuse another principal's linear memory. Take ownership
-            // before awaiting so a trap or cancellation evicts the store.
-            let mut guest = match slot.take() {
-                Some(guest) if guest.reusable(&self.host, &principal, &settings) => guest,
-                previous => {
-                    if let Some(guest) = previous {
-                        guest.dispose().await;
+            // Never reuse another principal's linear memory, and never hold the pool
+            // mutex across `guest.invoke(...).await` so concurrent requests run in parallel.
+            let mut evicted = Vec::new();
+            let reused = {
+                let mut pool = self.pool.lock().await;
+                let idx = pool
+                    .iter()
+                    .position(|g| g.reusable(&self.host, &principal, &settings));
+                let picked = idx.map(|i| pool.swap_remove(i));
+                if picked.is_none() && pool.len() >= MAX_POOLED_GUESTS {
+                    if let Some(oldest) = pool.pop() {
+                        evicted.push(oldest);
                     }
-                    self.code.start(settings).await?
                 }
+                picked
+            };
+            for old in evicted {
+                old.dispose().await;
+            }
+            let mut guest = match reused {
+                Some(guest) => guest,
+                None => self.code.start(settings).await?,
             };
             let value = guest.invoke(&self.host, principal, kind, request).await?;
-            *slot = Some(guest);
+            let overflow = if self.host.effects().state() == EffectState::Active {
+                let mut pool = self.pool.lock().await;
+                if pool.len() < MAX_POOLED_GUESTS {
+                    pool.push(guest);
+                    None
+                } else {
+                    Some(guest)
+                }
+            } else {
+                Some(guest)
+            };
+            if let Some(extra) = overflow {
+                extra.dispose().await;
+            }
             Ok(value)
         })
         .await
@@ -261,12 +304,17 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
         let mount = Arc::new(Mount {
             code: self.clone(),
             host: host.clone(),
-            slot: Mutex::new(Some(guest)),
-            session_slots: tokio::sync::Semaphore::new(16),
+            pool: Mutex::new(vec![guest]),
+            invoke_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_GUEST_CALLS),
+            session_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_GUEST_CALLS),
         });
         let retired = mount.clone();
         host.on_dispose_async(move || async move {
-            if let Some(guest) = retired.slot.lock().await.take() {
+            let drained: Vec<Guest> = {
+                let mut pool = retired.pool.lock().await;
+                std::mem::take(&mut *pool)
+            };
+            for guest in drained {
                 guest.dispose().await;
             }
         });

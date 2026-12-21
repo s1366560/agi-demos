@@ -276,7 +276,7 @@ impl DeviceRegistry {
             return Err(RuntimeError::Other("invalid device id".into()));
         }
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        let _writer = self.writes.lock().await;
+        let writer = self.writes.lock().await;
         let persisted = self
             .host
             .storage_delete(&principal.tenant_id, &key.storage_key())
@@ -286,7 +286,22 @@ impl DeviceRegistry {
             .write()
             .map_err(|_| unavailable())?
             .remove(&key);
-        Ok(removed.is_some() || persisted)
+        drop(writer);
+        let existed = removed.is_some() || persisted;
+        if existed {
+            let _ = self
+                .host
+                .events_publish(
+                    principal,
+                    TOPIC_DEVICE_CHANGED,
+                    json!({
+                        "action": "forgotten",
+                        "device_id": device_id,
+                    }),
+                )
+                .await;
+        }
+        Ok(existed)
     }
 
     /// A persisted registration is history. Only this host's live channels
@@ -392,6 +407,35 @@ impl DeviceRegistry {
             count += usize::from(self.remove_if(&key, expired).await);
         }
         count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_last_seen_for_test(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+        ts_ms: u64,
+    ) {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        if let Ok(mut guard) = self.devices.write() {
+            if let Some(dev) = guard.get_mut(&key) {
+                dev.dto.last_seen_at_ms = ts_ms;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_id_for_test(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+    ) -> Option<String> {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        self.devices.read().ok().and_then(|g| {
+            g.get(&key)
+                .and_then(|p| p.tunnel.as_ref())
+                .map(|t| t.connection_id.clone())
+        })
     }
 
     async fn publish_device_changed(&self, principal: &PrincipalContext, dto: &UserDeviceDto) {

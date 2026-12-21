@@ -70,13 +70,15 @@ it('keeps a paused remote task linked to its original receipt even if a later ch
 
 it('requires confirmation before resubmitting a missing message with exactly the original ID', async () => {
   const fetch = vi.fn().mockResolvedValue({operation_id:'mail',session_id:'s',status:'not_found'});
-  const confirm = vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
   mount(fetch);
   fireEvent.click(screen.getByText('Check receipt'));
-  await waitFor(()=>expect(confirm).toHaveBeenCalledOnce());
+  const firstDialog = await screen.findByRole('dialog');
+  fireEvent.click(firstDialog.querySelector('button.btn:not(.primary)') as HTMLButtonElement);
   expect(fetch).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('Check receipt'));
-  await waitFor(()=>expect(confirm).toHaveBeenCalledTimes(2));
+  const secondDialog = await screen.findByRole('dialog');
+  fireEvent.click(secondDialog.querySelector('button.primary') as HTMLButtonElement);
+  await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
   expect(fetch.mock.calls[2][0]).toBe('/sessions/s/messages');
   expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({operation_id:'mail',message:'Hello'});
 });

@@ -172,7 +172,25 @@ impl AroundExecuteMiddleware for TimeoutAroundMiddleware {
         exec: &ToolExecutionView,
         next: ToolExecuteNext<'_>,
     ) -> CoreResult<ToolResult> {
-        let limit_ms = (*self.timeout_ms.get()).clamp(50, 300_000);
+        let configured = *self.timeout_ms.get();
+        let is_long_running_tool = matches!(
+            exec.name.as_str(),
+            "spawn_subagent"
+                | "wait_subagent"
+                | "bash"
+                | "run_command"
+                | "exec"
+                | "run_code"
+                | "workflow_run"
+        );
+        // Preserve explicit short test timeouts (< 5s), while allowing production
+        // long-running orchestration/shell tools to run up to 30 minutes instead of
+        // being killed at the 30s/300s short-tool ceiling.
+        let limit_ms = if is_long_running_tool && configured >= 5_000 {
+            configured.clamp(600_000, 1_800_000)
+        } else {
+            configured.clamp(50, 300_000)
+        };
         let token = CancellationToken::new();
         let _guard = exec.cancel.as_ref().map(|c| {
             let t = token.clone();

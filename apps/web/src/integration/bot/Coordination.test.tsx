@@ -434,21 +434,21 @@ describe('Bot evidence and recovery controls', () => {
     mount([{...waiting,required_reviews:2,satisfied_reviews:1,requirements_revision:3,pending_reviews:[
       {review_id:'obligation',target:'bot:peer',objective:'Check migration'},
     ]}],[wait],{post});
-    const confirm = vi.spyOn(window,'confirm').mockReturnValue(true);
-    try {
-      const retry = await screen.findByRole('button',{name:'Request review again'});
-      expect(within(screen.getByRole('log')).queryByText(/Required reviews|Requirements v3/)).toBeNull();
-      const panel = within(screen.getByRole('complementary'));
-      await act(async () => fireEvent.click(panel.getByText('Review')));
-      expect(panel.getByText('Required reviews satisfied 1/2')).toBeVisible();
-      expect(panel.getByText('Requirements v3')).toBeVisible();
-      expect(post).not.toHaveBeenCalled();
-      fireEvent.click(retry);
-      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/Peer.*Check migration/));
-      await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
-        task_id:'task', action:'retry_review', expected_revision:13, review_id:'obligation',
-      })));
-    } finally { confirm.mockRestore(); }
+    const retry = await screen.findByRole('button',{name:'Request review again'});
+    expect(within(screen.getByRole('log')).queryByText(/Required reviews|Requirements v3/)).toBeNull();
+    const panel = within(screen.getByRole('complementary'));
+    await act(async () => fireEvent.click(panel.getByText('Review')));
+    expect(panel.getByText('Required reviews satisfied 1/2')).toBeVisible();
+    expect(panel.getByText('Requirements v3')).toBeVisible();
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    const dlg = screen.getByRole('dialog');
+    expect(dlg.textContent).toMatch(/Peer.*Check migration/);
+    const dlgButtons = Array.from(dlg.querySelectorAll('button'));
+    fireEvent.click(dlgButtons[dlgButtons.length - 1]);
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      task_id:'task', action:'retry_review', expected_revision:13, review_id:'obligation',
+    })));
   });
 
   it('requires a selection for ambiguous controls and excludes stale or unrelated targets', async () => {

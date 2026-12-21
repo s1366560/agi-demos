@@ -5,6 +5,9 @@ import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/S
 import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
 import { SessionMenu } from './SessionMenu';
 
+import { useSessionStore } from './sessionStore';
+import { translateLocal } from './locale';
+
 interface SessionSidebarListProps {
   sessions: string[];
   sessionSummaries: Record<string, SessionSummaryDto>;
@@ -17,7 +20,8 @@ interface SessionSidebarListProps {
 export function SessionSidebarList({
   sessions, sessionSummaries, activeSessionId, searchQuery, searchHits, onSelect,
 }: SessionSidebarListProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const sessionStatusById = useSessionStore((s) => s.sessionStatusById);
   const [archived, setArchived] = useState(false);
   const query = searchQuery.trim().toLowerCase();
   const hits = new Map(searchHits.map(hit => [hit.session_id, hit.snippet]));
@@ -39,10 +43,29 @@ export function SessionSidebarList({
       {visible.length === 0 && <span className="session-hit-snippet">{t('session.noResults')}</span>}
       {visible.map(id => {
         const meta = sessionSummaries[id];
+        const status = sessionStatusById[id];
+        const statusLabel =
+          status === 'awaiting_approval'
+            ? translateLocal('session.statusAwaitingApproval', locale, t)
+            : status === 'running'
+              ? translateLocal('session.statusRunning', locale, t)
+              : status === 'error'
+                ? translateLocal('session.statusError', locale, t)
+                : null;
         return <div key={id} className="session-row" data-testid={`session-item-${id}`}>
           <button type="button" title={id} onClick={() => onSelect(id)}
             className={`session-item session-item-hit ${id === activeSessionId ? 'active' : ''}`}>
-            <span className="session-row-title">{meta?.pinned && <Pin size={11} />} {meta?.title || id}</span>
+            <span className="session-row-title">
+              {meta?.pinned && <Pin size={11} />} {meta?.title || id}
+              {statusLabel && (
+                <span
+                  className={`status-dot ${status === 'error' ? 'err' : status === 'awaiting_approval' ? 'warn' : 'ok'}`}
+                  title={statusLabel}
+                  aria-label={statusLabel}
+                  data-session-status={status}
+                />
+              )}
+            </span>
             {query && hits.has(id) && <span className="session-hit-snippet">{hits.get(id)}</span>}
           </button>
           <SessionMenu id={id} />

@@ -27,7 +27,7 @@ pub use agistack_dev_workspace_contracts::DEV_WORKSPACE_PLUGIN_ID;
 #[derive(Clone)]
 pub struct DevWorkspacePlugin<P: DesktopPort> {
     initial: Arc<WorkspaceRegistryState<P>>,
-    mutations: Arc<tokio::sync::Mutex<()>>,
+    mutations: Arc<tokio::sync::RwLock<()>>,
     state: Arc<RwLock<WorkspaceRegistryState<P>>>,
     terminals: TerminalPool<P>,
 }
@@ -35,7 +35,7 @@ pub struct DevWorkspacePlugin<P: DesktopPort> {
 impl<P: DesktopPort> DevWorkspacePlugin<P> {
     pub fn new(workspace_root: PathBuf) -> Self {
         let registry = WorkspaceRegistryState::new(workspace_root, Vec::new(), Default::default());
-        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let mutations = Arc::new(tokio::sync::RwLock::new(()));
         let terminals = TerminalPool::new(registry.active_roots(), mutations.clone());
         Self {
             initial: Arc::new(registry.clone()),

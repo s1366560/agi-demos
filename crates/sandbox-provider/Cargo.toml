@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 agistack-core = { path = "../core" }
+agistack-net-guard = { path = "../net-guard" }
 agistack-runtime = { path = "../runtime" }
 agistack-sandbox-docker = { path = "../sandbox-docker" }
 async-trait.workspace = true
@@ -17,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
 

@@ -643,6 +643,7 @@ impl PluginManager {
                     TempDirCleanup::new(backup_dir).cleanup_now();
                 }
 
+                self.artifact_cache.invalidate_plugin(&manifest.id);
                 let needs_restart = intent.enabled && manifest.assets.patch_file.is_some();
                 if needs_restart {
                     self.record_pending_restart(

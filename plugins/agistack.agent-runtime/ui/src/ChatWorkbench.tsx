@@ -29,6 +29,7 @@ import { reviewHistory } from './supervision';
 import { DeliveryNotice } from './DeliveryNotice';
 import { download } from './media';
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import { translateLocal } from './locale';
 import {
   sessionPreset,
   useSessionStore,
@@ -42,6 +43,7 @@ import { TimelineHistoryLoader } from './timeline/TimelineHistoryLoader';
 import { TimelineTurnView } from './timeline/TimelineTurnView';
 import { TurnNavigator } from './timeline/TurnNavigator';
 import { useChatScroll } from './timeline/useChatScroll';
+import type { TimelineTurn } from './timeline/timelineAssembler';
 
 import type { LlmNetworkErrorDto } from '@agistack/plugin-contracts/generated/LlmNetworkErrorDto';
 import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
@@ -57,7 +59,7 @@ export interface ChatWorkbenchProps {
   onSend: (message: string, attachmentIds?: string[], upload?: UploadStaged) => void | Promise<boolean | void>;
   onSteer: (message: string, turn?: number) => void | Promise<boolean | void>;
   onCancel: (turn?: number) => void;
-  onFork: () => void;
+  onFork: (atSeq?: number) => void;
   onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
   onOpenPermissionsSettings?: () => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
@@ -108,7 +110,7 @@ export function ChatWorkbench({
   const { t, locale } = useI18n();
   const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
-  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
+  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, TodoDock, workspace } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
   const onChangeExecutionMode = localSession && changeMode
     ? (mode:'execute'|'plan') => editDraft?.({mode}) : changeModeOverride ?? changeMode;
@@ -336,9 +338,10 @@ export function ChatWorkbench({
     setDraft('');
   };
   const slashCommands = new Map<string, (() => void) | undefined>([
+    ['/compact', activeSessionId && !isTurnActivelyRunning ? command(() => { void onSend('/compact'); }) : undefined],
     ['/plan', (activeSessionId || localSession) && onChangeExecutionMode ? command(() => onChangeExecutionMode('plan')) : undefined],
     ['/execute', (activeSessionId || localSession) && onChangeExecutionMode ? command(() => onChangeExecutionMode('execute')) : undefined],
-    ['/fork', activeSessionId ? command(onFork) : undefined],
+    ['/fork', activeSessionId ? command(() => onFork()) : undefined],
     ['/reload', workspace && onReloadWorkspace ? command(onReloadWorkspace) : undefined],
     ['/export-md', activeSessionId ? command(() => exportSession('md')) : undefined],
     ['/export-jsonl', activeSessionId ? command(() => exportSession('jsonl')) : undefined],
@@ -380,6 +383,19 @@ export function ChatWorkbench({
     textareaRef.current?.focus();
   };
 
+  const turnForkBoundarySeq = (turn: TimelineTurn): number => {
+    let maxSeq = turn.anchorSeq;
+    for (const msg of turn.userMessages) {
+      if (msg.seq > maxSeq) maxSeq = msg.seq;
+    }
+    for (const item of turn.items) {
+      if ('seq' in item && typeof item.seq === 'number' && item.seq > maxSeq) {
+        maxSeq = item.seq;
+      }
+    }
+    return maxSeq;
+  };
+
   const starterPrompts = [
     { label: t('timeline.starter.diff.label'), prompt: t('timeline.starter.diff.prompt') },
     { label: t('timeline.starter.plan.label'), prompt: t('timeline.starter.plan.prompt') },
@@ -391,14 +407,18 @@ export function ChatWorkbench({
     ? `${activeSummary.title} (${activeSessionId})`
     : (activeSessionId ?? 'Local Workspace');
 
+  const hasHitlGate =
+    effectiveApprovals.length > 0 || (awaitingHuman && Boolean(activeSessionId)) || hasPendingPlan;
+
   const composerElement = (
     <SlotHost
       name="conversation.composer"
       props={{ sessionId: activeSessionId, isStreaming: isTurnActivelyRunning }}
     >
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
-        {effectiveApprovals.length > 0 && (
-          <div className="composer-gate-wrap">
+        {hasHitlGate ? (
+          <div className="composer-gate-wrap" data-testid="hitl-takeover-gate">
+            <TodoDock />
             {effectiveApprovals.map((ap) => (
               <ApprovalCard
                 key={ap.call_id}
@@ -409,73 +429,79 @@ export function ChatWorkbench({
                 }
               />
             ))}
-          </div>
-        )}
 
-        {awaitingHuman && effectiveApprovals.length === 0 && activeSessionId && !hasPendingPlan && (
-          <div className="composer-gate-wrap">
-            {unresolvedHitlCalls.length > 0 ? (
-              <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
-                <div className="hitl-title-group">
-                  <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
-                  <strong>{t('hitl.fallbackTitle', {calls: unresolvedHitlCalls.join(', ')})}</strong>
-                  <button className="btn sm" type="button" onClick={() => onSelectSession?.(activeSessionId)}>
-                    {t('hitl.reload')}
+            {awaitingHuman && effectiveApprovals.length === 0 && activeSessionId && !hasPendingPlan && (
+              unresolvedHitlCalls.length > 0 ? (
+                <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
+                  <div className="hitl-title-group">
+                    <AlertTriangle size={15} style={{ color: 'var(--warning-text)' }} />
+                    <strong>{t('hitl.fallbackTitle', { calls: unresolvedHitlCalls.join(', ') })}</strong>
+                    <button className="btn sm" type="button" onClick={() => onSelectSession?.(activeSessionId)}>
+                      {t('hitl.reload')}
+                    </button>
+                  </div>
+                </div>
+              ) : operationId && !lastTurn?.uncertainTool ? (
+                <SupervisionPanel
+                  key={activeSessionId + '/' + operationId + '/' + currentTurn}
+                  routes={routes}
+                  sessionId={activeSessionId}
+                  operationId={operationId}
+                  review={review}
+                  onReload={onSelectSession}
+                  onOpenModelsSettings={onOpenModelsSettings}
+                />
+              ) : (
+                <div className="hitl-actions">
+                  <span role="status">{t('supervision.unknown')}</span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={loadingOlderEvents}
+                    onClick={hasMoreEvents ? onLoadOlderEvents : () => onSelectSession?.(activeSessionId)}
+                  >
+                    {t('supervision.inspect')}
                   </button>
                 </div>
-              </div>
-            ) : operationId && !lastTurn?.uncertainTool ? (
-              <SupervisionPanel key={activeSessionId + '/' + operationId + '/' + currentTurn}
-                routes={routes} sessionId={activeSessionId} operationId={operationId}
-                review={review} onReload={onSelectSession} onOpenModelsSettings={onOpenModelsSettings} />
-            ) : (
-              <div className="hitl-actions">
-                <span role="status">{t('supervision.unknown')}</span>
-                <button type="button" className="btn sm" disabled={loadingOlderEvents}
-                  onClick={hasMoreEvents ? onLoadOlderEvents : () => onSelectSession?.(activeSessionId)}>
-                  {t('supervision.inspect')}
-                </button>
-              </div>
+              )
+            )}
+
+            {hasPendingPlan && (
+              <PlanReviewCard key={activeSessionId} onApprovePlan={onApprovePlan} />
             )}
           </div>
+        ) : (
+          <ComposerDock
+            key={activeSessionId ?? localSession?.id}
+            canSubmit={canSubmit}
+            steer={steer}
+            reviewing={checking}
+            unavailablePreset={unavailablePreset}
+            activeSessionId={activeSessionId}
+            draft={draft}
+            onDraftChange={setDraft}
+            isStreaming={isTurnActivelyRunning}
+            isWelcomeEmpty={isWelcomeEmpty}
+            executionMode={executionMode}
+            permissionPreset={permissionPreset}
+            presets={presets}
+            selectedPresetId={selectedPresetId}
+            onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
+            onOpenPermissionsSettings={onOpenPermissionsSettings}
+            onChangeExecutionMode={onChangeExecutionMode}
+            onOpenModelsSettings={onOpenModelsSettings}
+            stagedAttachments={stagedAttachments}
+            uploading={uploading || sending}
+            uploadErr={uploadErr}
+            onAttachFiles={attachFiles}
+            onRemoveAttachment={removeAttachment}
+            snapshot={snapshot}
+            slashCommands={slashCommands}
+            onSubmit={submit}
+            onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
+            textareaRef={textareaRef}
+          />
         )}
-
-        {hasPendingPlan && (
-          <div className="composer-gate-wrap">
-            <PlanReviewCard key={activeSessionId} onApprovePlan={onApprovePlan} />
-          </div>
-        )}
-
-        <ComposerDock
-          key={activeSessionId ?? localSession?.id}
-          canSubmit={canSubmit}
-          steer={steer}
-          reviewing={checking}
-          unavailablePreset={unavailablePreset}
-          activeSessionId={activeSessionId}
-          draft={draft}
-          onDraftChange={setDraft}
-          isStreaming={isTurnActivelyRunning}
-          isWelcomeEmpty={isWelcomeEmpty}
-          executionMode={executionMode}
-          permissionPreset={permissionPreset}
-          presets={presets}
-          selectedPresetId={selectedPresetId}
-          onSelectPreset={localSession ? preset => editDraft?.({preset}) : setSelectedPresetId}
-          onOpenPermissionsSettings={onOpenPermissionsSettings}
-          onChangeExecutionMode={onChangeExecutionMode}
-          onOpenModelsSettings={onOpenModelsSettings}
-          stagedAttachments={stagedAttachments}
-          uploading={uploading || sending}
-          uploadErr={uploadErr}
-          onAttachFiles={attachFiles}
-          onRemoveAttachment={removeAttachment}
-          snapshot={snapshot}
-          slashCommands={slashCommands}
-          onSubmit={submit}
-          onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
-          textareaRef={textareaRef}
-        />
       </div>
     </SlotHost>
   );
@@ -483,9 +509,11 @@ export function ChatWorkbench({
   return (
     <div className="chat-workbench">
       {restoreIssue && <div className="host-banner-strip" role="alert">
-        <span>{restoreIssue === 'creation'
-          ? (locale === 'zh-CN' ? '尚未确认会话是否创建。请先查询会话列表。' : 'Session creation unconfirmed. Check the session list.')
-          : (locale === 'zh-CN' ? '会话未能完整加载，已保留现有内容。' : 'Could not fully restore sessions. Existing content is preserved.')}</span>
+        <span>{translateLocal(
+          restoreIssue === 'creation' ? 'timeline.restoreCreationUnconfirmed' : 'timeline.restorePartial',
+          locale,
+          t,
+        )}</span>
         <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
       </div>}
       <header className="chat-topbar">
@@ -615,7 +643,7 @@ export function ChatWorkbench({
                         attachmentMetaById={attachmentMetaById}
                         onOpenFile={onOpenFile}
                         onOpenChanges={onOpenChanges}
-                        onFork={onFork}
+                        onFork={() => onFork(turnForkBoundarySeq(turn))}
                         onRetry={turn.uncertainTool || (turn.status === 'failed' && boundId)
                           ? undefined : handleRetryTurn}
                         onOpenModelsSettings={onOpenModelsSettings}

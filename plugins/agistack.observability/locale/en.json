@@ -3,5 +3,11 @@
     "title": "Observability & Audit",
     "description": "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
   },
-  "ui": {}
+  "ui": {
+    "title": "Observability, KV-Cache Telemetry & Agent-First Audit Ledger",
+    "kvCacheTitle": "KV-Cache Hit Rate",
+    "tokensTitle": "Token Consumption",
+    "sessionsTurnsTitle": "Sessions & Turns",
+    "auditTitle": "Agent-First Decision Audit Ledger"
+  }
 }

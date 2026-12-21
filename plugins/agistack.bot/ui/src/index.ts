@@ -1,4 +1,5 @@
 import { RecoveryProvider } from './recovery';
+import { en, zhCN } from './i18n';
 import type { ClientUiContributions } from '@agistack/plugin-ui-sdk';
 import BotWorkspace from './BotWorkspace';
 
@@ -10,5 +11,6 @@ export { RecoveryProvider };
 export const agistackUi = {
   sdkVersion: 1,
   ports: { version: 1, bindings: { RecoveryProvider } },
+  translations: { en, 'zh-CN': zhCN },
   views: { 'workspace': BotWorkspace },
 } satisfies ClientUiContributions;

@@ -6,6 +6,7 @@
 //! 5. Security, permissions, users, and tenants (`TenantUserStore` + `PermissionGrantTable`)
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use agistack_plugins::PluginManager;
@@ -125,6 +126,49 @@ impl HostWsRegistry {
     }
 }
 
+/// Zero-dependency broadcast shutdown signal backed by `tokio::sync::watch`.
+#[derive(Clone)]
+pub struct ShutdownSignal {
+    tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Default for ShutdownSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShutdownSignal {
+    pub fn new() -> Self {
+        let (tx, _) = tokio::sync::watch::channel(false);
+        Self { tx: Arc::new(tx) }
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.tx.subscribe()
+    }
+
+    pub async fn cancelled(&self) {
+        let mut rx = self.tx.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+}
+
 /// Pure Host Axum application state (zero business domain service fields).
 #[derive(Clone)]
 pub struct ApiState {
@@ -144,6 +188,10 @@ pub struct ApiState {
     pub jwt_secret: Vec<u8>,
     /// Allowed CORS origins (from profile config). Empty restricts to local loopback origins.
     pub cors_origins: Vec<String>,
+    /// Guards one-time registration of the Host `cloud_edge.device.changed` revocation subscriber.
+    pub(crate) device_revoke_hook_attached: Arc<AtomicBool>,
+    /// Process-wide graceful shutdown signal closed on SIGTERM/SIGINT so WS and SSE streams drain cleanly.
+    pub shutdown: ShutdownSignal,
 }
 
 fn ephemeral_csprng_secret() -> Vec<u8> {
@@ -173,21 +221,31 @@ impl ApiState {
         plugin_manager: Arc<PluginManager>,
         identity: Arc<TenantUserStore>,
     ) -> Self {
+        let profile = profile.into();
+        let network_policy =
+            Arc::new(crate::network_policy::HostNetworkPolicyManager::for_profile(&profile));
         Self {
-            profile: profile.into(),
+            profile,
             project_id: "default".into(),
             kernel,
             plugin_manager,
             identity,
             ws_registry: HostWsRegistry::new(),
             ws_tickets: WsTicketStore::new(),
-            network_policy: Arc::new(crate::network_policy::HostNetworkPolicyManager::new()),
+            network_policy,
             asset_tickets: Default::default(),
             ipc_secret: None,
             require_auth: false,
             jwt_secret: ephemeral_csprng_secret(),
             cors_origins: Vec::new(),
+            device_revoke_hook_attached: Arc::new(AtomicBool::new(false)),
+            shutdown: ShutdownSignal::new(),
         }
+    }
+
+    pub fn with_shutdown_token(mut self, shutdown: ShutdownSignal) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     pub fn with_ws_registry(mut self, ws_registry: HostWsRegistry) -> Self {
@@ -221,10 +279,13 @@ impl ApiState {
     }
 
     /// Recheck membership when accepting a credential or consuming a ticket.
-    /// API keys can delegate a role below the user's current role. Sessions
-    /// require a fresh login after a role change in either direction.
+    /// API keys and device tokens can delegate a role below the user's current role.
+    /// Sessions require a fresh login after a role change in either direction.
     pub(crate) fn has_current_membership(&self, principal: &PrincipalContext) -> bool {
-        if !matches!(principal.auth_method.as_str(), "jwt" | "api_key") {
+        if !matches!(
+            principal.auth_method.as_str(),
+            "jwt" | "api_key" | "device_token"
+        ) {
             return true;
         }
         let Ok(Some(current)) = self
@@ -236,7 +297,7 @@ impl ApiState {
         let Some(role) = TenantRole::parse(&principal.role) else {
             return false;
         };
-        if principal.auth_method == "api_key" {
+        if matches!(principal.auth_method.as_str(), "api_key" | "device_token") {
             role <= current
         } else {
             role == current
@@ -297,6 +358,20 @@ impl ApiState {
                         role: verified.role.as_str().into(),
                         permissions: Default::default(),
                         auth_method: "api_key".into(),
+                    });
+                }
+                if self.require_auth {
+                    return None;
+                }
+            } else if token.starts_with("as_dev_") {
+                if let Some(verified) = self.identity.verify_device_token(token) {
+                    return self.authenticated_member(PrincipalContext {
+                        tenant_id: verified.tenant_id,
+                        user_id: verified.user_id,
+                        email: String::new(),
+                        role: verified.role.as_str().into(),
+                        permissions: Default::default(),
+                        auth_method: "device_token".into(),
                     });
                 }
                 if self.require_auth {

@@ -95,7 +95,13 @@ impl CloudEdgeClient {
             binding.cloud_url,
             crate::CLOUD_EDGE_PLUGIN_ID
         );
-        let mut req = self.http.request(method, url).bearer_auth(&binding.token);
+        let (client, validated_url) = self
+            .prepare_http(&url, std::time::Duration::from_secs(30))
+            .await
+            .map_err(|_| 502u16)?;
+        let mut req = client
+            .request(method, validated_url)
+            .bearer_auth(&binding.token);
         if let Some(body) = body {
             req = req.json(&body);
         }

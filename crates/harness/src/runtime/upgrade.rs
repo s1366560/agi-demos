@@ -36,7 +36,7 @@ impl HarnessRuntime {
         self.event_bus
             .as_ref()
             .map(|bus| {
-                bus.enter_execution("agistack.agent-runtime")
+                bus.enter_execution(agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID)
                     .map(|e| AgentAdmission(e, None))
             })
             .transpose()
@@ -106,7 +106,7 @@ impl TurnUpgrade {
             let payload = serde_json::json!({"turn": turn, "step": step, "tail": tail, "state": state, "witness": witness});
             session.append(
                 Event::PluginCustom {
-                    plugin_id: "agistack.agent-runtime".into(),
+                    plugin_id: agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID.into(),
                     event_type: "upgrade.checkpoint.v1".into(),
                     payload,
                 },

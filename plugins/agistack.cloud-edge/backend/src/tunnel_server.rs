@@ -105,6 +105,7 @@ pub(crate) async fn handle_device_tunnel(
                 DeviceTunnelFrame::HeartbeatAck { ts_ms }
             }
             DeviceTunnelFrame::TaskAck { .. }
+            | DeviceTunnelFrame::TaskWireFrame { .. }
             | DeviceTunnelFrame::TaskPaused { .. }
             | DeviceTunnelFrame::TaskCompleted { .. }
             | DeviceTunnelFrame::TaskFailed { .. } => {
@@ -153,6 +154,8 @@ pub(crate) async fn handle_device_tunnel(
             }
         }
     }
+
+    let _ = timeout(Duration::from_secs(1), tx_sink.send_frame(WsFrame::Close)).await;
 
     if let Some(device_id) = registered {
         devices

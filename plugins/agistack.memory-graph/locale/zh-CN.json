@@ -3,5 +3,14 @@
     "title": "记忆与知识图谱",
     "description": "保存和检索记忆，浏览关联知识，从会话历史提炼记忆。"
   },
-  "ui": {}
+  "ui": {
+    "saveCardTitle": "保存记忆（混合向量 + FTS5）",
+    "distillActiveSession": "提炼当前会话",
+    "memoriesTitle": "记忆列表",
+    "graphTitle": "知识图谱",
+    "edgesLedgerTitle": "关系边台账",
+    "confirmDeleteTitle": "确认删除记忆？",
+    "confirmDeleteAction": "删除记忆",
+    "cancel": "取消"
+  }
 }

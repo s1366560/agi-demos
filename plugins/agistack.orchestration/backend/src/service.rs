@@ -147,6 +147,8 @@ pub struct BackgroundJobInfo {
     pub updated_at_ms: i64,
 }
 
+const MAX_JOBS: usize = 1024;
+
 #[derive(Default, Clone)]
 pub struct JobsService {
     jobs: Arc<RwLock<BTreeMap<String, BackgroundJobInfo>>>,
@@ -169,9 +171,32 @@ impl JobsService {
             updated_at_ms: now,
         };
         if let Ok(mut guard) = self.jobs.write() {
+            if guard.len() >= MAX_JOBS {
+                let mut terminal: Vec<(i64, String)> = guard
+                    .iter()
+                    .filter(|(_, j)| j.status != JobStatus::Running)
+                    .map(|(id, j)| (j.updated_at_ms, id.clone()))
+                    .collect();
+                terminal.sort_by_key(|(ts, _)| *ts);
+                let excess = guard.len().saturating_sub(MAX_JOBS - 1);
+                for (_, old_id) in terminal.into_iter().take(excess) {
+                    guard.remove(&old_id);
+                }
+            }
             guard.insert(info.job_id.clone(), info.clone());
         }
         info
+    }
+
+    pub fn list_all(&self) -> Vec<BackgroundJobInfo> {
+        self.jobs
+            .read()
+            .map(|g| {
+                let mut rows: Vec<BackgroundJobInfo> = g.values().cloned().collect();
+                rows.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+                rows
+            })
+            .unwrap_or_default()
     }
 
     pub fn settle_job(&self, job_id: &str, status: JobStatus, preview: impl Into<String>) -> bool {
@@ -265,9 +290,19 @@ impl ScheduleService {
         scope_id: &str,
         title: String,
         prompt: String,
-        spec: ScheduleSpec,
+        mut spec: ScheduleSpec,
     ) -> CoreResult<ManagedSchedule> {
         let now = Utc::now();
+        if let ScheduleSpec::RRule {
+            dtstart_utc,
+            dtstart_ms,
+            ..
+        } = &mut spec
+        {
+            if dtstart_utc.is_none() && dtstart_ms.is_none() {
+                *dtstart_ms = Some(now.timestamp_millis());
+            }
+        }
         let next = spec
             .next_fire_after(now)
             .map_err(|e| CoreError::Plan(format!("invalid schedule: {e}")))?

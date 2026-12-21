@@ -137,6 +137,16 @@ export const en = {
   'models.selector.configuredSection': 'Configured providers',
   'models.selector.manageModels': 'Manage models & keys',
   'models.selector.localEcho': 'Local Echo',
+  'models.selector.globalScope': 'Global model',
+  'models.selector.unconfirmed': 'Unconfirmed',
+  'models.selector.autoBrokerDesc': 'Automatic task-aware model routing',
+  'models.selector.switchFailed': 'Could not switch model. Check provider configuration.',
+  'models.selector.noProviders': 'No configured providers yet.',
+  'models.confirmDiscardTitle': 'Discard unsaved changes?',
+  'models.confirmRemoveTitle': 'Remove saved provider keys?',
+  'models.confirmEndpointTitle': 'Confirm credential destination',
+  'models.confirmAction': 'Confirm',
+  'models.discardAction': 'Discard',
 } as const;
 
 export type I18nKey = keyof typeof en;
@@ -280,4 +290,14 @@ export const zhCN: Record<I18nKey, string> = {
   'models.selector.configuredSection': '已配置的提供商',
   'models.selector.manageModels': '管理模型与密钥',
   'models.selector.localEcho': '本地回显',
+  'models.selector.globalScope': '全局模型',
+  'models.selector.unconfirmed': '未确认',
+  'models.selector.autoBrokerDesc': '按任务自动选择最合适的模型',
+  'models.selector.switchFailed': '切换模型失败，请检查提供商配置。',
+  'models.selector.noProviders': '尚未配置模型提供商。',
+  'models.confirmDiscardTitle': '放弃未保存的更改？',
+  'models.confirmRemoveTitle': '移除已保存的密钥？',
+  'models.confirmEndpointTitle': '确认密钥发送目标',
+  'models.confirmAction': '确认',
+  'models.discardAction': '放弃',
 };

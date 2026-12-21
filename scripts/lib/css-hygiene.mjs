@@ -332,6 +332,58 @@ function stripStrings(value) {
   return value.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
 }
 
+function extractTsxInlineStyleBlocks(src) {
+  const blocks = [];
+  const re = /\bstyle\s*=\s*\{\{/g;
+  let match;
+  while ((match = re.exec(src)) !== null) {
+    // Open brace of the object literal `{ ... }` inside `style={{ ... }}`
+    const objOpenIdx = match.index + match[0].length - 1;
+    let depth = 0;
+    let quote = null;
+    let i = objOpenIdx;
+    for (; i < src.length; i += 1) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 1;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '/') {
+        while (i < src.length && src[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        i += 2;
+        while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth === 0 && i > objOpenIdx) {
+      blocks.push({
+        startOffset: objOpenIdx,
+        text: src.slice(objOpenIdx, i + 1),
+      });
+      re.lastIndex = i + 1;
+    }
+  }
+  return blocks;
+}
+
 export function checkCssHygiene(repoRoot) {
   const webRoot = path.join(repoRoot, 'apps/web');
   const srcRoot = path.join(webRoot, 'src');
@@ -359,6 +411,9 @@ export function checkCssHygiene(repoRoot) {
   const cssFiles = allFiles.filter((f) => f.endsWith('.css')).sort();
   const moduleFiles = cssFiles.filter((f) => f.endsWith('.module.css'));
   const globalFiles = cssFiles.filter((f) => !f.endsWith('.module.css'));
+  const tsxFiles = allFiles
+    .filter((f) => f.endsWith('.tsx') && !isTestCodeFile(repoRoot, f))
+    .sort();
   const codeFiles = allFiles.filter((f) => /\.(tsx?|html)$/.test(f) && !isTestCodeFile(repoRoot, f));
   const indexHtml = path.join(webRoot, 'index.html');
   if (fs.existsSync(indexHtml)) codeFiles.push(indexHtml);
@@ -415,9 +470,33 @@ export function checkCssHygiene(repoRoot) {
     }
   }
 
+  // 3. TSX inline style={{ ... }} raw color & undefined var(--*) ban
+  const tsxRawColorRe =
+    /(?<!&)#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|(?<![A-Za-z0-9_-])(?:rgba?|hsla?)\s*\([^)]*\)/gi;
+
+  for (const file of tsxFiles) {
+    const rpath = relRepo(file);
+    const content = fs.readFileSync(file, 'utf8');
+    const blocks = extractTsxInlineStyleBlocks(content);
+    for (const block of blocks) {
+      // Mask data: URIs so embedded SVG data URLs are not treated as raw colors
+      const sanitized = block.text.replace(/data:image\/[^'"`)\s]+/gi, (m) => ' '.repeat(m.length));
+      for (const m of sanitized.matchAll(tsxRawColorRe)) {
+        const line = lineNumberAt(content, block.startOffset + (m.index ?? 0));
+        failures.push(`raw color in TSX inline style: ${rpath}:${line} (${m[0]})`);
+      }
+      for (const m of sanitized.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)) {
+        if (!definedVars.has(m[1])) {
+          const line = lineNumberAt(content, block.startOffset + (m.index ?? 0));
+          failures.push(`undefined CSS variable in TSX inline style: ${rpath}:${line} var(${m[1]})`);
+        }
+      }
+    }
+  }
+
   return {
     ok: failures.length === 0,
-    summary: `${cssFiles.length} CSS files (${globalFiles.length} global, ${moduleFiles.length} modules), ${definedVars.size} tokens`,
+    summary: `${cssFiles.length} CSS files (${globalFiles.length} global, ${moduleFiles.length} modules), ${tsxFiles.length} TSX files, ${definedVars.size} tokens`,
     failures,
   };
 }

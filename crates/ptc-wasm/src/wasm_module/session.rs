@@ -85,7 +85,12 @@ impl Mount {
         principal: PrincipalContext,
         request: &abi::PluginHttpRequest,
     ) -> PluginHttpResponse {
-        let Some(sid) = request.path_params.get("id") else {
+        let Some(sid) = request
+            .path_params
+            .get("id")
+            .or_else(|| request.path_params.get("session_id"))
+            .or_else(|| request.query.get("session_id"))
+        else {
             return PluginHttpResponse::error(400, "session required");
         };
         match self

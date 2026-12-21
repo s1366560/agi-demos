@@ -321,3 +321,161 @@ impl SubagentCoordinator {
         }
     }
 }
+
+impl HarnessRuntime {
+    /// Return live subagents merged with persisted child subagent lineage from
+    /// durable session headers and `SubagentCatalogAdded` events so lineage survives restarts.
+    pub async fn list_subagents_for_tenant_durable(
+        &self,
+        session_id: &str,
+        expected_tenant: Option<&str>,
+    ) -> Vec<SubagentRecordSummary> {
+        let mut out = self
+            .subagents
+            .list_for_session_for_tenant(session_id, expected_tenant);
+        let mut seen: std::collections::BTreeSet<String> =
+            out.iter().map(|r| r.child_session_id.clone()).collect();
+        let norm_expected = expected_tenant.map(normalize_tenant_id);
+
+        if let Ok(headers) = self.persistence.list_session_headers().await {
+            for hdr in headers {
+                if hdr.parent_session_id.as_deref() != Some(session_id) {
+                    continue;
+                }
+                if let Some(exp) = norm_expected.as_deref() {
+                    if normalize_tenant_id(&hdr.tenant_id) != exp {
+                        continue;
+                    }
+                }
+                if !seen.insert(hdr.session_id.clone()) {
+                    continue;
+                }
+                let label = hdr.title.clone().unwrap_or_else(|| hdr.session_id.clone());
+                out.push(SubagentRecordSummary {
+                    path: format!("lead/{}", hdr.session_id),
+                    child_session_id: hdr.session_id,
+                    parent_path: "lead".to_string(),
+                    parent_session_id: session_id.to_string(),
+                    label,
+                    mode: SubagentMode::Spawn,
+                    status: SubagentStatus::Settled,
+                    depth: 1,
+                    inherited_event_count: 0,
+                    preset_id: None,
+                    external_backend: None,
+                    summary: None,
+                    stop_reason: None,
+                });
+            }
+        }
+
+        if let Ok(session) = self.load_session(session_id).await {
+            for ev in session.iter_events() {
+                if let agistack_core::agent::session::SessionEventPayload::SubagentCatalogAdded {
+                    entry,
+                } = &ev.payload
+                {
+                    if entry.parent_session_id != session_id
+                        || !seen.insert(entry.child_session_id.clone())
+                    {
+                        continue;
+                    }
+                    let mode = match entry.mode.as_str() {
+                        "external" => SubagentMode::External,
+                        "fork" => SubagentMode::Fork,
+                        _ => SubagentMode::Spawn,
+                    };
+                    out.push(SubagentRecordSummary {
+                        path: format!("lead/{}", entry.name),
+                        child_session_id: entry.child_session_id.clone(),
+                        parent_path: "lead".to_string(),
+                        parent_session_id: entry.parent_session_id.clone(),
+                        label: entry.label.clone(),
+                        mode,
+                        status: SubagentStatus::Settled,
+                        depth: 1,
+                        inherited_event_count: 0,
+                        preset_id: None,
+                        external_backend: None,
+                        summary: None,
+                        stop_reason: None,
+                    });
+                }
+            }
+        }
+
+        out
+    }
+
+    pub async fn wait_subagent(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<SubagentSettledEvent> {
+        self.wait_subagent_for_tenant(caller_session_id, target, cancel, None)
+            .await
+    }
+
+    pub async fn wait_subagent_for_tenant(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        cancel: Option<&LoopCancellation>,
+        expected_tenant: Option<&str>,
+    ) -> CoreResult<SubagentSettledEvent> {
+        let active_cancel = if cancel.is_none() {
+            match expected_tenant {
+                Some(exp) => {
+                    self.active_cancel_token_for_tenant(caller_session_id, exp)
+                        .await
+                }
+                None => self.active_cancel_token(caller_session_id).await,
+            }
+        } else {
+            None
+        };
+        let token = cancel.or(active_cancel.as_ref());
+        let result = self
+            .subagents
+            .wait_subagent_for_tenant(caller_session_id, target, token, expected_tenant)
+            .await;
+        if matches!(result, Err(CoreError::Plan(_)))
+            && !token.is_some_and(LoopCancellation::is_cancelled)
+        {
+            if let Some(receipt) = self
+                .stored_child_receipt(caller_session_id, target, expected_tenant)
+                .await?
+            {
+                return Ok(receipt);
+            }
+        }
+        result
+    }
+
+    pub async fn cancel_subagent(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+    ) -> CoreResult<Vec<String>> {
+        self.cancel_subagent_for_tenant(caller_session_id, target, None)
+            .await
+    }
+
+    pub async fn cancel_subagent_for_tenant(
+        &self,
+        caller_session_id: &str,
+        target: &str,
+        expected_tenant: Option<&str>,
+    ) -> CoreResult<Vec<String>> {
+        if let Some(id) = self
+            .end_paused_subagent(caller_session_id, target, expected_tenant)
+            .await?
+        {
+            return Ok(vec![id]);
+        }
+        self.subagents
+            .cancel_subagent_for_tenant(self, caller_session_id, target, expected_tenant)
+            .await
+    }
+}

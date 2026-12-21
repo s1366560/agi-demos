@@ -266,36 +266,80 @@ impl WebSocketMcpClient {
 
         let (mut write, mut read) = ws_stream.split();
         let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+        let (pong_tx, mut pong_rx) = mpsc::channel::<Vec<u8>>(8);
         let pending = Pending::default();
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let counter = Arc::new(AtomicU64::new(0));
+        let missed_pongs = Arc::new(std::sync::atomic::AtomicU8::new(0));
 
         let writer_pending = pending.clone();
+        let writer_missed = Arc::clone(&missed_pongs);
         tokio::spawn(async move {
-            while let Some(text) = out_rx.recv().await {
-                if write.send(Message::Text(text)).await.is_err() {
-                    writer_pending.close();
-                    break;
+            let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+            ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Consume immediate initial tick.
+            ping_interval.tick().await;
+            loop {
+                tokio::select! {
+                    maybe_text = out_rx.recv() => {
+                        let Some(text) = maybe_text else {
+                            break;
+                        };
+                        if write.send(Message::Text(text)).await.is_err() {
+                            writer_pending.close();
+                            break;
+                        }
+                    }
+                    maybe_pong = pong_rx.recv() => {
+                        if let Some(payload) = maybe_pong {
+                            if write.send(Message::Pong(payload)).await.is_err() {
+                                writer_pending.close();
+                                break;
+                            }
+                        }
+                    }
+                    _ = ping_interval.tick() => {
+                        let missed = writer_missed.fetch_add(1, Ordering::AcqRel);
+                        if missed >= 2 {
+                            let _ = write.send(Message::Close(None)).await;
+                            writer_pending.close();
+                            break;
+                        }
+                        if write.send(Message::Ping(Vec::new())).await.is_err() {
+                            writer_pending.close();
+                            break;
+                        }
+                    }
                 }
             }
         });
 
         let read_pending = pending.clone();
+        let read_missed = Arc::clone(&missed_pongs);
         tokio::spawn(async move {
             while let Some(Ok(msg)) = read.next().await {
-                let Message::Text(text) = msg else {
-                    continue;
-                };
-                let Ok(val) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                if let Some(id) = val.get("id").and_then(Value::as_i64) {
-                    read_pending.resolve(id, parse_rpc_result(&val));
-                } else if val.get("method").and_then(Value::as_str)
-                    == Some("notifications/tools/list_changed")
-                {
-                    let next = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                    let _ = changed_tx.send(next);
+                read_missed.store(0, Ordering::Release);
+                match msg {
+                    Message::Ping(payload) => {
+                        let _ = pong_tx.try_send(payload);
+                        continue;
+                    }
+                    Message::Pong(_) => continue,
+                    Message::Close(_) => break,
+                    Message::Text(text) => {
+                        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        if let Some(id) = val.get("id").and_then(Value::as_i64) {
+                            read_pending.resolve(id, parse_rpc_result(&val));
+                        } else if val.get("method").and_then(Value::as_str)
+                            == Some("notifications/tools/list_changed")
+                        {
+                            let next = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            let _ = changed_tx.send(next);
+                        }
+                    }
+                    _ => continue,
                 }
             }
             read_pending.close();

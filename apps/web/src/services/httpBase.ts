@@ -3,11 +3,14 @@ import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { FailureInfo } from '@/generated/FailureInfo';
 import type { ClientWireCommand } from '@/generated/ClientWireCommand';
 import type { ServerWireFrame } from '@/generated/ServerWireFrame';
-import type { TerminalClientFrame } from '@/generated/TerminalClientFrame';
-import type { TerminalServerFrame } from '@/generated/TerminalServerFrame';
 import type { WsTicketResponse } from '@/generated/WsTicketResponse';
 
 export const API_BASE = '/api/v1';
+
+export function jitterBackoffMs(baseMs: number, maxMs = 30_000): number {
+  const jittered = Math.round(baseMs * (0.8 + Math.random() * 0.4));
+  return Math.min(maxMs, Math.max(1, jittered));
+}
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -69,6 +72,9 @@ export function bindHostPrincipal(principal: PrincipalDto): void {
 }
 export function verifiedPrincipal(): PrincipalDto | undefined {
   return identityUnverified ? undefined : currentPrincipal;
+}
+export function isHostIdentityUnverified(): boolean {
+  return identityUnverified;
 }
 
 function verifyIdentity(): void {
@@ -457,11 +463,15 @@ export function pluginFetchWithHeaders<T>(
   return requestJsonWithHeaders<T>(url, sanitizePluginInit(init));
 }
 
+const WS_HALF_OPEN_STALE_MS = 65_000;
+
 export class AgiStackWsClient {
   private ws: WebSocket | null = null;
   private closed = false;
   private authHalted = false;
   private loggedOut = false;
+  private connecting = false;
+  private lastActivityMs = 0;
   private lastToken: string | null = null;
   private authUnsub: (() => void) | null = null;
   private connectSeq = 0;
@@ -479,11 +489,45 @@ export class AgiStackWsClient {
     this.onStatus = onStatus;
   }
 
-  private readonly wake = () => { if (this.reconnectTimer) this.startConnection(); };
+  private readonly checkConnectionHealth = () => {
+    if (this.closed || this.authHalted || this.loggedOut) return;
+    if (this.reconnectTimer) {
+      this.reconnectDelayMs = 500;
+      this.startConnection();
+      return;
+    }
+    if (
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN &&
+      this.lastActivityMs > 0 &&
+      Date.now() - this.lastActivityMs > WS_HALF_OPEN_STALE_MS
+    ) {
+      this.reconnectDelayMs = 500;
+      this.onStatus(false);
+      this.startConnection();
+      return;
+    }
+    if (!this.ws && !this.connecting) {
+      this.reconnectDelayMs = 500;
+      this.startConnection();
+    }
+  };
+
+  private readonly handleVisibility = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this.checkConnectionHealth();
+  };
+
   private readonly restored = () => this.resetAuth();
+
   connect(): void {
-    window.addEventListener('online',this.wake);
-    window.addEventListener('agistack:identity-ok',this.restored);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.checkConnectionHealth);
+      window.addEventListener('agistack:identity-ok', this.restored);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibility);
+    }
     this.closed = false;
     this.authHalted = false;
     this.loggedOut = false;
@@ -524,6 +568,8 @@ export class AgiStackWsClient {
 
   private teardownSocket(): void {
     this.connectSeq += 1;
+    this.connecting = false;
+    this.lastActivityMs = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -540,15 +586,18 @@ export class AgiStackWsClient {
       this.reconnectTimer = null;
     }
     const seq = ++this.connectSeq;
+    this.lastActivityMs = 0;
     const prev = this.ws;
     this.ws = null;
     prev?.close();
 
     const activeToken = authToken?.trim();
     if (!activeToken) {
+      this.connecting = false;
       this.openSocket(seq, null);
       return;
     }
+    this.connecting = true;
     void this.connectWithTicket(seq);
   }
 
@@ -556,9 +605,11 @@ export class AgiStackWsClient {
     try {
       const { ticket } = await requestWsTicket();
       if (this.closed || seq !== this.connectSeq) return;
+      this.connecting = false;
       this.openSocket(seq, ticket);
     } catch (err) {
       if (this.closed || seq !== this.connectSeq) return;
+      this.connecting = false;
       this.onStatus(false);
       if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
         this.authHalted = true;
@@ -577,6 +628,7 @@ export class AgiStackWsClient {
 
     ws.onopen = () => {
       if (this.ws !== ws || seq !== this.connectSeq) return;
+      this.lastActivityMs = Date.now();
       this.reconnectDelayMs = 500;
       this.onStatus(true);
       while (this.pending.length > 0) {
@@ -587,6 +639,7 @@ export class AgiStackWsClient {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws || seq !== this.connectSeq) return;
+      this.lastActivityMs = Date.now();
       if (typeof ev.data !== 'string') return;
       try {
         const parsed = JSON.parse(ev.data) as ServerWireFrame;
@@ -598,6 +651,7 @@ export class AgiStackWsClient {
 
     ws.onclose = () => {
       if (this.ws !== ws || seq !== this.connectSeq) return;
+      this.lastActivityMs = 0;
       this.onStatus(false);
       this.ws = null;
       if (!this.closed && !this.authHalted && !this.loggedOut) {
@@ -616,13 +670,14 @@ export class AgiStackWsClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
+    const delay = jitterBackoffMs(this.reconnectDelayMs, 30_000);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 30_000);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.closed && !this.authHalted && !this.loggedOut) {
         this.startConnection();
       }
-    }, this.reconnectDelayMs);
-    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 30_000);
+    }, delay);
   }
 
   send(command: ClientWireCommand): boolean {
@@ -636,8 +691,13 @@ export class AgiStackWsClient {
   }
 
   close(): void {
-    window.removeEventListener('online',this.wake);
-    window.removeEventListener('agistack:identity-ok',this.restored);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.checkConnectionHealth);
+      window.removeEventListener('agistack:identity-ok', this.restored);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibility);
+    }
     this.pending.length = 0;
     this.closed = true;
     this.authHalted = false;
@@ -650,101 +710,5 @@ export class AgiStackWsClient {
   }
 }
 
-export class AgiStackTerminalWsClient {
-  private unsubscribe?: () => void;
-  private ws: WebSocket | null = null;
-  private closed = false;
-  private connectSeq = 0;
-  private readonly terminalId: string;
-  private readonly onFrame: (frame: TerminalServerFrame) => void;
-  private readonly onStatus: (connected: boolean) => void;
-
-  constructor(
-    terminalId: string,
-    onFrame: (frame: TerminalServerFrame) => void,
-    onStatus: (connected: boolean) => void,
-    private readonly scopedWsUrl?: (path: string) => string,
-    private readonly sessionId?: string | null,
-  ) {
-    this.terminalId = terminalId;
-    this.onFrame = onFrame;
-    this.onStatus = onStatus;
-  }
-
-  connect(): void {
-    this.unsubscribe ??= onHostAuthTokenChange(() => {
-      this.close();
-      this.onStatus(false);
-    });
-    this.closed = false;
-    const seq = ++this.connectSeq;
-    const prev = this.ws;
-    this.ws = null;
-    prev?.close();
-
-    const activeToken = authToken?.trim();
-    if (!activeToken) {
-      this.openSocket(seq, null);
-      return;
-    }
-    void this.connectWithTicket(seq);
-  }
-
-  private async connectWithTicket(seq: number): Promise<void> {
-    try {
-      const { ticket } = await requestWsTicket();
-      if (this.closed || seq !== this.connectSeq) return;
-      this.openSocket(seq, ticket);
-    } catch {
-      if (this.closed || seq !== this.connectSeq) return;
-      this.onStatus(false);
-    }
-  }
-
-  private openSocket(seq: number, ticket: string | null): void {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const path = `/terminals/${encodeURIComponent(this.terminalId)}`;
-    const wsPath = this.scopedWsUrl?.(path) ?? pluginWsUrl(PLUGIN_IDS.DEV_WORKSPACE, path);
-    const url = new URL(`${proto}//${window.location.host}${wsPath}`);
-    if (this.sessionId != null) url.searchParams.set('session_id', this.sessionId);
-    if (ticket) url.searchParams.set('ticket', ticket);
-    const ws = new WebSocket(url.href);
-    this.ws = ws;
-    ws.onopen = () => {
-      if (this.ws !== ws || seq !== this.connectSeq) return;
-      this.onStatus(true);
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws || seq !== this.connectSeq) return;
-      this.ws = null;
-      this.onStatus(false);
-    };
-    ws.onmessage = (ev) => {
-      if (this.ws !== ws || seq !== this.connectSeq) return;
-      if (typeof ev.data !== 'string') return;
-      try {
-        const parsed = JSON.parse(ev.data) as TerminalServerFrame;
-        this.onFrame(parsed);
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-  }
-
-  send(frame: TerminalClientFrame): void {
-    if (identityUnverified) return;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(frame));
-    }
-  }
-
-  close(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    this.closed = true;
-    this.connectSeq += 1;
-    const prev = this.ws;
-    this.ws = null;
-    prev?.close();
-  }
-}
+export { AgiStackTerminalWsClient } from './terminalWsClient';
+export type { TerminalWsState } from './terminalWsClient';

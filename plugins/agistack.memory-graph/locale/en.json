@@ -3,5 +3,14 @@
     "title": "Memory & Knowledge Graph",
     "description": "Save and search memories, explore related knowledge and distill session history."
   },
-  "ui": {}
+  "ui": {
+    "saveCardTitle": "Save Memory (Hybrid Vector + FTS5)",
+    "distillActiveSession": "Distill Active Session",
+    "memoriesTitle": "Memories",
+    "graphTitle": "Knowledge Graph",
+    "edgesLedgerTitle": "Relation Edges Ledger",
+    "confirmDeleteTitle": "Delete memory?",
+    "confirmDeleteAction": "Delete Memory",
+    "cancel": "Cancel"
+  }
 }

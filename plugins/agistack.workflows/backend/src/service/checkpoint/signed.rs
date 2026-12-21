@@ -325,6 +325,9 @@ impl WorkflowService {
                 if current.status != WAIT || current.steps[gate].status != WAIT {
                     return Err(stale());
                 }
+                if is_approval_gate_expired(&current.steps[gate], Utc::now().timestamp_millis()) {
+                    return Err(CoreError::Plan("approval gate expired".into()));
+                }
                 let def = resolve(cp, executor).await?;
                 if digest(&def)? != cp.resolved_digest {
                     return Err(stale());

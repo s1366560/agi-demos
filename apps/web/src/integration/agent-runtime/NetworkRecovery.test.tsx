@@ -150,16 +150,19 @@ describe('Agent network failure recovery', () => {
       type: 'tool_call',
       data: { turn: 1, step: 1, call_id: 't', name: 'write', raw_arguments: '{}' },
     });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     const onRetry = vi.fn();
     const [turn] = assembleTimeline([start, input, tool, attempt, end]);
     render(<TimelineTurnView turn={turn} isLatestTurn onRetry={onRetry} />);
     const retry = screen.getByRole('button', { name: 'Retry' });
     fireEvent.click(retry);
+    const firstDialog = screen.getByRole('dialog');
+    fireEvent.click(Array.from(firstDialog.querySelectorAll('button'))[0]);
     expect(onRetry).not.toHaveBeenCalled();
     fireEvent.click(retry);
+    const secondDialog = screen.getByRole('dialog');
+    const buttons = Array.from(secondDialog.querySelectorAll('button'));
+    fireEvent.click(buttons[buttons.length - 1]);
     expect(screen.queryByText('Failed')).not.toBeInTheDocument();
-    expect(confirm).toHaveBeenCalledTimes(2);
     expect(onRetry).toHaveBeenCalledOnce();
   });
 

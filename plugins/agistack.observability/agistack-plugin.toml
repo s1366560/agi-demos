@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.observability"
 name = "Observability & Audit"
-version = "0.3.3"
+version = "0.3.4"
 description = "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
 category = "observability"
 keywords = ["observability", "telemetry", "audit", "tokens"]
@@ -46,7 +46,7 @@ id = "observability"
 title = "Observability"
 description = "Token usage, prompt-cache hit rates, and supervisor decision audit"
 icon = "activity"
-nav_group = "workspace"
+nav_group = "insights"
 order = 70
 chrome = "standard"
 renderer = "client_module"

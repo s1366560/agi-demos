@@ -1,8 +1,10 @@
 use super::*;
 use agistack_runtime::ScopedSecretPort;
+use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Default)]
 struct Vault {
@@ -32,9 +34,8 @@ async fn setup() -> (HostKernel, Arc<CloudEdgeClient>, TcpListener) {
         .mount_plugin(probe.clone(), None, None)
         .await
         .unwrap();
-    let mut client =
-        CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
-    client.http = CloudEdgeClient::http_builder().no_proxy().build().unwrap();
+    let client = CloudEdgeClient::new(probe.0.get().unwrap().clone(), "desktop".into()).unwrap();
+    client.set_test_net_policy(Some(test_loopback_policy()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     (kernel, Arc::new(client), listener)
 }
@@ -226,6 +227,10 @@ async fn missing_heartbeat_ack_reconnects_even_if_peer_sends_unrelated_frames() 
         tenant_id: Some("tenant".into()),
         user_id: "alice".into(),
         owner: ("default".into(), "local-owner".into()),
+        owner_role: "owner".into(),
+        owner_permissions: Default::default(),
+        device_token_key_id: None,
+        auth_required: false,
     };
     *client.binding.write().unwrap() = Some(binding.clone());
     client.connection.lock().await.task = Some(tokio::spawn(

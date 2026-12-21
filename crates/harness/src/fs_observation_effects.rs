@@ -43,9 +43,10 @@ impl FsObservationPolicy {
 #[async_trait]
 impl EffectAuthority for FsObservationPolicy {
     fn capture(&self, provider: &str, call: &ToolCallSpec) -> Option<&dyn EffectCapture> {
+        let provider_id = provider.split('@').next().unwrap_or("");
         if !cfg!(unix)
             || !matches!(call.name.as_str(), "write" | "edit" | "patch")
-            || provider.split('@').next() != Some("agistack.tools-workspace")
+            || !self.is_workspace_tools_provider(provider_id)
         {
             return None;
         }

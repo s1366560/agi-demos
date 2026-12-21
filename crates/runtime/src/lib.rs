@@ -61,7 +61,10 @@ pub use manifest::{
     PluginUiViewSpec, RouteAuthMode, RouteResponseMode, SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
     PLUGIN_SCHEMA_VERSION_V2_1,
 };
-pub use plugin::{FiberInfo, FiberState, PluginMetadata, PluginRegistry};
+pub use plugin::{
+    dependency_version_satisfies, CapabilityRegistry, FiberInfo, FiberState, PluginMetadata,
+    PluginRegistry,
+};
 pub use routes::{
     format_sse_frame, HostRouteRegistry, MatchedRoute, PluginBodyStream, PluginHttpBody,
     PluginHttpRequest, PluginHttpResponse, PluginRouteHandler, RegisteredRouteInfo,

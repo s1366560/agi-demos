@@ -8,6 +8,7 @@ import type { AgentToolReviewRequest } from '@agistack/plugin-contracts/generate
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useI18n } from '@agistack/plugin-ui-sdk';
+import { translateLocal } from './locale';
 import { useReviewFocus } from './timeline/reviewFocus';
 import type { TimelineToolItem } from './timeline/timelineExtractors';
 import { pending, receiptPath } from './ReviewInbox';
@@ -58,16 +59,18 @@ function ReviewRow({review, tool, busy, revision, sessionId, multiple, submit}: 
   multiple: boolean;
   submit: (body: AgentToolReviewRequest) => Promise<boolean>;
 }) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
+  const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   const focus = useReviewFocus();
   const [outcome, setOutcome] = useState<AgentToolOutcome | ''>('');
   const [text, setText] = useState('');
   const submission = useRef<AgentToolReviewRequest | undefined>(undefined);
   const labels: Record<AgentToolOutcome, string> = {
-    verified: zh ? '已执行，结果符合要求' : 'Executed as expected',
-    unsatisfactory: zh ? '已执行，结果不符合要求' : 'Executed with unexpected results',
-    not_executed: zh ? '已确认没有执行' : 'Confirmed not executed',
-    uncertain: zh ? '仍然无法确认' : 'Still uncertain',
+    verified: tr('toolReview.outcome.verified'),
+    unsatisfactory: tr('toolReview.outcome.unsatisfactory'),
+    not_executed: tr('toolReview.outcome.not_executed'),
+    uncertain: tr('toolReview.outcome.uncertain'),
   };
   async function save(action: AgentToolReviewRequest['action']) {
     if (busy || !pending(review)) return;
@@ -100,23 +103,23 @@ function ReviewRow({review, tool, busy, revision, sessionId, multiple, submit}: 
     <legend>{title}</legend>
     {tool && <button type="button" className="btn ghost sm" onClick={() => focus?.reveal(tool)}>
       {zh ? '查看执行记录' : 'View execution'}</button>}
-    {review.outcome && <p role="status">{zh ? '已记录核实依据' : 'Evidence saved'} · {labels[review.outcome]}</p>}
+    {review.outcome && <p role="status">{tr('toolReview.evidenceSaved')} · {labels[review.outcome]}</p>}
     {review.tracking_stopped && <p role="status">{zh ? '已停止跟进，原执行结果仍未知。'
       : 'Tracking stopped. The original outcome remains unknown.'}</p>}
     {pending(review) && <>
-      <select className="text-input" value={outcome} aria-label={zh ? '核实结论' : 'Outcome'}
+      <select className="text-input" value={outcome} aria-label={tr('toolReview.outcomeLabel')}
         onChange={e => setOutcome(e.target.value as AgentToolOutcome | '')}>
-        <option value="">{zh ? '请选择核实结论' : 'Choose an outcome'}</option>
+        <option value="">{tr('toolReview.chooseOutcome')}</option>
         {Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
       <textarea className="text-input" maxLength={2000} value={text}
-        aria-label={zh ? '核实依据' : 'Evidence'} onChange={e => setText(e.target.value)}
-        placeholder={zh ? '填写核实依据，请勿包含密钥' : 'Enter evidence without credentials'} />
+        aria-label={tr('toolReview.evidenceLabel')} onChange={e => setText(e.target.value)}
+        placeholder={tr('toolReview.evidencePlaceholder')} />
       <div className="turn-error-actions">
         <button className="btn sm" type="button" disabled={!outcome || !text.trim()}
-          onClick={() => void save('review_evidence')}>{zh ? '提交核实' : 'Save review'}</button>
+          onClick={() => void save('review_evidence')}>{tr('toolReview.saveReview')}</button>
         <button className="btn ghost sm" type="button" onClick={() => void save('stop_tracking')}>
-          {zh ? '停止跟进' : 'Stop tracking'}</button>
+          {tr('toolReview.stopTracking')}</button>
       </div>
     </>}
   </fieldset>;
@@ -128,9 +131,11 @@ export function ToolReview(props: Props) {
 }
 
 function OperationReview({sessionId, operationId, routes, receipt: external, onReceipt}: Props) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
+  const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   const focus = useReviewFocus();
-  const tools = focus?.tools.filter(t => t.reviewOperationId === operationId);
+  const tools = focus?.tools.filter(item => item.reviewOperationId === operationId);
   const target = focus?.selected?.reviewOperationId === operationId ? focus.token : undefined;
   const [local, setLocal] = useState<OperationReceipt>();
   const [expanded, setExpanded] = useState(false);
@@ -179,7 +184,7 @@ function OperationReview({sessionId, operationId, routes, receipt: external, onR
     if (!receipt) void update();
   }, [target]);
 
-  const label = !rows.length || count ? (zh ? '核实执行结果' : 'Review evidence')
+  const label = !rows.length || count ? tr('toolReview.reviewEvidence')
     : !expanded && rows.every(r => r.review.tracking_stopped) ? (zh ? '已停止跟进' : 'Tracking stopped')
     : zh ? '查看核实记录' : 'Reviewed';
   const mismatch = !!receipt && (!rows.length || (tools && tools.length !== rows.length));

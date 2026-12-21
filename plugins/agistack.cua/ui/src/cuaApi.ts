@@ -85,3 +85,10 @@ export function retryApplicationApproval(
   const body: CuaApplicationIdRequest = { id };
   return postJson<{ cleared: boolean; id: string }>(sdk, '/access/retry-approval', body);
 }
+
+export function resetCuaSession(
+  sdk: PluginUiSdk,
+  sessionId?: string | null,
+): Promise<{ reset?: boolean }> {
+  return postJson<{ reset?: boolean }>(sdk, '/reset', sessionId ? { session_id: sessionId } : {});
+}

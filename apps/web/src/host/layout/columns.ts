@@ -20,6 +20,7 @@ export interface LayoutComputeInput {
 export interface ComputedLayoutColumns {
   leftTrack: number;
   leftDrawer: boolean;
+  leftAutoCollapsed: boolean;
   rightTrack: number;
   rightAutoFullscreen: boolean;
   centerMin: number;
@@ -45,17 +46,20 @@ export function needsPanelOverlay(width: number, leftOpen: boolean, leftWidth: n
  * Pure 3-column layout solver inspired by `deepseek-harness/packages/client/ui-layout`.
  *
  * Guarantees `CENTER_MIN` (400px) whenever the right sidebar is docked side-by-side,
- * switches left sidebar to overlay drawer below 768px, and auto-promotes the right
- * sidebar to fullscreen on narrow viewports.
+ * auto-collapses the left sidebar below `SIDEBAR_AUTO_COLLAPSE` (1024px) when the
+ * right sidebar is expanded, switches left sidebar to overlay drawer below 768px,
+ * and auto-promotes the right sidebar to fullscreen on narrow viewports.
  */
 export function computeLayoutColumns(input: LayoutComputeInput): ComputedLayoutColumns {
   const vw = Math.max(320, input.viewportWidth);
   const leftDrawer = vw < SIDEBAR_DRAWER_BREAKPOINT;
+  const leftAutoCollapsed = !leftDrawer && vw < SIDEBAR_AUTO_COLLAPSE && input.rightOpen;
+  const effectiveLeftOpen = input.leftOpen && !leftAutoCollapsed;
 
-  const leftTrack = !input.leftOpen || leftDrawer ? 0 : clampLeftWidth(input.leftPreferredWidth);
+  const leftTrack = !effectiveLeftOpen || leftDrawer ? 0 : clampLeftWidth(input.leftPreferredWidth);
 
   const availableForRight = vw - leftTrack - CENTER_MIN;
-  const rightAutoFullscreen = needsPanelOverlay(vw, input.leftOpen, input.leftPreferredWidth);
+  const rightAutoFullscreen = needsPanelOverlay(vw, effectiveLeftOpen, input.leftPreferredWidth);
 
   let rightTrack = 0;
   if (input.rightOpen && !rightAutoFullscreen && !input.rightFullscreen) {
@@ -72,6 +76,7 @@ export function computeLayoutColumns(input: LayoutComputeInput): ComputedLayoutC
   return {
     leftTrack,
     leftDrawer,
+    leftAutoCollapsed,
     rightTrack,
     rightAutoFullscreen,
     centerMin,

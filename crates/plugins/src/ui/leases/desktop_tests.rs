@@ -171,6 +171,7 @@ async fn cleanup_matches_only_exact_renderer_scopes_and_the_local_ipc_owner() {
         entry: "ui/main.mjs".into(),
         generation: Uuid::new_v4().to_string(),
         expires_at_ms: now_ms().unwrap() + TTL_MS,
+        last_active_at_ms: 0,
         pins: BTreeMap::new(),
         configs: BTreeMap::new(),
     };

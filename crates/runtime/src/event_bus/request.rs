@@ -612,7 +612,7 @@ impl HostEventBus {
             .await
     }
 
-    pub(crate) fn handler_owner(&self, scope: &ScopePath, topic: &str) -> Option<String> {
+    pub fn handler_owner(&self, scope: &ScopePath, topic: &str) -> Option<String> {
         scope.validate().ok()?;
         let g = self.inner.read().ok()?;
         self.execution_view(&g)

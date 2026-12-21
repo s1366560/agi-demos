@@ -68,6 +68,12 @@ pub struct HarnessConfig {
     pub default_workspace_root: Option<std::path::PathBuf>,
     pub session_lease_ttl_ms: i64,
     pub auto_wakeup_on_subagent_settle: bool,
+    pub max_turn_tokens: u64,
+    pub max_turn_cost_micro_usd: u64,
+    pub max_turn_wall_ms: u64,
+    pub approval_ttl_ms: u64,
+    pub approval_inline_park_timeout_ms: Option<u64>,
+    pub subagent_wall_timeout_ms: u64,
 }
 
 impl Default for HarnessConfig {
@@ -110,6 +116,12 @@ impl Default for HarnessConfig {
             default_workspace_root: None,
             session_lease_ttl_ms: 30_000,
             auto_wakeup_on_subagent_settle: false,
+            max_turn_tokens: 0,
+            max_turn_cost_micro_usd: 0,
+            max_turn_wall_ms: 0,
+            approval_ttl_ms: 24 * 60 * 60 * 1_000,
+            approval_inline_park_timeout_ms: None,
+            subagent_wall_timeout_ms: 0,
         }
     }
 }

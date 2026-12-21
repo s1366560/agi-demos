@@ -1,6 +1,6 @@
 {
   "name": "@agistack/agent-runtime-ui",
-  "version": "0.2.0",
+  "version": "0.3.10",
   "private": true,
   "type": "module",
   "exports": {

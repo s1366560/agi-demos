@@ -30,6 +30,7 @@ it('keeps an uncertain revert in its panel until a new review and never resubmit
   const page = render(tab(true));
   const revert = await screen.findByRole('button',{name:'rightbar.changes.revert'});
   fireEvent.click(revert);
+  fireEvent.click((await screen.findByRole('dialog')).querySelector('button.danger') as HTMLButtonElement);
   expect(await screen.findByRole('alert')).toHaveTextContent('Revert unconfirmed');
   expect(revert).toBeDisabled();
   expect(issue().inline).toBe(true);
@@ -53,6 +54,7 @@ it('does not treat a failed revert as success or carry it to another session', a
   </DeliverablesProvider>;
   const mounted = render(page(true));
   fireEvent.click(await screen.findByRole('button',{name:'Revert'}));
+  fireEvent.click((await screen.findByRole('dialog')).querySelector('button.danger') as HTMLButtonElement);
   const warning = await screen.findByRole('alert');
   expect(warning).not.toHaveTextContent('private diagnostic');
   expect(warning).not.toHaveClass('ok');

@@ -166,7 +166,7 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                     let serial = serial.clone();
                     let api = api.clone();
                     async move {
-                        let _lock = serial.lock().await;
+                        let _lock = serial.write().await;
                         if !api.is_current() {
                             return PluginHttpResponse::error(409, "workspace replaced");
                         }
@@ -235,7 +235,7 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                     let state = state.clone();
                     let serial = serial.clone();
                     async move {
-                        let _lock = serial.lock().await;
+                        let _lock = serial.read().await;
                         let options = req.query_param("view") == Some("options");
                         let revision = req.query_param("revision").map(|v| v.parse().unwrap_or(0));
                         let root = match git_root(
@@ -288,7 +288,7 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                             Ok(v) => v,
                             Err(e) => return PluginHttpResponse::error(400, e),
                         };
-                        let _lock = serial.lock().await;
+                        let _lock = serial.write().await;
                         if !api.is_current() {
                             return PluginHttpResponse::error(409, "workspace replaced");
                         }
@@ -340,7 +340,7 @@ impl<P: DesktopPort> DevWorkspacePlugin<P> {
                         if path.is_empty() {
                             return PluginHttpResponse::error(400, "missing path query param");
                         }
-                        let _lock = serial.lock().await;
+                        let _lock = serial.write().await;
                         if !api.is_current() {
                             return PluginHttpResponse::error(409, "workspace replaced");
                         }

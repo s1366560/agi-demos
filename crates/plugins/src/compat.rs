@@ -227,7 +227,26 @@ impl CompatibilityStore {
         engine_range: Option<&str>,
         platforms: &[String],
     ) -> CompatibilityReport {
-        let current_platform = current_host_platform().to_string();
+        self.evaluate_for_profile(plugin_id, version, engine_range, platforms, None)
+    }
+
+    pub fn evaluate_for_profile(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        engine_range: Option<&str>,
+        platforms: &[String],
+        runtime_profile: Option<&str>,
+    ) -> CompatibilityReport {
+        let os_platform = current_host_platform();
+        let active_profile = runtime_profile
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let current_platform = match active_profile.as_deref() {
+            Some(prof) => format!("{os_platform}/{prof}"),
+            None => os_platform.to_string(),
+        };
         let mut issues = Vec::new();
 
         if let Some(range) = engine_range {
@@ -243,12 +262,15 @@ impl CompatibilityStore {
         if !platforms.is_empty()
             && !platforms.iter().any(|p| {
                 let norm = p.trim().to_ascii_lowercase();
-                norm == "*"
-                    || norm == current_platform
-                    || norm == "all"
-                    || norm == "web"
-                    || norm == "desktop"
-                    || norm == "cloud"
+                if norm == "*" || norm == "all" || norm == os_platform {
+                    return true;
+                }
+                match active_profile.as_deref() {
+                    Some(prof) => {
+                        norm == prof || (norm == "web" && matches!(prof, "cloud" | "desktop"))
+                    }
+                    None => matches!(norm.as_str(), "web" | "desktop" | "cloud"),
+                }
             })
         {
             issues.push(format!(

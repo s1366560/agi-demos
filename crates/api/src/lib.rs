@@ -4,6 +4,7 @@
 mod client_assets;
 mod client_leases;
 mod client_tickets;
+pub mod contracts_device_auth;
 pub mod contracts_dynamic;
 pub mod contracts_host;
 pub mod contracts_plugins;
@@ -15,6 +16,7 @@ mod recovery;
 pub mod routes;
 pub mod routes_events_sse;
 pub mod routes_host_admin;
+pub mod routes_host_auth;
 pub mod routes_plugins;
 pub mod routes_session_plugins;
 pub mod state;

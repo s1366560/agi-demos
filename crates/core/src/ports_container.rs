@@ -11,7 +11,7 @@ use crate::ports::CoreResult;
 /// a fleet can be reconciled/listed by selector, and optional TCP port bindings
 /// for sandbox services (MCP, noVNC, ttyd). It deliberately stores plain port
 /// numbers, not Docker/bollard types.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContainerSpec {
     pub image: String,
     pub cmd: Option<Vec<String>>,
@@ -25,6 +25,14 @@ pub struct ContainerSpec {
     pub seccomp_profile: Option<String>,
     /// Persistent named volumes whose ownership labels are runtime-validated.
     pub named_volumes: Vec<NamedVolumeMount>,
+    /// Explicit Docker network mode (e.g. `"none"` when network disabled, `"bridge"` when enabled).
+    pub network_mode: Option<String>,
+    /// Hard memory limit in bytes.
+    pub memory_bytes: Option<i64>,
+    /// CPU quota in nanocpus (`1_000_000_000` = 1 vCPU).
+    pub nano_cpus: Option<i64>,
+    /// Mount the container root filesystem read-only.
+    pub readonly_rootfs: bool,
 }
 
 /// Runtime-neutral persistent Docker-style named volume mount.

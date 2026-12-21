@@ -661,7 +661,8 @@ impl From<UiAssemblyCommand> for UiAssemblyCommandDto {
 
 mod assembly;
 pub use assembly::{
-    UiAssemblyDto, UiAssemblySettingsSectionDto, UiHostAccessDto, UiLeaseDto, UiLeaseRequestDto,
+    UiAssemblyDto, UiAssemblySettingsSectionDto, UiHostAccessDto, UiLeaseBatchRenewItemDto,
+    UiLeaseBatchRenewRequestDto, UiLeaseBatchRenewResponseDto, UiLeaseDto, UiLeaseRequestDto,
 };
 
 pub fn format_topic_kind(k: TopicKind) -> &'static str {

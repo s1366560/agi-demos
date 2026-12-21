@@ -70,7 +70,11 @@ function SlotModule({ item, context, props, next, children, load, lease, session
   const Component = state.component as ComponentType<PluginSlotProps<unknown>>;
   const target = item.action_view;
   const open = target?.startsWith(sdk.pluginId + ':') ? () => sdk.ui.navigate(target) : undefined;
-  const render = (portalTarget?: HTMLElement) => <PluginSurface messages={messages}><Component {...context} {...local} sdk={scoped} props={props}
+  const extraProps =
+    props && typeof props === 'object' && !Array.isArray(props)
+      ? (props as Record<string, unknown>)
+      : undefined;
+  const render = (portalTarget?: HTMLElement) => <PluginSurface messages={messages}><Component {...extraProps} {...context} {...local} sdk={scoped} props={props}
     open={open} portalTarget={portalTarget} config={state.config} next={next}>{children}</Component></PluginSurface>;
   if (!lease || session) return render();
   const Provider = ui?.provider ?? Fragment;

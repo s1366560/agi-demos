@@ -8,7 +8,7 @@ pub mod runner;
 pub use agistack_core::{SandboxDenialClass, SandboxMode};
 pub use confinement::{
     build_bwrap_args, build_macos_seatbelt_profile, classify_denial, detect_best_backend,
-    os_confinement_available, ConfinementBackend, SandboxPolicy,
+    os_confinement_available, register_default_denied_read_path, ConfinementBackend, SandboxPolicy,
 };
 pub use env::{build_scrubbed_env, DEFAULT_ALLOWED_ENV_KEYS};
 pub use runner::{LocalSandboxRunner, LocalSubprocessAdapter, SandboxError, SandboxExecOutput};

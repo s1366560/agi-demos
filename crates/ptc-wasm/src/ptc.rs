@@ -41,6 +41,43 @@ struct SharedQuickJsModule {
 
 static SHARED_QUICKJS: OnceLock<Result<SharedQuickJsModule, String>> = OnceLock::new();
 
+struct EpochTickerControl {
+    active_stores: std::sync::Mutex<usize>,
+    wake: std::sync::Condvar,
+}
+
+fn epoch_ticker_control() -> &'static EpochTickerControl {
+    static CTRL: OnceLock<EpochTickerControl> = OnceLock::new();
+    CTRL.get_or_init(|| EpochTickerControl {
+        active_stores: std::sync::Mutex::new(0),
+        wake: std::sync::Condvar::new(),
+    })
+}
+
+pub(crate) struct ActiveEpochGuard;
+
+impl ActiveEpochGuard {
+    pub(crate) fn acquire() -> Self {
+        let ctrl = epoch_ticker_control();
+        if let Ok(mut count) = ctrl.active_stores.lock() {
+            *count = count.saturating_add(1);
+            if *count == 1 {
+                ctrl.wake.notify_all();
+            }
+        }
+        Self
+    }
+}
+
+impl Drop for ActiveEpochGuard {
+    fn drop(&mut self) {
+        let ctrl = epoch_ticker_control();
+        if let Ok(mut count) = ctrl.active_stores.lock() {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
 /// A compiled guest can reuse the interrupt clock without loading QuickJS.
 pub(crate) fn shared_engine() -> Result<&'static Engine, String> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
@@ -56,9 +93,24 @@ pub(crate) fn shared_engine() -> Result<&'static Engine, String> {
         let ticker_engine = engine.clone();
         std::thread::Builder::new()
             .name("agistack-ptc-epoch".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
-                ticker_engine.increment_epoch();
+            .spawn(move || {
+                let ctrl = epoch_ticker_control();
+                loop {
+                    {
+                        let mut guard = match ctrl.active_stores.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        while *guard == 0 {
+                            guard = match ctrl.wake.wait(guard) {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
+                    ticker_engine.increment_epoch();
+                }
             })
             .map_err(|e| format!("ptc epoch ticker spawn: {e}"))?;
         Ok(engine)
@@ -333,6 +385,11 @@ impl WasmtimePtcRuntime {
     }
 }
 
+fn ptc_concurrency_limiter() -> &'static tokio::sync::Semaphore {
+    static LIMITER: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    LIMITER.get_or_init(|| tokio::sync::Semaphore::new(16))
+}
+
 #[async_trait]
 impl PtcRuntimePort for WasmtimePtcRuntime {
     fn runtime_name(&self) -> &'static str {
@@ -350,14 +407,52 @@ impl PtcRuntimePort for WasmtimePtcRuntime {
             ));
         }
 
+        let _permit = ptc_concurrency_limiter()
+            .acquire()
+            .await
+            .map_err(|_| CoreError::Tool("wasmtime PTC concurrency limiter closed".into()))?;
         let req_owned = request.clone();
         let (cmd_tx, cmd_rx) = async_mpsc::unbounded::<HostCommand>();
-        let worker = std::thread::spawn(move || Self::run_guest_blocking(req_owned, cmd_tx));
+        let (res_tx, res_rx) = futures::channel::oneshot::channel();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let _epoch_guard = ActiveEpochGuard::acquire();
+                let outcome = Self::run_guest_blocking(req_owned, cmd_tx);
+                let _ = res_tx.send(outcome);
+            });
+        } else {
+            std::thread::Builder::new()
+                .name("agistack-ptc-worker".into())
+                .spawn(move || {
+                    let _epoch_guard = ActiveEpochGuard::acquire();
+                    let outcome = Self::run_guest_blocking(req_owned, cmd_tx);
+                    let _ = res_tx.send(outcome);
+                })
+                .map_err(|e| CoreError::Tool(format!("spawn wasmtime PTC worker: {e}")))?;
+        }
+
+        // If the caller cancels/drops this future while CPU-bound JS is running,
+        // nudge Wasmtime's epoch clock immediately so the blocking worker exits promptly.
+        struct EarlyInterruptGuard {
+            armed: bool,
+        }
+        impl Drop for EarlyInterruptGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    if let Ok(engine) = shared_engine() {
+                        engine.increment_epoch();
+                    }
+                }
+            }
+        }
+        let mut interrupt_guard = EarlyInterruptGuard { armed: true };
 
         serve_host_calls(cmd_rx, invoker).await;
-        worker
-            .join()
-            .map_err(|_| CoreError::Tool("wasmtime PTC worker thread panicked".into()))?
+        let outcome = res_rx
+            .await
+            .map_err(|_| CoreError::Tool("wasmtime PTC worker task panicked".into()))?;
+        interrupt_guard.armed = false;
+        outcome
     }
 }
 

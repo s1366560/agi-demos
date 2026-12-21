@@ -67,7 +67,13 @@ async function compileUi() {
   const { pluginPreset } = await import(bundler);
   const { build } = await import(import.meta.resolve('vite', bundler));
   const outDir = join(stage, 'ui');
-  const entry = existsSync(join(root, 'src/index.tsx')) ? 'src/index.tsx' : 'src/index.ts';
+  const entry = existsSync(join(root, 'src/index.tsx'))
+    ? 'src/index.tsx'
+    : existsSync(join(root, 'src/index.ts'))
+      ? 'src/index.ts'
+      : existsSync(join(root, 'src/client.tsx'))
+        ? 'src/client.tsx'
+        : 'src/index.ts';
   const preset = pluginPreset({ pluginId, root, entry, outDir, externalImports: JSON.parse(imports) });
   checkTypes(preset.build.rollupOptions.input);
   await build({ ...preset, configFile: false, envFile: false, logLevel: 'error' });

@@ -54,6 +54,8 @@ pub fn hash_password(plain_password: &str) -> Result<String, SecretError> {
 /// The `as_sk_` prefix every AGI Stack API key carries (Python
 /// `AuthService.generate_api_key`).
 pub const API_KEY_PREFIX: &str = "as_sk_";
+/// The `as_dev_` prefix every revocable AGI Stack Cloud-Edge device token carries.
+pub const DEVICE_TOKEN_PREFIX: &str = "as_dev_";
 /// Python `_USER_CODE_ALPHABET`: excludes I/O/0/1 to avoid transcription ambiguity.
 pub const DEVICE_USER_CODE_ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// Python `_USER_CODE_LEN`.
@@ -71,14 +73,11 @@ fn fill_random(bytes: &mut [u8], purpose: &str) -> Result<(), SecretError> {
         .map_err(|err| SecretError(format!("failed to read OS CSPRNG for {purpose}: {err}")))
 }
 
-/// Mint a fresh API key: `as_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
-/// Shape-identical to Python `f"as_sk_{secrets.token_bytes(32).hex()}"`. The
-/// returned value is the *plaintext* key shown to the caller exactly once.
-pub fn try_generate_api_key() -> Result<String, SecretError> {
+fn generate_prefixed_hex_token(prefix: &str, purpose: &str) -> Result<String, SecretError> {
     let mut bytes = [0u8; 32];
-    fill_random(&mut bytes, "API key")?;
-    let mut key = String::with_capacity(API_KEY_PREFIX.len() + 64);
-    key.push_str(API_KEY_PREFIX);
+    fill_random(&mut bytes, purpose)?;
+    let mut key = String::with_capacity(prefix.len() + 64);
+    key.push_str(prefix);
     for byte in bytes {
         push_lower_hex_byte(&mut key, byte);
     }
@@ -88,17 +87,25 @@ pub fn try_generate_api_key() -> Result<String, SecretError> {
 /// Mint a fresh API key: `as_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
 /// Shape-identical to Python `f"as_sk_{secrets.token_bytes(32).hex()}"`. The
 /// returned value is the *plaintext* key shown to the caller exactly once.
+pub fn try_generate_api_key() -> Result<String, SecretError> {
+    generate_prefixed_hex_token(API_KEY_PREFIX, "API key")
+}
+
+/// Mint a fresh API key: `as_sk_` + 64 lowercase hex chars from 32 CSPRNG bytes.
+/// Shape-identical to Python `f"as_sk_{secrets.token_bytes(32).hex()}"`. The
+/// returned value is the *plaintext* key shown to the caller exactly once.
 pub fn generate_api_key() -> String {
-    let mut bytes = [0u8; 32];
-    // OS CSPRNG. `getrandom` is the same primitive class as CPython's `secrets`.
-    getrandom::getrandom(&mut bytes).expect("OS CSPRNG must be available to mint API keys");
-    let mut key = String::with_capacity(API_KEY_PREFIX.len() + 64);
-    key.push_str(API_KEY_PREFIX);
-    for byte in bytes {
-        // Lowercase hex, two chars per byte — identical to Python `bytes.hex()`.
-        push_lower_hex_byte(&mut key, byte);
-    }
-    key
+    try_generate_api_key().expect("OS CSPRNG must be available to mint API keys")
+}
+
+/// Mint a fresh revocable device token: `as_dev_` + 64 lowercase hex chars from 32 CSPRNG bytes.
+pub fn try_generate_device_token() -> Result<String, SecretError> {
+    generate_prefixed_hex_token(DEVICE_TOKEN_PREFIX, "device token")
+}
+
+/// Mint a fresh revocable device token: `as_dev_` + 64 lowercase hex chars from 32 CSPRNG bytes.
+pub fn generate_device_token() -> String {
+    try_generate_device_token().expect("OS CSPRNG must be available to mint device tokens")
 }
 
 /// Generate a URL-safe, no-padding token from `num_bytes` random bytes. This is

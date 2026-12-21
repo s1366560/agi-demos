@@ -1,5 +1,50 @@
 use super::*;
+use futures::FutureExt;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+
+fn isolate_interceptor(middleware: EventInterceptor) -> EventInterceptor {
+    Arc::new(move |env, next| {
+        let backup = env.clone();
+        let next_slot: Arc<Mutex<Option<Next<EventEnvelope, Value, RuntimeError>>>> =
+            Arc::new(Mutex::new(Some(next)));
+        let next_for_mw = Arc::clone(&next_slot);
+        let called = Arc::new(AtomicBool::new(false));
+        let called_for_mw = Arc::clone(&called);
+        let wrapped_next: Next<EventEnvelope, Value, RuntimeError> = Box::new(move |input| {
+            let next_for_mw = Arc::clone(&next_for_mw);
+            let called_for_mw = Arc::clone(&called_for_mw);
+            Box::pin(async move {
+                called_for_mw.store(true, Ordering::Release);
+                let inner = next_for_mw
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .ok_or_else(|| RuntimeError::Other("interceptor called next twice".into()))?;
+                inner(input).await
+            })
+        });
+        let middleware = Arc::clone(&middleware);
+        Box::pin(async move {
+            let outcome = AssertUnwindSafe(middleware(env, wrapped_next))
+                .catch_unwind()
+                .await;
+            match outcome {
+                Ok(Ok(val)) => Ok(val),
+                Ok(Err(_)) | Err(_) => {
+                    if !called.load(Ordering::Acquire) {
+                        let remaining = next_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(remaining) = remaining {
+                            return remaining(backup).await;
+                        }
+                    }
+                    Ok(backup.payload)
+                }
+            }
+        })
+    })
+}
 
 fn guard_middleware(middleware: EventInterceptor, short_circuit: bool) -> EventInterceptor {
     Arc::new(move |env, next| {
@@ -114,6 +159,28 @@ impl HostEventBus {
         envelope: EventEnvelope,
         terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
     ) -> RuntimeResult<Value> {
+        Box::pin(self.run_intercept_inner(scope, envelope, terminal, false)).await
+    }
+
+    /// Run a waterfall interception chain with per-interceptor fault isolation:
+    /// if a single plugin interceptor errors or panics, its error is skipped and
+    /// the remaining plugins in the chain still receive the prior valid envelope.
+    pub async fn run_intercept_resilient_in(
+        &self,
+        scope: &ScopePath,
+        envelope: EventEnvelope,
+        terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
+    ) -> RuntimeResult<Value> {
+        Box::pin(self.run_intercept_inner(scope, envelope, terminal, true)).await
+    }
+
+    async fn run_intercept_inner(
+        &self,
+        scope: &ScopePath,
+        envelope: EventEnvelope,
+        terminal: WaterfallTerminal<EventEnvelope, Value, RuntimeError>,
+        resilient: bool,
+    ) -> RuntimeResult<Value> {
         let binding = self.bind_tenant(scope, &envelope.tenant_id)?;
         binding
             .run(async {
@@ -134,8 +201,12 @@ impl HostEventBus {
                         let next = run;
                         let snapshot = Arc::new(Waterfall::new());
                         for ((priority, _), handler) in chain {
-                            let _remove =
-                                snapshot.use_middleware(*priority, Arc::clone(&handler.handler));
+                            let mw = if resilient {
+                                isolate_interceptor(Arc::clone(&handler.handler))
+                            } else {
+                                Arc::clone(&handler.handler)
+                            };
+                            let _remove = snapshot.use_middleware(*priority, mw);
                         }
                         run = Arc::new(move |input| {
                             let next = Arc::clone(&next);

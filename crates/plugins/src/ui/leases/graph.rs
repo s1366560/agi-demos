@@ -82,9 +82,31 @@ impl PluginManager {
             return None;
         }
         let pkg = self.disk_package_for(id)?;
+        if let Some(meta) = self.artifact_cache.get(&pkg.dir, &pin.artifact) {
+            return (meta.package_binding.is_some()
+                && meta.package_binding == pkg.package_binding
+                && meta.manifest == pkg.manifest)
+                .then_some(pkg);
+        }
+        let generation = self.artifact_cache.generation();
         let (manifest, binding) = self.read_installed(&pkg.dir).ok()?;
-        (binding.is_some() && binding == pkg.package_binding && manifest == pkg.manifest)
-            .then_some(pkg)
+        if binding.is_some() && binding == pkg.package_binding && manifest == pkg.manifest {
+            self.artifact_cache.insert(
+                pkg.dir.clone(),
+                pin.artifact.clone(),
+                generation,
+                crate::lifecycle::artifacts::VerifiedArtifactMeta {
+                    manifest,
+                    trust: None,
+                    package_binding: binding,
+                    client_assets: pkg.client_assets.clone(),
+                    readme: pkg.readme.clone(),
+                },
+            );
+            Some(pkg)
+        } else {
+            None
+        }
     }
 
     pub(super) fn pin_ui_graph(&self, id: &str) -> Option<BTreeMap<String, Pin>> {
@@ -167,6 +189,47 @@ impl PluginManager {
             packages,
             slots,
         })
+    }
+
+    /// Lightweight hot-path validation of a pinned UI lease graph.
+    /// Enforces the exact same graph, active-manifest, and renderer/grant
+    /// checks as `lease_snapshot` without allocating snapshot URLs or redacting configs.
+    pub(super) fn validate_ui_lease_graph(&self, lease: &Lease) -> bool {
+        let id = &lease.plugin_id;
+        let Some(ResolvedGraph {
+            modules: _,
+            packages,
+            slots,
+        }) = self.resolve_ui_graph(lease)
+        else {
+            return false;
+        };
+        if !packages
+            .keys()
+            .all(|name| self.kernel.active_manifest(name).is_some())
+        {
+            return false;
+        }
+        let Some(root_pkg) = packages.get(id) else {
+            return false;
+        };
+        let manifest = &root_pkg.manifest;
+        let matches = |renderer, entry: &Option<String>| {
+            renderer == PluginUiRenderer::ClientModule && entry.as_ref() == Some(&lease.entry)
+        };
+        let has_view = manifest
+            .ui
+            .views
+            .iter()
+            .any(|v| matches(v.renderer, &v.entry));
+        let has_slot = slots.iter().any(|s| s.entry.is_some());
+        let has_settings = manifest
+            .ui
+            .settings_view
+            .as_ref()
+            .is_some_and(|v| matches(v.renderer, &v.entry))
+            && self.stream_ui(id);
+        has_view || has_slot || has_settings
     }
 
     pub(super) fn lease_snapshot(&self, key: &str, lease: &Lease) -> Option<UiLeaseSnapshot> {

@@ -18,12 +18,12 @@ function setup() {
   return actions;
 }
 
-it('keeps plus focused on files, preserves drafts, and dismisses keyboard suggestions', () => {
+it('exposes files and commands in plus menu, preserves drafts, and dismisses keyboard suggestions', () => {
   const { onSend } = setup();
   const input = screen.getByRole('textbox');
   fireEvent.change(input, {target: {value: 'draft'}});
   fireEvent.click(screen.getByTestId('composer-plus-btn'));
-  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect(screen.getAllByRole('option').length).toBeGreaterThanOrEqual(2);
   expect(screen.getByText('Attach file or image')).toBeInTheDocument();
   fireEvent.keyDown(input, {key: 'Escape'});
   expect(input).toHaveValue('draft');

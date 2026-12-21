@@ -18,7 +18,8 @@ import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 
 export interface UnifiedSettingsAssemblerProps extends
-  Pick<PluginSettingsViewProps, 'initialTarget' | 'onClose' | 'registerCloseGuard' | 'canManageConfig'> {
+  Pick<PluginSettingsViewProps, 'initialTarget' | 'onClose' | 'canManageConfig'> {
+  registerCloseGuard?: (guard: () => boolean | string) => () => void;
   section: UiAssemblySettingsSectionDto;
   principal: PrincipalDto | null;
   makeSdk?: (id: string) => PluginUiSdk;

@@ -383,7 +383,12 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                                 },
                             )
                             .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            .map_err(|e| match e {
+                                agistack_core::ports::CoreError::ToolRejected(msg) => {
+                                    env.reject_tool(msg)
+                                }
+                                other => RuntimeError::Other(other.to_string()),
+                            })?;
                         Ok(json!({ "output": selected.present(output)? }))
                     })
                 }),

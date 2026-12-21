@@ -72,42 +72,55 @@ fn balanced_span(
         return Err(CoreError::Plan("compaction boundaries are reversed".into()));
     }
 
-    // Require exactly one ordered call/result pair within the span, and do
-    // not allow the same identity to straddle it. Unrelated pending calls
-    // outside the selected span do not prevent compaction.
-    let mut calls = BTreeMap::new();
-    let mut results = BTreeMap::new();
-    let mut outside = BTreeSet::new();
+    // Pair tool calls and results in FIFO order per call_id across the active
+    // surface so providers that reuse short IDs (e.g. `call_0` across turns)
+    // still compact cleanly, while rejecting any straddling or unmatched pairs.
+    let mut open_calls: BTreeMap<String, std::collections::VecDeque<usize>> = BTreeMap::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut orphan_results: Vec<usize> = Vec::new();
     for (index, &seq) in nodes.iter().enumerate() {
-        let inside = (start..=end).contains(&index);
-        let mut record = |id: &str, calls_or_results: &mut BTreeMap<String, usize>| {
-            if !inside {
-                outside.insert(id.to_owned());
-            } else if calls_or_results.insert(id.to_owned(), index).is_some() {
-                return Err(CoreError::Plan(
-                    "duplicate tool identity in compaction span".into(),
-                ));
-            }
-            Ok(())
-        };
         let event = session
             .event(seq)
             .ok_or_else(|| CoreError::Storage("active node is absent from the event log".into()))?;
         match &event.payload {
             SessionEventPayload::AssistantMessage { tool_calls, .. } => {
+                let mut seen_in_msg = BTreeSet::new();
                 for call in tool_calls {
-                    record(&call.call_id, &mut calls)?;
+                    if !seen_in_msg.insert(call.call_id.as_str()) && (start..=end).contains(&index)
+                    {
+                        return Err(CoreError::Plan(
+                            "duplicate tool identity in compaction span".into(),
+                        ));
+                    }
+                    open_calls
+                        .entry(call.call_id.clone())
+                        .or_default()
+                        .push_back(index);
                 }
             }
-            SessionEventPayload::ToolResult { call_id, .. } => record(call_id, &mut results)?,
+            SessionEventPayload::ToolResult { call_id, .. } => {
+                if let Some(call_idx) = open_calls
+                    .get_mut(call_id)
+                    .and_then(std::collections::VecDeque::pop_front)
+                {
+                    pairs.push((call_idx, index));
+                } else {
+                    orphan_results.push(index);
+                }
+            }
             _ => {}
         }
     }
-    if calls.len() != results.len()
-        || calls.iter().any(|(id, call)| {
-            outside.contains(id) || results.get(id).is_none_or(|result| result <= call)
-        })
-    {
+    let in_span = |idx: usize| (start..=end).contains(&idx);
+    let has_straddling_pair = pairs
+        .iter()
+        .any(|&(c, r)| in_span(c) != in_span(r) || (in_span(c) && r <= c));
+    let has_unmatched_call_in_span = open_calls
+        .values()
+        .flat_map(|q| q.iter().copied())
+        .any(in_span);
+    let has_orphan_result_in_span = orphan_results.iter().copied().any(in_span);
+    if has_straddling_pair || has_unmatched_call_in_span || has_orphan_result_in_span {
         return Err(CoreError::Plan(
             "compaction span must preserve ordered tool call/result pairs".into(),
         ));

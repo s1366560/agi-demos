@@ -370,7 +370,8 @@ async fn lifecycle_cascade_tracking_event_deps_disabled_rollback_and_permission_
     assert!(kernel.context().plugin_registry().is_active("demo.child"));
     assert!(kernel.context().plugin_registry().is_active("demo.opt"));
 
-    // 2. Post-restart fallback discovery recognizes event:<topic> targets for default-enabled plugins.
+    // 2. Post-restart persisted cascade_disabled_dependents restores both default-enabled
+    //    demo.child and previously opted-in demo.opt when demo.root is re-enabled with cascade=true.
     pm.toggle_plugin("demo.root", false, true).await.unwrap();
     kernel.dispose().await;
 
@@ -396,8 +397,9 @@ async fn lifecycle_cascade_tracking_event_deps_disabled_rollback_and_permission_
     assert!(!kernel2.context().plugin_registry().is_active("demo.root"));
     let re2 = pm2.toggle_plugin("demo.root", true, true).await.unwrap();
     assert!(re2.affected_plugins.contains(&"demo.child".to_string()));
+    assert!(re2.affected_plugins.contains(&"demo.opt".to_string()));
     assert!(kernel2.context().plugin_registry().is_active("demo.child"));
-    assert!(!kernel2.context().plugin_registry().is_active("demo.opt"));
+    assert!(kernel2.context().plugin_registry().is_active("demo.opt"));
 
     // 3. C2-05: Revoking required permission on demo.root fails re-activation (state=Failed) and
     // saves cascaded demo.child; restoring permission cleanly recovers BOTH (reloaded=true)!

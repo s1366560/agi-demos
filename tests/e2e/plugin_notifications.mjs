@@ -12,6 +12,7 @@ import { startMockLlm } from './lib/mock_llm.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 import { exerciseModules } from './lib/module_feedback.mjs';
 import { exercisePlugins } from './lib/notification_failures.mjs';
+import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
 const desktop = join(REPO_ROOT, 'apps/desktop');
@@ -146,6 +147,7 @@ async function fixture(t, native, modules = false) {
         : ['llm-router', 'agent-runtime', 'plan-todo', 'memory-graph', 'cua', 'subagent-team', 'bot'],
       auth,
     );
+    if (!native) await allowLoopbackNetworkPolicy(host, auth);
     await host.configureMockLlm(mock, { auth });
     await host.createSession({ session_id: A, title: 'Verify the report' }, auth);
     mock.enqueueTurn({ text: partial });

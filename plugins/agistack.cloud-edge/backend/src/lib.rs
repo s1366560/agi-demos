@@ -12,13 +12,21 @@ pub fn manifest() -> agistack_plugin_sdk::PluginManifestV2 {
 }
 
 #[cfg(feature = "in-host")]
+mod binding_store;
+#[cfg(feature = "in-host")]
 mod cloud_client;
+#[cfg(feature = "in-host")]
+mod cloud_ws_bridge;
 #[cfg(feature = "in-host")]
 mod device_registry;
 #[cfg(feature = "in-host")]
 mod plugin;
 #[cfg(feature = "in-host")]
+mod routes;
+#[cfg(feature = "in-host")]
 mod task_dispatcher;
+#[cfg(feature = "in-host")]
+mod tunnel_client;
 #[cfg(feature = "in-host")]
 mod tunnel_server;
 

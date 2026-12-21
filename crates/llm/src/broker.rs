@@ -10,7 +10,7 @@
 //! - Zero regexes, zero keyword lists, zero hardcoded prompt-length heuristics.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agistack_core::agent::loop_driver::{
     LoopCancellation, ModelStepOutput, ModelStepRequest, ResolvedModelRoute, StepRoute,
@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::aborted_error;
+
+const DEFAULT_ROUTER_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelTargetMeta {
@@ -69,6 +71,7 @@ pub struct AutoBroker {
     default_target_id: String,
     router_agent: Option<Arc<dyn SurfaceModelPort>>,
     router_header: Option<EpochHeader>,
+    router_timeout: Duration,
     audit_hook: Option<RoutingAuditHook>,
 }
 
@@ -88,6 +91,7 @@ impl AutoBroker {
             default_target_id,
             router_agent: None,
             router_header: None,
+            router_timeout: DEFAULT_ROUTER_TIMEOUT,
             audit_hook: None,
         })
     }
@@ -99,6 +103,11 @@ impl AutoBroker {
     ) -> Self {
         self.router_agent = Some(router);
         self.router_header = Some(header);
+        self
+    }
+
+    pub fn with_router_timeout(mut self, timeout: Duration) -> Self {
+        self.router_timeout = timeout.max(Duration::from_millis(50));
         self
     }
 
@@ -156,7 +165,7 @@ impl AutoBroker {
         &self,
         request: &ModelStepRequest<'_>,
         cancel: Option<&LoopCancellation>,
-        route: &StepRoute,
+        _route: &StepRoute,
     ) -> CoreResult<(&ModelTarget, RoutingAuditRecord)> {
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
@@ -293,23 +302,48 @@ impl AutoBroker {
             step: request.step,
         };
 
-        let out = router
-            .stream_step(
-                &route_req,
-                &|_| {
-                    route
-                        .partial_decision
-                        .store(true, std::sync::atomic::Ordering::Release);
-                },
-                cancel,
-            )
-            .await?;
+        let router_result = tokio::time::timeout(
+            self.router_timeout,
+            router.stream_step(&route_req, &|_| {}, cancel),
+        )
+        .await;
         if cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(aborted_error());
         }
+        let out = match router_result {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) if err.is_cancelled() => return Err(err),
+            Ok(Err(err)) => {
+                return Ok(self.fallback_on_router_failure(
+                    eligible,
+                    request,
+                    started,
+                    format!("router error fallback: {err}"),
+                ));
+            }
+            Err(_) => {
+                return Ok(self.fallback_on_router_failure(
+                    eligible,
+                    request,
+                    started,
+                    format!(
+                        "router timeout fallback after {}ms",
+                        self.router_timeout.as_millis()
+                    ),
+                ));
+            }
+        };
         let invalid =
             || CoreError::Llm("router agent did not emit a valid route_request tool call".into());
         let [call] = out.tool_calls.as_slice() else {
+            if out.tool_calls.is_empty() {
+                return Ok(self.fallback_on_router_failure(
+                    eligible,
+                    request,
+                    started,
+                    "router omitted route_request tool call; fallback to default target".into(),
+                ));
+            }
             return Err(invalid());
         };
         if call.name != "route_request" || call.call_id.trim().is_empty() {
@@ -350,6 +384,40 @@ impl AutoBroker {
                 latency_ms,
             },
         ))
+    }
+
+    fn fallback_on_router_failure<'a>(
+        &'a self,
+        eligible: Vec<&'a ModelTarget>,
+        request: &ModelStepRequest<'_>,
+        started: Instant,
+        rationale: String,
+    ) -> (&'a ModelTarget, RoutingAuditRecord) {
+        let chosen = eligible
+            .iter()
+            .copied()
+            .find(|t| t.meta.id == self.default_target_id)
+            .unwrap_or(eligible[0]);
+        let latency_ms = started.elapsed().as_millis() as u64;
+        tracing::warn!(
+            target: "agistack.audit.judgment",
+            agent_id = "auto_broker_router",
+            chosen_target_id = %chosen.meta.id,
+            turn = request.turn,
+            step = request.step,
+            latency_ms,
+            fallback_reason = %rationale,
+            "router agent unavailable; circuit-breaker fallback to default target"
+        );
+        (
+            chosen,
+            RoutingAuditRecord {
+                chosen_target_id: chosen.meta.id.clone(),
+                rationale,
+                delegated_to_router_agent: false,
+                latency_ms,
+            },
+        )
     }
 }
 

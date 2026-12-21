@@ -3,5 +3,11 @@
     "title": "Changes & Deliverables",
     "description": "Review Git changes in the current workspace, revert files and open deliverables from the session."
   },
-  "ui": {}
+  "ui": {
+    "title": "Workspace Git Changes",
+    "sectionTitle": "Session Deliverables",
+    "confirmRevertTitle": "Revert file changes?",
+    "confirmRevertAction": "Revert File",
+    "cancel": "Cancel"
+  }
 }

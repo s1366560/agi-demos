@@ -62,6 +62,7 @@ pub struct PgSessionSearchHit {
 #[derive(Clone)]
 pub struct PgSessionStore {
     pool: PgPool,
+    lease_pool: PgPool,
     tenant_scope: Option<String>,
     project_id: String,
     bound_lease: Option<SessionLeaseToken>,
@@ -71,6 +72,7 @@ impl PgSessionStore {
     /// Construct a session store fixed to `(tenant_id, project_id)`.
     pub fn new(pool: PgPool, tenant_id: impl Into<String>, project_id: impl Into<String>) -> Self {
         Self {
+            lease_pool: pool.clone(),
             pool,
             tenant_scope: Some(normalize_tenant(&tenant_id.into())),
             project_id: normalize_project(&project_id.into()),
@@ -82,11 +84,18 @@ impl PgSessionStore {
     /// each session's `tenant_id` dynamically from `session_headers`.
     pub fn multi_tenant(pool: PgPool, project_id: impl Into<String>) -> Self {
         Self {
+            lease_pool: pool.clone(),
             pool,
             tenant_scope: None,
             project_id: normalize_project(&project_id.into()),
             bound_lease: None,
         }
+    }
+
+    /// Attach a dedicated connection pool reserved exclusively for lease heartbeats.
+    pub fn with_lease_pool(mut self, lease_pool: PgPool) -> Self {
+        self.lease_pool = lease_pool;
+        self
     }
 
     /// Return a cloned handle whose `append_events*` writes are fenced by `lease`.
@@ -112,6 +121,14 @@ impl PgSessionStore {
         }
     }
 
+    fn lease_scope(&self) -> PgScope<'_> {
+        PgScope {
+            pool: &self.lease_pool,
+            tenant_scope: self.tenant_scope.as_deref(),
+            project_id: &self.project_id,
+        }
+    }
+
     /// Acquire a fenced distributed writer lease for a session (advances `lease_epoch + 1`).
     pub async fn acquire_lease(
         &self,
@@ -120,7 +137,8 @@ impl PgSessionStore {
         now_ms: i64,
         ttl_ms: i64,
     ) -> CoreResult<Option<PgSessionLease>> {
-        let token = acquire_lease_tx(self.scope(), session_id, None, owner, now_ms, ttl_ms).await?;
+        let token =
+            acquire_lease_tx(self.lease_scope(), session_id, None, owner, now_ms, ttl_ms).await?;
         Ok(token.map(PgSessionLease::from))
     }
 
@@ -133,8 +151,16 @@ impl PgSessionStore {
         now_ms: i64,
         ttl_ms: i64,
     ) -> CoreResult<Option<PgSessionLease>> {
-        let token =
-            renew_lease_tx(self.scope(), session_id, None, owner, epoch, now_ms, ttl_ms).await?;
+        let token = renew_lease_tx(
+            self.lease_scope(),
+            session_id,
+            None,
+            owner,
+            epoch,
+            now_ms,
+            ttl_ms,
+        )
+        .await?;
         Ok(token.map(PgSessionLease::from))
     }
 
@@ -145,7 +171,7 @@ impl PgSessionStore {
         owner: &str,
         epoch: i64,
     ) -> CoreResult<bool> {
-        release_lease_tx(self.scope(), session_id, None, owner, epoch).await
+        release_lease_tx(self.lease_scope(), session_id, None, owner, epoch).await
     }
 
     /// Full-text search across project sessions via Postgres `tsvector` GIN index.
@@ -183,7 +209,7 @@ impl SessionLeasePort for PgSessionStore {
         ttl_ms: i64,
     ) -> CoreResult<Option<SessionLeaseToken>> {
         acquire_lease_tx(
-            self.scope(),
+            self.lease_scope(),
             session_id,
             expected_tenant,
             owner,
@@ -203,7 +229,7 @@ impl SessionLeasePort for PgSessionStore {
         ttl_ms: i64,
     ) -> CoreResult<Option<SessionLeaseToken>> {
         renew_lease_tx(
-            self.scope(),
+            self.lease_scope(),
             session_id,
             expected_tenant,
             owner,
@@ -221,7 +247,14 @@ impl SessionLeasePort for PgSessionStore {
         owner: &str,
         epoch: i64,
     ) -> CoreResult<bool> {
-        release_lease_tx(self.scope(), session_id, expected_tenant, owner, epoch).await
+        release_lease_tx(
+            self.lease_scope(),
+            session_id,
+            expected_tenant,
+            owner,
+            epoch,
+        )
+        .await
     }
 
     async fn append_events_with_lease(

@@ -69,6 +69,11 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     const button = await screen.findByTestId('toggle-plugin-agistack.llm-router');
     vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({ ...sampleOverview, patchRevision: undefined });
     fireEvent.click(button);
+    const dialog = screen.getByRole('dialog', { name: /Disable/i });
+    const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Disable',
+    )!;
+    fireEvent.click(confirmBtn);
     await screen.findByText(/Review the current dependencies/);
     expect(refresh).toHaveBeenCalledOnce();
     expect(toggle).toHaveBeenCalledOnce();
@@ -254,6 +259,11 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     expect(screen.queryByTestId('cascade-disable-agistack.llm-router')).toBeNull();
     fireEvent.click(screen.getByTestId('details-agistack.llm-router'));
     fireEvent.click(screen.getByTestId('cascade-disable-agistack.llm-router'));
+    const cascadeDialog = screen.getByRole('dialog', { name: /Cascade disable/i });
+    const cascadeConfirm = Array.from(cascadeDialog.querySelectorAll('button')).find(
+      (b) => /Cascade Disable/i.test(b.textContent ?? ''),
+    )!;
+    fireEvent.click(cascadeConfirm);
     await waitFor(() => {
       expect(toggleSpy).toHaveBeenCalledWith('agistack.llm-router', {
         enabled: false,
@@ -483,5 +493,41 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     expect(screen.queryByText(/index offline/)).toBeNull();
     expect(screen.queryByTestId('pack-install-plan-preview')).toBeNull();
     expect(install).not.toHaveBeenCalled();
+  });
+
+  it('routes Update All through server preview review instead of calling applyPluginUpdates directly', async () => {
+    vi.spyOn(hostApiClient, 'checkPluginUpdates').mockResolvedValue([
+      {
+        plugin_id: 'agistack-plugin-json-tools',
+        name: 'JSON Tools',
+        current_version: '1.0.0',
+        latest_version: '1.1.0',
+        index_id: 'official',
+        source: 'market:official',
+        is_major_update: false,
+        signer_matches_installed: true,
+        compatibility: sampleOverview.plugins[1]!.compatibility,
+        available_versions: ['1.1.0'],
+      },
+    ]);
+    const previewSpy = vi.spyOn(hostApiClient, 'previewPluginUpdates').mockResolvedValue([]);
+    const applyAllSpy = vi.spyOn(hostApiClient, 'applyPluginUpdates');
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check Updates' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Update All/ }));
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(applyAllSpy).not.toHaveBeenCalled();
+  });
+
+  it('aborts destructive disable when the user cancels ConfirmDialog', async () => {
+    const toggleSpy = vi.spyOn(hostApiClient, 'togglePlugin');
+    render(<PluginsPanel access={admin} />);
+    fireEvent.click(await screen.findByTestId('toggle-plugin-agistack.llm-router'));
+    expect(screen.getByRole('dialog', { name: /Disable/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(toggleSpy).not.toHaveBeenCalled();
   });
 });

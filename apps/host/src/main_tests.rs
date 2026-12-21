@@ -81,6 +81,57 @@ fn bootstrap_admin_config_validates_role_and_password_fail_closed() {
     assert_eq!(cfg.role, TenantRole::Superadmin);
 }
 
+#[test]
+fn desktop_ipc_secret_enforces_fail_closed_when_required() {
+    let err_none = resolve_desktop_ipc_secret(true, None).unwrap_err();
+    assert!(err_none.contains("AGISTACK_IPC_SECRET"));
+    let err_empty = resolve_desktop_ipc_secret(true, Some("")).unwrap_err();
+    assert!(err_empty.contains("AGISTACK_IPC_SECRET"));
+    let err_ws = resolve_desktop_ipc_secret(true, Some("   \t ")).unwrap_err();
+    assert!(err_ws.contains("AGISTACK_IPC_SECRET"));
+
+    assert_eq!(
+        resolve_desktop_ipc_secret(true, Some("  my-secret-123  ")).unwrap(),
+        Some("my-secret-123".to_string())
+    );
+    assert_eq!(resolve_desktop_ipc_secret(false, None).unwrap(), None);
+}
+
+#[test]
+fn cors_origins_env_overrides_profile_and_trims_empty_duplicates() {
+    let profile = vec!["http://localhost:3000".to_string()];
+    assert_eq!(resolve_cors_origins(&profile, None), profile);
+    assert_eq!(resolve_cors_origins(&profile, Some("  ,  ")), profile);
+    assert_eq!(
+        resolve_cors_origins(
+            &profile,
+            Some(" https://a.example/ , , https://b.example, https://a.example ")
+        ),
+        vec![
+            "https://a.example".to_string(),
+            "https://b.example".to_string()
+        ]
+    );
+    assert_eq!(
+        resolve_cors_origins(&profile, Some("*")),
+        vec!["*".to_string()]
+    );
+    assert_eq!(
+        resolve_cors_origins(
+            &profile,
+            Some("https://bad\r\n.example, https://good.example/")
+        ),
+        vec!["https://good.example".to_string()]
+    );
+}
+
+#[test]
+fn open_credential_vault_returns_none_without_panicking_when_vault_path_is_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("credential-vault"), b"not-a-directory").unwrap();
+    assert!(open_credential_vault(tmp.path()).is_none());
+}
+
 #[tokio::test]
 async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inbox() {
     let dir = std::env::temp_dir().join(format!("agistack-main-st-{}", uuid::Uuid::new_v4()));

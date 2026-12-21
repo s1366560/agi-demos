@@ -365,6 +365,7 @@ impl PluginManager {
     ) -> Result<agipkg::TrustedPublisherEntry, String> {
         let entry = agipkg::TrustedPublisherStore::for_profile(&self.profile_dir)
             .add(public_key_ed25519, label)?;
+        self.artifact_cache.bump_trust_store_generation();
         self.logs.record(
             "info",
             "publishers",
@@ -380,6 +381,7 @@ impl PluginManager {
         let removed =
             agipkg::TrustedPublisherStore::for_profile(&self.profile_dir).remove(key_id)?;
         if removed {
+            self.artifact_cache.bump_trust_store_generation();
             self.logs.record(
                 "warn",
                 "publishers",
@@ -460,19 +462,21 @@ impl PluginManager {
                 self.compatibility
                     .read()
                     .map(|c| {
-                        c.evaluate(
+                        c.evaluate_for_profile(
                             &item.id,
                             &item.version,
                             item.engine_range.as_deref(),
                             &item.platforms,
+                            Some(&self.profile_name),
                         )
                     })
                     .unwrap_or_else(|_| {
-                        crate::manifest::CompatibilityStore::default().evaluate(
+                        crate::manifest::CompatibilityStore::default().evaluate_for_profile(
                             &item.id,
                             &item.version,
                             item.engine_range.as_deref(),
                             &item.platforms,
+                            Some(&self.profile_name),
                         )
                     })
             });

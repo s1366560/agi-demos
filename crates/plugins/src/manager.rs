@@ -91,6 +91,7 @@ pub struct PluginManager {
     pub(crate) tasks: Arc<PluginTaskQueue>,
     pub(crate) logs: Arc<PluginLogStore>,
     pub(crate) ui_leases: crate::ui::UiLeases,
+    pub(crate) artifact_cache: crate::lifecycle::artifacts::ArtifactCache,
     pub(crate) client_slots: Arc<crate::client_slots::ClientSlotsBroker>,
     pub(crate) session_plugins: Arc<crate::session_plugins::SessionDynamicPluginManager>,
     pub(crate) bootstrap_state: RwLock<crate::lifecycle::first_boot::BootstrapState>,
@@ -135,6 +136,7 @@ impl PluginManager {
         )
         .unwrap_or_default();
 
+        let initial_cascade = patch.cascade_disabled_dependents.clone();
         let mgr = Arc::new(Self {
             external_disabled: std::sync::atomic::AtomicBool::new(false),
             strict_packages: std::sync::atomic::AtomicBool::new(false),
@@ -157,11 +159,12 @@ impl PluginManager {
             ledger: RwLock::new(ledger),
             packages: RwLock::new(BTreeMap::new()),
             pending_restarts: RwLock::new(Vec::new()),
-            cascade_disabled_dependents: RwLock::new(BTreeMap::new()),
+            cascade_disabled_dependents: RwLock::new(initial_cascade),
             market,
             tasks,
             logs,
             ui_leases,
+            artifact_cache: crate::lifecycle::artifacts::ArtifactCache::new(),
             client_slots,
             session_plugins,
             bootstrap_state: RwLock::new(initial_bootstrap),
@@ -170,6 +173,11 @@ impl PluginManager {
         });
         mgr.register_host_event_handlers();
         mgr
+    }
+
+    /// Invalidate cached artifact verifications after an external trust-store change.
+    pub fn reload_trust_store(&self) -> u64 {
+        self.artifact_cache.bump_trust_store_generation()
     }
 
     /// Enable publisher verification for legacy local development directories as well.
@@ -393,19 +401,21 @@ impl PluginManager {
         self.compatibility
             .read()
             .map(|store| {
-                store.evaluate(
+                store.evaluate_for_profile(
                     &manifest.id,
                     &manifest.version,
                     manifest.compatibility.host_api.as_deref(),
                     &manifest.compatibility.platforms,
+                    Some(&self.profile_name),
                 )
             })
             .unwrap_or_else(|_| {
-                CompatibilityStore::default().evaluate(
+                CompatibilityStore::default().evaluate_for_profile(
                     &manifest.id,
                     &manifest.version,
                     manifest.compatibility.host_api.as_deref(),
                     &manifest.compatibility.platforms,
+                    Some(&self.profile_name),
                 )
             })
     }

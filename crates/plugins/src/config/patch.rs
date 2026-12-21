@@ -57,6 +57,8 @@ pub struct ProfilePatchFile {
     pub bundles: Vec<Value>,
     #[serde(rename = "rows")]
     pub plugins: BTreeMap<String, PluginPatchOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cascade_disabled_dependents: BTreeMap<String, Vec<String>>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, Value>,
 }
@@ -68,6 +70,8 @@ struct WirePatch {
     bundles: Option<Vec<Value>>,
     plugins: Option<BTreeMap<String, PluginPatchOverride>>,
     rows: Option<BTreeMap<String, PluginPatchOverride>>,
+    #[serde(default)]
+    cascade_disabled_dependents: Option<BTreeMap<String, Vec<String>>>,
     #[serde(flatten)]
     extensions: BTreeMap<String, Value>,
 }
@@ -90,6 +94,7 @@ impl TryFrom<WirePatch> for ProfilePatchFile {
             revision,
             plugins,
             bundles: raw.bundles.unwrap_or_default(),
+            cascade_disabled_dependents: raw.cascade_disabled_dependents.unwrap_or_default(),
             extensions: raw.extensions,
         })
     }
@@ -102,6 +107,7 @@ impl Default for ProfilePatchFile {
             revision: 0,
             bundles: Vec::new(),
             plugins: BTreeMap::new(),
+            cascade_disabled_dependents: BTreeMap::new(),
             extensions: BTreeMap::new(),
         }
     }
@@ -303,6 +309,11 @@ impl ProfilePatchFile {
 
     pub fn remove_plugin(&mut self, plugin_id: &str) {
         self.plugins.remove(plugin_id);
+        self.cascade_disabled_dependents.remove(plugin_id);
+        self.cascade_disabled_dependents.retain(|_, deps| {
+            deps.retain(|id| id != plugin_id);
+            !deps.is_empty()
+        });
     }
 
     fn prune_if_empty(&mut self, plugin_id: &str) {

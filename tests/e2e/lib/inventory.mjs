@@ -8,14 +8,29 @@ export const TIER_FILES = Object.freeze({
     'tiers/tier1_sec_micro.test.mjs',
     'tiers/tier1_core_store.test.mjs',
     'tiers/tier1_side_webdesk.test.mjs',
+    'tiers/tier1_phase_contracts.test.mjs',
+    'tiers/tier1_phase_runtime.test.mjs',
+    'tiers/tier1_ux_spec_contracts.test.mjs',
   ],
   2: [
     'tiers/tier2_sec_micro.test.mjs',
     'tiers/tier2_core_store.test.mjs',
     'tiers/tier2_side_webdesk.test.mjs',
+    'tiers/tier2_security_resilience.test.mjs',
+    'tiers/tier2_sandbox_isolation.test.mjs',
+    'tiers/tier2_long_task_plugin_edges.test.mjs',
+    'tiers/tier2_plugin_edges.test.mjs',
   ],
-  3: ['tiers/tier3_combinations.test.mjs'],
-  4: ['tiers/tier4_scenarios.test.mjs'],
+  3: [
+    'tiers/tier3_combinations.test.mjs',
+    'tiers/tier3_long_running_edge.test.mjs',
+    'tiers/tier3_plugins_ux_comb.test.mjs',
+  ],
+  4: [
+    'tiers/tier4_scenarios.test.mjs',
+    'tiers/tier4_resilience_edge_journeys.test.mjs',
+    'tiers/tier4_workbench_journeys.test.mjs',
+  ],
 });
 
 export const COVERAGE_THRESHOLDS = Object.freeze({

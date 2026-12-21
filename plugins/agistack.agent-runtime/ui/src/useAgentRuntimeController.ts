@@ -9,6 +9,7 @@ import { beginPermissionRead, getSessionStoreResetEpoch, sessionPreset, useSessi
 import { useSessionEventsPagination } from './useSessionEventsPagination';
 
 import type { CreateSessionResponse } from '@agistack/plugin-contracts/generated/CreateSessionResponse';
+import type { ForkSessionRequest } from '@agistack/plugin-contracts/generated/ForkSessionRequest';
 import type { SessionSnapshotDto } from '@agistack/plugin-contracts/generated/SessionSnapshotDto';
 import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/generated/UpdateSessionMetaRequest';
 import { useI18n, type HostRuntimeBridgeApi, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
@@ -37,7 +38,7 @@ export interface AgentRuntimeActions {
   readonly handleSendMessage: (message: string, attachmentIds?: string[], upload?: UploadStaged) => Promise<boolean | void>;
   readonly handleSteer: (message: string, turn?: number) => Promise<boolean | void>;
   readonly handleCancel: (turn?: number) => Promise<void>;
-  readonly handleFork: () => Promise<void>;
+  readonly handleFork: (atSeq?: number) => Promise<void>;
   readonly handleResolveApproval: (
     callId: string,
     decision: string,
@@ -653,9 +654,12 @@ export function useAgentRuntimeController(
     await send(activeSessionId, {id:crypto.randomUUID(),kind:'cancel',turn});
   }, [activeSessionId,send]);
 
-  const handleFork = useCallback(async (): Promise<void> => {
+  const handleFork = useCallback(async (atSeq?: number): Promise<void> => {
     if (!activeSessionId) return;
-    await openCreatedSession(client.forkSession(activeSessionId));
+    const req = atSeq !== undefined
+      ? ({ child_session_id: null, at_seq: atSeq } as ForkSessionRequest)
+      : undefined;
+    await openCreatedSession(client.forkSession(activeSessionId, req));
   }, [activeSessionId, client, openCreatedSession]);
 
   const handleResolveApproval = useCallback(

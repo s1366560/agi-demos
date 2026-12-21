@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
+import { ChangesDeliverablesPanel } from './ChangesDeliverablesPanel';
 import { ChangesReviewTab } from './ChangesReviewTab';
 import { DeliverablesProvider } from './provider';
 
@@ -48,4 +49,27 @@ it('only reports a clean working tree after a successful inspection and offers r
   fireEvent.click(screen.getByRole('button', { name: 'rightbar.changes.retry' }));
   expect(await screen.findByText('rightbar.changes.clean')).toBeInTheDocument();
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('requires ConfirmDialog approval before reverting a file and renders markdown deliverables', async () => {
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/revert') && init?.method === 'POST') return { path: 'src/app.ts', reverted: true };
+    if (path.startsWith('/changes')) {
+      return [{ path: 'src/app.ts', status: 'modified', added_lines: 2, removed_lines: 1, diff: '+ok' }];
+    }
+    return [{ id: 'd1', title: 'Summary', content: '## Report Heading\n\n**All checks passed**', kind: 'markdown', path: null }];
+  });
+  const { sdk } = createTestUiSdk('agistack.deliverables', { scope: { sessionId: 's2', folderCount: 1, workspaceRevision: 1 }, fetch });
+  render(<DeliverablesProvider sdk={sdk}><ChangesDeliverablesPanel sdk={sdk} /></DeliverablesProvider>);
+  expect(await screen.findByRole('heading', { name: 'Report Heading' })).toBeInTheDocument();
+  expect(screen.getByText('All checks passed').tagName).toBe('STRONG');
+  fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+  expect(fetch.mock.calls.some(([p]) => p.startsWith('/revert'))).toBe(false);
+  expect(screen.getByText('Revert file changes?')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(fetch.mock.calls.some(([p]) => p.startsWith('/revert'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Revert File' }));
+  expect(await screen.findByText(/Reverted "src\/app\.ts" to HEAD/)).toBeInTheDocument();
+  expect(fetch.mock.calls.some(([p]) => p.startsWith('/revert'))).toBe(true);
 });

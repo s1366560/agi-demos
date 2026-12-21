@@ -48,7 +48,7 @@ impl ResumeCheckpoint<'_> {
                     plugin_id,
                     event_type,
                     payload,
-                } if plugin_id == "agistack.agent-runtime"
+                } if plugin_id == agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID
                     && event_type == "operation.bound.v1" =>
                 {
                     Some(payload)
@@ -56,7 +56,7 @@ impl ResumeCheckpoint<'_> {
                 _ => None,
             })
             .ok_or_else(stale)?;
-        let tail = session.events().last().map(|e| &e.payload);
+        let tail = session.last_event().map(|e| &e.payload);
         let mut consumed = self.step.saturating_sub(1);
         let mut checked_tail = session.next_seq();
         let eligible = match self.upgrade {
@@ -75,12 +75,43 @@ impl ResumeCheckpoint<'_> {
                 })
             }
             None => {
-                matches!(tail,Some(Event::TurnEnd{turn,reason:TurnEndReason::Error}) if *turn==self.turn)
+                if matches!(tail, Some(Event::TurnEnd { turn, reason: TurnEndReason::Error }) if *turn == self.turn)
+                {
+                    true
+                } else {
+                    // Clean mid-turn crash recovery: allow resuming when no TurnEnd was
+                    // written for `self.turn`, every ToolCall in the log has a confirmed
+                    // non-unknown ToolResult, and no subsequent turn was started.
+                    let mut saw_turn_end = false;
+                    let mut pending_calls = std::collections::BTreeSet::new();
+                    let mut has_unknown_tool = false;
+                    for ev in session.iter_events() {
+                        match &ev.payload {
+                            Event::TurnEnd { turn, .. } if *turn == self.turn => {
+                                saw_turn_end = true;
+                            }
+                            Event::TurnStart { turn } if *turn > self.turn => {
+                                saw_turn_end = true;
+                            }
+                            Event::ToolCall { call_id, .. } => {
+                                pending_calls.insert(call_id.as_str());
+                            }
+                            Event::ToolResult { call_id, error, .. } => {
+                                if error.as_ref().is_some_and(|e| e.outcome_unknown()) {
+                                    has_unknown_tool = true;
+                                }
+                                pending_calls.remove(call_id.as_str());
+                            }
+                            _ => {}
+                        }
+                    }
+                    !saw_turn_end && pending_calls.is_empty() && !has_unknown_tool
+                }
             }
             Some(id) => {
                 operation.is_some_and(|f| f.message_id == self.parent_message)
                     && matches!(tail,Some(Event::PluginCustom{plugin_id,event_type,payload})
-                    if plugin_id=="agistack.agent-runtime" && event_type=="upgrade.checkpoint.v1"
+                    if plugin_id==agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID && event_type=="upgrade.checkpoint.v1"
                     && payload["state"]=="paused" && payload["witness"]==id
                     && payload["turn"]==self.turn && payload["step"]==self.step
                     && payload["tail"].as_u64().and_then(|n|n.checked_add(1))==Some(self.tail))

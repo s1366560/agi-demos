@@ -17,8 +17,18 @@ pub(super) fn retryable(r: &OperationReceipt) -> bool {
                     | "STREAM_IDLE_TIMEOUT"
                     | "STREAM_INTERRUPTED"
                     | "PARTIAL_RESPONSE"
+                    | "RATE_LIMITED"
+                    | "PROVIDER_FAILURE"
             )
     })
+}
+
+pub(super) fn resumable(r: &OperationReceipt) -> bool {
+    (r.status == Status::Failed && retryable(r))
+        || (r.status == Status::Unknown
+            && r.failure
+                .as_ref()
+                .is_some_and(|f| f.code == "OPERATION_UNCONFIRMED"))
 }
 
 fn successor_at(id: &str, revision: u64) -> String {
@@ -47,21 +57,51 @@ impl Operations {
             .load_session(sid)
             .await
             .map_err(|_| error("OPERATION_STORAGE"))?;
-        let Some(Event::TurnEnd {
-            turn,
-            reason: TurnEndReason::Error,
-        }) = log.events().last().map(|e| &e.payload)
-        else {
-            return Err(stale());
+        let last_error_turn = match log.last_event().map(|e| &e.payload) {
+            Some(Event::TurnEnd {
+                turn,
+                reason: TurnEndReason::Error,
+            }) => Some(*turn),
+            _ => None,
         };
-        let record = store.lookup(&r.operation_id).await?.ok_or_else(stale)?;
-        if OperationBinding::read(&record, log.iter_events()).owned_turn != Some(*turn) {
+        let is_crash_unknown = r.status == Status::Unknown
+            && r.failure
+                .as_ref()
+                .is_some_and(|f| f.code == "OPERATION_UNCONFIRMED");
+        if last_error_turn.is_none() && !is_crash_unknown {
             return Err(stale());
         }
+        let record = store.lookup(&r.operation_id).await?.ok_or_else(stale)?;
+        let turn = OperationBinding::read(&record, log.iter_events())
+            .owned_turn
+            .ok_or_else(stale)?;
+        if let Some(err_turn) = last_error_turn {
+            if err_turn != turn {
+                return Err(stale());
+            }
+        }
         let mut pending = BTreeSet::new();
+        let mut saw_turn_end_for_bound = false;
+        let mut last_bound = None;
         let mut failed = None;
+        let mut last_completed_step = 0u32;
         for e in log.iter_events() {
             match &e.payload {
+                Event::PluginCustom {
+                    plugin_id,
+                    event_type,
+                    payload,
+                } if plugin_id == "agistack.agent-runtime"
+                    && event_type == "operation.bound.v1" =>
+                {
+                    last_bound = Some(payload);
+                }
+                Event::TurnEnd { turn: t, .. } if *t == turn => {
+                    saw_turn_end_for_bound = true;
+                }
+                Event::TurnStart { turn: t } if *t > turn => {
+                    return Err(stale());
+                }
                 Event::ToolCall { call_id, .. } => {
                     pending.insert(call_id);
                 }
@@ -76,7 +116,7 @@ impl Operations {
                     step,
                     failure_code,
                     ..
-                } if t == turn => {
+                } if *t == turn => {
                     failed =
                         if failure_code.as_deref() == r.failure.as_ref().map(|f| f.code.as_str()) {
                             Some(*step)
@@ -86,22 +126,41 @@ impl Operations {
                 }
                 Event::AssistantMessage {
                     turn: t,
+                    step,
                     interrupted: false,
                     ..
-                } if t == turn => failed = None,
+                } if *t == turn => {
+                    failed = None;
+                    last_completed_step = last_completed_step.max(*step);
+                }
                 _ => {}
             }
         }
-        if !pending.is_empty() {
+        let latest_matches = last_bound.is_some_and(|payload| {
+            payload["message"] == parent_message
+                && payload["turn"] == turn
+                && payload
+                    .get("operation_attempt")
+                    .is_none_or(|attempt| attempt == &record.attempt)
+        });
+        if !latest_matches || !pending.is_empty() {
             return Err(stale());
         }
+        let step = if last_error_turn.is_some() {
+            failed.ok_or_else(stale)?
+        } else {
+            if saw_turn_end_for_bound {
+                return Err(stale());
+            }
+            last_completed_step.saturating_add(1).max(1)
+        };
         Ok(ResumeCheckpoint {
             upgrade: None,
             intervention: None,
             parent_message,
             tail: log.next_seq(),
-            turn: *turn,
-            step: failed.ok_or_else(stale)?,
+            turn,
+            step,
             revision: r.revision.ok_or_else(stale)?,
         })
     }
@@ -154,7 +213,7 @@ impl Operations {
         let eligible = if decision.is_some() {
             supervision::is_pause(&r)
         } else {
-            r.status == Status::Failed && retryable(&r)
+            resumable(&r)
         };
         if !eligible || !store.authorized() {
             return Err(error("STALE_OPERATION"));

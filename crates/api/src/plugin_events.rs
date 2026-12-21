@@ -77,35 +77,8 @@ impl Subscription {
     }
 
     async fn sessions_allowed(&self, payload: &Value) -> bool {
-        let mut ids = BTreeSet::new();
-        if !collect_sessions(payload, &mut ids, 0) {
-            return false;
-        }
-        for id in ids {
-            if !self.caller.has_permission("agistack.agent-runtime:read")
-                || crate::ws::validate_ws_session_id(id).is_err()
-            {
-                return false;
-            }
-            let request = EventEnvelope::new(
-                "agent.command.authorize",
-                "host.client-sse",
-                &self.caller,
-                json!({"session_id":id,"create_if_missing":false}),
-            );
-            let result = self
-                .state
-                .kernel
-                .events()
-                .request_to("agistack.agent-runtime", request)
-                .await;
-            if !result.is_ok_and(|reply| {
-                reply["session_id"] == id && reply["tenant_id"] == self.caller.tenant_id
-            }) {
-                return false;
-            }
-        }
-        true
+        authorize_payload_sessions(&self.state, &self.caller, "host.client-sse", payload, false)
+            .await
     }
 
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
@@ -144,28 +117,120 @@ impl Subscription {
     }
 }
 
-fn collect_sessions<'a>(v: &'a Value, ids: &mut BTreeSet<&'a str>, depth: usize) -> bool {
+pub(crate) async fn authorize_payload_sessions(
+    state: &ApiState,
+    caller: &PrincipalContext,
+    source_tag: &str,
+    payload: &Value,
+    allow_null_session_id: bool,
+) -> bool {
+    let mut ids = BTreeSet::new();
+    if !collect_sessions_impl(payload, &mut ids, 0, allow_null_session_id) {
+        return false;
+    }
+    for id in ids {
+        let Some(agent_plugin) = state
+            .kernel
+            .primary_provider_for("capability:agent-runtime")
+            .or_else(|| {
+                state
+                    .kernel
+                    .events()
+                    .handler_owner(state.kernel.scope(), "agent.command.authorize")
+            })
+        else {
+            return false;
+        };
+        let read_perm = format!("{agent_plugin}:read");
+        if state
+            .kernel
+            .permissions()
+            .check_principal_permission(caller, &read_perm)
+            .is_err()
+            || crate::ws::validate_ws_session_id(id).is_err()
+        {
+            return false;
+        }
+        let request = EventEnvelope::new(
+            "agent.command.authorize",
+            source_tag,
+            caller,
+            json!({"session_id": id, "create_if_missing": false}),
+        );
+        let result = state
+            .kernel
+            .events()
+            .request_to(&agent_plugin, request)
+            .await;
+        if !result
+            .is_ok_and(|reply| reply["session_id"] == id && reply["tenant_id"] == caller.tenant_id)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_scalar_session_key(key: &str) -> bool {
+    key == "session_id"
+        || key.ends_with("_session_id")
+        || key == "sessionId"
+        || key.ends_with("SessionId")
+}
+
+fn is_plural_session_key(key: &str) -> bool {
+    key == "session_ids"
+        || key.ends_with("_session_ids")
+        || key == "sessionIds"
+        || key.ends_with("SessionIds")
+}
+
+fn collect_sessions_impl<'a>(
+    v: &'a Value,
+    ids: &mut BTreeSet<&'a str>,
+    depth: usize,
+    allow_null_session_id: bool,
+) -> bool {
     if depth > 64 {
         return false;
     }
     match v {
         Value::Object(map) => map.iter().all(|(key, v)| {
-            if key == "session_id" || key.ends_with("_session_id") || key == "sessionId" {
+            if is_scalar_session_key(key) {
+                if allow_null_session_id && v.is_null() {
+                    return true;
+                }
                 let Some(id) = v.as_str() else {
                     return false;
                 };
                 ids.insert(id);
                 ids.len() <= 16
+            } else if is_plural_session_key(key) {
+                if allow_null_session_id && v.is_null() {
+                    return true;
+                }
+                let Some(items) = v.as_array() else {
+                    return false;
+                };
+                items.iter().all(|item| {
+                    let Some(id) = item.as_str().filter(|s| !s.is_empty()) else {
+                        return false;
+                    };
+                    ids.insert(id);
+                    ids.len() <= 16
+                })
             } else {
-                collect_sessions(v, ids, depth + 1)
+                collect_sessions_impl(v, ids, depth + 1, allow_null_session_id)
             }
         }),
-        Value::Array(values) => values.iter().all(|v| collect_sessions(v, ids, depth + 1)),
+        Value::Array(values) => values
+            .iter()
+            .all(|v| collect_sessions_impl(v, ids, depth + 1, allow_null_session_id)),
         _ => true,
     }
 }
 
-fn visible(specs: &[EventPublishSpec], topic: &str) -> bool {
+pub(crate) fn visible(specs: &[EventPublishSpec], topic: &str) -> bool {
     if topic.starts_with("wire.") {
         return false;
     }
