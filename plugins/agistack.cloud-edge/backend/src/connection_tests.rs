@@ -4,7 +4,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-struct Vault;
+#[derive(Default)]
+struct Vault {
+    deletes: std::sync::atomic::AtomicUsize,
+}
 
 #[async_trait]
 impl ScopedSecretPort for Vault {
@@ -15,13 +18,15 @@ impl ScopedSecretPort for Vault {
         Ok(())
     }
     async fn delete_secret(&self, _: &str, _: &str, _: &str) -> RuntimeResult<bool> {
+        self.deletes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(true)
     }
 }
 
 async fn setup() -> (HostKernel, Arc<CloudEdgeClient>, TcpListener) {
     let kernel = HostKernel::new("desktop");
-    kernel.attach_secret_port(Arc::new(Vault));
+    kernel.attach_secret_port(Arc::new(Vault::default()));
     let probe = Arc::new(Capture::default());
     kernel
         .mount_plugin(probe.clone(), None, None)
@@ -89,6 +94,23 @@ async fn handshake(
             return (ws, device_id);
         }
     }
+}
+
+#[tokio::test]
+async fn only_a_current_desktop_can_clear_its_cloud_credential() {
+    use std::sync::atomic::Ordering;
+    let (kernel, client, _) = setup().await;
+    let vault = Arc::new(Vault::default());
+    kernel.attach_secret_port(vault.clone());
+    let cloud = CloudEdgeClient::new(client.host.clone(), "cloud".into()).unwrap();
+    cloud.disconnect().await;
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+    client.disconnect().await;
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 1);
+    kernel.dispose().await;
+    assert!(!client.host.is_current());
+    client.disconnect().await;
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

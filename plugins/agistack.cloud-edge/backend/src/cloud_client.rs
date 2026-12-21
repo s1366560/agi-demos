@@ -426,11 +426,15 @@ impl CloudEdgeClient {
             *current = None;
             self.set_tunnel_state("disconnected", None);
         }
-        if self
-            .host
-            .secret_delete("default", SECRET_CLOUD_AUTH_TOKEN)
-            .await
-            .is_err()
+        // Shutdown also drains unbound Cloud hosts and retired generations.
+        // Only the active device writer can clear the shared vault entry.
+        if self.runtime_profile != "cloud"
+            && self.host.is_current()
+            && self
+                .host
+                .secret_delete("default", SECRET_CLOUD_AUTH_TOKEN)
+                .await
+                .is_err()
         {
             tracing::warn!("could not remove cloud credential from vault");
         }
