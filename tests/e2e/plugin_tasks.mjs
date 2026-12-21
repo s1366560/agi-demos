@@ -52,11 +52,13 @@ test('signed task packages persist approvals, schedules and Bot receipts', async
     kit.cleanup();
   });
   const {dataDir,workspaceDir} = kit.options;
-  kit.trust(dataDir, 'acp');
+  const acpDataDir = join(kit.stage, 'acp-data');
+  mkdirSync(acpDataDir, {recursive:true});
+  kit.trust(acpDataDir, 'acp');
   kit.options.env.AGISTACK_BOT_ACP_ENDPOINTS = JSON.stringify([{
     name:'external', transport:'local_stdio', tenant_id:'default', user_id:'local-owner',
     command:assertBinaryExists('host'), cwd:workspaceDir, args:[
-      '--profile','acp','--data-dir',dataDir,'--workspace',workspaceDir,
+      '--profile','acp','--data-dir',acpDataDir,'--workspace',workspaceDir,
       '--plugin-package',kit.pack('llm-router'),'--plugin-package',kit.pack('agent-runtime'),
     ],
   }]);

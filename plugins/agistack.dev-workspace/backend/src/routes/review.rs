@@ -54,11 +54,21 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                         };
                         // A switch may be publishing notifications. Do not wait on
                         // its lock from a callback that could itself block publication.
-                        let Ok(serial) = provider.mutations.clone().try_lock_owned() else {
-                            return Ok(json!(ReviewResponse::Conflict));
+                        // Read-only change reviews share the lock so parallel session
+                        // reads succeed unless a workspace mutation or revert holds it.
+                        let (read_guard, write_guard) = if request.file.is_some() {
+                            let Ok(guard) = provider.mutations.clone().try_write_owned() else {
+                                return Ok(json!(ReviewResponse::Conflict));
+                            };
+                            (None, Some(guard))
+                        } else {
+                            let Ok(guard) = provider.mutations.clone().try_read_owned() else {
+                                return Ok(json!(ReviewResponse::Conflict));
+                            };
+                            (Some(guard), None)
                         };
                         let result = tokio::task::spawn_blocking(move || {
-                            let _serial = serial;
+                            let (_read, _write) = (read_guard, write_guard);
                             provider.review_current(&host, &principal, topic, request, selected)
                         })
                         .await

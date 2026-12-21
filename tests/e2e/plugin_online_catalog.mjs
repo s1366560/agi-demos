@@ -13,6 +13,7 @@ import { businessProbe, publicProbeEnv } from './lib/public_upgrade_probes.mjs';
 import { prepareProcesses, processProbe } from './lib/public_upgrade_process.mjs';
 import { heldTurns } from './lib/public_upgrade_stream.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
 
 const workspace = 'agistack.dev-workspace';
 const processIds = new Set(['browser', 'lsp', 'dev-workspace', 'mcp', 'cua', 'rightbar', 'tools-workspace']
@@ -112,6 +113,7 @@ async function run(t, profile, catalog) {
       await api.install(original);
       await api.installed(original);
     }
+    if (profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     for (const [id, pair] of catalog) {
       if (!pair.updated) continue;

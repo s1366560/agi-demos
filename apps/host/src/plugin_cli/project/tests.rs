@@ -69,6 +69,27 @@ fn rejects_unknown_fields_broad_permissions_and_incomplete_locales() {
     assert!(build(&root, tempdir().unwrap().path(), true).is_err());
 }
 
+#[test]
+fn version_parity_is_enforced_for_strict_check_but_not_synthetic_pack() {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.demo");
+    init(&root, "declarative").unwrap();
+    fs::create_dir_all(root.join("backend")).unwrap();
+    fs::write(
+        root.join("backend/Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let manifest = root.join("agistack-plugin.toml");
+    let bumped = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("version = \"0.1.0\"", "version = \"0.1.1\"");
+    fs::write(&manifest, bumped).unwrap();
+    let err = super::build_checked(&root, tempdir().unwrap().path(), true, true).unwrap_err();
+    assert!(err.contains("cross-layer version skew"), "{err}");
+    assert!(build(&root, tempdir().unwrap().path(), true).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn refuses_symlinked_assets_and_manifests() {

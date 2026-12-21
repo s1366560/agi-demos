@@ -13,7 +13,11 @@ const SCHEMA: &str = include_str!(concat!(
     "/../../schemas/agistack-plugin.schema.json"
 ));
 
-pub(super) fn source(dir: &Path, strict: bool) -> Result<PluginManifestV2, String> {
+pub(super) fn source(
+    dir: &Path,
+    strict: bool,
+    enforce_version_parity: bool,
+) -> Result<PluginManifestV2, String> {
     static VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> = LazyLock::new(|| {
         let schema: Value = serde_json::from_str(SCHEMA).map_err(io)?;
         jsonschema::draft202012::new(&schema).map_err(io)
@@ -56,7 +60,7 @@ pub(super) fn source(dir: &Path, strict: bool) -> Result<PluginManifestV2, Strin
     }
     agistack_plugins::manifest::check_package_transport(&manifest)?;
     permissions(&manifest, strict)?;
-    if strict {
+    if enforce_version_parity {
         check_version_parity(dir, &manifest.version)?;
     }
     Ok(manifest)

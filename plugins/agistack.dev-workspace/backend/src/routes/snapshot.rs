@@ -22,7 +22,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
         let poison = || RuntimeError::Other("workspace lock poisoned".into());
         // A hot successor must not replay an older snapshot across a live write.
         if let Some(mut state) = initial {
-            let _serial = self.mutations.lock().await;
+            let _serial = self.mutations.write().await;
             if let Some(saved) = host.storage_get("default", "workspaces").await? {
                 state = state.restore(saved).map_err(RuntimeError::Other)?;
             }
@@ -30,7 +30,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
                 let routes = self.clone();
                 let api = host.clone();
                 host.on_published(move || async move {
-                    let _serial = routes.mutations.lock().await;
+                    let _serial = routes.mutations.write().await;
                     let Some(data) = routes.state.read().ok().map(|s| s.persist_json()) else {
                         return;
                     };
@@ -128,7 +128,7 @@ impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
         if !principal.is_platform_superadmin() || principal.tenant_id != "default" {
             return PluginHttpResponse::error(403, "workspace changes require platform superadmin");
         }
-        let _serial = self.mutations.lock().await;
+        let _serial = self.mutations.write().await;
         if !host.is_current() {
             return PluginHttpResponse::error(409, "workspace replaced");
         }

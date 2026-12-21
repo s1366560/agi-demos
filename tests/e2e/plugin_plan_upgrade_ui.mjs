@@ -10,6 +10,7 @@ import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {newPrompt,planPackages} from './lib/plan_upgrade.mjs';
 import {findEventsByType,findToolResults,installLocalPluginAndWait,startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 
 const {chromium,_electron}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
@@ -34,6 +35,7 @@ async function fixture(t) {
     await kit.install(host,['llm-router','agent-runtime','rightbar'],auth);
     const task=await installLocalPluginAndWait(host,feed,{auth,acceptRisk:false});
     assert.equal(task.status,'done',task.error);
+    if (host.profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
     await host.configureMockLlm(mock,{auth});
     for (const session_id of [C,B,A]) await host.createSession({session_id,title:session_id},auth);
   }

@@ -8,6 +8,7 @@ import {REPO_ROOT,assertBinaryExists,randomSecret,waitUntil} from './lib/env.mjs
 import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {findEventsByType,findToolResults,getEventData,startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {packageVersion,signedPackages} from './lib/signed_packages.mjs';
 
 const {chromium,_electron}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
@@ -29,6 +30,7 @@ const audit=(events,type)=>eventsOf(events,'plugin_custom')
 
 async function seed(host,kit,mock,auth) {
   await kit.install(host,['llm-router','agent-runtime','tools-workspace'],auth);
+  if (host.profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
   await host.configureMockLlm(mock,{auth});
   await host.json('PUT',root+'/permissions',{auth,json:{preset:'workspace_write'}});
   for (let n=1;n<=7;n++) writeFileSync(join(host.workspaceDir,'note-'+n),'note '+n);

@@ -6,6 +6,7 @@ import {randomSecret,waitUntil} from './lib/env.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {floatingLayout} from './lib/parallel_layout.mjs';
 import {findEventsByType, installLocalPluginAndWait, provisionTenantActors, startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 
 import {pgFixture} from './lib/plan_pg.mjs';
@@ -27,6 +28,7 @@ async function cloudState(t, storage) {
     const cloud = await startCloudWithSuperadmin(t,{adminPassword,hostOpts});
     host = cloud.host;
     auth = cloud.adminAuth;
+    await allowLoopbackNetworkPolicy(host, auth);
   }
   await start();
   await kit.install(host,['llm-router','agent-runtime','plan-todo','orchestration','workflows'],auth);

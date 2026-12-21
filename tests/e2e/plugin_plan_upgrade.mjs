@@ -11,6 +11,7 @@ import {pgFixture} from './lib/plan_pg.mjs';
 import {
   findEventsByType, findToolResults, installLocalPluginAndWait, startCloudWithSuperadmin,
 } from './lib/scenario_helpers.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 
 const id='agistack.plan-todo';
 const api='/api/v1/p/'+id+'/sessions/';
@@ -31,6 +32,7 @@ async function run(t,storage) {
     const server=await startCloudWithSuperadmin(t,{adminPassword:password,hostOpts:options});
     host=server.host;
     auth=server.adminAuth;
+    await allowLoopbackNetworkPolicy(host, auth);
   }
   const json=(method,path,body)=>host.json(method,path,{auth,json:body});
   const get=path=>json('GET',path);

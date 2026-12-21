@@ -10,6 +10,7 @@ import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
 import { onlineProfileEnv, verifiedIndex, verifiedPackage } from './lib/public_market.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
 import { exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
 
 const router = 'agistack.llm-router';
@@ -66,6 +67,7 @@ async function run(t, profile, { one, two, unchanged }) {
       await api.install(initial.get(id));
       await api.installed(initial.get(id));
     }
+    if (profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     const ctx = { host, auth, mock, api, gates, sockets };
     await exerciseRelease(t, ctx, { original: one, updated: two }, undefined, true);

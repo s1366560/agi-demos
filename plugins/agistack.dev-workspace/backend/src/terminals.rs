@@ -48,11 +48,11 @@ struct State<T: TerminalPort> {
 #[derive(Clone)]
 pub(crate) struct TerminalPool<P: DesktopPort> {
     state: Arc<Mutex<State<P::Terminal>>>,
-    mutations: Arc<tokio::sync::Mutex<()>>,
+    mutations: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl<P: DesktopPort> TerminalPool<P> {
-    pub(crate) fn new(roots: Vec<PathBuf>, mutations: Arc<tokio::sync::Mutex<()>>) -> Self {
+    pub(crate) fn new(roots: Vec<PathBuf>, mutations: Arc<tokio::sync::RwLock<()>>) -> Self {
         Self {
             mutations,
             state: Arc::new(Mutex::new(State {
@@ -280,7 +280,7 @@ impl<P: DesktopPort> TerminalPool<P> {
         let primary = roots.first().ok_or_else(unavailable)?;
         // A new manager must never canonicalize a retargeted desktop mount into
         // a new grant. Validate before construction and compare its exact snapshot.
-        let _serial = self.mutations.lock().await;
+        let _serial = self.mutations.write().await;
         for root in &roots {
             P::mounted(root).map_err(|e| PluginHttpResponse::error(403, e))?;
         }

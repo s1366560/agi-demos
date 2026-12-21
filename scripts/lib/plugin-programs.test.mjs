@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import test from 'node:test';
@@ -36,6 +36,17 @@ function fixture(t) {
     mkdirSync(dst, {recursive:true});
     for (const file of ['agistack-plugin.toml', 'locale']) {
       cpSync(join('plugins', dir, file), join(dst, file), {recursive:true});
+    }
+    const uiSrc = resolve('plugins', dir, 'ui');
+    if (existsSync(uiSrc)) {
+      const uiDst = join(dst, 'ui');
+      mkdirSync(uiDst, {recursive:true});
+      for (const file of ['src', 'package.json', 'tsconfig.json']) {
+        const srcPath = join(uiSrc, file);
+        if (existsSync(srcPath)) cpSync(srcPath, join(uiDst, file), {recursive:true});
+      }
+      const nodeModules = join(uiSrc, 'node_modules');
+      if (existsSync(nodeModules)) symlinkSync(nodeModules, join(uiDst, 'node_modules'), 'dir');
     }
     for (const os of systems) for (const arch of ['x86_64', 'aarch64']) {
       const dir = join(stage, 'downloads', 'mcp-' + os + '-' + arch);

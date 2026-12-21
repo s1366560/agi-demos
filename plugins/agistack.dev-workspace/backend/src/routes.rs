@@ -32,14 +32,14 @@ fn registry_error(message: String) -> (u16, String) {
 #[derive(Clone)]
 pub struct WorkspaceRoutes<P: WorkspaceFolderPort> {
     state: Arc<RwLock<WorkspaceRegistryState<P>>>,
-    mutations: Arc<tokio::sync::Mutex<()>>,
+    mutations: Arc<tokio::sync::RwLock<()>>,
     set_terminal_roots: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
 }
 
 impl<P: WorkspaceFolderPort> WorkspaceRoutes<P> {
     pub fn new(
         state: Arc<RwLock<WorkspaceRegistryState<P>>>,
-        mutations: Arc<tokio::sync::Mutex<()>>,
+        mutations: Arc<tokio::sync::RwLock<()>>,
         set_terminal_roots: impl Fn(Vec<PathBuf>) + Send + Sync + 'static,
     ) -> Self {
         Self {
