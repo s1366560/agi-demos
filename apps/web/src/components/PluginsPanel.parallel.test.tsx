@@ -31,3 +31,13 @@ it('explains why a prepared update is waiting without claiming activation', () =
   expect(screen.getByText(/previous version is still in use/i)).toBeInTheDocument();
   expect(screen.queryByText(/hot-applied/)).toBeNull();
 });
+
+it.each([
+  ['parallel release requires additional permissions', /review the permission changes/i],
+  ["parallel mount failed (rolled back): MCP sidecar 'demo' not ready (no_tools): replacement deferred", /previous version was restored/i],
+])('explains an unsuccessful update and retains the diagnostic for %s', (error, hint) => {
+  const task = { ...sampleOverview.tasks[0], kind: 'update', status: 'failed', stage: 'failed', error };
+  render(<PluginTasksTab tasks={[task]} pendingRestarts={[]} onCancelTask={vi.fn()} />);
+  expect(screen.getByText(hint)).toBeVisible();
+  expect(screen.getByText(error)).toBeInTheDocument();
+});

@@ -326,18 +326,10 @@ function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string)
   return Object.keys(headers).some((k) => k.toLowerCase() === lower);
 }
 
-function isNonJsonBody(body: BodyInit | null | undefined): boolean {
-  if (body == null) return false;
-  if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
-  if (typeof Blob !== 'undefined' && body instanceof Blob) return true;
-  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return true;
-  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) return true;
-  return false;
-}
-
 async function request(url: string, init?: RequestInit): Promise<Response> {
   const headers = normalizeHeaders(init?.headers);
-  if (!hasHeaderCaseInsensitive(headers, 'content-type') && !isNonJsonBody(init?.body)) {
+  // A JSON content type makes the host parse even an absent optional body.
+  if (typeof init?.body === 'string' && !hasHeaderCaseInsensitive(headers, 'content-type')) {
     headers['Content-Type'] = 'application/json';
   }
   if (authToken && !hasHeaderCaseInsensitive(headers, 'authorization')) {
