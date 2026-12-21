@@ -63,6 +63,8 @@ async fn fixture_for_profile(profile: &str) -> (HostKernel, ScopedHostApi) {
     (kernel, caller.0.get().unwrap().clone())
 }
 
+mod policy;
+
 #[tokio::test]
 async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
     let (kernel, host) = fixture().await;
@@ -137,6 +139,7 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
     assert_eq!(data["root"], json!(root));
     let entries = data["tools"].as_array().unwrap();
     assert_eq!(entries.len(), agistack_bot_protocol::WORKSPACE_TOOLS.len());
+    let scan = policy::independent_listing(&kernel, &host, &owner, entries).await;
     let binding = &entries.iter().find(|t| t["name"] == "write").unwrap()["binding"];
     let mut req = json!({
         "tool":"write","workspace":".","binding":binding,
@@ -244,12 +247,14 @@ async fn catalog_invoke_cancel_deny_and_unmount_without_agent() {
         &effects,
     );
     req["arguments"]["content"] = json!("denied");
-    assert_eq!(
-        execute(&host, &owner, req.clone()).await.unwrap()["denied"],
-        true
-    );
+    let blocked = execute(&host, &owner, req.clone()).await.unwrap();
+    assert_eq!(blocked["denied"], true);
+    assert_eq!(blocked["code"], "PLUGIN_POLICY_DENIED");
+    assert_eq!(blocked["execution"], "not_started");
+    assert_eq!(blocked["policy"], "deny");
     assert_eq!(std::fs::read_to_string(root.join("saved")).unwrap(), "bot");
     effects.dispose().await;
+    policy::policy_challenge_checks(&kernel, &host, &owner, scan).await;
     kernel
         .unload_plugin("agistack.tools-workspace", false)
         .await
@@ -515,7 +520,8 @@ async fn terminal_unavailable_preserves_bindings_and_never_launches() {
     .await
     .unwrap();
     assert_eq!(changed["code"], "BOT_GRANT");
-    assert!(changed.get("execution").is_none());
+    assert_eq!(changed["execution"], "not_started");
+    assert_eq!(changed["policy"], "deny");
     kernel.dispose().await;
 }
 

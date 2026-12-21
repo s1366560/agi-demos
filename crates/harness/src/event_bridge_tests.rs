@@ -14,6 +14,41 @@ use agistack_runtime::{
 };
 
 #[tokio::test]
+async fn private_document_owner_is_scoped_to_one_authenticated_turn() {
+    let header = SessionHeader {
+        visibility: SessionVisibility::PluginPrivate {
+            plugin_id: "example.bridge".into(),
+            user_id: "owner".into(),
+        },
+        session_id: "same".into(),
+        tenant_id: "tenant".into(),
+        format_version: 3,
+        parent_session_id: None,
+        inherited_event_count: 0,
+        agent_preset: None,
+        title: None,
+        workspace_root: None,
+        workspace_binding: None,
+        pinned: false,
+        archived: false,
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+    };
+    let visible = || turn_visibility("tenant", "same");
+    with_turn_visibility(Some(&header), async {
+        assert_eq!(visible(), header.visibility);
+        assert!(turn_visibility("tenant", "other").is_public());
+        assert!(turn_visibility("other", "same").is_public());
+        with_turn_visibility(None, async { assert!(visible().is_public()) }).await;
+        let detached = tokio::spawn(async move { visible() }).await.unwrap();
+        assert!(detached.is_public());
+        assert_eq!(visible(), header.visibility);
+    })
+    .await;
+    assert!(visible().is_public());
+}
+
+#[tokio::test]
 async fn tool_errors_cannot_claim_no_effect_with_text_or_a_nested_rejection() {
     let bus = HostEventBus::new();
     let effects = EffectStack::new();

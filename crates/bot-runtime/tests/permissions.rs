@@ -367,3 +367,38 @@ async fn one_time_access_requires_an_authorized_private_request_and_reconciles_o
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn name_only_creation_is_autonomous_and_legacy_edits_retain_explicit_custom_mode() {
+    let (runtime, owner) = fixture();
+    let caller = Caller {
+        owner,
+        auth: Value::Null,
+    };
+    let cfg = BotDefinition {
+        name: "review".into(),
+        ..Default::default()
+    };
+    let mut saved = runtime.save_definition(&caller, cfg, false).await.unwrap();
+    assert_eq!(saved.autonomous, Some(true));
+    saved.autonomous = None;
+    saved.tools.push("unverified".into());
+    saved.preapproved.push("unverified".into());
+    let mut edited = runtime
+        .save_definition(&caller, saved, false)
+        .await
+        .unwrap();
+    assert_eq!(edited.autonomous, Some(true));
+    assert!(edited.tools.is_empty() && edited.preapproved.is_empty());
+    edited.autonomous = Some(false);
+    let mut custom = runtime
+        .save_definition(&caller, edited, false)
+        .await
+        .unwrap();
+    custom.autonomous = None;
+    let legacy = runtime
+        .save_definition(&caller, custom, false)
+        .await
+        .unwrap();
+    assert_eq!(legacy.autonomous, Some(false));
+}

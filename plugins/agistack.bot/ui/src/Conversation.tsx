@@ -39,7 +39,7 @@ interface Props {
   exchangeTarget?: ExchangeTarget;
   exchange: (target?: ExchangeTarget) => void;
   select: (conversation:string) => void;
-  settings: (bot: BotDefinition) => void;
+  settings: (bot: BotDefinition, area?: 'model' | 'permissions') => void;
   jump?: Location;
   bookmarks: Bookmarks;
   workspace: () => void;
@@ -106,7 +106,8 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
   const disabled = !bot || bot.disabled || bot.archived;
   // Pin each decision to its original turn so a newer independent answer
   // stays last. Older, unpaged actions are still available above the thread.
-  const attention = tasks.filter(t => !t.control && isActive(t) && (t.state === 'waiting_approval' || t.state === 'unknown'));
+  const attention = tasks.filter(t => !t.control && isActive(t) && (t.state === 'waiting_approval' || t.state === 'unknown' ||
+    (t.state === 'waiting_input' && (t.blocked_tool || t.workspace_choices?.length) && !lastResponse.has(t.task_id))));
   const decisionAt = useMemo(() => {
     const positions = new Map<string,number>();
     for (const e of visible) {
@@ -185,8 +186,10 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
       {visible.length || outbox.items.length || attention.length || timeline.more || timeline.error
         ? <div className="bot-thread">
           <Older timeline={timeline} />
-          {attention.filter(t => !decisionAt.has(t.task_id)).map(task =>
-            <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots}/>)}
+          {attention.filter(t => !decisionAt.has(t.task_id)).map(task => task.state === 'waiting_input'
+            ? <RecoveryActions key={task.task_id} task={task} tasks={tasks} control={client.control} inspect={inspect}
+                settings={settings} bots={data.bots} reply={reply}/>
+            : <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots}/>)}
           {visible.map((event, i) => {
             const task = byId.get(event.task_id);
             const latest = lastResponse.get(event.task_id) === event.seq;
@@ -203,7 +206,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
                 ? <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots}/>
                 : <ThreadRow event={event} bots={data.bots} reply={reply} exchange={exchange}
                     task={task?.control ? related : task}
-                    controls={showRecovery && <RecoveryActions compact task={task} tasks={tasks} control={client.control}
+                    controls={showRecovery && <RecoveryActions compact task={task} tasks={tasks} control={client.control} inspect={inspect}
                       checkpointRevision={event.type === 'task.input_required' ? event.requirements_revision : undefined}
                       settings={settings} bots={data.bots} reply={reply}/>}/>}
               {!room && bot && task?.memory_receipt && lastResponse.get(event.task_id) === event.seq &&
@@ -219,7 +222,8 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
             : room ? copy('主持 Bot', 'Coordinator') + ' · ' + bot?.name
             : bot?.greeting || bot?.description || bot?.role || copy('今天想做什么？', 'What would you like to work on?')}</p>
           {!room && bot && !disabled && <div className="bot-row bot-wrap">
-            {!bot.workspace && <button className="btn sm" onClick={workspace}>{copy('选择工作区','Choose workspace')}</button>}
+            {!bot.workspace && <button className="btn sm" onClick={workspace}>
+              {bot.autonomous ? copy('工作区与权限','Workspace & permissions') : copy('选择工作区','Choose workspace')}</button>}
             <button className="btn sm" onClick={connections}>{copy('管理连接','Configure connections')}</button>
           </div>}
           {room && <div className="bot-row bot-wrap">{authorized.map(member =>
@@ -240,7 +244,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
         {authorized.map(item => <button className="bot-entry bot-row" key={item.id} onClick={() => mention(item.name)}>
           <AtSign size={14} />{item.name}</button>)}
         {!room && <button className="bot-entry bot-row" onClick={() => { setMenu(false); workspace(); }}>
-          <Plus size={14}/>{copy('选择工作区','Choose workspace')}
+          <Plus size={14}/>{bot?.autonomous ? copy('工作区与权限','Workspace & permissions') : copy('选择工作区','Choose workspace')}
         </button>}
         <button className="bot-entry bot-row" onClick={planRoutine}>
           <Plus size={14}/>{copy('安排例行任务','Plan a routine')}

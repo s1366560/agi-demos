@@ -2,6 +2,60 @@
 use super::*;
 use agistack_contracts::recovery::{EffectStatus, FailureDomain, FailureInfo, RecoveryAction};
 
+impl Account {
+    /// Only the native pre-execution guard can attest that dispatch never
+    /// happened. A provider error or a model's description cannot authorize
+    /// re-execution of a possibly mutating call.
+    pub(super) fn pause_policy(&mut self, j: &mut Job, call: &Value, response: &Value) -> bool {
+        if response["denied"] != true
+            || response["execution"] != "not_started"
+            || !matches!(response["policy"].as_str(), Some("deny" | "ask"))
+        {
+            return false;
+        }
+        let tool = call["tool"].as_str().unwrap_or_default();
+        let code = response["code"]
+            .as_str()
+            .unwrap_or("BOT_POLICY_UNAVAILABLE");
+        let mut failure =
+            FailureInfo::new(FailureDomain::Permission, code).operation(j.task.request_id.clone());
+        failure.effect = EffectStatus::None;
+        let mut saved = call.clone();
+        // A policy change, denial or timeout consumes any previous approval.
+        if let Some(fields) = saved.as_object_mut() {
+            fields.remove("approved_policy");
+            fields.remove("pending_policy");
+        }
+        let challenge = response["policy_challenge"].as_str().filter(|s| {
+            !s.is_empty() && response["policy"] == "ask" && code == "APPROVAL_REQUIRED"
+        });
+        let note = format!("{tool} was not started ({}).", failure.code);
+        let kind = if let Some(challenge) = challenge {
+            saved["pending_policy"] = json!(challenge);
+            j.task.approval_id = Some(id());
+            j.task.approval_text = note.clone();
+            j.set(BotState::WaitingApproval, Phase::Tool(saved));
+            BotKind::Approval
+        } else {
+            failure.actions = vec![
+                RecoveryAction::OpenSettings,
+                RecoveryAction::Resume,
+                RecoveryAction::CopyDiagnostic,
+            ];
+            j.set(BotState::WaitingInput, Phase::Idle);
+            j.blocked_call = Some(saved);
+            BotKind::Input
+        };
+        j.audit.push(json!({"action":"policy_blocked","tool":tool,
+            "call_id":call["call_id"],"code":failure.code,"execution":"not_started","at":now()}));
+        j.task.blocked_tool = Some(tool.to_owned());
+        j.task.failure = Some(failure);
+        self.emit(j, kind, &note);
+        self.wake_owner(j, &note);
+        true
+    }
+}
+
 impl Job {
     // A failed model request alone never requires a payment dialog. Only
     // omit confirmation if the whole execution history supports that choice.

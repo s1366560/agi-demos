@@ -237,10 +237,13 @@ async fn run_turn(
     {
         return update("failed", "Agent or selected preset unavailable");
     }
-    if host
-        .events_request_to(p, PROVIDER, OPEN, json!({"session_id":sid}))
-        .await
-        .is_err()
+    let mut open = json!({"session_id":sid});
+    if let Some(selection) = &req.workspace_binding {
+        open["workspace_binding"] = selection.clone();
+    }
+    let opened = host.events_request_to(p, PROVIDER, OPEN, open).await;
+    if !opened
+        .is_ok_and(|reply| req.workspace_binding.is_none() || reply["workspace_bound"] == true)
     {
         return update("failed", "Private Agent session unavailable");
     }

@@ -2,7 +2,7 @@ import { Settings, RotateCcw } from 'lucide-react';
 import { isActive, nameFor, type BotClient } from './client';
 import { contextBlocked } from './budget';
 import { useDecision } from './ActionSessions';
-import { StateLabel, useCopy } from './shared';
+import { StateLabel, useCopy, workspaceLabel } from './shared';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { BotReviewObligation } from '@agistack/bot-contracts/generated/BotReviewObligation';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
@@ -14,11 +14,12 @@ interface Props {
   tasks: BotTask[];
   control: BotClient['control'];
   bots: BotDefinition[];
-  settings: (bot: BotDefinition) => void;
+  settings: (bot: BotDefinition, area?: 'model' | 'permissions') => void;
+  inspect?: (task: BotTask) => void;
   reply: (task: BotTask) => void;
 }
 
-export function RecoveryActions({task, tasks, control, bots, settings, reply, compact, checkpointRevision}: Props) {
+export function RecoveryActions({task, tasks, control, bots, settings, reply, compact, checkpointRevision, inspect}: Props) {
   const copy = useCopy();
   const {submit, working} = useDecision(task, control);
   const checkpoint = task.budget_block;
@@ -37,6 +38,41 @@ export function RecoveryActions({task, tasks, control, bots, settings, reply, co
   };
   if (task.successor_id || !['waiting_input','failed'].includes(task.state)) return null;
   const waiting = task.state === 'waiting_input';
+  if (waiting && (task.blocked_tool || task.workspace_choices?.length)) {
+    const safe = task.failure?.effect === 'none';
+    const reason = task.failure?.code === 'BOT_POLICY_TIMEOUT'
+      ? copy('权限校验超时。','The permission check timed out.')
+      : task.failure?.code === 'BOT_POLICY_UNAVAILABLE'
+        ? copy('当前无法连接权限校验服务。','Permission checks are temporarily unavailable.')
+        : task.failure?.code === 'BOT_GRANT'
+          ? copy('工具或工作区授权缺失或已变更。','The tool or workspace grant is missing or changed.')
+          : copy('当前策略未允许此操作。','The current policy did not allow this operation.');
+    return <section className="bot-recovery bot-stack">
+      {task.blocked_tool ? <>
+        <strong>{copy('需要检查工具权限','Check tool permissions')} · <code>{task.blocked_tool}</code></strong>
+        {task.workspace && <code className="bot-text">{workspaceLabel(task.workspace,copy)}</code>}
+        <span className="bot-text">{safe
+          ? reason + copy('本次操作尚未执行。重新校验通过后将继续原步骤。',
+            ' This operation did not run. If the permission check passes, the same step will continue.')
+          : copy('操作结果尚未确认，请先核对执行记录。','Check the execution history before continuing.')}</span>
+        {task.failure && <code className="bot-text">{task.failure.code} · {task.failure.diagnostic_id}</code>}
+      </> : <strong>{copy('请选择本次任务的工作区','Choose a workspace for this task')}</strong>}
+      <div className="bot-row bot-wrap">
+        {task.blocked_tool ? <>
+          {safe && task.revision != null && <button className="btn primary sm" disabled={working}
+            onClick={() => void submit('recheck_policy')}>{copy('重新校验并继续','Recheck and continue')}</button>}
+          {bot && <button className="btn sm" disabled={working} onClick={() => settings(bot,'permissions')}>
+            {copy('检查权限','Review permissions')}</button>}
+        </> : task.workspace_choices?.map(choice =>
+          <button key={choice.id} className="btn sm" disabled={working || !choice.id || task.revision == null}
+            onClick={() => void submit('select_workspace', choice.id)}>{choice.label}</button>)}
+        <button className="btn danger sm" disabled={working} onClick={() => void submit('cancel')}>
+          {copy('取消任务','Cancel task')}</button>
+        {inspect && <button className="btn ghost sm" onClick={() => inspect(task)}>{copy('任务详情','Task details')}</button>}
+      </div>
+      {working && <small role="status">{copy('正在核对操作回执…','Checking the operation receipt…')}</small>}
+    </section>;
+  }
   const pending = compact && checkpoint ? [] : task.pending_reviews ?? [];
   if (!waiting && task.once_workspace) return <small className="bot-text">{copy(
     '本次只读授权已结束。请在新请求中重新选择目录。',
@@ -88,6 +124,12 @@ export function RecoveryActions({task, tasks, control, bots, settings, reply, co
     </div>)}
     {canRetry && <button className="btn sm" disabled={working} onClick={() => retry()}>
       <RotateCcw size={13}/>{copy('重试', 'Retry')}</button>}
+    {canRetry && bot && (task.failure?.domain === 'tool' || task.failure?.domain === 'permission') &&
+      <div className="bot-row bot-wrap">
+        <button className="btn sm" disabled={working} onClick={() => settings(bot,'permissions')}>
+          {copy('检查权限','Review permissions')}</button>
+        {inspect && <button className="btn ghost sm" onClick={() => inspect(task)}>{copy('任务详情','Task details')}</button>}
+      </div>}
     {working && <small role="status">{copy('正在核对操作回执…','Checking the operation receipt…')}</small>}
   </section>;
 }

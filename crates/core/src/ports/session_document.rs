@@ -1,6 +1,7 @@
 //! A host binds each document store to a single project and feature. The
 //! adapter must check the session owner on every read and in the same
 //! transaction as each conditional write.
+use crate::agent::session::SessionVisibility;
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -89,12 +90,33 @@ pub enum DocumentPurpose {
 pub struct DocumentAddress {
     /// Only a host-authorized platform administrator may omit this filter.
     pub tenant: Option<String>,
+    /// The host sets this from the authenticated turn. Ordinary routes,
+    /// administrators and legacy adapters may address only tenant sessions.
+    pub visibility: SessionVisibility,
     pub session_id: String,
     pub plugin: String,
     pub purpose: DocumentPurpose,
 }
 
 impl DocumentAddress {
+    pub fn verify_visibility(
+        &self,
+        stored: &SessionVisibility,
+    ) -> Result<(), SessionDocumentError> {
+        let valid = match stored {
+            SessionVisibility::Tenant => true,
+            SessionVisibility::PluginPrivate { plugin_id, user_id } => {
+                self.tenant.is_some() && !plugin_id.is_empty() && !user_id.is_empty()
+            }
+            SessionVisibility::LegacyUnresolved => false,
+        };
+        if valid && stored == &self.visibility {
+            Ok(())
+        } else {
+            Err(SessionDocumentError::NotFound)
+        }
+    }
+
     pub fn storage_key(&self) -> Option<String> {
         match &self.purpose {
             DocumentPurpose::Binding => None,

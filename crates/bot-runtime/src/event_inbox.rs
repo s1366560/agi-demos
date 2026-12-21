@@ -376,6 +376,24 @@ mod tests {
                 &json!({"action": "retry_child", "task_id": risky_id, "text": "try"})
             )
             .is_err());
+        // Older journals may lack the optional side-effect flag. Unknown
+        // execution cannot become a new call through either control path.
+        acc.jobs
+            .get_mut(&risky_id)
+            .unwrap()
+            .task
+            .side_effects_possible = None;
+        let count = acc.jobs.len();
+        for action in ["retry_child", "cancel_and_redelegate"] {
+            assert!(acc
+                .observe(
+                    &mut parent,
+                    &json!({"action": action, "task_id": risky_id, "text": "try"})
+                )
+                .is_err());
+            assert_eq!(acc.jobs.len(), count);
+            assert_eq!(acc.jobs[&risky_id].task.state, BotState::Unknown);
+        }
 
         // Coordinator can answer a child bot waiting for input
         let mut waiting = acc

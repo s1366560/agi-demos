@@ -25,7 +25,7 @@ export function draftBot(): BotDefinition {
   return {
     id: '', version: 0, name: '', avatar: '', description: '', role: '', instructions: '', greeting: '',
     provider: '', model: '', reasoning: '', context_tokens: 16000, memory: '', skills: [],
-    workspace: '', approval_mode: 'ask_before_action', tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], concurrency: 3,
+    autonomous: true, workspace: '', approval_mode: 'ask_before_action', tools: [], preapproved: [], allow_network: false, allow_public_links: false, targets: [], concurrency: 3,
     max_depth: 3, timeout_seconds: 0, token_budget: 0, disabled: false, archived: false, introduce: true, muted: false,
   };
 }
@@ -368,7 +368,7 @@ export function useBotClient(sdk: PluginUiSdk) {
   }, [controlStore, operation, refresh, reconnected]);
 
   const control = useCallback(async (request: BotControl) => {
-    const read = request.action === 'read';
+    const read = request.action === 'read' || request.action === 'read_activity';
     const id = read ? undefined : request.operation_id ?? crypto.randomUUID();
     if (id) {
       setError('');
@@ -391,6 +391,9 @@ export function useBotClient(sdk: PluginUiSdk) {
       }
       if (id) {
         await controlStore.forget(id);
+        if (statusOf(e) === 409) void refresh(true);
+        setError(errorText(e));
+      } else if (request.action === 'read_activity') {
         if (statusOf(e) === 409) void refresh(true);
         setError(errorText(e));
       }

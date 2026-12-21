@@ -34,15 +34,19 @@ const messages: Record<string, readonly [string,string]> = {
   CONTEXT_WINDOW_EXCEEDED: ['超出上下文限制，请缩短输入。','Context limit reached. Shorten the input.'],
 };
 
+export function failureSummary(failure: FailureInfo, fallback: string, copy: ReturnType<typeof useCopy>) {
+  const message = messages[failure.code];
+  return message ? copy(...message) : fallback;
+}
+
 export function FailureNotice({ failure, fallback, compact }: {failure: FailureInfo; fallback: string; compact?: boolean}) {
   const copy = useCopy();
   const settings = useContext(BotSettings);
   const [copied, setCopied] = useState(false);
   const network = failure.code === 'SSRF_DENIED';
-  const message = messages[failure.code];
   return <section className="bot-alert bot-stack" role="status">
     <strong className="bot-row"><CircleAlert size={16} />{copy('任务未完成','Task incomplete')}</strong>
-    <span className="bot-text">{message ? copy(...message) : fallback}</span>
+    <span className="bot-text">{failureSummary(failure,fallback,copy)}</span>
     <div className="bot-row bot-wrap">
       {settings && failure.actions.includes('open_settings') && <button className="btn sm"
         onClick={() => settings(network ? 'network' : 'models')}>{network ? copy('检查网络设置','Check network settings') : copy('模型设置','Model settings')}</button>}

@@ -6,7 +6,7 @@ import { useCopy } from './shared';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 
 const permissions = [
-  'workspace', 'approval_mode', 'tools', 'preapproved', 'allow_network', 'allow_public_links',
+  'autonomous', 'workspace', 'approval_mode', 'tools', 'preapproved', 'allow_network', 'allow_public_links',
   'targets', 'acp_grants', 'archived', 'disabled',
 ] as const;
 
@@ -80,7 +80,8 @@ function same(a: string[], b: string[]) {
 }
 
 export function needsReview(base: BotDefinition, value: BotDefinition) {
-  return base.workspace !== value.workspace || base.approval_mode !== value.approval_mode ||
+  return (!!base.id && !!base.autonomous !== !!value.autonomous) ||
+    base.workspace !== value.workspace || base.approval_mode !== value.approval_mode ||
     base.disabled !== value.disabled || base.archived !== value.archived ||
     base.allow_network !== value.allow_network || !!base.allow_public_links !== !!value.allow_public_links ||
     !same(base.targets, value.targets) || !same(base.tools.filter(isMcp), value.tools.filter(isMcp)) ||
@@ -107,6 +108,7 @@ export function BotReview({ base, value, bots, root }: {
       if (!before.includes(target)) changes.push(copy('允许', 'Allow') + ' · ' + label + ' · ' + nameFor(target, bots));
     }
   }
+  toggle(copy('自主执行','Autonomous mode'),base.autonomous,value.autonomous);
   list(copy('协作', 'Delegation'), base.targets, value.targets);
   list('MCP', base.tools.filter(isMcp), value.tools.filter(isMcp));
   list(copy('MCP 自动执行','Automatic MCP'), base.preapproved.filter(isMcp), value.preapproved.filter(isMcp));
@@ -123,9 +125,11 @@ export function BotReview({ base, value, bots, root }: {
   toggle(copy('归档 Bot','Archive Bot'), base.archived, value.archived);
   return <div className="bot-form bot-stack">
     <strong className="bot-text">{value.name}</strong>
-    {(base.workspace !== value.workspace || base.approval_mode !== value.approval_mode) &&
+    {value.autonomous && !base.autonomous && <p>{copy('将自动选择已授权的工作区，使用客户端可用工具，并与同账号下启用的机器人协作。',
+      'Choose authorized workspaces automatically, use available client tools and collaborate with enabled Bots on this account.')}</p>}
+    {!value.autonomous && (base.autonomous || base.workspace !== value.workspace || base.approval_mode !== value.approval_mode) &&
       <PermissionSummary value={value} root={root} />}
-    {value.workspace && modeOf(value) === 'auto' &&
+    {!value.autonomous && value.workspace && modeOf(value) === 'auto' &&
       <p>{copy('此 Bot 可在所选目录自动修改文件、执行沙箱命令。', 'This Bot can change files and run sandboxed commands in this folder without asking.')}</p>}
     {!!changes.length && <ul className="bot-text">{changes.map((text,index) => <li key={index}>{text}</li>)}</ul>}
     <p>{copy('收紧权限立即生效，新增授权仅适用于新任务。',

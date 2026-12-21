@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use agistack_core::agent::loop_driver::LoopCancellation;
 use agistack_core::agent::session::{
-    SessionEventPayload, SessionPersistencePort, SessionWorkspaceBinding,
+    SessionEventPayload, SessionHeader, SessionPersistencePort, SessionVisibility,
+    SessionWorkspaceBinding,
 };
 use agistack_core::agent::tool_pipeline::{
     PreExecutePolicy, PreToolDecision, ToolExecutionView, ToolPolicyDecision, ToolRiskMetadata,
@@ -32,6 +33,35 @@ use agistack_runtime::journal::ScopedJournal;
 
 tokio::task_local! {
     static TOOL_OWNER: (String,ScopedJournal);
+    static TURN_VISIBILITY: Option<(String, String, SessionVisibility)>;
+}
+
+/// Private session documents are available only while polling a turn whose
+/// authenticated session header carries that exact bridge and owner.
+pub(crate) async fn with_turn_visibility<F: std::future::Future>(
+    header: Option<&SessionHeader>,
+    work: F,
+) -> F::Output {
+    let key = header.filter(|h| !h.visibility.is_public()).map(|h| {
+        (
+            h.tenant_id.clone(),
+            h.session_id.clone(),
+            h.visibility.clone(),
+        )
+    });
+    TURN_VISIBILITY.scope(key, work).await
+}
+
+pub fn turn_visibility(tenant: &str, sid: &str) -> SessionVisibility {
+    TURN_VISIBILITY
+        .try_with(|key| {
+            key.as_ref()
+                .filter(|(t, s, _)| t == tenant && s == sid)
+                .map(|(_, _, v)| v.clone())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Bind only this operation's session. Other sessions, detached work and
@@ -210,6 +240,26 @@ impl EventBusToolHost {
         mut self,
         binding: Option<Arc<SessionWorkspaceBinding>>,
     ) -> Self {
+        if binding
+            .as_deref()
+            .is_some_and(SessionWorkspaceBinding::is_no_workspace)
+        {
+            // Filter the dispatch map itself, including programmatic calls.
+            self.tools.retain(|name, _| {
+                !matches!(
+                    name.as_str(),
+                    "read"
+                        | "list"
+                        | "glob"
+                        | "grep"
+                        | "write"
+                        | "edit"
+                        | "patch"
+                        | "bash"
+                        | "worktree"
+                )
+            });
+        }
         self.workspace_binding = binding;
         self
     }

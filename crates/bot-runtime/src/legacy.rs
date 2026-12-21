@@ -29,6 +29,7 @@ impl Runtime {
                     version: 1,
                     name: name.trim().to_owned(),
                     instructions: instructions.to_owned(),
+                    autonomous: Some(true),
                     disabled: true,
                     ..BotDefinition::default()
                 };

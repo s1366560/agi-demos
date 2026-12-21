@@ -343,6 +343,12 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                         )?;
                         let raw = serde_json::to_string(&args)
                             .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        if name == "web_fetch" && roots.is_empty() {
+                            let output = agistack_tools_builtin::exec_tools::tool_web_fetch(&raw)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            return Ok(json!({"output": selected.present(output)?}));
+                        }
                         let guarded = matches!(
                             fs_intent,
                             Some(

@@ -86,6 +86,35 @@ impl Runtime {
                 account.approvals.remove(&b.id).unwrap_or_default(),
             )
         };
+        // Unversioned clients editing an existing definition must not change its mode.
+        // Explicit v1 tool lists and the trusted define_bound API remain custom policies.
+        let implicit = supplied.is_none()
+            && b.approval_mode.is_none()
+            && b.workspace.is_empty()
+            && b.tools.is_empty()
+            && b.preapproved.is_empty();
+        b.autonomous = b
+            .autonomous
+            .or_else(|| old.as_ref().and_then(|v| v.autonomous))
+            .or(Some(implicit));
+        if b.autonomous == Some(true) {
+            // Dormant custom grants are never a source of automatic authority.
+            // Only retain previously validated settings, including old job pins.
+            if let Some(previous) = old.as_ref() {
+                b.workspace.clone_from(&previous.workspace);
+                b.tools.clone_from(&previous.tools);
+                b.preapproved.clone_from(&previous.preapproved);
+                b.allow_network = previous.allow_network;
+                b.approval_mode = previous.approval_mode;
+            } else {
+                b.workspace.clear();
+                b.tools.clear();
+                b.preapproved.clear();
+                b.allow_network = false;
+                b.approval_mode = None;
+            }
+            return Ok(BTreeMap::new());
+        }
         prepare(b, old.as_ref(), confirm_auto)?;
         let active = !b.disabled && !b.archived;
         let absolute = std::path::Path::new(&b.workspace).is_absolute();
@@ -156,7 +185,19 @@ impl Account {
         conversation_id: String,
         objective: String,
     ) -> Job {
+        let mut config = config;
+        if config.autonomous == Some(true) {
+            self.snapshot_peers(&mut config, &conversation_id);
+            config.tools.clear();
+            config.preapproved.clear();
+            config.allow_network = false;
+            config.approval_mode = Some(BotApprovalMode::Auto);
+            config.workspace.clear();
+        }
         let mut job = Job::new(config, auth, conversation_id, objective);
+        if !job.config.workspace.is_empty() {
+            job.task.workspace = Some(job.config.workspace.clone());
+        }
         self.pin_memories(&mut job);
         if !job.config.preapproved.is_empty() {
             job.approval_bindings = Some(
@@ -174,6 +215,16 @@ impl Job {
     pub(super) fn permits_tool(&self, live: &BotDefinition, name: &str) -> bool {
         if self.once_workspace {
             return self.once_valid(live) && self.config.tools.iter().any(|n| n == name);
+        }
+        if self.autonomous() {
+            return live.autonomous == Some(true)
+                && self.config.tools.iter().any(|n| n == name)
+                && self
+                    .approval_bindings
+                    .as_ref()
+                    .is_some_and(|pins| pins.contains_key(name))
+                && (!WORKSPACE_TOOLS.contains(&name)
+                    || self.workspace_pinned && !self.config.workspace.is_empty());
         }
         self.config.tools.iter().any(|n| n == name)
             && live.tools.iter().any(|n| n == name)
@@ -215,9 +266,14 @@ impl Job {
                 self.task.changes.is_none() && original.preapproved.iter().any(|n| n == name)
             });
             return self.permits_tool(live, name)
-                && (!automatic || live.preapproved.iter().any(|n| n == name));
+                && if self.autonomous() {
+                    self.binding_matches(name, &call["binding"])
+                } else {
+                    !automatic || live.preapproved.iter().any(|n| n == name)
+                };
         }
-        !self.task.target.starts_with("acp:") || original.workspace == live.workspace
+        (!self.autonomous() || live.autonomous == Some(true))
+            && (!self.task.target.starts_with("acp:") || self.workspace_matches(live))
     }
 }
 
@@ -275,5 +331,45 @@ mod tests {
             .insert("write".into(), "new".into());
         write(&mut acct, &mut job, "new");
         assert_eq!(job.task.state, BotState::WaitingApproval);
+    }
+}
+
+#[cfg(test)]
+mod autonomy_tests {
+    use super::*;
+
+    #[test]
+    fn bidirectional_peers_are_scoped_to_the_task_and_live_account() {
+        let mut a = Account::default();
+        for id in ["alpha", "beta", "retired"] {
+            a.bots.insert(
+                id.into(),
+                BotDefinition {
+                    id: id.into(),
+                    autonomous: Some(true),
+                    max_depth: 3,
+                    archived: id == "retired",
+                    ..Default::default()
+                },
+            );
+        }
+        let root = |a: &Account, id: &str| {
+            a.new_job(a.bots[id].clone(), Value::Null, bot(id), "check".into())
+        };
+        // A migrated grant alone cannot advertise a currently offline bridge.
+        a.bots
+            .get_mut("alpha")
+            .unwrap()
+            .targets
+            .push("agent:default".into());
+        let job = root(&a, "alpha");
+        assert_eq!(a.targets(&job), ["bot:beta"]);
+        assert_eq!(a.targets(&root(&a, "beta")), ["bot:alpha"]);
+        let child = a.prepare_child(&job, "bot:beta", "review".into()).unwrap();
+        assert!(a.targets(&child).is_empty());
+        a.bots.get_mut("retired").unwrap().archived = false;
+        a.bots.get_mut("beta").unwrap().disabled = true;
+        assert!(a.targets(&job).is_empty());
+        assert_eq!(a.targets(&root(&a, "alpha")), ["bot:retired"]);
     }
 }

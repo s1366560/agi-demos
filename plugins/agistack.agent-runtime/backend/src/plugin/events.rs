@@ -85,20 +85,71 @@ impl AgentRuntimePlugin {
     pub(crate) fn register_targets(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         self.register_live_input(host)?;
         let rt = self.harness.clone();
+        let api = host.clone();
         register(
             host,
             OPEN_PRIVATE,
             Arc::new(move |env| {
                 let rt = rt.clone();
+                let api = api.clone();
                 Box::pin(async move {
                     let sid = super::auth::validate_session_id(
                         env.payload["session_id"].as_str().unwrap_or(""),
                     )
                     .map_err(|e| e.into_runtime_error())?;
-                    rt.open_private_session(sid, &env.tenant_id, &env.source_plugin, &env.user_id)
-                        .await
-                        .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                    Ok(json!({"opened":true,"session_id":sid}))
+                    let mut root = None;
+                    let mut binding = None;
+                    if let Some(raw) = env.payload.get("workspace_binding") {
+                        let denied = || RuntimeError::Other("private workspace unavailable".into());
+                        if env.source_plugin != "agistack.bot-agent-bridge" {
+                            return Err(denied());
+                        }
+                        if raw == &json!({"no_workspace":true}) {
+                            binding = Some(agistack_core::agent::session::SessionWorkspaceBinding::no_workspace());
+                        } else {
+                            let who = env.to_principal();
+                            api.check_principal_permission(
+                                &who,
+                                "agistack.tools-workspace:execute",
+                            )?;
+                            if let Some(managed) = raw.get("managed_root") {
+                                if raw.as_object().is_none_or(|obj| obj.len() != 1) {
+                                    return Err(denied());
+                                }
+                                let requested = managed.as_str().ok_or_else(denied)?;
+                                root = Some(
+                                    super::workspace::private_root(
+                                        requested,
+                                        rt.default_workspace_root(),
+                                        api.runtime_profile() == "cloud",
+                                        who.is_platform_superadmin(),
+                                    )
+                                    .await
+                                    .ok_or_else(denied)?,
+                                );
+                            } else {
+                                let selection =
+                                    serde_json::from_value(raw.clone()).map_err(|_| denied())?;
+                                binding = Some(
+                                    super::workspace::resolve_binding(&api, &who, selection, None)
+                                        .await
+                                        .map_err(|_| denied())?,
+                                );
+                            }
+                        }
+                    }
+                    let bound = binding.is_some() || root.is_some();
+                    rt.open_private_session_with_workspace(
+                        sid,
+                        &env.tenant_id,
+                        &env.source_plugin,
+                        &env.user_id,
+                        root.as_deref(),
+                        binding,
+                    )
+                    .await
+                    .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                    Ok(json!({"opened":true,"session_id":sid,"workspace_bound":bound}))
                 })
             }),
         )?;

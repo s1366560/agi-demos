@@ -5,7 +5,7 @@ import { ModelSettings, useModelSummary } from './ModelSettings';
 import { PrivateMemory } from './PrivateMemory';
 import { Purpose } from './Purpose';
 import { changedEndpoints, updateAccess } from './AcpAccess';
-import { Permissions, moveWorkspace } from './Permissions';
+import { Autonomy, Permissions, moveWorkspace } from './Permissions';
 import { Connections } from './Connections';
 import { Advanced, Skills, type SkillDraft } from './BotFields';
 import { BotConflict, BotReview, needsReview, type Verification } from './BotReview';
@@ -106,6 +106,8 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
   const [catalogError, setCatalogError] = useState('');
   const model = useModelSummary(value, catalog?.models);
   const create = copy('新建 Bot', 'Create Bot');
+  const copyPolicy = copy('副本默认自主执行，使用客户端已授权的能力。不会复制原 Bot 的记忆、固定目录或单独授权的工具和连接。',
+    'Copies use autonomous mode by default with the client’s authorized capabilities. Memory, pinned folders and individual tool and connection grants stay with the original Bot.');
   const saveLabel = value.id ? copy('保存', 'Save') : create;
   const sections: [BotSection, string][] = [
     ['general', copy('基本信息', 'Basic info')],
@@ -228,8 +230,8 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
 
   if (confirm && confirm !== 'access') return <Modal title={copy('有未保存的更改', 'Unsaved changes')} close={dismiss}>
     <div className="bot-form">
-      {confirm === 'duplicate' ? copy('将按当前草稿创建副本，原 Bot 的更改不会保存。副本不继承记忆或授权。',
-        'Duplicate this draft without memory or grants? Edits to the original Bot will be discarded.')
+      {confirm === 'duplicate' ? <>{copy('将从当前草稿创建副本，原 Bot 的更改不会保存。',
+        'The copy will use this draft. Edits to the original Bot will be discarded.')} <p>{copyPolicy}</p></>
         : copy('放弃对 Bot 设置的更改？', 'Discard changes to this Bot?')}
     </div>
     <footer className="bot-row">
@@ -269,8 +271,9 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
             placeholder={copy('你希望它帮你做什么？', 'What should this Bot help with?')}
             onChange={e => patch({description:e.target.value})}/>
         </label>
-        <p>{copy('仅自己可见，使用系统默认模型。需要读文件时再选择工作区。',
-          'Private to you. Uses the system default model. Select a workspace later to read files.')}</p>
+        <Autonomy value={value} change={patch}/>
+        <p>{copy('仅自己可见，使用系统默认模型。额外 Agent 和 ACP 连接需单独授权。',
+          'Private to you. Uses the system default model. Additional Agent and ACP connections require separate permission.')}</p>
       </div>
       {feedback}
       <footer className="bot-row bot-wrap">
@@ -291,8 +294,9 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
         {catalogError && <p role="alert">{catalogError}</p>}
         {section === 'general' && <>
           {identity}
+          {!value.id && <Autonomy value={value} change={patch}/>}
           <small className="bot-text">{model}</small>
-          <Purpose key={JSON.stringify([value.provider, value.model, value.reasoning])}
+          <Purpose key={JSON.stringify([value.id, value.provider, value.model, value.reasoning])}
             value={value} patch={patch} suggest={client.suggest} recommend={setSuggested} />
           <label>{copy('角色', 'Role')}<input className="text-input" aria-describedby={roleHint}
             value={value.role} onChange={e => patch({ role: e.target.value })} /></label>
@@ -301,8 +305,8 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
           <label>{copy('行为指令', 'Behavior instructions')}<textarea className="text-area" rows={4} aria-describedby={instructionsHint} value={value.instructions}
             onChange={e => patch({ instructions: e.target.value })} /></label>
           <small id={instructionsHint}>
-            {copy('说明如何处理任务和验收结果。平台规则优先，工具和连接需单独授权。',
-              'Specify how to handle tasks and review results. Platform rules take precedence. Tools and connections require separate permission.')}
+            {copy('说明如何处理任务和验收结果。平台规则优先，额外 Agent 和 ACP 连接需单独授权。',
+              'Specify how to handle tasks and review results. Platform rules take precedence. Additional Agent and ACP connections require separate permission.')}
             {value.id && copy('修改适用于新任务。收紧权限立即生效。',
               ' Edits apply to new tasks. Permission restrictions take effect immediately.')}
           </small>
@@ -333,6 +337,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
               {copy('仅本次只读', 'Read only for this request')}</button>
           </div>}
         {section === 'connections' && <Connections value={value} catalog={catalog} patch={patch} bots={bots}
+          permissions={() => show('permissions')}
           moved={!!base.id && base.workspace !== value.workspace} suggested={suggested} />}
         {section === 'memory' && <>
           <Skills skills={value.skills} update={skills => patch({skills})} draft={skill} setDraft={setSkill} />
@@ -353,7 +358,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
     {feedback}
     <footer className="bot-row">
       {value.id && <button className="btn ghost" onClick={() => dirty ? prompt('duplicate') : duplicate()} disabled={saving || !!verify}
-        title={copy('副本不继承记忆或授权', 'Copies start without memory or grants')}>
+        title={copyPolicy}>
         <Copy size={14} />{copy('复制', 'Duplicate')}</button>}
       <button className="btn ghost" disabled={saving} onClick={dismiss}>{copy('取消', 'Cancel')}</button>
       <button className="btn primary" disabled={saveDisabled} onClick={() => void save()}>

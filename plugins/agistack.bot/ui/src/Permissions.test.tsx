@@ -17,7 +17,7 @@ const workspaceTools = [...reads, ...actions];
 const mcp = 'mcp__notes__search';
 const endpoint: BotEndpoint = {target:'acp:test', transport:'docker_stdio', workspace:'changes', allow_network:true, binding:'image'};
 const automatic: BotDefinition = {
-  ...draftBot(), id:'example', name:'Example', approval_mode:'auto', workspace:'notes',
+  ...draftBot(), autonomous:false, id:'example', name:'Example', approval_mode:'auto', workspace:'notes',
   tools:[...workspaceTools, mcp], preapproved:[...actions, mcp],
   allow_network:true, targets:[endpoint.target], acp_grants:[endpoint],
 };
@@ -217,4 +217,23 @@ describe('Bot workspace permissions', () => {
     fireEvent.click(screen.getByRole('button', {name:'Revoke automatic MCP access'}));
     expect(await save()).toMatchObject({tools:automatic.tools, preapproved:actions, approval_mode:'auto'});
   });
+});
+
+it('switches to autonomous execution without erasing the stored custom profile', async () => {
+  const {save} = edit(automatic);
+  fireEvent.click(screen.getByRole('checkbox',{name:'Autonomous mode'}));
+  expect(screen.queryByLabelText('Choose folder')).toBeNull();
+  expect(screen.queryByRole('radio')).toBeNull();
+  const saved=await save();
+  expect(saved).toMatchObject({autonomous:true, workspace:automatic.workspace, tools:automatic.tools,
+    preapproved:automatic.preapproved, targets:automatic.targets, acp_grants:automatic.acp_grants});
+});
+
+it('restores the existing custom settings on an explicit return to manual mode', async () => {
+  const {save} = edit({...automatic,autonomous:true});
+  fireEvent.click(screen.getByRole('checkbox',{name:'Autonomous mode'}));
+  expect(screen.getByLabelText('Automatic')).toBeChecked();
+  const saved=await save();
+  expect(saved).toMatchObject({autonomous:false, workspace:automatic.workspace, tools:automatic.tools,
+    targets:automatic.targets, acp_grants:automatic.acp_grants});
 });

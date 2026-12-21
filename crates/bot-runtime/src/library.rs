@@ -56,7 +56,20 @@ impl Runtime {
         channel: &str,
         before: i64,
     ) -> Result<Vec<BotRun>> {
-        if channel.is_empty() || before < 0 {
+        if channel.is_empty() {
+            return Err("invalid task history".into());
+        }
+        self.task_page(key, channel, before).await
+    }
+
+    /// An explicit account-wide query. Missing channel parameters on older
+    /// clients must never silently broaden a single-conversation request.
+    pub async fn all_task_history(&self, key: &Owner, before: i64) -> Result<Vec<BotRun>> {
+        self.task_page(key, "", before).await
+    }
+
+    async fn task_page(&self, key: &Owner, channel: &str, before: i64) -> Result<Vec<BotRun>> {
+        if before < 0 {
             return Err("invalid task history".into());
         }
         self.store.read(key).await?;
@@ -81,6 +94,37 @@ impl Runtime {
                 })
             })
             .collect()
+    }
+
+    /// Advance the synchronization cursor without changing the task revision,
+    /// invalidating an approval or publishing another terminal summary.
+    pub(crate) async fn read_activity(&self, key: &Owner, id: &str, revision: i64) -> Result<()> {
+        self.store
+            .update_for(key, None, Some(id), |a| {
+                let current = a.jobs.get(id).ok_or("task not found")?;
+                if current.task.control == Some(true) || current.task.revision != Some(revision) {
+                    return Err("stale task revision".into());
+                }
+                // Renderers retain more finished tasks than the scheduler.
+                // Rehydrate the exact revision above and keep a bounded
+                // window of archived reads without dropping live decisions.
+                if a.activity_reads.insert(id.into(), revision) != Some(revision) {
+                    if a.activity_reads.len() > 256 {
+                        let oldest = a
+                            .activity_reads
+                            .iter()
+                            .filter(|(task, _)| !a.jobs.contains_key(*task))
+                            .min_by_key(|(_, seq)| **seq)
+                            .map(|(task, _)| task.clone());
+                        if let Some(task) = oldest {
+                            a.activity_reads.remove(&task);
+                        }
+                    }
+                    a.tick();
+                }
+                Ok(())
+            })
+            .await
     }
 
     pub async fn routine_history(

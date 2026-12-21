@@ -78,6 +78,8 @@ pub fn is_workspace_read(name: &str) -> bool {
 
 dto!(BotDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub autonomous: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub approval_mode: Option<BotApprovalMode>,
     #[ts(optional)] pub acp_grants: Option<Vec<BotEndpoint>>,
     pub id: String, pub version: u32, pub name: String, pub avatar: String,
@@ -204,7 +206,19 @@ pub enum BotActivity {
     Model,
 }
 
+dto!(BotWorkspaceChoice {
+    pub id: String, pub label: String,
+});
+
 dto!(BotTask {
+    // Current tool paused by pre-dispatch policy. Earlier steps may have run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub blocked_tool: Option<String>,
+    // Task-bound execution folder. An unscoped request has no workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub workspace_choices: Option<Vec<BotWorkspaceChoice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub activity: Option<BotActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,6 +380,10 @@ dto!(BotControl {
 });
 
 dto!(BotSnapshot {
+    // Explicit acknowledgements of the current task revisions, independent of chat cursors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type="Record<string, number>")]
+    pub activity_reads: Option<std::collections::BTreeMap<String, i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub has_more: Option<bool>,
     #[ts(type="number")] pub revision: i64, pub bots: Vec<BotDefinition>,

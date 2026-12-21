@@ -1,7 +1,7 @@
 //! The seven desktop workspace routes share the registry and mutation lock
 //! used by file operations, deliverable review and terminal creation.
 mod review;
-mod selection;
+pub(crate) mod selection;
 mod snapshot;
 pub(crate) use selection::selection_roots;
 

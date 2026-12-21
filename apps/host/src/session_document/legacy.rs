@@ -31,6 +31,7 @@ impl Legacy {
         let plugin = LEGACY_OWNER;
         DocumentAddress {
             tenant: Some(tenant.into()),
+            visibility: Default::default(),
             session_id: sid.into(),
             plugin: plugin.into(),
             purpose: purpose(plugin, self.name),

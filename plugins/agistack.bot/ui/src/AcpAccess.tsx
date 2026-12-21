@@ -97,6 +97,8 @@ export function AcpAccess({ value, catalog, patch, target, moved }: Props) {
       </select>
     </label>
     <p>{ep.workspace === 'none' ? copy('管理员只允许空目录。', 'The operator permits only an empty directory.') :
+      value.autonomous && !value.workspace ? copy('如需向容器共享项目副本，请在工作区与权限中关闭自主执行，选择固定目录并保存。',
+        'To share a project copy with this container, turn off autonomous mode in Workspace & permissions, choose a folder and save.') :
       !read ? copy('在权限中选择可读取的工作区后可共享只读副本。', 'Select a readable workspace in Permissions to share a copy.') :
       current.workspace === 'changes' ? copy('原始目录不会挂载到容器。每份修改均需单独审批。', 'The original folder stays outside the container. Each edit needs separate approval.') :
       ep.workspace === 'changes' && !write ? copy('需在权限中选择允许修改文件的审批方式。', 'Choose an approval mode that allows changes in Permissions.') :

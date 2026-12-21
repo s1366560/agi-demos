@@ -22,16 +22,20 @@ impl Job {
                 "bot.agent.v1"
             };
         }
-        match &self.phase {
-            Phase::Tool(call)
-                if call["tool"]
-                    .as_str()
-                    .is_some_and(|n| n.starts_with("mcp__")) =>
-            {
-                "tools.invoke.bot_mcp"
-            }
-            Phase::Tool(_) => "tools.invoke.bot_workspace",
+        match (&self.phase, &self.blocked_call) {
+            (Phase::Tool(call), _) | (Phase::Idle, Some(call)) => Self::tool_provider(call),
             _ => "llm.bot.generate",
+        }
+    }
+
+    fn tool_provider(call: &Value) -> &'static str {
+        if call["tool"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("mcp__"))
+        {
+            "tools.invoke.bot_mcp"
+        } else {
+            "tools.invoke.bot_workspace"
         }
     }
 
@@ -428,6 +432,8 @@ impl Account {
                     .push(json!({"action":"observe_failed","reason":reason,"at":now()}));
                 j.set(BotState::WaitingChildren, Phase::Idle);
             }
+        } else if matches!(reply, Err(e) if e == workspace::CHANGED) {
+            self.workspace_changed(&mut j);
         } else if !self.valid(&j) {
             self.finish(
                 &mut j,
@@ -441,6 +447,10 @@ impl Account {
         } else {
             if let Phase::Tool(call) = &claim.phase {
                 match reply {
+                    Ok((response, _)) if self.pause_policy(&mut j, call, response) => {
+                        self.save(j);
+                        return Ok(());
+                    }
                     Ok((response, _)) => j.capture_read(call, response),
                     Err(_) => j.capture_read(call, &json!({"denied":true})),
                 }

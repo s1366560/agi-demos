@@ -150,6 +150,23 @@ pub struct SessionWorkspaceBinding {
     pub folders: Vec<SessionWorkspaceFolder>,
 }
 
+impl SessionWorkspaceBinding {
+    /// An explicit empty grant is durable. An absent grant permits legacy
+    /// sessions to use the current mounts. Real selections require a
+    /// nonempty ID, a nonzero revision and at least one verified folder.
+    pub fn no_workspace() -> Self {
+        Self {
+            workspace_id: String::new(),
+            revision: 0,
+            folders: Vec::new(),
+        }
+    }
+
+    pub fn is_no_workspace(&self) -> bool {
+        self.workspace_id.is_empty() && self.revision == 0 && self.folders.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionWorkspaceFolder {
     pub source_root: String,

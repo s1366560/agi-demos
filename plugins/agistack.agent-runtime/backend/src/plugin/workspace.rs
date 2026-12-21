@@ -93,3 +93,30 @@ pub(super) async fn resolve_binding(
     }
     Ok(binding.into())
 }
+
+/// A managed Bot root is already canonical and was just revalidated by
+/// tools.bot.root. The private Agent must also have execution access to that
+/// exact directory under the session policy. Never follow a replacement.
+pub(super) async fn private_root(
+    requested: &str,
+    default: Option<std::path::PathBuf>,
+    cloud: bool,
+    superadmin: bool,
+) -> Option<String> {
+    let path = std::path::PathBuf::from(requested);
+    tokio::task::spawn_blocking(move || {
+        let canonical =
+            agistack_workspace_policy::dev_workspace_auth::authorize_workspace_root_for_execution(
+                &path,
+                default.as_deref(),
+                cloud,
+                superadmin,
+            )
+            .ok()?;
+        (canonical == path)
+            .then(|| path.to_str().map(str::to_owned))
+            .flatten()
+    })
+    .await
+    .ok()?
+}
