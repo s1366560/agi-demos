@@ -51,27 +51,17 @@ impl Writer {
         Ok(run)
     }
 
-    // The journal is append-only. Only the latest revision for each run
-    // can require attention, even if a previous checkpoint was interrupted.
-    pub(super) async fn recent(&self, sid: &str) -> CoreResult<Vec<WorkflowRunResult>> {
-        let query = JournalQuery {
-            category: CATEGORY.into(),
-            item: sid.to_owned(),
-            through: i64::MAX,
-            reverse: true,
-            limit: 200,
-            ..Default::default()
-        };
-        let rows = self
-            .journal
-            .page(&self.tenant, &self.user, query)
-            .await
-            .map_err(|_| unavailable())?;
-        let mut seen = std::collections::BTreeSet::new();
-        rows.iter()
-            .filter(|row| seen.insert(&row.channel))
-            .map(Self::decode)
-            .collect()
+    pub(super) async fn visit_latest(
+        &self,
+        sid: &str,
+        visit: impl FnMut(WorkflowRunResult) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        visit_latest(
+            sid,
+            |q| self.journal.page(&self.tenant, &self.user, q),
+            visit,
+        )
+        .await
     }
 
     async fn read(
@@ -211,5 +201,135 @@ impl WorkflowService {
             inner: Arc::new(RwLock::new(state)),
             writer: Some(Arc::new(writer)),
         })
+    }
+}
+
+const PAGE_SIZE: i64 = 200;
+
+async fn visit_latest<F, Fut>(
+    sid: &str,
+    mut page: F,
+    mut visit: impl FnMut(WorkflowRunResult) -> CoreResult<()>,
+) -> CoreResult<()>
+where
+    F: FnMut(JournalQuery) -> Fut,
+    Fut:
+        std::future::Future<Output = agistack_plugin_sdk::native::RuntimeResult<Vec<JournalEntry>>>,
+{
+    // Each workflow write appends one run at a unique journal revision.
+    // Walk newest first. An interrupted page must fail the entire read so the
+    // client retains its earlier notices until the next complete response.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut through = i64::MAX;
+    loop {
+        let rows = page(JournalQuery {
+            category: CATEGORY.into(),
+            item: sid.into(),
+            through,
+            reverse: true,
+            limit: PAGE_SIZE,
+            ..Default::default()
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        for row in &rows {
+            if row.seq <= 0 || row.seq > through || row.item != sid {
+                return Err(unavailable());
+            }
+            through = row.seq - 1;
+            if seen.insert(row.channel.clone()) {
+                let run = Writer::decode(row)?;
+                if run.session_id != sid {
+                    return Err(unavailable());
+                }
+                visit(run)?;
+            }
+        }
+        if rows.len() < PAGE_SIZE as usize || through == 0 {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(seq: i64, id: &str, status: &str) -> JournalEntry {
+        JournalEntry {
+            seq,
+            category: CATEGORY.into(),
+            item: "s".into(),
+            channel: id.into(),
+            body: serde_json::json!({
+                "run_id": id, "session_id":"s", "workflow_id": "pipeline",
+                "status":status, "steps": []
+            })
+            .to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn history_keeps_older_issues_and_only_the_latest_status_across_pages() {
+        let mut calls = Vec::new();
+        let mut runs = Vec::new();
+        visit_latest(
+            "s",
+            |query| {
+                assert_eq!(query.category, CATEGORY);
+                assert_eq!(query.item, "s");
+                assert!(query.reverse);
+                calls.push(query.through);
+                let rows = (1..=402)
+                    .rev()
+                    .filter(|seq| *seq <= query.through)
+                    .take(query.limit as usize)
+                    .map(|seq| match seq {
+                        1 => entry(seq, "older", "failed"),
+                        2 => entry(seq, "paused", "resumable"),
+                        402 => entry(seq, "long", "completed"),
+                        _ => entry(seq, "long", "interrupted"),
+                    })
+                    .collect();
+                std::future::ready(Ok(rows))
+            },
+            |run| {
+                runs.push((run.run_id, run.status));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            runs,
+            vec![
+                ("long".to_owned(), "completed".to_owned()),
+                ("paused".to_owned(), "resumable".to_owned()),
+                ("older".to_owned(), "failed".to_owned()),
+            ]
+        );
+        assert_eq!(calls, [i64::MAX, 202, 2]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_read_never_returns_a_partial_success() {
+        let result = visit_latest(
+            "s",
+            |query| {
+                std::future::ready(if query.through == i64::MAX {
+                    Ok((1..=200)
+                        .rev()
+                        .map(|seq| entry(seq + 1, "long", "completed"))
+                        .collect())
+                } else {
+                    Err(agistack_plugin_sdk::native::RuntimeError::Other(
+                        "read failed".into(),
+                    ))
+                })
+            },
+            |_| Ok(()),
+        )
+        .await;
+        assert!(result.is_err());
     }
 }

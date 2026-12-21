@@ -1,6 +1,8 @@
 //! The active route may be newer than the run. Read the private checkpoint
 //! before choosing a policy. Neither a request nor a guest can select a package.
 use super::*;
+#[cfg(test)]
+mod attention_tests;
 mod owner;
 use agistack_workflows_contracts::{RunWorkflowRequest, WorkflowCheckpoint};
 use std::path::PathBuf;
@@ -50,6 +52,25 @@ impl Scope<'_> {
             Some(token) => digest((&binding, token)),
             None => Ok(binding),
         }
+    }
+
+    // Discovery and detail reads require the same proof of ownership. A signed
+    // checkpoint must never fall back to the weaker pre-snapshot format.
+    fn verify_read(
+        &self,
+        service: &WorkflowService,
+        run: &WorkflowRunResult,
+        id: &str,
+    ) -> CoreResult<()> {
+        if run.checkpoint.is_some() {
+            return self.verify(run, id).map(|_| ());
+        }
+        if run.run_id != id || run.session_id != self.sid || !operations::tracked(run) {
+            return Err(stale());
+        }
+        let (def, binding) =
+            service.bound_definition(&run.workflow_id, self.sid, self.roots, self.identity)?;
+        retry_index(run, &def, &binding).map(|_| ())
     }
 
     fn verify<'a>(
@@ -163,26 +184,45 @@ impl WorkflowService {
             identity,
             session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
-        let runs = if let Some(writer) = &self.writer {
-            writer.recent(sid).await?
-        } else {
-            let guard = self.inner.read().map_err(|_| stale())?;
-            match &guard.persistence {
-                Some(store) => store.load_workflow_runs(200)?,
-                None => guard.runs.clone(),
+        let mut issues = Vec::new();
+        let mut consider = |run: WorkflowRunResult| {
+            if matches!(run.status.as_str(), "failed" | "interrupted" | RESUME)
+                && scope.verify_read(self, &run, &run.run_id).is_ok()
+            {
+                issues.push(agistack_workflows_contracts::WorkflowIssueDto {
+                    run_id: run.run_id,
+                    status: run.status,
+                });
             }
+            Ok(())
         };
-        Ok(runs
-            .into_iter()
-            .filter(|run| {
-                matches!(run.status.as_str(), "failed" | "interrupted" | RESUME)
-                    && scope.verify(run, &run.run_id).is_ok()
-            })
-            .map(|run| agistack_workflows_contracts::WorkflowIssueDto {
-                run_id: run.run_id,
-                status: run.status,
-            })
-            .collect())
+        if let Some(writer) = &self.writer {
+            writer.visit_latest(sid, &mut consider).await?;
+        } else {
+            // Legacy binding checks read the service again. Drop its read
+            // guard before visiting persisted or in-memory runs.
+            let (store, runs) = {
+                let guard = self.inner.read().map_err(|_| stale())?;
+                match &guard.persistence {
+                    Some(store) => (Some(Arc::clone(store)), Vec::new()),
+                    None => (
+                        None,
+                        guard
+                            .runs
+                            .iter()
+                            .filter(|r| r.session_id == sid)
+                            .cloned()
+                            .collect(),
+                    ),
+                }
+            };
+            if let Some(store) = store {
+                store.visit_session_workflow_runs(sid, &mut consider)?;
+            } else {
+                runs.into_iter().try_for_each(&mut consider)?;
+            }
+        }
+        Ok(issues)
     }
 
     pub(crate) fn inspect(
@@ -199,16 +239,7 @@ impl WorkflowService {
             identity,
             session_identity: self.writer.as_ref().map(|w| w.session_identity.as_str()),
         };
-        if result.checkpoint.is_none() && operations::tracked(&result) {
-            let (def, binding) =
-                self.bound_definition(&result.workflow_id, sid, roots, identity)?;
-            if result.session_id != sid {
-                return Err(stale());
-            }
-            retry_index(&result, &def, &binding)?;
-        } else {
-            scope.verify(&result, id)?;
-        }
+        scope.verify_read(self, &result, id)?;
         Ok(result)
     }
 

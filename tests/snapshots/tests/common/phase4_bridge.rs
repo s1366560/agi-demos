@@ -230,6 +230,15 @@ impl StatePersistencePort for SqliteStateBridge {
             .map(workflow_result)
             .collect()
     }
+
+    fn visit_session_workflow_runs(
+        &self,
+        session_id: &str,
+        visit: &mut dyn FnMut(WorkflowRunResult) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        self.0
+            .visit_session_workflow_runs(session_id, &mut |row| visit(workflow_result(row)?))
+    }
 }
 
 fn workflow_row(run: &WorkflowRunResult, created_at_ms: i64) -> CoreResult<StoredWorkflowRunRow> {
