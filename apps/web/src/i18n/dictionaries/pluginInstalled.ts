@@ -1,4 +1,13 @@
 export const pluginInstalledEn = {
+  'plugin.rollback.checking': 'Checking rollback permissions…',
+  'plugin.rollback.review': 'Review rollback permissions',
+  'plugin.rollback.revision': 'Current revision {revision}',
+  'plugin.rollback.artifact': 'Previous build',
+  'plugin.rollback.package': 'Package SHA-256',
+  'plugin.rollback.confirm': 'Approve and roll back',
+  'plugin.rollback.queued': 'Queued rollback task {task} for {id}',
+  'plugin.rollback.failed': 'Could not verify this rollback. Try again.',
+  'plugin.rollback.stale': 'The rollback preview is out of date. Refresh the plugin list and review it again.',
   'plugin.installedTab.all': 'All',
   'plugin.installedTab.native': 'Native Modules',
   'plugin.installedTab.filter': '{kind} ({count})',
@@ -37,6 +46,15 @@ export const pluginInstalledEn = {
 } as const;
 
 export const pluginInstalledZh: Record<keyof typeof pluginInstalledEn, string> = {
+  'plugin.rollback.checking': '正在检查回退权限…',
+  'plugin.rollback.review': '确认回退权限',
+  'plugin.rollback.revision': '当前修订号 {revision}',
+  'plugin.rollback.artifact': '上一个构建',
+  'plugin.rollback.package': '安装包 SHA-256',
+  'plugin.rollback.confirm': '授权并回退',
+  'plugin.rollback.queued': '已将 {id} 的回退任务 {task} 加入队列',
+  'plugin.rollback.failed': '无法验证回退请求，请重试。',
+  'plugin.rollback.stale': '回退预览已失效，请刷新插件列表后重新确认。',
   'plugin.installedTab.all': '全部',
   'plugin.installedTab.native': '原生模块',
   'plugin.installedTab.filter': '{kind}（{count}）',

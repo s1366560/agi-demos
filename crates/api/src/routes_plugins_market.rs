@@ -333,15 +333,38 @@ pub(super) async fn release(
     Ok(Json(release.into()))
 }
 
+pub(super) async fn rollback_review(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    Path((id, revision)): Path<(String, u64)>,
+) -> Result<Json<Option<PluginUpdateReviewDto>>, (StatusCode, Json<Value>)> {
+    require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
+    state
+        .plugin_manager
+        .rollback_review(&id, revision)
+        .map(Json)
+        .map_err(bad_request)
+}
+
 pub(super) async fn rollback(
     State(state): State<ApiState>,
     Extension(principal): Extension<PrincipalContext>,
     Path((id, revision)): Path<(String, u64)>,
+    body: axum::body::Bytes,
 ) -> Result<Json<PluginTaskDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
-    let task = state
-        .plugin_manager
-        .enqueue_rollback(&id, revision)
-        .map_err(bad_request)?;
+    // Existing clients may send an empty body with a JSON content type.
+    // A malformed or unapproved body must never turn into a plain rollback.
+    let task = if body.is_empty() {
+        state.plugin_manager.enqueue_rollback(&id, revision)
+    } else {
+        require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+        let review = serde_json::from_slice::<PluginUpdateReviewDto>(&body)
+            .map_err(|_| bad_request("invalid rollback approval".into()))?;
+        state
+            .plugin_manager
+            .enqueue_confirmed_rollback(&id, revision, review)
+    }
+    .map_err(bad_request)?;
     Ok(Json(task.into()))
 }

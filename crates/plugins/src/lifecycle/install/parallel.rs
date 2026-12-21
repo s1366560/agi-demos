@@ -65,23 +65,38 @@ impl PluginManager {
         id: &str,
         expected_revision: u64,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.queue_rollback(id, expected_revision, None)
+    }
+
+    pub(super) fn rollback_target(
+        &self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<InstalledVersionRecord, String> {
         if self.external_plugins_disabled() {
             return Err("external plugins disabled".into());
         }
-        let previous = {
-            let ledger = self
-                .ledger
-                .read()
-                .map_err(|_| "package ledger unavailable")?;
-            let release = ledger.parallel.get(id).ok_or("no parallel release")?;
-            if release.revision != expected_revision {
-                return Err(STALE.into());
-            }
-            release
-                .previous
-                .clone()
-                .ok_or("no previous parallel release")?
-        };
+        let ledger = self
+            .ledger
+            .read()
+            .map_err(|_| "package ledger unavailable")?;
+        let release = ledger.parallel.get(id).ok_or("no parallel release")?;
+        if release.revision != expected_revision {
+            return Err(STALE.into());
+        }
+        release
+            .previous
+            .clone()
+            .ok_or_else(|| "no previous parallel release".into())
+    }
+
+    pub(super) fn queue_rollback(
+        self: &Arc<Self>,
+        id: &str,
+        expected_revision: u64,
+        approval: Option<approval::Approval>,
+    ) -> Result<PluginTaskSnapshot, String> {
+        let previous = self.rollback_target(id, expected_revision)?;
         let manager = self.clone();
         let id = id.to_owned();
         self.tasks.enqueue(
@@ -97,6 +112,7 @@ impl PluginManager {
                     risk_reason: None,
                 };
                 let options = UpdateExecutionOptions {
+                    approval,
                     expected_release: Some(expected_revision),
                     allow_downgrade: true,
                     force: true,

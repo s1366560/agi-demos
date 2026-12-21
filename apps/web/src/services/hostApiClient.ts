@@ -285,10 +285,16 @@ export const hostApiClient = {
       },
     ),
 
-  rollbackPlugin: (pluginId: string, revision: string): Promise<PluginTaskDto> =>
+  previewPluginRollback: (pluginId: string, revision: string, signal?: AbortSignal) =>
+    requestJson<PluginUpdateReviewDto | null>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/rollback/${encodeURIComponent(revision)}`,
+      { method: 'GET', cache: 'no-store', signal },
+    ),
+
+  rollbackPlugin: (pluginId: string, revision: string, review?: PluginUpdateReviewDto): Promise<PluginTaskDto> =>
     requestJson<PluginTaskDto>(
       `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/rollback/${encodeURIComponent(revision)}`,
-      { method: 'POST' },
+      { method: 'POST', ...(review ? { body: JSON.stringify(review) } : {}) },
     ),
 
   updatePlugin: (pluginId: string, req?: PluginUpdateRequestDto): Promise<PluginTaskDto> =>

@@ -96,7 +96,7 @@ impl PluginManager {
         trust: &PackageTrust,
         digest: &str,
     ) -> Result<Review, String> {
-        self.review_at(candidate, trust, digest, self.patch_revision()?)
+        self.review_at(candidate, trust, digest, self.patch_revision()?, None)
     }
 
     fn review_at(
@@ -105,12 +105,19 @@ impl PluginManager {
         trust: &PackageTrust,
         digest: &str,
         revision: u64,
+        rollback: Option<u64>,
     ) -> Result<Review, String> {
         let signer_key_id = signer(trust)?.to_owned();
         let basis = self.review_basis(&candidate.id)?;
-        if SemVer::parse(&candidate.version)? <= SemVer::parse(&basis.version)? {
-            return Err(STALE.into());
-        }
+        // Rollbacks refer to the retained signed artifact, including a prior
+        // build of the same version. Their reviews cannot authorize an update.
+        let basis_digest = match rollback {
+            Some(release) => format!("rollback-v1:{release}:{}", basis.digest),
+            None if SemVer::parse(&candidate.version)? > SemVer::parse(&basis.version)? => {
+                basis.digest
+            }
+            None => return Err(STALE.into()),
+        };
         let missing_permissions = candidate
             .permissions
             .required
@@ -128,7 +135,7 @@ impl PluginManager {
             missing_permissions,
             review_token: String::new(),
         };
-        review.review_token = Self::review_token(&review, &basis.digest, revision)?;
+        review.review_token = Self::review_token(&review, &basis_digest, revision)?;
         Ok(review)
     }
 
@@ -139,11 +146,18 @@ impl PluginManager {
         trust: &PackageTrust,
         digest: Option<&str>,
         approval: &'a Approval,
+        rollback: Option<u64>,
     ) -> Result<Vec<&'a str>, String> {
         if self.patch_revision()? != approval.expected.load(Ordering::SeqCst) {
             return Err(STALE.into());
         }
-        let actual = self.review_at(manifest, trust, digest.ok_or(STALE)?, approval.revision)?;
+        let actual = self.review_at(
+            manifest,
+            trust,
+            digest.ok_or(STALE)?,
+            approval.revision,
+            rollback,
+        )?;
         if actual != approval.review {
             return Err(STALE.into());
         }
@@ -164,6 +178,44 @@ impl PluginManager {
             return Err(STALE.into());
         }
         Ok(())
+    }
+
+    /// Use the retained files even when the market is offline. The review
+    /// expires on either a profile change or a change of the selected release.
+    pub fn rollback_review(&self, id: &str, release: u64) -> Result<Option<Review>, String> {
+        crate::task_queue::package_step(|| {
+            let previous = self.rollback_target(id, release)?;
+            let pkg = self.open_artifact(id, &previous)?;
+            let review = self.review_at(
+                &pkg.manifest,
+                previous.package_trust.as_ref().ok_or(TRUST)?,
+                pkg.package_binding.as_deref().ok_or(STALE)?,
+                self.patch_revision()?,
+                Some(release),
+            )?;
+            Ok(review.requires_consent().then_some(review))
+        })
+    }
+
+    pub fn enqueue_confirmed_rollback(
+        self: &Arc<Self>,
+        id: &str,
+        release: u64,
+        review: Review,
+    ) -> Result<PluginTaskSnapshot, String> {
+        let revision = self.patch_revision()?;
+        if self.rollback_review(id, release)?.as_ref() != Some(&review) {
+            return Err(STALE.into());
+        }
+        self.queue_rollback(
+            id,
+            release,
+            Some(Approval {
+                review,
+                revision,
+                expected: Arc::new(AtomicU64::new(revision)),
+            }),
+        )
     }
 
     pub fn enqueue_confirmed_update(
