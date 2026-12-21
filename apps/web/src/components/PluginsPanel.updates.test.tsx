@@ -308,8 +308,9 @@ it('leaves the selected tab alone when the original-source request finishes afte
   expect(screen.getByRole('tab', { name: 'Market' })).toHaveAttribute('aria-selected', 'true');
 });
 
-it('shows queued updates and polls progress while installation blocks the plugin overview', async () => {
-  await check();
+it('polls queued updates without piling up profile reads on each assembly event', async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  const panel = await check(admin, refresh);
   const unchanged = { ...reviews[1], previous_signer_key_id: reviews[1].signer_key_id };
   const task = { ...sampleOverview.tasks[0], id: 'batch-1', kind: 'update', plugin_id: unchanged.plugin_id };
   vi.mocked(hostApiClient.previewPluginUpdates).mockResolvedValueOnce([unchanged]);
@@ -318,18 +319,88 @@ it('shows queued updates and polls progress while installation blocks the plugin
     .mockResolvedValueOnce([{ ...task, status: 'running', progress: 47 }])
     .mockResolvedValue([task]);
   const overview = vi.mocked(hostApiClient.getPluginsOverview);
-  let release!: (value: Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>>) => void;
-  overview.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
-    .mockResolvedValue({ ...sampleOverview, patchRevision: 7, tasks: [task] });
+  overview.mockClear().mockResolvedValue({ ...sampleOverview, patchRevision: 7, tasks: [task] });
   fireEvent.click(screen.getByText('Compiled WASM (1)'));
   fireEvent.click(screen.getByText('Update All (1)'));
   const card = await screen.findByTestId('plugin-task-batch-1');
   expect(within(card).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  for (let i = 0; i < 8; i++) {
+    panel.rerender(<PluginsPanel access={admin} onAssemblyChanged={refresh} sections={[]} />);
+  }
   await within(card).findByText(/47%/, {}, { timeout: 2500 });
-  await act(async () => release({ ...sampleOverview, patchRevision: 6, tasks: [] }));
+  expect(overview).not.toHaveBeenCalled();
   await within(card).findByText(/100%/, {}, { timeout: 2500 });
   expect(screen.getByTestId('plugin-task-batch-1')).toBeVisible();
   expect(poll).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledOnce();
+  await waitFor(() => expect(overview).toHaveBeenCalledOnce());
+  panel.rerender(<PluginsPanel access={admin} onAssemblyChanged={refresh} sections={[]} />);
+  await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+});
+
+it('opens Tasks directly, refreshes and cancels without waiting for the profile lock', async () => {
+  const task = { ...sampleOverview.tasks[0], status: 'running', progress: 35 };
+  const cancelled = { ...task, status: 'cancelled', stage: 'cancelled' };
+  const overview = vi.mocked(hostApiClient.getPluginsOverview).mockReturnValue(new Promise(() => {}));
+  const poll = vi.spyOn(hostApiClient, 'listPluginTasks')
+    .mockResolvedValueOnce([task])
+    .mockResolvedValueOnce([{ ...task, progress: 50 }])
+    .mockResolvedValue([cancelled]);
+  const cancel = vi.spyOn(hostApiClient, 'cancelPluginTask').mockResolvedValue(cancelled);
+  render(<PluginsPanel access={admin} navigation={{ tab: 'tasks', select: vi.fn() }} />);
+  const card = await screen.findByTestId('plugin-task-' + task.id);
+  expect(within(card).getByText(/35%/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await within(card).findByText(/50%/);
+  expect(overview).not.toHaveBeenCalled();
+  fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull());
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(task.id);
+  expect(poll).toHaveBeenCalledTimes(3);
+  expect(overview).toHaveBeenCalledOnce();
+});
+
+it('discovers an external update when switching to Tasks while the Installed overview is pending', async () => {
+  const task = { ...sampleOverview.tasks[0], id: 'external-update' };
+  const overview = vi.mocked(hostApiClient.getPluginsOverview);
+  let release!: (value: Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>>) => void;
+  overview.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+    .mockResolvedValue({ ...sampleOverview, patchRevision: 8, tasks: [task] });
+  const poll = vi.spyOn(hostApiClient, 'listPluginTasks')
+    .mockResolvedValueOnce([{ ...task, status: 'running', progress: 41 }])
+    .mockResolvedValue([task]);
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  render(<PluginsPanel access={admin} onAssemblyChanged={refresh} />);
+  expect(overview).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }));
+  const card = await screen.findByTestId('plugin-task-external-update');
+  expect(within(card).getByText(/41%/)).toBeVisible();
+  await act(async () => release({ ...sampleOverview, patchRevision: 6, tasks: [] }));
+  expect(overview).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await within(card).findByText(/100%/);
+  await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+  expect(poll).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it('loads a newly selected tab during a running update and ignores its late overview on return', async () => {
+  const task = { ...sampleOverview.tasks[0], status: 'running', progress: 24 };
+  vi.spyOn(hostApiClient, 'listPluginTasks').mockResolvedValue([task]);
+  const overview = vi.mocked(hostApiClient.getPluginsOverview);
+  let release!: (value: Awaited<ReturnType<typeof hostApiClient.getPluginsOverview>>) => void;
+  overview.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const panel = render(<PluginsPanel access={admin} navigation={{ tab: 'tasks', select: vi.fn() }} />);
+  await screen.findByText(/24%/);
+  panel.rerender(<PluginsPanel access={admin} navigation={{ tab: 'installed', select: vi.fn() }} />);
+  expect(overview).toHaveBeenCalledOnce();
+  panel.rerender(<PluginsPanel access={admin} navigation={{ tab: 'installed', select: vi.fn() }} sections={[]} />);
+  expect(overview).toHaveBeenCalledTimes(2);
+  panel.rerender(<PluginsPanel access={admin} navigation={{ tab: 'tasks', select: vi.fn() }} />);
+  await act(async () => release({ ...sampleOverview, patchRevision: 6, tasks: [] }));
+  expect(screen.getByText(/24%/)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  expect(overview).toHaveBeenCalledTimes(2);
 });
 
 it('keeps cards in queue display order and refreshes the assembly for a fast batch', async () => {
