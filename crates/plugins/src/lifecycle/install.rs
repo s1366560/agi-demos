@@ -564,11 +564,8 @@ impl PluginManager {
                     } else {
                         self.kernel.permissions().revoke_plugin_grants(&manifest.id);
                     }
-                    let mut ledger = self
-                        .ledger
-                        .write()
-                        .map_err(|_| "package ledger unavailable")?;
-                    let mut next = ledger.clone();
+                    let mut publication = self.lock_install_publication()?;
+                    let mut next = publication.ledger.clone();
                     let now = Utc::now().timestamp_millis();
                     let previous_entry = next.packages.get(&manifest.id);
                     let installed_at_ms = previous_entry.map(|r| r.installed_at_ms).unwrap_or(now);
@@ -592,47 +589,41 @@ impl PluginManager {
                             package_trust: Some(trust),
                         },
                     );
-                    if let Err(error) = self.publish_install_patch(tx, &next) {
+                    if let Err(error) = publication.publish(tx, next) {
                         if error == crate::config::commit::RECOVERY_PENDING {
-                            ledger.save(&self.ledger_path)?;
+                            publication.ledger.save(&self.ledger_path)?;
                         }
                         return Err(error);
                     }
-                    *ledger = next;
-                    Ok::<_, String>(candidate)
+                    publication.packages.insert(manifest.id.clone(), candidate);
+                    Ok::<_, String>(())
                 }
                 .await;
-                let pkg_state = match activation {
-                    Ok(installed) => installed,
-                    Err(error) => {
-                        if self.runtime().plugin_registry().is_active(&manifest.id) {
-                            self.kernel
-                                .unload_plugin(&manifest.id, true)
-                                .await
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        if target_dir.exists() {
-                            std::fs::remove_dir_all(&target_dir)
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        if had_previous {
-                            std::fs::rename(&backup_dir, &target_dir)
-                                .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
-                        }
-                        change.rollback().await;
-                        if error != crate::config::commit::RECOVERY_PENDING {
-                            quiescence.restored();
-                        }
-                        return Err(format!("mount failed (rolled back cleanly): {error}"));
+                if let Err(error) = activation {
+                    if self.runtime().plugin_registry().is_active(&manifest.id) {
+                        self.kernel
+                            .unload_plugin(&manifest.id, true)
+                            .await
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
                     }
-                };
+                    if target_dir.exists() {
+                        std::fs::remove_dir_all(&target_dir)
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+                    }
+                    if had_previous {
+                        std::fs::rename(&backup_dir, &target_dir)
+                            .map_err(|_| crate::config::commit::RECOVERY_PENDING)?;
+                    }
+                    change.rollback().await;
+                    if error != crate::config::commit::RECOVERY_PENDING {
+                        quiescence.restored();
+                    }
+                    return Err(format!("mount failed (rolled back cleanly): {error}"));
+                }
                 if had_previous {
                     TempDirCleanup::new(backup_dir).cleanup_now();
                 }
 
-                if let Ok(mut guard) = self.packages.write() {
-                    guard.insert(manifest.id.clone(), pkg_state);
-                }
                 let needs_restart = intent.enabled && manifest.assets.patch_file.is_some();
                 if needs_restart {
                     self.record_pending_restart(

@@ -168,6 +168,9 @@ impl PluginManager {
                     .settings()
                     .get_redacted(&ns)
                     .unwrap_or_else(|| serde_json::json!({}));
+                // Resolving a client module reads the patch again. Release
+                // the settings snapshot first so a queued writer can proceed.
+                drop(patch);
                 let settings_asset_url = manifest.ui.settings_view.as_ref().and_then(|sv| {
                     if sv.renderer == PluginUiRenderer::SandboxIframe {
                         sv.entry.as_ref().map(|e| {

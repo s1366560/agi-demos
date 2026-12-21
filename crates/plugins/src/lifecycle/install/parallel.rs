@@ -366,18 +366,10 @@ impl PluginManager {
         // Cleanup and subscribers run only after all guards are released.
         let mut staged = Some(change);
         let committed = result.and_then(|()| {
-            let mut ledger = self
-                .ledger
-                .write()
-                .map_err(|_| "package ledger unavailable")?;
-            let mut packages = self
-                .packages
-                .write()
-                .map_err(|_| "package registry unavailable")?;
+            let mut publication = self.lock_install_publication()?;
             ctx.check_cancelled()?;
-            self.publish_install_patch(tx, &next)?;
-            *ledger = next;
-            packages.insert(id.clone(), package);
+            publication.publish(tx, next)?;
+            publication.packages.insert(id.clone(), package);
             Ok(staged.take().expect("single publication").commit())
         });
         let notify = match committed {
