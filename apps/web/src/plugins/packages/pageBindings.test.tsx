@@ -266,3 +266,54 @@ it('binds public ports without private module exports and rejects unknown revisi
     vi.mocked(useClientModule).mockImplementation(original);
   }
 });
+
+it.each([false, true])('keeps a Settings entry only if the leased resource slot exports it (exported %s)', async (hasSettings) => {
+  const { useClientModule } = await import('@/host/useClientModule');
+  const original = vi.mocked(useClientModule).getMockImplementation()!;
+  const id = 'agistack.skills-rules';
+  const data = (rev: string): UiAssemblyDto => {
+    const sample = publication(rev).settings_sections[0];
+    const url = sample.settings_module_url!.replace(model, id);
+    return {
+      active_plugins: [id], parallel_plugins: [id], plugin_generations: { [id]: rev }, commands: [], views: [],
+      slots: [{
+        plugin_id: id, slot: 'workspace.resources', id: 'skills', title: 'Skills', description: '', order: 0,
+        badge: null, renderer: 'client_module', action_view: null, action_event: null, scope: 'root',
+        entry: 'ui/client.mjs', export_name: 'SkillsPanel', match_key: null, module_url: url, asset_url: null,
+      }],
+      settings_sections: rev === 'b' ? [{
+        ...sample, plugin_id: id, settings_module_url: url, settings_view: { ...sample.settings_view!, id: 'skills' },
+      }] : [],
+    };
+  };
+  const uuid = crypto.randomUUID();
+  const rev = 'a'.repeat(64);
+  const entry = '/api/v1/plugins/' + id + '/leases/' + uuid + '/modules/' + rev + '/ui/client.mjs';
+  let scope = '';
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    if (!path.endsWith('/renew')) scope = JSON.parse(String(init.body)).scope;
+    return Response.json({
+      scope, plugin_id: id, lease_id: uuid, entry, generation: 'leased', expires_at_ms: Date.now() + 86_400_000,
+      graph: { plugins: [{ plugin_id: id, rev, external_imports: [], entries: [entry] }] }, assembly: data('a'),
+    });
+  });
+  const fn = () => null;
+  const bindings = { SkillsProvider: fn, SkillsPanel: fn, useListSkills: fn };
+  const agistackUi = { sdkVersion: 1, ports: { version: 1, bindings }, settings: hasSettings ? { skills: fn } : undefined };
+  vi.mocked(useClientModule).mockImplementation((owner, url) => owner === id && url === entry
+    ? { key: id, retry: fn, exports: { agistackUi } } : undefined);
+  try {
+    const ui = renderHook((rev: string) => usePackageComposition(data(rev)), { initialProps: 'a' });
+    await waitFor(() => expect(ui.result.current.bindings.skills).toBe(bindings));
+    expect(ui.result.current.sections).toHaveLength(0);
+    ui.rerender('b');
+    expect(ui.result.current.pages.get(id)?.lease_id).toBe(uuid);
+    expect(ui.result.current.bindings.skills).toBe(bindings);
+    expect(ui.result.current.sections).toHaveLength(hasSettings ? 1 : 0);
+    ui.rerender('a');
+    expect(ui.result.current.sections).toHaveLength(0);
+  } finally {
+    vi.mocked(useClientModule).mockImplementation(original);
+  }
+});
