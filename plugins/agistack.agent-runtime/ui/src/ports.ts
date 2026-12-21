@@ -40,6 +40,7 @@ export interface AgentPorts {
   };
   readonly defaultWorkspaceRoot: string | null;
   readonly workspaceRevision?: number;
+  readonly skillsRevision?: number;
   readonly listSkills: (session: string | null, draft?: WorkspaceDraft | null) => Promise<SkillSummaryDto[]>;
   readonly refreshByTool: ReadonlyMap<string, (id: string) => Promise<void>>;
   readonly onResume: (listener: (id: string) => void) => () => void;

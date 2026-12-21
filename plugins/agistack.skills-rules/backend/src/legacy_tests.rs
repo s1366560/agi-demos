@@ -26,13 +26,21 @@ impl WorkspaceAccess for NoWorkspace {
 #[test]
 fn first_parallel_release_keeps_only_the_original_guest_grants() {
     let factory = SkillsRulesFactory::new(PathBuf::new(), Arc::new(NoWorkspace));
-    assert!(factory.legacy_guest_contract("desktop", "0.3.4").is_none());
+    assert!(factory.legacy_guest_contract("desktop", "0.3.5").is_none());
+    let single = factory.legacy_guest_contract("desktop", "0.3.4").unwrap();
+    single.validate().unwrap();
+    assert!(!legacy::enabled(&single).unwrap());
+    assert!(single.ui.settings_view.is_none());
+    assert!(!single.permissions.required.iter().any(|p| p == "ui:view"));
+    assert!(single.events.publishes.iter().all(|e| !e.client_visible));
+    assert_eq!(single.permissions.required.len(), 30);
     for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3"] {
         let manifest = factory
             .legacy_guest_contract("desktop", version)
             .expect("two-tool release");
         assert_eq!(manifest.version, version);
         assert!(legacy::enabled(&manifest).unwrap());
+        assert!(manifest.ui.settings_view.is_none());
     }
     assert!(factory.legacy_guest_contract("cloud", "0.2.0").is_none());
     let old = factory

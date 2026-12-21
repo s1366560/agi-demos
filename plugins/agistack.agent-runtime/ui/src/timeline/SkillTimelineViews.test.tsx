@@ -8,6 +8,7 @@ import { en } from '../locale';
 import {
   SkillContextRow,
   SkillToolRow,
+  summarizeSkillProcessGroup,
   UserInvokedSkillChips,
 } from './SkillTimelineViews';
 import { assembleTimeline } from './timelineAssembler';
@@ -160,5 +161,21 @@ describe('SkillTimelineViews and timelineAssembler skill integration', () => {
     expect(screen.getByText('/deploy-prod')).toBeInTheDocument();
     expect(screen.getByText('Available skills (1)')).toBeInTheDocument();
     expect(screen.getByText('rust-perf')).toBeInTheDocument();
+
+    const dict = en as Record<string, string>;
+    const t = (key: string, params?: Record<string, string | number>) => {
+      let value = dict[key] ?? key;
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          value = value.replaceAll(`{${k}}`, String(v));
+        }
+      }
+      return value;
+    };
+    const contexts = group && group.kind === 'process_group' ? group.contexts : [];
+    expect(summarizeSkillProcessGroup(contexts, t)?.title).toBe('Invoked /deploy-prod');
+    expect(
+      summarizeSkillProcessGroup(contexts.filter((c) => c.producer === 'skill-catalog'), t)?.title,
+    ).toBe('Available skills (1)');
   });
 });

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.3.4"
+version = "0.3.5"
 description = "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
@@ -34,6 +34,7 @@ optional = true
 [permissions]
 required = [
     "ui:client_module",
+    "ui:view",
     "ui:slot:workspace.resources",
     "event:intercept:prompt.assemble",
     "event:intercept:tools.catalog",
@@ -78,6 +79,7 @@ default_roles = [
 [[events.publishes]]
 topic = "skills.changed"
 description = "Published when discovered skills or toggles change"
+client_visible = true
 
 [[events.publishes]]
 topic = "skills.activated"
@@ -205,11 +207,14 @@ description = "Reload skills and rules from current root"
 
 [settings]
 scope = "tenant"
+placement = "settings"
+category = "skills"
 secret_fields = []
 
 [settings.defaults]
 
 [settings.ui_schema]
+search_keywords = "skills rules agents-md SKILL.md 技能 规则"
 
 [ui]
 views = []
@@ -223,6 +228,17 @@ title = "Skills and project rules"
 renderer = "client_module"
 entry = "ui/client.mjs"
 export_name = "SkillsPanel"
+
+[ui.settings_view]
+id = "skills"
+title = "Skills & Project Rules"
+description = "Manage progressive skills (SKILL.md), toggle availability, inspect diagnostics, and edit workspace guidance."
+icon = "book-open"
+nav_group = "settings"
+order = 20
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
 
 [assets]
 ui_dir = "ui"

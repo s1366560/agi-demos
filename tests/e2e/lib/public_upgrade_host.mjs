@@ -26,7 +26,6 @@ const grantChanges = new Map([
     removed: [],
   }],
   ['agistack.skills-rules', {
-    from: '0.3.0',
     added: [
       'event:intercept:agent.pre_step',
       'event:handle:tools.invoke.skill',
@@ -43,6 +42,18 @@ const grantChanges = new Map([
   }],
 ]);
 
+function grantsFor(id, from, to) {
+  const change = grantChanges.get(id);
+  if (id !== 'agistack.skills-rules') return change?.from === from ? change : undefined;
+
+  // Published 0.3.0–0.3.3 use the two-tool contract. 0.3.4 unifies the
+  // tools, and 0.3.5 adds the settings view without changing tools again.
+  if (from === '0.3.4' && to === '0.3.5') return { added: ['ui:view'], removed: [] };
+  if (!['0.3.0', '0.3.1', '0.3.2', '0.3.3'].includes(from)) return undefined;
+  if (to === '0.3.4') return change;
+  if (to === '0.3.5') return { added: [...change.added, 'ui:view'], removed: change.removed };
+}
+
 function checkReview(review, from, target, digest, permissions) {
   assert.ok(review, 'Missing signed release review for ' + target.id);
   assert.equal(review.plugin_id, target.id);
@@ -56,11 +67,11 @@ function checkReview(review, from, target, digest, permissions) {
 }
 
 function approvedGrantChange(pkg, report) {
-  const expected = grantChanges.get(pkg.id);
-  if (!expected || report.installed_version !== expected.from) return {};
+  const expected = grantsFor(pkg.id, report.installed_version, pkg.version);
+  if (!expected) return {};
   assert.deepEqual(report.added_permissions.toSorted(), expected.added.toSorted());
   assert.deepEqual(report.removed_permissions.toSorted(), expected.removed.toSorted());
-  const from = { version: expected.from, signer: pkg.signer };
+  const from = { version: report.installed_version, signer: pkg.signer };
   checkReview(report.update_review, from, pkg, report.package_sha256, expected.added);
   return { approved_review: report.update_review };
 }
@@ -139,12 +150,13 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     { target_version: pkg.version, ...await inspect(pkg, true) }, rejection);
   async function rollback(id, revision, pair) {
     const path = plugins + '/' + id + '/rollback/' + revision;
-    const removed = grantChanges.get(id)?.removed;
-    if (!pair || !removed?.length) return change(path);
+    if (!pair) return change(path);
+    const { original, updated, next } = pair;
+    const removed = grantsFor(id, original.version, updated.version)?.removed;
+    if (!removed?.length) return change(path);
 
     // The retired tools lost their grants during upgrade. A rollback must
     // leave the active release untouched until the admin reviews both tools.
-    const { original, updated, next } = pair;
     await change(path, undefined, /parallel release requires additional permissions/);
     assert.deepEqual(await installed(updated), next);
     const review = await get(path);

@@ -278,10 +278,8 @@ impl PluginManager {
         if prior.is_some()
             && self.disk_package_for(id).is_some_and(|old| {
                 let before = &old.manifest;
-                if rollback
-                    && previous.is_some_and(|saved| saved.sha256 == sha256)
-                    && restores_panel(before, &manifest)
-                {
+                let restoring = rollback && previous.is_some_and(|saved| saved.sha256 == sha256);
+                if restoring && restores_panel(before, &manifest) {
                     return false;
                 }
                 // A page can call the current command endpoint after cutover.
@@ -296,7 +294,8 @@ impl PluginManager {
                             || before.runtime.kind != manifest.runtime.kind))
                     || ((stream_service(before) || stream_service(&manifest))
                         && (service_name(before).ok() != service_name(&manifest).ok()
-                            || before.ui != manifest.ui))
+                            || (before.ui != manifest.ui
+                                && !settings_transition(before, &manifest, approved, restoring))))
             })
         {
             return Err(
@@ -532,6 +531,62 @@ fn check_dependencies<'a>(
     done.insert(&m.id);
     Ok(())
 }
+
+// A parallel service can expose its existing client module in Settings
+// after explicit consent. Only rollback to the retained build can remove it.
+// All prior entry points stay identical for pages with outstanding leases.
+fn settings_transition(
+    before: &PluginManifestV2,
+    next: &PluginManifestV2,
+    approved: &[&str],
+    restoring: bool,
+) -> bool {
+    use agistack_runtime::{PluginRuntimeKind, PluginUiRenderer};
+    let (base, extended) = match (&before.ui.settings_view, &next.ui.settings_view) {
+        (None, Some(_)) if approved.contains(&"ui:view") => (before, next),
+        (Some(_), None) if restoring => (next, before),
+        _ => return false,
+    };
+    if base.id != extended.id
+        || !stream_service(base)
+        || !stream_service(extended)
+        || service_name(base).ok() != service_name(extended).ok()
+        || base.runtime.kind != PluginRuntimeKind::WasmModule
+        || base.runtime.kind != extended.runtime.kind
+        || base.assets.ui_dir.is_none()
+        || base.assets.ui_dir != extended.assets.ui_dir
+        || !base.ui.views.is_empty()
+    {
+        return false;
+    }
+    let mut ui = extended.ui.clone();
+    let Some(settings) = ui.settings_view.take() else {
+        return false;
+    };
+    let [slot] = base.ui.slots.as_slice() else {
+        return false;
+    };
+    // Reuse the client module and settings entry checks from UI migration.
+    let declared = |m: &PluginManifestV2| {
+        session_approval::ui_grants(m).is_some_and(|required| {
+            required
+                .iter()
+                .all(|cap| m.permissions.required.iter().any(|p| p == cap))
+        })
+    };
+    ui == base.ui
+        && slot.renderer == PluginUiRenderer::ClientModule
+        && slot.entry.as_deref().is_some_and(|entry| !entry.is_empty())
+        && settings.id == slot.id
+        && settings.nav_group == "settings"
+        && settings.declarative_spec.is_none()
+        && declared(base)
+        && declared(extended)
+}
+
+#[cfg(test)]
+#[path = "parallel_settings_tests.rs"]
+mod parallel_settings_tests;
 
 // A panel may add a read-only layout helper to an otherwise declarative UI.
 // Only a revision-checked rollback to its retained artifact can remove that

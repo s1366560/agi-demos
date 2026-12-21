@@ -15,6 +15,8 @@ use agistack_skill_core::is_potential_skill_rel_path;
 use agistack_skills_rules_contracts::TOPIC_SKILLS_CHANGED;
 use serde_json::json;
 
+use crate::skills::{default_user_skill_roots, SkillCatalog};
+
 const MAX_WATCHED_PROJECTS: usize = 128;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -28,6 +30,7 @@ struct RootFingerprint {
 struct WatchState {
     lru_order: VecDeque<PathBuf>,
     projects: BTreeMap<PathBuf, BTreeMap<PathBuf, RootFingerprint>>,
+    extra_dirs: BTreeMap<PathBuf, RootFingerprint>,
 }
 
 #[derive(Clone)]
@@ -56,6 +59,25 @@ impl SkillWatchManager {
 
     pub fn is_healthy(&self) -> bool {
         !self.unhealthy.load(Ordering::Acquire)
+    }
+
+    /// Register non-cloud user skill directories (`~/.agistack/skills`, `~/.agents/skills`)
+    /// so external edits to user skills also trigger hot-reload notifications.
+    pub fn watch_user_roots(&self, is_cloud: bool) {
+        if is_cloud {
+            return;
+        }
+        let dirs: Vec<(PathBuf, RootFingerprint)> = default_user_skill_roots(false)
+            .into_iter()
+            .map(|(dir, _, _, _)| {
+                let fp = fingerprint_root(&dir);
+                (dir, fp)
+            })
+            .collect();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (dir, fp) in dirs {
+            guard.extra_dirs.insert(dir, fp);
+        }
     }
 
     /// Register or refresh a workspace root in the bounded 128-project LRU.
@@ -109,18 +131,24 @@ impl SkillWatchManager {
             .saturating_add(1)
     }
 
-    /// Poll all watched projects once; returns true if any skill root or missing-root
-    /// ancestor changed since the previous fingerprint.
+    /// Poll all watched projects and user roots once; returns true if any skill root
+    /// or missing-root ancestor changed since the previous fingerprint.
     pub fn poll_once(&self) -> bool {
-        let targets: Vec<(PathBuf, BTreeMap<PathBuf, RootFingerprint>)> = {
+        let (targets, extra_targets) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard
+            let projects: Vec<(PathBuf, BTreeMap<PathBuf, RootFingerprint>)> = guard
                 .projects
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
+                .collect();
+            let extras: Vec<(PathBuf, RootFingerprint)> = guard
+                .extra_dirs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (projects, extras)
         };
-        if targets.is_empty() {
+        if targets.is_empty() && extra_targets.is_empty() {
             return false;
         }
         let mut changed = false;
@@ -136,11 +164,24 @@ impl SkillWatchManager {
             }
             updates.push((project, next_map));
         }
+        let mut extra_updates = Vec::new();
+        for (dir, prev_fp) in extra_targets {
+            let next_fp = fingerprint_root(&dir);
+            if next_fp != prev_fp {
+                changed = true;
+            }
+            extra_updates.push((dir, next_fp));
+        }
         if changed {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             for (project, next_map) in updates {
                 if guard.projects.contains_key(&project) {
                     guard.projects.insert(project, next_map);
+                }
+            }
+            for (dir, next_fp) in extra_updates {
+                if guard.extra_dirs.contains_key(&dir) {
+                    guard.extra_dirs.insert(dir, next_fp);
                 }
             }
             self.bump_generation();
@@ -150,7 +191,7 @@ impl SkillWatchManager {
 
     /// Spawn a cooperative background polling loop that stops automatically
     /// when `host.is_current()` becomes false or `stop()` is called.
-    pub fn start_background_loop(&self, host: ScopedHostApi) {
+    pub fn start_background_loop(&self, host: ScopedHostApi, skills: SkillCatalog) {
         let mgr = self.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(POLL_INTERVAL);
@@ -168,6 +209,8 @@ impl SkillWatchManager {
                         false
                     });
                 if changed && host.is_current() {
+                    let s = skills.clone();
+                    let _ = tokio::task::spawn_blocking(move || s.reload()).await;
                     let _ = host
                         .events_publish(
                             &PrincipalContext::system(),

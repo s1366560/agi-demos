@@ -167,3 +167,56 @@ fn multi_folder_skills_discover_all_roots_with_primary_precedence() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn set_cloud_mode_prunes_user_roots_and_page_emits_scan_diagnostics_header() {
+    let base = std::env::temp_dir().join(format!("agistack-skill-diag-{}", uuid::Uuid::new_v4()));
+    let user_dir = base.join("user-skills");
+    let ws = base.join("ws");
+    std::fs::create_dir_all(user_dir.join("home-only")).unwrap();
+    std::fs::write(
+        user_dir.join("home-only/SKILL.md"),
+        "---\nname: home-only\ndescription: User skill\n---\nUser instructions",
+    )
+    .unwrap();
+    std::fs::create_dir_all(ws.join(".agents/skills/good-skill")).unwrap();
+    std::fs::write(
+        ws.join(".agents/skills/good-skill/SKILL.md"),
+        "---\nname: good-skill\ndescription: Valid\n---\nBody",
+    )
+    .unwrap();
+    std::fs::create_dir_all(ws.join(".agents/skills/bad-skill")).unwrap();
+    std::fs::write(
+        ws.join(".agents/skills/bad-skill/SKILL.md"),
+        "---\nname: INVALID_UPPER\ndescription: Broken\n---\nBody",
+    )
+    .unwrap();
+
+    let catalog = SkillCatalog::discover(&ws, Some(&user_dir));
+    assert!(catalog.list().iter().any(|s| s.name == "home-only"));
+    catalog.set_cloud_mode(true);
+    assert!(catalog.list().iter().all(|s| s.name != "home-only"));
+
+    let req = PluginHttpRequest {
+        method: "GET".into(),
+        plugin_id: "agistack.skills-rules".into(),
+        relative_path: "/skills".into(),
+        full_path: "/api/v1/p/agistack.skills-rules/skills".into(),
+        path_params: BTreeMap::new(),
+        query: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        body: Vec::new(),
+        principal: agistack_plugin_sdk::native::PrincipalContext::system(),
+        trace_id: "diag-test".into(),
+    };
+    let resp = catalog.page(&req, 1);
+    assert_eq!(resp.status, 200);
+    let scan_hdr = resp
+        .headers
+        .get("x-agistack-skills-scan")
+        .expect("x-agistack-skills-scan header must be present");
+    let parsed: serde_json::Value = serde_json::from_str(scan_hdr).unwrap();
+    assert_eq!(parsed["invalid_frontmatter"], 1);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

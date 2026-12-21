@@ -126,3 +126,19 @@ test('catalog upgrades review only the new journal or layout grant', async t => 
     assert.equal(sent.length, 1);
   }
 });
+
+test('Skills adds just the settings view when upgrading from the single-tool release', async t => {
+  const {api, report, sent} = fixture(t);
+  const id = 'agistack.skills-rules';
+  const target = {id, version:'0.3.5', signer:pkg.signer, spec:id+'@0.3.5'};
+  Object.assign(report, {id, version:target.version, installed_version:'0.3.4', added_permissions:['ui:view']});
+  Object.assign(report.update_review, {
+    plugin_id:id, current_version:'0.3.4', target_version:target.version, missing_permissions:['ui:view'],
+  });
+  await api.update(target);
+  assert.ok(sent[0].approved_review === report.update_review);
+  report.added_permissions.push('event:handle:tools.invoke.skill');
+  report.update_review.missing_permissions.push('event:handle:tools.invoke.skill');
+  await assert.rejects(api.update(target));
+  assert.equal(sent.length, 1);
+});

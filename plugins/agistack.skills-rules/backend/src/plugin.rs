@@ -31,6 +31,8 @@ mod legacy_tests;
 pub(crate) mod mounts;
 #[path = "provider.rs"]
 pub(crate) mod provider;
+#[path = "roots.rs"]
+mod roots;
 
 use crate::dynamic_providers::DynamicSkillHub;
 use crate::overrides::{OverrideError, SkillOverrides};
@@ -38,6 +40,7 @@ use crate::skills::SkillOrigin;
 use crate::watcher::SkillWatchManager;
 use crate::{ProjectRulesCatalog, SkillCatalog};
 use mounts::Mounts;
+use roots::resolve_skill_roots;
 
 pub const SKILLS_PLUGIN_ID: &str = "agistack.skills-rules";
 
@@ -89,6 +92,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
+        self.skills.set_cloud_mode(is_cloud);
 
         let legacy = legacy::enabled(host.manifest())?;
         {
@@ -163,6 +167,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
         if legacy {
             self.register_legacy_tools(host, is_cloud)?;
         } else {
+            self.watcher.watch_user_roots(is_cloud);
             self.register_tools(host, is_cloud)?;
             self.register_pre_step(host, is_cloud)?;
             self.hub.register_handlers(host)?;
@@ -218,7 +223,8 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             )
             .await?;
         if !legacy {
-            self.watcher.start_background_loop(host.clone());
+            self.watcher
+                .start_background_loop(host.clone(), self.skills.clone());
         }
 
         // Isolated HTTP routes `/api/v1/p/agistack.skills-rules/*`.
@@ -256,27 +262,17 @@ impl SkillsRulesPlugin {
                     let access = access.clone();
                     let revision = version.load(Ordering::Acquire);
                     async move {
-                        let roots = if let Some(sid) = req.query_param("session_id") {
-                            match access
-                                .session_roots(
-                                    &api,
-                                    catalog.workspace_roots(),
-                                    &req.principal,
-                                    sid,
-                                    false,
-                                )
-                                .await
-                            {
-                                Ok(roots) => roots,
-                                Err(resp) => return resp,
-                            }
-                        } else if let Some(raw) = req.query_param("selection") {
-                            match preview_folders(&api, &req.principal, raw).await {
-                                Ok(roots) => roots,
-                                Err(err) => return err,
-                            }
-                        } else {
-                            catalog.workspace_roots()
+                        let roots = match resolve_skill_roots(
+                            &api,
+                            &access,
+                            catalog.workspace_roots(),
+                            &req,
+                            true,
+                        )
+                        .await
+                        {
+                            Ok(roots) => roots,
+                            Err(resp) => return resp,
                         };
                         let (view, _) = Self::materialize_for_principal(
                             &api,
@@ -399,22 +395,17 @@ impl SkillsRulesPlugin {
                     let hub = hub.clone();
                     async move {
                         let name = req.param("name").unwrap_or("").to_string();
-                        let roots = if let Some(sid) = req.query_param("session_id") {
-                            match access
-                                .session_roots(
-                                    &api,
-                                    catalog.workspace_roots(),
-                                    &req.principal,
-                                    sid,
-                                    false,
-                                )
-                                .await
-                            {
-                                Ok(roots) => roots,
-                                Err(resp) => return resp,
-                            }
-                        } else {
-                            catalog.workspace_roots()
+                        let roots = match resolve_skill_roots(
+                            &api,
+                            &access,
+                            catalog.workspace_roots(),
+                            &req,
+                            false,
+                        )
+                        .await
+                        {
+                            Ok(roots) => roots,
+                            Err(resp) => return resp,
                         };
                         let (view, rev) = Self::materialize_for_principal(
                             &api,
@@ -727,54 +718,4 @@ impl PluginFactory for SkillsRulesFactory {
         plugin.hub = self.hub.clone();
         Arc::new(plugin)
     }
-}
-
-/// Preview only the directories the desktop workspace owner has authenticated.
-async fn preview_folders(
-    host: &ScopedHostApi,
-    principal: &PrincipalContext,
-    raw: &str,
-) -> Result<Vec<PathBuf>, PluginHttpResponse> {
-    use agistack_dev_workspace_contracts::{DEV_WORKSPACE_PLUGIN_ID, TOPIC_WORKSPACE_SNAPSHOT};
-    let denied = || PluginHttpResponse::error(403, "workspace selection unavailable");
-    if !matches!(host.runtime_profile(), "desktop" | "test")
-        || principal.tenant_id != "default"
-        || !principal.is_platform_superadmin()
-        || host
-            .check_principal_permission(principal, "agistack.dev-workspace:read")
-            .is_err()
-    {
-        return Err(denied());
-    }
-    let selection: agistack_core::agent::session::SessionWorkspaceBinding =
-        serde_json::from_str(raw)
-            .map_err(|_| PluginHttpResponse::error(400, "invalid workspace selection"))?;
-    let mut result = host
-        .events_request_to(
-            principal,
-            DEV_WORKSPACE_PLUGIN_ID,
-            TOPIC_WORKSPACE_SNAPSHOT,
-            json!({"selection":selection}),
-        )
-        .await
-        .map_err(|_| denied())?;
-    let binding: agistack_core::agent::session::SessionWorkspaceBinding =
-        serde_json::from_value(result["binding"].take()).map_err(|_| denied())?;
-    if binding.workspace_id != selection.workspace_id
-        || binding.revision != selection.revision
-        || binding.folders.is_empty()
-        || binding.folders.len() != selection.folders.len()
-        || binding
-            .folders
-            .iter()
-            .zip(&selection.folders)
-            .any(|(a, b)| a.source_root != b.source_root || a.path != b.path)
-    {
-        return Err(denied());
-    }
-    Ok(binding
-        .folders
-        .into_iter()
-        .map(|f| PathBuf::from(f.path))
-        .collect())
 }

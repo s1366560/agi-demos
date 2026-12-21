@@ -45,6 +45,13 @@ const en = {
   saveDone: 'Skill "{name}" saved.',
   saveFailed: 'Failed to save skill: {err}',
   noSearchMatches: 'No skills match the current filter.',
+  scanIssuesTitle: 'Skill scan diagnostics',
+  scanOversized: '{count} oversized (>256 KiB)',
+  scanInvalidFrontmatter: '{count} invalid frontmatter',
+  scanReadErrors: '{count} unreadable files',
+  scanTruncated: '{count} truncated',
+  viewMarkdown: 'Preview',
+  viewRaw: 'Raw',
 } as const;
 
 type Key = keyof typeof en;
@@ -95,6 +102,13 @@ const zhCN: Record<Key, string> = {
   saveDone: '已保存技能「{name}」。',
   saveFailed: '保存技能失败：{err}',
   noSearchMatches: '没有符合当前筛选条件的技能。',
+  scanIssuesTitle: '技能扫描诊断告警',
+  scanOversized: '{count} 个文件超过 256 KiB 上限',
+  scanInvalidFrontmatter: '{count} 个无效 Frontmatter',
+  scanReadErrors: '{count} 个读取失败',
+  scanTruncated: '{count} 个内容已截断',
+  viewMarkdown: 'Markdown 预览',
+  viewRaw: '源码',
 };
 
 export function createSkillsT(locale: string) {

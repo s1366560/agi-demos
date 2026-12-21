@@ -16,11 +16,24 @@ const RESOURCE: &str = "read_skill_resource";
 /// The kernel compares the package to this contract before binding the service.
 /// Reconstruct the old tool grants and event declarations together, in wire order.
 pub(super) fn contract(version: &str) -> Option<PluginManifestV2> {
-    if !supports(version) {
+    if !supports(version) && version != "0.3.4" {
         return None;
     }
     let mut old = crate::manifest();
     old.version = version.into();
+    // The original single-tool release predates the standalone settings
+    // view and the client-visible skill change notifications.
+    old.permissions.required.retain(|grant| grant != "ui:view");
+    old.ui.settings_view = None;
+    old.settings = Default::default();
+    if version == "0.3.4" {
+        old.events
+            .publishes
+            .iter_mut()
+            .find(|e| e.topic == "skills.changed")?
+            .client_visible = false;
+        return Some(old);
+    }
     old.provides.retain(|p| !p.starts_with("tool:"));
     old.provides
         .extend([LOAD, RESOURCE].map(|name| format!("tool:{name}")));
