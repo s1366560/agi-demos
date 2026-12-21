@@ -9,8 +9,9 @@ use agistack_skills_rules_contracts::{SKILL_TOOL, TOPIC_SKILLS_ACTIVATED};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::SkillsRulesPlugin;
+use super::{legacy, DynamicSkillHub, Mounts, SkillCatalog, SkillsRulesPlugin};
 use crate::skills::SkillOrigin;
+use std::path::PathBuf;
 
 fn invalid() -> RuntimeError {
     RuntimeError::Other("invalid skills policy result".into())
@@ -35,36 +36,82 @@ struct SkillToolArgs {
     name: String,
 }
 
-impl SkillsRulesPlugin {
-    pub(super) fn register_tools(&self, host: &ScopedHostApi, cloud: bool) -> RuntimeResult<()> {
-        let api = host.clone();
-        host.events_intercept(
-            TOPIC_TOOLS_CATALOG,
-            20,
-            Arc::new(move |mut env, next| {
-                let api = api.clone();
-                Box::pin(async move {
-                    let mut tools = env.payload["tools"].as_array().cloned().unwrap_or_default();
-                    let entries =
-                        policy(&api, &env.to_principal(), "skills.catalog", Value::Null).await?;
-                    let definition = &entries[SKILL_TOOL];
+pub(super) fn register_catalog(
+    host: &ScopedHostApi,
+    priority: i32,
+    names: &'static [&'static str],
+) -> RuntimeResult<()> {
+    let api = host.clone();
+    host.events_intercept(
+        TOPIC_TOOLS_CATALOG,
+        priority,
+        Arc::new(move |mut env, next| {
+            let api = api.clone();
+            Box::pin(async move {
+                let mut tools = env.payload["tools"].as_array().cloned().unwrap_or_default();
+                let entries =
+                    policy(&api, &env.to_principal(), "skills.catalog", Value::Null).await?;
+                for &name in names {
+                    let definition = &entries[name];
                     let description = definition["description"].as_str().ok_or_else(invalid)?;
                     let schema = definition["input_schema"].as_object().ok_or_else(invalid)?;
                     tools.push(json!({
                         "plugin_id": api.plugin_id(),
-                        "name": SKILL_TOOL,
+                        "name": name,
                         "description": description,
                         "input_schema": schema,
                         "read_only": true,
                         "mutating": false,
                         "elevated": false,
                     }));
-                    env.payload["tools"] = Value::Array(tools);
-                    next(env).await
-                })
-            }),
-        )?;
+                }
+                env.payload["tools"] = Value::Array(tools);
+                next(env).await
+            })
+        }),
+    )?;
 
+    Ok(())
+}
+
+impl SkillsRulesPlugin {
+    pub(super) async fn materialize_for_principal(
+        api: &ScopedHostApi,
+        skills: &SkillCatalog,
+        mounts: &Mounts,
+        hub: &DynamicSkillHub,
+        principal: &PrincipalContext,
+        roots: &[PathBuf],
+        is_cloud: bool,
+    ) -> (SkillCatalog, u64) {
+        if legacy::supports(&api.manifest().version) {
+            return legacy::view(api, skills, mounts, principal, roots).await;
+        }
+        let root_strs: Vec<String> = roots
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let tenant_ov = skills
+            .overrides
+            .load_for_tenant(api, &principal.tenant_id)
+            .await;
+        let runtime_skills = hub.active_runtime_skills(api);
+        let (provider_candidates, _) = hub
+            .collect_provider_candidates(api, principal, &root_strs)
+            .await;
+        let catalog = skills.materialize_view(
+            roots,
+            mounts.skill_dirs(api),
+            runtime_skills,
+            provider_candidates,
+            Some(&tenant_ov.toggles),
+            Some(is_cloud),
+        );
+        (catalog, tenant_ov.revision)
+    }
+
+    pub(super) fn register_tools(&self, host: &ScopedHostApi, cloud: bool) -> RuntimeResult<()> {
+        register_catalog(host, 20, &[SKILL_TOOL])?;
         let api = host.clone();
         let skills = self.skills.clone();
         let rules = self.rules.clone();

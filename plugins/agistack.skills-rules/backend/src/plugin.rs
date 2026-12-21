@@ -22,6 +22,11 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[path = "legacy.rs"]
+mod legacy;
+#[cfg(test)]
+#[path = "legacy_tests.rs"]
+mod legacy_tests;
 #[path = "mounts.rs"]
 pub(crate) mod mounts;
 #[path = "provider.rs"]
@@ -74,39 +79,6 @@ impl SkillsRulesPlugin {
         manifest.runtime.parallel = false;
         manifest
     }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn materialize_for_principal(
-        api: &ScopedHostApi,
-        skills: &SkillCatalog,
-        mounts: &Mounts,
-        hub: &DynamicSkillHub,
-        principal: &PrincipalContext,
-        roots: &[PathBuf],
-        is_cloud: bool,
-    ) -> (SkillCatalog, u64) {
-        let root_strs: Vec<String> = roots
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let tenant_ov = skills
-            .overrides
-            .load_for_tenant(api, &principal.tenant_id)
-            .await;
-        let runtime_skills = hub.active_runtime_skills(api);
-        let (provider_candidates, _) = hub
-            .collect_provider_candidates(api, principal, &root_strs)
-            .await;
-        let catalog = skills.materialize_view(
-            roots,
-            mounts.skill_dirs(api),
-            runtime_skills,
-            provider_candidates,
-            Some(&tenant_ov.toggles),
-            Some(is_cloud),
-        );
-        (catalog, tenant_ov.revision)
-    }
 }
 
 #[async_trait]
@@ -118,8 +90,9 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
         let is_cloud = host.runtime_profile().eq_ignore_ascii_case("cloud");
 
-        // 1. Project rules ONLY in `prompt.assemble` (skills moved to durable `agent.pre_step`).
+        let legacy = legacy::enabled(host.manifest())?;
         {
+            let skills = self.skills.clone();
             let rules = self.rules.clone();
             let api = host.clone();
             let mounts = self.mounts.clone();
@@ -128,6 +101,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 15,
                 Arc::new(move |mut env, next| {
                     let r = rules.clone();
+                    let skills = skills.clone();
                     let api = api.clone();
                     let mounts = mounts.clone();
                     Box::pin(async move {
@@ -149,11 +123,23 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                                 is_cloud,
                             )?;
                             let rule_sections = mounts.rules(&api, &r, &roots).sections();
+                            let index = if legacy {
+                                legacy::prompt_skills(
+                                    &api,
+                                    &skills,
+                                    &mounts,
+                                    &env.to_principal(),
+                                    &roots,
+                                )
+                                .await
+                            } else {
+                                Vec::new()
+                            };
                             let result = provider::policy(
                                 &api,
                                 &env.to_principal(),
                                 "skills.sections",
-                                json!({ "rules": rule_sections, "skills": [] }),
+                                json!({ "rules": rule_sections, "skills": index }),
                             )
                             .await?;
                             let values = result
@@ -173,14 +159,13 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             )?;
         }
 
-        // 2. Single `skill` tool, durable `agent.pre_step`, directory mounts, dynamic providers.
-        self.register_tools(host, is_cloud)?;
-        self.register_pre_step(host, is_cloud)?;
         self.mounts.register(host)?;
-        self.hub.register_handlers(host)?;
-
-        // 3. Synchronous invalidation on host write/edit/patch file mutations.
-        {
+        if legacy {
+            self.register_legacy_tools(host, is_cloud)?;
+        } else {
+            self.register_tools(host, is_cloud)?;
+            self.register_pre_step(host, is_cloud)?;
+            self.hub.register_handlers(host)?;
             let watcher = self.watcher.clone();
             let skills = self.skills.clone();
             let api = host.clone();
@@ -213,7 +198,7 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
             )?;
         }
 
-        // 4. Subscribe to `workspace.switched` and `workspace.reload` + background watcher.
+        // Subscribe to `workspace.switched` and `workspace.reload` + background watcher.
         let skills = self.skills.clone();
         let rules = self.rules.clone();
         let watcher = self.watcher.clone();
@@ -232,10 +217,12 @@ impl ZeroPrivilegePlugin for SkillsRulesPlugin {
                 }),
             )
             .await?;
-        self.watcher.start_background_loop(host.clone());
+        if !legacy {
+            self.watcher.start_background_loop(host.clone());
+        }
 
-        // 5. Isolated HTTP routes `/api/v1/p/agistack.skills-rules/*`.
-        self.register_routes(host, is_cloud, revision)?;
+        // Isolated HTTP routes `/api/v1/p/agistack.skills-rules/*`.
+        self.register_routes(host, is_cloud, revision, legacy)?;
         Ok(())
     }
 }
@@ -246,6 +233,7 @@ impl SkillsRulesPlugin {
         host: &ScopedHostApi,
         is_cloud: bool,
         revision: Arc<AtomicU32>,
+        legacy: bool,
     ) -> RuntimeResult<()> {
         // GET /skills
         {
@@ -307,7 +295,7 @@ impl SkillsRulesPlugin {
         }
 
         // POST /skills (create/edit workspace skill)
-        {
+        if !legacy {
             let skills = self.skills.clone();
             let catalog = self.rules.clone();
             let api = host.clone();
@@ -392,7 +380,7 @@ impl SkillsRulesPlugin {
         }
 
         // GET /skills/{name}
-        {
+        if !legacy {
             let skills = self.skills.clone();
             let access = self.access.clone();
             let catalog = self.rules.clone();
@@ -525,18 +513,20 @@ impl SkillsRulesPlugin {
                             .await
                         {
                             Ok(next_rev) => {
-                                let _ = api
-                                    .events_publish(
-                                        &req.principal,
-                                        TOPIC_SKILLS_CHANGED,
-                                        json!({
-                                            "reason": "toggle",
-                                            "name": name,
-                                            "enabled": body.enabled,
-                                            "revision": next_rev,
-                                        }),
-                                    )
-                                    .await;
+                                if !legacy {
+                                    let _ = api
+                                        .events_publish(
+                                            &req.principal,
+                                            TOPIC_SKILLS_CHANGED,
+                                            json!({
+                                                "reason": "toggle",
+                                                "name": name,
+                                                "enabled": body.enabled,
+                                                "revision": next_rev,
+                                            }),
+                                        )
+                                        .await;
+                                }
                                 let (after, _) = Self::materialize_for_principal(
                                     &api,
                                     &s,
@@ -676,13 +666,15 @@ impl SkillsRulesPlugin {
                             is_cloud,
                         )
                         .await;
-                        let _ = api
-                            .events_publish(
-                                &req.principal,
-                                TOPIC_SKILLS_CHANGED,
-                                json!({ "reason": "reload" }),
-                            )
-                            .await;
+                        if !legacy {
+                            let _ = api
+                                .events_publish(
+                                    &req.principal,
+                                    TOPIC_SKILLS_CHANGED,
+                                    json!({ "reason": "reload" }),
+                                )
+                                .await;
+                        }
                         PluginHttpResponse::ok_json(&json!({
                             "skills_count": view.list().len(),
                             "rules_count": mounts.rules(&api, &r, &roots).list().len(),
@@ -716,6 +708,10 @@ impl SkillsRulesFactory {
 }
 
 impl PluginFactory for SkillsRulesFactory {
+    fn legacy_guest_contract(&self, _: &str, version: &str) -> Option<PluginManifestV2> {
+        legacy::contract(version)
+    }
+
     fn guest_contract(&self) -> PluginManifestV2 {
         crate::manifest()
     }
