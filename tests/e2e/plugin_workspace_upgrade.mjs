@@ -97,9 +97,9 @@ rules_dir = "rules"
   const resources=api+'skills-rules';
   await host.json('PUT',resources+'/skills/disabled',{json:{enabled:false}});
   const preset=preset=>host.json('PUT',api+'agent-runtime/permissions',{json:{preset}});
-  const program={source:`const doc=await tools.load_skill({name:"coexist"});
+  const program={source:`const doc=await tools.skill({name:"coexist"});
     const data=await tools.read({path:"probe.txt"});
-    return JSON.stringify([doc,data]);`,allowed_tools:['load_skill','read']};
+    return JSON.stringify([doc,data]);`,allowed_tools:['skill','read']};
   const start=async(id,name,args,wait=false)=>{
     await host.createSession({session_id:id,title:id});
     mock.enqueueTurn({toolCalls:[{id,name,arguments:args}]});

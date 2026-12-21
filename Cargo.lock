@@ -433,6 +433,7 @@ dependencies = [
  "agistack-plugin-sdk",
  "agistack-ptc-wasm",
  "agistack-runtime",
+ "agistack-skills-rules-contracts",
  "async-trait",
  "base64 0.22.1",
  "image",
@@ -503,6 +504,7 @@ name = "agistack-execd"
 version = "0.2.0"
 dependencies = [
  "agistack-core",
+ "agistack-skill-core",
  "agistack-tools-builtin",
  "serde",
  "serde_json",
@@ -1106,6 +1108,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-skill-core"
+version = "0.2.0"
+dependencies = [
+ "agistack-plugin-abi",
+ "hex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "agistack-skills-rules-contracts"
 version = "0.2.0"
 dependencies = [
@@ -1122,13 +1137,20 @@ dependencies = [
  "agistack-core",
  "agistack-dev-workspace-contracts",
  "agistack-harness",
+ "agistack-net-guard",
  "agistack-plugin-sdk",
+ "agistack-skill-core",
  "agistack-skills-rules-contracts",
  "agistack-workspace-policy",
  "async-trait",
+ "flate2",
+ "futures",
+ "hex",
  "serde",
  "serde_json",
- "serde_yaml",
+ "sha2 0.10.9",
+ "tar",
+ "tokio",
  "uuid",
 ]
 
@@ -1156,6 +1178,7 @@ dependencies = [
  "agistack-ptc-wasm",
  "agistack-runtime",
  "agistack-schedule",
+ "agistack-skills-rules-contracts",
  "agistack-skills-rules-plugin",
  "agistack-storage-sqlite",
  "agistack-tools-builtin",

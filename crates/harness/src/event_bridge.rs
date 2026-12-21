@@ -2,7 +2,7 @@
 //! assemble prompts/reminders, enforce guard interceptors, and invoke any active
 //! plugin's tools strictly through the Host's `HostEventBus` (zero direct coupling).
 
-use agistack_skills_rules_contracts::{LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL};
+use agistack_skills_rules_contracts::SKILL_TOOL;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -108,7 +108,7 @@ impl EventBusToolHost {
         bus: HostEventBus,
         principal: PrincipalContext,
     ) -> Self {
-        Self::discover_with_spawn_allowed(session_id, bus, principal, true).await
+        Self::discover_for_step(session_id, bus, principal, true, &[]).await
     }
 
     /// Discover active plugin tools with explicit `allow_spawn` capability flag propagated
@@ -119,6 +119,19 @@ impl EventBusToolHost {
         principal: PrincipalContext,
         allow_spawn: bool,
     ) -> Self {
+        Self::discover_for_step(session_id, bus, principal, allow_spawn, &[]).await
+    }
+
+    /// Discover active plugin tools for a step, propagating `can_spawn` and the
+    /// session's durable `activated_skills` list so plugins can progressively
+    /// unlock skill-gated tools.
+    pub async fn discover_for_step(
+        session_id: impl Into<String>,
+        bus: HostEventBus,
+        principal: PrincipalContext,
+        allow_spawn: bool,
+        activated_skills: &[String],
+    ) -> Self {
         let session_id = session_id.into();
         let scope = agistack_runtime::ScopePath::for_session(&principal.tenant_id, &session_id);
         let requests = Arc::new(bus.request_snapshot_in(&scope, &principal));
@@ -126,7 +139,12 @@ impl EventBusToolHost {
             TOPIC_TOOLS_CATALOG,
             agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
             &principal,
-            json!({ "session_id": session_id, "tools": [], "can_spawn": allow_spawn }),
+            json!({
+                "session_id": session_id,
+                "tools": [],
+                "can_spawn": allow_spawn,
+                "activated_skills": activated_skills,
+            }),
         );
         let catalog = async {
             requests
@@ -322,7 +340,7 @@ impl ToolHost for EventBusToolHost {
     fn guarantees_read_only(&self, name: &str) -> bool {
         let capability = match name {
             "read" | "list" | "glob" | "grep" => "capability:workspace-tools",
-            LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL => "capability:skills",
+            SKILL_TOOL => "capability:skills",
             _ => return false,
         };
         self.tools.get(name).is_some_and(|t| {
@@ -725,6 +743,7 @@ pub(crate) async fn collect_bound_prompt_sections(
 }
 
 mod workspace;
+pub(crate) use workspace::with_binding;
 pub use workspace::{resolve_call_roots, resolve_tool_roots};
 mod registration;
 pub use registration::{

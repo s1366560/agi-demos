@@ -108,3 +108,82 @@ it('lets a reopened panel refresh once when an in-flight rescan finishes', async
   expect(fetch).toHaveBeenCalledTimes(4);
   mounted.unmount();
 });
+
+it('toggles skills safely, filters by policy, and inspects lazy skill details', async () => {
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/rules') return [];
+    if (path === '/skills') {
+      return [
+        {
+          name: 'rust-perf',
+          description: 'Profile Rust crates',
+          source_scope: 'workspace',
+          enabled: true,
+          allowed_tools: ['bash'],
+          resources: [],
+          invocation: { model_invocable: true, user_invocable: true },
+        },
+        {
+          name: 'prod-deploy',
+          description: 'Manual production deploy',
+          source_scope: 'user',
+          enabled: true,
+          allowed_tools: [],
+          resources: [],
+          invocation: { model_invocable: false, user_invocable: true },
+        },
+      ];
+    }
+    if (path === '/skills/rust-perf' && init?.method === 'PUT') {
+      return {
+        name: 'rust-perf',
+        description: 'Profile Rust crates',
+        source_scope: 'workspace',
+        enabled: false,
+        allowed_tools: ['bash'],
+        resources: [],
+        invocation: { model_invocable: true, user_invocable: true },
+      };
+    }
+    if (path === '/skills/rust-perf') {
+      return {
+        summary: {
+          name: 'rust-perf',
+          description: 'Profile Rust crates',
+          source_scope: 'workspace',
+          enabled: false,
+          allowed_tools: ['bash'],
+          resources: ['references/checklist.md'],
+          invocation: { model_invocable: true, user_invocable: true },
+          resource_base: { kind: 'directory', path: '/repo/.agents/skills/rust-perf' },
+        },
+        content: '---\nname: rust-perf\ndescription: Profile Rust crates\n---\nMeasure first.',
+        revision: 1,
+        editable: true,
+      };
+    }
+    return {};
+  });
+  const { sdk } = createTestUiSdk('agistack.skills-rules', { fetch });
+  render(
+    <SkillsProvider sdk={sdk} hostRuntime={hostRuntime}>
+      <SkillsPanel countWorkflows={vi.fn(async () => 0)} />
+    </SkillsProvider>,
+  );
+
+  expect(await screen.findByText('rust-perf')).toBeInTheDocument();
+  expect(screen.getByText('prod-deploy')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByLabelText('Enable skill rust-perf'));
+  await waitFor(() => expect(screen.getByText('1 enabled / 2')).toBeInTheDocument());
+
+  fireEvent.click(screen.getAllByRole('button', { name: 'Inspect' })[0]);
+  expect(await screen.findByTestId('skill-detail-drawer')).toBeInTheDocument();
+  expect(await screen.findByText('references/checklist.md')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByTestId('skill-detail-drawer')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'User only' }));
+  expect(screen.queryByText('rust-perf')).toBeNull();
+  expect(screen.getByText('prod-deploy')).toBeInTheDocument();
+});

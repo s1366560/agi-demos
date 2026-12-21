@@ -553,9 +553,7 @@ impl<'a> AgentLoopDriver<'a> {
                 if !wants_continuation {
                     if let Some(cont) = self.hooks.on_turn_stopping(session, turn).await? {
                         let msg_id = format!("hook-cont-{turn}-{step}");
-                        let source = MessageSource::Injected {
-                            producer: "loop_hook".into(),
-                        };
+                        let source = MessageSource::injected("loop_hook");
                         enqueue_session_input(
                             session,
                             InboxTarget::NextStep,

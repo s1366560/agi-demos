@@ -152,8 +152,9 @@ export const variants = {
         '---', 'name: ' + name, 'description: Review the totals', '---', body,
       ].join('\n'));
       await ctx.post(api + ctx.id + '/reload', {});
-      const result = await invoke(ctx, 'load_skill', {name});
-      assert.equal(result.instructions, ctx.next ? body.replace('\r\n', '\n') : body);
+      const result = await invoke(ctx, 'skill', {name});
+      const expected = ctx.next ? body.replace('\r\n', '\n') : body;
+      assert.ok(String(result).includes(expected), String(result));
     },
     async verify(root, next) {
       const panel = root.locator('section').filter({hasText: 'Progressive Skills (SKILL.md)'});

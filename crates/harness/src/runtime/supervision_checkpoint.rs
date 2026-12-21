@@ -301,9 +301,7 @@ impl SupervisionIntervention {
         log.append(
             Event::UserMessage {
                 message_id: format!("intervention-{turn}"),
-                source: MessageSource::Injected {
-                    producer: "runtime-supervisor".into(),
-                },
+                source: MessageSource::injected("runtime-supervisor"),
                 content: vec![ContentBlock::Text { text }],
             },
             now,

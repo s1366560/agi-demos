@@ -58,6 +58,10 @@ pub enum MessageSource {
     User,
     Injected {
         producer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<Value>,
     },
     CompactionCheckpoint {
         compaction_id: String,
@@ -70,6 +74,28 @@ pub enum MessageSource {
         summary: String,
         stop_reason: String,
     },
+}
+
+impl MessageSource {
+    pub fn injected(producer: impl Into<String>) -> Self {
+        Self::Injected {
+            producer: producer.into(),
+            form: None,
+            metadata: None,
+        }
+    }
+
+    pub fn injected_structured(
+        producer: impl Into<String>,
+        form: impl Into<String>,
+        metadata: Value,
+    ) -> Self {
+        Self::Injected {
+            producer: producer.into(),
+            form: Some(form.into()),
+            metadata: Some(metadata),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,7 +332,7 @@ pub struct QueuedInput {
 impl QueuedInput {
     /// A managed child pause is a notice for the parent, not a user prompt.
     pub fn is_subagent_pause_notice(&self) -> bool {
-        matches!(&self.source, MessageSource::Injected { producer } if producer == "runtime-subagent")
+        matches!(&self.source, MessageSource::Injected { producer, .. } if producer == "runtime-subagent")
             && self.message_id.starts_with("sub-pause-v1:")
     }
 }

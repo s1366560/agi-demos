@@ -18,8 +18,12 @@ use agistack_core::fs_port::{
     FileSystemPort, FsError, FsInfo, FsObservation, FsResult, FsTarget, FsVersion, FsWriteIntent,
 };
 use agistack_core::ports::{CoreResult, ToolResult};
+use agistack_runtime::{EventEnvelope, HostEventBus};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use crate::event_bridge::session_tool_principal;
+use crate::event_contracts::TOPIC_WORKSPACE_FILE_MUTATED;
 
 #[path = "fs_observation_effects.rs"]
 mod effects;
@@ -45,6 +49,8 @@ pub type WorkspaceAuthValidator =
 #[derive(Default)]
 struct SessionFsState {
     workspace_roots: Option<Vec<PathBuf>>,
+    /// Owning session tenant used when publishing synchronous file mutation events.
+    tenant_id: Option<String>,
     /// Fail-closed default (`false`) matching `session_tool_principal`.
     caller_superadmin: bool,
     /// Canonical `target_key` -> latest authoritative observation.
@@ -68,6 +74,7 @@ pub struct FsObservationPolicy {
     default_workspace: Arc<RwLock<Option<PathBuf>>>,
     fs_factory: Arc<RwLock<Option<FsPortFactory>>>,
     workspace_validator: Arc<RwLock<Option<WorkspaceAuthValidator>>>,
+    event_bus: Arc<RwLock<Option<HostEventBus>>>,
 }
 
 impl FsObservationPolicy {
@@ -78,6 +85,13 @@ impl FsObservationPolicy {
             default_workspace: Arc::new(RwLock::new(default_workspace)),
             fs_factory: Arc::new(RwLock::new(None)),
             workspace_validator: Arc::new(RwLock::new(None)),
+            event_bus: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn set_event_bus(&self, bus: HostEventBus) {
+        if let Ok(mut guard) = self.event_bus.write() {
+            *guard = Some(bus);
         }
     }
 
@@ -105,6 +119,13 @@ impl FsObservationPolicy {
     pub fn set_workspace_validator(&self, validator: WorkspaceAuthValidator) {
         if let Ok(mut guard) = self.workspace_validator.write() {
             *guard = Some(validator);
+        }
+    }
+
+    pub fn set_session_tenant(&self, session_id: &str, tenant_id: impl Into<String>) {
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(session_id.to_string()).or_default();
+            entry.tenant_id = Some(tenant_id.into());
         }
     }
 
@@ -528,6 +549,7 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                 // Observe the complete, unspilled `output_json` BEFORE finalize_success
                 // can spill large file reads into `SpillPreview`.
                 let mut recorded = false;
+                let mut resolved_key: Option<String> = None;
                 if let Ok(val) = serde_json::from_str::<Value>(&tool_result.output_json) {
                     let resolved = val
                         .get("resolved")
@@ -538,6 +560,9 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    if let Some(key) = resolved {
+                        resolved_key = Some(key.to_string());
+                    }
                     if let (Some(key), Some(ver)) = (resolved, version) {
                         self.record_present(&exec.session_id, key.to_string(), FsVersion::new(ver));
                         if let Some(raw) = raw_path {
@@ -555,6 +580,7 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                             if let Ok((target, Some(info))) =
                                 self.resolve_and_stat(&canon_ws, &relative).await
                             {
+                                resolved_key = Some(target.target_key.clone());
                                 self.record_present(
                                     &exec.session_id,
                                     target.target_key.clone(),
@@ -563,6 +589,34 @@ impl AroundExecuteMiddleware for FsObservationPolicy {
                                 self.record_alias(&exec.session_id, raw, target.target_key);
                             }
                         }
+                    }
+                }
+                if matches!(exec.name.as_str(), "write" | "edit" | "patch") {
+                    let bus = self.event_bus.read().ok().and_then(|g| g.clone());
+                    if let Some(bus) = bus {
+                        let tenant_id = self
+                            .inner
+                            .read()
+                            .ok()
+                            .and_then(|g| g.get(&exec.session_id)?.tenant_id.clone())
+                            .unwrap_or_else(|| "default".to_string());
+                        let principal = session_tool_principal(&tenant_id, &exec.session_id);
+                        let mutated_path = resolved_key
+                            .or_else(|| raw_path.map(str::to_string))
+                            .unwrap_or_default();
+                        let _ = bus
+                            .publish(EventEnvelope::new(
+                                TOPIC_WORKSPACE_FILE_MUTATED,
+                                agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID,
+                                &principal,
+                                json!({
+                                    "session_id": exec.session_id,
+                                    "tool": exec.name,
+                                    "path": mutated_path,
+                                    "raw_path": raw_path,
+                                }),
+                            ))
+                            .await;
                     }
                 }
             }

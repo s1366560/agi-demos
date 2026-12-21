@@ -20,6 +20,54 @@ impl CompactionSummarizerPort for TurnSummarizer {
     }
 }
 
+impl HarnessRuntime {
+    pub(super) fn build_user_content_blocks(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        attachment_ids: &[String],
+    ) -> CoreResult<Vec<ContentBlock>> {
+        let mut user_blocks = Vec::new();
+        if !prompt.is_empty() || attachment_ids.is_empty() {
+            user_blocks.push(ContentBlock::Text {
+                text: prompt.to_string(),
+            });
+        }
+        if let Some(store) = &self.attachments {
+            for att_id in attachment_ids {
+                if let Some((meta, bytes)) = store.read_bytes(att_id)? {
+                    if meta.session_id != session_id {
+                        continue;
+                    }
+                    if meta.mime_type.starts_with("image/") {
+                        user_blocks.push(ContentBlock::ImageRef {
+                            media_id: meta.id,
+                            mime_type: meta.mime_type,
+                            offloaded: false,
+                        });
+                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+                        let preview: String = text.chars().take(16_384).collect();
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Attachment {} ({}, {} bytes)]\n{}",
+                                meta.filename, meta.mime_type, meta.byte_size, preview
+                            ),
+                        });
+                    } else {
+                        user_blocks.push(ContentBlock::Text {
+                            text: format!(
+                                "[Binary Attachment {} ({}, {} bytes, id={})]",
+                                meta.filename, meta.mime_type, meta.byte_size, meta.id
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(user_blocks)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

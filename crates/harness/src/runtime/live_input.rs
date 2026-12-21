@@ -87,9 +87,7 @@ impl Mailbox {
             content: vec![ContentBlock::Text {
                 text: text.to_owned(),
             }],
-            source: MessageSource::Injected {
-                producer: "private-delegation".into(),
-            },
+            source: MessageSource::injected("private-delegation"),
         });
         live.seen.insert(id.to_owned(), message_id.to_owned());
         LiveInput::Queued

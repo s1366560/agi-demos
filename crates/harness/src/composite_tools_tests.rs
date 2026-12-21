@@ -553,7 +553,7 @@ async fn discover_step(bus: &HostEventBus) -> (CompositeToolHost, ToolStep) {
     let principal = PrincipalContext::local_desktop();
     let provider =
         crate::event_bridge::EventBusToolHost::discover("s", bus.clone(), principal.clone()).await;
-    let mut safe = vec!["read".to_string(), "load_skill".to_string()];
+    let mut safe = vec!["read".to_string(), "skill".to_string()];
     safe.extend(provider.concurrency_safe_names());
     let host = CompositeToolHost::new(
         "s",
@@ -571,7 +571,7 @@ async fn discover_step(bus: &HostEventBus) -> (CompositeToolHost, ToolStep) {
 #[tokio::test]
 async fn replacement_cannot_inherit_parallelism_from_a_preconfigured_tool_name() {
     let bus = HostEventBus::new();
-    for name in ["read", "load_skill"] {
+    for name in ["read", "skill"] {
         let read = mount_catalog_tool(&bus, name, &tool_invoke_topic(name), true);
         let (_, before) = discover_step(&bus).await;
         assert!(before.is_concurrency_safe(name));

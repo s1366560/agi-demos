@@ -6,7 +6,6 @@ description = "Inspect and control desktop applications with per-app consent. Ac
 category = "automation"
 keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]
 listed_by_default = true
-dependencies = []
 provides = [
     "capability:cua",
     "tool:cua",
@@ -30,6 +29,10 @@ mcp_servers = []
 
 [runtime.limits]
 
+[[dependencies]]
+target = "capability:skills"
+optional = true
+
 [permissions]
 required = [
     "event:intercept:tools.catalog",
@@ -40,7 +43,10 @@ required = [
     "event:publish:cua.operation.submit",
     "event:publish:cua.operation.prepare",
     "event:subscribe:agent.session.deleted",
+    "event:subscribe:host.plugin.activated",
     "event:request:host.service.cua",
+    "event:request:skills.register_runtime",
+    "event:request:skills.unregister_runtime",
     "route:register:/status",
     "route:register:/access/system",
     "route:register:/access/applications",
@@ -65,6 +71,10 @@ default_roles = ["owner", "admin"]
 [[events.subscribes]]
 topic = "agent.session.deleted"
 description = "Release desktop input and handles owned by a deleted session"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Register the computer-use runtime skill when skills-rules activates"
 
 [[events.publishes]]
 topic = "cua.operation.submit"

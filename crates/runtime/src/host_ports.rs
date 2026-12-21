@@ -262,6 +262,35 @@ impl HostSandboxProviderBinding {
     }
 }
 
+/// Structured batched skill discovery request executed inside a remote sandbox.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxSkillDiscoveryRequest {
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub sandbox_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub include_home: bool,
+    #[serde(default)]
+    pub max_total_bytes: Option<usize>,
+}
+
+/// Structured batched skill discovery response returned by [`ScopedSandboxPort::discover_skills`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxSkillDiscoveryResult {
+    pub complete: bool,
+    #[serde(default)]
+    pub candidates: Vec<Value>,
+    #[serde(default)]
+    pub total_bytes: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Host-owned execution confinement port (OS bwrap/Landlock/Seatbelt, Docker, or pluggable cloud sandbox).
 #[async_trait]
 pub trait ScopedSandboxPort: Send + Sync {
@@ -304,6 +333,20 @@ pub trait ScopedSandboxPort: Send + Sync {
         _request: SandboxFsRequest,
     ) -> RuntimeResult<SandboxFsResult> {
         Err(RuntimeError::Other("sandbox filesystem unavailable".into()))
+    }
+
+    async fn discover_skills(
+        &self,
+        _principal: &PrincipalContext,
+        _plugin_id: &str,
+        _request: SandboxSkillDiscoveryRequest,
+    ) -> RuntimeResult<SandboxSkillDiscoveryResult> {
+        Ok(SandboxSkillDiscoveryResult {
+            complete: false,
+            candidates: Vec::new(),
+            total_bytes: 0,
+            error: Some("remote skill discovery unavailable".into()),
+        })
     }
 
     fn uses_remote_fs(&self, _session_id: Option<&str>) -> bool {

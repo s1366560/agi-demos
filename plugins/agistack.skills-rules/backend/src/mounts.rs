@@ -1,6 +1,6 @@
 //! Shared by the service factory. Visibility follows the caller's activation
 //! table, even during preparation, rollback and disposal of an older mount.
-use crate::{ProjectRulesCatalog, SkillCatalog};
+use crate::ProjectRulesCatalog;
 use agistack_plugin_sdk::native::{
     package_dir, package_owner, RuntimeError, RuntimeResult, ScopedHostApi,
 };
@@ -23,7 +23,7 @@ enum Kind {
 type Handle = (String, u64, Kind);
 
 #[derive(Default, Clone)]
-pub(super) struct Mounts(Arc<Mutex<BTreeMap<Handle, PathBuf>>>);
+pub(crate) struct Mounts(Arc<Mutex<BTreeMap<Handle, PathBuf>>>);
 
 impl Mounts {
     fn remove(&self, key: &Handle) -> bool {
@@ -99,14 +99,10 @@ impl Mounts {
             })
             .collect()
     }
-    pub fn skills(
-        &self,
-        api: &ScopedHostApi,
-        base: &SkillCatalog,
-        roots: &[PathBuf],
-    ) -> SkillCatalog {
-        base.with_mounts(roots, self.selected(api, Kind::Skills))
+    pub(crate) fn skill_dirs(&self, api: &ScopedHostApi) -> Vec<(String, PathBuf)> {
+        self.selected(api, Kind::Skills)
     }
+
     pub fn rules(
         &self,
         api: &ScopedHostApi,

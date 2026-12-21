@@ -34,7 +34,7 @@ use crate::runtime::durable_inbox::{
 };
 use crate::runtime::prompt_assembler::SystemPromptAssembler;
 use crate::runtime::step_hooks::{
-    BroadcastLoopHook, DynamicCompositeToolHost, DynamicEventBusToolStepProvider,
+    BroadcastLoopHook, DynamicCompositeToolHost, DynamicEventBusToolStepProvider, PreStepContext,
 };
 use crate::runtime::subagent_storage::WeakHarnessSubagentRunner;
 use crate::runtime::HarnessRuntime;
@@ -184,6 +184,7 @@ impl HarnessRuntime {
             let current = self.verify_session_tenant(session_id, &session_tenant_id).await?;
             max_steps = max_steps.min(cp.remaining_steps(&session, &policy_digest, &current, operation.as_ref(), cancel)?);
         }
+        self.fs_observations.set_session_tenant(session_id, &session_tenant_id);
         self.fs_observations.set_session_superadmin(session_id, tool_principal.is_platform_superadmin());
         self.fs_observations.set_session_workspaces(session_id, roots.clone());
         if let Some(cp)=&resume {
@@ -313,13 +314,22 @@ impl HarnessRuntime {
             roots, harness:self.self_weak.read().map(|h|h.clone()).unwrap_or_default(),
         };
         let host_slot = Arc::new(DynamicCompositeToolHost::new(initial_composite, None, upgrade));
+        let workspace_binding_arc = workspace_binding.cloned().map(Arc::new);
+        let pre_step_ctx = PreStepContext {
+            workspace_root: effective_workspace_root.clone(),
+            workspace_snapshot: workspace_snapshot.clone(),
+            workspace_binding: workspace_binding_arc.clone(),
+            preset_id: preset.id.clone(),
+            allowed_skills: preset.allowed_skills.clone(),
+            excluded_skills: preset.excluded_skills.clone(),
+        };
         let tool_step_provider = DynamicEventBusToolStepProvider {
             session_id: session_id.to_string(),
             session_tenant_id,
             tool_principal: tool_principal.clone(),
             effective_workspace_root,
             workspace_snapshot,
-            workspace_binding: workspace_binding.cloned().map(Arc::new),
+            workspace_binding: workspace_binding_arc,
             can_spawn_subagents: preset.can_spawn && depth < effective_max_spawn_depth,
             allowed_patterns,
             concurrency_safe_tools: self.config.concurrency_safe_tools.clone(),
@@ -393,6 +403,7 @@ impl HarnessRuntime {
             session_id: session_id.to_string(),
             tenant_id: broadcast_tenant.clone(),
             tool_principal,
+            pre_step_ctx,
             tx: self.events_tx.clone(),
             journal: journal.clone(),
             broadcasted_len: Arc::clone(&broadcasted_len),
@@ -750,51 +761,5 @@ impl HarnessRuntime {
             }
         }
         Ok(())
-    }
-
-    fn build_user_content_blocks(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        attachment_ids: &[String],
-    ) -> CoreResult<Vec<ContentBlock>> {
-        let mut user_blocks = Vec::new();
-        if !prompt.is_empty() || attachment_ids.is_empty() {
-            user_blocks.push(ContentBlock::Text {
-                text: prompt.to_string(),
-            });
-        }
-        if let Some(store) = &self.attachments {
-            for att_id in attachment_ids {
-                if let Some((meta, bytes)) = store.read_bytes(att_id)? {
-                    if meta.session_id != session_id {
-                        continue;
-                    }
-                    if meta.mime_type.starts_with("image/") {
-                        user_blocks.push(ContentBlock::ImageRef {
-                            media_id: meta.id,
-                            mime_type: meta.mime_type,
-                            offloaded: false,
-                        });
-                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
-                        let preview: String = text.chars().take(16_384).collect();
-                        user_blocks.push(ContentBlock::Text {
-                            text: format!(
-                                "[Attachment {} ({}, {} bytes)]\n{}",
-                                meta.filename, meta.mime_type, meta.byte_size, preview
-                            ),
-                        });
-                    } else {
-                        user_blocks.push(ContentBlock::Text {
-                            text: format!(
-                                "[Binary Attachment {} ({}, {} bytes, id={})]",
-                                meta.filename, meta.mime_type, meta.byte_size, meta.id
-                            ),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(user_blocks)
     }
 }

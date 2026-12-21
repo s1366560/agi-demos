@@ -1,58 +1,113 @@
-//! Progressive `SKILL.md` ecosystem: scans `.agents/skills/*/SKILL.md` and
-//! `~/.agistack/skills/*/SKILL.md`, exposes a tiny KV-cache-safe index reminder,
-//! and loads full instructions/resources on demand via `load_skill` &
-//! `read_skill_resource` with strict directory containment.
+//! Progressive `SKILL.md` discovery and single `skill` tool backed by `agistack-skill-core`.
+//!
+//! Precedence (lowest rank wins):
+//! 1. `.agistack/skills` (100)
+//! 2. `.dsh/skills` (150)
+//! 3. `.agents/skills` (200)
+//! 4. Programmatic runtime skills (250)
+//! 5. Dynamic EventBus providers (300 default)
+//! 6. Mounted plugin directories (350)
+//! 7. User `~/.agistack/skills` (400, skipping `.system`, disabled in `cloud` profile)
+//! 8. User `~/.agents/skills` (500, disabled in `cloud` profile)
 
-use crate::catalog::{read_text, ScanReport, MAX_SKILL_BYTES};
-use agistack_plugin_sdk::native::{PluginHttpRequest, PluginHttpResponse};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use agistack_core::ports::{CoreError, CoreResult, ToolHost};
 use agistack_core::tool_definition::ToolDefinition;
+use agistack_plugin_sdk::native::{PluginHttpRequest, PluginHttpResponse};
+use agistack_skill_core::{
+    parse_skill_markdown_with_fallback, ranks, render_skill_content, SkillCandidate,
+    SkillDefinition, SkillInvocationPolicy, SkillResourceBase, SkillSummary as CoreSkillSummary,
+};
+use agistack_skills_rules_contracts::{SkillDetailDto, SkillSummaryDto};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Deserialize;
 
-pub use agistack_skills_rules_contracts::{LOAD_SKILL_TOOL, READ_SKILL_RESOURCE_TOOL};
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SkillSummary {
-    pub name: String,
-    pub description: String,
-    pub source_scope: String,
-    pub enabled: bool,
-    pub allowed_tools: Vec<String>,
-    pub resources: Vec<String>,
+use crate::catalog::{read_text, ScanReport, MAX_SKILL_BYTES};
+use crate::overrides::SkillOverrides;
+use crate::skills_fs::{
+    collect_bundled_resources, is_workspace_scope, scan_dir_into, summary_from_core,
+};
+
+pub use agistack_skills_rules_contracts::SKILL_TOOL;
+pub type SkillSummary = SkillSummaryDto;
+
+#[derive(Debug, Clone)]
+pub(crate) enum SkillOrigin {
+    LocalFile {
+        source_file: PathBuf,
+        root_dir: Option<PathBuf>,
+        editable: bool,
+    },
+    Runtime(Box<SkillDefinition>),
+    DynamicProvider {
+        provider_key: String,
+    },
 }
 
 #[derive(Debug, Clone)]
-struct LoadedSkill {
-    summary: SkillSummary,
-    root_dir: PathBuf,
-    body_markdown: String,
+pub(crate) struct LoadedSkill {
+    pub summary: SkillSummary,
+    pub rank: i32,
+    pub provider_order: usize,
+    pub local_order: usize,
+    pub origin: SkillOrigin,
+    pub raw_markdown: String,
+    pub base: Option<SkillResourceBase>,
+    pub invocation: SkillInvocationPolicy,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct SkillFrontmatter {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    allowed_tools: Vec<String>,
-    #[serde(default)]
-    resources: Vec<String>,
+/// Cross-platform user home directory (`HOME` on Unix, `USERPROFILE` on Windows).
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
-pub(super) type Toggles = Arc<RwLock<BTreeMap<String, bool>>>;
+/// Ordered user skill roots for non-cloud profiles: `(path, scope, rank, skip_system)`.
+pub(crate) fn default_user_skill_roots(is_cloud: bool) -> Vec<(PathBuf, String, i32, bool)> {
+    if is_cloud {
+        return Vec::new();
+    }
+    let Some(home) = user_home_dir() else {
+        return Vec::new();
+    };
+    vec![
+        (
+            home.join(".agistack").join("skills"),
+            "user".to_string(),
+            ranks::USER_AGISTACK,
+            true,
+        ),
+        (
+            home.join(".agents").join("skills"),
+            "user-agents".to_string(),
+            ranks::USER_AGENTS,
+            false,
+        ),
+    ]
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConfiguredRoot {
+    pub(crate) dir: PathBuf,
+    pub(crate) scope: String,
+    pub(crate) rank: i32,
+    pub(crate) skip_system: bool,
+    pub(crate) workspace_boundary: Option<PathBuf>,
+    pub(crate) editable: bool,
+}
 
 #[derive(Clone, Default)]
 pub struct SkillCatalog {
-    roots: Arc<RwLock<Vec<(PathBuf, String)>>>,
+    roots: Arc<RwLock<Vec<ConfiguredRoot>>>,
     skills: Arc<RwLock<BTreeMap<String, LoadedSkill>>>,
     scan: Arc<RwLock<ScanReport>>,
-    pub(super) toggles: Toggles,
+    pub(crate) overrides: SkillOverrides,
+    cloud_mode: bool,
 }
 
 impl SkillCatalog {
@@ -60,40 +115,88 @@ impl SkillCatalog {
         Self::default()
     }
 
-    /// Scan workspace `.agents/skills` and optional user `~/.agistack/skills`.
+    pub fn for_profile(workspace_root: &Path, is_cloud: bool) -> Self {
+        let mut catalog = Self::new();
+        catalog.cloud_mode = is_cloud;
+        if let Ok(mut roots) = catalog.roots.write() {
+            for (dir, scope, rank, skip_system) in default_user_skill_roots(is_cloud) {
+                roots.push(ConfiguredRoot {
+                    dir,
+                    scope,
+                    rank,
+                    skip_system,
+                    workspace_boundary: None,
+                    editable: false,
+                });
+            }
+        }
+        catalog.set_workspace_roots(&[workspace_root.to_path_buf()]);
+        catalog
+    }
+
+    /// Scan workspace skill roots and optional user skills directory.
     pub fn discover(workspace_root: &Path, user_skills_dir: Option<&Path>) -> Self {
         let catalog = Self::new();
         if let Ok(mut roots) = catalog.roots.write() {
             if let Some(user_dir) = user_skills_dir {
-                roots.push((user_dir.to_path_buf(), "user".to_string()));
+                roots.push(ConfiguredRoot {
+                    dir: user_dir.to_path_buf(),
+                    scope: "user".to_string(),
+                    rank: ranks::USER_AGISTACK,
+                    skip_system: true,
+                    workspace_boundary: None,
+                    editable: false,
+                });
             }
-            // Workspace skills take precedence over user skills of the same name.
-            roots.push((
-                workspace_root.join(".agents").join("skills"),
-                "workspace".to_string(),
-            ));
         }
-        catalog.reload();
+        catalog.set_workspace_roots(&[workspace_root.to_path_buf()]);
         catalog
     }
 
-    /// Resolve name collisions *after* restricting discovery to the session.
-    /// Copy enabled flags without sharing mutable indexes with concurrent sessions.
+    /// Resolve name collisions after restricting discovery to the session's workspace roots.
     pub fn scoped_to(&self, roots: &[PathBuf]) -> Self {
         self.with_mounts(roots, vec![])
     }
 
-    pub(super) fn with_mounts(&self, roots: &[PathBuf], mounts: Vec<(String, PathBuf)>) -> Self {
-        let snapshot = Self::new();
+    pub(crate) fn with_mounts(&self, roots: &[PathBuf], mounts: Vec<(String, PathBuf)>) -> Self {
+        self.materialize_view(roots, mounts, vec![], vec![], None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn materialize_view(
+        &self,
+        workspace_roots: &[PathBuf],
+        mounts: Vec<(String, PathBuf)>,
+        runtime_skills: Vec<SkillDefinition>,
+        dynamic_providers: Vec<(i32, usize, String, Vec<SkillCandidate>)>,
+        tenant_overrides: Option<&BTreeMap<String, bool>>,
+        is_cloud_override: Option<bool>,
+    ) -> Self {
+        let is_cloud = is_cloud_override.unwrap_or(self.cloud_mode);
+        let mut snapshot = Self::new();
+        snapshot.cloud_mode = is_cloud;
         if let (Ok(src), Ok(mut dest)) = (self.roots.read(), snapshot.roots.write()) {
-            *dest = src.clone();
-            dest.extend(
-                mounts
-                    .into_iter()
-                    .map(|(id, path)| (path, format!("plugin:{id}"))),
-            );
+            *dest = src
+                .iter()
+                .filter(|r| {
+                    !is_workspace_scope(&r.scope) && (!is_cloud || !r.scope.starts_with("user"))
+                })
+                .cloned()
+                .collect();
+            for (id, path) in mounts {
+                dest.push(ConfiguredRoot {
+                    dir: path,
+                    scope: format!("plugin:{id}"),
+                    rank: ranks::PLUGIN,
+                    skip_system: false,
+                    workspace_boundary: None,
+                    editable: false,
+                });
+            }
         }
-        snapshot.set_workspace_roots(roots);
+        snapshot.set_workspace_roots(workspace_roots);
+        snapshot.merge_dynamic_entries(runtime_skills, dynamic_providers);
+
         if let (Ok(src), Ok(mut dest)) = (self.skills.read(), snapshot.skills.write()) {
             for (name, skill) in dest.iter_mut() {
                 if let Some(original) = src.get(name) {
@@ -101,44 +204,105 @@ impl SkillCatalog {
                 }
             }
         }
-        let flags = self.toggles.read().unwrap_or_else(|e| e.into_inner());
-        for (name, enabled) in flags.iter() {
+        let default_overrides = self.overrides.snapshot_for_tenant("default");
+        let active_toggles = tenant_overrides.unwrap_or(&default_overrides.toggles);
+        for (name, enabled) in active_toggles {
             snapshot.set_enabled(name, *enabled);
         }
         snapshot
     }
 
-    pub(super) fn set_override(
+    fn merge_dynamic_entries(
+        &self,
+        runtime_skills: Vec<SkillDefinition>,
+        dynamic_providers: Vec<(i32, usize, String, Vec<SkillCandidate>)>,
+    ) {
+        if runtime_skills.is_empty() && dynamic_providers.is_empty() {
+            return;
+        }
+        let Ok(mut skills) = self.skills.write() else {
+            return;
+        };
+        let mut candidates: Vec<LoadedSkill> = skills.values().cloned().collect();
+        for (idx, def) in runtime_skills.into_iter().enumerate() {
+            let summary = summary_from_core(&def.summary, true);
+            let base = def.summary.resource_base.clone();
+            let invocation = def.summary.invocation;
+            let raw = def.content.clone();
+            candidates.push(LoadedSkill {
+                summary,
+                rank: ranks::RUNTIME,
+                provider_order: 1000,
+                local_order: idx,
+                origin: SkillOrigin::Runtime(Box::new(def)),
+                raw_markdown: raw,
+                base,
+                invocation,
+            });
+        }
+        for (rank, order, provider_key, items) in dynamic_providers {
+            for (idx, cand) in items.into_iter().enumerate() {
+                let mut summary = summary_from_core(&cand.summary, true);
+                summary.source_scope = format!("provider:{provider_key}");
+                summary.provider = Some(provider_key.clone());
+                let base = cand.summary.resource_base;
+                let invocation = cand.summary.invocation;
+                candidates.push(LoadedSkill {
+                    summary,
+                    rank: cand.rank.min(rank),
+                    provider_order: 2000 + order,
+                    local_order: idx,
+                    origin: SkillOrigin::DynamicProvider {
+                        provider_key: provider_key.clone(),
+                    },
+                    raw_markdown: String::new(),
+                    base,
+                    invocation,
+                });
+            }
+        }
+        candidates.sort_by(|a, b| {
+            a.rank
+                .cmp(&b.rank)
+                .then_with(|| a.provider_order.cmp(&b.provider_order))
+                .then_with(|| a.local_order.cmp(&b.local_order))
+                .then_with(|| a.summary.name.cmp(&b.summary.name))
+        });
+        let mut resolved = BTreeMap::new();
+        for item in candidates {
+            resolved.entry(item.summary.name.clone()).or_insert(item);
+        }
+        *skills = resolved;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_override(
         &self,
         name: &str,
         enabled: bool,
         current: impl FnOnce() -> bool,
     ) -> bool {
-        let mut flags = self.toggles.write().unwrap_or_else(|e| e.into_inner());
-        if !current() {
-            return false;
-        }
-        flags.insert(name.into(), enabled);
-        true
+        self.overrides
+            .set_memory_override("default", name, enabled, current)
     }
 
-    /// Rebind the workspace skills root and immediately rescan skills live.
     pub fn set_workspace_root(&self, workspace_root: &Path) -> usize {
         self.set_workspace_roots(&[workspace_root.to_path_buf()])
     }
 
-    /// Rebind all workspace folder skill roots and immediately rescan skills live.
-    /// Primary folder (index 0) is scanned last so it retains highest precedence.
+    /// Rebind all workspace folder skill roots and rescan.
+    /// Primary folder (index 0) retains highest precedence across `.agistack/skills`,
+    /// `.dsh/skills`, and `.agents/skills`.
     pub fn set_workspace_roots(&self, workspace_roots: &[PathBuf]) -> usize {
         if let Ok(mut roots) = self.roots.write() {
-            roots.retain(|(_, scope)| scope != "workspace" && !scope.starts_with("workspace:"));
+            roots.retain(|r| !is_workspace_scope(&r.scope));
             let mut deduped = Vec::new();
             for r in workspace_roots {
                 if !deduped.contains(r) {
                     deduped.push(r.clone());
                 }
             }
-            for (idx, root) in deduped.iter().enumerate().rev() {
+            for (idx, root) in deduped.iter().enumerate() {
                 let scope = if idx == 0 {
                     "workspace".to_string()
                 } else {
@@ -149,40 +313,54 @@ impl SkillCatalog {
                         .unwrap_or("folder");
                     format!("workspace:{name}")
                 };
-                roots.push((root.join(".agents").join("skills"), scope));
+                let folder_offset = (idx as i32).min(40);
+                let editable = idx == 0;
+                for (sub, base_rank) in [
+                    ([".agistack", "skills"], ranks::PROJECT_AGISTACK),
+                    ([".dsh", "skills"], ranks::PROJECT_DSH),
+                    ([".agents", "skills"], ranks::PROJECT_AGENTS),
+                ] {
+                    roots.push(ConfiguredRoot {
+                        dir: root.join(sub[0]).join(sub[1]),
+                        scope: scope.clone(),
+                        rank: base_rank + folder_offset,
+                        skip_system: false,
+                        workspace_boundary: Some(root.clone()),
+                        editable,
+                    });
+                }
             }
         }
         self.reload()
     }
 
-    /// Hot-mount a plugin's skills directory (overridable by workspace skills).
     pub fn register_plugin_root(&self, plugin_id: &str, dir: PathBuf) -> usize {
         let scope_tag = format!("plugin:{plugin_id}");
         if let Ok(mut roots) = self.roots.write() {
-            roots.retain(|(_, scope)| scope != &scope_tag);
-            // Insert before workspace roots so workspace-local skills retain highest precedence.
-            let insert_idx = roots
-                .iter()
-                .position(|(_, scope)| scope == "workspace" || scope.starts_with("workspace:"))
-                .unwrap_or(roots.len());
-            roots.insert(insert_idx, (dir, scope_tag));
+            roots.retain(|r| r.scope != scope_tag);
+            roots.push(ConfiguredRoot {
+                dir,
+                scope: scope_tag,
+                rank: ranks::PLUGIN,
+                skip_system: false,
+                workspace_boundary: None,
+                editable: false,
+            });
         }
         self.reload()
     }
 
-    /// Hot-unmount a plugin's skills directory.
     pub fn unregister_plugin_root(&self, plugin_id: &str) -> usize {
         let scope_tag = format!("plugin:{plugin_id}");
         if let Ok(mut roots) = self.roots.write() {
-            roots.retain(|(_, scope)| scope != &scope_tag);
+            roots.retain(|r| r.scope != scope_tag);
         }
         self.reload()
     }
 
-    /// Re-scan configured skill directories live without restarting the host,
-    /// preserving any existing enabled/disabled toggles.
     pub fn reload(&self) -> usize {
-        let roots = self.roots.read().map(|g| g.clone()).unwrap_or_default();
+        let mut roots = self.roots.read().map(|g| g.clone()).unwrap_or_default();
+        roots.sort_by_key(|r| r.rank);
         let prev_enabled: BTreeMap<String, bool> = self
             .skills
             .read()
@@ -195,8 +373,8 @@ impl SkillCatalog {
 
         let mut report = ScanReport::default();
         let mut fresh = BTreeMap::<String, LoadedSkill>::new();
-        for (root, scope) in roots {
-            scan_dir_into(&root, &scope, &mut fresh, &mut report);
+        for (provider_order, root) in roots.iter().enumerate() {
+            scan_dir_into(root, provider_order, &mut fresh, &mut report);
         }
         for (name, skill) in &mut fresh {
             if let Some(prev) = prev_enabled.get(name) {
@@ -213,19 +391,19 @@ impl SkillCatalog {
         count
     }
 
-    pub fn scan_dir(&self, root: &Path, scope: &str) {
-        if let Ok(mut guard) = self.skills.write() {
-            if let Ok(mut scan) = self.scan.write() {
-                scan_dir_into(root, scope, &mut guard, &mut scan);
-            }
-        }
-    }
-
-    pub(super) fn page(&self, req: &PluginHttpRequest, revision: u32) -> PluginHttpResponse {
+    pub(crate) fn page(&self, req: &PluginHttpRequest, revision: u32) -> PluginHttpResponse {
         let (Ok(skills), Ok(report)) = (self.skills.read(), self.scan.read()) else {
             return PluginHttpResponse::error(503, "skill index unavailable");
         };
-        report.response(req, revision, skills.values().map(|s| &s.summary))
+        let user_only = req
+            .query_param("user_invocable_only")
+            .is_some_and(|v| v == "true" || v == "1");
+        let items: Vec<&SkillSummary> = skills
+            .values()
+            .filter(|s| !user_only || (s.summary.enabled && s.summary.invocation.user_invocable))
+            .map(|s| &s.summary)
+            .collect();
+        report.response(req, revision, items.into_iter())
     }
 
     pub fn list(&self) -> Vec<SkillSummary> {
@@ -235,6 +413,10 @@ impl SkillCatalog {
             .unwrap_or_default()
     }
 
+    pub(crate) fn get_record(&self, name: &str) -> Option<LoadedSkill> {
+        self.skills.read().ok()?.get(name).cloned()
+    }
+
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Option<SkillSummary> {
         let mut guard = self.skills.write().ok()?;
         let skill = guard.get_mut(name)?;
@@ -242,184 +424,155 @@ impl SkillCatalog {
         Some(skill.summary.clone())
     }
 
-    /// Compact name+description index suitable for change-only `<system-reminder>`.
-    pub fn render_index_reminder(&self) -> Option<String> {
-        let enabled: Vec<SkillSummary> = self.list().into_iter().filter(|s| s.enabled).collect();
-        if enabled.is_empty() {
-            return None;
-        }
-        let mut lines = vec![
-            "<system-reminder>".to_string(),
-            "Available Skills (call `load_skill` to read full instructions when relevant):"
-                .to_string(),
-        ];
-        for s in enabled {
-            lines.push(format!("- {}: {}", s.name, s.description));
-        }
-        lines.push("</system-reminder>".to_string());
-        Some(lines.join("\n"))
-    }
-
-    pub fn load_body(&self, name: &str) -> CoreResult<Value> {
-        let guard = self
-            .skills
-            .read()
-            .map_err(|_| CoreError::Tool("skill catalog lock poisoned".into()))?;
-        let skill = guard
-            .get(name)
+    /// Re-read a local skill fresh from disk (TOCTOU-safe) and verify name + policy.
+    pub(crate) fn load_fresh_definition(
+        &self,
+        name: &str,
+        require_model_invocable: bool,
+        require_user_invocable: bool,
+    ) -> CoreResult<SkillDefinition> {
+        let rec = self
+            .get_record(name)
             .filter(|s| s.summary.enabled)
-            .ok_or_else(|| CoreError::Tool(format!("unknown or disabled skill '{name}'")))?;
-        Ok(json!({
-            "name": skill.summary.name,
-            "description": skill.summary.description,
-            "allowed_tools": skill.summary.allowed_tools,
-            "resources": skill.summary.resources,
-            "instructions": skill.body_markdown,
-        }))
-    }
-
-    pub fn read_resource(&self, name: &str, rel_path: &str) -> CoreResult<String> {
-        let root_dir = {
-            let guard = self
-                .skills
-                .read()
-                .map_err(|_| CoreError::Tool("skill catalog lock poisoned".into()))?;
-            guard
-                .get(name)
-                .filter(|s| s.summary.enabled)
-                .map(|s| s.root_dir.clone())
-                .ok_or_else(|| CoreError::Tool(format!("unknown or disabled skill '{name}'")))?
-        };
-
-        let root_canon = root_dir
-            .canonicalize()
-            .map_err(|e| CoreError::Tool(format!("canonicalize skill dir: {e}")))?;
-        if root_canon != root_dir {
-            return Err(CoreError::Tool("skill directory changed".into()));
-        }
-        let target = root_canon.join(rel_path);
-        let target_canon = target
-            .canonicalize()
-            .map_err(|e| CoreError::Tool(format!("skill resource '{rel_path}' not found: {e}")))?;
-        if !target_canon.starts_with(&root_canon) {
+            .ok_or_else(|| {
+                CoreError::Tool(format!(
+                    "SKILL_NOT_FOUND: unknown or disabled skill '{name}'"
+                ))
+            })?;
+        if require_model_invocable && !rec.invocation.model_invocable {
             return Err(CoreError::Tool(format!(
-                "path traversal denied: '{rel_path}' escapes skill '{name}'"
+                "SKILL_MODEL_INVOCATION_DISABLED: skill '{name}' can only be invoked explicitly by the user via /{name}"
             )));
         }
-        read_text(&target_canon, MAX_SKILL_BYTES, false)
-            .map(|(s, _)| s)
-            .map_err(|e| CoreError::Tool(format!("read skill resource '{rel_path}': {e}")))
-    }
-}
-
-fn scan_dir_into(
-    root: &Path,
-    scope: &str,
-    target: &mut BTreeMap<String, LoadedSkill>,
-    scan: &mut ScanReport,
-) {
-    let Ok(canonical) = root.canonicalize() else {
-        return;
-    };
-    if (scope == "workspace" || scope.starts_with("workspace:"))
-        && root
-            .ancestors()
-            .nth(2)
-            .and_then(|p| p.canonicalize().ok())
-            .is_none_or(|base| !canonical.starts_with(base))
-    {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(&canonical) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() || dir.is_symlink() {
-            continue;
+        if require_user_invocable && !rec.invocation.user_invocable {
+            return Err(CoreError::Tool(format!(
+                "SKILL_USER_INVOCATION_DISABLED: skill '{name}' is not user-invocable"
+            )));
         }
-        let skill_file = dir.join("SKILL.md");
-        if !skill_file.is_file() || skill_file.is_symlink() {
-            continue;
-        }
-        if let Some(raw) = scan.read(&skill_file, MAX_SKILL_BYTES, false) {
-            if let Some(skill) = parse_skill_markdown(&dir, scope, &raw) {
-                target.insert(skill.summary.name.clone(), skill);
+        match &rec.origin {
+            SkillOrigin::Runtime(def) => Ok((**def).clone()),
+            SkillOrigin::LocalFile {
+                source_file,
+                root_dir,
+                ..
+            } => {
+                if source_file.is_symlink() {
+                    return Err(CoreError::Tool(format!(
+                        "SKILL_SYMLINK_REJECTED: skill '{name}' source file is a symlink"
+                    )));
+                }
+                let (raw, _) = read_text(source_file, MAX_SKILL_BYTES, false)
+                    .map_err(|e| CoreError::Tool(format!("read skill '{name}': {e}")))?;
+                let fallback_name = root_dir
+                    .as_ref()
+                    .and_then(|d| d.file_name())
+                    .or_else(|| source_file.file_stem())
+                    .and_then(|s| s.to_str());
+                let parsed = parse_skill_markdown_with_fallback(&raw, fallback_name)
+                    .map_err(|e| CoreError::Tool(format!("invalid skill '{name}': {e}")))?;
+                if parsed.name != name {
+                    return Err(CoreError::Tool(format!(
+                        "SKILL_NAME_MISMATCH: skill '{name}' changed name on disk to '{}'",
+                        parsed.name
+                    )));
+                }
+                if require_model_invocable && !parsed.invocation.model_invocable {
+                    return Err(CoreError::Tool(format!(
+                        "SKILL_MODEL_INVOCATION_DISABLED: skill '{name}' disabled model invocation on disk"
+                    )));
+                }
+                if require_user_invocable && !parsed.invocation.user_invocable {
+                    return Err(CoreError::Tool(format!(
+                        "SKILL_USER_INVOCATION_DISABLED: skill '{name}' disabled user invocation on disk"
+                    )));
+                }
+                Ok(SkillDefinition {
+                    summary: CoreSkillSummary {
+                        name: parsed.name,
+                        description: parsed.description,
+                        when_to_use: parsed.when_to_use,
+                        invocation: parsed.invocation,
+                        source: rec.summary.source_scope.clone(),
+                        provider: rec
+                            .summary
+                            .provider
+                            .clone()
+                            .unwrap_or_else(|| "filesystem".to_string()),
+                        enabled: true,
+                        path: rec.summary.path.clone(),
+                        resource_base: rec.base.clone(),
+                        allowed_tools: parsed.allowed_tools,
+                        resources: parsed.resources,
+                        version: parsed.version,
+                    },
+                    content: parsed.content,
+                    metadata: parsed.metadata,
+                })
             }
+            SkillOrigin::DynamicProvider { .. } => Err(CoreError::Tool(format!(
+                "SKILL_DYNAMIC_PROVIDER_REQUIRED: skill '{name}' must be loaded via dynamic provider"
+            ))),
         }
     }
-}
 
-fn parse_skill_markdown(dir: &Path, scope: &str, raw: &str) -> Option<LoadedSkill> {
-    let fallback_name = dir.file_name()?.to_string_lossy().to_string();
-    let (fm, body) = split_frontmatter(raw);
-    let parsed: SkillFrontmatter = fm
-        .and_then(|yaml| serde_yaml::from_str(yaml).ok())
-        .unwrap_or_default();
-
-    let name = parsed
-        .name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(fallback_name);
-    let description = parsed
-        .description
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("Workspace skill '{name}'"));
-
-    let mut resources = parsed.resources;
-    if resources.is_empty() {
-        collect_bundled_resources(dir, dir, &mut resources);
-        resources.sort();
-    }
-
-    Some(LoadedSkill {
-        summary: SkillSummary {
-            name,
-            description,
-            source_scope: scope.to_string(),
-            enabled: true,
-            allowed_tools: parsed.allowed_tools,
-            resources,
-        },
-        root_dir: dir.to_path_buf(),
-        body_markdown: body.trim().to_string(),
-    })
-}
-
-fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
-    let trimmed = raw.trim_start_matches('\u{feff}');
-    let Some(rest) = trimmed
-        .strip_prefix("---\n")
-        .or_else(|| trimmed.strip_prefix("---\r\n"))
-    else {
-        return (None, raw);
-    };
-    if let Some(idx) = rest.find("\n---") {
-        let fm = &rest[..idx];
-        let after = &rest[idx + 4..];
-        let body = after.trim_start_matches(['\r', '\n']);
-        (Some(fm), body)
-    } else {
-        (None, raw)
-    }
-}
-
-fn collect_bundled_resources(root: &Path, current: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(current) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_symlink() {
-            continue;
-        }
-        if path.is_dir() {
-            collect_bundled_resources(root, &path, out);
-        } else if path.is_file() && path.file_name().and_then(|s| s.to_str()) != Some("SKILL.md") {
-            if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
+    /// Load full detail (markdown content + lazily listed bundled resources) for Workbench inspection.
+    pub(crate) fn load_detail(&self, name: &str, revision: u64) -> Option<SkillDetailDto> {
+        let rec = self.get_record(name)?;
+        let (content, resources, editable) = match &rec.origin {
+            SkillOrigin::LocalFile {
+                source_file,
+                root_dir,
+                editable,
+            } => {
+                let raw = read_text(source_file, MAX_SKILL_BYTES, false)
+                    .map(|(s, _)| s)
+                    .unwrap_or_else(|_| rec.raw_markdown.clone());
+                let mut res = rec.summary.resources.clone();
+                if res.is_empty() {
+                    if let Some(dir) = root_dir {
+                        collect_bundled_resources(dir, dir, &mut res);
+                        res.sort();
+                    }
+                }
+                (raw, res, *editable)
             }
-        }
+            SkillOrigin::Runtime(def) => {
+                (def.content.clone(), def.summary.resources.clone(), false)
+            }
+            SkillOrigin::DynamicProvider { .. } => (
+                rec.raw_markdown.clone(),
+                rec.summary.resources.clone(),
+                false,
+            ),
+        };
+        let mut summary = rec.summary;
+        summary.resources = resources;
+        Some(SkillDetailDto {
+            summary,
+            content,
+            revision,
+            editable,
+        })
+    }
+
+    /// Render canonical `<skill_content>` for a skill via the single `skill` tool.
+    pub fn load_skill_xml(&self, name: &str) -> CoreResult<String> {
+        let def = self.load_fresh_definition(name, true, false)?;
+        Ok(render_skill_content(
+            &def.summary.name,
+            &def.summary.provider,
+            def.summary.resource_base.as_ref(),
+            &def.content,
+        ))
+    }
+
+    /// Create or update a local workspace skill under `<workspace_root>/.agents/skills/<name>/SKILL.md`.
+    pub(crate) fn upsert_workspace_skill(
+        workspace_root: &Path,
+        name: &str,
+        raw_content: &str,
+    ) -> Result<PathBuf, (u16, String)> {
+        crate::skills_fs::upsert_workspace_skill(workspace_root, name, raw_content)
     }
 }
 
@@ -436,11 +589,11 @@ impl SkillTools {
 #[async_trait]
 impl ToolHost for SkillTools {
     fn guarantees_read_only(&self, name: &str) -> bool {
-        matches!(name, LOAD_SKILL_TOOL | READ_SKILL_RESOURCE_TOOL)
+        name == SKILL_TOOL
     }
 
     fn list_tools(&self) -> Vec<String> {
-        vec![LOAD_SKILL_TOOL.into(), READ_SKILL_RESOURCE_TOOL.into()]
+        vec![SKILL_TOOL.into()]
     }
 
     fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
@@ -463,28 +616,15 @@ impl ToolHost for SkillTools {
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         match tool {
-            LOAD_SKILL_TOOL => {
+            SKILL_TOOL => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Args {
                     name: String,
                 }
                 let args: Args = serde_json::from_str(input_json)
-                    .map_err(|e| CoreError::Tool(format!("invalid load_skill args: {e}")))?;
-                let val = self.catalog.load_body(&args.name)?;
-                Ok(val.to_string())
-            }
-            READ_SKILL_RESOURCE_TOOL => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    name: String,
-                    path: String,
-                }
-                let args: Args = serde_json::from_str(input_json).map_err(|e| {
-                    CoreError::Tool(format!("invalid read_skill_resource args: {e}"))
-                })?;
-                self.catalog.read_resource(&args.name, &args.path)
+                    .map_err(|e| CoreError::Tool(format!("invalid skill args: {e}")))?;
+                self.catalog.load_skill_xml(&args.name)
             }
             other => Err(CoreError::Tool(format!("unknown skill tool: {other}"))),
         }
@@ -492,105 +632,5 @@ impl ToolHost for SkillTools {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retired_catalog_cannot_reenable_a_disabled_skill() {
-        let previous = SkillCatalog::new();
-        let current = SkillCatalog {
-            toggles: previous.toggles.clone(),
-            ..SkillCatalog::new()
-        };
-        assert!(current.set_override("review", false, || true));
-        assert!(!previous.set_override("review", true, || false));
-        assert_eq!(current.toggles.read().unwrap().get("review"), Some(&false));
-    }
-
-    #[test]
-    fn discovers_skill_md_loads_body_and_blocks_path_traversal() {
-        let tmp =
-            std::env::temp_dir().join(format!("agistack-skill-test-{}", uuid::Uuid::new_v4()));
-        let skill_dir = tmp.join(".agents/skills/rust-perf");
-        std::fs::create_dir_all(skill_dir.join("references")).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: rust-perf\ndescription: Profile Rust crates cleanly\n---\n# Rust Perf\nUse cargo bench.",
-        )
-        .unwrap();
-        std::fs::write(skill_dir.join("references/checklist.txt"), "Measure first.").unwrap();
-        std::fs::write(tmp.join("secret.txt"), "top-secret").unwrap();
-
-        let catalog = SkillCatalog::discover(&tmp, None);
-        assert_eq!(catalog.list().len(), 1);
-        assert!(catalog
-            .render_index_reminder()
-            .unwrap()
-            .contains("rust-perf"));
-
-        let loaded = catalog.load_body("rust-perf").unwrap();
-        assert!(loaded["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("Use cargo bench."));
-
-        let res = catalog
-            .read_resource("rust-perf", "references/checklist.txt")
-            .unwrap();
-        assert_eq!(res, "Measure first.");
-
-        assert!(catalog
-            .read_resource("rust-perf", "../../../secret.txt")
-            .is_err());
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn multi_folder_skills_discover_all_roots_with_primary_precedence() {
-        let base =
-            std::env::temp_dir().join(format!("agistack-skill-multi-{}", uuid::Uuid::new_v4()));
-        let primary = base.join("primary");
-        let extra = base.join("extra");
-        std::fs::create_dir_all(primary.join(".agents/skills/shared")).unwrap();
-        std::fs::create_dir_all(extra.join(".agents/skills/shared")).unwrap();
-        std::fs::create_dir_all(extra.join(".agents/skills/extra-only")).unwrap();
-
-        std::fs::write(
-            primary.join(".agents/skills/shared/SKILL.md"),
-            "---\nname: shared\ndescription: Primary version\n---\nPrimary instructions",
-        )
-        .unwrap();
-        std::fs::write(
-            extra.join(".agents/skills/shared/SKILL.md"),
-            "---\nname: shared\ndescription: Extra version\n---\nExtra instructions",
-        )
-        .unwrap();
-        std::fs::write(
-            extra.join(".agents/skills/extra-only/SKILL.md"),
-            "---\nname: extra-only\ndescription: From secondary folder\n---\nSecondary instructions",
-        )
-        .unwrap();
-
-        let catalog = SkillCatalog::discover(&primary, None);
-        catalog.set_workspace_roots(&[primary.clone(), extra.clone()]);
-
-        let primary_view = catalog.scoped_to(std::slice::from_ref(&primary));
-        assert!(primary_view.load_body("extra-only").is_err());
-        let extra_view = catalog.scoped_to(std::slice::from_ref(&extra));
-        assert_eq!(
-            extra_view.load_body("shared").unwrap()["instructions"],
-            "Extra instructions"
-        );
-        let names: Vec<String> = catalog.list().into_iter().map(|s| s.name).collect();
-        assert!(names.contains(&"shared".to_string()));
-        assert!(names.contains(&"extra-only".to_string()));
-        let shared = catalog.load_body("shared").unwrap();
-        assert!(shared["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("Primary instructions"));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "skills_tests.rs"]
+mod tests;

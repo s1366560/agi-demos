@@ -363,9 +363,7 @@ fn claim_session_step_batch_coalesces_leading_subagent_settled_with_next_user_in
 #[test]
 fn paused_children_do_not_take_the_next_user_turn() {
     let mut session = SessionLog::new("parent");
-    let notice = |producer: &str| MessageSource::Injected {
-        producer: producer.into(),
-    };
+    let notice = MessageSource::injected;
     for (id, source) in [
         ("sub-pause-v1:child-a", notice("runtime-subagent")),
         ("sub-pause-v1:child-b", notice("runtime-subagent")),

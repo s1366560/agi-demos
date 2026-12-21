@@ -41,6 +41,8 @@ use listing::Listing;
 mod routes;
 #[path = "screenshots.rs"]
 mod screenshots;
+#[path = "skill.rs"]
+mod skill;
 
 pub use agistack_cua_contracts::CUA_PLUGIN_ID as PLUGIN_ID;
 
@@ -291,7 +293,34 @@ impl ZeroPrivilegePlugin for CuaPlugin {
             }),
         )?;
 
+        // 1b. Register `computer-use` runtime skill and re-register if `agistack.skills-rules` mounts later.
+        skill::register_computer_use_skill(host).await;
+        {
+            let api = host.clone();
+            host.events_subscribe(
+                "host.plugin.activated",
+                "*",
+                Arc::new(move |env| {
+                    let api = api.clone();
+                    Box::pin(async move {
+                        let activated = env
+                            .payload
+                            .get("plugin_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if activated == "agistack.skills-rules" {
+                            skill::register_computer_use_skill(&api).await;
+                        }
+                    })
+                }),
+            )?;
+        }
+
         // 2. Intercept tools.catalog to advertise DSH CUA tools dynamically.
+        let require_skill_activation = settings
+            .get("require_skill_activation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         {
             let eng = Arc::clone(&engine);
             host.events_intercept(
@@ -300,25 +329,35 @@ impl ZeroPrivilegePlugin for CuaPlugin {
                 Arc::new(move |mut env, next| {
                     let eng = Arc::clone(&eng);
                     Box::pin(async move {
-                        let mut tools = env
-                            .payload
-                            .get("tools")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        let entries = eng.catalog_entries(CUA_PLUGIN_ID);
-                        for entry in entries {
-                            let name = entry.get("name").and_then(Value::as_str);
-                            if let Some(name) = name {
-                                if !tools
-                                    .iter()
-                                    .any(|t| t.get("name").and_then(Value::as_str) == Some(name))
-                                {
-                                    tools.push(entry);
+                        let skill_unlocked = !require_skill_activation
+                            || env
+                                .payload
+                                .get("activated_skills")
+                                .and_then(Value::as_array)
+                                .is_some_and(|arr| {
+                                    arr.iter()
+                                        .any(|v| v.as_str() == Some(skill::COMPUTER_USE_SKILL_NAME))
+                                });
+                        if skill_unlocked {
+                            let mut tools = env
+                                .payload
+                                .get("tools")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let entries = eng.catalog_entries(CUA_PLUGIN_ID);
+                            for entry in entries {
+                                let name = entry.get("name").and_then(Value::as_str);
+                                if let Some(name) = name {
+                                    if !tools.iter().any(|t| {
+                                        t.get("name").and_then(Value::as_str) == Some(name)
+                                    }) {
+                                        tools.push(entry);
+                                    }
                                 }
                             }
+                            env.payload["tools"] = Value::Array(tools);
                         }
-                        env.payload["tools"] = Value::Array(tools);
                         next(env).await
                     })
                 }),

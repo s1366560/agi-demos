@@ -214,7 +214,9 @@ impl CompactionProfileSection {
             target_tokens: self.target_tokens,
             protect_recent_nodes: self.protect_recent_nodes,
             stage1_inline_bytes: self.stage1_inline_bytes,
+            ..CompactionPolicy::default()
         }
+        .with_tool_inline_limit("skill", 16_384)
     }
 }
 
@@ -453,6 +455,7 @@ mod tests {
                 "agistack.cloud-edge",
                 "agistack.rightbar",
                 "agistack.dev-workspace",
+                "agistack.skills-rules",
             ]
         );
         assert_eq!(
@@ -464,6 +467,7 @@ mod tests {
                 "agistack.cloud-sandbox",
                 "agistack.cloud-edge",
                 "agistack.rightbar",
+                "agistack.skills-rules",
             ]
         );
         assert_eq!(
@@ -471,7 +475,8 @@ mod tests {
             [
                 "agistack.llm-router",
                 "agistack.agent-runtime",
-                "agistack.tools-workspace"
+                "agistack.tools-workspace",
+                "agistack.skills-rules",
             ]
         );
         assert_eq!(headless.sandbox.mode, "os_local");

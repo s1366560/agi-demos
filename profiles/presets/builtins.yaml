@@ -9,7 +9,8 @@ presets:
   max_iterations: 99999
   allowed_tools:
   - '*'
-  allowed_skills: []
+  allowed_skills:
+  - '*'
   allowed_mcp_servers:
   - '*'
   can_spawn: true
@@ -43,7 +44,8 @@ presets:
   max_iterations: 20
   allowed_tools:
   - '*'
-  allowed_skills: []
+  allowed_skills:
+  - '*'
   allowed_mcp_servers:
   - '*'
   can_spawn: true
