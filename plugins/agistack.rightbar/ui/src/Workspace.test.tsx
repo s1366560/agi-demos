@@ -63,6 +63,7 @@ function setup() {
 
 it('mounts contributions with their own title and guide and retains the live node while docking', () => {
   const { right, bottom, overlay, change, ui, release } = setup();
+  expect(right.getByRole('heading', { name: 'Open a tool (3 / 3)' })).toBeVisible();
   expect(right.getByTestId('guide-' + notes.id)).toBeVisible();
   fireEvent.click(right.getByTestId('rightbar-guide-notes'));
   expect(right.getByTestId('title-' + notes.id)).toBeVisible();

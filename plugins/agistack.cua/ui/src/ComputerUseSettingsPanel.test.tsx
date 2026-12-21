@@ -220,6 +220,7 @@ describe('ComputerUseSettingsPanel', () => {
       expect(screen.getByTestId('cua-perm-screen_recording')).toBeTruthy();
       expect(screen.getByTestId('cua-app-row-com.apple.Notes')).toBeTruthy();
       expect(screen.getByTestId('cua-app-row-com.apple.Mail')).toBeTruthy();
+      expect(screen.getByText('1 allowed · 1 denied')).toBeTruthy();
     });
 
     const toggle = screen.getByTestId('cua-system-input-toggle') as HTMLInputElement;

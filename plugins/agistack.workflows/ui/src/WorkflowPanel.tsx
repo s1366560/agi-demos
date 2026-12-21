@@ -240,6 +240,9 @@ function WorkflowEditor({ sdk }: { sdk: PluginUiSdk }) {
             onChange={(e) => setWfPrompt(e.target.value)}
             required
           />
+          <small className="card-subtitle">
+            Reference nested input values with <code>{'{{input.project.name}}'}</code>.
+          </small>
           <label
             className="toggle-switch toggle-switch-labeled"
             style={{ height: 32, justifyContent: 'flex-start' }}

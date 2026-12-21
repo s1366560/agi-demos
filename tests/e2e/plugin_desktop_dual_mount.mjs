@@ -1,4 +1,5 @@
-// Local publisher acceptance. No public release or operator trust store is modified.
+// Both modes run the same continuity assertions. Online mode installs only
+// signed market versions and never creates a local publisher or trust file.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { recordingDesktop } from './lib/recording_desktop.mjs';
 import { installLocalPluginAndWait } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
+const online = process.env.AGISTACK_DESKTOP_PUBLIC === '1';
 const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
 const agent = '/api/v1/p/agistack.agent-runtime/sessions/';
@@ -35,6 +37,7 @@ test('dual mount requires independently changed signed client and guest', () => 
 });
 
 async function installed(ctx, pkg) {
+  if (online) return ctx.api.installed(pkg);
   const record = JSON.parse(readFileSync(ctx.ledger,'utf8')).packages[pkg.id];
   assert.equal(record.version,pkg.version);
   assert.equal(record.package_trust.signer_key_id,pkg.signer);
@@ -105,9 +108,13 @@ async function exercise(ctx, a, b) {
   const stable = await siblings(id);
   const first = await mount(ctx,a,'original');
   const turn = await liveTurn(ctx,id);
-  const result = await installLocalPluginAndWait(host,b.spec,{acceptRisk:false});
-  assert.equal(result.status,'done',id+' '+result.error);
-  assert.equal(result.needs_restart,false);
+  if (online) {
+    await ctx.api.update(b);
+  } else {
+    const result = await installLocalPluginAndWait(host,b.spec,{acceptRisk:false});
+    assert.equal(result.status,'done',id+' '+result.error);
+    assert.equal(result.needs_restart,false);
+  }
   const next = await installed(ctx,b);
   assert.equal(next.previous_artifact,before.artifact);
   assert.notEqual(next.artifact,before.artifact);
@@ -154,7 +161,7 @@ async function exercise(ctx, a, b) {
 
 test('Electron keeps real signed components and a live turn across independent upgrades and rollback',
   {timeout:2400000},async t=>{
-    const kit = signedPackages();
+    const kit = online ? await (await import('./lib/public_desktop_dual.mjs')).publicDesktop(t) : signedPackages();
     const gates = [];
     let host,client,mock;
     try {
@@ -162,14 +169,15 @@ test('Electron keeps real signed components and a live turn across independent u
       const web = await buildDesktopWeb(kit.stage);
       const names = Object.keys(variants);
       assert.equal(names.length,12);
-      const pairs = names.map(name=>{
+      const pairs = online ? kit.pairs : names.map(name=>{
         const pair = signedPair(kit,name);
         t.diagnostic(name + ' signed pair verified with different client and guest code');
         return pair;
       });
       host = await startHost({...kit.options,skipDefaultPlugins:true});
       await kit.install(host,support);
-      for (const {a} of pairs) {
+      assert.equal(pairs.length,12);
+      if (!online) for (const {a} of pairs) {
         const result = await installLocalPluginAndWait(host,a.spec,{acceptRisk:false});
         assert.equal(result.status,'done',a.id+' '+result.error);
       }
@@ -194,7 +202,7 @@ test('Electron keeps real signed components and a live turn across independent u
       try { await client?.app.close(); }
       finally {
         try { await host?.stop(); }
-        finally { try { await mock?.close(); } finally { kit.cleanup(); } }
+        finally { try { await mock?.close(); } finally { await kit.cleanup(); } }
       }
     }
   });

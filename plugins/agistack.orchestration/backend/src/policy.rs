@@ -106,6 +106,9 @@ fn schedule(v: &Value) -> Result<Value, &'static str> {
                 .max(1);
             json!({"kind":"after","after_seconds":seconds,"created_at_utc":now})
         }
+        "weekdays" => {
+            json!({"kind":"weekly","time_zone":tz,"time":a["time"].as_str().unwrap_or("09:00"),"weekdays":[1,2,3,4,5]})
+        }
         "daily" => {
             json!({"kind":"daily","time_zone":tz,"time":a["time"].as_str().unwrap_or("09:00")})
         }
@@ -211,6 +214,13 @@ mod tests {
         assert_eq!(
             daily["spec"],
             json!({"kind":"daily","time_zone":"Asia/Tokyo","time":"09:00"})
+        );
+        let weekdays =
+            call(json!({"title":"check","kind":"weekdays","time":"08:45","timezone":"Asia/Tokyo"}))
+                .unwrap();
+        assert_eq!(
+            weekdays["spec"],
+            json!({"kind":"weekly","weekdays":[1,2,3,4,5],"time_zone":"Asia/Tokyo","time":"08:45"})
         );
         let invalid = call(json!({"title":"task","kind":"not-a-kind"}));
         assert!(invalid.is_err());

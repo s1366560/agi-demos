@@ -52,6 +52,9 @@ pub struct ObservabilityRefreshDto {
     pub version: String,
     pub source_instance: Option<String>,
     pub summary: Option<TelemetrySummaryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub average_turns_per_session: Option<f64>,
     pub audit: Vec<AuditEntryDto>,
     pub failed_stage: Option<String>,
 }

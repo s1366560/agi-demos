@@ -22,6 +22,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
   const canDistill = commands.available('memory.distill');
   const [binding, setBinding] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySummaryDto | null>(null);
+  const [averageTurns, setAverageTurns] = useState<number | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
   const [auditEntries, setAuditEntries] = useState<AuditEntryDto[]>([]);
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -51,6 +52,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
         setBinding(snapshot.source_instance ? `v${snapshot.version} · Agent #${snapshot.source_instance}` : null);
         if (snapshot.failed_stage) setError(`Refresh failed during ${snapshot.failed_stage}`);
         setTelemetry(snapshot.summary);
+        setAverageTurns(snapshot.average_turns_per_session ?? null);
         setCapabilities(cap);
         setAuditEntries(snapshot.audit);
       } catch (err) {
@@ -133,6 +135,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             {telemetry?.total_sessions ?? 0} / {telemetry?.total_turns ?? 0}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {averageTurns !== null && <span>{averageTurns.toFixed(2)} turns per session · </span>}
             {telemetry?.audit_events_count ?? 0} audited decisions recorded
           </div>
         </div>

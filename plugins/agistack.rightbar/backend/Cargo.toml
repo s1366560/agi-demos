@@ -9,7 +9,7 @@ license = "MIT"
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = []
+default = ["in-host"]
 in-host = ["agistack-plugin-sdk/in-host"]
 
 [dependencies]

@@ -3,6 +3,8 @@ import { CalendarClock, Plus, Trash2 } from 'lucide-react';
 import type { ScheduleDto } from '@agistack/orchestration-contracts/generated/ScheduleDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
+type ScheduleKind = 'every' | 'daily' | 'weekdays' | 'cron';
+
 export function SchedulesPanel({ sdk, children }: {
   sdk: PluginUiSdk;
   children?: React.ReactNode;
@@ -12,7 +14,7 @@ export function SchedulesPanel({ sdk, children }: {
 
   const [schedules, setSchedules] = useState<ScheduleDto[]>([]);
   const [title, setTitle] = useState('');
-  const [kind, setKind] = useState<'every' | 'daily' | 'cron'>('every');
+  const [kind, setKind] = useState<ScheduleKind>('every');
   const [specValue, setSpecValue] = useState('300');
 
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function SchedulesPanel({ sdk, children }: {
       };
       if (kind === 'every') {
         payload.interval_secs = Math.max(60, Number(specValue) || 300);
-      } else if (kind === 'daily') {
+      } else if (kind === 'daily' || kind === 'weekdays') {
         payload.time = specValue || '09:00';
       } else {
         payload.expression = specValue || '0 9 * * 1-5';
@@ -106,15 +108,16 @@ export function SchedulesPanel({ sdk, children }: {
             className="select-input"
             value={kind}
             onChange={(e) => {
-              const next = e.target.value as 'every' | 'daily' | 'cron';
+              const next = e.target.value as ScheduleKind;
               setKind(next);
               setSpecValue(
-                next === 'every' ? '300' : next === 'daily' ? '09:00' : '0 9 * * 1-5',
+                next === 'every' ? '300' : next === 'cron' ? '0 9 * * 1-5' : '09:00',
               );
             }}
           >
             <option value="every">Every (seconds)</option>
             <option value="daily">Daily (HH:MM)</option>
+            <option value="weekdays">Weekdays (UTC)</option>
             <option value="cron">Cron (5-field)</option>
           </select>
           <input

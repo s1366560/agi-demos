@@ -1,4 +1,5 @@
 export const en = {
+  'plan.checklistProgress': 'Plan tasks completed',
   'plan.decisionUnconfirmed': 'Could not confirm the decision. Check the current plan before retrying.',
   'plan.pending': 'Waiting to send to the agent',
   'plan.dispatched': 'Sent to the agent',
@@ -18,6 +19,7 @@ export const en = {
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
+  'plan.checklistProgress': '已完成的计划任务',
   'plan.decisionUnconfirmed': '未能确认审批结果，请检查当前计划后重试。',
   'plan.pending': '等待派发给智能体',
   'plan.dispatched': '已派发给智能体',

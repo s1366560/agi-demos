@@ -117,6 +117,14 @@ impl<P: Port> Session<'_, P> {
                 .ok_or(INVALID)
         };
         let title = field("title")?;
+        // Keep the heading on one line in the review card and the resume
+        // message. Preserve intentional spacing within each line and the body.
+        let title = title
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         let content_markdown = field("content_markdown")?;
         let (doc, mut state) = self.plan().await?;
         state.archive_decision(&doc)?;

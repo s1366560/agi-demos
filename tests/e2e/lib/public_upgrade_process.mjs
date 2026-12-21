@@ -216,7 +216,9 @@ export async function processProbe(ctx) {
         const { refusals } = await get(access + 'applications');
         assert.ok(refusals.some(row => row.id === decision.id));
         const text = await tool(stage, 'cua', { method: 'listApps', params: {} });
-        assert.match(text, /com\.demo\.Zeta[\s\S]*com\.demo\.Alpha/);
+        assert.match(text, stage === 'updated'
+          ? /com\.demo\.Alpha[\s\S]*com\.demo\.Zeta/
+          : /com\.demo\.Zeta[\s\S]*com\.demo\.Alpha/);
         assert.equal(processes.desktop.pids().length, 1);
       };
     case 'agistack.rightbar':

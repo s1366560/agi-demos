@@ -397,6 +397,14 @@ export function ComputerUseSettingsPanel({ sdk }: { sdk: PluginUiSdk }) {
           <h3>{zh ? '已保存的应用权限' : 'Saved application permissions'}</h3>
         </div>
 
+        {apps?.persistence_available && savedRows.length > 0 && (
+          <p className="cua-muted">
+            {zh
+              ? `已允许 ${apps.grants.length} · 已拒绝 ${apps.refusals.length}`
+              : `${apps.grants.length} allowed · ${apps.refusals.length} denied`}
+          </p>
+        )}
+
         {appsError && (
           <div className="cua-error-banner" role="alert">
             <AlertTriangle size={14} />

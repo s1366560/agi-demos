@@ -181,7 +181,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
               value={tags}
               onChange={(e) => setTags(e.target.value)}
             />
-            <button type="submit" className="btn primary">
+            <button type="submit" className="btn primary" disabled={!title.trim() || !content.trim()}>
               <Plus size={14} />
               Save
             </button>

@@ -44,6 +44,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     assert.equal(report.entries_valid, true);
     assert.equal(report.compatibility.state, 'compatible');
     assert.match(report.package_sha256, /^[0-9a-f]{64}$/);
+    if (pkg.sha256) assert.equal(report.package_sha256, pkg.sha256, pkg.spec);
     return { expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false };
   }
 
@@ -81,6 +82,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     const { id, version, signer } = pkg;
     const record = records()[id];
     assert.equal(record.version, version);
+    if (pkg.sha256) assert.equal(record.sha256, pkg.sha256, pkg.spec);
     assert.equal(record.source, 'market:agistack-github');
     assert.ok(record.package_trust.trusted && !record.package_trust.risk_accepted);
     assert.equal(record.package_trust.signer_key_id, signer);

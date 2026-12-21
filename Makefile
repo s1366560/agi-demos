@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -21,6 +21,7 @@ help:
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
 	@echo "  make test-plugin-clients - Verify the production SPA in Chrome and Electron"
 	@echo "  make test-plugin-desktop-dual - Mount two signed UI and Wasm releases in Electron"
+	@echo "  make test-plugin-desktop-public - Verify signed public upgrades and rollback in Electron"
 	@echo "  make test-plugin-standalone - Check standalone Wasm without native continuations"
 	@echo "  make test-plugin-history - Verify signed historical GitHub releases and their UI"
 	@echo "  make test-plugin-soak - Run repeated signed upgrades and rollbacks in Chrome"
@@ -143,6 +144,10 @@ test-plugin-clients: plugin-test-host plugin-test-web
 test-plugin-desktop-dual: plugin-test-host
 	pnpm --filter @agistack/desktop build
 	node --test tests/e2e/plugin_desktop_dual_mount.mjs
+
+test-plugin-desktop-public: plugin-test-host
+	pnpm --filter @agistack/desktop build
+	AGISTACK_DESKTOP_PUBLIC=1 node --test tests/e2e/plugin_desktop_dual_mount.mjs
 
 test-plugin-standalone:
 	@set -eu; deps="$$(cargo tree --locked -p agistack-host --no-default-features -e normal --prefix none)"; \

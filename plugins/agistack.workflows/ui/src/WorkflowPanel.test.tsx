@@ -21,6 +21,7 @@ it('drops slow responses from the previous session and hides the form when disab
   </WorkflowProvider>);
   act(() => scope.setScope({ sessionId: 'second' }));
   expect(await screen.findByText('Current workflow')).toBeInTheDocument();
+  expect(screen.getByText('{{input.project.name}}')).toBeInTheDocument();
   await act(async () => resolve([{ id: 'first', name: 'Stale workflow', step_count: 1 }]));
   expect(screen.queryByText('Stale workflow')).toBeNull();
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/workflows?session_id=first', '/workflows?session_id=second']);

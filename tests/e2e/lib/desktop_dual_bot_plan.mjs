@@ -25,7 +25,7 @@ const botEdits = [
     .replace('[...data.bots, ...data.rooms].map', 'data.bots.map')],
 ];
 
-async function botTurn({ get, post, mock, gates }, message) {
+export async function botTurn({ get, post, mock, gates }, message) {
   const gate = Promise.withResolvers();
   gates.push(gate);
   const answer = 'Checked ' + message.message_id;
@@ -119,7 +119,14 @@ const planEdits = [
           </output>`)],
 ];
 
-async function probePlan({ host, get, post, mock, sessionId, state, stage, next }) {
+async function probePlan(ctx) {
+  const {sessionId, next} = ctx;
+  const title = 'Review   ' + sessionId;
+  await submitPlan(ctx, title, next ? 'Review ' + sessionId : title, next);
+}
+
+export async function submitPlan({ host, get, post, mock, sessionId, state, stage },
+  title, expectedTitle, forwardsFeedback) {
   state.plans ??= new Map();
   for (const { path, title } of state.plans.values()) {
     const saved = await get(path);
@@ -129,7 +136,6 @@ async function probePlan({ host, get, post, mock, sessionId, state, stage, next 
   const route = sessions + sessionId;
   const path = plans + sessionId + '/plan';
   const call = randomUUID();
-  const title = 'Review   ' + sessionId;
   await host.json('PUT', plans + sessionId + '/mode', { json: { mode: 'plan' } });
   mock.enqueueTurns([
     { toolCalls: [{ id: call, name: 'submit_plan', arguments: {
@@ -142,10 +148,10 @@ async function probePlan({ host, get, post, mock, sessionId, state, stage, next 
   assert.equal(results.length, 1);
   assert.equal(results[0].is_error, false);
   const plan = await get(path);
-  assert.equal(plan.title, next ? 'Review ' + sessionId : title);
+  assert.equal(plan.title, expectedTitle);
   assert.equal(plan.status, 'pending_approval');
   assert.equal(plan.version, 1);
-  state.plans.set(stage, { sessionId, path, title: plan.title, next });
+  state.plans.set(stage, { sessionId, path, title: plan.title, forwardsFeedback });
 }
 
 async function verifyPlan(root, next) {
@@ -162,10 +168,10 @@ async function verifyPlan(root, next) {
   return card;
 }
 
-async function finishPlan({ state, roots, get, post, mock }) {
+export async function finishPlan({ state, roots, get, post, mock }) {
   const receipts = new Set();
   const leases = new Set();
-  for (const [stage, { path, sessionId, next, title }] of state.plans) {
+  for (const [stage, { path, sessionId, forwardsFeedback, title }] of state.plans) {
     const card = roots[stage].getByTestId('plan-review-card');
     const feedback = 'Check evidence ' + sessionId;
     await card.getByRole('textbox').fill(feedback);
@@ -195,8 +201,8 @@ async function finishPlan({ state, roots, get, post, mock }) {
     assert.equal(resumed.length, 1);
     assert.equal(findEventsByType(events, 'turn_end').length, 2);
     const prompt = JSON.stringify(resumed[0]);
-    assert.ok(prompt.includes(title));
-    assert.equal(prompt.includes(feedback), next);
+    assert.ok(prompt.includes(JSON.stringify(title).slice(1, -1)));
+    assert.equal(prompt.includes(feedback), forwardsFeedback);
     const plan = await get(path);
     assert.equal(plan.status, 'approved');
     assert.equal(plan.receipt.status, 'dispatched');

@@ -19,6 +19,10 @@ pub(super) fn execute_team_task(tool: &str, env: &EventEnvelope) -> Result<Value
     let mut reply = agistack_subagent_team_contracts::task_command::propose(tool, &env.payload)
         .map_err(|e| PluginError::new("task_conflict", e))?;
     if let Some(view) = reply.get_mut("view") {
+        if let Some(tasks) = view["tasks"].as_array() {
+            let ready = tasks.iter().filter(|task| task["ready"] == true).count();
+            view["ready_count"] = json!(ready);
+        }
         view["provider_version"] = json!(crate::manifest().version);
     }
     Ok(reply)

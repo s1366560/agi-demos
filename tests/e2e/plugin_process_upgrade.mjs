@@ -189,7 +189,7 @@ test('signed CUA versions share a desktop helper and retain their own app orderi
       kit.cleanup();
     });
     const [one,two]=release(kit,'cua',[
-      ['backend/src/policy.rs','const ORDER: &str = "displayName";','const ORDER: &str = "id";'],
+      ['backend/src/policy.rs','const ORDER: &str = "id";','const ORDER: &str = "displayName";'],
     ]);
     host=await startHost(kit.options);
     await kit.install(host,['llm-router','agent-runtime']);
@@ -215,8 +215,8 @@ test('signed CUA versions share a desktop helper and retain their own app orderi
       assert.equal(calls[0].is_error,false,text.slice(0,200));
       return text;
     }
-    const before=/com\.demo\.Zeta[\s\S]*com\.demo\.Alpha/;
-    const after=/com\.demo\.Alpha[\s\S]*com\.demo\.Zeta/;
+    const before=/com\.demo\.Alpha[\s\S]*com\.demo\.Zeta/;
+    const after=/com\.demo\.Zeta[\s\S]*com\.demo\.Alpha/;
     await install(one);
     const old=list('cua-old');
     let completed=false;

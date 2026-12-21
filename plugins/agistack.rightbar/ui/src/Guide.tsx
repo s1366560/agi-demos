@@ -106,7 +106,7 @@ function useColumns(width: number) {
     let active = true;
     const timer = setTimeout(() => {
       void sdk.routes.fetch<number>('/layout?width=' + width).then(count => {
-        if (active && Number.isInteger(count) && count >= 1 && count <= 2) setLayout({ width, count });
+        if (active && Number.isInteger(count) && count >= 1 && count <= 3) setLayout({ width, count });
       }).catch(() => { /* Keep the local layout during a temporary outage. */ });
     }, 100);
     return () => { active = false; clearTimeout(timer); };
@@ -142,7 +142,7 @@ export function Guide({ region }: { region: Region }) {
           {region === 'right' ? t.workspace : t.bottomWorkspace}
         </div>
         <div className="rb-line">
-          <h3>{t.cardTitle} <small>({items.length})</small></h3>
+          <h3>{t.cardTitle} <small>({shown.length} / {items.length})</small></h3>
           <Tool title={t.settings} data-testid="rightbar-settings-btn" onClick={() => setEditing(true)}>
             <SlidersHorizontal size={15} />
           </Tool>

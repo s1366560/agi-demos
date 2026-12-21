@@ -39,10 +39,13 @@ impl AgiStackPlugin for Rightbar {
 }
 
 fn columns(width: u32) -> u32 {
-    (width / 276).clamp(1, 2)
+    (width / 256).clamp(1, 3)
 }
 
 #[test]
 fn guide_respects_card_width_and_column_limit() {
-    assert_eq!([0, 551, 552, u32::MAX].map(columns), [1, 1, 2, 2]);
+    assert_eq!(
+        [0, 511, 512, 767, 768, u32::MAX].map(columns),
+        [1, 1, 2, 2, 3, 3]
+    );
 }

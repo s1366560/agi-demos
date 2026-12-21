@@ -12,6 +12,7 @@ it('uses the current session for distillation and disables it again after leavin
   });
   const host = createTestUiSdk('agistack.memory-graph', { fetch });
   render(<MemoryGraphPanel sdk={host.sdk} />);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   const button = screen.getByRole('button', { name: 'Distill Active Session' });
   expect(button).toBeDisabled();
   act(() => host.setScope({ sessionId: 'a b' }));

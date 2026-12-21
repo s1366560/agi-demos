@@ -37,6 +37,7 @@ export function McpSettingsPanel({ sdk, resources }: {
   const canManage = current?.can_manage === true;
   const transports = Object.keys(transportLabels).filter(id => canManage && current?.transports.includes(id));
   const [servers, setServers] = useState<McpServerSummaryDto[]>([]);
+  const toolCount = servers.reduce((sum, server) => sum + server.tool_count, 0);
   const [capabilities, setCapabilities] = useState<CapabilitiesStatusDto | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -181,7 +182,11 @@ export function McpSettingsPanel({ sdk, resources }: {
             <Plug size={15} />
             MCP Servers
           </span>
-          <span className="count-badge">{servers.length}</span>
+          <span className="count-badge">
+            {zh
+              ? `${servers.length} 个服务器 · ${toolCount} 个工具`
+              : `${servers.length} ${servers.length === 1 ? 'server' : 'servers'} · ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`}
+          </span>
         </div>
 
         {current === null && <div role="alert">

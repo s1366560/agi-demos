@@ -8,6 +8,7 @@ it('creates an interval without a workflow provider or a cross-plugin request', 
   const fetch = vi.fn(async (_path: string, _init?: RequestInit) => []);
   const { sdk } = createTestUiSdk('agistack.orchestration', { fetch });
   render(<SchedulesPanel sdk={sdk} />);
+  expect(screen.getByRole('option', { name: 'Weekdays (UTC)' })).toBeInTheDocument();
   fireEvent.change(screen.getByPlaceholderText(/Schedule title/), { target: { value: 'Nightly' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));

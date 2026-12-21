@@ -1,13 +1,37 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ClipboardList, FileText, RefreshCw } from 'lucide-react';
 import { Button } from '@agistack/ui-primitives';
 import { PlanDecision } from './Decision';
 import { usePlan } from './provider';
 
+function checklistProgress(markdown: string) {
+  let fence = '';
+  let done = 0;
+  let total = 0;
+  for (const line of markdown.split(/\r\n?|\n/)) {
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = '';
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      continue;
+    }
+    const item = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/.exec(line);
+    if (!item) continue;
+    total++;
+    if (item[1] !== ' ') done++;
+  }
+  return { done, total };
+}
+
 export function PlanReviewCard({ onApprovePlan }: {
   onApprovePlan?: (approved: boolean, feedback?: string) => void | Promise<void>;
 }) {
   const { plan, sdk, approve, deciding } = usePlan();
+  const markdown = plan?.status === 'pending_approval' ? plan.content_markdown : '';
+  const checklist = useMemo(() => checklistProgress(markdown), [markdown]);
   const [feedbackDraft, setFeedback] = useState<{key:string; text:string}>();
   const key = JSON.stringify([plan?.session_id, plan?.version]);
   const planFeedback = feedbackDraft?.key === key ? feedbackDraft.text : '';
@@ -38,6 +62,9 @@ export function PlanReviewCard({ onApprovePlan }: {
               {t('hitl.planReview', { version: plan.version, title: plan.title })}
             </strong>
           </span>
+          {checklist.total > 0 && <output className="pill">
+            {t('plan.checklistProgress')} {checklist.done}/{checklist.total}
+          </output>}
           <span className="hitl-status">
             <span className="status-dot warn" />
             {planBusy ? t('hitl.planResolving') : 'plan_gate'}
