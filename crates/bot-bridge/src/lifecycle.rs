@@ -25,7 +25,7 @@ impl<T: Transport + PluginFactory + Clone> PluginFactory for Factory<T> {
         self.bridge.guest_contract()
     }
     fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
-        if version != "0.2.2" {
+        if !matches!(version, "0.2.1" | "0.2.2") {
             return None;
         }
         let mut old = self.guest_contract();

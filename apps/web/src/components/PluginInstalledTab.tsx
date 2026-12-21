@@ -56,7 +56,7 @@ function sourceLabel(t: PluginTranslate, source: string): string {
 }
 
 export function PluginInstalledTab({
-  plugins, updates = [], checkingUpdates = false, patchRevision, refreshing,
+  plugins, updates: candidates = [], checkingUpdates = false, patchRevision, refreshing,
   access, sections = [], onConfigure,
   onToggle,
   onUpdatePermissions,
@@ -74,6 +74,8 @@ export function PluginInstalledTab({
   const [editingPermsId, setEditingPermsId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const versions = new Map(plugins.map(p => [p.id, p.version]));
+  const updates = candidates.filter(u => versions.get(u.plugin_id) === u.current_version);
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
 
   const visible = plugins.filter((p) => {

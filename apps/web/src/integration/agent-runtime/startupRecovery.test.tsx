@@ -1,5 +1,10 @@
-import { AgentBindings } from '@/integration/packages';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
+import { AgentBindings, packages } from '@/integration/packages';
+import { testSdk } from '@/integration/render';
+import { AgentBindings as AgentPorts } from '@/plugins/packages/AgentProvider';
+import { PackageBindings } from '@/plugins/packages/composition';
+import { useAgentPorts } from '@agistack/agent-runtime-ui/ports';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostRuntimeBridgeApi, PluginUiSdk } from '../../host/PluginUiSdk';
 import { useAgentRuntimeController } from '@agistack/agent-runtime-ui/testing';
@@ -9,6 +14,31 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   useSessionStore.getState().reset();
+});
+
+it('starts legacy chat with the initial plan handlers and keeps its editor across plan changes', () => {
+  const sdk = testSdk('plan-todo');
+  const start = vi.fn();
+  function LegacyChat() {
+    // The 0.2 client restarts its socket whenever the hydration map changes.
+    const { refreshByTool } = useAgentPorts();
+    useEffect(() => { start([...refreshByTool.keys()]); }, [refreshByTool]);
+    return <textarea />;
+  }
+  const tree = (enabled: boolean) => (
+    <packages.plan.PlanProvider sdk={sdk}>
+      <PackageBindings value={{ agent: packages.agent, plan: enabled ? packages.plan : undefined }}>
+        <AgentPorts><LegacyChat /></AgentPorts>
+      </PackageBindings>
+    </packages.plan.PlanProvider>
+  );
+  const view = render(tree(true));
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(['submit_plan', 'todo_write']));
+  const editor = view.getByRole('textbox');
+  view.rerender(tree(false));
+  expect(view.getByRole('textbox')).toBe(editor);
+  view.rerender(tree(true));
+  expect(view.getByRole('textbox')).toBe(editor);
 });
 
 it('never creates a phantom session after a failed listing, even when a prior create lost its response', async () => {

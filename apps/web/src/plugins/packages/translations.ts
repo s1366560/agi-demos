@@ -8,11 +8,18 @@ export type Messages = NonNullable<ClientUiContributions['translations']>;
 export async function packageTranslations(id: string, version: string | undefined, module: object): Promise<Messages | undefined> {
   const { agistackUi } = module as { agistackUi?: ClientUiContributions };
   if (agistackUi?.translations) return agistackUi.translations;
-  switch (id + '@' + version) {
-    case 'agistack.agent-runtime@0.2.6':
-    case 'agistack.agent-runtime@0.2.5': return (await import('@/i18n/legacy/agent-runtime.json')).default;
+  // Signed local builds of these releases used -local.<build>[.<revision>].
+  // Other prereleases have no known dictionary contract.
+  const release = version?.replace(/-local\.\d+(?:\.\d+)?$/, '');
+  switch (id + '@' + release) {
+    case 'agistack.agent-runtime@0.2.4':
+    case 'agistack.agent-runtime@0.2.5':
+    case 'agistack.agent-runtime@0.2.6': return (await import('@/i18n/legacy/agent-runtime.json')).default;
+    case 'agistack.dev-workspace@0.2.3':
     case 'agistack.dev-workspace@0.2.4': return (await import('@/i18n/legacy/dev-workspace.json')).default;
+    case 'agistack.deliverables@0.2.3':
     case 'agistack.deliverables@0.2.4': return (await import('@/i18n/legacy/deliverables.json')).default;
+    case 'agistack.plan-todo@0.2.3':
     case 'agistack.plan-todo@0.2.4': return (await import('@/i18n/legacy/plan-todo.json')).default;
     case 'agistack.llm-router@0.2.4': return (await import('@/i18n/legacy/llm-router.json')).default;
   }

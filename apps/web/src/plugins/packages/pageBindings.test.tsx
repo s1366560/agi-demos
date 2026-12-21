@@ -78,6 +78,62 @@ it('does not run a static provider when a parallel module is no longer authorize
   expect(ui.result.current.visible).toEqual([]);
 });
 
+it.each([
+  ['agistack.skills-rules', 'workspace.resources', 'skills'],
+  ['agistack.workflows', 'orchestration.workflows', 'workflows'],
+])('does not report an absent UI on a backend-only %s release', async (id, slot, key) => {
+  const { useClientModule } = await import('@/host/useClientModule');
+  vi.mocked(useClientModule).mockClear();
+  const data: UiAssemblyDto = {
+    active_plugins: [id], parallel_plugins: [], views: [], settings_sections: [], slots: [], commands: [],
+  };
+  const ui = renderHook((assembly: UiAssemblyDto) => usePackageComposition(assembly), { initialProps: data });
+  expect(ui.result.current.unavailable).toEqual([]);
+  expect(ui.result.current.visible).toEqual([]);
+  expect(ui.result.current.pages.size).toBe(0);
+
+  // A declared entry without a module grant must still report a denial.
+  const contribution: UiAssemblyDto['slots'][number] = {
+    plugin_id: id, slot, id: key, title: key, description: '', order: 0, badge: null, renderer: 'client_module',
+    action_view: null, action_event: null, scope: 'root', entry: 'ui/client.mjs', export_name: null,
+    match_key: null, module_url: null, asset_url: null,
+  };
+  ui.rerender({ ...data, slots: [contribution] });
+  expect(ui.result.current.unavailable).toMatchObject([{ id, denied: true }]);
+  expect(ui.result.current.visible).toEqual([]);
+
+  // A package advertised for parallel UI still needs its declared slot.
+  ui.rerender({ ...data, parallel_plugins: [id] });
+  expect(ui.result.current.unavailable).toMatchObject([{ id, denied: true }]);
+  expect(ui.result.current.visible).toEqual([]);
+  expect(vi.mocked(useClientModule).mock.calls.filter(([owner, url]) => owner === id && url)).toHaveLength(0);
+
+  const entry = '/api/v1/plugins/' + id + '/assets/ui/client.mjs';
+  const declared = { ...data, slots: [{ ...contribution, module_url: entry }] };
+  const original = vi.mocked(useClientModule).getMockImplementation()!;
+  const error = Error('Module failed');
+  const fn = () => null;
+  const bindings = key === 'skills'
+    ? { SkillsProvider: fn, SkillsPanel: fn, useListSkills: fn }
+    : { WorkflowPanel: fn, WorkflowProvider: fn, useWorkflowCount: fn };
+  let failed = true;
+  vi.mocked(useClientModule).mockImplementation((owner, url) => {
+    if (owner !== id || url !== entry) return;
+    if (failed) return { key, retry: fn, error };
+    return { key, retry: fn, exports: { agistackUi: { sdkVersion: 1, ports: { version: 1, bindings } } } };
+  });
+  try {
+    ui.rerender(declared);
+    expect(ui.result.current.unavailable).toMatchObject([{ id, loaded: { error } }]);
+    failed = false;
+    ui.rerender(declared);
+    expect(ui.result.current.visible).toEqual([id]);
+    expect(ui.result.current.unavailable).toEqual([]);
+  } finally {
+    vi.mocked(useClientModule).mockImplementation(original);
+  }
+});
+
 it('loads authorized non-parallel packages and removes bindings once assets are withheld', () => {
   const legacy = { ...publication('a'), parallel_plugins: [] };
   const ui = renderHook(({ data }) => usePackageComposition(data, 'A', 'owner'), {

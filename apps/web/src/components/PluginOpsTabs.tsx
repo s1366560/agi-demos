@@ -213,6 +213,12 @@ export function PluginTasksTab({
             {task.error?.startsWith('plugin_manager/parallel_slots_busy:') ? (
               <div role="status">{t('plugin.releaseBusy')}</div>
             ) : task.error && <div className="pill err">{task.error}</div>}
+            {task.kind === 'update' && task.error === 'parallel release requires additional permissions' && (
+              <div>{t('plugin.ops.updatePermissions')}</div>
+            )}
+            {task.kind === 'update' && task.error?.startsWith('parallel mount failed (rolled back):') && (
+              <div>{t('plugin.ops.updateRolledBack')}</div>
+            )}
             {task.lines.length > 0 && (
               <pre
                 className="mono"

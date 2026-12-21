@@ -23,6 +23,25 @@ afterEach(() => {
   act(() => localeRuntime.setLocale('en'));
 });
 
+it('drops completed updates from the batch count when the installed versions refresh', () => {
+  const other = { ...plugin, id: 'demo.other' };
+  const props = {
+    access: { can_manage_plugins: true, can_manage_grants: true },
+    onToggle: vi.fn(), onUpdatePermissions: vi.fn(), onUpdate: vi.fn(),
+    onUpdateAll: vi.fn(), onUninstall: vi.fn(),
+    updates: [plugin, other].map(p => ({
+      plugin_id: p.id, name: p.name, current_version: p.version, latest_version: '1.1.0',
+      index_id: 'official', source: p.source, is_major_update: false,
+      signer_matches_installed: true, compatibility: p.compatibility, available_versions: ['1.1.0'],
+    })),
+  };
+  const { rerender } = render(<PluginInstalledTab {...props} plugins={[plugin, other]} />);
+  expect(screen.getByText('Update All (2)')).toBeVisible();
+  rerender(<PluginInstalledTab {...props} plugins={[{ ...plugin, version: '1.1.0' }, other]} />);
+  expect(screen.getByText('Update All (1)')).toBeVisible();
+  expect(screen.queryByTestId('update-available-' + plugin.id)).toBeNull();
+});
+
 it('translates installed plugin controls without losing a pending permission grant', async () => {
   const save = vi.fn().mockResolvedValue(undefined);
   render(

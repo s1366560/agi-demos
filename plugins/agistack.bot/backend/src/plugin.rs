@@ -29,7 +29,7 @@ impl PluginFactory for BotFactory {
         crate::manifest()
     }
     fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
-        if version != "0.2.3" {
+        if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
             return None;
         }
         // The previous coordinator only polled bridge receipts. It has

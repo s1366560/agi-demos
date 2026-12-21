@@ -132,6 +132,53 @@ async fn desktop_upgrade_keeps_local_chat_without_granting_execution_routing() {
 }
 
 #[tokio::test]
+async fn desktop_upgrade_accepts_only_the_original_polling_bot_contracts() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
+    let kernel = manager.kernel();
+    let mut bot = agistack_bot::manifest();
+    bot.routes.retain(|route| route.path != "/stream");
+    bot.events
+        .publishes
+        .retain(|event| event.topic == "bot.v1.changed");
+    bot.events
+        .subscribes
+        .retain(|event| event.topic == "host.plugin.activated");
+    let mut agent = agistack_bot_agent_bridge::manifest();
+    agent
+        .permissions
+        .required
+        .retain(|cap| cap != "storage:journal:self");
+    agent.events.publishes.clear();
+    let mut acp = agistack_bot_acp::manifest();
+    acp.events.publishes.clear();
+
+    // The old Agent bridge used KV only. The ACP bridge already required a journal.
+    for (mut package, last_patch) in [(bot, 3), (agent, 2), (acp, 2)] {
+        package.runtime.parallel = false;
+        package
+            .permissions
+            .required
+            .retain(|cap| !cap.contains("bot.v2.") && cap != "route:register:/stream");
+        for patch in 1..=last_patch {
+            package.version = format!("0.2.{patch}");
+            kernel.preflight_guest_service(&package).unwrap();
+            let mut invalid = package.clone();
+            invalid.runtime.parallel = true;
+            assert!(kernel.preflight_guest_service(&invalid).is_err());
+            invalid = package.clone();
+            invalid.permissions.required.push("sandbox:exec".into());
+            assert!(kernel.preflight_guest_service(&invalid).is_err());
+        }
+        for patch in [0, last_patch + 1] {
+            package.version = format!("0.2.{patch}");
+            assert!(kernel.preflight_guest_service(&package).is_err());
+        }
+    }
+    kernel.dispose().await;
+}
+
+#[tokio::test]
 async fn desktop_upgrade_accepts_only_the_old_empty_workspace_schema() {
     let temp = tempfile::tempdir().unwrap();
     let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
