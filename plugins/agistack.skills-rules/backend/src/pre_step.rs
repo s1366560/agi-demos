@@ -317,10 +317,10 @@ async fn build_catalog_message(
             (true, "catalog")
         }
         Some(prev_d) => {
-            if prev_d == digest && prev_incomplete == !complete && compacted_active.is_empty() {
+            if prev_d == digest && prev_incomplete != complete && compacted_active.is_empty() {
                 return Ok(None);
             }
-            if entries.is_empty() && !prev_had_entries && prev_incomplete == !complete {
+            if entries.is_empty() && !prev_had_entries && prev_incomplete != complete {
                 return Ok(None);
             }
             let form = if entries.is_empty() && prev_had_entries {
