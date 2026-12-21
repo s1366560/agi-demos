@@ -391,6 +391,16 @@ impl SkillCatalog {
         count
     }
 
+    pub(crate) fn set_cloud_mode(&self, is_cloud: bool) {
+        if !is_cloud {
+            return;
+        }
+        if let Ok(mut roots) = self.roots.write() {
+            roots.retain(|r| !r.scope.starts_with("user"));
+        }
+        self.reload();
+    }
+
     pub(crate) fn page(&self, req: &PluginHttpRequest, revision: u32) -> PluginHttpResponse {
         let (Ok(skills), Ok(report)) = (self.skills.read(), self.scan.read()) else {
             return PluginHttpResponse::error(503, "skill index unavailable");
@@ -403,7 +413,14 @@ impl SkillCatalog {
             .filter(|s| !user_only || (s.summary.enabled && s.summary.invocation.user_invocable))
             .map(|s| &s.summary)
             .collect();
-        report.response(req, revision, items.into_iter())
+        let mut resp = report.response(req, revision, items.into_iter());
+        if resp.status == 200 {
+            if let Ok(encoded) = serde_json::to_string(&*report) {
+                resp.headers
+                    .insert("x-agistack-skills-scan".to_string(), encoded);
+            }
+        }
+        resp
     }
 
     pub fn list(&self) -> Vec<SkillSummary> {

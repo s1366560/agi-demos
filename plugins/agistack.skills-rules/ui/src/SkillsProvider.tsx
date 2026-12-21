@@ -33,17 +33,24 @@ const Context = createContext<{
   zh: boolean;
   text: typeof messages.en;
   issue?: Issue;
+  skillsRevision: number;
   report: (issue?: Issue) => void;
 } | null>(null);
 export const useSkillWorkspace = () => useContext(Context);
 export const useSkillRoutes = () => useSkillWorkspace()?.owner.sdk.routes ?? null;
+export const useSkillsRevision = () => useSkillWorkspace()?.skillsRevision ?? 0;
 
 export function useListSkills() {
   const routes = useSkillRoutes();
   return useCallback((sessionId: string | null, draft?: SessionWorkspaceBindingDto | null) => {
+    if (!sessionId && draft === null) {
+      return routes?.fetch<SkillSummaryDto[]>('/skills?workspace=none') ?? Promise.resolve([]);
+    }
     if (!sessionId && draft) {
       const folders = draft.folders.filter(f => !('mode' in f && f.mode));
-      if (!folders.length) return Promise.resolve([]);
+      if (!folders.length) {
+        return routes?.fetch<SkillSummaryDto[]>('/skills?workspace=none') ?? Promise.resolve([]);
+      }
       const query = new URLSearchParams({selection: JSON.stringify({...draft,folders})});
       return routes?.fetch<SkillSummaryDto[]>('/skills?' + query) ?? Promise.resolve([]);
     }
@@ -55,6 +62,7 @@ export function useListSkills() {
 export function SkillsProvider({ sdk, children }: ClientPluginProviderProps) {
   const { locale, workspaceGeneration: generation } = usePluginScope(sdk);
   const [failure, setFailure] = useState<{owner: Owner; issue: Issue}>();
+  const [skillsRevision, setSkillsRevision] = useState(0);
   const owner = useMemo<Owner>(() => ({ sdk, active: false, raised: false }), [sdk, generation]);
   const issue = failure?.owner === owner ? failure.issue : undefined;
   const zh = locale.startsWith('zh');
@@ -71,6 +79,19 @@ export function SkillsProvider({ sdk, children }: ClientPluginProviderProps) {
       return next ? {owner, issue: next} : undefined;
     });
   }, [owner, sdk, generation]);
+
+  // Subscribe to backend `skills.changed` events (watcher, toggles, edits, reloads)
+  // so `/` autocomplete and the Settings Skill Workbench refresh without restart.
+  useEffect(() => {
+    if (typeof sdk.events?.subscribe !== 'function') return undefined;
+    try {
+      return sdk.events.subscribe('skills.changed', () => {
+        setSkillsRevision((r) => r + 1);
+      });
+    } catch {
+      return undefined;
+    }
+  }, [sdk]);
 
   // Keep the warning available even when the MCP page is closed.
   useLayoutEffect(() => {
@@ -89,5 +110,5 @@ export function SkillsProvider({ sdk, children }: ClientPluginProviderProps) {
       } },
     });
   }, [sdk, owner, issue, text]);
-  return <Context.Provider value={{owner, zh, text, issue, report}}>{children}</Context.Provider>;
+  return <Context.Provider value={{owner, zh, text, issue, skillsRevision, report}}>{children}</Context.Provider>;
 }

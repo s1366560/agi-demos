@@ -28,7 +28,7 @@ import {
   UserAttachments,
 } from './MessagePrimitives';
 import { extractPartialField } from './partialJson';
-import { SkillContextRow, UserInvokedSkillChips } from './SkillTimelineViews';
+import { SkillContextRow, summarizeSkillProcessGroup, UserInvokedSkillChips } from './SkillTimelineViews';
 import { DisclosureRow, SpecializedToolRow } from './ToolViews';
 import { TurnReviewFocus, useReviewFocus, type ReviewTarget } from './reviewFocus';
 import { TurnErrorNotice } from './TurnErrorNotice';
@@ -343,14 +343,20 @@ function ProcessGroupRow({
     [group.tools],
   );
 
+  const skillSummary = useMemo(
+    () => (group.categories.length === 0 ? summarizeSkillProcessGroup(group.contexts, t) : null),
+    [group.categories.length, group.contexts, t],
+  );
+
   const rawTitle = useMemo(() => {
     if (skippedCount) return t('timeline.toolsWithSkipped', {count: skippedCount});
     if (group.categories.length > 0) {
       const joined = group.categories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
       return group.running ? t('timeline.process.running', { label: joined }) : joined;
     }
+    if (skillSummary && !group.running) return skillSummary.title;
     return group.running ? t('timeline.runningThinking') : t('timeline.thoughtLabel');
-  }, [group.categories, group.running, skippedCount, t]);
+  }, [group.categories, group.running, skillSummary, skippedCount, t]);
 
   const rawDetail = useMemo(() => {
     if (group.running && activeTool) {
@@ -366,7 +372,9 @@ function ProcessGroupRow({
   const stableTitle = useDebouncedValue(rawTitle, group.running ? 150 : 0);
   const stableDetail = useDebouncedValue(rawDetail, group.running ? 150 : 0);
   const leadIcon =
-    group.categories.length > 0 ? pickCategoryIcon(group.categories[0]) : <Brain size={14} />;
+    group.categories.length > 0
+      ? pickCategoryIcon(group.categories[0])
+      : (skillSummary?.icon ?? <Brain size={14} />);
 
   const renderEntries = (): React.ReactNode =>
     group.entries.map((entry) => {
@@ -393,7 +401,13 @@ function ProcessGroupRow({
       );
     });
 
-  if (flatUncapped) {
+  const skillOnlyGroup =
+    Boolean(skillSummary) &&
+    group.tools.length === 0 &&
+    group.reasoning.length === 0 &&
+    group.contexts.every((c) => c.producer === 'skill-catalog' || c.producer === 'skill-invocation');
+
+  if (flatUncapped || skillOnlyGroup) {
     return (
       <div className="process-group-flat" data-testid={`process-group-${group.id}`}>
         {renderEntries()}
@@ -478,7 +492,10 @@ function TimelineTurnViewImpl({
     .join('\n')
     .trim();
 
-  const categorySummary = turn.summaryCategories.map((c) => t(CATEGORY_KEY[c])).join(' · ');
+  const invokedTurnSkills = turn.userMessages.flatMap((u) => u.invokedSkills ?? []);
+  const categorySummary =
+    turn.summaryCategories.map((c) => t(CATEGORY_KEY[c])).join(' · ') ||
+    invokedTurnSkills.map((name) => `/${name}`).join(' · ');
   const formattedDuration = turn.durationMs !== null ? formatDuration(turn.durationMs) : null;
 
   const isItemFoldable = (item: TimelineBodyItem): boolean => {
