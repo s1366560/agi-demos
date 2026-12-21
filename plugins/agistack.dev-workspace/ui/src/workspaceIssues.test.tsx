@@ -134,7 +134,10 @@ it('follows a standalone terminal problem away from the page and removes the act
   </WorkspaceProvider>;
   const page = render(renderPage(true));
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private-data');
-  expect(current.size).toBe(1);
+  // The standalone terminal reports to WorkspaceHealth in a passive effect.
+  // Its parent publishes the notice in the following commit.
+  await waitFor(() => expect([...current.keys()]).toEqual(['terminal-page']));
+  expect(JSON.stringify(issue())).not.toContain('private-data');
   page.rerender(renderPage(false));
   const problem = issue();
   expect(problem).toMatchObject({sessionId:'A',suppressWhenVisible:true,viewId:'agistack.dev-workspace:terminal'});
