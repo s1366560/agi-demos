@@ -59,7 +59,10 @@ impl TerminalOutput {
 struct TerminalInstance {
     info: RwLock<TerminalSessionInfo>,
     output: Arc<TerminalOutput>,
+    #[cfg(unix)]
     writer: Arc<Mutex<std::fs::File>>,
+    #[cfg(not(unix))]
+    writer: Arc<Mutex<std::process::ChildStdin>>,
     #[cfg(unix)]
     master_fd: std::os::fd::RawFd,
     child: Arc<Mutex<std::process::Child>>,
@@ -196,10 +199,7 @@ impl TerminalManager {
     ) -> CoreResult<TerminalSessionInfo> {
         let roots = self.workspace_roots();
         let cwd = resolve_terminal_cwd(&roots, cwd_override)?;
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| Path::new(s).is_file())
-            .unwrap_or_else(|| "/bin/bash".to_string());
+        let shell = default_terminal_shell();
         let cols = cols.clamp(20, 400);
         let rows = rows.clamp(5, 160);
 
@@ -287,6 +287,28 @@ fn resolve_terminal_cwd(roots: &[PathBuf], override_dir: Option<&str>) -> CoreRe
 }
 
 #[cfg(unix)]
+fn default_terminal_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/bash".to_string())
+}
+
+#[cfg(not(unix))]
+fn default_terminal_shell() -> String {
+    std::env::var("COMSPEC")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| "cmd.exe".to_string())
+}
+
+fn is_agistack_env_key(key: &std::ffi::OsStr) -> bool {
+    key.to_string_lossy()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AGISTACK_"))
+}
+
+#[cfg(unix)]
 fn spawn_pty_instance(
     terminal_id: String,
     cwd: PathBuf,
@@ -340,10 +362,7 @@ fn spawn_pty_instance(
     // host-owned AGISTACK credentials (including the desktop IPC secret).
     cmd.current_dir(&cwd)
         .env_clear()
-        .envs(
-            std::env::vars_os()
-                .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"AGISTACK_")),
-        )
+        .envs(std::env::vars_os().filter(|(key, _)| !is_agistack_env_key(key)))
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave_in))
         .stdout(Stdio::from(slave_out))
@@ -362,25 +381,16 @@ fn spawn_pty_instance(
         .spawn()
         .map_err(|e| CoreError::Tool(format!("spawn shell '{shell}': {e}")))?;
 
-    let mut reader = master_file
+    let reader = master_file
         .try_clone()
         .map_err(|e| CoreError::Tool(format!("clone pty master reader: {e}")))?;
     let raw_master = master_file.as_raw_fd();
     let output = Arc::new(TerminalOutput::new());
-    let writer = Arc::clone(&output);
-    std::thread::Builder::new()
-        .name(format!("pty-read-{terminal_id}"))
-        .spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => writer.publish(&buf[..n]),
-                    Err(_) => break,
-                }
-            }
-        })
-        .map_err(|e| CoreError::Tool(format!("spawn pty reader thread: {e}")))?;
+    spawn_output_reader(
+        format!("pty-read-{terminal_id}"),
+        reader,
+        Arc::clone(&output),
+    )?;
 
     Ok(TerminalInstance {
         info: RwLock::new(TerminalSessionInfo {
@@ -397,6 +407,91 @@ fn spawn_pty_instance(
         master_fd: raw_master,
         child: Arc::new(Mutex::new(child)),
     })
+}
+
+#[cfg(not(unix))]
+fn spawn_pty_instance(
+    terminal_id: String,
+    cwd: PathBuf,
+    shell: String,
+    cols: u16,
+    rows: u16,
+) -> CoreResult<TerminalInstance> {
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(&shell);
+    // Preserve the user's shell environment without handing the child any
+    // host-owned AGISTACK credentials (including the desktop IPC secret).
+    cmd.current_dir(&cwd)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(key, _)| !is_agistack_env_key(key)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| CoreError::Tool(format!("spawn shell '{shell}': {e}")))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| CoreError::Tool("terminal child stdin unavailable".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CoreError::Tool("terminal child stdout unavailable".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| CoreError::Tool("terminal child stderr unavailable".into()))?;
+
+    let output = Arc::new(TerminalOutput::new());
+    spawn_output_reader(
+        format!("term-stdout-{terminal_id}"),
+        stdout,
+        Arc::clone(&output),
+    )?;
+    spawn_output_reader(
+        format!("term-stderr-{terminal_id}"),
+        stderr,
+        Arc::clone(&output),
+    )?;
+
+    Ok(TerminalInstance {
+        info: RwLock::new(TerminalSessionInfo {
+            terminal_id,
+            cwd: cwd.to_string_lossy().to_string(),
+            shell,
+            cols,
+            rows,
+            created_at_ms: Utc::now().timestamp_millis(),
+            alive: true,
+        }),
+        output,
+        writer: Arc::new(Mutex::new(stdin)),
+        child: Arc::new(Mutex::new(child)),
+    })
+}
+
+fn spawn_output_reader<R: Read + Send + 'static>(
+    thread_name: String,
+    mut reader: R,
+    output: Arc<TerminalOutput>,
+) -> CoreResult<()> {
+    std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => output.publish(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| CoreError::Tool(format!("spawn terminal reader thread: {e}")))
 }
 
 #[cfg(test)]
@@ -424,6 +519,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn env_key_scrub_matches_agistack_prefix_case_insensitively() {
+        assert!(is_agistack_env_key(std::ffi::OsStr::new(
+            "AGISTACK_IPC_SECRET"
+        )));
+        assert!(is_agistack_env_key(std::ffi::OsStr::new("agistack_token")));
+        assert!(!is_agistack_env_key(std::ffi::OsStr::new("PATH")));
+        assert!(!is_agistack_env_key(std::ffi::OsStr::new("AGISTACK")));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn unix_pty_spawns_runs_command_and_closes_cleanly() {
         let dir = std::env::temp_dir();
