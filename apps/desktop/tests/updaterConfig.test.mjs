@@ -15,7 +15,7 @@ function makeTempDir(t, prefix) {
 }
 
 test('exports canonical updater constants', () => {
-  assert.equal(updaterConfig.DEFAULT_UPDATE_RELEASE_REPO, 's1366560/agi-demos-releases');
+  assert.equal(updaterConfig.DEFAULT_UPDATE_RELEASE_REPO, 's1366560/agi-stack-releases');
   assert.equal(updaterConfig.UPDATE_PREFERENCES_FILE, 'update-preferences.json');
   assert.equal(updaterConfig.BUILD_META_FILE, 'build-meta.json');
 });
@@ -286,7 +286,7 @@ test('detectUpdateCapability handles unpackaged mode, test feed override, and ex
   const resDir = makeTempDir(t, 'agistack-cap-base-');
   fs.writeFileSync(
     path.join(resDir, updaterConfig.BUILD_META_FILE),
-    JSON.stringify({ osSigned: true, releaseRepo: 's1366560/agi-demos-releases', channel: 'latest' }),
+    JSON.stringify({ osSigned: true, releaseRepo: 's1366560/agi-stack-releases', channel: 'latest' }),
     'utf8',
   );
 
@@ -442,7 +442,7 @@ test('detectUpdateCapability evaluates win32, linux, and darwin packaged rules',
 
   fs.writeFileSync(
     path.join(macRes, updaterConfig.BUILD_META_FILE),
-    JSON.stringify({ osSigned: false, releaseRepo: 's1366560/agi-demos-releases', channel: 'latest' }),
+    JSON.stringify({ osSigned: false, releaseRepo: 's1366560/agi-stack-releases', channel: 'latest' }),
     'utf8',
   );
   assert.equal(
@@ -459,7 +459,7 @@ test('detectUpdateCapability evaluates win32, linux, and darwin packaged rules',
 
   fs.writeFileSync(
     path.join(macRes, updaterConfig.BUILD_META_FILE),
-    JSON.stringify({ osSigned: true, releaseRepo: 's1366560/agi-demos-releases', channel: 'latest' }),
+    JSON.stringify({ osSigned: true, releaseRepo: 's1366560/agi-stack-releases', channel: 'latest' }),
     'utf8',
   );
   assert.equal(
@@ -607,34 +607,34 @@ test('loadUpdatePreferences and saveUpdatePreferences default, round-trip, and s
 
 test('buildReleaseTagUrl normalizes v-prefix and rejects invalid repo slugs or versions', () => {
   assert.equal(
-    updaterConfig.buildReleaseTagUrl('s1366560/agi-demos-releases', '0.3.0'),
-    'https://github.com/s1366560/agi-demos-releases/releases/tag/v0.3.0',
+    updaterConfig.buildReleaseTagUrl('s1366560/agi-stack-releases', '0.3.0'),
+    'https://github.com/s1366560/agi-stack-releases/releases/tag/v0.3.0',
   );
   assert.equal(
-    updaterConfig.buildReleaseTagUrl('s1366560/agi-demos-releases', 'v0.3.0'),
-    'https://github.com/s1366560/agi-demos-releases/releases/tag/v0.3.0',
+    updaterConfig.buildReleaseTagUrl('s1366560/agi-stack-releases', 'v0.3.0'),
+    'https://github.com/s1366560/agi-stack-releases/releases/tag/v0.3.0',
   );
   assert.equal(
-    updaterConfig.buildReleaseTagUrl('s1366560/agi-demos-releases', '0.3.0-beta.2'),
-    'https://github.com/s1366560/agi-demos-releases/releases/tag/v0.3.0-beta.2',
+    updaterConfig.buildReleaseTagUrl('s1366560/agi-stack-releases', '0.3.0-beta.2'),
+    'https://github.com/s1366560/agi-stack-releases/releases/tag/v0.3.0-beta.2',
   );
   assert.equal(
-    updaterConfig.buildReleaseTagUrl('s1366560/agi-demos-releases', 'v0.3.0-beta.2'),
-    'https://github.com/s1366560/agi-demos-releases/releases/tag/v0.3.0-beta.2',
+    updaterConfig.buildReleaseTagUrl('s1366560/agi-stack-releases', 'v0.3.0-beta.2'),
+    'https://github.com/s1366560/agi-stack-releases/releases/tag/v0.3.0-beta.2',
   );
 
   for (const badRepo of [
     '',
-    'agi-demos-releases',
+    'agi-stack-releases',
     'a/b/c',
     's1366560/agi demos',
-    ' s1366560/agi-demos-releases',
+    ' s1366560/agi-stack-releases',
     '../evil',
     's1366560/..',
     's1366560/agi..demos',
-    '/agi-demos-releases',
+    '/agi-stack-releases',
     's1366560/',
-    'https://github.com/s1366560/agi-demos-releases',
+    'https://github.com/s1366560/agi-stack-releases',
   ]) {
     assert.throws(
       () => updaterConfig.buildReleaseTagUrl(badRepo, '0.3.0'),
@@ -655,7 +655,7 @@ test('buildReleaseTagUrl normalizes v-prefix and rejects invalid repo slugs or v
     'latest',
   ]) {
     assert.throws(
-      () => updaterConfig.buildReleaseTagUrl('s1366560/agi-demos-releases', badVersion),
+      () => updaterConfig.buildReleaseTagUrl('s1366560/agi-stack-releases', badVersion),
       /version/i,
       `must reject invalid version: ${JSON.stringify(badVersion)}`,
     );

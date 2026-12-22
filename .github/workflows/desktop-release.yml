@@ -78,7 +78,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.release_version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || 's1366560/agi-demos-releases' }}
+          RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || 's1366560/agi-stack-releases' }}
           REQUIRE_OS_SIGNING: ${{ vars.DESKTOP_REQUIRE_OS_SIGNING == 'true' }}
           DESKTOP_UPDATE_SIGNING_KEY_B64: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_B64 }}
           APPLE_CERT_B64: ${{ secrets.APPLE_CERT_B64 }}

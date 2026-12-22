@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -82,7 +83,7 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   const pub = config.publish[0];
   assert.equal(pub.provider, 'github');
   assert.equal(pub.owner, 's1366560');
-  assert.equal(pub.repo, 'agi-demos-releases');
+  assert.equal(pub.repo, 'agi-stack-releases');
   assert.equal(pub.vPrefixedTagName, true);
   assert.equal(pub.releaseType, 'release');
 
@@ -141,13 +142,30 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   }
 });
 
-test('apps/desktop/update-trusted-keys.json parses as an empty plain JSON object', () => {
+test('apps/desktop/update-trusted-keys.json contains valid bootstrapped Ed25519 trust store entries', () => {
   const keysPath = path.join(desktopDir, 'update-trusted-keys.json');
   assert.ok(fs.existsSync(keysPath), 'apps/desktop/update-trusted-keys.json must exist');
   const parsed = JSON.parse(fs.readFileSync(keysPath, 'utf8'));
   assert.equal(typeof parsed, 'object');
   assert.ok(parsed !== null && !Array.isArray(parsed));
-  assert.deepEqual(parsed, {});
+  const entries = Object.entries(parsed);
+  assert.ok(entries.length >= 1, 'update-trusted-keys.json must contain at least one trusted release key');
+  for (const [keyId, entry] of entries) {
+    assert.match(keyId, /^[0-9a-f]{32}$/, `invalid key_id: ${keyId}`);
+    assert.equal(typeof entry, 'object');
+    assert.ok(entry !== null && !Array.isArray(entry));
+    assert.ok(
+      Object.keys(entry).every((k) => k === 'public_key_ed25519' || k === 'label'),
+      `unexpected keys in trust-store entry ${keyId}`,
+    );
+    assert.equal(typeof entry.public_key_ed25519, 'string');
+    if (entry.label !== undefined) assert.equal(typeof entry.label, 'string');
+    const rawPub = Buffer.from(entry.public_key_ed25519, 'base64');
+    assert.equal(rawPub.byteLength, 32, `public_key_ed25519 for ${keyId} must be 32 raw bytes`);
+    assert.equal(rawPub.toString('base64'), entry.public_key_ed25519, `public_key_ed25519 for ${keyId} must be canonical base64`);
+    const derivedKeyId = crypto.createHash('sha256').update(rawPub).digest('hex').slice(0, 32);
+    assert.equal(derivedKeyId, keyId, `key_id ${keyId} must match sha256(rawPub)[0..32]`);
+  }
 });
 
 test('apps/desktop/build/entitlements.mac.plist includes required macOS hardened runtime entitlements', () => {

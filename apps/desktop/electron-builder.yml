@@ -32,7 +32,7 @@ toolsets:
 publish:
   - provider: github
     owner: s1366560
-    repo: agi-demos-releases
+    repo: agi-stack-releases
     vPrefixedTagName: true
     releaseType: release
 

@@ -134,7 +134,7 @@ function buildSyntheticReleaseDir(t, version = '0.3.0') {
 }
 
 test('exports canonical release repo and unified 5 manifest filenames', () => {
-  assert.equal(DEFAULT_RELEASE_REPO, 's1366560/agi-demos-releases');
+  assert.equal(DEFAULT_RELEASE_REPO, 's1366560/agi-stack-releases');
   assert.deepEqual([...UNIFIED_MANIFEST_NAMES], [
     'latest-mac.yml',
     'latest.yml',
@@ -459,7 +459,7 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   assert.equal(passRes.channel, 'stable');
   assert.equal(passRes.osSigned, true);
   assert.equal(passRes.releaseOwner, 's1366560');
-  assert.equal(passRes.releaseRepoName, 'agi-demos-releases');
+  assert.equal(passRes.releaseRepoName, 'agi-stack-releases');
   assert.deepEqual(passRes.errors, []);
 
   // Infers beta channel for prerelease semver.

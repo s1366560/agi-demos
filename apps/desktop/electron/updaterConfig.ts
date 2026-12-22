@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { isProtectedWorkspaceRoot, isSafeExternalUrl } from './securityGuards';
 
-export const DEFAULT_UPDATE_RELEASE_REPO = 's1366560/agi-demos-releases';
+export const DEFAULT_UPDATE_RELEASE_REPO = 's1366560/agi-stack-releases';
 export const UPDATE_PREFERENCES_FILE = 'update-preferences.json';
 export const BUILD_META_FILE = 'build-meta.json';
 

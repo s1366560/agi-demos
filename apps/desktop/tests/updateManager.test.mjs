@@ -588,7 +588,7 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
   // open-release rejects non-HTTPS, off-repo, off-host, and path-traversal URLs.
   for (const badUrl of [
     `http://github.com/${DEFAULT_UPDATE_RELEASE_REPO}/releases/tag/v1.0.0`,
-    'https://evil.example/s1366560/agi-demos-releases/releases/tag/v1.0.0',
+    'https://evil.example/s1366560/agi-stack-releases/releases/tag/v1.0.0',
     'https://github.com/other/repo/releases/tag/v1.0.0',
     `https://github.com/${DEFAULT_UPDATE_RELEASE_REPO}/releases/%2e%2e/issues`,
     'file:///etc/passwd',

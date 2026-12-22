@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const updateSig = require('../dist/updateSignature.js');
 
 const ED25519_SPKI_PREFIX_LEN = 12;
-const HTTPS_MANIFEST_URL = 'https://github.com/s1366560/agi-demos-releases/releases/download/v0.3.0/latest-mac.yml';
+const HTTPS_MANIFEST_URL = 'https://github.com/s1366560/agi-stack-releases/releases/download/v0.3.0/latest-mac.yml';
 const HTTPS_SIG_URL = `${HTTPS_MANIFEST_URL}.sig`;
 
 function makeTempDir(t, prefix) {
@@ -321,20 +321,20 @@ test('assertManifestMatchesUpdateInfo enforces version, file binding, and platfo
 
 test('resolveManifestUrls builds default GitHub release URLs and feedBaseUrlOverride URLs', () => {
   assert.deepEqual(
-    updateSig.resolveManifestUrls({ releaseRepo: 's1366560/agi-demos-releases', version: '0.3.0', platform: 'win32', arch: 'arm64' }),
+    updateSig.resolveManifestUrls({ releaseRepo: 's1366560/agi-stack-releases', version: '0.3.0', platform: 'win32', arch: 'arm64' }),
     {
       manifestFileName: 'latest-arm64.yml',
-      manifestUrl: 'https://github.com/s1366560/agi-demos-releases/releases/download/v0.3.0/latest-arm64.yml',
-      sigUrl: 'https://github.com/s1366560/agi-demos-releases/releases/download/v0.3.0/latest-arm64.yml.sig',
+      manifestUrl: 'https://github.com/s1366560/agi-stack-releases/releases/download/v0.3.0/latest-arm64.yml',
+      sigUrl: 'https://github.com/s1366560/agi-stack-releases/releases/download/v0.3.0/latest-arm64.yml.sig',
     },
   );
   assert.equal(
-    updateSig.resolveManifestUrls({ releaseRepo: 's1366560/agi-demos-releases', version: 'v0.3.0', platform: 'darwin', arch: 'arm64' }).manifestUrl,
+    updateSig.resolveManifestUrls({ releaseRepo: 's1366560/agi-stack-releases', version: 'v0.3.0', platform: 'darwin', arch: 'arm64' }).manifestUrl,
     HTTPS_MANIFEST_URL,
   );
   assert.deepEqual(
     updateSig.resolveManifestUrls({
-      releaseRepo: 's1366560/agi-demos-releases',
+      releaseRepo: 's1366560/agi-stack-releases',
       version: '0.3.0',
       platform: 'linux',
       arch: 'x64',
@@ -347,7 +347,7 @@ test('resolveManifestUrls builds default GitHub release URLs and feedBaseUrlOver
     },
   );
   const nested = updateSig.resolveManifestUrls({
-    releaseRepo: 's1366560/agi-demos-releases',
+    releaseRepo: 's1366560/agi-stack-releases',
     version: '0.3.0',
     platform: 'linux',
     arch: 'arm64',
@@ -376,13 +376,16 @@ test('verifyRemoteUpdateManifest rejects downgrade, equal versions, and empty tr
       (err) => assertVerificationError(err, 'verification_failed'),
     );
   }
-  const bootstrapKeys = updateSig.loadTrustedUpdateKeys(path.resolve(path.dirname(new URL(import.meta.url).pathname), '../update-trusted-keys.json'));
-  assert.deepEqual(bootstrapKeys, {});
   await assert.rejects(
-    () => updateSig.verifyRemoteUpdateManifest(remoteOpts(signer, { trustedKeys: bootstrapKeys, fetchFn })),
+    () => updateSig.verifyRemoteUpdateManifest(remoteOpts(signer, { trustedKeys: {}, fetchFn })),
     (err) => assertVerificationError(err, 'verification_failed'),
   );
   assert.equal(fetchCalls, 0);
+
+  const repoTrustedKeys = updateSig.loadTrustedUpdateKeys(
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../update-trusted-keys.json'),
+  );
+  assert.ok(Object.keys(repoTrustedKeys).length >= 1, 'bootstrapped update-trusted-keys.json must contain at least one trusted Ed25519 key');
 });
 
 test('verifyRemoteUpdateManifest enforces HTTPS transport, loopback opt-in, and redirect downgrade blocking', async () => {
@@ -524,7 +527,7 @@ test('verifyRemoteUpdateManifest verifies signed manifest end-to-end against a r
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const urls = updateSig.resolveManifestUrls({
-    releaseRepo: 's1366560/agi-demos-releases',
+    releaseRepo: 's1366560/agi-stack-releases',
     version: '0.3.0',
     platform: 'darwin',
     arch: 'arm64',

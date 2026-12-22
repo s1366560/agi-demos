@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const DEFAULT_RELEASE_REPO = 's1366560/agi-demos-releases';
+export const DEFAULT_RELEASE_REPO = 's1366560/agi-stack-releases';
 export const UNIFIED_MANIFEST_NAMES = Object.freeze(['latest-mac.yml', 'latest.yml', 'latest-arm64.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']);
 
 const MAX_MANIFEST_BYTES = 1_048_576, MAX_SIGNATURE_BYTES = 16_384;

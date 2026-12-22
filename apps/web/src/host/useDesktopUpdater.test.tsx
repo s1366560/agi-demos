@@ -25,7 +25,7 @@ function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateSt
       autoDownload: true,
     },
     osSigned: true,
-    releaseRepo: 's1366560/agi-demos-releases',
+    releaseRepo: 's1366560/agi-stack-releases',
     ...overrides,
   };
 }
@@ -187,7 +187,7 @@ describe('useDesktopUpdater', () => {
           phase: 'available',
           availableVersion: '0.3.0',
           capability: 'notify-only',
-          releaseUrl: 'https://github.com/s1366560/agi-demos-releases/releases/tag/v0.3.0',
+          releaseUrl: 'https://github.com/s1366560/agi-stack-releases/releases/tag/v0.3.0',
         }),
       );
     });
