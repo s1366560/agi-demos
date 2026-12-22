@@ -6,6 +6,7 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  powerMonitor,
   session,
   shell,
 } from 'electron';
@@ -41,6 +42,9 @@ import {
   validateOpenInAppPath,
   validateRevealPath,
 } from './securityGuards';
+import { resolvePackagedInitialWorkspace } from './updaterConfig';
+import { bindDesktopUpdateIpc } from './updateIpc';
+import { DesktopUpdateManager } from './updateManager';
 
 interface DesktopInfo {
   platform: NodeJS.Platform;
@@ -60,6 +64,8 @@ let activeTrustedOrigins = new Set<string>();
 let activeSafeMode = false;
 let cachedHostEnv: NodeJS.ProcessEnv | null = null;
 let appQuitting = false;
+let updateManager: DesktopUpdateManager | null = null;
+let updateIpc: ReturnType<typeof bindDesktopUpdateIpc> | null = null;
 
 const hostLogBuffer = new BoundedLogBuffer(DEFAULT_LOG_BUFFER_LINES);
 const hostManager = new DesktopHostProcessManager({
@@ -91,7 +97,9 @@ function resolveDataDir(): string {
 }
 
 function resolveInitialWorkspace(): string {
-  return process.env.AGISTACK_WORKSPACE || process.cwd();
+  return resolvePackagedInitialWorkspace({
+    env: process.env, isPackaged: app.isPackaged, cwd: process.cwd(), homeDir: app.getPath('home'),
+  });
 }
 
 // Each request is authorized by a fresh snapshot. Folder choices and previously
@@ -406,6 +414,15 @@ function installAppMenu(locale = 'en'): void {
             }
           },
         },
+        {
+          label: isZh ? '检查更新...' : 'Check for Updates...',
+          click: () => {
+            void updateManager?.checkForUpdates('manual');
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('desktop:menu-command', 'open-update-settings');
+            }
+          },
+        },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -610,6 +627,30 @@ ipcMain.handle('desktop:open-external', async (event, rawUrl: unknown) => {
   return true;
 });
 
+function disposeUpdater(): void { updateManager?.dispose(); updateIpc?.dispose(); }
+
+function initUpdater(): void {
+  if (updateManager) return;
+  const feedOverride = app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_FEED_URL;
+  updateManager = new DesktopUpdateManager({
+    currentVersion: app.getVersion(), platform: process.platform, arch: process.arch,
+    isPackaged: app.isPackaged, execPath: process.execPath, resourcesPath: process.resourcesPath ?? '',
+    dataDir: resolveDataDir(), env: process.env, argv: process.argv, logBuffer: hostLogBuffer,
+    stopHost, restartHost: () => startAndConnectHost({ disableExternalPlugins: activeSafeMode }),
+    beginUpdateQuit: () => { appQuitting = true; }, endUpdateQuit: () => { appQuitting = false; },
+    openExternal: (url) => shell.openExternal(url), feedBaseUrlOverride: feedOverride,
+    allowLoopbackHttp: !app.isPackaged && Boolean(feedOverride),
+    trustedKeysPath: app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_TRUSTED_KEYS,
+    onStateChange: (state) => updateIpc?.broadcastState(state),
+  });
+  updateIpc = bindDesktopUpdateIpc({
+    ipcMain, assertTrustedSender, manager: updateManager,
+    getWebContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+  });
+  powerMonitor.on('shutdown', () => updateManager?.notifyOsShutdown());
+  updateManager.start();
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -625,6 +666,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     const initialSafeMode = process.argv.includes(SAFE_MODE_HOST_FLAG);
+    initUpdater();
 
     app.on('activate', () => {
       if (mainWindow) {
@@ -659,13 +701,15 @@ if (!gotSingleInstanceLock) {
 installProcessSignalHandlers(
   async () => {
     appQuitting = true;
+    disposeUpdater();
     await stopHost();
   },
   (code) => app.exit(code),
 );
 
 app.on('before-quit', (event) => {
-  if (appQuitting) return;
+  if (appQuitting || updateManager?.isInstalling) return;
+  disposeUpdater();
   if (
     hostManager.isAlive() ||
     hostManager.hasPendingStop ||
@@ -679,6 +723,8 @@ app.on('before-quit', (event) => {
     });
   }
 });
+
+app.on('will-quit', disposeUpdater);
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
