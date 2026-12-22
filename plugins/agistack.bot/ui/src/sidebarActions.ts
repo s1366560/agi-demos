@@ -5,11 +5,11 @@ import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinit
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 
-const MODAL_DIALOG_SELECTOR = '[role="dialog"],[aria-modal="true"],dialog[open]';
+const MODAL_DIALOG_SELECTOR = '[role="dialog"],[aria-modal="true"],dialog[open]:not(.standalone-view)';
 
 export function hasActiveModal(target: EventTarget | null): boolean {
   if (target instanceof Element && target.closest(MODAL_DIALOG_SELECTOR)) return true;
-  return typeof document !== 'undefined' && Boolean(document.querySelector('[aria-modal="true"],dialog[open]'));
+  return typeof document !== 'undefined' && Boolean(document.querySelector('[aria-modal="true"],dialog[open]:not(.standalone-view)'));
 }
 
 export async function executeSidebarContextAction(params: {

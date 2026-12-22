@@ -91,7 +91,7 @@ test('Electron retains the Bot draft and running call while new submissions swit
     const composer=page.locator('.bot-composer textarea');
     const open=async upgraded=>{
       await page.getByTestId('open-bot-workspace').click();
-      await workspace.locator('.bot-top').getByText('Desktop review',{exact:true}).first().waitFor();
+      await workspace.locator('.bt-island').getByText('Desktop review',{exact:true}).first().waitFor();
       assert.equal(await workspace.getAttribute('data-upgraded'),upgraded?'yes':null);
     };
     const send=async current=>{

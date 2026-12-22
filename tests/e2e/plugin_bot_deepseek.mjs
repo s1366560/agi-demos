@@ -128,7 +128,7 @@ test('DeepSeek Flash selects the right project, verifies the write and delegates
     await page.reload();
     await page.getByTestId('open-bot-workspace').click();
     const app = page.locator('.bot-app'),
-      rail = app.locator('.bot-rail');
+      rail = app.locator('.bt-sidebar');
     const button = (scope, name) => scope.getByRole('button', { name, exact: true }).first();
     const composer = app.locator('.bot-composer textarea');
     const snapshot = () => page.evaluate(async (path) => (await fetch(path)).json(), api + '/snapshot');
@@ -194,7 +194,8 @@ test('DeepSeek Flash selects the right project, verifies the write and delegates
       }
       throw Error('Timeout ' + label);
     }
-    await button(rail, '新建 Bot').click();
+    await button(rail, '新建 Bot、群组或分组').click();
+    await rail.getByRole('menuitem', { name: '新建 Bot', exact: true }).click();
     const modal = app.getByRole('dialog', { name: '新建 Bot' });
     await modal.getByLabel('名称', { exact: true }).fill(name);
     assert.ok(await modal.getByRole('checkbox', { name: '自主执行' }).isChecked());
@@ -243,11 +244,13 @@ test('DeepSeek Flash selects the right project, verifies the write and delegates
       [],
     );
     await button(rail, '任务中心').click();
-    await app.locator('.bot-center').waitFor();
+    const inbox = app.locator('.bt-inbox');
+    await inbox.waitFor();
+    await inbox.locator('.bt-segmented button', { hasText: '全部任务' }).click();
     await sleep(700);
     await screen('center');
     console.log('Verified receipt from the second Bot and aggregated 14% result');
-    await app.locator('.bot-center').getByText(/请把这项任务委派给机器人/).first().waitFor();
+    await inbox.getByText(/请把这项任务委派给机器人/).first().waitFor();
   } catch (error) {
     await screen('issue').catch(() => {});
     throw new Error((error.stack || String(error)).replaceAll(key, '[removed]').slice(0, 1000));

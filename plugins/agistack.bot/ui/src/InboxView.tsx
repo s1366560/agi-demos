@@ -44,9 +44,9 @@ export interface InboxViewProps {
 
 const SETTLE_COLLAPSE_MS = 580;
 const INBOX_ESCAPE_PRIORITY = 5;
-const MODAL_SELECTOR = '[aria-modal="true"],dialog[open],[role="alertdialog"]';
+const MODAL_SELECTOR = '[aria-modal="true"],dialog[open]:not(.standalone-view),[role="alertdialog"]';
 const INTERACTIVE_OVERLAY_SELECTOR =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="slider"],[aria-modal="true"],dialog[open]';
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="slider"],[aria-modal="true"],dialog[open]:not(.standalone-view)';
 
 const GROUP_ORDER: ReadonlyArray<{ key: BotInboxGroup; titleKey: BotMessageKey }> = [
   { key: 'decide', titleKey: 'bot.inbox.groupDecide' },
@@ -67,7 +67,7 @@ function hasBlockingModal(target?: EventTarget | null): boolean {
   const active = document.activeElement;
   return (
     active instanceof Element &&
-    Boolean(active.closest('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open]'))
+    Boolean(active.closest('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open]:not(.standalone-view)'))
   );
 }
 

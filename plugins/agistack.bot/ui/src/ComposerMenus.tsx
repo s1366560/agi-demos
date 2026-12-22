@@ -45,7 +45,7 @@ const MENTION_PREFIX_DELIM_RE = /[\s，。!?！？、,]$/;
 function hasActiveModalDialog(): boolean {
   return (
     typeof document !== 'undefined' &&
-    Boolean(document.querySelector('[aria-modal="true"],dialog[open]'))
+    Boolean(document.querySelector('[aria-modal="true"],dialog[open]:not(.standalone-view)'))
   );
 }
 

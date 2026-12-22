@@ -193,7 +193,7 @@ export function PopoverMenu({
 
 function isTopmostModal(dialogEl: HTMLElement | null): boolean {
   if (typeof document === 'undefined' || !dialogEl) return true;
-  if (document.querySelector('dialog[open]')) return false;
+  if (document.querySelector('dialog[open]:not(.standalone-view)')) return false;
   for (const modal of document.querySelectorAll<HTMLElement>('[aria-modal="true"]')) {
     if (modal === dialogEl) continue;
     if (dialogEl.contains(modal)) return false;
