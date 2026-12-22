@@ -356,6 +356,7 @@ describe('Canonical UI carriers', () => {
       const dialog = screen.getByRole('dialog', { name: 'Standalone Modal' });
       const mask = dialog.closest('.bt-dialog-mask');
       expect(mask?.parentElement).toBe(standalone);
+      expect(mask?.getAttribute('data-plugin')).toBe('agistack.bot');
       expect(mask?.parentElement).not.toBe(document.body);
 
       // Tab trap, Escape, and backdrop click all work inside dialog.standalone-view[open].
@@ -371,6 +372,20 @@ describe('Canonical UI carriers', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
       dispatchKey(dialog, 'Escape');
       expect(onClose).toHaveBeenCalledTimes(2);
+
+      // When HostCanvasRenderer wraps the plugin in [data-plugin="agistack.bot"],
+      // Dialog portals directly inside that @scope root.
+      const pluginRoot = document.createElement('div');
+      pluginRoot.setAttribute('data-plugin', 'agistack.bot');
+      standalone.appendChild(pluginRoot);
+      rerender(
+        <Dialog open onClose={onClose} title="Scoped Standalone Modal">
+          <button type="button">First</button>
+        </Dialog>,
+      );
+      expect(
+        screen.getByRole('dialog', { name: 'Scoped Standalone Modal' }).closest('.bt-dialog-mask')?.parentElement,
+      ).toBe(pluginRoot);
 
       // Removing standalone-view falls back cleanly to document.body.
       standalone.remove();

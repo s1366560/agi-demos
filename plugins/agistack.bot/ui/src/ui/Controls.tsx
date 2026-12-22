@@ -204,7 +204,11 @@ function isTopmostModal(dialogEl: HTMLElement | null): boolean {
 
 function resolveDialogPortalTarget(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
-  return document.querySelector<HTMLElement>('dialog.standalone-view[open]') ?? document.body;
+  return (
+    document.querySelector<HTMLElement>('dialog.standalone-view[open] [data-plugin="agistack.bot"]:not(.bt-dialog-mask)') ??
+    document.querySelector<HTMLElement>('dialog.standalone-view[open]') ??
+    document.body
+  );
 }
 
 export interface DialogProps {
@@ -256,7 +260,7 @@ export function Dialog({
 
   if (!open) return null;
   const modal = (
-    <div className="bt-dialog-mask" onMouseDown={(e) => { e.stopPropagation(); if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}>
+    <div className="bt-dialog-mask" data-plugin="agistack.bot" onMouseDown={(e) => { e.stopPropagation(); if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}>
       <div
         ref={dialogRef} role="dialog" aria-modal="true"
         aria-label={title ? undefined : label} aria-labelledby={title ? titleId : undefined}

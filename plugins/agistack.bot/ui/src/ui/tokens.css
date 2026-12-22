@@ -1,6 +1,6 @@
 /* Canonical Bot UI tokens, radii, motion, Avatar, and Controls styles.
  * All color values derive strictly from host tokens + color-mix(). */
-:root {
+:scope, .bot-app, :root {
   --bt-main: var(--bg-canvas);
   --bt-sidebar: var(--bg-sidebar);
   --bt-surface: var(--bg-surface);
@@ -255,6 +255,6 @@ button.bt-search-clear {
 button.bt-search-clear:hover { background: var(--bt-hover); color: var(--bt-ink); }
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --bt-dur-fast: 0ms; --bt-dur-shape: 0ms; --bt-dur-slide: 0ms; --bt-dur-pop: 0ms; }
+  :scope, .bot-app, :root { --bt-dur-fast: 0ms; --bt-dur-shape: 0ms; --bt-dur-slide: 0ms; --bt-dur-pop: 0ms; }
   .bt-avatar-badge[data-badge='working'] { animation: none; }
 }
