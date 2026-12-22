@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Keep native form submissions disabled on the Vite development server too. -->
+    <meta http-equiv="Content-Security-Policy" content="form-action 'none'" />
+    <meta name="agistack-plugin-frame" content="1" />
+    <title>Plugin</title>
+    <style>
+      html, body, #root { height: 100%; width: 100%; margin: 0; overflow: auto; }
+      #root { display: flex; flex-direction: column; }
+      #root.inline { display: inline-flex; width: max-content; flex-direction: row; overflow: hidden; }
+    </style>
+  </head>
+  <body><div id="root"></div><script type="module" src="/src/host/frame/guest.tsx"></script></body>
+</html>

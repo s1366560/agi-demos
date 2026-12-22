@@ -92,7 +92,7 @@ export function ComputerUseSettingsPanel({ sdk, reportIssue, registerCloseGuard 
       title:kind === 'read'
         ? zh ? '未能读取电脑操作权限。' : 'Could not load computer use permissions.'
         : zh ? '尚未确认电脑操作权限更改。' : 'Computer use permission change unconfirmed.',
-      action:{label:zh ? '核对权限' : 'Check permissions', run:() => sdk.ui.navigate(viewId)},
+      action:{ id: 'open_record', label:zh ? '核对权限' : 'Check permissions', run:() => sdk.ui.navigate(viewId)},
     });
   }, [reportIssue,sdk,zh]);
   const helperSupportsInput = sysPerms?.helper_available && sysPerms.supports_system_input === true;

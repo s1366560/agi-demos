@@ -9,10 +9,10 @@ import { useAgentPorts } from './ports';
 
 export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React.JSX.Element {
   const agentRuntime = useAgentRuntime();
-  const workspace = useAgentPorts().workspace;
+  const {workspace,media} = useAgentPorts();
   const error = useI18n().t('timeline.downloadFailed');
-  const source = useMemo(() => sdk.routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt'
-    ? protectedAttachments(sdk,error) : (id:string)=>sdk.routes.url('/attachments/'+encodeURIComponent(id)),[sdk,error]);
+  const source = useMemo(() => media || (sdk.routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt')
+    ? protectedAttachments(sdk,error,media) : (id:string)=>sdk.routes.url('/attachments/'+encodeURIComponent(id)),[sdk,error,media]);
   return <AttachmentUrlProvider value={source}>
     <ChatWorkbench
       sdk={sdk}

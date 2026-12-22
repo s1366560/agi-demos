@@ -3,4 +3,4 @@
 /**
  * Exact signed release and the required capabilities absent from the installed grants.
  */
-export type PluginUpdateReviewDto = { plugin_id: string, current_version: string, target_version: string, previous_signer_key_id: string, signer_key_id: string, expected_sha256: string, missing_permissions: Array<string>, review_token: string, };
+export type PluginUpdateReviewDto = { plugin_id: string, current_version: string, target_version: string, previous_signer_key_id: string, signer_key_id: string, expected_sha256: string, missing_permissions: Array<string>, permissions_optional?: Array<string>, notification_granted?: boolean, allow_notifications?: boolean, review_token: string, };

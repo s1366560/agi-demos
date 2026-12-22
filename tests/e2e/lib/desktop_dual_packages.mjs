@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { REPO_ROOT } from './env.mjs';
@@ -33,6 +33,22 @@ export async function buildDesktopWeb(stage) {
         if (id === fixture) return readFileSync(new URL('./desktop_dual_surface.jsx', import.meta.url), 'utf8');
       },
       transform(source, id) {
+        // CDP can discard streamed bodies before response.body() is called.
+        // Hash a clone in the test renderer before the loader consumes it.
+        // Never issue a second request or derive this from package metadata.
+        if (id === join(root,'src/host/frame/resources.ts')) {
+          const read = 'const reader = response.body.getReader();';
+          assert.ok(source.includes(read));
+          return source.replace(read, `
+            if (kind === 'module' && url.endsWith('/ui/client.mjs')) {
+              const digests = window.__testClientDigests ??= new Map();
+              const digest = response.clone().arrayBuffer().then(bytes=>crypto.subtle.digest('SHA-256',bytes))
+                .then(result=>Array.from(new Uint8Array(result),b=>b.toString(16).padStart(2,'0')).join(''))
+                .catch(()=>null);
+              digests.set(new URL(url).pathname,digest);
+            }
+            ${read}`);
+        }
         if (id !== shell) return;
         const anchor = '</SlotSessionProvider></PluginSurface></PackageBindings>';
         assert.ok(source.includes(anchor));
@@ -78,5 +94,8 @@ export function signedPair(kit, name) {
   const archives = variant.build ? variant.build(kit) : release(kit, name, variant.edits);
   const [a, b] = archives.map(file => describe(kit, 'agistack.' + name, file));
   distinct(a, b);
+  // The pair is now signed. Release this fixture's private Cargo output
+  // before compiling the next pair, while keeping both packages for replay.
+  if (!variant.build) rmSync(join(kit.stage,'release-'+name,'backend','target'),{recursive:true,force:true});
   return { a, b, variant };
 }

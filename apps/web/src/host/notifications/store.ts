@@ -1,4 +1,6 @@
+import { PublicationPolicy } from './publication';
 import { localeRuntime } from '@/i18n/localeRuntime';
+import { isNoticeId, parsePluginNotice } from './noticeSchema';
 import { displayText } from './displayText';
 import type { PluginNotice } from '@agistack/plugin-ui-sdk';
 
@@ -18,7 +20,8 @@ interface Snapshot {
 export function isLocal(item: PluginNotice & {source?:string}, view: string | undefined,
   session: string | null, overlaySource?: string) {
   if (overlaySource && item.source !== overlaySource) return false;
-  return !!view && (item.inline === true || (!!item.suppressWhenVisible && item.viewId === view)) &&
+  if (!view || (item.viewId !== undefined && item.viewId !== view)) return false;
+  return (item.inline === true || (!!item.suppressWhenVisible && item.viewId === view)) &&
     (item.sessionId === undefined || item.sessionId === session);
 }
 
@@ -27,7 +30,7 @@ export function groupIssues(items: Current[]) {
   const groups = new Map<string, Current[]>();
   for (const item of items) {
     const group = item.sessionId && item.detail
-      ? JSON.stringify([item.owner, item.viewId, item.sessionId, item.context, item.title]) : item.key;
+      ? JSON.stringify([item.owner, item.kind, item.viewId, item.sessionId, item.context, item.title]) : item.key;
     const rows = groups.get(group);
     if (rows) rows.push(item);
     else groups.set(group, [item]);
@@ -38,6 +41,12 @@ export function groupIssues(items: Current[]) {
 /** One in-memory store per authenticated shell and grant set. The SDK owns
  * its keys, so an old lease cannot remove or invoke its replacement's issue. */
 export class NotificationStore {
+  private policy = new PublicationPolicy();
+  configure = this.policy.configure.bind(this.policy);
+  connectPlugin(source: string, generation: string | undefined, signal: AbortSignal) {
+    return this.policy.bind(this, source, generation, signal);
+  }
+
   private sequence = 0;
   private snapshot: Snapshot = { current: [], recent: [] };
   private listeners = new Set<() => void>();
@@ -78,17 +87,19 @@ export class NotificationStore {
     }, { once:true });
 
     return {
-      publishNotice: (notice: PluginNotice) => {
-        if (signal.aborted || typeof notice?.id !== 'string' || !notice.id || typeof notice.title !== 'string' || !notice.title.trim()) return;
+      publishNotice: (input: PluginNotice) => {
+        if (signal.aborted) return;
+        const notice = parsePluginNotice(input);
+        if (!notice || signal.aborted) return;
         const { id, viewId, sessionId, suppressWhenVisible, action } = notice;
         const key = keyFor(id);
         const label = displayText(action?.label);
         const item: Current = {
-          key, source, owner, id, title: displayText(notice.title) || localeRuntime.translate('notice.attention'),
+          key, source, owner, id, kind: notice.kind, reason: notice.reason, title: displayText(notice.title) || localeRuntime.translate('notice.attention'),
           detail: displayText(notice.detail), context: displayText(notice.context),
           viewId, sessionId, suppressWhenVisible, inline: notice.inline === true,
-          action: action && label && typeof action.run === 'function' ? {
-            label,
+          action: action && label ? {
+            id: action.id, label,
             run: () => {
               if (!signal.aborted && this.snapshot.current.includes(item)) return action.run();
             },
@@ -97,7 +108,8 @@ export class NotificationStore {
         this.set({ ...this.snapshot, current: [item, ...this.snapshot.current.filter(i => i.key !== key)] });
       },
       withdrawNotice: (id: string, reason?: 'resolved' | 'removed') => {
-        if (signal.aborted) return;
+        if (signal.aborted || !isNoticeId(id)) return;
+        if (reason !== undefined && reason !== 'resolved' && reason !== 'removed') return;
         const item = this.snapshot.current.find(i => i.key === keyFor(id));
         if (!item) return;
         if (reason === 'resolved') this.record(source, item.title, item);

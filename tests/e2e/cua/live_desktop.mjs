@@ -1,3 +1,4 @@
+import { chat, guest } from '../lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
 import { launchDesktop } from './electron.mjs';
@@ -76,8 +77,8 @@ export async function liveDesktop(t, { helper, model, output, prepare }) {
     assert.equal(config.model_id, model);
     await page.reload();
     await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-    await page.locator('.composer-textarea').waitFor();
-    const selector = await page.getByTestId('composer-model-selector').getAttribute('title');
+    await chat(page).locator('.composer-textarea').waitFor();
+    const selector = await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector').getAttribute('title');
     console.log('Configured model', model, selector);
     assert.ok(selector?.includes(model));
     page.on('requestfailed', onFailed);

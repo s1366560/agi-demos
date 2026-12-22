@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, Cloud, Laptop, Server } from 'lucide-react';
-import { subscribeCoordinatorState } from '@/host/leaseCoordinator';
-import { useI18n } from '@/i18n/localeRuntime';
+import React, { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Cloud, Laptop, Server } from 'lucide-react';
+import { leaseCoordinator, subscribeCoordinatorState } from '@/host/leaseCoordinator';
+import type { NotificationStore } from './notifications/store';
+import { localeRuntime, useI18n } from '@/i18n/localeRuntime';
 import {
   hostEventStream,
   type HostEventConnectionState,
@@ -13,11 +14,6 @@ export type WorkspaceConnectionStatus = 'live' | 'reconnecting' | 'offline' | 'a
 export interface WorkspaceExecutionTarget {
   readonly mode: 'local' | 'cloud' | 'remote';
   readonly label?: string;
-}
-
-export interface WorkspaceAttentionItem {
-  readonly id: string;
-  readonly viewId: string;
 }
 
 export const WORKSPACE_STATUS_TOPICS = [
@@ -37,23 +33,76 @@ export function isWorkspaceStatusTopic(topic: string): boolean {
   return WORKSPACE_STATUS_TOPIC_SET.has(topic);
 }
 
-/**
- * Tracks execution target and global attention queue items from the single
- * multiplexed Host Event Bus SSE stream (zero extra EventSource connections).
- */
-export function useWorkspaceStatusEvents(profile: string) {
+function identifier(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function connectWorkspaceEvents(store: NotificationStore, signal: AbortSignal, jump: (viewId: string) => void) {
+  const channels = new Map<string, ReturnType<NotificationStore['connect']>>();
+  // Keep only the translation callbacks for live notices, never SSE payloads.
+  const captions = new Map<string, () => void>();
+
+  function receive({ topic, tenant_id, source_plugin, payload }: EventStreamFrameDto) {
+    if (!payload || !source_plugin || !tenant_id || (payload.tenant_id && payload.tenant_id !== tenant_id)) return;
+    const workflow = topic === 'workflow.approval.requested' || topic === 'workflow.approval.resolved';
+    const run = topic === 'agent.run.failed' || topic === 'agent.turn.completed';
+    if (!workflow && !run && topic !== 'approval.requested' && topic !== 'approval.resolved') return;
+    const key = workflow ? 'notice.workflowApproval' : run ? 'notice.runFailed' : 'notice.approval';
+    const sessionId = identifier(payload.session_id);
+    const call = run ? undefined : identifier(payload.approval_call_id) ?? identifier(payload.call_id);
+    const correlation = call ?? identifier(payload.run_id) ?? sessionId;
+    // A stream sequence cannot identify the corresponding resolution event.
+    if (!correlation) return;
+    const id = JSON.stringify([tenant_id, source_plugin, identifier(payload.project_id), sessionId, key, correlation]);
+    if (topic === 'agent.turn.completed' || topic === 'approval.resolved' || topic === 'workflow.approval.resolved') {
+      captions.delete(id);
+      channels.get(source_plugin)?.withdrawNotice(id, 'resolved');
+      return;
+    }
+    if (captions.has(id)) return;
+    const channel = channels.get(source_plugin) ?? store.connect(source_plugin, signal);
+    channels.set(source_plugin, channel);
+    const viewId = workflow ? 'agistack.orchestration:schedules' : 'agistack.agent-runtime:chat';
+    const publish = () => channel.publishNotice({
+      id, sessionId, viewId, title: localeRuntime.translate(key),
+      action: { label: localeRuntime.translate('notice.openPanel'), run: () => jump(viewId) },
+    });
+    captions.set(id, publish);
+    publish();
+  }
+
+  return { receive, translate: () => captions.forEach(publish => publish()) };
+}
+
+/** The shell filters by tenant and supplies a store only while event access is granted. */
+export function useWorkspaceStatusEvents(
+  profile: string, store: NotificationStore | undefined, onJumpToView: (viewId: string) => void,
+) {
+  const { locale } = useI18n();
+  const jump = useRef(onJumpToView);
+  useLayoutEffect(() => { jump.current = onJumpToView; }, [onJumpToView]);
+  // An old stream callback must never forward events to a replacement identity.
+  const channel = useMemo(() => createRef<ReturnType<typeof connectWorkspaceEvents>>(), [store]);
+  useLayoutEffect(() => {
+    if (!store) return;
+    const controller = new AbortController();
+    channel.current = connectWorkspaceEvents(store, controller.signal, id => jump.current(id));
+    return () => {
+      channel.current = null;
+      controller.abort();
+    };
+  }, [channel, store]);
+  useLayoutEffect(() => { channel.current?.translate(); }, [channel, locale]);
   const [executionTarget, setExecutionTarget] = useState<WorkspaceExecutionTarget>(() => ({
     mode: profile === 'cloud' ? 'cloud' : 'local',
   }));
-  const [attentionItems, setAttentionItems] = useState<WorkspaceAttentionItem[]>([]);
 
   useEffect(() => {
-    setExecutionTarget((prev) =>
-      prev.label ? prev : { mode: profile === 'cloud' ? 'cloud' : 'local' },
-    );
-  }, [profile]);
+    setExecutionTarget({ mode: profile === 'cloud' ? 'cloud' : 'local' });
+  }, [profile, store]);
 
   const handleStatusFrame = useCallback((frame: EventStreamFrameDto) => {
+    if (!channel.current) return;
     const payload = frame.payload ?? {};
     if (frame.topic === 'sandbox.config.updated' || frame.topic === 'execution.target.changed') {
       const targetName =
@@ -73,70 +122,36 @@ export function useWorkspaceStatusEvents(profile: string) {
       return;
     }
 
-    const rawId =
-      (typeof payload.approval_call_id === 'string' && payload.approval_call_id) ||
-      (typeof payload.call_id === 'string' && payload.call_id) ||
-      (typeof payload.run_id === 'string' && payload.run_id) ||
-      (typeof payload.session_id === 'string' && payload.session_id) ||
-      String(frame.seq ?? frame.topic);
+    channel.current.receive(frame);
+  }, [channel]);
 
-    if (frame.topic === 'approval.requested' || frame.topic === 'workflow.approval.requested') {
-      const viewId =
-        frame.topic === 'workflow.approval.requested'
-          ? 'agistack.orchestration:schedules'
-          : 'agistack.agent-runtime:chat';
-      setAttentionItems((prev) =>
-        prev.some((entry) => entry.id === rawId) ? prev : [...prev, { id: rawId, viewId }],
-      );
-    } else if (frame.topic === 'agent.run.failed') {
-      setAttentionItems((prev) =>
-        prev.some((entry) => entry.id === rawId)
-          ? prev
-          : [...prev, { id: rawId, viewId: 'agistack.agent-runtime:chat' }],
-      );
-    } else if (
-      frame.topic === 'approval.resolved' ||
-      frame.topic === 'workflow.approval.resolved' ||
-      frame.topic === 'agent.turn.completed'
-    ) {
-      setAttentionItems((prev) => prev.filter((entry) => entry.id !== rawId));
-    }
-  }, []);
-
-  return { executionTarget, attentionItems, handleStatusFrame };
+  return { executionTarget, handleStatusFrame };
 }
 
 export interface WorkspaceStatusBarProps {
   profile: string;
   runtimeConnected: boolean | null;
   hasHealth: boolean;
-  unavailableCount: number;
   executionTarget?: WorkspaceExecutionTarget;
-  attentionItems?: readonly WorkspaceAttentionItem[];
-  onJumpToView: (viewId: string) => void;
 }
 
 export function WorkspaceStatusBar({
   profile,
   runtimeConnected,
   hasHealth,
-  unavailableCount,
   executionTarget,
-  attentionItems = [],
-  onJumpToView,
 }: WorkspaceStatusBarProps): React.JSX.Element {
   const { t } = useI18n();
   const [sseState, setSseState] = useState<HostEventConnectionState>(() =>
     hostEventStream.getConnectionState(),
   );
-  const [leaseRecovering, setLeaseRecovering] = useState(false);
+  const leaseRecovering = useSyncExternalStore(subscribeCoordinatorState, () => leaseCoordinator.isRecovering());
   const [browserOnline, setBrowserOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   );
 
   useEffect(() => {
     const unsubSse = hostEventStream.onConnectionState(setSseState);
-    const unsubLease = subscribeCoordinatorState((state) => setLeaseRecovering(state.recovering));
     const onOnline = () => setBrowserOnline(true);
     const onOffline = () => setBrowserOnline(false);
     if (typeof window !== 'undefined') {
@@ -145,7 +160,6 @@ export function WorkspaceStatusBar({
     }
     return () => {
       unsubSse();
-      unsubLease();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', onOnline);
         window.removeEventListener('offline', onOffline);
@@ -182,10 +196,6 @@ export function WorkspaceStatusBar({
       ? t('status.execution.cloudRemote')
       : t('status.execution.localDesktop');
 
-  const attentionCount = attentionItems.length + unavailableCount;
-  const attentionTargetView =
-    attentionItems[0]?.viewId ?? (unavailableCount > 0 ? 'host:plugins' : 'agistack.agent-runtime:chat');
-
   return (
     <div className="workspace-status-bar" data-testid="workspace-status-bar">
       <span
@@ -212,21 +222,6 @@ export function WorkspaceStatusBar({
         )}
         <span>{executionTargetLabel}</span>
       </span>
-
-      <button
-        type="button"
-        className={`pill workspace-status-pill workspace-attention-btn ${attentionCount > 0 ? 'warn' : ''}`}
-        data-testid="workspace-attention-pill"
-        aria-label={t('status.attention.label')}
-        onClick={() => onJumpToView(attentionTargetView)}
-      >
-        <Bell size={11} aria-hidden="true" />
-        <span>
-          {attentionCount > 0
-            ? t('status.attention.pending', { count: attentionCount })
-            : t('status.attention.none')}
-        </span>
-      </button>
     </div>
   );
 }

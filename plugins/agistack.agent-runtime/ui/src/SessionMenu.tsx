@@ -5,10 +5,16 @@ import { useSessionStore } from './sessionStore';
 import { useAgentRuntime } from './AgentRuntimeContext';
 import { ActionPopover } from './ActionPopover';
 
-function SessionActions({ id, close }: { id: string; close: () => void }) {
+type MenuActions = Pick<ReturnType<typeof useAgentRuntime>,
+  'handleUpdateSessionMeta'|'handleDeleteSession'|'handleRenameSession'>;
+export function SessionActions({ id, close, actions, snapshot }: {
+  id:string; close:()=>void; actions?:MenuActions;
+  snapshot?:import('@agistack/plugin-contracts/generated/SessionSummaryDto').SessionSummaryDto;
+}) {
   const { t } = useI18n();
-  const { handleUpdateSessionMeta, handleDeleteSession, handleRenameSession } = useAgentRuntime();
-  const summary = useSessionStore(s => s.sessionSummaries[id]);
+  const runtime = useAgentRuntime();
+  const { handleUpdateSessionMeta, handleDeleteSession, handleRenameSession } = actions ?? runtime;
+  const summary = useSessionStore(s => snapshot ?? s.sessionSummaries[id]);
   const [action, setAction] = useState<'rename' | 'delete'>();
   const [title, setTitle] = useState(summary?.title ?? '');
   const archived = summary?.archived;

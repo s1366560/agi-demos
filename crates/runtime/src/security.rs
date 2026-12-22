@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::effect::EffectStack;
-use crate::manifest::DeclaredPermission;
+use crate::manifest::{DeclaredPermission, PERM_UI_NOTIFY};
 
 pub const HOST_PERM_PLUGINS_MANAGE: &str = "host:plugins:manage";
 pub const HOST_PERM_PLUGINS_INSPECT: &str = "host:plugins:inspect";
@@ -248,12 +248,17 @@ impl PermissionGrantTable {
             .unwrap_or_default()
     }
 
-    pub(crate) fn same_grants(&self, plugin_id: &str, expected: &[String]) -> bool {
+    /// The browser's ordinary notification policy cannot authorize a service
+    /// call. Every other execution grant must still match the admission snapshot.
+    pub(crate) fn same_execution_grants(&self, plugin_id: &str, expected: &[String]) -> bool {
         self.inner.read().is_ok_and(|state| {
-            state
-                .plugin_grants
-                .get(plugin_id)
-                .map_or_else(|| expected.is_empty(), |grants| grants.iter().eq(expected))
+            let Some(grants) = state.plugin_grants.get(plugin_id) else {
+                return expected.is_empty();
+            };
+            grants
+                .iter()
+                .filter(|cap| *cap != PERM_UI_NOTIFY)
+                .eq(expected.iter().filter(|cap| *cap != PERM_UI_NOTIFY))
         })
     }
 

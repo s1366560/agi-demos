@@ -76,6 +76,7 @@ fn project(snapshot: UiLeaseSnapshot) -> UiLeaseDto {
                 .collect();
             let config = configs.remove(&id).unwrap_or_else(|| json!({}));
             ClientBootPluginDto {
+                sandbox: row.sandbox.then_some(true),
                 version: Some(row.version),
                 plugin_id: id,
                 rev: row.revision,

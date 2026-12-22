@@ -154,10 +154,9 @@ export async function submitPlan({ host, get, post, mock, sessionId, state, stag
   state.plans.set(stage, { sessionId, path, title: plan.title, forwardsFeedback });
 }
 
-async function verifyPlan(root, next) {
+async function verifyPlan(root, next, stage) {
   const card = root.getByTestId('plan-review-card');
   await card.waitFor();
-  const stage = await root.getAttribute('data-test-stage');
   assert.ok((await card.locator('.hitl-title-group strong').innerText()).includes('panel-plan-todo-' + stage));
   const approve = card.getByTestId('plan-approve');
   assert.equal(await approve.getAttribute('data-dual'), next ? 'next' : null);

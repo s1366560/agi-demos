@@ -47,11 +47,20 @@ it.each(['rescan','toggle'])('keeps a failed %s pending until a verified read wi
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private');
   expect(toggle).toBeDisabled();
   expect(scan).toBeDisabled();
+  // The inline alert commits before the provider's effect publishes to the host.
+  const refresh = screen.getByRole('button',{name:'Refresh'});
+  await waitFor(() => {
+    expect(refresh).toBeEnabled();
+    expect(ui.publishNotice).toHaveBeenLastCalledWith(expect.objectContaining({
+      id:'skills-workspace', viewId:'agistack.mcp:mcp', suppressWhenVisible:true,
+      action:expect.objectContaining({id:'open_record'}),
+    }));
+  });
   const notice = ui.publishNotice.mock.calls.at(-1)?.[0];
-  expect(notice.suppressWhenVisible).toBe(true);
   expect(JSON.stringify(notice)).not.toMatch(/internal|private/);
   unavailable = true;
-  await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Refresh'})); });
+  await act(async () => { fireEvent.click(refresh); });
+  expect(fetch.mock.calls.filter(([path])=>path === '/skills')).toHaveLength(2);
   expect(ui.withdrawNotice).not.toHaveBeenCalledWith(notice.id,'resolved');
   mounted.rerender(panel(false));
   await act(async () => { await notice.action.run(); });

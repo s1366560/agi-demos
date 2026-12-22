@@ -93,6 +93,14 @@ async fn real_http_review_read_and_write_grants_follow_live_membership() {
     let (status, page) = http(addr, &write, "GET", path, "").await;
     assert_eq!(status, 200);
     assert!(page.contains("readable") && page.contains("no-store") && !page.contains("private"));
+    let (status, summary) = http(addr, &write, "GET", "pending-notices", "").await;
+    assert_eq!(status, 200);
+    assert!(summary.contains("tool_outcome_unknown") && summary.contains("no-store"));
+    assert!(!summary.contains("readable") && !summary.contains("private"));
+    let lookup_path = "op123?session_id=demo&view=pending-notice";
+    let (status, item) = http(addr, &write, "GET", lookup_path, "").await;
+    assert_eq!(status, 200);
+    assert!(item.contains("readable") && !item.contains("private"));
     assert_eq!(
         http(
             addr,
@@ -115,6 +123,12 @@ async fn real_http_review_read_and_write_grants_follow_live_membership() {
     let (status, page) = http(addr, &read, "GET", path, "").await;
     assert_eq!(status, 200);
     assert!(page.contains("readable"));
+    assert!(matches!(
+        http(addr, &write, "GET", "pending-notices", "").await.0,
+        401 | 403
+    ));
+    assert_eq!(http(addr, &read, "GET", "pending-notices", "").await.0, 200);
+    assert_eq!(http(addr, &read, "GET", lookup_path, "").await.0, 200);
     assert_eq!(
         http(addr, &read, "POST", "op123/review", &body).await.0,
         403
@@ -133,6 +147,9 @@ async fn real_http_review_read_and_write_grants_follow_live_membership() {
     let (status, page) = http(addr, &write, "GET", path, "").await;
     assert_eq!(status, 200);
     assert!(!page.contains("readable"));
+    let (status, summary) = http(addr, &write, "GET", "pending-notices", "").await;
+    assert_eq!(status, 200);
+    assert!(summary.contains("\"items\":[]") && !summary.contains("private"));
     server.abort();
     kernel.dispose().await;
 }

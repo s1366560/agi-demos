@@ -670,6 +670,20 @@ if (!gotSingleInstanceLock) {
     const initialSafeMode = process.argv.includes(SAFE_MODE_HOST_FLAG);
     initUpdater();
 
+    // The shell owns cross-surface UI. Neither plugins nor the main renderer
+    // may use the OS notification API in place of the host's scoped channel.
+    // The workbench's Copy actions use a sanitized clipboard write.
+    function permits(contents: Electron.WebContents | null, permission: string,
+      details: {isMainFrame:boolean; requestingUrl?:string}) {
+      return permission === 'clipboard-sanitized-write' && details.isMainFrame &&
+        !!mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents &&
+        isTrustedNavigationUrl(details.requestingUrl ?? '',activeTrustedOrigins);
+    }
+    session.defaultSession.setPermissionCheckHandler((contents,permission,_origin,details) =>
+      permits(contents,permission,details));
+    session.defaultSession.setPermissionRequestHandler((contents,permission,respond,details) =>
+      respond(permits(contents,permission,details)));
+
     app.on('activate', () => {
       if (mainWindow) {
         mainWindow.focus();

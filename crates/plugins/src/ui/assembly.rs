@@ -1,7 +1,10 @@
 //! UI assembly aggregation, external `client_module` rev-hash computation,
 //! and safe plugin static asset reading extracted from [`PluginManager`].
 
-use agistack_runtime::{manifest::is_sidebar_slot, permission_matches, PluginUiRenderer};
+use agistack_runtime::{
+    manifest::{is_sidebar_slot, PERM_UI_NOTIFY},
+    permission_matches, PluginManifestV2, PluginUiRenderer,
+};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -47,6 +50,41 @@ impl PluginManager {
             .any(|g| permission_matches(g, capability))
     }
 
+    /// A historical wildcard is never user consent for a global notification.
+    pub fn notifications_granted(&self, id: &str) -> bool {
+        self.kernel
+            .active_manifest(id)
+            .is_some_and(|m| m.ui.notifications.is_some())
+            && self
+                .kernel
+                .permissions()
+                .plugin_grants(id)
+                .iter()
+                .any(|g| g == PERM_UI_NOTIFY)
+    }
+
+    pub(super) fn project_ui_policy(
+        &self,
+        snapshot: &mut UiAssemblySnapshot,
+        manifest: &PluginManifestV2,
+    ) {
+        let id = &manifest.id;
+        if manifest.ui.sandboxed() {
+            snapshot.sandbox_plugins.push(id.clone());
+        }
+        if let Some(mut spec) = manifest.ui.notifications.clone() {
+            if !manifest
+                .pending_notification_route()
+                .is_some_and(|r| self.has_plugin_grant(id, &format!("route:register:{}", r.path)))
+            {
+                spec.pending_source = None;
+            }
+            snapshot
+                .notification_policies
+                .insert(id.clone(), (self.notifications_granted(id), spec));
+        }
+    }
+
     /// A title, guide or bottom pane cannot outlive its owner's primary slot.
     pub(super) fn has_slot_grant(&self, plugin_id: &str, slot: &str) -> bool {
         let granted = |name: &str| self.has_plugin_grant(plugin_id, &format!("ui:slot:{name}"));
@@ -88,7 +126,7 @@ impl PluginManager {
     /// Aggregate live UI assembly metadata (views, slots, commands, settings sections)
     /// strictly from active plugins.
     pub async fn ui_assembly(&self) -> UiAssemblySnapshot {
-        let mut active_plugins = Vec::new();
+        let mut snapshot = UiAssemblySnapshot::default();
         let mut views = Vec::new();
         let mut slots = Vec::new();
         let mut commands = Vec::new();
@@ -96,7 +134,8 @@ impl PluginManager {
 
         for manifest in self.kernel.active_manifests() {
             let pid = manifest.id.clone();
-            active_plugins.push(pid.clone());
+            snapshot.active_plugins.push(pid.clone());
+            self.project_ui_policy(&mut snapshot, &manifest);
 
             for view in &manifest.ui.views {
                 let asset_url = if view.renderer == PluginUiRenderer::SandboxIframe {
@@ -206,11 +245,11 @@ impl PluginManager {
         slots.sort_by_key(|s| (s.slot.order, s.slot.id.clone()));
 
         UiAssemblySnapshot {
-            active_plugins,
             views,
             slots,
             commands,
             settings_sections,
+            ..snapshot
         }
     }
 
@@ -247,5 +286,53 @@ impl PluginManager {
             sha256_hex: digest,
             is_granted_client_module_entry,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_ptc_wasm::WasmtimePtcRuntime;
+    use agistack_runtime::HostKernel;
+    use std::sync::Arc;
+
+    #[test]
+    fn pending_notification_source_tracks_the_route_grant_independently() {
+        let root = tempfile::tempdir().unwrap();
+        let pm = PluginManager::new(
+            "cloud",
+            root.path(),
+            HostKernel::new("cloud"),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        let manifest = crate::parse_manifest_value(serde_json::json!({
+            "schema_version":"2.1","id":"demo.inbox","name":"Inbox","version":"1.0.0",
+            "runtime":{"kind":"declarative"},
+            "permissions":{"optional":["ui:notify","route:register:/operations/{id}"]},
+            "routes":[{"method":"GET","path":"/operations/{id}","permission":"demo.inbox:read"}],
+            "ui":{"isolation":"sandbox","notifications":{
+              "types":["action_required"],"reasons":["unknown"],"actions":["open_record"],
+              "pending_source":"/operations/pending"
+            }}
+        }))
+        .unwrap();
+        let mut snapshot = UiAssemblySnapshot::default();
+        for (grant, visible) in [
+            ("route:register:/operations/other", false),
+            ("route:register:/operations/{id}", true),
+            ("ui:notify", false),
+        ] {
+            pm.kernel
+                .permissions()
+                .set_plugin_grants(&manifest.id, [grant.to_owned()]);
+            pm.project_ui_policy(&mut snapshot, &manifest);
+            assert_eq!(
+                snapshot.notification_policies[&manifest.id]
+                    .1
+                    .pending_source
+                    .is_some(),
+                visible
+            );
+        }
     }
 }

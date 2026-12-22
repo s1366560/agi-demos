@@ -1,3 +1,4 @@
+import { chat, sessionList, guest } from './lib/plugin_frames.mjs';
 // Optional online regression. Keep the current public defaults check separate.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -20,12 +21,25 @@ async function historical(dir, packages, id, version) {
   const sums = execFileSync('tar',['-xzOf',path,'CHECKSUMS.sha256'],{encoding:'utf8'});
   const module = sums.match(/^([a-f0-9]{64})  ui\/client\.mjs$/m);
   assert.ok(module,'expected a signed historical client entry');
-  return {...pkg,client:module[1]};
+  const manifest = JSON.parse(execFileSync('tar',['-xzOf',path,'agistack-plugin.json'],{encoding:'utf8'}));
+  assert.equal(manifest.id,id);
+  assert.equal(manifest.version,version);
+  return {...pkg,client:module[1],sandbox:manifest.ui?.isolation==='sandbox'};
 }
 
 async function exercise(host, installed) {
   const sid = 'historical-client-' + installed[1].version.replaceAll('.', '-');
   await host.createSession({session_id:sid,title:'Historical client'});
+  const sessions = async () => (await host.json('GET','/api/v1/p/agistack.agent-runtime/sessions'))
+    .map(row=>row.session_id).toSorted();
+  const before = await sessions();
+  assert.ok(before.includes(sid));
+  const assembly = await host.json('GET','/api/v1/ui/assembly');
+  const {plugins} = await host.json('GET','/api/v1/plugins');
+  for (const item of installed) {
+    assert.equal(assembly.sandbox_plugins.includes(item.id),item.sandbox);
+    assert.ok(!plugins.find(row=>row.id===item.id).permissions_granted.includes('ui:notify'));
+  }
   const browser = await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
     {executablePath:process.env.CHROME_BIN} : {channel:'chrome'})});
   const connections = new Set();
@@ -42,6 +56,19 @@ async function exercise(host, installed) {
     });
     const errors = [];
     const scripts = new Map();
+    const suspended = installed.filter(item=>!item.sandbox);
+    const unexpected = [];
+    page.on('request',request=>{
+      const {pathname} = new URL(request.url());
+      if (request.method()==='POST' && pathname==='/api/v1/p/agistack.agent-runtime/sessions') {
+        unexpected.push('unexpected session creation');
+      }
+      for (const item of suspended) {
+        if (pathname.startsWith('/api/v1/plugins/'+item.id+'/') && pathname.endsWith('/ui/client.mjs')) {
+          unexpected.push('unexpected client load for '+item.id);
+        }
+      }
+    });
     // Playwright's HTTP route does not cover WebSocket upgrades. Relay the real
     // frames to this disposable Desktop host, keeping its IPC secret out of JS.
     await page.routeWebSocket('**/*',async client=>{
@@ -65,24 +92,37 @@ async function exercise(host, installed) {
     });
     page.on('pageerror',error=>errors.push(error.name));
     page.on('response',response=>{
-      if (response.ok() && response.request().resourceType()==='script') {
+      if (response.ok() && ['script','fetch'].includes(response.request().resourceType())) {
         scripts.set(new URL(response.url()).pathname,response);
       }
     });
     await page.goto(host.url);
     await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-    await page.getByTestId('session-item-'+sid).locator('.session-item-hit').click();
-    const plus = page.getByTestId('composer-plus-btn');
+    if (!installed[1].sandbox) {
+      const paused = page.getByTestId('plugin-ui-paused').first();
+      await paused.waitFor();
+      assert.equal(await page.locator('iframe[data-channel="agent"]').count(),0);
+      assert.equal(await page.getByTestId('composer-plus-btn').count(),0);
+      await paused.getByRole('button',{name:'Open installed plugins'}).click();
+      await page.getByTestId('plugins-panel').waitFor();
+      assert.deepEqual(await sessions(),before);
+      assert.deepEqual(unexpected,[]);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    await sessionList(page).getByTestId('session-item-'+sid).locator('.session-item-hit').click();
+    const plus = chat(page).getByTestId('composer-plus-btn');
     await plus.waitFor();
     assert.equal(await plus.getAttribute('aria-label'),'Add an attachment or file reference');
-    await page.getByTestId('composer-model-selector').click();
-    const models = page.getByTestId('llm-models-settings-panel');
+    await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector').click();
+    await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-manage-btn').click();
+    const models = guest(page.getByTestId('settings-modal'),'agistack.llm-router').getByTestId('llm-models-settings-panel');
     await models.getByTestId('llm-advanced').waitFor();
     assert.equal(await models.getByTestId('llm-advanced').textContent(),'Advanced settings');
     assert.deepEqual(errors,[]);
     for (const item of installed) {
       const entries = [...scripts].filter(([path])=>
-        path.startsWith('/api/v1/plugins/'+item.id+'/modules/') && path.endsWith('/ui/client.mjs'));
+        path.startsWith('/api/v1/plugins/'+item.id+(assembly.parallel_plugins?.includes(item.id)?'/leases/':'/modules/')) && path.endsWith('/ui/client.mjs'));
       assert.equal(entries.length,1,item.id+' client entry');
       assert.equal(sha256(await entries[0][1].body()),item.client);
       const name = item.id.slice('agistack.'.length);
@@ -92,9 +132,9 @@ async function exercise(host, installed) {
     await page.keyboard.press('Escape');
     await page.getByTestId('settings-modal').waitFor({state:'detached'});
     const message = 'history-echo-round-trip';
-    await page.locator('.composer-textarea').fill(message);
-    await page.locator('.composer-send-btn').click();
-    const reply = page.getByTestId('agent-timeline').locator('[data-testid^=assistant-reply-]');
+    await chat(page).locator('.composer-textarea').fill(message);
+    await chat(page).locator('.composer-send-btn').click();
+    const reply = chat(page).getByTestId('agent-timeline').locator('[data-testid^=assistant-reply-]');
     await reply.filter({hasText:message}).waitFor();
     assert.ok([...connections].some(ws=>ws.textFrames.some(frame=>frame.includes(message))),
       'expected the Desktop stream to carry the turn');
@@ -105,7 +145,7 @@ async function exercise(host, installed) {
   }
 }
 
-test('signed historical Agent and model clients work without expanding the service contract',
+test('signed historical clients preserve their grants and only isolated interfaces may render',
   {timeout:360000},async t=>{
     const dirs = await createEphemeralDirs('agistack-history-');
     const {rootDir,dataDir,workspaceDir} = dirs;
@@ -158,7 +198,7 @@ test('signed historical Agent and model clients work without expanding the servi
         json:{granted_permissions:[...grants,...routing]},
       });
       await exercise(host,[model,newer]);
-      t.diagnostic('Chrome checked both signed client entries, translations, model panel and local echo');
+      t.diagnostic('Chrome checked signed client compatibility, session preservation and update access');
     } finally {
       await host?.stop();
       await dirs.cleanup();

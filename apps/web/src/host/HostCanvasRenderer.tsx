@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useMemo } from 'react';
 
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { usePackageBindings } from '@/plugins/packages/composition';
@@ -50,6 +50,10 @@ export function HostCanvasRenderer({
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
   const lease = usePackageBindings().pages?.get(activePluginView?.plugin_id ?? '');
+
+  const owner = activePluginView?.plugin_id;
+  const clientHost = useMemo(() => owner
+    ? {...hostContext, onNotify: makeSdk(owner).ui.notify} : hostContext, [hostContext, owner, makeSdk]);
 
   const loadingFallback = (
     <div className="workspace-body">
@@ -124,18 +128,19 @@ export function HostCanvasRenderer({
       && clientPluginRegistry.getView(activePluginView.full_view_id);
     if (ClientComp) {
       return <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
-        <PluginSdkProvider sdk={sdk}><ClientComp sdk={sdk} host={hostContext} /></PluginSdkProvider>
+        <PluginSdkProvider sdk={sdk}><ClientComp sdk={sdk} host={clientHost} /></PluginSdkProvider>
       </div>;
     }
     if (activePluginView.module_url) {
       return (
         <ExternalClientModuleHost
+          assembly={assembly}
           fullViewId={activePluginView.full_view_id}
           title={activePluginView.view.title}
           moduleUrl={lease?.entry ?? activePluginView.module_url}
           lease={lease}
           sdk={sdk}
-          host={hostContext}
+          host={clientHost}
         />
       );
     }

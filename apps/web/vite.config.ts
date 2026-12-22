@@ -10,7 +10,19 @@ const repo = path.resolve(__dirname, '../..');
 export default defineConfig(({ command }) => ({
   // The Rust host replaces this placeholder with a fresh nonce per HTML response.
   html: { cspNonce: command === 'build' ? '__AGISTACK_CSP_NONCE__' : undefined },
-  plugins: [pluginBoundaries(repo), sharedModuleMap(), react()],
+  plugins: [pluginBoundaries(repo), sharedModuleMap(), react(), {
+    name: 'opaque-frame-development-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+        if (req.headers.origin === 'null' && req.method === 'GET' &&
+            /^\/(?:@(?:id|vite|fs|react-refresh)|src|node_modules|__agistack_shared__)(?:\/|$)/.test(path)) {
+          res.setHeader('Access-Control-Allow-Origin', 'null');
+        }
+        next();
+      });
+    },
+  }],
   resolve: {
     dedupe: ['react', 'react-dom', 'zustand', '@agistack/plugin-ui-sdk', '@agistack/ui-primitives'],
     alias: {
@@ -34,6 +46,7 @@ export default defineConfig(({ command }) => ({
   },
   build: {
     outDir: 'dist',
+    rollupOptions: { input: { index: path.resolve(__dirname,'index.html'), frame: path.resolve(__dirname,'plugin-frame.html') } },
     sourcemap: false,
     target: 'es2022',
   },

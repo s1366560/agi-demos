@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.subagent-team"
 name = "Subagent & Team Task Board"
-version = "0.3.7"
+version = "0.3.8"
 description = "Delegate work to subagents, follow child sessions and coordinate tasks on a shared team board."
 category = "collaboration"
 keywords = ["subagent", "team", "tasks", "orchestration"]
@@ -54,7 +54,7 @@ required = [
     "ui:view",
     "ui:client_module",
 ]
-optional = []
+optional = ["ui:notify"]
 declares = []
 
 [events]
@@ -110,6 +110,7 @@ secret_fields = []
 [settings.ui_schema]
 
 [ui]
+isolation = "sandbox"
 slots = []
 external_imports = []
 
@@ -132,3 +133,7 @@ view_id = "agistack.subagent-team:team"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

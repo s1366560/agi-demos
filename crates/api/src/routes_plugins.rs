@@ -213,12 +213,19 @@ async fn install_plugin(
     let expected_sha256 = req.expected_sha256.take();
     let migration = req.session_document_migration.take();
     let ui = req.ui_module_migration.take();
-    if migration.is_some() || ui.is_some() {
+    let allow_notifications = req.allow_notifications.take();
+    if migration.is_some() || ui.is_some() || allow_notifications.is_some() {
         require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
     }
     let task = state
         .plugin_manager
-        .enqueue_install_with_review(req.into(), expected_sha256, migration, ui)
+        .enqueue_install_with_notifications(
+            req.into(),
+            expected_sha256,
+            migration,
+            ui,
+            allow_notifications,
+        )
         .map_err(bad_request)?;
     Ok(Json(task.into()))
 }

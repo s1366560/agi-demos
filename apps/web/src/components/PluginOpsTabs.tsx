@@ -1,4 +1,5 @@
 import { usePanelRecords, type PanelIssues } from '@/host/notifications/panels';
+import { safeTaskPlugin } from '@/host/notifications/pluginTasks';
 import { marketIssueText } from './marketIssues';
 import { displayText } from '@/host/notifications/displayText';
 import React, { useState } from 'react';
@@ -8,6 +9,7 @@ import { PluginInstallReview, type InstallPlugin } from './PluginInstallReview';
 import { compatibilityLabel, pluginKindLabel } from './pluginLabels';
 import type { PendingRestartItemDto } from '@/generated/PendingRestartItemDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import { useI18n } from '@/i18n/localeRuntime';
 
@@ -16,9 +18,11 @@ export function PluginCustomInstallTab({
   onInstall,
   profile,
   canManageGrants,
+  installedPlugins,
 }: {
   profile?: string;
   canManageGrants?: boolean;
+  installedPlugins?: readonly InstalledPluginDto[];
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
   onInstall: InstallPlugin;
 }): React.JSX.Element {
@@ -112,6 +116,7 @@ export function PluginCustomInstallTab({
           <PluginInstallReview
             spec={spec.trim()}
             report={preview}
+            installedPlugins={installedPlugins}
             profile={profile}
             canManageGrants={canManageGrants}
             onInstall={onInstall}
@@ -136,6 +141,9 @@ export function PluginTasksTab({
 }): React.JSX.Element {
   const { t } = useI18n();
   const records = usePanelRecords(panel);
+  // A restart can outlive its original task in the host's bounded history.
+  const extraRestarts = pendingRestarts.filter((item) => item.needs_restart &&
+    !tasks.some(task => task.needs_restart && task.plugin_id === item.plugin_id));
   const message = (text: string) => marketIssueText(t, text) || displayText(text) || t('notice.pluginIssue');
   const taskLabel = (value: string): string => {
     const key = `plugin.ops.task.${value}`;
@@ -145,25 +153,7 @@ export function PluginTasksTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {pendingRestarts.length > 0 && (
-        <div className="card" data-testid="pending-restarts-banner">
-          <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <ShieldAlert size={14} />
-              {t('plugin.ops.pending', { count: pendingRestarts.length })}
-            </span>
-          </div>
-          {pendingRestarts.map((item) => (
-            <div key={item.plugin_id} style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              <strong>{item.plugin_id}</strong> · {item.reason === 'package declares a startup profile patch file'
-                ? t('plugin.ops.startupPatch')
-                : item.reason}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {tasks.length === 0 ? (
+      {tasks.length === 0 && !extraRestarts.length ? (
         <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
           <ListChecks size={14} /> {t('plugin.ops.empty')}
         </div>
@@ -172,7 +162,7 @@ export function PluginTasksTab({
           <div key={task.id} className="card" data-testid={`plugin-task-${task.id}`}>
             <div className="card-title" style={{ flexWrap: 'wrap' }}>
               <span className="mono" style={{ overflowWrap: 'anywhere' }}>
-                {taskLabel(task.kind)} · {task.plugin_id}
+                {taskLabel(task.kind)} · {safeTaskPlugin(task.plugin_id) ?? t('notice.plugin')}
               </span>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <span
@@ -257,6 +247,12 @@ export function PluginTasksTab({
           </div>
         ))
       )}
+      {extraRestarts.map((item) => (
+        <div key={item.plugin_id} className="host-issue" role="status">
+          <ShieldAlert size={14} aria-hidden />
+          {safeTaskPlugin(item.plugin_id) ?? t('notice.plugin')} · {t('notice.pluginRestart')}
+        </div>
+      ))}
     </div>
   );
 }

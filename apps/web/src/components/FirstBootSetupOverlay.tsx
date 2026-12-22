@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { usePanel } from '@/host/notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -6,8 +6,18 @@ import { CheckCircle2, Download, Loader2, RefreshCw, XCircle } from 'lucide-reac
 
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 
+// Keep polling in the shell as tabs change. Render setup controls only in the
+// plugin panel, so a partial install cannot displace the active workspace.
+const Setup = createContext<React.ReactNode>(null);
+
+export function SetupDetails() {
+  return useContext(Setup);
+}
+
 /** Provisioning may still be incomplete when the first plugin has already mounted. */
-export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activePluginCount, active = true }: {
+export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activePluginCount, active = true, inspect = true, children }: {
+  inspect?: boolean;
+  children?: React.ReactNode;
   active?: boolean;
   activePluginCount?: number;
   emptyCanvas?: boolean;
@@ -16,8 +26,8 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activeP
   onOpen: (tab: 'market' | 'custom') => void;
 }) {
   const { t } = useI18n();
-  const visible = active || !!emptyCanvas;
-  const panel = usePanel('setup',visible);
+  const visible = inspect && active;
+  const panel = usePanel('setup', visible);
   const [state, setState] = useState<BootstrapStateDto>();
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string>();
@@ -26,6 +36,7 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activeP
   const refresh = useRef(onRefresh);
   refresh.current = onRefresh;
   useEffect(() => {
+    if (!inspect) return;
     const controller = new AbortController();
     let timer: number | undefined;
     let polling = attempt > 0;
@@ -34,8 +45,14 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activeP
         const next = await hostApiClient.getBootstrapStatus(controller.signal);
         if (controller.signal.aborted) return;
         setState(next);
-        if (next.status === 'failed') panel?.report('boot','notice.failedBoot');
-        else if (next.status !== 'running') panel?.resolve('boot');
+        if (next.status === 'running' || next.status === 'failed') {
+          const done = next.requested_plugins.filter(id => next.installed_plugins.includes(id)).length;
+          panel.report('boot', next.status === 'failed' ? 'notice.failedBoot' : 'notice.runningBoot',
+            next.requested_plugins.length ? `${done}/${next.requested_plugins.length}` : undefined);
+        } else if (panel.read().has('boot')) {
+          panel.resolve('boot', 'removed');
+          if (next.completed) panel.remember('notice.setupDone');
+        }
         if (next.status === 'running') {
           polling = true;
           timer = window.setTimeout(check, 600);
@@ -49,7 +66,7 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activeP
     }
     void check();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [attempt, panel, activePluginCount]);
+  }, [attempt, inspect, panel, activePluginCount]);
 
   async function retry() {
     if (!manage || retrying || state?.status !== 'failed') return;
@@ -66,8 +83,9 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activeP
     }
   }
 
-  return state && visible ? <FirstBootSetupOverlay bootstrap={state} retrying={retrying} manage={manage}
+  const details = state && visible ? <FirstBootSetupOverlay bootstrap={state} retrying={retrying} manage={manage}
     error={error} onRetry={retry} onOpenMarket={() => onOpen('market')} onOpenCustom={() => onOpen('custom')} /> : null;
+  return children ? <Setup.Provider value={details}>{children}</Setup.Provider> : details;
 }
 
 export interface FirstBootSetupOverlayProps {

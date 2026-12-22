@@ -12,7 +12,7 @@ const modules = vi.hoisted(() => {
   };
 });
 vi.mock('@/host/useClientModule',() => ({
-  useClientModule:vi.fn((_id:string,url?:string) => url ? {exports:modules} : undefined),
+  useClientModule:vi.fn((owner:string,url?:string) => !url ? undefined : owner === 'agistack.llm-router' ? {component:modules.ActiveModelSelector} : {component:modules.AgentRuntimeProvider}),
 }));
 
 const agent='agistack.agent-runtime';
@@ -44,7 +44,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
     const rev='a'.repeat(64);
     const entry='/api/v1/plugins/'+id+'/leases/'+uuid+'/modules/'+rev+'/ui/client.mjs';
     const lease={scope:request.scope,plugin_id:id,lease_id:uuid,entry,generation:'lease-activation',expires_at_ms:Date.now()+86_400_000,
-      graph:{plugins:[{plugin_id:id,rev,external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]}};
+      graph:{plugins:[{plugin_id:id,rev,sandbox:true, external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]}};
     renewals.set(path+'/'+uuid+'/renew',lease);
     return Response.json(lease);
   });
@@ -71,7 +71,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
   denied=true;
   ui.rerender({rev:'c',sid:'B'});
   await waitFor(()=>expect(ui.result.current.visible).toEqual([]));
-  expect(ui.result.current.bindings.agent).toBeUndefined();
+  expect(ui.result.current.bindings.chat).toBeUndefined();
   expect(ui.result.current.pages.size).toBe(0);
   expect(ui.result.current.pageUpdates).toEqual([]);
   expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
@@ -123,14 +123,12 @@ it.each([
   const original = vi.mocked(useClientModule).getMockImplementation()!;
   const error = Error('Module failed');
   const fn = () => null;
-  const bindings = key === 'skills'
-    ? { SkillsProvider: fn, SkillsPanel: fn, useListSkills: fn }
-    : { WorkflowPanel: fn, WorkflowProvider: fn, useWorkflowCount: fn };
+
   let failed = true;
   vi.mocked(useClientModule).mockImplementation((owner, url) => {
     if (owner !== id || url !== entry) return;
     if (failed) return { key, retry: fn, error };
-    return { key, retry: fn, exports: { agistackUi: { sdkVersion: 1, ports: { version: 1, bindings } } } };
+    return { key, retry: fn, component:fn };
   });
   try {
     ui.rerender(declared);
@@ -149,12 +147,12 @@ it('loads authorized non-parallel packages and removes bindings once assets are 
   const ui = renderHook(({ data }) => usePackageComposition(data, 'A', 'owner'), {
     initialProps: { data: legacy },
   });
-  expect(ui.result.current.bindings.agent?.AgentPortsProvider).toBe(modules.AgentPortsProvider);
+  expect(ui.result.current.bindings.chat?.Frame).toBe(modules.AgentRuntimeProvider);
   expect(ui.result.current.pages.size).toBe(0);
   expect(ui.result.current.bindings.pageOwners?.size).toBe(0);
   expect(ui.result.current.visible).toEqual([agent, model]);
   ui.rerender({ data: { ...legacy, views: [], settings_sections: [] } });
-  expect(ui.result.current.bindings.agent).toBeUndefined();
+  expect(ui.result.current.bindings.chat).toBeUndefined();
   expect(ui.result.current.visible).toEqual([]);
 });
 
@@ -162,7 +160,7 @@ it('rejects a mismatched view owner even when both packages are active', () => {
   const data = { ...publication('a'), parallel_plugins: [] };
   data.views[0].plugin_id = model;
   const ui = renderHook(() => usePackageComposition(data));
-  expect(ui.result.current.bindings.agent).toBeUndefined();
+  expect(ui.result.current.bindings.chat).toBeUndefined();
   expect(ui.result.current.visible).toEqual([model]);
 });
 
@@ -185,7 +183,7 @@ it('keeps computer-use routes bound to the current page through an independent p
     if (init.method === 'DELETE') return new Response(null, { status:204 });
     if (!path.endsWith('/renew')) scope = JSON.parse(String(init.body)).scope;
     return Response.json({ scope, plugin_id:id,lease_id:uuid,entry,generation:'a',expires_at_ms:Date.now()+86_400_000,
-      graph:{plugins:[{plugin_id:id,rev,external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]} });
+      graph:{plugins:[{plugin_id:id,rev,sandbox:true, external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]} });
   });
   vi.stubGlobal('fetch', fetch);
   vi.mocked(useClientModule).mockImplementation((owner, url, name, _, kind) =>
@@ -222,17 +220,12 @@ it('waits for the workspace draft port before booting Agent on an empty profile'
   data.views.push({ ...data.views[0], plugin_id: id, full_view_id: id + ':terminal',
     module_url: '/api/v1/plugins/' + id + '/assets/ui/client.mjs' });
   const base = () => null;
-  const workspace = {
-    WorkspacePortsProvider: base, MountedWorkspaceProvider: base, workspaceScope: modules.activeSession,
-    useAgentWorkspace: base, useWorkspaceRuntime: base, useWorkspaceRescan: base, createFileClient: base,
-    WorkspaceTreeSidebar: base,
-  };
   let ready = false;
   const original = vi.mocked(useClientModule).getMockImplementation()!;
   vi.mocked(useClientModule).mockImplementation((owner, url) => {
     if (!url) return;
     if (owner === id && !ready) return;
-    return { key: owner, retry: base, exports: owner === id ? workspace : modules };
+    return owner === id ? {key:owner,retry:base,component:base} : { key:owner, retry:base,component:modules.AgentRuntimeProvider };
   });
   try {
     const ui = renderHook(() => usePackageComposition(data));
@@ -241,7 +234,9 @@ it('waits for the workspace draft port before booting Agent on an empty profile'
     ready = true;
     ui.rerender();
     expect(ui.result.current.visible).toEqual([agent, id]);
-    expect(ui.result.current.bindings.workspace).toBe(workspace);
+    expect(ui.result.current.bindings.workspace).toMatchObject({Frame:base});
+    expect(useClientModule).toHaveBeenCalledWith(id,expect.any(String),'terminal',undefined,'views',
+      undefined,undefined,undefined,'WorkspaceSurface');
     data.active_plugins = [agent];
     ui.rerender();
     expect(ui.result.current.visible).toEqual([agent]);
@@ -251,34 +246,26 @@ it('waits for the workspace draft port before booting Agent on an empty profile'
   }
 });
 
-it('binds public ports without private module exports and rejects unknown revisions', async () => {
+it('keeps model ports inside the selector frame and rejects unknown revisions', async () => {
   const { useClientModule } = await import('@/host/useClientModule');
-  const original = vi.mocked(useClientModule).getMockImplementation()!;
+  const { selectorPorts } = await import('@/host/frame/guestSelector');
   const data = { ...publication('a'), parallel_plugins: [] };
   const bindings = { LlmProvider: () => null, ActiveModelSelector: () => null };
-  let input: object = { agistackUi: { sdkVersion: 1, ports: { version: 1, bindings } } };
-  let version = '0.3.0';
-  vi.mocked(useClientModule).mockImplementation((owner, url) => url ? {
-    key: owner, retry: () => {}, exports: owner === model ? input : modules, version,
-  } : undefined);
-  try {
-    const ui = renderHook(() => usePackageComposition(data));
-    expect(ui.result.current.bindings.llm).toBe(bindings);
-    input = { ...modules, agistackUi: { sdkVersion: 1, ports: { version: 2, bindings } } };
-    ui.rerender();
-    expect(ui.result.current.bindings.llm).toBeUndefined();
-    input = modules;
-    ui.rerender();
-    expect(ui.result.current.bindings.llm).toBeUndefined();
-    version = '0.2.4';
-    ui.rerender();
-    expect(ui.result.current.bindings.llm).toBe(modules);
-  } finally {
-    vi.mocked(useClientModule).mockImplementation(original);
-  }
+  vi.mocked(useClientModule).mockClear();
+  const ui = renderHook(() => usePackageComposition(data));
+  expect(ui.result.current.bindings.modelSelector).toBe(modules.ActiveModelSelector);
+  expect(ui.result.current.bindings).not.toHaveProperty('providers');
+  const call = vi.mocked(useClientModule).mock.calls.find(([id,url])=>id===model && url)!;
+  expect(call[2]).toBe('ActiveModelSelector');
+  expect(call.slice(-2)).toEqual(['composer.model-selector','LlmProvider']);
+  expect(selectorPorts({sdkVersion:1,ports:{version:1,bindings}}, {}, '0.3.0')).toBe(bindings);
+  const invalid = {sdkVersion:1,ports:{version:2,bindings}} as unknown as Parameters<typeof selectorPorts>[0];
+  expect(selectorPorts(invalid, modules, '0.2.4')).toBeUndefined();
+  expect(selectorPorts(undefined, modules, '0.3.0')).toBeUndefined();
+  expect(selectorPorts(undefined, modules, '0.2.4')).toBe(modules);
 });
 
-it.each([false, true])('keeps a Settings entry only if the leased resource slot exports it (exported %s)', async (hasSettings) => {
+it.each([false, true])('keeps a Settings entry only if the leased resource slot declared it (declared %s)', async (hasSettings) => {
   const { useClientModule } = await import('@/host/useClientModule');
   const original = vi.mocked(useClientModule).getMockImplementation()!;
   const id = 'agistack.skills-rules';
@@ -292,7 +279,7 @@ it.each([false, true])('keeps a Settings entry only if the leased resource slot 
         badge: null, renderer: 'client_module', action_view: null, action_event: null, scope: 'root',
         entry: 'ui/client.mjs', export_name: 'SkillsPanel', match_key: null, module_url: url, asset_url: null,
       }],
-      settings_sections: rev === 'b' ? [{
+      settings_sections: rev === 'b' || (rev === 'a' && hasSettings) ? [{
         ...sample, plugin_id: id, settings_module_url: url, settings_view: { ...sample.settings_view!, id: 'skills' },
       }] : [],
     };
@@ -306,25 +293,98 @@ it.each([false, true])('keeps a Settings entry only if the leased resource slot 
     if (!path.endsWith('/renew')) scope = JSON.parse(String(init.body)).scope;
     return Response.json({
       scope, plugin_id: id, lease_id: uuid, entry, generation: 'leased', expires_at_ms: Date.now() + 86_400_000,
-      graph: { plugins: [{ plugin_id: id, rev, external_imports: [], entries: [entry] }] }, assembly: data('a'),
+      graph: { plugins: [{ plugin_id: id, rev, sandbox:true, external_imports: [], entries: [entry] }] },
+      assembly: { ...data('a'), settings_sections: [], slots: [{...data('a').slots[0],module_url:entry}] },
     });
   });
   const fn = () => null;
-  const bindings = { SkillsProvider: fn, SkillsPanel: fn, useListSkills: fn };
-  const agistackUi = { sdkVersion: 1, ports: { version: 1, bindings }, settings: hasSettings ? { skills: fn } : undefined };
   vi.mocked(useClientModule).mockImplementation((owner, url) => owner === id && url === entry
-    ? { key: id, retry: fn, exports: { agistackUi } } : undefined);
+    ? { key: id, retry: fn, component:fn } : undefined);
   try {
     const ui = renderHook((rev: string) => usePackageComposition(data(rev)), { initialProps: 'a' });
-    await waitFor(() => expect(ui.result.current.bindings.skills).toBe(bindings));
-    expect(ui.result.current.sections).toHaveLength(0);
+    await waitFor(() => expect(ui.result.current.pages.get(id)?.lease_id).toBe(uuid));
+    expect(ui.result.current.bindings).not.toHaveProperty('providers');
+    expect(ui.result.current.sections).toHaveLength(hasSettings ? 1 : 0);
+    expect(useClientModule).toHaveBeenCalledWith(id,entry,'SkillsPanel',undefined,undefined,'leased',
+      expect.objectContaining({lease_id:uuid}),'workspace.resources','SkillsProvider');
     ui.rerender('b');
     expect(ui.result.current.pages.get(id)?.lease_id).toBe(uuid);
-    expect(ui.result.current.bindings.skills).toBe(bindings);
+    expect(ui.result.current.bindings).not.toHaveProperty('providers');
     expect(ui.result.current.sections).toHaveLength(hasSettings ? 1 : 0);
-    ui.rerender('a');
+    ui.rerender('c');
     expect(ui.result.current.sections).toHaveLength(0);
   } finally {
     vi.mocked(useClientModule).mockImplementation(original);
   }
+});
+
+it('keeps a private Team document across navigation and releases it on disable', async () => {
+  const { useClientModule } = await import('@/host/useClientModule');
+  const previous = vi.mocked(useClientModule).getMockImplementation()!;
+  const id = 'agistack.subagent-team';
+  const base = publication('a');
+  const assembly = { ...base, active_plugins: [id], parallel_plugins: [id], settings_sections: [],
+    plugin_generations: { [id]: 'a' }, views: [{ ...base.views[0], plugin_id:id,
+      full_view_id:id + ':team', module_url:base.views[0].module_url!.replace(agent,id) }] };
+  const uuid = crypto.randomUUID();
+  const rev = 'a'.repeat(64);
+  const entry = '/api/v1/plugins/' + id + '/leases/' + uuid + '/modules/' + rev + '/ui/client.mjs';
+  const fetch = vi.fn(async (_path:string, init:RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null, { status:204 });
+    const { scope, session_id } = JSON.parse(String(init.body));
+    expect(session_id).toBeUndefined();
+    return Response.json({ scope, plugin_id:id,lease_id:uuid,entry,generation:'a',expires_at_ms:Date.now()+86_400_000,
+      graph:{plugins:[{plugin_id:id,rev,sandbox:true,external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]} });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const Frame = () => null;
+  vi.mocked(useClientModule).mockClear().mockImplementation((owner,url) => owner === id && url === entry
+    ? { key:owner, component:Frame, retry:() => {} } : undefined);
+  try {
+    const ui = renderHook(({data,sid,view}) => usePackageComposition(data,sid,'team-owner',view),
+      { initialProps:{ data:assembly, sid:'A', view:'host:plugins' } });
+    await waitFor(() => expect(ui.result.current.retained[0]?.Component).toBe(Frame));
+    expect(ui.result.current.bindings).not.toHaveProperty('providers');
+    ui.rerender({ data:assembly, sid:'B', view:id + ':team' });
+    expect(ui.result.current.retained[0]).toMatchObject({ id, key:uuid, Component:Frame });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const loads = vi.mocked(useClientModule).mock.calls.filter(([owner,url]) => owner === id && url);
+    expect(loads.length).toBeGreaterThan(0);
+    for (const args of loads) {
+      expect(args.at(-1)).toBe('TeamProvider');
+    }
+    ui.rerender({ data:{ ...assembly, active_plugins:[] }, sid:'B', view:'host:plugins' });
+    expect(ui.result.current.retained).toHaveLength(0);
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining(uuid),expect.objectContaining({ method:'DELETE' }));
+  } finally {
+    vi.mocked(useClientModule).mockImplementation(previous);
+  }
+});
+
+it('does not take a new workflow export from a publication when the retained lease lacks its slot', async () => {
+  const { useClientModule } = await import('@/host/useClientModule');
+  const id = 'agistack.workflows';
+  const data: UiAssemblyDto = {
+    active_plugins:[id], parallel_plugins:[id], plugin_generations:{[id]:'b'}, commands:[], views:[], settings_sections:[],
+    slots:[{
+      plugin_id:id, slot:'orchestration.workflows', id:'workflows', title:'Workflows', description:'', order:0,
+      badge:null, renderer:'client_module', action_view:null, action_event:null, scope:'root',
+      entry:'ui/client.mjs', export_name:'WorkflowPanel', match_key:null, asset_url:null,
+      module_url:publication('b').views[0].module_url!.replace(agent,id),
+    }],
+  };
+  const uuid = crypto.randomUUID();
+  const rev = 'a'.repeat(64);
+  const entry = '/api/v1/plugins/' + id + '/leases/' + uuid + '/modules/' + rev + '/ui/client.mjs';
+  vi.stubGlobal('fetch', async (_path:string, init:RequestInit) => {
+    if (init.method === 'DELETE') return new Response(null,{status:204});
+    const {scope} = JSON.parse(String(init.body));
+    return Response.json({scope, plugin_id:id, lease_id:uuid, entry, generation:'a', expires_at_ms:Date.now()+86_400_000,
+      graph:{plugins:[{plugin_id:id,rev,sandbox:true,external_imports:[],entries:[entry]}]}, assembly:{...data,slots:[]}});
+  });
+  vi.mocked(useClientModule).mockClear();
+  const ui = renderHook(() => usePackageComposition(data,null,'workflow-test'));
+  await waitFor(() => expect(ui.result.current.unavailable[0]?.lease?.lease_id).toBe(uuid));
+  expect(vi.mocked(useClientModule).mock.calls.filter(([owner,url]) => owner === id && url)).toHaveLength(0);
+  expect(ui.result.current.unavailable[0]?.denied).toBe(true);
 });

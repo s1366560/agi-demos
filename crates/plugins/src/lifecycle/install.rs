@@ -33,6 +33,8 @@ use crate::task_queue::{PluginTaskKind, PluginTaskSnapshot, TaskCompletion, Task
 
 #[derive(Default)]
 struct UpdateExecutionOptions {
+    allow_notifications: Option<bool>,
+    notification_revision: Option<u64>,
     approval: Option<approval::Approval>,
     expected_release: Option<u64>,
     session_document_migration: Option<String>,
@@ -333,6 +335,13 @@ impl PluginManager {
         if !is_valid_plugin_id(&manifest.id) {
             return Err(format!("invalid plugin id '{}'", manifest.id));
         }
+        if options.allow_notifications.is_some()
+            && (binding.expected_sha256.is_none() || manifest.ui.notifications.is_none())
+        {
+            return Err(
+                "notification selection requires a reviewed notification declaration".into(),
+            );
+        }
         verify_package_entries(staging_dir, &manifest)?;
         self.validate_package_runtime(staging_dir, &manifest)
             .await?;
@@ -388,6 +397,11 @@ impl PluginManager {
         }
         self.prevent_downgrade(&manifest.id, &trust)?;
 
+        if let Some(revision) = options.notification_revision {
+            if self.patch_revision()? != revision {
+                return Err("notification permissions changed, review again".into());
+            }
+        }
         self.check_release_transition(&manifest, options.expected_release)?;
         let approved = if let Some(approval) = &options.approval {
             self.verify_approval(
@@ -423,6 +437,7 @@ impl PluginManager {
                 // Selecting the same bytes from another source changes which
                 // index may supply future updates.
                 if !options.force
+                    && options.allow_notifications.is_none()
                     && prev.source == source_label
                     && prev.version == manifest.version
                     && prev.sha256 == sha256
@@ -462,7 +477,13 @@ impl PluginManager {
         }
         let mut tx = self.begin_patch(None)?;
         let intent = self
-            .install_intent(&manifest, &mut tx.next, &approved, repair.as_ref())
+            .install_intent(
+                &manifest,
+                &mut tx.next,
+                &approved,
+                options.allow_notifications,
+                repair.as_ref(),
+            )
             .await?;
         let mut compat = self.evaluate_manifest_compat(&manifest);
         if compat.state == CompatibilityState::Incompatible {

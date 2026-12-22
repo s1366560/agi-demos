@@ -7,6 +7,7 @@ export type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagno
 
 type PluginPanelHeaderProps = {
   selectedTab: PluginSubTab;
+  feedback?: string;
   manage: boolean;
   loading: boolean;
   installedCount: number;
@@ -18,6 +19,7 @@ type PluginPanelHeaderProps = {
 
 export function PluginPanelHeader({
   selectedTab,
+  feedback,
   manage,
   loading,
   installedCount,
@@ -44,6 +46,7 @@ export function PluginPanelHeader({
           {t('settings.cat.plugins')}
         </span>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {feedback && <small className="host-settings-feedback" role="status">{feedback}</small>}
           <SlotHost name="plugins.header" props={{}} />
           <button
             type="button"

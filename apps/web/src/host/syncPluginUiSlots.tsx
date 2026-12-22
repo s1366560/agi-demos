@@ -1,5 +1,5 @@
-import { PanelProviders } from '@/plugins/packages/PanelProviders';
 import { usePackageBindings } from '@/plugins/packages/composition';
+import { WorkspacePanel } from '@/plugins/packages/WorkspaceProvider';
 import { PluginSurface } from './PluginSurface';
 import { lookupMessage } from '@/plugins/packages/translations';
 import { Fragment, useId, useMemo, type ComponentType, type ReactNode } from 'react';
@@ -10,13 +10,15 @@ import type { UiSlotContributionDto } from '@/generated/UiSlotContributionDto';
 import { clientPluginRegistry, type PluginUiSdk } from './PluginUiSdk';
 import { defaultSlotRegistry, SlotHost, SlotSessionProvider, type SlotRegistry, type SlotContext } from '@/slots/SlotRegistry';
 import { isAllowedPluginAssetUrl } from '@/services/httpBase';
-import { isAllowedPluginModuleUrl, type ModuleLoader } from './clientBootGraph';
+import { IncompatibleUi, isAllowedPluginModuleUrl, type ModuleLoader } from './clientBootGraph';
 import { useSessionPackage } from './SessionPackage';
-import { LeasedSurface } from './LeasedSurface';
 import { boundSlot, isPanelLayout, leasedPanel, usePanelLease, type SdkFactory } from './rightbar/panelLeases';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import { useClientModule } from './useClientModule';
 import { SandboxIframeHost } from './SandboxIframeHost';
+import { usePageIndicator } from './frame/hostPage';
+import { LayoutFrame, BottomFrame } from './rightbar/LayoutFrame';
+import { selectedLayout } from './rightbar/layoutBinding';
 
 type Legacy = UiSlotContributionDto & { plugin_id?: string };
 type Slot = UiAssemblySlotDto | Legacy;
@@ -51,8 +53,15 @@ function SlotModule({ item, context, props, next, children, load, lease, shared 
       ),
     };
   }, [context, sdk.pluginId, mount]);
-  const state = useClientModule(item.plugin_id, item.module_url!, item.export_name ?? 'default',
-    load, undefined, lease?.generation, lease, !shared && !isPanelLayout(item.slot));
+  const header = item.slot === 'header.actions' && !!item.action_view;
+  const skills = item.slot === 'workspace.resources' && item.plugin_id === 'agistack.skills-rules' && item.id === 'skills';
+  const page = shared && header ? lease : undefined;
+  const indicator = usePageIndicator(sdk,!!page && header && page.assembly.views.some(v=>
+    v.full_view_id === item.action_view && v.view.nav_group === 'standalone'));
+  const state = useClientModule(item.plugin_id, item.module_url ?? undefined, item.export_name ?? 'default',
+    load, undefined, lease?.generation, lease, item.slot,
+    skills ? 'SkillsProvider' :
+    item.slot === 'rightbar.tab.body' && item.plugin_id === 'agistack.deliverables' ? 'DeliverablesProvider' : undefined);
   const ui = (state?.exports as { agistackUi?: ClientUiContributions } | undefined)?.agistackUi;
   const messages = state?.messages;
   const scoped = useMemo<PluginUiSdk>(() => {
@@ -61,35 +70,37 @@ function SlotModule({ item, context, props, next, children, load, lease, shared 
       lookupMessage(messages, sdk.scope.getSnapshot().locale, key, params) ?? sdk.ui.translate(key, params);
     return { ...sdk, ui: { ...sdk.ui, translate } };
   }, [sdk, messages]);
+  if (state?.error instanceof IncompatibleUi) return children ?? next?.() ?? null;
   if (state?.error) return <>
     {children ?? next?.()}
-    <button className="btn ghost sm" type="button" onClick={state.retry} title={item.title}>
+    <button style={{pointerEvents:'auto'}} className="btn ghost sm" type="button" onClick={state.retry} title={item.title}>
       {sdk.ui.translate('auth.retry')}
     </button>
   </>;
   if (!state?.component) return children ?? next?.() ?? null;
   const Component = state.component as ComponentType<PluginSlotProps<unknown>>;
+  if (!load && item.slot==='workspace.rightbar')
+    return <LayoutFrame Frame={Component} sdk={scoped} props={props as RightbarLayoutProps}/>;
+  if (!load && item.slot==='workspace.bottom')
+    return <BottomFrame Frame={Component} sdk={scoped} props={props as {mount:(node:HTMLDivElement|null)=>void}}/>;
   const target = item.action_view;
   const open = target?.startsWith(sdk.pluginId + ':') ? () => sdk.ui.navigate(target) : undefined;
   const extraProps =
     props && typeof props === 'object' && !Array.isArray(props)
       ? (props as Record<string, unknown>)
       : undefined;
-  const render = (portalTarget?: HTMLElement) => <PluginSurface messages={messages}><Component {...extraProps} {...context} {...local} sdk={scoped} props={props}
-    open={open} portalTarget={portalTarget} config={state.config} next={next}>{children}</Component></PluginSurface>;
+  if (!load && item.plugin_id === 'agistack.dev-workspace' && item.slot === 'rightbar.tab.body' &&
+      ((item.id === 'terminal' && item.export_name === 'TerminalTabSlot') ||
+        (item.id === 'files' && item.export_name === 'FilesTabSlot'))) {
+    return <WorkspacePanel {...extraProps} Frame={Component} sdk={scoped} name={item.id} props={props}/>;
+  }
+  const render = () => <PluginSurface messages={messages}><Component {...extraProps} {...context} {...local} sdk={scoped} props={props}
+    open={open} {...{indicator}} config={state.config} next={next}>{children}</Component></PluginSurface>;
   if (!lease || shared) return render();
   const Provider = ui?.provider ?? Fragment;
-  // A window has one layout. Its dock and overlay render into shell-owned
-  // mounts, while each nested tab gets a private stylesheet and portal.
-  if (isPanelLayout(item.slot)) return <PluginSdkProvider sdk={scoped}>
-    <Provider>{render()}</Provider>
-  </PluginSdkProvider>;
+  if (load && isPanelLayout(item.slot)) return render();
   return <PluginSdkProvider sdk={scoped}>
-    <LeasedSurface id={item.plugin_id} styles={state.styles}>
-      {target => <PanelProviders sdk={scoped} loaded={state}>
-        <Provider>{render(target)}</Provider>
-      </PanelProviders>}
-    </LeasedSurface>
+    <Provider>{render()}</Provider>
   </PluginSdkProvider>;
 }
 
@@ -109,9 +120,15 @@ function SessionSlot({item,props,context,load}: {
   item:UiAssemblySlotDto; props:unknown; context:SlotContext; load?:ModuleLoader;
 }) {
   const version = useSessionPackage(item.plugin_id);
+  const {plan} = usePackageBindings();
   if (!version || version.session !== context.sessionId) return null;
   const bound = version.lease ? boundSlot(version.lease,item) : !context.sessionId && item;
   if (!bound) return null;
+  if (bound.plugin_id === 'agistack.plan-todo' && bound.slot === 'rightbar.tab.body' && bound.id === 'plan' &&
+      bound.export_name === 'PlanTabSlot' && plan && 'Tab' in plan) {
+    const tab=props as {visible?:boolean;shortcut?:(event:unknown)=>void} | undefined;
+    return <plan.Tab visible={tab?.visible} shortcut={tab?.shortcut}/>;
+  }
   return <PluginSdkProvider sdk={version.sdk} sessionId={context.sessionId}>
     <SlotModule key={version.lease?.lease_id} item={bound} props={props} context={context}
       load={load} lease={version.lease} shared />
@@ -191,6 +208,7 @@ export function syncPluginUiSlots(
       scope: full?.scope,
       render: (props, next, children, context) => {
         if (full?.entry && owner && makeSdk && context) {
+          if (isPanelLayout(full.slot) && !selectedLayout(full,props)) return null;
           if (sessions?.includes(owner)) return <SessionSlot item={full} context={context} props={props} load={load} />;
           if (leased) return <BoundTab item={full} context={context} props={props} makeSdk={makeSdk} load={load} />;
           const sdk = makeSdk(owner);

@@ -1,3 +1,4 @@
+import { declaresNotifications, NotificationGrant } from './NotificationGrant';
 import React, { useState } from 'react';
 import { CheckCircle2, Download, Layers, Loader2 } from 'lucide-react';
 
@@ -8,19 +9,21 @@ import type { InstallPlanDto } from '@/generated/InstallPlanDto';
 import type { MarketPackSummaryDto } from '@/generated/MarketPackSummaryDto';
 
 export interface PluginMarketPacksProps {
+  canManageGrants?: boolean;
   packs: MarketPackSummaryDto[];
   onPlanInstall: (specs: string[]) => Promise<InstallPlanDto | null>;
-  onBatchInstall: (specs: string[], planSha256: string) => Promise<void>;
+  onBatchInstall: (specs: string[], planSha256: string, grants?: string[]) => Promise<void>;
 }
 
 export function PluginMarketPacks({
-  packs,
+  packs, canManageGrants,
   onPlanInstall,
   onBatchInstall,
 }: PluginMarketPacksProps): React.JSX.Element | null {
   const { t } = useI18n();
   const packName = (pack: MarketPackSummaryDto) => catalogDefault(t, `pack.${pack.id}.name`, pack.name);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [grants, setGrants] = useState<string[]>([]);
   const [preview, setPreviewPack] = useState<{
     pack: MarketPackSummaryDto;
     plan: InstallPlanDto;
@@ -37,6 +40,7 @@ export function PluginMarketPacks({
   const handlePreview = async (pack: MarketPackSummaryDto): Promise<void> => {
     if (busyPackId !== null) return;
     setPreviewPack(null);
+    setGrants([]);
     setBusyPackId(pack.id);
     try {
       const plan = await onPlanInstall([`pack:${pack.id}`]);
@@ -53,7 +57,9 @@ export function PluginMarketPacks({
     const targetId = previewPack.pack.id;
     setBusyPackId(targetId);
     try {
-      await onBatchInstall([`pack:${targetId}`], previewPack.plan.plan_sha256);
+      const specs = ['pack:' + targetId];
+      if (canManageGrants && grants.length) await onBatchInstall(specs, previewPack.plan.plan_sha256, grants);
+      else await onBatchInstall(specs, previewPack.plan.plan_sha256);
       setPreviewPack(null);
     } finally {
       setBusyPackId(null);
@@ -166,6 +172,10 @@ export function PluginMarketPacks({
                 {step.already_installed && <span className="badge">{t('plugin.installed')}</span>}
                 {!step.official && !step.already_installed && <span className="badge">{t('plugin.packOther')}</span>}
                 {step.required_by.length > 0 && <div>{t('plugin.packRequired', { ids: step.required_by.join(', ') })}</div>}
+                {canManageGrants && !step.already_installed && declaresNotifications(step) &&
+                  <NotificationGrant checked={grants.includes(step.plugin_id)} disabled={!!busyPackId}
+                    onChange={checked => setGrants(prev => checked ? [...prev, step.plugin_id] :
+                      prev.filter(id => id !== step.plugin_id))} />}
                 {step.permissions.length > 0 && <div>{t('plugin.packPermissions', { ids: step.permissions.join(', ') })}</div>}
               </li>
             ))}

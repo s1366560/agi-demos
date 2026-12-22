@@ -1,11 +1,12 @@
-// Deny only the five optional UI leases. The signed bundles, session, transport
+import { chat } from './plugin_frames.mjs';
+// Deny five eagerly mounted UI leases. Memory and CUA now load only on first visit. The signed bundles, session, transport
 // and each subsequent retry still run through the real host.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { waitUntil } from './env.mjs';
 
 const optional = new Set(
-  ['plan-todo', 'memory-graph', 'cua', 'subagent-team', 'bot'].map((id) => 'agistack.' + id),
+  ['plan-todo', 'mcp', 'skills-rules', 'subagent-team', 'bot'].map((id) => 'agistack.' + id),
 );
 const leases = '**/api/v1/ui/leases';
 
@@ -28,9 +29,9 @@ export async function exercisePlugins(page, openChat, screenshots) {
     return route.fulfill({ status: 422, json: { error: 'fixture lease refused' } });
   };
   const panel = page.locator('dialog.host-notifications');
-  const bell = page.locator('.chat-topbar .host-bell:visible');
+  const bell = page.locator('[data-chat-slot="header"] .host-bell:visible');
   const group = panel.locator('details');
-  const composer = page.locator('.chat-workbench textarea:visible').first();
+  const composer = chat(page).locator('.chat-workbench textarea:visible').first();
   const viewport = page.viewportSize() ?? { width: 1280, height: await page.evaluate(() => innerHeight) };
   async function capture(name) {
     if (!screenshots) return;
@@ -45,22 +46,24 @@ export async function exercisePlugins(page, openChat, screenshots) {
     );
     assert.equal(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
   };
+  const pageErrors = [];
+  const rememberError = error => pageErrors.push(error.name);
+  page.on('pageerror', rememberError);
   await page.route(leases, intercept);
   try {
     await openChat();
-    // Memory and CUA only request their page leases on first navigation.
-    // Keep both failures active while checking their background notifications in chat.
-    for (const [id, view] of [['memory-graph', 'memory'], ['cua', 'computer-use']]) {
-      await page.getByTestId('nav-view-agistack.' + id + ':' + view).click();
-      await waitUntil(() => intercepted.has('agistack.' + id), { label: id + ' page lease' });
-    }
-    await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+    assert.match(await page.title(), /AGI Stack/);
+    assert.equal(await page.locator('vite-error-overlay').count(), 0);
+    assert.equal(new URL(page.url()).hostname, '127.0.0.1');
     await waitUntil(() => intercepted.size === optional.size, { label: 'five optional UI leases' });
     await bell.locator('.host-bell-dot').waitFor();
     assert.match(await bell.ariaSnapshot(), /items need attention|有待处理事项/);
-    assert.equal(await page.locator('.main-workspace > .host-banner-strip, .host-feedback').count(), 0);
+    await capture('plugin-outages');
+    assert.equal(await page.locator('.main-workspace .host-banner-strip, .host-feedback').count(), 0);
+    assert.equal(await page.locator('.host-bell:visible').count(), 1);
+    assert.equal(await chat(page).locator('.host-banner-strip, .host-feedback').count(), 0);
     await composer.waitFor();
-    const top = async () => page.locator('.chat-topbar').evaluate((el) => el.getBoundingClientRect().top);
+    const top = async () => (await chat(page).locator('.chat-topbar').boundingBox()).y;
     const initialTop = await top();
     const typed = 'Unsent notification test draft';
     await composer.fill(typed);
@@ -73,10 +76,11 @@ export async function exercisePlugins(page, openChat, screenshots) {
     assert.equal(await group.evaluate((el) => el.open), false);
     await group.locator('summary').focus();
     await page.keyboard.press('Space');
-    assert.equal(await group.locator('button:visible').count(), 5);
+    assert.equal(await group.locator('.notice-row button:visible').count(), 5);
+    await group.getByRole('button', { name: /Retry all|全部重试/ }).waitFor();
     const tree = await panel.ariaSnapshot();
     assert.match(tree, /dialog "(Notifications|通知中心)"/);
-    assert.equal(new Set(tree.match(/button "(?:Retry |重试加载)[^"]+"/g)).size, 5);
+    assert.equal(new Set(tree.match(/button "(?:Retry (?!all")|重试加载)[^"]+"/g)).size, 5);
     assert.doesNotMatch(await panel.innerText(), /agistack\.|fixture lease refused|Session UI unavailable/);
     await checkPanel();
     await capture('plugin-failures');
@@ -96,21 +100,24 @@ export async function exercisePlugins(page, openChat, screenshots) {
     await capture('plugin-failures-narrow');
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1280, height: viewport.height });
-    if (sidebar) await page.locator('.chat-topbar-left button').first().click();
+    if (sidebar) await chat(page).locator('.chat-topbar-left button').first().click();
     await bell.click();
     await group.locator('summary').click();
+    // Restore the session lease first. Mounting a provider can reacquire
+    // session leases, even when only one page plugin was retried.
+    const plan = group.getByRole('button', { name: /Retry Plan|重试加载计划/ });
     const before = intercepted.size;
     const attempts = failedRequests;
-    await group.locator('button').first().click();
+    await plan.click();
     await waitUntil(() => failedRequests > attempts, { label: 'retry refused by fixture' });
     await group
-      .locator('button:visible')
+      .locator('.notice-row button:visible')
       .nth(before - 1)
       .waitFor();
-    assert.equal(await group.locator('button').count(), 5);
+    assert.equal(await group.locator('.notice-row button').count(), 5);
     fail = false;
     for (let count = 5; count > 0; count--) {
-      await group.locator('button').first().click();
+      await (count === before ? plan : group.locator('.notice-row button').first()).click();
       if (count === 1) await group.waitFor({ state: 'detached' });
       else
         await group
@@ -126,7 +133,9 @@ export async function exercisePlugins(page, openChat, screenshots) {
     assert.equal(await composer.inputValue(), typed);
     assert.equal(await top(), initialTop);
     await composer.fill('');
+    assert.deepEqual(pageErrors, []);
   } finally {
+    page.off('pageerror', rememberError);
     await page.unroute(leases, intercept);
     await page.setViewportSize({ width: 1280, height: viewport.height });
   }

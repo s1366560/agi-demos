@@ -176,6 +176,20 @@ pub struct PluginUiCommandSpec {
     )
 )]
 pub struct PluginUiSpec {
+    #[serde(
+        default,
+        deserialize_with = "super::notifications::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(optional, type = "'sandbox'"))]
+    pub isolation: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "super::notifications::declaration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(optional))]
+    pub notifications: Option<super::PluginNotificationSpec>,
     #[serde(default)]
     pub views: Vec<PluginUiViewSpec>,
     #[serde(default)]
@@ -211,6 +225,19 @@ pub fn canonical_ui_path(path: &str) -> bool {
 }
 
 impl PluginUiSpec {
+    pub fn sandboxed(&self) -> bool {
+        self.isolation.as_deref() == Some("sandbox")
+    }
+
+    /// Only host presentation policy may differ between pinned UI revisions.
+    pub fn same_entries(&self, other: &Self) -> bool {
+        self.slots == other.slots
+            && self.views == other.views
+            && self.commands == other.commands
+            && self.external_imports == other.external_imports
+            && self.settings_view == other.settings_view
+    }
+
     pub(super) fn validate_slots(&self, owner: &str, extended: bool) -> Result<(), String> {
         let mut imports = std::collections::BTreeSet::new();
         for dep in &self.external_imports {

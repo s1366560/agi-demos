@@ -195,7 +195,7 @@ function renderInline(
   text: string,
   renderMath: (value: string) => React.ReactNode,
   attachmentUrl?: ReturnType<typeof useAttachmentUrl>,
-  onOpenImage?: (src: string, alt: string) => void,
+  onOpenImage?: (src: string, alt: string, id?:string) => void,
   onOpenFile?: (path: string, line?: number) => void,
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
@@ -229,7 +229,7 @@ function renderInline(
           type="button"
           className="md-img-thumb"
           disabled={!src}
-          onClick={() => src && onOpenImage(src, attId)}
+          onClick={() => src && onOpenImage(src, attId,attId)}
           title={`Preview local image ${attId}`}
         >
           <img src={src} alt={attId} />
@@ -319,17 +319,18 @@ function CodeBlock({
   compact: boolean;
   unclosed?: boolean;
 }): React.JSX.Element {
-  const [copied, setCopied] = useState(false);
+  const copyText = useAttachmentUrl()?.copyText;
+  const [copied, setCopied] = useState<boolean|null>(null);
   const [wrapped, setWrapped] = useState(false);
   const normalizedLang = lang.toLowerCase();
   const isDiffFence = normalizedLang === 'diff' || normalizedLang === 'patch';
 
-  const handleCopy = (): void => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).catch(() => {});
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  const handleCopy = async () => {
+    try {
+      await (copyText ? copyText(code) : navigator.clipboard.writeText(code));
+      setCopied(true);
+    } catch { setCopied(false); }
+    setTimeout(() => setCopied(null), 1500);
   };
 
   return (
@@ -353,7 +354,7 @@ function CodeBlock({
             onClick={handleCopy}
           >
             {copied ? <Check size={11} /> : <Copy size={11} />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            <span>{copied === null ? 'Copy' : copied ? 'Copied' : 'Copy failed'}</span>
           </button>
         </div>
       </div>
@@ -392,7 +393,7 @@ export function MarkdownBody({
   allowImages = true,
   onOpenFile,
 }: MarkdownBodyProps): React.JSX.Element {
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string; id?:string } | null>(null);
   const { blocks, renderMath, original } = useMemo(() => {
     const { markdown, render, original } = extractMath(text.replace(/\r\n/g, '\n'));
     return { blocks: parseBlocks(markdown), renderMath: render, original };
@@ -404,7 +405,7 @@ export function MarkdownBody({
     return <div className={`message-body md-body ${isCompact ? 'compact' : ''}`} />;
   }
 
-  const openImage = (src: string, alt: string): void => setLightbox({ src, alt });
+  const openImage = (src: string, alt: string, id?:string): void => setLightbox({ src, alt, id });
   const renderLine = (line: string): React.ReactNode[] =>
     renderInline(line, renderMath, attachmentUrl, allowImages ? openImage : undefined, onOpenFile);
 
@@ -516,7 +517,11 @@ export function MarkdownBody({
             <div className="card-title">
               <span className="mono">{lightbox.alt}</span>
               <div style={{ display: 'flex', gap: 6 }}>
-                <a
+                {lightbox.id && attachmentUrl?.download ? (
+                  <button className="btn" type="button" onClick={()=>attachmentUrl.download?.(lightbox.id!,lightbox.alt)}>
+                    <Download size={12} /> Download
+                  </button>
+                ) : <a
                   className="btn"
                   href={lightbox.src}
                   download={lightbox.alt}
@@ -524,7 +529,7 @@ export function MarkdownBody({
                 >
                   <Download size={12} />
                   Download
-                </a>
+                </a>}
                 <button
                   type="button"
                   className="btn"

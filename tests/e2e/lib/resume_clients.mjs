@@ -1,3 +1,4 @@
+import { chat, sessionList } from './plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -95,7 +96,7 @@ export async function compete(kit, next, mode) {
     const { PATH, TMPDIR, LANG, DISPLAY, XAUTHORITY, SystemRoot, FONTCONFIG_FILE } = process.env;
     restored = await startHost({
       ...kit.options,
-      extraArgs: ['--web-dist', join(REPO_ROOT, 'apps/web/dist')],
+      extraArgs: ['--web-dist', process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT, 'apps/web/dist')],
     });
     for (const profile of ['client-a', 'client-b']) {
       apps.push(
@@ -146,11 +147,11 @@ export async function compete(kit, next, mode) {
     const buttons = await Promise.all(
       pages.map(async (page) => {
         await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-        await page
+        await sessionList(page)
           .getByTestId('session-item-' + sid)
           .locator('button.session-item')
           .click();
-        const button = page.getByRole('button', { name: /^(Continue|继续)$/ });
+        const button = chat(page).getByRole('button', { name: /^(Continue|继续)$/ });
         await button.waitFor();
         return button;
       }),
@@ -226,7 +227,7 @@ export async function compete(kit, next, mode) {
     assert.equal(statSync(file('verify'), { bigint: true }).mtimeNs, binary.mtimeNs);
     assert.equal(read('report.txt'), 'verified\n');
     for (const page of pages)
-      await page.getByText('Build report complete.', { exact: true }).first().waitFor();
+      await chat(page).getByText('Build report complete.', { exact: true }).first().waitFor();
   } finally {
     pending.resolve();
     await Promise.allSettled(apps.map((app) => app.close()));

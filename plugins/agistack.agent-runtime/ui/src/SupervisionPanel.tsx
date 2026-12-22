@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentSupervisionRequest } from '@agistack/plugin-contracts/generated/AgentSupervisionRequest';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SupervisionAction } from '@agistack/plugin-contracts/generated/SupervisionAction';
@@ -63,16 +63,16 @@ export function ReviewProgress({review}: {review: ReviewState}) {
 }
 
 type Props = {
-  children: ReactNode;
   sessionId: string;
   operationId: string;
   routes: Pick<PluginUiSdk['routes'], 'fetch'>;
   review?: ReviewState;
+  onSettled: (status: 'completed' | 'cancelled') => void;
   onReload?: (id: string) => void;
   onOpenModelsSettings?: () => void;
 };
 
-export function SupervisionPanel({children, sessionId, operationId, routes, review, onReload, onOpenModelsSettings}: Props) {
+export function SupervisionPanel({sessionId, operationId, routes, review, onSettled, onReload, onOpenModelsSettings}: Props) {
   const {t} = useI18n();
   const [guidance, setGuidance] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -169,10 +169,10 @@ export function SupervisionPanel({children, sessionId, operationId, routes, revi
     }
   }
 
-  if (!error && receipt && !isParent && ['completed','cancelled'].includes(receipt.status)) {
-    // The paused turn keeps its awaiting_human history after the successor settles.
-    return <><div role="status">{t('supervision.' + receipt.status)}</div>{children}</>;
-  }
+  const settled = !error && !isParent && (receipt?.status === 'completed' || receipt?.status === 'cancelled')
+    ? receipt.status : undefined;
+  useEffect(() => { if (settled) onSettled(settled); }, [settled, onSettled]);
+  if (settled) return null;
   if (!actions.length || !review) {
     const running = receipt && ['accepted','running','cancelling'].includes(receipt.status);
     const status = busy ? 'checkingReceipt' : error ?? (remotePause(receipt) ? 'remote'

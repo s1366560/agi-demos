@@ -7,23 +7,16 @@ import type { Bindings } from './composition';
 type Mount = Pick<ClientPluginProviderEntry, 'pluginId' | 'order'> &
   Partial<Pick<ClientPluginProviderEntry, 'provider'>>;
 
-/** The ordering is a host port dependency. Components come from this page's authorized ESM graph.
+/** The ordering is a host port dependency. Each binding connects only its authorized frame.
  * A session provider keeps its mount point during a lease change, even when no module is bound. */
 export function activePackageProviders(active: string[], bindings: Bindings) {
   const providers: Mount[] = clientPluginRegistry.getActiveProviders(active);
   function bind(pluginId: string, order: number, provider: Mount['provider']) {
     if (active.includes(pluginId)) providers.push({ pluginId, order, provider });
   }
-  bind('agistack.mcp', 4, bindings.mcp?.McpProvider);
   bind('agistack.dev-workspace', 5, bindings.workspace && WorkspaceProvider);
-  bind('agistack.skills-rules', 7, bindings.skills?.SkillsProvider);
-  bind('agistack.workflows', 8, bindings.workflows?.WorkflowProvider);
-  if (bindings.schedules) bind('agistack.orchestration', 8, undefined);
-  if (bindings.team) bind('agistack.subagent-team', 8, undefined);
   bind('agistack.plan-todo', 9, bindings.plan?.PlanProvider);
-  bind('agistack.deliverables', 9, bindings.deliverables?.DeliverablesProvider);
-  bind('agistack.llm-router', 9, bindings.llm?.LlmProvider);
-  bind('agistack.agent-runtime', 10, bindings.agent && AgentProvider);
+  bind('agistack.agent-runtime', 10, bindings.chat && AgentProvider);
   return providers.sort((a, b) => a.order - b.order || a.pluginId.localeCompare(b.pluginId));
 }
 

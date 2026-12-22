@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.mcp"
 name = "MCP Client Manager"
-version = "0.3.3"
+version = "0.3.4"
 description = "Connect MCP tools over Streamable HTTP or WebSocket. Local stdio servers require a host that permits process execution."
 category = "integrations"
 keywords = ["mcp", "tools", "stdio", "http", "websocket"]
@@ -160,6 +160,7 @@ secret_fields = []
 [settings.ui_schema]
 
 [ui]
+isolation = "sandbox"
 slots = []
 commands = []
 external_imports = []

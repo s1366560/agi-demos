@@ -663,6 +663,7 @@ mod assembly;
 pub use assembly::{
     UiAssemblyDto, UiAssemblySettingsSectionDto, UiHostAccessDto, UiLeaseBatchRenewItemDto,
     UiLeaseBatchRenewRequestDto, UiLeaseBatchRenewResponseDto, UiLeaseDto, UiLeaseRequestDto,
+    UiNotificationPolicyDto,
 };
 
 pub fn format_topic_kind(k: TopicKind) -> &'static str {
@@ -717,6 +718,9 @@ pub fn format_ui_slot(s: PluginUiSlotSpec) -> crate::contracts_plugins::UiSlotCo
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct ClientBootPluginDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sandbox: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub version: Option<String>,

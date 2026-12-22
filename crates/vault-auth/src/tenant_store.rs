@@ -109,6 +109,15 @@ impl TenantUserStore {
                  FOREIGN KEY (tenant_id) REFERENCES host_tenants(id) ON DELETE CASCADE,
                  FOREIGN KEY (user_id) REFERENCES host_users(id) ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS host_notification_preferences (
+                 profile TEXT NOT NULL,
+                 tenant_id TEXT NOT NULL,
+                 user_id TEXT NOT NULL,
+                 plugin_id TEXT NOT NULL,
+                 enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                 revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4294967295),
+                 PRIMARY KEY (profile, tenant_id, user_id, plugin_id)
+             );
              CREATE TABLE IF NOT EXISTS host_api_keys (
                  id TEXT PRIMARY KEY NOT NULL,
                  tenant_id TEXT NOT NULL,

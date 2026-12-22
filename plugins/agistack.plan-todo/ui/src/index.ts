@@ -18,3 +18,5 @@ export const agistackUi = {
   translations: { en, 'zh-CN': zhCN },
   sessionProvider: PlanProvider,
 } as const;
+
+export { PlanSurface, type PlanSnapshot } from './PlanSurface';

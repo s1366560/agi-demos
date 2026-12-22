@@ -33,7 +33,7 @@ afterEach(() => {
   window.innerWidth = width;
 });
 
-function setup(persisted?:RightbarLayoutProps['persisted']) {
+function setup(persisted?:RightbarLayoutProps['persisted'], framed=false) {
   const focusById = new Map<string,() => void>();
   const current = new Map<string,PluginNotice>();
   const publication = {publishNotice:(entry:PluginNotice)=>current.set(entry.id,entry),
@@ -53,6 +53,7 @@ function setup(persisted?:RightbarLayoutProps['persisted']) {
     renderTab: (id, props, surface) => {
       if (surface) return <span data-testid={surface + '-' + id}>{surface}</span>;
       if (props.focus) focusById.set(props.id, props.focus);
+      if (framed && id === notes.id) return <iframe data-plugin-frame="third.party" title="Notes frame" />;
       return <input aria-label={id} data-visible={props.visible} />;
     },
   } satisfies RightbarLayoutProps;
@@ -68,6 +69,38 @@ function setup(persisted?:RightbarLayoutProps['persisted']) {
     right: within(props.right), bottom: within(props.bottom), overlay: within(props.overlay),
   };
 }
+
+it('keeps an isolated tab connected while hidden, and releases parked frames on close', () => {
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype,'moveBefore');
+  const move = vi.fn(function(this: Element, child: Node, next: Node|null) {
+    expect(this.isConnected && child.isConnected).toBe(true);
+    this.insertBefore(child,next);
+  });
+  Object.defineProperty(Element.prototype,'moveBefore',{configurable:true,value:move});
+  try {
+    const {right,overlay,nav,ui} = setup(undefined,true);
+    let tab = '';
+    act(()=>{ tab = nav.openTab({entryId:notes.id})!; });
+    const frame = right.getByTitle('Notes frame');
+    fireEvent.click(right.getByTestId('rightbar-add-btn'));
+    expect(frame.isConnected).toBe(true);
+    expect(frame.closest('[hidden][inert]')).toBeTruthy();
+    expect(right.queryByTitle('Notes frame')).toBeNull();
+    act(()=>nav.moveTab(tab,'float'));
+    expect(overlay.getByTitle('Notes frame')).toBe(frame);
+    expect(move).toHaveBeenCalled();
+    act(()=>nav.moveTab(tab,'right'));
+    fireEvent.click(right.getByTestId('rightbar-add-btn'));
+    act(()=>nav.closeTab(tab));
+    expect(frame.isConnected).toBe(false);
+    expect(document.querySelector('[data-rb-parking] .rb-content')).toBeNull();
+    ui.unmount();
+    expect(document.querySelector('[data-rb-parking]')).toBeNull();
+  } finally {
+    if (previous) Object.defineProperty(Element.prototype,'moveBefore',previous);
+    else Reflect.deleteProperty(Element.prototype,'moveBefore');
+  }
+});
 
 it('mounts contributions with their own title and guide and retains the live node while docking', () => {
   const { right, bottom, overlay, change, ui, release } = setup();

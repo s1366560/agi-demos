@@ -199,3 +199,58 @@ it('rechecks the authorized list on a session replacement during the targeted re
   expect(jump).not.toHaveBeenCalled();
   expect(fetch.mock.calls[1][0]).toContain('view=tool-reviews');
 });
+
+describe('host-managed pending review source', () => {
+  function managed() {
+    let open!: (id:string, revision:number) => Promise<void>;
+    const release = vi.fn();
+    const ui = {
+      onPendingNotice: vi.fn(fn => { open = fn; return release; }),
+      refreshPendingNotices: vi.fn(), showingPendingNotices: vi.fn(),
+      publishNotice: vi.fn(), withdrawNotice: vi.fn(),
+    };
+    const fetch = vi.fn();
+    const sdk = {routes:{fetch},ui} as unknown as PluginUiSdk;
+    const jump = vi.fn(async()=>true);
+    const inbox = new ReviewInbox(sdk,false,jump,vi.fn());
+    return {inbox,ui,fetch,jump,open,release};
+  }
+  const id = JSON.stringify(['s',43,'a/b',16]);
+  it('delegates all background reads and shows exactly the visible review without publishing', async () => {
+    const {inbox,ui,fetch,jump,open,release} = managed();
+    await inbox.scan();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ui.refreshPendingNotices).toHaveBeenCalledOnce();
+    inbox.visible('s',[{id:'a/b',turn:1,seq:16}]);
+    inbox.receive(receipt());
+    expect(ui.showingPendingNotices).toHaveBeenLastCalledWith([id]);
+    expect(ui.publishNotice).not.toHaveBeenCalled();
+    fetch.mockResolvedValue(receipt());
+    await open(id,2);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe('/operations/a%2Fb?session_id=s&view=pending-notice');
+    expect(fetch.mock.calls[0][1].method).toBe('GET');
+    expect(jump).toHaveBeenCalledWith(expect.objectContaining({seq:16}),expect.any(Function));
+    const next = receipt(3);
+    next.tool_reviews![1].outcome='verified';
+    inbox.receive(next);
+    expect(ui.showingPendingNotices).toHaveBeenLastCalledWith([]);
+    inbox.dispose();
+    expect(release).toHaveBeenCalledOnce();
+    await open(id,2);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(ui.withdrawNotice).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replaced session or settled action without navigation or replay', async () => {
+    const {inbox,fetch,jump,open} = managed();
+    const settled = receipt(3);
+    settled.tool_reviews![1].tracking_stopped = true;
+    fetch.mockResolvedValueOnce({...receipt(),session_created_at_ms:77}).mockResolvedValueOnce(settled);
+    await expect(open(id,2)).rejects.toThrow();
+    await open(id,2);
+    expect(fetch.mock.calls.every(([,opts])=>opts.method==='GET')).toBe(true);
+    expect(jump).not.toHaveBeenCalled();
+    inbox.dispose();
+  });
+});

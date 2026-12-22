@@ -20,6 +20,7 @@ import type { MarketPluginSummaryDto } from '@/generated/MarketPluginSummaryDto'
 import type { MarketSearchResponseDto } from '@/generated/MarketSearchResponseDto';
 import type { MarketVersionDto } from '@/generated/MarketVersionDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 
 import './PluginMarket.css';
 
@@ -34,6 +35,7 @@ export interface PluginMarketTabProps extends PluginMarketSearchProps {
   onInstall: InstallPlugin;
   profile?: string;
   canManageGrants?: boolean;
+  installedPlugins?: readonly InstalledPluginDto[];
   onUpdate: UpdatePlugin;
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
 }
@@ -66,6 +68,7 @@ export function PluginMarketTab({
   packs = [],
   profile,
   canManageGrants,
+  installedPlugins,
   page = 1,
   onPageChange,
   onListVersions,
@@ -175,6 +178,7 @@ export function PluginMarketTab({
       />
       {!local && packs.length > 0 && onPlanInstall && onBatchInstall && !filtered && (
         <PluginMarketPacks
+          canManageGrants={canManageGrants}
           packs={packs}
           onPlanInstall={onPlanInstall}
           onBatchInstall={onBatchInstall}
@@ -204,6 +208,7 @@ export function PluginMarketTab({
             key={pending.spec}
             spec={pending.spec}
             report={pending.report}
+            installedPlugins={installedPlugins}
             profile={profile}
             canManageGrants={canManageGrants}
             mode={pending.mode}

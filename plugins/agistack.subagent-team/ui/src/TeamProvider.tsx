@@ -97,7 +97,7 @@ export function TeamProvider({ sdk, children, hostRuntime }: ClientPluginProvide
       id: failedId, sessionId, viewId, suppressWhenVisible: true,
       title: zh ? '子代理执行失败' : 'Subagent failure',
       detail: failureMessage(failures, zh),
-      action: {
+      action: { id: 'open_record',
         label: zh ? '查看团队' : 'View team',
         run: async () => {
           if (!active || !await check.refresh() || !active) return;
@@ -120,7 +120,7 @@ export function TeamProvider({ sdk, children, hostRuntime }: ClientPluginProvide
       id: blockedId, sessionId, viewId, suppressWhenVisible: true,
       title: zh ? '团队任务受阻' : 'Team tasks blocked',
       detail: zh ? `${count} 项任务需要检查依赖关系` : `Check dependencies for ${count} blocked ${count === 1 ? 'task' : 'tasks'}`,
-      action: {
+      action: { id: 'open_record',
         label: zh ? '查看受阻任务' : 'View blocked tasks',
         run: () => {
           if (!active || sdk.scope.getSnapshot().sessionId !== sessionId) return;

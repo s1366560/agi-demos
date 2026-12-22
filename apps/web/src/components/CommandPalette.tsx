@@ -1,3 +1,4 @@
+import { focusSurface } from '@/host/frame/focus';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Command, CornerDownLeft, Search } from 'lucide-react';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -68,7 +69,7 @@ export function CommandPalette({
       const prev = opener.current;
       opener.current = null;
       if (prev && prev.isConnected) {
-        queueMicrotask(() => prev.focus({ preventScroll: true }));
+        queueMicrotask(() => focusSurface(prev));
       }
     };
   }, [open]);
@@ -91,7 +92,7 @@ export function CommandPalette({
     if (!action) return;
     // A new dialog opened by the command needs to capture the original launcher.
     dismissDialog(dialogRef.current);
-    opener.current?.focus({ preventScroll: true });
+    focusSurface(opener.current);
     opener.current = null;
     onClose();
     action.run();

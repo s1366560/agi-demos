@@ -23,6 +23,7 @@ pub(crate) struct ClientAssetIndex {
 
 #[derive(Debug)]
 pub struct ClientModules {
+    pub sandbox: bool,
     pub version: String,
     pub revision: String,
     pub entries: Vec<String>,
@@ -257,6 +258,7 @@ impl PluginManager {
             return None;
         }
         Some(ClientModules {
+            sandbox: manifest.ui.sandboxed(),
             version: manifest.version.clone(),
             revision: index.revision.clone(),
             entries: names,

@@ -21,7 +21,15 @@ export async function invoke({get, post, mock, sessionId}, name, args) {
   const results = findToolResults(await get(path + '/events'), id);
   assert.equal(results.length, 1);
   assert.equal(results[0].is_error, false, name);
-  return JSON.parse(results[0].content[0].text);
+  const text = results[0].content[0].text;
+  // Current skill presenters return a canonical text block. Historical
+  // signed releases use a JSON string and team tools return JSON objects.
+  if (name === 'skill' && text.startsWith('<skill_content ')) {
+    assert.ok(text.startsWith('<skill_content name="' + args.name + '">'));
+    assert.ok(text.trimEnd().endsWith('</skill_content>'));
+    return text;
+  }
+  return JSON.parse(text);
 }
 
 async function control(locator, next) {
@@ -70,7 +78,7 @@ export const variants = {
         'report["turns_per_session"] = json!(turns as f64 / sessions.max(1) as f64);',
         'report',
       ].join('\n')],
-      ['ui/src/ObservabilityPanel.tsx', '<div className="card-title">Sessions &amp; Turns</div>',
+      ['ui/src/ObservabilityPanel.tsx', `<div className="card-title">{tr('obs.sessionsTurnsTitle')}</div>`,
         '<div className="card-title" data-dual="next">Sessions &amp; Turns · ' +
         '{((telemetry?.total_turns ?? 0) / Math.max(1, telemetry?.total_sessions ?? 0)).toFixed(2)} turns/session</div>'],
     ],

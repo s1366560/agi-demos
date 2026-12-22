@@ -9,6 +9,21 @@ afterEach(() => {
   act(() => localeRuntime.setLocale('en'));
 });
 
+it('shows the restart state on the task without a second top banner or local package path', () => {
+  const task: PluginTaskDto = {
+    id: 'ptask-1', kind: 'install', plugin_id: '/private/archive.agipkg', spec: '/private/archive.agipkg',
+    status: 'done', progress: 100, stage: 'done', lines: [], error: null,
+    needs_restart: true, needs_reload: true, created_at_ms: 0, started_at_ms: 1, finished_at_ms: 2,
+  };
+  const pending = {
+    plugin_id: task.plugin_id, reason: '/private/patch', recorded_at_ms: 2, needs_restart: true, needs_reload: true,
+  };
+  render(<PluginTasksTab tasks={[task]} pendingRestarts={[pending]} onCancelTask={vi.fn()} />);
+  expect(screen.queryByTestId('pending-restarts-banner')).toBeNull();
+  expect(screen.getByTestId('plugin-task-ptask-1')).toHaveTextContent(/restart required/i);
+  expect(document.body).not.toHaveTextContent('private');
+});
+
 it('keeps the custom install draft and submits the original spec after switching language', async () => {
   const inspect = vi.fn().mockResolvedValue(null);
   render(<PluginCustomInstallTab onInspect={inspect} onInstall={vi.fn()} />);

@@ -43,6 +43,8 @@ pub struct InstalledPluginView {
     pub dependents: Vec<String>,
     pub tools: Vec<String>,
     pub permissions_required: Vec<String>,
+    #[serde(default)]
+    pub permissions_optional: Vec<String>,
     pub permissions_granted: Vec<String>,
     pub declared_permissions: Vec<DeclaredPermission>,
     pub routes: Vec<PluginRouteSpec>,
@@ -92,6 +94,8 @@ pub struct PluginInspectResult {
     pub provides: Vec<String>,
     pub dependencies: Vec<String>,
     pub permissions_required: Vec<String>,
+    #[serde(default)]
+    pub permissions_optional: Vec<String>,
     pub declared_permissions: Vec<DeclaredPermission>,
     pub declared_tools: Vec<String>,
     pub declared_routes: Vec<PluginRouteSpec>,
@@ -164,12 +168,23 @@ pub struct PluginUpdateReviewDto {
     pub signer_key_id: String,
     pub expected_sha256: String,
     pub missing_permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub permissions_optional: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub notification_granted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub allow_notifications: Option<bool>,
     pub review_token: String,
 }
 
 impl PluginUpdateReviewDto {
     pub fn requires_consent(&self) -> bool {
-        !self.missing_permissions.is_empty() || self.signer_key_id != self.previous_signer_key_id
+        self.allow_notifications.is_some()
+            || !self.missing_permissions.is_empty()
+            || self.signer_key_id != self.previous_signer_key_id
     }
 }
 

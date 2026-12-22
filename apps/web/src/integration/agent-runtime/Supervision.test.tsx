@@ -143,6 +143,23 @@ it('reconciles a lost reply by following a cancelled successor without another w
   expect(onSteer).not.toHaveBeenCalled();
 });
 
+it.each(['cancelled','completed'])('restores a fresh composer for a verified %s successor only', async status => {
+  seed([bound,review]);
+  const {onSend,onSteer,fetch} = open(vi.fn().mockResolvedValueOnce({...paused,successor_id:'child'})
+    .mockResolvedValueOnce({session_id:'s',operation_id:'child',status})
+    .mockResolvedValueOnce(paused));
+  expect(await screen.findByText(status === 'cancelled' ? 'Task ended' : 'Task completed')).toBeVisible();
+  expect(screen.queryByTestId('hitl-takeover-gate')).toBeNull();
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Independent follow-up'}});
+  fireEvent.click(screen.getByRole('button',{name:'Send'}));
+  await waitFor(()=>expect(onSend).toHaveBeenCalledWith('Independent follow-up'));
+  expect(onSteer).not.toHaveBeenCalled();
+  act(()=>seed([bound,review],'awaiting_human',['fresh-call']));
+  expect(screen.getByRole('button',{name:'Reload approval'})).toBeVisible();
+  expect(screen.queryByRole('button',{name:'Send'})).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it('rejects mismatched receipts and cannot leak actions to a different session', async () => {
   seed([bound,review]);
   open(vi.fn().mockResolvedValue({...paused,session_id:'other'}));
