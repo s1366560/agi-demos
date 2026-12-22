@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type JSX, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import {
   ArrowLeft, ArrowRight, BellOff, Check, CircleAlert, CloudOff,
   PanelLeftOpen, Plug, Settings2, Square, X,
@@ -72,9 +72,14 @@ export function HeaderIsland({
     setApprovalIdx(0);
   }, [conversationKey]);
 
+  const lastGoalSignal = useRef(openGoalSignal);
+
   useEffect(() => {
-    if (openGoalSignal > 0 && room?.goal) {
-      setOpenPod('goal');
+    if (openGoalSignal !== lastGoalSignal.current) {
+      lastGoalSignal.current = openGoalSignal;
+      if (openGoalSignal > 0 && room?.goal) {
+        setOpenPod('goal');
+      }
     }
   }, [openGoalSignal, room?.goal]);
 

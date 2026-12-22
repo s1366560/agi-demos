@@ -16,6 +16,7 @@ import BotWorkspace from './BotWorkspace';
 import { draftBot, useBotClient, type BotClient } from './client';
 import { DetailsDrawer } from './DetailsDrawer';
 import { RoomEditor } from './Editors';
+import { HeaderIsland } from './HeaderIsland';
 import { task } from './fixtures';
 import { RecoveryProvider } from './recovery';
 import { groupRequests } from './requests';
@@ -672,5 +673,49 @@ describe('BotWorkspace Details-first wiring', () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(saveRoom).toHaveBeenCalledWith(expect.objectContaining({ members: ['alpha', 'beta'], approval_mode: 'auto' }), true));
+  });
+
+  it('opens GoalIslandPod only on openGoalSignal increments and stays closed across SSE goal refreshes and room switches', () => {
+    const alpha = makeBot({ id: 'alpha', name: 'Alpha' });
+    const beta = makeBot({ id: 'beta', name: 'Beta' });
+    const room1 = makeRoom({ id: 'eng', name: 'Engineering', goal: makeGoal({ id: 'g1', title: 'Ship release' }) });
+    const room2 = makeRoom({ id: 'ops', name: 'Operations', goal: makeGoal({ id: 'g2', title: 'Rotate keys' }) });
+    const client = makeClient();
+
+    const baseProps = {
+      bot: alpha,
+      members: [alpha, beta],
+      tasks: [] as BotTask[],
+      client,
+      detailsOpen: true,
+      onToggleDetails: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onInspectTask: vi.fn(),
+      onSelectConversation: vi.fn(),
+    };
+
+    const { rerender } = render(<HeaderIsland {...baseProps} room={room1} openGoalSignal={0} />);
+    expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
+
+    // Incrementing openGoalSignal opens GoalIslandPod
+    rerender(<HeaderIsland {...baseProps} room={room1} openGoalSignal={1} />);
+    expect(screen.getByRole('region', { name: 'Group goal' })).toBeVisible();
+
+    // Dismiss GoalIslandPod by clicking its trigger
+    fireEvent.click(screen.getByRole('button', { name: /Ship release/ }));
+    expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
+
+    // Re-rendering with a fresh room.goal reference (SSE snapshot update) must NOT reopen GoalIslandPod
+    const refreshedRoom1 = { ...room1, version: room1.version + 1, goal: makeGoal({ id: 'g1', title: 'Ship release', updated_at: 2000 }) };
+    rerender(<HeaderIsland {...baseProps} room={refreshedRoom1} openGoalSignal={1} />);
+    expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
+
+    // Switching to another room that also has a goal must NOT reopen GoalIslandPod
+    rerender(<HeaderIsland {...baseProps} room={room2} openGoalSignal={1} />);
+    expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
+
+    // Incrementing openGoalSignal again DOES open GoalIslandPod for the active room
+    rerender(<HeaderIsland {...baseProps} room={room2} openGoalSignal={2} />);
+    expect(screen.getByRole('region', { name: 'Group goal' })).toBeVisible();
   });
 });
