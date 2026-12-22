@@ -373,23 +373,6 @@ jobs:
           fi
           node scripts/desktop-stage-resources.mjs "${stage_args[@]}"
 
-          # On Linux, scoped package name "@agistack/desktop" sanitizes to "@agistackdesktop",
-          # which appimage-tools-runtime-20251108 rejects ("@" in executableName). Additionally,
-          # builder-util maps ${arch} to "x86_64" for Linux x64 AppImage; pin literal "x64" so
-          # the produced AppImage and latest-linux.yml match AGI-Stack-<ver>-linux-x64.AppImage.
-          if [[ "$PLATFORM" == "linux" ]]; then
-            node -e '
-              const fs = require("node:fs");
-              const p = "apps/desktop/staged/builder-override.json";
-              const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
-              cfg.linux = { ...(cfg.linux || {}), executableName: "agi-stack" };
-              if (process.env.ARCH === "x64") {
-                cfg.linux.artifactName = "AGI-Stack-${version}-linux-x64.${ext}";
-              }
-              fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-            '
-          fi
-
       - name: Build and package Electron desktop app
         shell: bash
         env:

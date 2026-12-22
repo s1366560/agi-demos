@@ -43,7 +43,7 @@ function resolvePrimaryAction(
   state: DesktopUpdateState,
   updater: DesktopUpdaterBridge,
   t: ReturnType<typeof useI18n>['t'],
-  applyResult: (next: DesktopUpdateState | undefined) => void,
+  runWithStateResult: (fn: () => Promise<DesktopUpdateState>) => void,
 ): { label: string; primary?: boolean; disabled?: boolean; onClick?: () => void } | null {
   if (state.phase === 'downloaded') {
     return { label: t('update.action.restart'), primary: true, onClick: () => void updater.installAndRestart().catch(() => {}) };
@@ -52,13 +52,13 @@ function resolvePrimaryAction(
     return { label: t('update.action.openRelease'), primary: true, onClick: () => void updater.openReleasePage().catch(() => {}) };
   }
   if (state.phase === 'available' && state.capability === 'auto') {
-    return { label: t('update.action.download'), primary: true, onClick: () => void updater.downloadUpdate().then(applyResult).catch(() => {}) };
+    return { label: t('update.action.download'), primary: true, onClick: () => runWithStateResult(() => updater.downloadUpdate()) };
   }
   if (state.phase === 'checking' || state.phase === 'downloading') {
     return { label: t(state.phase === 'checking' ? 'update.action.checking' : 'update.action.downloading'), disabled: true };
   }
   if (state.capability !== 'disabled' && state.phase !== 'unsupported') {
-    return { label: t('update.action.check'), onClick: () => void updater.checkForUpdates().then(applyResult).catch(() => {}) };
+    return { label: t('update.action.check'), onClick: () => runWithStateResult(() => updater.checkForUpdates()) };
   }
   return null;
 }
@@ -69,14 +69,22 @@ export function DesktopUpdateCard(): React.JSX.Element | null {
   const [state, setState] = useState<DesktopUpdateState | null>(null);
   const [busyPref, setBusyPref] = useState(false);
   const mountedRef = useRef(true);
+  const pushSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     if (!updater) { setState(null); return; }
     let cancelled = false;
-    let receivedPush = false;
-    const unsubscribe = updater.onStateChange((next) => { if (!cancelled) { receivedPush = true; setState(next); } });
-    void updater.getState().then((initial) => { if (!cancelled && !receivedPush) setState(initial); }).catch(() => {});
+    const initSeq = pushSeqRef.current;
+    const unsubscribe = updater.onStateChange((next) => {
+      if (!cancelled) {
+        pushSeqRef.current += 1;
+        setState(next);
+      }
+    });
+    void updater.getState().then((initial) => {
+      if (!cancelled && pushSeqRef.current === initSeq) setState(initial);
+    }).catch(() => {});
     return () => { cancelled = true; mountedRef.current = false; unsubscribe(); };
   }, [updater]);
 
@@ -92,8 +100,12 @@ export function DesktopUpdateCard(): React.JSX.Element | null {
     ? formatRelativeTime(lastCheckedTs) || new Date(lastCheckedTs).toLocaleString(locale)
     : null;
 
-  const applyResult = (next: DesktopUpdateState | undefined): void => {
-    if (mountedRef.current && next && typeof next === 'object') setState(next);
+  const applyResult = (next: DesktopUpdateState | undefined, expectedSeq: number): void => {
+    if (mountedRef.current && pushSeqRef.current === expectedSeq && next && typeof next === 'object') setState(next);
+  };
+  const runWithStateResult = (fn: () => Promise<DesktopUpdateState>): void => {
+    const seq = pushSeqRef.current;
+    void fn().then((next) => applyResult(next, seq)).catch(() => {});
   };
   const updatePref = (patch: Partial<DesktopUpdatePreferences>): void => {
     setBusyPref(true);
@@ -111,7 +123,7 @@ export function DesktopUpdateCard(): React.JSX.Element | null {
       .finally(() => { if (mountedRef.current) setBusyPref(false); });
   };
 
-  const action = resolvePrimaryAction(state, updater, t, applyResult);
+  const action = resolvePrimaryAction(state, updater, t, runWithStateResult);
   const versionHint =
     state.phase === 'downloaded' && state.downloadedVersion
       ? t('update.version.ready', { version: state.downloadedVersion })
@@ -119,7 +131,7 @@ export function DesktopUpdateCard(): React.JSX.Element | null {
         ? t('update.version.available', { version: state.availableVersion })
         : null;
   const showSecondaryRelease = Boolean(state.releaseUrl) && state.phase !== 'error' && !(state.phase === 'available' && isNotifyOnly);
-  const errorDesc = state.errorCode ? t(ERROR_KEYS[state.errorCode]) : t('update.error.unknown');
+  const errorDesc = t((state.errorCode ? ERROR_KEYS[state.errorCode] : undefined) ?? 'update.error.unknown');
   const toggleRows = [
     {
       key: 'autoCheck' as const, label: t('update.pref.autoCheck'), desc: t('update.pref.autoCheckDesc'),

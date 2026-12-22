@@ -118,7 +118,7 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   assert.equal(winX64Signed.publish.channel, undefined);
   assert.deepEqual(winX64Signed.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
 
-  // macOS and Linux (x64 & arm64) must NOT set channel or win.
+  // macOS and Linux (x64 & arm64) must NOT set channel or win; linux/x64 pins literal x64 artifactName.
   for (const [platform, arch] of [
     ['darwin', 'arm64'],
     ['darwin', 'x64'],
@@ -134,6 +134,11 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     });
     assert.equal(cfg.publish.channel, undefined, `${platform}/${arch} must not set publish.channel`);
     assert.equal(cfg.win, undefined, `${platform}/${arch} must not set win override`);
+    if (platform === 'linux' && arch === 'x64') {
+      assert.deepEqual(cfg.linux, { artifactName: 'AGI-Stack-${version}-linux-x64.${ext}' });
+    } else {
+      assert.equal(cfg.linux, undefined, `${platform}/${arch} must not set linux override`);
+    }
     assert.equal(cfg.publish.owner, 'acme');
     assert.equal(cfg.publish.repo, 'agi-releases');
   }
@@ -177,6 +182,15 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
 
     const merged = await getConfig(tmpDesktop, overrideRel, null);
     await validateConfiguration(merged, { isEnabled: false, add() {} });
+
+    if (platform === 'linux') {
+      assert.equal(merged.linux.executableName, 'agi-stack');
+      assert.deepEqual(merged.linux.target, ['AppImage']);
+      assert.equal(
+        merged.linux.artifactName,
+        arch === 'x64' ? 'AGI-Stack-${version}-linux-x64.${ext}' : 'AGI-Stack-${version}-linux-${arch}.${ext}',
+      );
+    }
 
     const fakePackager = {
       config: merged,

@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { buildReleaseTagUrl, isNewerVersion, resolveManifestFileName } from './updaterConfig';
+import {
+  buildReleaseTagUrl, compareSemver, isNewerVersion, isValidReleaseRepo, resolveManifestFileName,
+} from './updaterConfig';
 
 export const MAX_MANIFEST_BYTES = 1_048_576;
 export const MAX_SIGNATURE_BYTES = 16_384;
@@ -16,6 +18,9 @@ export interface VerifiedManifestResult { keyId: string; createdAtUtc: string; m
 export interface VerifyRemoteManifestOptions {
   manifestUrl: string; sigUrl: string; updateInfo: UpdateInfoLike; platform: NodeJS.Platform; arch: string;
   currentVersion: string; trustedKeys: TrustedKeyMap; allowLoopbackHttp?: boolean; fetchFn?: typeof fetch; timeoutMs?: number;
+}
+export interface FetchNewestReleaseTagOptions {
+  releaseRepo: string; fetchFn?: typeof fetch; timeoutMs?: number; allowLoopbackHttp?: boolean;
 }
 
 export class UpdateVerificationError extends Error {
@@ -261,14 +266,14 @@ function assertAllowedUpdateUrl(rawUrl: string, allowLoopbackHttp: boolean): voi
 
 async function fetchBoundedBytes(
   url: string, maxBytes: number, label: string,
-  opts: { allowLoopbackHttp: boolean; fetchFn: typeof fetch; timeoutMs: number; isSignature: boolean },
+  opts: { allowLoopbackHttp: boolean; fetchFn: typeof fetch; timeoutMs: number; isSignature: boolean; headers?: Record<string, string> },
 ): Promise<Buffer> {
   assertAllowedUpdateUrl(url, opts.allowLoopbackHttp);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
   try {
     let resp: Response;
-    try { resp = await opts.fetchFn(url, { signal: controller.signal, redirect: 'follow' }); }
+    try { resp = await opts.fetchFn(url, { signal: controller.signal, redirect: 'follow', ...(opts.headers ? { headers: opts.headers } : {}) }); }
     catch (err) { throw networkFail(`Failed to fetch ${label}`, err); }
     if (resp.url) assertAllowedUpdateUrl(resp.url, opts.allowLoopbackHttp);
     if (!resp.ok) {
@@ -295,6 +300,55 @@ async function fetchBoundedBytes(
       return Buffer.concat(chunks, total);
     } catch (err) { throw err instanceof UpdateVerificationError ? err : networkFail(`Stream read error for ${label}`, err); }
   } finally { clearTimeout(timer); }
+}
+
+const ATOM_ENTRY_RE = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+const ATOM_BODY_STRIP_RE = /<!\[CDATA\[[\s\S]*?\]\]>|<content\b[^>]*>[\s\S]*?<\/content>|<summary\b[^>]*>[\s\S]*?<\/summary>/gi;
+const ATOM_LINK_RE = /<link\b([^>]*)\/?>/gi;
+const ATOM_HREF_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const GITHUB_TAG_PATH_RE = /^\/([^/]+)\/([^/]+)\/releases\/tag\/([A-Za-z0-9._+-]+)$/;
+
+export function parseNewestTagFromAtom(atomXml: string, expectedReleaseRepo?: string): string | null {
+  if (typeof atomXml !== 'string' || atomXml.includes('\0') || Buffer.byteLength(atomXml, 'utf8') > MAX_MANIFEST_BYTES) {
+    throw verifyFail('GitHub releases feed is missing, malformed, or exceeds size limit');
+  }
+  if (expectedReleaseRepo !== undefined && !isValidReleaseRepo(expectedReleaseRepo)) {
+    throw verifyFail(`Invalid release repo slug: ${expectedReleaseRepo}`);
+  }
+  const expectedLower = expectedReleaseRepo?.toLowerCase();
+  let bestTag: string | null = null;
+  for (const entryMatch of atomXml.matchAll(ATOM_ENTRY_RE)) {
+    const headerSlice = entryMatch[1].replace(ATOM_BODY_STRIP_RE, '');
+    for (const linkMatch of headerSlice.matchAll(ATOM_LINK_RE)) {
+      const hrefMatch = ATOM_HREF_RE.exec(linkMatch[1]);
+      const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? '').trim();
+      if (!rawHref) continue;
+      let parsed: URL;
+      try { parsed = new URL(rawHref); } catch { continue; }
+      if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com'
+          || parsed.port !== '' || parsed.username || parsed.password || parsed.search || parsed.hash) continue;
+      const pathMatch = GITHUB_TAG_PATH_RE.exec(parsed.pathname);
+      if (!pathMatch) continue;
+      const [, owner, repo, tag] = pathMatch;
+      if (expectedLower && `${owner}/${repo}`.toLowerCase() !== expectedLower) continue;
+      let cmp: number;
+      try { cmp = bestTag === null ? (compareSemver(tag, tag), 1) : compareSemver(tag, bestTag); } catch { continue; }
+      if (cmp > 0) bestTag = tag;
+    }
+  }
+  return bestTag;
+}
+
+export async function fetchNewestGitHubReleaseTag(opts: FetchNewestReleaseTagOptions): Promise<string | null> {
+  if (!isValidReleaseRepo(opts.releaseRepo)) throw verifyFail(`Invalid release repo slug: ${opts.releaseRepo}`);
+  const fetchFn = opts.fetchFn ?? globalThis.fetch;
+  const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : MANIFEST_FETCH_TIMEOUT_MS;
+  const atomUrl = `https://github.com/${opts.releaseRepo}/releases.atom`;
+  const atomBytes = await fetchBoundedBytes(atomUrl, MAX_MANIFEST_BYTES, 'GitHub releases feed', {
+    allowLoopbackHttp: opts.allowLoopbackHttp === true, fetchFn, timeoutMs, isSignature: false,
+    headers: { accept: 'application/atom+xml, application/xml, text/xml;q=0.9' },
+  });
+  return parseNewestTagFromAtom(atomBytes.toString('utf8'), opts.releaseRepo);
 }
 
 export async function verifyRemoteUpdateManifest(opts: VerifyRemoteManifestOptions): Promise<VerifiedManifestResult> {

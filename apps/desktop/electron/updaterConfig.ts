@@ -81,7 +81,7 @@ function resolveTargetSpec(platform: NodeJS.Platform, arch: string): TargetSpec 
   return spec;
 }
 
-function isValidReleaseRepo(value: unknown): value is string {
+export function isValidReleaseRepo(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const parts = value.split('/');
   if (parts.length !== 2) return false;

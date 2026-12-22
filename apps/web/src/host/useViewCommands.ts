@@ -24,10 +24,11 @@ export function useViewCommands(
     };
   }, []);
   const dispatch = useCallback((command: string) => {
+    if (command === 'open-update-settings') return settings();
     if (active.current.settingsOpen) return;
     const { canvas, overlay } = active.current;
     if (!overlay && command === 'command-palette') return palette();
-    if (command === 'open-settings' || command === 'open-update-settings') return settings();
+    if (command === 'open-settings') return settings();
     const view = overlay ?? canvas;
     if (view) listeners.current.get(view.plugin_id)?.(command);
   }, [palette, settings]);

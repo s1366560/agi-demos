@@ -323,6 +323,8 @@ function createWindow(handshake: HostHandshake): void {
     return { action: 'deny' };
   });
 
+  win.on('session-end', () => updateManager?.notifyOsShutdown());
+
   win.on('closed', () => {
     pageRecovery.reset();
     mainWindow = null;
@@ -631,7 +633,7 @@ function disposeUpdater(): void { updateManager?.dispose(); updateIpc?.dispose()
 
 function initUpdater(): void {
   if (updateManager) return;
-  const feedOverride = app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_FEED_URL;
+  const feedOverride = app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_FEED_URL?.trim() || undefined;
   updateManager = new DesktopUpdateManager({
     currentVersion: app.getVersion(), platform: process.platform, arch: process.arch,
     isPackaged: app.isPackaged, execPath: process.execPath, resourcesPath: process.resourcesPath ?? '',
@@ -640,7 +642,7 @@ function initUpdater(): void {
     beginUpdateQuit: () => { appQuitting = true; }, endUpdateQuit: () => { appQuitting = false; },
     openExternal: (url) => shell.openExternal(url), feedBaseUrlOverride: feedOverride,
     allowLoopbackHttp: !app.isPackaged && Boolean(feedOverride),
-    trustedKeysPath: app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_TRUSTED_KEYS,
+    trustedKeysPath: app.isPackaged ? undefined : process.env.AGISTACK_UPDATE_TRUSTED_KEYS?.trim() || undefined,
     onStateChange: (state) => updateIpc?.broadcastState(state),
   });
   updateIpc = bindDesktopUpdateIpc({

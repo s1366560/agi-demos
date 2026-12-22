@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
     "start": "tsc -p tsconfig.json && electron dist/main.js",
-    "pack:dir": "tsc -p tsconfig.json && electron-builder --dir --config electron-builder.yml"
+    "pack:dir": "tsc -p tsconfig.json && electron-builder --dir --config electron-builder.yml --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.12"

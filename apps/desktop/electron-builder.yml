@@ -68,6 +68,7 @@ nsis:
   deleteAppDataOnUninstall: false
 
 linux:
+  executableName: agi-stack
   icon: build/icons/icon.png
   category: Development
   artifactName: AGI-Stack-${version}-linux-${arch}.${ext}

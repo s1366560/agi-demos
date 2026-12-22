@@ -2,37 +2,28 @@ import path from 'node:path';
 import type { BoundedLogBuffer } from './hostRecovery';
 import { redactSecrets } from './hostRecovery';
 import {
+  classifyUpdateError, createElectronAutoUpdaterAdapter, extractErrorMessage, isRecord,
+  prepareUpdaterFeedForCheck, syncUpdaterAdapterFlags, toUpdateInfoLike, toUpdateProgress,
+  type AutoUpdaterAdapter,
+} from './updateFeed';
+import {
   buildReleaseTagUrl, detectUpdateCapability, isAllowedReleaseUrl, loadUpdatePreferences,
   readBuildMeta, resolveUpdateChannel, saveUpdatePreferences, validatePreferencesPatch,
-  type DesktopUpdatePreferences, type DesktopUpdateProgress, type DesktopUpdateState,
+  type DesktopUpdatePreferences, type DesktopUpdateState,
   type UpdateCapabilityMode, type UpdateErrorCode, type UpdateStatusPhase,
 } from './updaterConfig';
 import {
-  loadTrustedUpdateKeys, resolveManifestUrls, UpdateVerificationError, verifyRemoteUpdateManifest,
-  type UpdateInfoLike, type VerifiedManifestResult, type VerifyRemoteManifestOptions,
+  fetchNewestGitHubReleaseTag, loadTrustedUpdateKeys, resolveManifestUrls,
+  UpdateVerificationError, verifyRemoteUpdateManifest,
+  type FetchNewestReleaseTagOptions, type UpdateInfoLike,
+  type VerifiedManifestResult, type VerifyRemoteManifestOptions,
 } from './updateSignature';
 
+export { createElectronAutoUpdaterAdapter, type AutoUpdaterAdapter } from './updateFeed';
 export { isAllowedReleaseUrl, validatePreferencesPatch } from './updaterConfig';
 export const STARTUP_CHECK_DELAY_MS = 15_000;
 export const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 export const BACKGROUND_RETRY_DELAY_MS = 2_000;
-
-export interface AutoUpdaterAdapter {
-  autoDownload: boolean; autoInstallOnAppQuit: boolean; allowDowngrade: boolean;
-  allowPrerelease: boolean; channel: string | null; forceDevUpdateConfig?: boolean;
-  setFeedURL(options: Record<string, unknown> | string): void;
-  checkForUpdates(): Promise<unknown>; downloadUpdate(): Promise<unknown>;
-  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
-  on(event: string, listener: (...args: unknown[]) => void): unknown;
-  off?(event: string, listener: (...args: unknown[]) => void): unknown;
-  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
-}
-
-export function createElectronAutoUpdaterAdapter(): AutoUpdaterAdapter {
-  // Lazy require keeps unit tests runnable under plain Node without Electron.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return (require('electron-updater') as { autoUpdater: unknown }).autoUpdater as AutoUpdaterAdapter;
-}
 
 export interface DesktopUpdateManagerDeps {
   readonly currentVersion: string; readonly platform: NodeJS.Platform; readonly arch: string;
@@ -45,31 +36,9 @@ export interface DesktopUpdateManagerDeps {
   readonly adapter?: AutoUpdaterAdapter; readonly trustedKeysPath?: string;
   readonly feedBaseUrlOverride?: string | null; readonly allowLoopbackHttp?: boolean;
   readonly verifyManifest?: (opts: VerifyRemoteManifestOptions) => Promise<VerifiedManifestResult>;
+  readonly resolveNewestReleaseTag?: (opts: FetchNewestReleaseTagOptions) => Promise<string | null>;
   readonly onStateChange?: (state: DesktopUpdateState) => void;
   readonly startupDelayMs?: number; readonly periodicIntervalMs?: number; readonly retryDelayMs?: number;
-}
-
-const NO_RELEASE_CODES = new Set(['ERR_UPDATER_NO_PUBLISHED_VERSIONS', 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND', 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND']);
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const errMsg = (err: unknown, fallback: string): string =>
-  err instanceof Error && err.message.trim() ? err.message.trim() : typeof err === 'string' && err.trim() ? err.trim() : fallback;
-const toUpdateInfoLike = (v: unknown): UpdateInfoLike | null =>
-  isRecord(v) && typeof v.version === 'string' && v.version.trim() ? (v as unknown as UpdateInfoLike) : null;
-
-function classifyError(err: unknown, stage: 'check' | 'download'): UpdateErrorCode {
-  if (err instanceof UpdateVerificationError) return err.code;
-  const code = isRecord(err) && 'code' in err ? String(err.code) : '';
-  const msg = errMsg(err, '');
-  if (NO_RELEASE_CODES.has(code) || /no published versions on github/i.test(msg)) return 'no_published_release';
-  if (code === 'ERR_UPDATER_INVALID_SIGNATURE' || /code signature|not signed by the application owner/i.test(msg)) return 'signature_unsupported';
-  if (/sha512 checksum mismatch/i.test(msg)) return 'verification_failed';
-  return stage === 'download' ? 'download_failed' : 'network_error';
-}
-
-function toProgress(v: unknown): DesktopUpdateProgress | null {
-  if (!isRecord(v)) return null;
-  const num = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, n) : 0);
-  return { percent: Math.min(100, num(v.percent)), bytesPerSecond: num(v.bytesPerSecond), transferred: num(v.transferred), total: num(v.total) };
 }
 
 export class DesktopUpdateManager {
@@ -79,6 +48,7 @@ export class DesktopUpdateManager {
   private readonly allowLoopbackHttp: boolean;
   private readonly trustedKeysPath: string;
   private readonly verifyManifest: (opts: VerifyRemoteManifestOptions) => Promise<VerifiedManifestResult>;
+  private readonly resolveNewestReleaseTag: (opts: FetchNewestReleaseTagOptions) => Promise<string | null>;
   private readonly adapter: AutoUpdaterAdapter | null;
   private readonly listeners: Array<[string, (...args: unknown[]) => void]> = [];
   private state: DesktopUpdateState;
@@ -86,9 +56,9 @@ export class DesktopUpdateManager {
   private flags = { installing: false, shuttingDown: false, started: false, disposed: false };
   private install: { phase: 'none' | 'stopping' | 'sync-quit' | 'post-quit'; syncErr: { triggered: boolean; err: unknown } | null } = { phase: 'none', syncErr: null };
   private inflight: {
-    check: Promise<DesktopUpdateState> | null; source: 'auto' | 'manual';
+    check: Promise<DesktopUpdateState> | null; source: 'auto' | 'manual'; epoch: number;
     download: Promise<DesktopUpdateState> | null; downloadRejected: boolean; available: UpdateInfoLike | null;
-  } = { check: null, source: 'auto', download: null, downloadRejected: false, available: null };
+  } = { check: null, source: 'auto', epoch: 0, download: null, downloadRejected: false, available: null };
   private timers: {
     startup: ReturnType<typeof setTimeout> | null; periodic: ReturnType<typeof setInterval> | null;
     retry: ReturnType<typeof setTimeout> | null; retryCancel: (() => void) | null;
@@ -100,6 +70,7 @@ export class DesktopUpdateManager {
     this.allowLoopbackHttp = !deps.isPackaged && deps.allowLoopbackHttp === true;
     this.trustedKeysPath = deps.trustedKeysPath ?? path.resolve(__dirname, '..', 'update-trusted-keys.json');
     this.verifyManifest = deps.verifyManifest ?? verifyRemoteUpdateManifest;
+    this.resolveNewestReleaseTag = deps.resolveNewestReleaseTag ?? fetchNewestGitHubReleaseTag;
     let detected = detectUpdateCapability({
       isPackaged: deps.isPackaged, platform: deps.platform, execPath: deps.execPath,
       resourcesPath: deps.resourcesPath, env: deps.env, argv: deps.argv, hasTestFeedOverride: Boolean(this.feedBaseUrlOverride),
@@ -115,7 +86,7 @@ export class DesktopUpdateManager {
       osSigned: buildMeta.osSigned, releaseRepo: buildMeta.releaseRepo,
     };
     this.adapter = deps.adapter ?? (detected !== 'disabled' ? createElectronAutoUpdaterAdapter() : null);
-    if (this.adapter) { this.syncAdapterFlags(this.adapter, true); this.attachAdapterListeners(this.adapter); }
+    if (this.adapter) { this.syncAdapter(this.adapter, true); this.attachAdapterListeners(this.adapter); }
   }
 
   get isInstalling(): boolean { return this.flags.installing; }
@@ -160,7 +131,8 @@ export class DesktopUpdateManager {
     if (source === 'auto' && this.state.phase === 'downloaded') return this.getState();
     if (this.inflight.check) { if (source === 'manual') this.inflight.source = 'manual'; return this.inflight.check; }
     this.inflight.source = source;
-    const run = this.executeCheck(this.adapter, this.state.phase).finally(() => { if (this.inflight.check === run) this.inflight.check = null; });
+    const epoch = this.inflight.epoch;
+    const run = this.executeCheck(this.adapter, this.state.phase, epoch).finally(() => { if (this.inflight.check === run) this.inflight.check = null; });
     this.inflight.check = run;
     return run;
   }
@@ -170,7 +142,7 @@ export class DesktopUpdateManager {
         || !this.verified.version || this.flags.installing || this.flags.shuttingDown) return this.getState();
     if (this.state.phase === 'downloaded' && this.state.downloadedVersion === this.verified.version) return this.getState();
     if (this.inflight.download) return this.inflight.download;
-    this.syncAdapterFlags(this.adapter, false);
+    this.syncAdapter(this.adapter, false);
     this.inflight.downloadRejected = false;
     this.updateState({ phase: 'downloading', errorCode: null, errorMessage: null, progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 } });
     const adapter = this.adapter;
@@ -187,8 +159,8 @@ export class DesktopUpdateManager {
         }
       } catch (err) {
         if (!this.flags.disposed) {
-          const errorCode = classifyError(err, 'download');
-          const message = redactSecrets(errMsg(err, 'Update download failed'));
+          const errorCode = classifyUpdateError(err, 'download');
+          const message = redactSecrets(extractErrorMessage(err, 'Update download failed'));
           this.log(`download failed (${errorCode}): ${message}`);
           this.updateState({ phase: 'error', errorCode, errorMessage: message, progress: null });
         }
@@ -198,12 +170,13 @@ export class DesktopUpdateManager {
     this.inflight.download = promise;
     return promise;
   }
+
   async installAndRestart(): Promise<boolean> {
     if (this.flags.disposed || this.flags.installing || this.flags.shuttingDown || this.capability !== 'auto'
         || this.state.phase !== 'downloaded' || !this.verified.ok || !this.adapter) return false;
     this.flags.installing = true;
     this.install = { phase: 'stopping', syncErr: null };
-    this.syncAdapterFlags(this.adapter, false);
+    this.syncAdapter(this.adapter, false);
     this.deps.beginUpdateQuit();
     try { await this.deps.stopHost(); } catch (err) { return this.recoverFailedInstall(err); }
     if (this.flags.shuttingDown || this.flags.disposed) {
@@ -218,39 +191,56 @@ export class DesktopUpdateManager {
     this.install.phase = 'post-quit';
     return true;
   }
+
   async setPreferences(patch: unknown): Promise<DesktopUpdatePreferences> {
+    const prevTrack = this.state.preferences.track;
     const saved = saveUpdatePreferences(this.deps.dataDir, { ...this.state.preferences, ...validatePreferencesPatch(patch) });
-    this.updateState({ preferences: saved });
-    if (this.adapter) this.syncAdapterFlags(this.adapter, false);
+    const trackChanged = saved.track !== prevTrack;
+    const resetForTrack = trackChanged && this.capability !== 'disabled' && !this.flags.installing && this.state.phase !== 'downloading';
+    if (resetForTrack) {
+      this.inflight.epoch += 1;
+      this.verified = { ok: false, version: null };
+      this.updateState({
+        preferences: saved, phase: 'idle', availableVersion: null, downloadedVersion: null,
+        releaseUrl: null, progress: null, errorCode: null, errorMessage: null,
+      });
+    } else {
+      this.updateState({ preferences: saved });
+    }
+    if (this.adapter) this.syncAdapter(this.adapter, false);
     if (!saved.autoCheck) this.clearTimers();
     else if (this.flags.started && !this.flags.disposed && this.capability !== 'disabled' && !this.timers.periodic) this.schedulePeriodicTimer();
+    if (resetForTrack && !this.flags.disposed) {
+      const nextEpoch = this.inflight.epoch;
+      if (this.inflight.check) {
+        void this.inflight.check.finally(() => { if (!this.flags.disposed && this.inflight.epoch === nextEpoch) void this.checkForUpdates('manual'); });
+      } else {
+        void this.checkForUpdates('manual');
+      }
+    }
     return { ...saved };
   }
+
   async openReleasePage(rawUrl?: unknown): Promise<boolean> {
     const target = rawUrl !== undefined ? rawUrl : (this.state.releaseUrl ?? `https://github.com/${this.state.releaseRepo}/releases`);
     if (!isAllowedReleaseUrl(target, this.state.releaseRepo)) return false;
     await this.deps.openExternal(target);
     return true;
   }
-  private syncAdapterFlags(adapter: AutoUpdaterAdapter, initial: boolean): void {
-    adapter.autoDownload = false;
-    adapter.autoInstallOnAppQuit = false;
-    adapter.allowPrerelease = this.state.preferences.track === 'beta';
-    if (this.channel !== null && (initial || adapter.channel !== this.channel)) adapter.channel = this.channel;
-    else if (initial && adapter.channel === undefined) adapter.channel = null;
-    // electron-updater flips allowDowngrade = true inside `set channel(...)`; re-assert false after.
-    adapter.allowDowngrade = false;
-    if (initial && (this.feedBaseUrlOverride || (this.capability === 'notify-only' && this.deps.platform === 'linux'))) adapter.forceDevUpdateConfig = true;
-    if (initial && this.feedBaseUrlOverride) {
-      adapter.setFeedURL({ provider: 'generic', url: this.feedBaseUrlOverride, useMultipleRangeRequest: false, ...(this.channel ? { channel: this.channel } : {}) });
-    }
+
+  private syncAdapter(adapter: AutoUpdaterAdapter, initial: boolean): void {
+    syncUpdaterAdapterFlags(adapter, {
+      track: this.state.preferences.track, channel: this.channel, platform: this.deps.platform,
+      capability: this.capability, feedBaseUrlOverride: this.feedBaseUrlOverride, initial,
+    });
   }
+
   private attachAdapterListeners(adapter: AutoUpdaterAdapter): void {
     const bind = (event: string, fn: (...args: unknown[]) => void): void => { adapter.on(event, fn); this.listeners.push([event, fn]); };
     bind('update-available', (info) => { const p = toUpdateInfoLike(info); if (p) this.inflight.available = p; });
     bind('download-progress', (raw) => {
       if (this.flags.disposed || !this.verified.ok || this.state.phase !== 'downloading') return;
-      const progress = toProgress(raw);
+      const progress = toUpdateProgress(raw);
       if (progress) this.updateState({ progress });
     });
     bind('update-downloaded', (raw) => {
@@ -267,43 +257,48 @@ export class DesktopUpdateManager {
     });
     bind('error', (err) => {
       if (this.flags.disposed) return;
-      this.log(`adapter error: ${redactSecrets(errMsg(err, 'updater error'))}`);
+      this.log(`adapter error: ${redactSecrets(extractErrorMessage(err, 'updater error'))}`);
       if (!this.flags.installing) return;
       if (this.install.phase === 'sync-quit' && this.install.syncErr && !this.install.syncErr.triggered) this.install.syncErr = { triggered: true, err };
       else if (this.install.phase === 'post-quit') void this.recoverFailedInstall(err);
     });
   }
 
-  private async executeCheck(adapter: AutoUpdaterAdapter, prevPhase: UpdateStatusPhase): Promise<DesktopUpdateState> {
-    this.syncAdapterFlags(adapter, false);
+  private async executeCheck(adapter: AutoUpdaterAdapter, prevPhase: UpdateStatusPhase, epoch: number): Promise<DesktopUpdateState> {
+    this.syncAdapter(adapter, false);
     const prevVerified = { ...this.verified };
     let adapterMutated = false;
     this.verified = { ok: false, version: null };
     this.updateState({ phase: 'checking', errorCode: null, errorMessage: null });
     const maxAttempts = this.inflight.source === 'auto' ? 2 : 1;
+    const isStale = (): boolean => this.flags.disposed || this.inflight.epoch !== epoch;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      if (this.flags.disposed) return this.getState();
+      if (isStale()) return this.getState();
       this.inflight.available = null;
       try {
+        const feedStatus = await prepareUpdaterFeedForCheck(adapter, {
+          platform: this.deps.platform, arch: this.deps.arch, track: this.state.preferences.track,
+          releaseRepo: this.state.releaseRepo, feedBaseUrlOverride: this.feedBaseUrlOverride,
+          resolveNewestReleaseTag: this.resolveNewestReleaseTag, isStale,
+        });
+        if (feedStatus === 'stale') return this.getState();
+        if (feedStatus === 'empty') { this.markNotAvailable(); return this.getState(); }
         const result = await adapter.checkForUpdates();
-        if (this.flags.disposed) return this.getState();
+        if (isStale()) return this.getState();
         const rec = isRecord(result) ? result : null;
         const info = this.inflight.available ?? (rec?.isUpdateAvailable === true ? toUpdateInfoLike(rec.updateInfo) : null);
-        if (!info) {
-          this.updateState({ phase: 'not-available', availableVersion: null, releaseUrl: null, progress: null, lastCheckedAt: new Date().toISOString(), errorCode: null, errorMessage: null });
-          return this.getState();
-        }
+        if (!info) { this.markNotAvailable(); return this.getState(); }
         adapterMutated = true;
-        await this.verifyAndAccept(info);
+        await this.verifyAndAccept(info, epoch);
         return this.getState();
       } catch (err) {
-        if (this.flags.disposed) return this.getState();
+        if (isStale()) return this.getState();
         if (this.inflight.available) adapterMutated = true;
-        const errorCode = classifyError(err, 'check');
-        const message = redactSecrets(errMsg(err, 'Update check failed'));
+        const errorCode = classifyUpdateError(err, 'check');
+        const message = redactSecrets(extractErrorMessage(err, 'Update check failed'));
         this.log(`check failed (${this.inflight.source}, attempt=${attempt}, ${errorCode}): ${message}`);
         if (errorCode === 'network_error' && this.inflight.source === 'auto' && attempt < maxAttempts) {
-          if (!(await this.sleepRetry(this.deps.retryDelayMs ?? BACKGROUND_RETRY_DELAY_MS)) || this.flags.disposed) return this.getState();
+          if (!(await this.sleepRetry(this.deps.retryDelayMs ?? BACKGROUND_RETRY_DELAY_MS)) || isStale()) return this.getState();
           continue;
         }
         if (this.inflight.source === 'manual' || errorCode === 'verification_failed') {
@@ -323,7 +318,7 @@ export class DesktopUpdateManager {
     return this.getState();
   }
 
-  private async verifyAndAccept(info: UpdateInfoLike): Promise<void> {
+  private async verifyAndAccept(info: UpdateInfoLike, epoch: number): Promise<void> {
     const trustedKeys = loadTrustedUpdateKeys(this.trustedKeysPath);
     const { manifestUrl, sigUrl } = resolveManifestUrls({
       releaseRepo: this.state.releaseRepo, version: info.version, platform: this.deps.platform, arch: this.deps.arch, feedBaseUrlOverride: this.feedBaseUrlOverride,
@@ -336,9 +331,9 @@ export class DesktopUpdateManager {
       });
     } catch (err) {
       if (err instanceof UpdateVerificationError) throw err;
-      throw new UpdateVerificationError('verification_failed', errMsg(err, 'Manifest verification failed'), { cause: err });
+      throw new UpdateVerificationError('verification_failed', extractErrorMessage(err, 'Manifest verification failed'), { cause: err });
     }
-    if (this.flags.disposed) return;
+    if (this.flags.disposed || this.inflight.epoch !== epoch) return;
     this.verified = { ok: true, version: verified.manifest.version };
     let releaseUrl: string | null = null;
     try { releaseUrl = buildReleaseTagUrl(this.state.releaseRepo, verified.manifest.version); } catch { releaseUrl = null; }
@@ -351,14 +346,17 @@ export class DesktopUpdateManager {
 
   private async recoverFailedInstall(err: unknown): Promise<boolean> {
     if (!this.flags.installing) return false;
-    const message = redactSecrets(errMsg(err, 'Failed to install update'));
+    const message = redactSecrets(extractErrorMessage(err, 'Failed to install update'));
     this.log(`install failed: ${message}`);
     this.flags.installing = false;
     this.install = { phase: 'none', syncErr: null };
     this.deps.endUpdateQuit();
     this.updateState({ phase: 'error', errorCode: 'install_failed', errorMessage: message });
-    try { await this.deps.restartHost(); } catch (e) { this.log(`host restart after failed install failed: ${redactSecrets(errMsg(e, 'restart failed'))}`); }
+    try { await this.deps.restartHost(); } catch (e) { this.log(`host restart after failed install failed: ${redactSecrets(extractErrorMessage(e, 'restart failed'))}`); }
     return false;
+  }
+  private markNotAvailable(): void {
+    this.updateState({ phase: 'not-available', availableVersion: null, downloadedVersion: null, releaseUrl: null, progress: null, lastCheckedAt: new Date().toISOString(), errorCode: null, errorMessage: null });
   }
   private schedulePeriodicTimer(): void {
     if (this.timers.periodic) clearInterval(this.timers.periodic);

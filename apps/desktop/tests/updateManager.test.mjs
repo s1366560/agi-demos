@@ -163,6 +163,7 @@ function createHarness(t, overrides = {}) {
         files: [{ url: opts.updateInfo.path ?? 'update.bin', sha512: opts.updateInfo.sha512 ?? 'abc' }],
       },
     }),
+    resolveNewestReleaseTag: async () => null,
     onStateChange: (state) => {
       states.push(state);
     },

@@ -52,6 +52,7 @@ test('apps/desktop/package.json declares packaging dependencies, metadata, scrip
 
   assert.equal(typeof pkg.scripts?.['pack:dir'], 'string', 'package.json must define scripts["pack:dir"]');
   assert.ok(pkg.scripts['pack:dir'].trim().length > 0, 'scripts["pack:dir"] must be non-empty');
+  assert.ok(pkg.scripts['pack:dir'].includes('--publish never'), 'scripts["pack:dir"] must pass --publish never');
 
   const forbidden = new Set(['keyring', 'keytar', 'secret-service', 'oo7', 'security-framework']);
   for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
@@ -114,6 +115,7 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   assert.equal(config.win?.artifactName, 'AGI-Stack-Setup-${version}-${arch}.${ext}');
   assert.ok(hasTarget(config.win?.target, 'nsis'), 'win.target must include nsis');
 
+  assert.equal(config.linux?.executableName, 'agi-stack');
   assert.equal(config.linux?.artifactName, 'AGI-Stack-${version}-linux-${arch}.${ext}');
   assert.ok(hasTarget(config.linux?.target, 'AppImage'), 'linux.target must include AppImage');
 

@@ -41,8 +41,8 @@ function Harness({
   return null;
 }
 
-function CommandsHarness({ settings }: { settings: () => void }) {
-  useViewCommands(undefined, undefined, vi.fn(), settings, false);
+function CommandsHarness({ settings, settingsOpen = false }: { settings: () => void; settingsOpen?: boolean }) {
+  useViewCommands(undefined, undefined, vi.fn(), settings, settingsOpen);
   return null;
 }
 
@@ -221,7 +221,7 @@ describe('useDesktopUpdater', () => {
     expect(notices.read().current).toHaveLength(0);
   });
 
-  it('routes open-update-settings menu command to settings via useViewCommands', () => {
+  it('routes open-update-settings menu command to settings via useViewCommands even when settings is already open', () => {
     let menuHandler: ((command: string) => void) | null = null;
     window.agistackDesktop = {
       getInfo: vi.fn(),
@@ -235,11 +235,17 @@ describe('useDesktopUpdater', () => {
     };
     const settings = vi.fn();
 
-    render(<CommandsHarness settings={settings} />);
+    const { rerender } = render(<CommandsHarness settings={settings} settingsOpen={false} />);
     act(() => {
       menuHandler?.('open-update-settings');
     });
-
     expect(settings).toHaveBeenCalledTimes(1);
+
+    rerender(<CommandsHarness settings={settings} settingsOpen={true} />);
+    act(() => {
+      menuHandler?.('open-settings');
+      menuHandler?.('open-update-settings');
+    });
+    expect(settings).toHaveBeenCalledTimes(2);
   });
 });

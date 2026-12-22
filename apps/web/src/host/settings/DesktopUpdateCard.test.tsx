@@ -294,4 +294,52 @@ describe('DesktopUpdateCard', () => {
     expect(screen.getByText('下载中 15%')).toBeInTheDocument();
     expect(screen.getByText(/1\.5 MB \/ 10\.0 MB（512 KB\/s）/)).toBeInTheDocument();
   });
+
+  it('ignores stale action promise resolution after a newer onStateChange push and falls back on unknown errorCode', async () => {
+    const mock = createMockUpdater(makeState());
+    let resolveLateCheck: ((s: DesktopUpdateState) => void) | null = null;
+    mock.updater.checkForUpdates = vi.fn().mockImplementation(
+      () => new Promise<DesktopUpdateState>((resolve) => { resolveLateCheck = resolve; }),
+    );
+    installDesktopUpdater(mock.updater);
+
+    render(<DesktopUpdateCard />);
+    expect(await screen.findByText('v0.2.0')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    expect(mock.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+
+    // Newer push arrives before checkForUpdates() resolves.
+    act(() => {
+      mock.emit(
+        makeState({
+          phase: 'downloaded',
+          availableVersion: '0.3.0',
+          downloadedVersion: '0.3.0',
+        }),
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeInTheDocument();
+
+    // Late resolution of checkForUpdates() with older state must NOT overwrite the newer push.
+    await act(async () => {
+      resolveLateCheck?.(makeState({ phase: 'checking' }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeInTheDocument();
+
+    // Unknown runtime errorCode falls back cleanly to update.error.unknown.
+    act(() => {
+      mock.emit(
+        makeState({
+          phase: 'error',
+          errorCode: 'future_unrecognized_code' as unknown as DesktopUpdateState['errorCode'],
+          errorMessage: 'unexpected failure',
+        }),
+      );
+    });
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(localeRuntime.translate('update.error.unknown'));
+    expect(alert).toHaveTextContent('unexpected failure');
+  });
 });

@@ -126,6 +126,10 @@ export function buildElectronBuilderOverride({
     // app-builder-lib@26.18.1 schema requires publisherName under win.signtoolOptions (rejects win.publisherName).
     override.win = { signtoolOptions: { publisherName: [trimmedPublisher] } };
   }
+  if (platform === 'linux' && arch === 'x64') {
+    // builder-util maps ${arch} to "x86_64" for Linux x64 AppImage; pin literal "x64" to match latest-linux.yml.
+    override.linux = { artifactName: 'AGI-Stack-${version}-linux-x64.${ext}' };
+  }
   return override;
 }
 
