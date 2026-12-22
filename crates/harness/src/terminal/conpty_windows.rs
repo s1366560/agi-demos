@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use agistack_core::ports::{CoreError, CoreResult};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
-    ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
+    ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, SetConsoleCtrlHandler, COORD,
+    HPCON,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -59,6 +60,14 @@ impl WindowsConPty {
         rows: u16,
         output: Arc<TerminalOutput>,
     ) -> CoreResult<(File, Self)> {
+        // Processes started detached, in a new process group, or under desktop/CI
+        // launchers inherit PEB `CONSOLE_IGNORE_CTRL_C`, which Windows propagates
+        // into the ConPTY console host and spawned shells so `\x03` fails to
+        // interrupt foreground commands. Clearing the ignore attribute preserves
+        // registered host Ctrl handlers while restoring normal Ctrl+C delivery.
+        // SAFETY: Passing `(None, 0)` clears only the inheritable ignore-Ctrl+C flag.
+        let _ = unsafe { SetConsoleCtrlHandler(None, 0) };
+
         let (pty_in_read, pty_in_write) = create_pipe_pair("conpty input")?;
         let (pty_out_read, pty_out_write) = create_pipe_pair("conpty output")?;
 
@@ -373,10 +382,16 @@ fn encode_wide_nul(value: &OsStr, label: &str) -> CoreResult<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    use std::mem::zeroed;
     use std::time::{Duration, Instant};
 
     use tokio::sync::broadcast;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
+    };
 
+    use super::strip_windows_verbatim_prefix;
     use crate::TerminalManager;
 
     fn strip_vt_sequences(input: &str) -> String {
@@ -455,67 +470,136 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "conpty probe helper invoked inside the pseudoconsole by resize test"]
+    fn conpty_dim_probe_helper() {
+        let Ok(tag) = std::env::var("AGI_DIM_TAG") else {
+            return;
+        };
+        // SAFETY: `STD_OUTPUT_HANDLE` is a standard Win32 handle selector.
+        let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        assert!(
+            !stdout.is_null() && stdout != INVALID_HANDLE_VALUE,
+            "invalid ConPTY stdout handle"
+        );
+        // SAFETY: `CONSOLE_SCREEN_BUFFER_INFO` is a plain Win32 C struct.
+        let mut csbi: CONSOLE_SCREEN_BUFFER_INFO = unsafe { zeroed() };
+        // SAFETY: `stdout` is an open console output handle and `csbi` is a valid out pointer.
+        let ok = unsafe { GetConsoleScreenBufferInfo(stdout, &mut csbi) };
+        assert_ne!(
+            ok,
+            0,
+            "GetConsoleScreenBufferInfo failed inside ConPTY: {}",
+            std::io::Error::last_os_error()
+        );
+        let width = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        let height = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+        println!("\nAGI_DIM_{tag}={width}x{height}");
+    }
+
     #[tokio::test]
     async fn windows_conpty_processes_editing_keys_cwd_and_env_scrubbing() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        let expected_leaf = tmp
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("tempdir leaf");
+        let expected_prompt = format!("{expected_leaf}>");
+
         let mgr = TerminalManager::new(tmp.path());
         let info = mgr.spawn(None, 80, 24).expect("spawn Windows ConPTY");
         let (replay, mut rx) = mgr.subscribe(&info.terminal_id).expect("subscribe");
         let mut raw = String::from_utf8_lossy(&replay).into_owned();
 
         let boot = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains('>')
+            s.contains(&expected_prompt)
         })
         .await;
-        assert!(boot.contains('>'), "initial cmd prompt missing: {boot:?}");
+        assert!(
+            boot.contains(&expected_prompt),
+            "initial cmd prompt missing expected workspace leaf ({expected_prompt}): {boot:?}"
+        );
+        let mut pos = boot.len();
 
         // 1. Real Backspace (\x7f sent by xterm.js) deletes typed characters before Enter.
-        // Double-percent call expansion ensures echoed command input cannot satisfy the output marker.
-        mgr.write_input(
-            &info.terminal_id,
-            b"set P=AGI_BKXX\x7f\x7fSP&& call echo %%P%%_OK\r",
-        )
-        .expect("write backspace sequence");
+        // Separate assignment and echo lines ensure echoed command input cannot satisfy the marker.
+        mgr.write_input(&info.terminal_id, b"set P=AGI_BKXX\x7f\x7fSP\r")
+            .expect("write backspace sequence");
+        let after_set_p = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
+            s.get(pos..).is_some_and(|t| t.contains(&expected_prompt))
+        })
+        .await;
+        pos = after_set_p.len();
+
+        mgr.write_input(&info.terminal_id, b"echo %P%_OK\r")
+            .expect("echo edited P");
         let after_bs = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("AGI_BKSP_OK")
+            s.get(pos..)
+                .is_some_and(|t| t.contains("AGI_BKSP_OK") && t.contains(&expected_prompt))
         })
         .await;
         assert!(
-            after_bs.contains("AGI_BKSP_OK"),
+            after_bs
+                .get(pos..)
+                .is_some_and(|t| t.contains("AGI_BKSP_OK")),
             "ConPTY Backspace editing failed; output: {after_bs:?}"
         );
+        pos = after_bs.len();
 
-        // 2. Real VT Left-Arrow (\x1b[D) + Delete (\x1b[3~) + Right-Arrow (\x1b[C) edits mid-line.
+        // 2. Real VT Left-Arrow (\x1b[D) + Delete (\x1b[3~) + Right-Arrow (\x1b[C) edits mid-line
+        // and appends 'W' at the end (works identically in both insert and overstrike modes).
         mgr.write_input(
             &info.terminal_id,
-            b"set Q=AGI_ARZROW\x1b[D\x1b[D\x1b[D\x1b[D\x1b[3~\x1b[C\x1b[C\x1b[C&& call echo %%Q%%_OK\r",
+            b"set Q=AGI_ARZRO\x1b[D\x1b[D\x1b[D\x1b[3~\x1b[C\x1b[CW\r",
         )
         .expect("write arrow+delete sequence");
+        let after_set_q = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
+            s.get(pos..).is_some_and(|t| t.contains(&expected_prompt))
+        })
+        .await;
+        pos = after_set_q.len();
+
+        mgr.write_input(&info.terminal_id, b"echo %Q%_OK\r")
+            .expect("echo edited Q");
         let after_arrow = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("AGI_ARROW_OK")
+            s.get(pos..)
+                .is_some_and(|t| t.contains("AGI_ARROW_OK") && t.contains(&expected_prompt))
         })
         .await;
         assert!(
-            after_arrow.contains("AGI_ARROW_OK"),
+            after_arrow
+                .get(pos..)
+                .is_some_and(|t| t.contains("AGI_ARROW_OK")),
             "ConPTY Left-Arrow + Delete + Right-Arrow editing failed; output: {after_arrow:?}"
         );
+        pos = after_arrow.len();
 
         // 3. Verify cwd started inside isolated temp workspace (not C:\Windows) and AGISTACK_* secrets are scrubbed.
-        let expected_leaf = tmp
-            .path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("tempdir leaf");
-        mgr.write_input(&info.terminal_id, b"echo AGI_CWD=%CD%\r")
+        let expected_cwd_suffix = format!("\\{expected_leaf}").to_ascii_lowercase();
+        mgr.write_input(&info.terminal_id, b"echo AGI_CWD_VAL=%CD%\r")
             .expect("write cwd probe");
         let after_cwd = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("AGI_CWD=") && s.contains(expected_leaf)
+            s.get(pos..).is_some_and(|t| {
+                t.match_indices("AGI_CWD_VAL=").any(|(idx, _)| {
+                    let rest = &t[idx + 12..];
+                    !rest.starts_with("%CD%")
+                        && rest.to_ascii_lowercase().contains(&expected_cwd_suffix)
+                }) && t.contains(&expected_prompt)
+            })
         })
         .await;
         assert!(
-            after_cwd.contains(expected_leaf),
+            after_cwd.get(pos..).is_some_and(|t| {
+                t.match_indices("AGI_CWD_VAL=").any(|(idx, _)| {
+                    let rest = &t[idx + 12..];
+                    !rest.starts_with("%CD%")
+                        && rest.to_ascii_lowercase().contains(&expected_cwd_suffix)
+                })
+            }),
             "ConPTY cwd did not preserve isolated temp workspace ({expected_leaf}); output: {after_cwd:?}"
         );
+        pos = after_cwd.len();
 
         mgr.write_input(
             &info.terminal_id,
@@ -523,11 +607,15 @@ mod tests {
         )
         .expect("write env probe");
         let after_env = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("AGI_ENV=CLEAN_Windows_NT") || s.contains("AGI_ENV=LEAK_")
+            s.get(pos..).is_some_and(|t| {
+                t.contains("AGI_ENV=CLEAN_Windows_NT") || t.contains("AGI_ENV=LEAK_")
+            })
         })
         .await;
         assert!(
-            after_env.contains("AGI_ENV=CLEAN_Windows_NT") && !after_env.contains("AGI_ENV=LEAK_"),
+            after_env.get(pos..).is_some_and(|t| {
+                t.contains("AGI_ENV=CLEAN_Windows_NT") && !t.contains("AGI_ENV=LEAK_")
+            }),
             "ConPTY env scrubbing check failed; output: {after_env:?}"
         );
 
@@ -537,49 +625,73 @@ mod tests {
     #[tokio::test]
     async fn windows_conpty_ctrl_c_interrupts_bounded_wait_and_keeps_prompt_usable() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        let expected_leaf = tmp
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("tempdir leaf");
+        let expected_prompt = format!("{expected_leaf}>");
+
         let mgr = TerminalManager::new(tmp.path());
         let info = mgr.spawn(None, 80, 24).expect("spawn Windows ConPTY");
         let (replay, mut rx) = mgr.subscribe(&info.terminal_id).expect("subscribe");
         let mut raw = String::from_utf8_lossy(&replay).into_owned();
 
         let boot = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains('>')
+            s.contains(&expected_prompt)
         })
         .await;
-        assert!(boot.contains('>'), "initial cmd prompt missing: {boot:?}");
+        assert!(
+            boot.contains(&expected_prompt),
+            "initial cmd prompt missing: {boot:?}"
+        );
 
-        // Bounded 20-second ping wait; must be interrupted well before completion.
+        // Bounded 20-second ping wait; wait for real `Reply from ` output (not echoed command)
+        // before sending Ctrl+C so ping.exe is actively in its wait loop.
         mgr.write_input(
             &info.terminal_id,
             b"ping -n 20 127.0.0.1 && echo AGI_WAIT_DONE_%OS%\r",
         )
         .expect("start bounded ping");
         let started = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("127.0.0.1")
+            s.contains("Reply from ")
         })
         .await;
         assert!(
-            started.contains("127.0.0.1"),
-            "bounded ping did not start; output: {started:?}"
+            started.contains("Reply from "),
+            "bounded ping did not emit first reply; output: {started:?}"
         );
 
         let interrupt_start = Instant::now();
         mgr.write_input(&info.terminal_id, b"\x03")
             .expect("send Ctrl+C");
 
-        // Wait briefly for ConPTY CTRL_C_EVENT to unwind ping back to cmd.exe prompt.
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        let after_ctrl_c = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(8), |s| {
+            s.split_once("Reply from ")
+                .is_some_and(|(_, tail)| tail.contains(&expected_prompt))
+        })
+        .await;
+        assert!(
+            after_ctrl_c
+                .split_once("Reply from ")
+                .is_some_and(|(_, tail)| tail.contains(&expected_prompt)),
+            "Ctrl+C did not interrupt ping back to cmd prompt; output: {after_ctrl_c:?}"
+        );
+        let pos = after_ctrl_c.len();
+
         mgr.write_input(&info.terminal_id, b"echo AGI_AFTER_CTRL_C=%OS%\r")
             .expect("write post-interrupt command");
-
         let recovered = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains("AGI_AFTER_CTRL_C=Windows_NT")
+            s.get(pos..)
+                .is_some_and(|t| t.contains("AGI_AFTER_CTRL_C=Windows_NT"))
         })
         .await;
         let elapsed = interrupt_start.elapsed();
         assert!(
-            recovered.contains("AGI_AFTER_CTRL_C=Windows_NT"),
-            "prompt did not recover after Ctrl+C; output: {recovered:?}"
+            recovered
+                .get(pos..)
+                .is_some_and(|t| t.contains("AGI_AFTER_CTRL_C=Windows_NT")),
+            "prompt did not execute command after Ctrl+C; output: {recovered:?}"
         );
         assert!(
             !recovered.contains("AGI_WAIT_DONE_Windows_NT"),
@@ -595,52 +707,79 @@ mod tests {
     #[tokio::test]
     async fn windows_conpty_resize_updates_actual_console_dimensions() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        let expected_leaf = tmp
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("tempdir leaf");
+        let expected_prompt = format!("{expected_leaf}>");
+        let exe = strip_windows_verbatim_prefix(&std::env::current_exe().expect("current_exe"));
+        let probe_cmd = format!(
+            "\"{}\" --exact terminal::conpty_windows::tests::conpty_dim_probe_helper --ignored --nocapture\r",
+            exe.display()
+        );
+
         let mgr = TerminalManager::new(tmp.path());
         let info = mgr.spawn(None, 80, 24).expect("spawn Windows ConPTY");
         let (replay, mut rx) = mgr.subscribe(&info.terminal_id).expect("subscribe");
         let mut raw = String::from_utf8_lossy(&replay).into_owned();
 
         let boot = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
-            s.contains('>')
-        })
-        .await;
-        assert!(boot.contains('>'), "initial cmd prompt missing: {boot:?}");
-
-        let probe_init = concat!(
-            "powershell -NoProfile -Command \"",
-            "$s=$Host.UI.RawUI.WindowSize; ",
-            "Write-Output ('AGI_DIM_INIT='+$s.Width+'x'+$s.Height)",
-            "\"\r"
-        );
-        mgr.write_input(&info.terminal_id, probe_init.as_bytes())
-            .expect("probe initial size");
-        let init_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(20), |s| {
-            s.contains("AGI_DIM_INIT=80x24")
+            s.contains(&expected_prompt)
         })
         .await;
         assert!(
-            init_out.contains("AGI_DIM_INIT=80x24"),
+            boot.contains(&expected_prompt),
+            "initial cmd prompt missing: {boot:?}"
+        );
+        let mut pos = boot.len();
+
+        mgr.write_input(&info.terminal_id, b"set AGI_DIM_TAG=INIT\r")
+            .expect("set init dim tag");
+        let after_tag1 = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
+            s.get(pos..).is_some_and(|t| t.contains(&expected_prompt))
+        })
+        .await;
+        pos = after_tag1.len();
+
+        mgr.write_input(&info.terminal_id, probe_cmd.as_bytes())
+            .expect("probe initial size");
+        let init_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(15), |s| {
+            s.get(pos..)
+                .is_some_and(|t| t.contains("AGI_DIM_INIT=80x24") && t.contains(&expected_prompt))
+        })
+        .await;
+        assert!(
+            init_out
+                .get(pos..)
+                .is_some_and(|t| t.contains("AGI_DIM_INIT=80x24")),
             "expected initial 80x24 ConPTY window size; output: {init_out:?}"
         );
+        pos = init_out.len();
 
         mgr.resize(&info.terminal_id, 132, 41)
             .expect("resize ConPTY to 132x41");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
 
-        let probe_next = concat!(
-            "powershell -NoProfile -Command \"",
-            "$s=$Host.UI.RawUI.WindowSize; ",
-            "Write-Output ('AGI_DIM_NEXT='+$s.Width+'x'+$s.Height)",
-            "\"\r"
-        );
-        mgr.write_input(&info.terminal_id, probe_next.as_bytes())
+        mgr.write_input(&info.terminal_id, b"set AGI_DIM_TAG=NEXT\r")
+            .expect("set next dim tag");
+        let after_tag2 = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
+            s.get(pos..).is_some_and(|t| t.contains(&expected_prompt))
+        })
+        .await;
+        pos = after_tag2.len();
+
+        mgr.write_input(&info.terminal_id, probe_cmd.as_bytes())
             .expect("probe resized size");
-        let next_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(20), |s| {
-            s.contains("AGI_DIM_NEXT=132x41")
+        let next_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(15), |s| {
+            s.get(pos..)
+                .is_some_and(|t| t.contains("AGI_DIM_NEXT=132x41") && t.contains(&expected_prompt))
         })
         .await;
         assert!(
-            next_out.contains("AGI_DIM_NEXT=132x41"),
+            next_out
+                .get(pos..)
+                .is_some_and(|t| t.contains("AGI_DIM_NEXT=132x41")),
             "expected resized 132x41 ConPTY window size; output: {next_out:?}"
         );
 
