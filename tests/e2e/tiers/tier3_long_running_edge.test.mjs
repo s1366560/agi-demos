@@ -16,6 +16,7 @@ import {
 import { pgFixture } from '../lib/plan_pg.mjs';
 import { extractToolResultText, findToolResults, provisionTenantActors, registerCleanup, selectLocalEcho, waitForPendingApproval } from '../lib/scenario_helpers.mjs';
 import { connectRawWs, connectRawWsExpectRejection, connectTicketWs, openSseStream } from '../lib/ws_client.mjs';
+import { startCloudReplica, verifyDeviceApproval } from './cloud_edge_fixtures.mjs';
 
 const sharedKit = createLazySignedKit();
 after(() => sharedKit.cleanup());
@@ -306,7 +307,7 @@ test('T3-PCOMB-03: F2.3a-F2.4e EventJournal + SessionMetaCache + subagent/TeamTa
   assert.equal((await exitWait).code, 0);
 });
 
-test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, stateless WS ticket, cloud-edge tunnel reconnect, TaskWireFrame/WaitingApproval and SSRF', async (t) => {
+test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, single-use WS ticket, cloud-edge tunnel reconnect, TaskWireFrame/WaitingApproval and SSRF', async (t) => {
   const staticCheck = auditCloudPgAndSandboxContracts(REPO_ROOT);
   assert.equal(staticCheck.ok, true, `Cloud PG/Sandbox audit failed:\n${staticCheck.failures.join('\n')}`);
   const hasPgMinio = Boolean(process.env.TEST_DATABASE_URL && process.env.AGISTACK_MINIO_FIXTURE_ENDPOINT && process.env.AGISTACK_MINIO_FIXTURE_ACCESS && process.env.AGISTACK_MINIO_FIXTURE_SECRET);
@@ -318,7 +319,7 @@ test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, st
   cleanup.add(() => deskDirs.cleanup());
   const canary = await startLoopbackCanaryServer();
   cleanup.add(() => canary.close());
-  const { host: cloudHost, adminAuth: cloudAdminAuth, adminEmail, adminPassword } = await ensureHostWithPlugins(t, {
+  const { host: cloudHost, adminAuth: cloudAdminAuth } = await ensureHostWithPlugins(t, {
     profile: 'cloud', plugins: ['llm-router', 'agent-runtime', 'cloud-edge'],
     withMockLlm: false, env: pgEnv, hostOpts: { secretKey: sharedSecretKey }, kit: sharedKit, cleanup,
   });
@@ -328,17 +329,13 @@ test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, st
     dataDir: deskDirs.dataDir, workspaceDir: deskDirs.workspaceDir, kit: sharedKit, cleanup,
   });
 
-  // 1. Stateless WS ticket anti-replay (cross-replica when PG+MinIO configured)
+  // 1. Single-use WS ticket anti-replay (cross-replica when PG+MinIO configured)
+  const peer = hasPgMinio ? await startCloudReplica({
+    primary: cloudHost, auth: cloudAdminAuth, pgEnv, secretKey: sharedSecretKey, cleanup,
+  }) : cloudHost;
   const { ticket } = await cloudHost.issueWsTicket(cloudAdminAuth);
-  if (hasPgMinio) {
-    const replicaB = await startHost({ profile: 'cloud', env: pgEnv, secretKey: sharedSecretKey, bootstrapAdminEmail: adminEmail, bootstrapAdminPassword: adminPassword });
-    cleanup.add(() => replicaB.stop());
-    const wsB = await connectTicketWs(`${replicaB.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`);
-    cleanup.add(() => wsB.close());
-  } else {
-    const wsA = await connectTicketWs(`${cloudHost.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`);
-    cleanup.add(() => wsA.close());
-  }
+  const ws = await connectTicketWs(`${peer.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`);
+  cleanup.add(() => ws.close());
   assert.equal((await connectRawWsExpectRejection(`${cloudHost.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`)).status, 401);
 
   // 2. Cloud outbound connect block + Desktop SSRF net-guard + no local_desktop escalation
@@ -363,7 +360,7 @@ test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, st
   assert.deepEqual((await desk2.json('GET', `${EDGE}/sessions/${sid}/target`)).target, { mode: 'cloud' });
   await waitUntil(async () => { const st = await desk2.json('GET', `${EDGE}/cloud/status`); return st.connected && st.cloud_url === cloudHost.url ? st : null; }, { timeoutMs: 10_000, intervalMs: 50, label: 'comb04 auto-reconnect' });
 
-  // 4. Zombie tunnel replacement + TaskWireFrame/WaitingApproval + /sync/status + hybrid tool bridge
+  // 4. Tunnel replacement, device-local approval, /sync/status and hybrid tool contracts.
   const tunnelUrl = `${cloudHost.wsUrl}${EDGE}/ws/device-tunnel`;
   const hello = { type: 'device_hello', device_id: 'dev-comb04-tunnel', device_name: 'Comb04 Sim', kind: 'desktop', platform: process.platform, arch: process.arch, app_version: '0.3.0', capabilities: ['cua', 'browser', 'lsp'], workspaces: ['/tmp/comb04'] };
   const ws1 = await connectRawWs(tunnelUrl, { headers: cloudHost.authHeaders(cloudAdminAuth) });
@@ -383,11 +380,10 @@ test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, st
   ws2.sendJson({ type: 'task_wire_frame', task_id: task.task_id, topic: 'wire.stream_frame', payload: { wire: 'stream_frame', session_id: 'remote-c04', frame: { frame: 'text_delta', turn: 1, step: 1, text: 'streaming' } } });
   ws2.sendJson({ type: 'task_wire_frame', task_id: task.task_id, topic: 'wire.projection', payload: { wire: 'projection', session_id: 'remote-c04', snapshot: { plugin_projections: {}, session_id: 'remote-c04', event_count: 2, active_surface_count: 2, current_turn: 1, total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 }, tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0, pending_hitl_calls: ['call_comb04_hitl'], last_turn_end_reason: 'awaiting_human' } } });
   ws2.sendJson({ type: 'task_wire_frame', task_id: task.task_id, topic: 'wire.session_event', payload: { wire: 'session_event', session_id: 'remote-c04', event: { seq: 1, timestamp_ms: Date.now(), event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } } } });
-  await waitUntil(async () => ((await cloudHost.json('GET', `${EDGE}/tasks/${task.task_id}`, { auth: cloudAdminAuth })).status === 'waiting_approval' ? true : null), { timeoutMs: 5_000, intervalMs: 50, label: 'comb04 waiting_approval' });
-  assert.equal((await cloudHost.request('POST', `${EDGE}/tasks/${task.task_id}/approve`, { auth: cloudAdminAuth, json: { call_id: 'call_comb04_hitl', decision: 'approve_once' } })).status, 200);
-  await ws2.waitForJson((f) => f.type === 'task_approval_resolve' && f.task_id === task.task_id && f.call_id === 'call_comb04_hitl');
-  ws2.sendJson({ type: 'task_completed', task_id: task.task_id, final_text: 'comb04-done' });
-  await waitUntil(async () => ((await cloudHost.json('GET', `${EDGE}/tasks/${task.task_id}`, { auth: cloudAdminAuth })).status === 'completed' ? true : null));
+  await verifyDeviceApproval({
+    host: cloudHost, auth: cloudAdminAuth, ws: ws2,
+    taskId: task.task_id, callId: 'call_comb04_hitl', finalText: 'comb04-done',
+  });
   assert.equal((await cloudHost.request('GET', `${EDGE}/sync/status`, { auth: cloudAdminAuth })).status, 200);
   const ceContracts = readRustNonTestFile(path.join(REPO_ROOT, 'plugins/agistack.cloud-edge/contracts/src/lib.rs'));
   assert.ok(/\bToolInvokeRequest\b/.test(ceContracts) && /\bToolInvokeResult\b/.test(ceContracts));

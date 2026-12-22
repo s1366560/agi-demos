@@ -49,7 +49,7 @@ export async function exerciseSettings(page, app) {
     assert.equal(await modal.getByTestId('unified-settings-assembler').count(), 0);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
     if (theme !== 'system') assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
-    assert.equal(await modal.getByTestId('settings-cat-workspace').count(), 0);
+    assert.ok(await modal.getByTestId('settings-cat-workspace').isVisible());
     assert.equal(await modal.getByTestId('settings-cat-extensions').count(), 0);
     assert.equal(await modal.getByTestId('settings-cat-skills-mcp').count(), 0);
     assert.ok(await modal.evaluate(el => el.clientWidth >= el.scrollWidth && el.getBoundingClientRect().left >= 0));
@@ -77,6 +77,7 @@ export async function exerciseSettings(page, app) {
   await modal.locator('.settings-rail-nav button').first().click({timeout:5000});
   const schema = modal.getByTestId('schema-settings-agistack.tools-workspace');
   await schema.waitFor({timeout:5000});
+  assert.equal(await modal.getByTestId('settings-cat-workspace').getAttribute('aria-current'), 'page');
   assert.equal(await modal.getByTestId('unified-settings-assembler').count(), 1);
   assert.deepEqual(configReads, ['GET', 'GET']);
   assert.ok(await schema.locator('[data-setting=docker_image]').evaluate(el => el === document.activeElement));
@@ -92,6 +93,7 @@ export async function exerciseSettings(page, app) {
   await page.keyboard.press('Escape');
   const model = page.getByTestId('composer-model-selector');
   await model.click({timeout:5000});
+  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
   await modal.getByTestId('unified-settings-assembler').waitFor({timeout:5000});
   await modal.getByTestId('llm-provider-select').waitFor({timeout:5000});
   assert.equal(await modal.getByTestId('llm-tab-network').count(),0);
@@ -100,9 +102,11 @@ export async function exerciseSettings(page, app) {
   assert.equal(await modal.getByTestId('llm-tab-network').count(), 0);
   await modal.getByTestId('settings-cat-network').click();
   const policy = modal.getByTestId('network-security-pane');
-  const unrestricted = policy.getByTestId('network-mode-unrestricted');
-  await unrestricted.waitFor({timeout:5000});
-  assert.equal(await unrestricted.getAttribute('aria-checked'), 'true');
+  const defaultMode = profile === 'cloud' ? 'strict' : 'unrestricted';
+  const selected = policy.getByTestId('network-mode-' + defaultMode);
+  await selected.waitFor({timeout:5000});
+  assert.equal(await selected.getAttribute('aria-checked'), 'true');
+  assert.equal(await policy.getByRole('radio', {checked: true}).count(), 1);
   await capture(page, profile + '-network');
   await page.keyboard.press('Escape');
   await page.getByTestId('open-bot-workspace').click({timeout:5000});

@@ -16,6 +16,7 @@ const plugins = join(REPO_ROOT, 'plugins');
 const agent = 'agistack.agent-runtime';
 const session = 'signed-ui-test';
 const cua = 'agistack.cua';
+const bridge = 'agistack.browser';
 const edge = 'agistack.cloud-edge';
 const sandbox = 'agistack.cloud-sandbox';
 
@@ -27,9 +28,12 @@ test('production UI loads all signed packages from their authorized graphs and f
     const ids = readdirSync(plugins).filter(id => id.startsWith('agistack.') &&
       existsSync(join(plugins, id, 'ui', 'src')));
     assert.ok(ids.includes(agent) && ids.includes('agistack.llm-router'));
-    for (const id of [cua, edge, sandbox]) assert.ok(ids.includes(id), id);
-    const leased = ids.filter(id => id !== edge && id !== sandbox);
-    const ordered = new Set(['agistack.llm-router', agent, ...ids]);
+    // MCP tabs resolve through the authorized boot graph. Only declarative
+    // and Wasm packages can acquire a parallel UI lease.
+    const bootEntries = [bridge, edge, sandbox];
+    for (const id of [cua, ...bootEntries]) assert.ok(ids.includes(id), id);
+    const leased = ids.filter(id => !bootEntries.includes(id));
+    const ordered = new Set(['agistack.llm-router', agent, 'agistack.mcp', ...ids]);
     const host = await startHost({ ...kit.options, extraArgs: ['--web-dist', web] });
     cleanup.add(() => host.stop());
     await kit.install(host, [...ordered].map(id => id.slice('agistack.'.length)));
@@ -90,6 +94,20 @@ test('production UI loads all signed packages from their authorized graphs and f
     if (!await bar.isVisible()) await page.getByTestId('toggle-rightbar-btn').click();
     await bar.getByTestId('rightbar-add-btn').waitFor();
     const binding = id => [...leases.values()].find(lease => lease.plugin_id === id && modules.has(lease.entry));
+    const status = (id, path) => page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
+    // Visit the Browser tab and the lazy views before checking all entries.
+    if (!await bar.getByTestId('rightbar-guide').isVisible()) await bar.getByTestId('rightbar-add-btn').click();
+    await Promise.all([status(bridge, '/status'), bar.getByTestId('rightbar-guide-browser-live').click()]);
+    await bar.getByTestId('browser-live-tab').waitFor();
+    const navigate = fullViewId => page.getByTestId('nav-view-' + fullViewId).click();
+    for (const [id, view] of [['agistack.memory-graph', 'memory'], ['agistack.observability', 'observability']]) {
+      await navigate(id + ':' + view);
+      await waitUntil(() => binding(id), { label: id + ' page lease' });
+    }
+    // Read CUA status only. No system permissions or input actions are requested.
+    await navigate(cua + ':computer-use');
+    await page.getByTestId('cua-settings-panel').waitFor();
     try {
       await waitUntil(() => leased.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
     } catch {
@@ -111,30 +129,18 @@ test('production UI loads all signed packages from their authorized graphs and f
     }
     const active = binding(agent);
     assert.ok(calls.has([agent, active.lease_id, active.generation].join(':')));
-    // The CUA page acquires an independent lease. Only read its status.
-    // No system permissions are requested and no desktop inputs are sent.
-    const navigate = async fullViewId => {
-      const nav = page.getByTestId('nav-view-' + fullViewId);
-      const more = page.locator('.more-views-toggle[aria-expanded=false]');
-      if (!await nav.count() && await more.count()) await more.click();
-      await nav.click();
-    };
-    await navigate(cua + ':computer-use');
-    await page.getByTestId('cua-settings-panel').waitFor();
     const computerUse = binding(cua);
     await waitUntil(() => calls.has([cua, computerUse.lease_id, computerUse.generation].join(':')),
       { label: 'CUA requests with the page lease', timeoutMs: 10000 });
 
     // These cloud plugins still resolve through the authorized boot graph.
     // Exercise the real lazily loaded view and settings entry.
-    const status = (id, path) => page.waitForResponse(response =>
-      new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
     await Promise.all([status(edge, '/tasks'), navigate(edge + ':cloud-edge-devices')]);
     await page.getByRole('heading', { name: 'Logged-In Devices & Remote Tasks' }).waitFor();
     await page.getByTestId('nav-host:settings').click();
     await Promise.all([status(sandbox, '/status'), page.getByTestId('settings-cat-section:' + sandbox).click()]);
     await page.getByRole('heading', { name: /^Active Session Sandboxes/ }).waitFor();
-    for (const id of [edge, sandbox]) {
+    for (const id of bootEntries) {
       const row = graphs.get(id);
       assert.ok(row?.version, id);
       const entry = '/api/v1/plugins/' + id + '/modules/' + row.rev + '/ui/client.mjs';

@@ -94,12 +94,15 @@ async function select(page,id) {
   await page.locator('[data-session-id="'+id+'"]').first().waitFor();
 }
 
-async function review(page,id,revision=1) {
+async function review(api,page,id,revision=1) {
   await select(page,id);
-  const card=page.getByTestId('plan-review-card').filter({hasText:title(id,revision)});
+  // A pending approval owns the composer. Verify the persisted mode while
+  // the gate is visible, then check the restored controls after approval.
+  const gate=page.getByTestId('hitl-takeover-gate');
+  const card=gate.getByTestId('plan-review-card').filter({hasText:title(id,revision)});
   await card.waitFor();
-  const mode=page.locator('.mode-toggle button').last();
-  await waitUntil(async()=>await mode.getAttribute('aria-pressed')==='true',{label:'confirmed plan mode'});
+  assert.equal((await api('GET',plans+id+'/mode')).mode,'plan');
+  assert.equal(await page.locator('.composer-textarea, .mode-toggle').count(),0);
   const actions=card.locator('.hitl-actions');
   assert.equal(await actions.evaluate(el=>getComputedStyle(el).flexDirection),id===B?'column':'row');
   await waitUntil(()=>actions.evaluate((el,column)=>{
@@ -134,6 +137,8 @@ async function approve(page,id,card) {
   assert.ok(receipt.operation_id);
   await card.waitFor({state:'detached'});
   await page.locator('[data-testid="plan-dispatch"][data-status="dispatched"]').first().waitFor();
+  await page.locator('.mode-toggle button[aria-pressed="true"]').first().waitFor();
+  assert.equal(await page.locator('.mode-toggle button').first().getAttribute('aria-pressed'),'true');
   return receipt.operation_id;
 }
 
@@ -157,24 +162,24 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
       await page.getByTestId('host-login-submit').click();
     }
     await login(a);
-    const first=await review(a,A,7);
+    const first=await review(api,a,A,7);
     await sidebar(a,first,A);
     await first.getByRole('textbox').fill('retained draft');
     await publish(api);
     await submit(api,B);
     await login(b);
-    const second=await review(b,B);
+    const second=await review(api,b,B);
     await sidebar(b,second,B);
     assert.equal(await first.getByRole('textbox').inputValue(),'retained draft');
     await publish(api,true);
     await submit(api,C);
     await login(b);
-    const restored=await review(b,B);
+    const restored=await review(api,b,B);
     mock.enqueueTurn({text:'New behavior'});
     await approve(b,B,restored);
     await verify(api,B,newPrompt);
-    await review(b,C);
-    const duplicate=await review(b,A,7);
+    await review(api,b,C);
+    const duplicate=await review(api,b,A,7);
     await duplicate.getByRole('textbox').fill('retained draft');
     // Hold both HTTP requests until both users have clicked. A fast SSE
     // delivery must not turn this into two sequential clicks on one page.
@@ -190,7 +195,7 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
     const [x,y]=await Promise.all([approve(a,A,first),approve(b,A,duplicate)]);
     assert.equal(x,y);
     await verify(api,A,oldPrompt);
-    const last=await review(a,C);
+    const last=await review(api,a,C);
     mock.enqueueTurn({text:'Rolled back behavior'});
     await approve(a,C,last);
     await verify(api,C,oldPrompt);
@@ -224,22 +229,22 @@ test('Electron restores two signed plan sessions after a full process restart', 
   try {
     const page=await app.firstWindow();
     const api=http(page);
-    const old=await review(page,A);
+    const old=await review(api,page,A);
     await old.getByRole('textbox').fill('preserved');
     await publish(api);
     await submit(api,B);
     assert.equal(await old.getByRole('textbox').inputValue(),'preserved');
-    await review(page,B);
+    await review(api,page,B);
   } finally {await app.close();}
   const again=await launch();
   try {
     const page=await again.firstWindow();
     const api=http(page);
     mock.enqueueTurn({text:'New behavior'});
-    await approve(page,B,await review(page,B));
+    await approve(page,B,await review(api,page,B));
     await verify(api,B,newPrompt);
     mock.enqueueTurn({text:'Original behavior'});
-    await approve(page,A,await review(page,A));
+    await approve(page,A,await review(api,page,A));
     await verify(api,A,oldPrompt);
   } finally {await again.close();}
 });

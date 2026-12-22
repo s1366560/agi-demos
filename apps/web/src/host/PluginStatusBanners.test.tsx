@@ -6,6 +6,7 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 import { HostAppShell } from './HostAppShell';
+import { clientPluginRegistry } from './PluginUiSdk';
 import { leaseCoordinator } from './leaseCoordinator';
 import { PluginStatusBanners } from './PluginStatusBanners';
 
@@ -110,7 +111,7 @@ describe('PluginStatusBanners', () => {
     expect(refreshAssembly).toHaveBeenCalledTimes(1);
   });
 
-  it('renders a single collapsed role=alert inside HostAppShell when multiple active plugins are unavailable', async () => {
+  function mountShell(assembly: UiAssemblyDto) {
     const principal: PrincipalDto = {
       user_id: 'usr-admin',
       email: 'admin@agistack.local',
@@ -118,13 +119,6 @@ describe('PluginStatusBanners', () => {
       role: 'owner',
       permissions: ['*'],
       auth_method: 'local',
-    };
-    const assembly: UiAssemblyDto = {
-      active_plugins: ['agistack.agent-runtime', 'agistack.dev-workspace', 'agistack.llm-router'],
-      views: [],
-      slots: [],
-      commands: [],
-      settings_sections: [],
     };
     vi.spyOn(hostApiClient, 'getHealth').mockResolvedValue({
       status: 'ok',
@@ -141,6 +135,38 @@ describe('PluginStatusBanners', () => {
         <HostAppShell />
       </SlotRegistryProvider>,
     );
+  }
+
+  it('keeps background plugin failures in notifications when the active view is usable', async () => {
+    const unregister = clientPluginRegistry.registerView('demo.alpha:main', () => <div>Editor</div>);
+    try {
+      mountShell({
+        active_plugins: ['demo.alpha', 'agistack.plan-todo'],
+        views: [{
+          plugin_id: 'demo.alpha', plugin_name: 'Demo', full_view_id: 'demo.alpha:main',
+          asset_url: null, module_url: null,
+          view: { id: 'main', title: 'Demo', description: '', icon: 'box', nav_group: 'work',
+            order: 1, chrome: 'standard', renderer: 'client_module', entry: null, declarative_spec: null },
+        }],
+        slots: [], commands: [], settings_sections: [],
+      });
+      expect(await screen.findByText('Editor')).toBeVisible();
+      const bell = await screen.findByRole('button', { name: /Notifications, items/ });
+      expect(document.querySelector('.main-workspace > .host-banner-strip')).toBeNull();
+      fireEvent.click(bell);
+      expect(screen.getByRole('dialog', { name: 'Notifications' })).toBeVisible();
+      fireEvent.click(screen.getByText('1 plugin unavailable'));
+      expect(screen.getByRole('button', { name: 'Retry Plan' })).toBeVisible();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('renders a single collapsed role=alert when unavailable plugins leave no canvas', async () => {
+    mountShell({
+      active_plugins: ['agistack.agent-runtime', 'agistack.dev-workspace', 'agistack.llm-router'],
+      views: [], slots: [], commands: [], settings_sections: [],
+    });
 
     await waitFor(() => {
       expect(screen.getByTestId('unavailable-plugins-banner')).toBeInTheDocument();

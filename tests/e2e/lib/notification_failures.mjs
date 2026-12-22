@@ -48,6 +48,13 @@ export async function exercisePlugins(page, openChat, screenshots) {
   await page.route(leases, intercept);
   try {
     await openChat();
+    // Memory and CUA only request their page leases on first navigation.
+    // Keep both failures active while checking their background notifications in chat.
+    for (const [id, view] of [['memory-graph', 'memory'], ['cua', 'computer-use']]) {
+      await page.getByTestId('nav-view-agistack.' + id + ':' + view).click();
+      await waitUntil(() => intercepted.has('agistack.' + id), { label: id + ' page lease' });
+    }
+    await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
     await waitUntil(() => intercepted.size === optional.size, { label: 'five optional UI leases' });
     await bell.locator('.host-bell-dot').waitFor();
     assert.match(await bell.ariaSnapshot(), /items need attention|有待处理事项/);

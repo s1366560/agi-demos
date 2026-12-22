@@ -52,6 +52,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
   const ui=renderHook(({rev,sid}) => usePackageComposition(publication(rev),sid,'owner'),
     {initialProps:{rev:'a',sid:'A'}});
   expect(ui.result.current.visible).toEqual([]);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
   await waitFor(()=>expect(ui.result.current.visible).toEqual([agent,model]));
   const pages=ui.result.current.pages;
   expect(pages.size).toBe(2);
@@ -66,6 +67,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
   await waitFor(()=>expect(ui.result.current.visible).toEqual([]));
   expect(ui.result.current.bindings.agent).toBeUndefined();
   expect(ui.result.current.pages.size).toBe(0);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
   expect(ui.result.current.embedded).toBeUndefined();
   expect(ui.result.current.sections).toHaveLength(0);
 });
@@ -105,6 +107,7 @@ it.each([
   // A package advertised for parallel UI still needs its declared slot.
   ui.rerender({ ...data, parallel_plugins: [id] });
   expect(ui.result.current.unavailable).toMatchObject([{ id, denied: true }]);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([id]));
   expect(ui.result.current.visible).toEqual([]);
   expect(vi.mocked(useClientModule).mock.calls.filter(([owner, url]) => owner === id && url)).toHaveLength(0);
 
@@ -141,6 +144,7 @@ it('loads authorized non-parallel packages and removes bindings once assets are 
   });
   expect(ui.result.current.bindings.agent?.AgentPortsProvider).toBe(modules.AgentPortsProvider);
   expect(ui.result.current.pages.size).toBe(0);
+  expect(ui.result.current.bindings.pageOwners?.size).toBe(0);
   expect(ui.result.current.visible).toEqual([agent, model]);
   ui.rerender({ data: { ...legacy, views: [], settings_sections: [] } });
   expect(ui.result.current.bindings.agent).toBeUndefined();

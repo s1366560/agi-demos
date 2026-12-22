@@ -74,23 +74,22 @@ pub(crate) fn register_routes(
     {
         let d = Arc::clone(devices);
         let c = Arc::clone(client);
-        host.routes_register(
-            "GET",
-            "/devices",
-            route_handler(move |req| {
-                let d = Arc::clone(&d);
-                let c = Arc::clone(&c);
-                async move {
-                    if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await {
-                        return res;
-                    }
-                    match d.list_for_principal(&req.principal).await {
-                        Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
-                        Err(e) => json_err(500, e.to_string()),
-                    }
+        host.routes_register_with_journal("GET", "/devices", move |req, journal| {
+            let d = Arc::clone(&d);
+            let c = Arc::clone(&c);
+            async move {
+                if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await {
+                    return res;
                 }
-            }),
-        )?;
+                match d
+                    .visible_devices(&req.principal, journal.as_ref().ok())
+                    .await
+                {
+                    Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
+                    Err(e) => json_err(500, e.to_string()),
+                }
+            }
+        })?;
     }
 
     {

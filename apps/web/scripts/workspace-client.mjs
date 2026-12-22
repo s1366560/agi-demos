@@ -53,7 +53,9 @@ async function editInactiveWorkspace(page, root) {
   const settings = page.getByTestId('settings-modal');
   await settings.getByTestId('settings-locale-select').selectOption('zh-CN');
   await settings.getByTestId('theme-card-dark').click();
-  assert.equal(await settings.getByTestId('settings-cat-workspace').count(), 0);
+  await settings.getByTestId('settings-cat-workspace').click();
+  await settings.getByTestId('schema-settings-agistack.tools-workspace')
+    .locator('[data-setting=docker_image]').waitFor();
   await page.keyboard.press('Escape');
   await settings.waitFor({state:'hidden'});
   await sidebar.getByText('工作区', {exact:true}).waitFor();

@@ -350,7 +350,7 @@ test('signed workspace panels accept live contributions and release them on disa
       headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }),
     });
     try {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
       await page.goto(host.url);
       await page.getByTestId('host-login-email').fill(adminEmail);
       await page.getByTestId('host-login-password').fill(adminPassword);
@@ -381,9 +381,20 @@ test('signed workspace panels accept live contributions and release them on disa
         AGISTACK_WEB_DIST: webDist, AGISTACK_MODELS_DEV_OFFLINE: '1',
       },
     });
+    // The assertions below use English accessible names. Each Desktop launch
+    // has an isolated loopback origin and can inherit a non-English OS locale.
+    const englishWindow = async app => {
+      const page = await app.firstWindow();
+      await page.getByTestId('host-sidebar').waitFor();
+      if (await page.locator('html').getAttribute('lang') !== 'en') {
+        await page.evaluate(() => localStorage.setItem('agistack.locale', 'en'));
+        await page.reload();
+      }
+      return page;
+    };
     const app = await launch();
     try {
-      const page = await app.firstWindow();
+      const page = await englishWindow(app);
       const api = (method, path, body) => page.evaluate(async ({ method, path, body }) => {
         const response = await fetch(path, {
           method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -413,7 +424,7 @@ test('signed workspace panels accept live contributions and release them on disa
     // A new localhost port starts with empty browser storage.
     const restarted = await launch();
     try {
-      const page = await restarted.firstWindow();
+      const page = await englishWindow(restarted);
       await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
       const panel = page.getByTestId('right-sidebar-host');
       await panel.getByText('First preview', { exact: true }).waitFor();

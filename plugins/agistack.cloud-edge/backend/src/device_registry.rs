@@ -8,7 +8,9 @@ use agistack_cloud_edge_contracts::{
 };
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+
+pub(crate) mod shared;
 
 pub const TOPIC_DEVICE_CHANGED: &str = "cloud_edge.device.changed";
 
@@ -38,6 +40,7 @@ impl DeviceKey {
 }
 
 struct LiveTunnel {
+    wake: Arc<Notify>,
     connection_id: String,
     tx: mpsc::Sender<DeviceTunnelFrame>,
 }
@@ -48,7 +51,7 @@ struct Presence {
     principal: PrincipalContext,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()
@@ -118,8 +121,17 @@ impl DeviceRegistry {
             last_seen_at_ms: now,
             active_tasks: 0,
         };
-        self.register(principal, key, dto, Some(LiveTunnel { connection_id, tx }))
-            .await
+        self.register(
+            principal,
+            key,
+            dto,
+            Some(LiveTunnel {
+                connection_id,
+                tx,
+                wake: Arc::new(Notify::new()),
+            }),
+        )
+        .await
     }
 
     pub async fn record_web_presence(
@@ -304,8 +316,7 @@ impl DeviceRegistry {
         Ok(existed)
     }
 
-    /// A persisted registration is history. Only this host's live channels
-    /// can accept a task, even if another host shares the same database.
+    /// Local view, before merging authenticated live tunnel leases.
     pub async fn list_for_principal(
         &self,
         principal: &PrincipalContext,
@@ -352,15 +363,25 @@ impl DeviceRegistry {
         device_id: &str,
         connection: Option<&str>,
     ) -> bool {
+        self.tunnel_waker(principal, device_id, connection)
+            .is_some()
+    }
+
+    pub fn tunnel_waker(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+        connection: Option<&str>,
+    ) -> Option<Arc<Notify>> {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        self.devices.read().is_ok_and(|devices| {
-            devices
-                .get(&key)
-                .and_then(|d| d.tunnel.as_ref())
-                .is_some_and(|t| {
-                    !t.tx.is_closed() && connection.is_none_or(|id| id == t.connection_id)
-                })
-        })
+        self.devices
+            .read()
+            .ok()?
+            .get(&key)?
+            .tunnel
+            .as_ref()
+            .filter(|t| !t.tx.is_closed() && connection.is_none_or(|id| id == t.connection_id))
+            .map(|t| Arc::clone(&t.wake))
     }
 
     pub fn send_to_device(

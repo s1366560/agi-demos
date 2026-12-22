@@ -75,6 +75,7 @@ agistack-guest-adapters = { path = "../guest-adapters", features = ["current", "
 agistack-bot-protocol = { path = "../../crates/bot-protocol" }
 agistack-bot-contracts = { path = "../../plugins/agistack.bot/contracts", features = ["in-host"] }
 agistack-browser-plugin = { path = "../../plugins/agistack.browser/backend", features = ["in-host"] }
+agistack-cloud-edge = { path = "../../plugins/agistack.cloud-edge/backend", features = ["in-host"] }
 agistack-deliverables = { path = "../../plugins/agistack.deliverables/backend", features = ["in-host"] }
 agistack-observability = { path = "../../plugins/agistack.observability/backend", features = ["in-host"] }
 agistack-subagent-team-plugin = { path = "../../plugins/agistack.subagent-team/backend", features = ["in-host"] }

@@ -14,12 +14,12 @@ import {release} from './lib/stream_upgrade.mjs';
 const {chromium}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
 const web=process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT,'apps/web/dist');
 const panels=[
-  ['orchestration','schedules','SchedulesPanel','New Civil-Time Schedule'],
-  ['workflows',null,'WorkflowPanel','Declarative Workflows'],
-  ['observability','observability','ObservabilityPanel','Agent-First Audit Ledger'],
-  ['memory-graph','memory','MemoryGraphPanel','Save Memory (Hybrid Vector + FTS5)'],
-  ['subagent-team','team','TeamBoardPanel','No Team DAG tasks in this session yet.'],
-  ['deliverables','changes','ChangesDeliverablesPanel','Workspace Git Changes'],
+  ['orchestration','schedules','SchedulesPanel','New Civil-Time Schedule','orchestration.newSchedule'],
+  ['workflows',null,'WorkflowPanel','Declarative Workflows','workflows.title'],
+  ['observability','observability','ObservabilityPanel','Agent-First Audit Ledger','obs.title'],
+  ['memory-graph','memory','MemoryGraphPanel','Save Memory (Hybrid Vector + FTS5)','memory.saveCardTitle'],
+  ['subagent-team','team','TeamBoardPanel','No Team DAG tasks in this session yet.','team.empty'],
+  ['deliverables','changes','ChangesDeliverablesPanel','Workspace Git Changes','deliverables.title'],
 ];
 const names=panels.map(([name])=>name);
 const plugin=name=>'agistack.'+name;
@@ -36,8 +36,10 @@ test('six signed record panels keep their own leases across independent live upg
       kit.cleanup();
     });
     const feeds=new Map();
-    for(const [name,,file,title] of [...panels].reverse()){
-      const edits=[['ui/src/'+file+'.tsx',title,title+' '+stamp(name)]];
+    for(const [name,,file,,key] of [...panels].reverse()){
+      // Stamp the rendered component, not the shared translation dictionary.
+      const heading="{tr('"+key+"')}";
+      const edits=[['ui/src/'+file+'.tsx',heading,heading+' '+stamp(name)]];
       if(name==='memory-graph') edits.push(['backend/src/policy.rs',
         'const TITLE_PREFIX: &str = "";','const TITLE_PREFIX: &str = "[V2] ";']);
       feeds.set(name,release(kit,name,edits));
@@ -54,8 +56,7 @@ test('six signed record panels keep their own leases across independent live upg
     for(const name of other) await publish(name,0);
     browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
       {executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
-    // The release stamps below are injected into the English package strings.
-    // Pin the document language even on machines where Chrome defaults to Chinese.
+    // The assertions below use the English titles on every release.
     const context=await browser.newContext({viewport:{width:1540,height:1000},locale:'en-US'});
     const origin=new URL(host.url).origin;
     await context.route('**/*',route=>{
@@ -85,6 +86,13 @@ test('six signed record panels keep their own leases across independent live upg
         }
       });
       await page.goto(host.url);
+      const navigate=(name,view)=>page.getByTestId('nav-view-'+plugin(name)+':'+view).click();
+      // Page-only leases are acquired when their views are first selected.
+      for(const [name,view] of panels){
+        if(!['memory-graph','observability'].includes(name)) continue;
+        await navigate(name,view);
+        await waitUntil(()=>leases.has(plugin(name)),{label:name+' page lease'});
+      }
       try{
         await waitUntil(()=>expected.every(name=>leases.has(plugin(name))),{label:'signed record leases',timeoutMs:20000});
       }catch(error){
@@ -92,14 +100,12 @@ test('six signed record panels keep their own leases across independent live upg
       }
       async function show(name,next){
         const [,view,,title]=panels.find(([key])=>key===name);
-        if(view){
-          const nav=page.getByTestId('nav-view-'+plugin(name)+':'+view);
-          await page.getByTestId('host-sidebar').waitFor();
-          const toggle=page.locator('.more-views-toggle[aria-expanded=false]');
-          if(!await nav.count() && await toggle.count()) await toggle.click();
-          await nav.click();
-        }
-        await page.getByText(title,{exact:false}).first().waitFor();
+        if(view) await navigate(name,view);
+        const heading=name==='workflows'
+          ? page.locator('[data-slot="orchestration.workflows"] .card-title').filter({hasText:title})
+          : page.getByText(title,{exact:false});
+        await heading.first().waitFor();
+        if(name==='workflows') assert.equal(await heading.count(),1,'one workflows panel per page');
         assert.equal(await page.getByText(stamp(name),{exact:false}).count(),Number(next),name);
       }
       async function called(name,suffix){

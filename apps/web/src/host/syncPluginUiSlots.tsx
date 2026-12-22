@@ -1,4 +1,5 @@
 import { PanelProviders } from '@/plugins/packages/PanelProviders';
+import { usePackageBindings } from '@/plugins/packages/composition';
 import { PluginSurface } from './PluginSurface';
 import { lookupMessage } from '@/plugins/packages/translations';
 import { Fragment, useId, useMemo, type ComponentType, type ReactNode } from 'react';
@@ -22,8 +23,8 @@ type Slot = UiAssemblySlotDto | Legacy;
 type Dispose = () => void;
 const registries = new WeakMap<SlotRegistry, Map<string, Dispose>>();
 
-function SlotModule({ item, context, props, next, children, load, lease, session }: {
-  session?: boolean;
+function SlotModule({ item, context, props, next, children, load, lease, shared }: {
+  shared?: boolean;
   lease?: UiLeaseDto;
   item: UiAssemblySlotDto;
   context: SlotContext;
@@ -51,7 +52,7 @@ function SlotModule({ item, context, props, next, children, load, lease, session
     };
   }, [context, sdk.pluginId, mount]);
   const state = useClientModule(item.plugin_id, item.module_url!, item.export_name ?? 'default',
-    load, undefined, lease?.generation, lease, !session && !isPanelLayout(item.slot));
+    load, undefined, lease?.generation, lease, !shared && !isPanelLayout(item.slot));
   const ui = (state?.exports as { agistackUi?: ClientUiContributions } | undefined)?.agistackUi;
   const messages = state?.messages;
   const scoped = useMemo<PluginUiSdk>(() => {
@@ -76,7 +77,7 @@ function SlotModule({ item, context, props, next, children, load, lease, session
       : undefined;
   const render = (portalTarget?: HTMLElement) => <PluginSurface messages={messages}><Component {...extraProps} {...context} {...local} sdk={scoped} props={props}
     open={open} portalTarget={portalTarget} config={state.config} next={next}>{children}</Component></PluginSurface>;
-  if (!lease || session) return render();
+  if (!lease || shared) return render();
   const Provider = ui?.provider ?? Fragment;
   // A window has one layout. Its dock and overlay render into shell-owned
   // mounts, while each nested tab gets a private stylesheet and portal.
@@ -92,6 +93,16 @@ function SlotModule({ item, context, props, next, children, load, lease, session
   </PluginSdkProvider>;
 }
 
+function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'>) {
+  // The page provider and its slots share one module namespace and React context.
+  // Only owners without a page lease contract may use the published module.
+  const { pages, pageOwners } = usePackageBindings();
+  const lease = pages?.get(item.plugin_id);
+  const bound = lease ? boundSlot(lease, item) : pageOwners?.has(item.plugin_id) ? undefined : item;
+  if (!bound) return rest.children ?? rest.next?.() ?? null;
+  return <SlotModule key={lease?.lease_id} item={bound} {...rest} lease={lease} shared />;
+}
+
 function SessionSlot({item,props,context,load}: {
   item:UiAssemblySlotDto; props:unknown; context:SlotContext; load?:ModuleLoader;
 }) {
@@ -101,7 +112,7 @@ function SessionSlot({item,props,context,load}: {
   if (!bound) return null;
   return <PluginSdkProvider sdk={version.sdk} sessionId={context.sessionId}>
     <SlotModule key={version.lease?.lease_id} item={bound} props={props} context={context}
-      load={load} lease={version.lease} session />
+      load={load} lease={version.lease} shared />
   </PluginSdkProvider>;
 }
 
@@ -186,7 +197,7 @@ export function syncPluginUiSlots(
             return <SandboxIframeHost pluginId={owner} title={full.title} assetUrl={full.asset_url!} sdk={sdk} />;
           }
           return <PluginSdkProvider sdk={sdk} sessionId={context.sessionId}>
-            <SlotModule item={full} props={props} context={context} next={next} load={load}>{children}</SlotModule>
+            <PageSlot item={full} props={props} context={context} next={next} load={load}>{children}</PageSlot>
           </PluginSdkProvider>;
         }
         if (item.slot === 'header.actions' && target && owner && makeSdk) {

@@ -11,6 +11,7 @@ export type Bindings = {
   messages?: PackageMessages;
   runtimes?: ReadonlyMap<string,ClientPluginProviderProps['hostRuntime']>;
   pages?: ReadonlyMap<string,UiLeaseDto>;
+  pageOwners?: ReadonlySet<string>;
   embedded?: Omit<ClientPluginProviderProps,'children'>;
   agent?: typeof import('@agistack/agent-runtime-ui').agistackUi.ports.bindings;
   plan?: typeof import('@agistack/plan-todo-ui').agistackUi.ports.bindings;
@@ -174,12 +175,15 @@ export function usePackageComposition(
   ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
   const unbound = status.filter(({ active, bound }) => active && !bound);
   const unavailable = unbound.filter(item => !item.backendOnly);
-  const pages = useMemo(() => {
+  const { pages, pageOwners } = useMemo(() => {
     const live = new Map<string,UiLeaseDto>();
+    const pageOwners = new Set<string>();
     for (const { page, bound, id, lease } of status) {
-      if (page && bound && lease) live.set(id,lease);
+      if (!page) continue;
+      pageOwners.add(id);
+      if (bound && lease) live.set(id,lease);
     }
-    return live;
+    return { pages: live, pageOwners };
   }, [a.page,a.lease,agent,l.page,l.lease,llm,w.page,w.lease,workspace,d.page,d.lease,deliverables,
     m.page,m.lease,mcp,s.page,s.lease,skills,flow.page,flow.lease,workflows,schedule.page,schedule.lease,schedule.loaded?.component,
     graph.page,graph.lease,graph.loaded?.component,team.page,team.lease,team.loaded?.component,
@@ -191,12 +195,12 @@ export function usePackageComposition(
     return values;
   },[pages,assembly.plugin_generations]);
   const bindings = useMemo(() => ({
-    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, team: teamPorts,
+    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, pageOwners, schedules, team: teamPorts,
     messages: {
       [a.id]: agent && a.loaded?.messages, [w.id]: workspace && w.loaded?.messages, [l.id]: llm && l.loaded?.messages,
       [d.id]: deliverables && d.loaded?.messages, [p.id]: plan && p.loaded?.messages,
     },
-  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, teamPorts,
+  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, pageOwners, schedules, teamPorts,
     a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
   const sections = assembly.settings_sections.filter(section => {
     const owner = status.find(row => row.id === section.plugin_id && row.page);

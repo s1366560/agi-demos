@@ -17,6 +17,12 @@ export interface CommandPaletteProps {
   actions: CommandAction[];
 }
 
+function closePalette(dialog: HTMLDialogElement | null) {
+  if (!dialog?.open) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
 export function CommandPalette({
   open,
   onClose,
@@ -58,17 +64,7 @@ export function CommandPalette({
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
       clearTimeout(focusTimer);
-      if (dialog) {
-        if (typeof dialog.close === 'function' && dialog.open) {
-          try {
-            dialog.close();
-          } catch {
-            dialog.removeAttribute('open');
-          }
-        } else {
-          dialog.removeAttribute('open');
-        }
-      }
+      closePalette(dialog);
       const prev = opener.current;
       opener.current = null;
       if (prev && prev.isConnected) {
@@ -93,7 +89,11 @@ export function CommandPalette({
 
   const execute = (action: CommandAction | undefined): void => {
     if (!action) return;
+    // A modal makes its opener inert. Release it before a command such as
+    // Settings captures the element that should regain focus on close.
+    closePalette(dialogRef.current);
     opener.current?.focus({ preventScroll: true });
+    opener.current = null;
     onClose();
     action.run();
   };

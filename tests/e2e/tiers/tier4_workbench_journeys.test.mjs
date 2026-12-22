@@ -36,6 +36,7 @@ import { pgFixture } from '../lib/plan_pg.mjs';
 import { provisionTenantActors, registerCleanup, selectLocalEcho } from '../lib/scenario_helpers.mjs';
 import { auditGeneratedDtos, measureWebBundleGzip, runArchConstraintsGuard } from '../lib/static_audit.mjs';
 import { connectRawWs, connectRawWsExpectRejection, connectTicketWs, openSseStream } from '../lib/ws_client.mjs';
+import { startCloudReplica, verifyDeviceApproval } from './cloud_edge_fixtures.mjs';
 
 const sharedKit = createLazySignedKit();
 after(() => sharedKit.cleanup());
@@ -67,9 +68,10 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   cleanup.add(() => deskDirs.cleanup());
   const sharedSecretKey = randomSecret(32);
 
-  const { host: cloudHost, adminAuth: cloudAdminAuth, adminEmail, adminPassword } = await ensureHostWithPlugins(t, {
+  const cloudPlugins = ['llm-router', 'agent-runtime', 'memory-graph', 'cloud-edge'];
+  const { host: cloudHost, adminAuth: cloudAdminAuth } = await ensureHostWithPlugins(t, {
     profile: 'cloud',
-    plugins: ['llm-router', 'agent-runtime', 'memory-graph', 'cloud-edge'],
+    plugins: cloudPlugins,
     withMockLlm: false,
     env: pgEnv,
     hostOpts: { secretKey: sharedSecretKey },
@@ -168,7 +170,7 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   assert.equal(halted.tunnel_state, 'auth_required');
   assert.equal(halted.connected, false);
 
-  // Step 4: Reverse WS tunnel zombie eviction, TaskWireFrame/WaitingApproval relay, /sync/status & multi-replica PG+S3 parity
+  // Step 4: Tunnel replacement, device-local approval, /sync/status and multi-replica PG+S3.
   const tunnelUrl = `${cloudHost.wsUrl}/api/v1/p/agistack.cloud-edge/ws/device-tunnel`;
   const simHello = {
     type: 'device_hello', device_id: 'dev-j03-sim', device_name: 'J03 Sim', kind: 'desktop',
@@ -197,18 +199,9 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   ws2.sendJson({ type: 'task_wire_frame', task_id: task.task_id, topic: 'wire.projection', payload: { wire: 'projection', session_id: 'remote-j03', snapshot: { plugin_projections: {}, session_id: 'remote-j03', event_count: 2, active_surface_count: 2, current_turn: 1, total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 }, tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0, pending_hitl_calls: ['call_j03_approve'], last_turn_end_reason: 'awaiting_human' } } });
   ws2.sendJson({ type: 'task_wire_frame', task_id: task.task_id, topic: 'wire.session_event', payload: { wire: 'session_event', session_id: 'remote-j03', event: { seq: 1, timestamp_ms: Date.now(), event_type: 'turn_end', text: null, payload: { type: 'turn_end', data: { turn: 1, reason: 'awaiting_human' } } } } });
 
-  await waitUntil(async () => {
-    const cur = await cloudHost.json('GET', `/api/v1/p/agistack.cloud-edge/tasks/${task.task_id}`, { auth: edgeOrg.member.auth });
-    return cur.status === 'waiting_approval' ? cur : null;
-  }, { timeoutMs: 5_000, intervalMs: 50, label: 'j03 waiting_approval' });
-  assert.equal((await cloudHost.request('POST', `/api/v1/p/agistack.cloud-edge/tasks/${task.task_id}/approve`, {
-    auth: edgeOrg.member.auth, json: { call_id: 'call_j03_approve', decision: 'approve_once' },
-  })).status, 200);
-  await ws2.waitForJson((f) => f.type === 'task_approval_resolve' && f.task_id === task.task_id && f.call_id === 'call_j03_approve');
-  ws2.sendJson({ type: 'task_completed', task_id: task.task_id, final_text: 'j03-done' });
-  await waitUntil(async () => {
-    const cur = await cloudHost.json('GET', `/api/v1/p/agistack.cloud-edge/tasks/${task.task_id}`, { auth: edgeOrg.member.auth });
-    return cur.status === 'completed' ? cur : null;
+  await verifyDeviceApproval({
+    host: cloudHost, auth: edgeOrg.member.auth, ws: ws2,
+    taskId: task.task_id, callId: 'call_j03_approve', finalText: 'j03-done',
   });
 
   assert.equal((await cloudHost.request('GET', '/api/v1/p/agistack.cloud-edge/sync/status', { auth: edgeOrg.member.auth })).status, 200);
@@ -226,11 +219,10 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   assert.ok(mem.id && att.id);
 
   if (hasPgMinio) {
-    const replicaB = await startHost({
-      profile: 'cloud', env: pgEnv, secretKey: sharedSecretKey,
-      bootstrapAdminEmail: adminEmail, bootstrapAdminPassword: adminPassword,
+    const replicaB = await startCloudReplica({
+      primary: cloudHost, auth: edgeOrg.member.auth, pgEnv, secretKey: sharedSecretKey, cleanup,
     });
-    cleanup.add(() => replicaB.stop());
+    await sharedKit.install(replicaB, cloudPlugins, cloudAdminAuth);
     const { ticket } = await cloudHost.issueWsTicket(edgeOrg.member.auth);
     const wsB = await connectTicketWs(`${replicaB.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`);
     cleanup.add(() => wsB.close());
@@ -244,11 +236,34 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
     const repMems = await replicaB.json('GET', '/api/v1/p/agistack.memory-graph/memories', { auth: edgeOrg.member.auth, query: { q: 'J03_REPLICA_CONTENT', limit: 10 } });
     assert.ok(repMems.some((m) => m.id === mem.id));
 
-    const crossTask = await replicaB.json('POST', '/api/v1/p/agistack.cloud-edge/tasks', {
-      auth: edgeOrg.member.auth, json: { device_id: 'dev-j03-sim', prompt: 'Cross-replica LISTEN/NOTIFY dispatch' },
-    });
-    const crossDisp = await ws2.waitForJson((f) => f.type === 'task_dispatch' && f.task_id === crossTask.task_id, 10_000);
-    assert.equal(crossDisp.task_id, crossTask.task_id);
+    const edge = '/api/v1/p/agistack.cloud-edge';
+    const auth = edgeOrg.member.auth;
+    const peerDevices = await replicaB.json('GET', edge + '/devices', { auth });
+    assert.equal(peerDevices.devices.find((d) => d.device_id === simHello.device_id)?.status, 'online');
+    const cross = {
+      device_id: simHello.device_id, prompt: 'J03 cross-replica dispatch',
+      idempotency_key: 'j03-cross', workspace_hint: '/tmp/j03', timeout_ms: 15_000,
+    };
+    const crossTask = await replicaB.json('POST', edge + '/tasks', { auth, json: cross });
+    assert.equal(crossTask.status, 'dispatched');
+    const tid = crossTask.task_id;
+    const dispatch = (f) => f.type === 'task_dispatch' && f.task_id === tid;
+    const crossDisp = await ws2.waitForJson(dispatch, 10_000);
+    assert.equal(crossDisp.prompt, cross.prompt);
+    assert.equal(crossDisp.timeout_ms, cross.timeout_ms);
+    assert.equal(crossDisp.workspace_hint, cross.workspace_hint);
+    assert.equal(crossDisp.idempotency_key, cross.idempotency_key);
+    const replay = await cloudHost.json('POST', edge + '/tasks', { auth, json: cross });
+    assert.equal(replay.task_id, tid);
+    ws2.sendJson({ type: 'task_ack', task_id: tid, remote_session_id: 'j03-cross-session' });
+    ws2.sendJson({ type: 'task_completed', task_id: tid, final_text: 'j03-cross-complete' });
+    const settled = await waitUntil(async () => {
+      const result = await replicaB.json('GET', edge + '/tasks/' + tid, { auth });
+      return result.status === 'completed' ? result : null;
+    }, { timeoutMs: 5_000, intervalMs: 50, label: 'j03 cross-replica completion' });
+    assert.equal(settled.remote_session_id, 'j03-cross-session');
+    assert.equal(settled.final_text, 'j03-cross-complete');
+    assert.equal(ws2.jsonFrames.filter(dispatch).length, 1);
   }
 
   // Step 5: Live Desktop stdin-EOF parent-death watchdog (F1.6c, mandatory AGISTACK_IPC_SECRET per F1.6a)
