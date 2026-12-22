@@ -7,6 +7,7 @@ import './ui/DeepView.css';
 import './TeamSidebar.css';
 import './workspace.css';
 import './TaskCenter.css';
+import './InboxView.css';
 
 import { ResizeHandle } from '@agistack/ui-primitives';
 import { FolderPicker } from './WorkspaceFolder';
@@ -15,6 +16,7 @@ import { BotSettings } from './FailureNotice';
 import { Conversation } from './Conversation';
 import { BotEditor, RoomEditor, type BotSection as BotEditorSection } from './Editors';
 import { HeaderIsland } from './HeaderIsland';
+import { InboxView } from './InboxView';
 import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
 import { Avatar, Modal } from './shared';
@@ -493,6 +495,27 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         />
       )}
       {!data ? !client.offline && <p role="status" className="bot-empty">{bt('bot.workspace.syncing')}</p>
+        : center && data.inbox !== undefined ? (
+          <InboxView
+            sdk={sdk}
+            data={data}
+            client={client}
+            onOpenConversation={select}
+            onJumpToTask={jumpToMessage}
+            onClose={() => { setCenter(false); setCenterDetail(''); }}
+            onOpenSettings={openContextSettings}
+            onReplyTask={reply}
+            onOpenExchange={target => {
+              const item = data.tasks.find(t => t.task_id === target?.taskId);
+              if (item && openSource(item.conversation_id)) exchange(target);
+            }}
+            onInspectDetail={setCenterDetail}
+            notificationButton={host.notificationButton}
+            sidebarCollapsed={sidebar.mode === 'collapsed'}
+            onExpandSidebar={() => handleSidebarWidth(sidebar.width, 'wide')}
+            canClose={Boolean(entry)}
+          />
+        )
         : center ? <section className="bot-center" aria-label={centerTitle}
           onKeyDown={e => {
             if (e.key === 'Escape' && centerDetail && !isImeComposing(e) && !e.defaultPrevented && !hasActiveModal(e.target)) {

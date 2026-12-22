@@ -9,9 +9,15 @@ import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureIn
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { BotAcpPaths } from '@agistack/bot-contracts/generated/BotAcpPaths';
 import type { BotAcpSelection } from '@agistack/bot-contracts/generated/BotAcpSelection';
+import type { BotBoardTask } from '@agistack/bot-contracts/generated/BotBoardTask';
+import type { BotBoardTaskCommand } from '@agistack/bot-contracts/generated/BotBoardTaskCommand';
 import type { BotCapabilities } from '@agistack/bot-contracts/generated/BotCapabilities';
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
 import type { BotFolder } from '@agistack/bot-contracts/generated/BotFolder';
+import type { BotGroupGoal } from '@agistack/bot-contracts/generated/BotGroupGoal';
+import type { BotGroupGoalCommand } from '@agistack/bot-contracts/generated/BotGroupGoalCommand';
+import type { BotGroupTodo } from '@agistack/bot-contracts/generated/BotGroupTodo';
+import type { BotGroupTodoCommand } from '@agistack/bot-contracts/generated/BotGroupTodoCommand';
 import type { BotControl } from '@agistack/bot-contracts/generated/BotControl';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
@@ -86,6 +92,8 @@ export function combine(current: BotSnapshot, change: BotSnapshot): BotSnapshot 
     ...change,
     sections: change.sections ?? current.sections,
     private_archives: change.private_archives ?? current.private_archives,
+    inbox: change.inbox ?? current.inbox,
+    unread_by_conversation: change.unread_by_conversation ?? current.unread_by_conversation,
   };
   const messages = mergeMessages(current.messages, change.messages);
   if (messages.length <= 512) return { ...mergedBase, tasks: kept, messages };
@@ -347,7 +355,17 @@ export function useBotClient(sdk: PluginUiSdk) {
 
   const post = useCallback(async <T,>(
     path: string,
-    payload: BotMessage | BotControl | BotMemoryControl | BotDefinition | BotRoom | BotSectionCommand | Record<string, unknown>,
+    payload:
+      | BotMessage
+      | BotControl
+      | BotMemoryControl
+      | BotDefinition
+      | BotRoom
+      | BotSectionCommand
+      | BotGroupTodoCommand
+      | BotBoardTaskCommand
+      | BotGroupGoalCommand
+      | Record<string, unknown>,
     merge?: (prev: BotSnapshot, saved: T) => BotSnapshot,
   ) => {
     // A local outbox write may have completed after an account switch.
@@ -517,6 +535,39 @@ export function useBotClient(sdk: PluginUiSdk) {
       const payload: BotRoomStopCommand = memberId ? { room_id: roomId, member_id: memberId } : { room_id: roomId };
       return post<{ ok: boolean; stopped: number }>('/rooms/stop', payload);
     },
+    mutateRoomTodos: (command: BotGroupTodoCommand) => post<BotGroupTodo[]>(
+      '/rooms/todos',
+      command,
+      (prev, todos) => {
+        const targetId = command.room_id.replace(/^room:/, '');
+        return {
+          ...prev,
+          rooms: prev.rooms.map(r => (r.id === targetId ? { ...r, todos } : r)),
+        };
+      },
+    ),
+    mutateRoomBoardTask: (command: BotBoardTaskCommand) => post<BotBoardTask[]>(
+      '/rooms/tasks',
+      command,
+      (prev, board_tasks) => {
+        const targetId = command.room_id.replace(/^room:/, '');
+        return {
+          ...prev,
+          rooms: prev.rooms.map(r => (r.id === targetId ? { ...r, board_tasks } : r)),
+        };
+      },
+    ),
+    mutateRoomGoal: (command: BotGroupGoalCommand) => post<BotGroupGoal | null>(
+      '/rooms/goal',
+      command,
+      (prev, goal) => {
+        const targetId = command.room_id.replace(/^room:/, '');
+        return {
+          ...prev,
+          rooms: prev.rooms.map(r => (r.id === targetId ? { ...r, goal: goal ?? undefined } : r)),
+        };
+      },
+    ),
     acpFiles: useCallback((bot: string, signal: AbortSignal) => http.current.fetch<string[]>(
       '/acp/files?bot_id=' + encodeURIComponent(bot), {signal,cache:'no-store'}), []),
     previewAcp: (request: BotAcpPaths) => http.current.fetch<BotAcpSelection>('/acp/preview', {

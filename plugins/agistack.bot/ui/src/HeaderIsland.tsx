@@ -5,7 +5,8 @@ import {
 } from 'lucide-react';
 
 import { ActionCard } from './ActionCard';
-import { isActive, nameFor, type BotClient } from './client';
+import { errorText, isActive, nameFor, type BotClient } from './client';
+import { GoalIslandPod } from './GoalIslandPod';
 import { useBotI18n } from './i18n';
 import { BotAvatar, RoomAvatar, type AvatarState } from './ui/Avatar';
 import {
@@ -59,7 +60,7 @@ export function HeaderIsland({
   statusOnly = false,
 }: HeaderIslandProps): JSX.Element | null {
   const { bt, t } = useBotI18n();
-  const [openPod, setOpenPod] = useState<'approvals' | 'work' | null>(null);
+  const [openPod, setOpenPod] = useState<'approvals' | 'work' | 'goal' | null>(null);
   const [approvalIdx, setApprovalIdx] = useState(0);
   const [showMemoryNotice, setShowMemoryNotice] = useState(false);
   const conversationKey = room ? 'room:' + room.id : bot ? 'bot:' + bot.id : '';
@@ -113,7 +114,8 @@ export function HeaderIsland({
   useEffect(() => {
     if (openPod === 'approvals' && pendingApprovals.length === 0) setOpenPod(null);
     if (openPod === 'work' && runningTasks.length === 0) setOpenPod(null);
-  }, [openPod, pendingApprovals.length, runningTasks.length]);
+    if (openPod === 'goal' && !room?.goal) setOpenPod(null);
+  }, [openPod, pendingApprovals.length, runningTasks.length, room?.goal]);
 
   const workingBots = useMemo(() => {
     const seen = new Set<string>();
@@ -351,6 +353,24 @@ export function HeaderIsland({
               </div>
             </IslandPanel>
           }
+        />
+      ),
+    });
+  }
+
+  if (!statusOnly && hasConversation && room?.goal) {
+    pods.push({
+      id: 'goal',
+      open: openPod === 'goal',
+      node: (
+        <GoalIslandPod
+          room={room}
+          members={members}
+          open={openPod === 'goal'}
+          onToggle={() => setOpenPod((prev) => (prev === 'goal' ? null : 'goal'))}
+          onMutateGoal={(cmd) => client.mutateRoomGoal(cmd)}
+          onStopRoom={(roomId, memberId) => client.stopRoom(roomId, memberId)}
+          onError={(err) => client.setError(errorText(err, client.getLocale()))}
         />
       ),
     });
