@@ -193,6 +193,8 @@ async fn ui_stream_only_invalidates_on_authorized_lifecycle_changes() {
     for (source, tenant, topic) in [
         ("other", "acme", "host.plugin.activated"),
         ("host", "foreign", "host.plugin.activated"),
+        ("other", "acme", "host.ui.changed"),
+        ("host", "foreign", "host.ui.changed"),
         ("host", "acme", "host.other"),
     ] {
         let caller = PrincipalContext {
@@ -207,6 +209,14 @@ async fn ui_stream_only_invalidates_on_authorized_lifecycle_changes() {
             .await
             .is_err()
     );
+    state.kernel.notify_ui_changed().await;
+    let signal = tokio::time::timeout(Duration::from_secs(1), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let signal = String::from_utf8(signal.to_vec()).unwrap();
+    assert!(signal.contains("host.ui.changed") && !signal.contains("plugin_id"));
     for _ in 0..512 {
         bus.publish(EventEnvelope::new(
             "host.plugin.deactivated",

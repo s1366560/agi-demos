@@ -211,7 +211,7 @@ impl Execution {
             && self
                 .grants
                 .as_ref()
-                .is_none_or(|(table, plugin, initial)| table.same_grants(plugin, initial))
+                .is_none_or(|(table, plugin, initial)| table.same_execution_grants(plugin, initial))
     }
 
     pub fn requested(&self) -> bool {

@@ -561,6 +561,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
         expect(openedUrls).toHaveLength(1);
       });
       expect(openedUrls[0]).toContain('/api/v1/events/stream?topics=');
+      expect(openedUrls[0]).toContain('host.ui.changed');
     } finally {
       (globalThis as unknown as { EventSource: unknown }).EventSource = origEs;
     }

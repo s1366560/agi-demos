@@ -421,6 +421,16 @@ fn notification_policy_requires_an_optional_capability_and_read_only_pending_sou
             .and_then(|manifest| manifest.validate())
     };
     validate(spec.clone()).unwrap();
+    let mut missing_source = spec.clone();
+    missing_source["ui"]["notifications"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pending_source");
+    assert!(validate(missing_source.clone()).is_err());
+    missing_source["ui"]["notifications"]["types"] = json!(["action_required"]);
+    assert!(validate(missing_source.clone()).is_err());
+    missing_source["ui"]["notifications"]["types"] = json!(["notice"]);
+    validate(missing_source).unwrap();
     for (pointer, value) in [
         ("/schema_version", json!("2.0")),
         ("/permissions", json!({"required":["ui:notify"]})),

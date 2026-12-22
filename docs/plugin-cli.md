@@ -53,9 +53,9 @@ actions = ["open_record"]
 
 `ui:notify` 只能作为可选权限，必须与 `ui.notifications` 一起声明。只需显示就地反馈的插件可以省略两者。普通通知使用 `notice`。如果没有详情入口，可以省略 `actions`。宿主负责全局显示位置，声明任意弹层位置或执行动作会导致清单校验失败。
 
-需要在重启后恢复待处理事项时，参考[聊天插件](../plugins/agistack.agent-runtime/agistack-plugin.toml)的声明。将 `action_required` 加入 `types`，提供 `actions = ["open_record"]` 和非空的 `reasons`。可选字段 `pending_source` 指向插件内部的具体相对路径，如 `/operations/pending-notices`。它必须匹配唯一的已声明 GET 路由，使用 `unary` 响应、强制认证和该插件的 `:read` 权限。宿主只在对应路由注册权限有效时提供读入口。打开记录后仍由插件完成业务核实。
+需要在重启后恢复待处理事项时，参考[聊天插件](../plugins/agistack.agent-runtime/agistack-plugin.toml)的声明。将 `action_required` 加入 `types` 后，必须提供 `actions = ["open_record"]`、非空的 `reasons` 和 `pending_source`。其中 `pending_source` 指向插件内部的具体相对路径，如 `/operations/pending-notices`。它必须匹配唯一的已声明 GET 路由，使用 `unary` 响应、强制认证和该插件的 `:read` 权限。宿主只在对应路由注册权限有效时提供读入口。打开记录后仍由插件完成业务核实。
 
-管理员在安装或升级时可以选择授权。API 单项请求使用 `allow_notifications` 和检查结果中的 `expected_sha256`。批量安装在已确认的安装计划中用 `notification_grants` 列出勾选的插件 ID。批量更新在各自的 `reviewed_updates` 条目中选择 `allow_notifications`，其余预览字段保持原样。省略选择时，首次安装默认关闭，升级仅保留此前已授权且当前仍声明的通知权限。历史通配符不会自动开启普通通知。管理员可随后撤销，个人静音只影响本人的提醒。
+管理员在安装或升级时可以选择授权。API 单项请求使用 `allow_notifications` 和检查结果中的 `expected_sha256`。批量安装在已确认的安装计划中用 `notification_grants` 列出勾选的插件 ID。批量更新在各自的 `reviewed_updates` 条目中选择 `allow_notifications`，其余预览字段保持原样。省略选择时，首次安装默认关闭，升级仅保留此前已授权且当前仍声明的通知权限。历史通配符不会自动开启普通通知。管理员单独授予或撤销 `ui:notify` 时，已打开的客户端会刷新授权，运行中的任务和插件界面保持可用。个人静音只影响本人的提醒。
 
 ### 发布与撤回
 

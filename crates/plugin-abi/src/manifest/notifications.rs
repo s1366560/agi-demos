@@ -166,8 +166,10 @@ impl PluginManifestV2 {
                 return Err("invalid or duplicate ui.notifications.reasons".into());
             }
         }
-        if types.contains("action_required") && (reasons.is_empty() || spec.actions.is_empty()) {
-            return Err("action_required requires ui.notifications.reasons and open_record".into());
+        if types.contains("action_required")
+            && (reasons.is_empty() || spec.actions.is_empty() || spec.pending_source.is_none())
+        {
+            return Err("action_required requires reasons, open_record and pending_source".into());
         }
         if spec.pending_source.is_some()
             && (!types.contains("action_required") || self.pending_notification_route().is_none())

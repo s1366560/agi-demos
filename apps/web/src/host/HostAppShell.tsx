@@ -257,11 +257,16 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     const topics = [
       'host.plugin.activated',
       'host.plugin.deactivated',
+      'host.ui.changed',
       ...CLIENT_SLOTS_TOPICS,
       ...SESSION_DYNAMIC_PLUGIN_TOPICS,
       ...WORKSPACE_STATUS_TOPICS,
     ];
     return subscribeHostEvents(topics, frame => {
+      if (frame.topic === 'host.ui.changed') {
+        if (frame.source_plugin === 'host') void refreshAssembly();
+        return;
+      }
       if (isWorkspaceStatusTopic(frame.topic)) {
         if (frame.tenant_id === principal?.tenant_id) handleStatusFrame(frame);
         return;

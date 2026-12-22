@@ -436,7 +436,7 @@
           },
           "if": { "properties": { "types": { "contains": { "const": "action_required" } } } },
           "then": {
-            "required": ["actions", "reasons"],
+            "required": ["actions", "reasons", "pending_source"],
             "properties": { "actions": { "minItems": 1 }, "reasons": { "minItems": 1 } }
           },
           "else": { "properties": { "pending_source": false } }
