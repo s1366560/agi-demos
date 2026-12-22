@@ -346,8 +346,11 @@ dependencies = [
 name = "agistack-cloud-edge-contracts"
 version = "0.2.0"
 dependencies = [
+ "agistack-plugin-sdk",
+ "async-trait",
  "serde",
  "serde_json",
+ "tokio",
  "ts-rs",
 ]
 
@@ -525,6 +528,7 @@ dependencies = [
  "agistack-bot-acp",
  "agistack-bot-agent-bridge",
  "agistack-cloud-edge",
+ "agistack-cloud-edge-contracts",
  "agistack-cloud-sandbox",
  "agistack-core",
  "agistack-cua-plugin",

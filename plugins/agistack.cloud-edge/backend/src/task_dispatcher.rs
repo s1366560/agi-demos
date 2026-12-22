@@ -231,6 +231,11 @@ impl TaskDispatcher {
             },
         };
 
+        let remote_online = !self.devices.has_tunnel(principal, &req.device_id, None)
+            && self
+                .devices
+                .has_online_presence(principal, &req.device_id)
+                .await?;
         // Only the CAS winner may enqueue. An intent left by a crash, even
         // between commit and send, is not evidence that the device did nothing.
         let (saved, won) = self
@@ -243,7 +248,7 @@ impl TaskDispatcher {
                     }
                     return Ok(None);
                 }
-                if !self.devices.has_tunnel(principal, &req.device_id, None) {
+                if !self.devices.has_tunnel(principal, &req.device_id, None) && !remote_online {
                     return Err(RuntimeError::Other("target device offline".into()));
                 }
                 Ok(Some(intent.clone()))
@@ -271,6 +276,7 @@ impl TaskDispatcher {
                     timeout_ms: req.timeout_ms,
                 },
             )
+            .await
             .is_ok();
         self.update(principal, journal, &task_id, |prior| {
             let mut current = prior.cloned().ok_or_else(missing)?;
@@ -383,14 +389,16 @@ impl TaskDispatcher {
             if row.item != device || !valid_task_id(&row.channel) {
                 return Err(invalid());
             }
-            self.devices.send_to_device(
-                p,
-                device,
-                Some(connection),
-                DeviceTunnelFrame::TaskReceiptQuery {
-                    task_id: row.channel.clone(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    p,
+                    device,
+                    Some(connection),
+                    DeviceTunnelFrame::TaskReceiptQuery {
+                        task_id: row.channel.clone(),
+                    },
+                )
+                .await?;
             cursor = row.seq;
         }
         Ok(if rows.len() == 32 { cursor } else { 0 })
@@ -564,14 +572,16 @@ impl TaskDispatcher {
                 | DispatchedTaskStatus::Cancelled
                 | DispatchedTaskStatus::Failed
         ) {
-            self.devices.send_to_device(
-                principal,
-                &target.target_device_id,
-                None,
-                DeviceTunnelFrame::TaskCancel {
-                    task_id: task_id.to_string(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    principal,
+                    &target.target_device_id,
+                    None,
+                    DeviceTunnelFrame::TaskCancel {
+                        task_id: task_id.to_string(),
+                    },
+                )
+                .await?;
         }
         // The remote terminal frame, not a successful enqueue, confirms cancellation.
         Ok(target)

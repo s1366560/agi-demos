@@ -452,6 +452,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             project_id.clone(),
         )),
         schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+        tunnel_relay: None,
         default_provider: provider_name,
         default_model: model_name,
         default_base_url: initial_base_url,

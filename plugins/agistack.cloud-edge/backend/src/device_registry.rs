@@ -10,6 +10,8 @@ use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult,
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::relay::{DeviceTunnelRelayPort, RelayedTunnelFrame};
+
 pub const TOPIC_DEVICE_CHANGED: &str = "cloud_edge.device.changed";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,6 +50,13 @@ struct Presence {
     principal: PrincipalContext,
 }
 
+enum LocalSend {
+    Delivered,
+    Full,
+    Closed(DeviceTunnelFrame),
+    Missing(DeviceTunnelFrame),
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
@@ -65,6 +74,7 @@ pub(crate) struct DeviceRegistry {
     host: ScopedHostApi,
     devices: RwLock<BTreeMap<DeviceKey, Presence>>,
     writes: tokio::sync::Mutex<()>,
+    relay: Option<Arc<dyn DeviceTunnelRelayPort>>,
 }
 
 pub(crate) struct TunnelDeviceInfo {
@@ -84,7 +94,13 @@ impl DeviceRegistry {
             host,
             devices: RwLock::new(BTreeMap::new()),
             writes: tokio::sync::Mutex::new(()),
+            relay: None,
         }
+    }
+
+    pub fn with_tunnel_relay(mut self, relay: Arc<dyn DeviceTunnelRelayPort>) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     pub async fn register_tunnel_device(
@@ -304,8 +320,11 @@ impl DeviceRegistry {
         Ok(existed)
     }
 
-    /// A persisted registration is history. Only this host's live channels
-    /// can accept a task, even if another host shares the same database.
+    /// Lists persisted and live devices for `principal`. Without a cross-replica
+    /// relay, persisted registrations are treated as offline history because only
+    /// this replica's live channels can accept tasks. With a relay attached, online
+    /// presence persisted by peer replicas is preserved and overridden locally when
+    /// this replica holds the live tunnel.
     pub async fn list_for_principal(
         &self,
         principal: &PrincipalContext,
@@ -329,8 +348,10 @@ impl DeviceRegistry {
             {
                 continue;
             }
-            dto.status = DeviceStatus::Offline;
-            dto.active_tasks = 0;
+            if self.relay.is_none() {
+                dto.status = DeviceStatus::Offline;
+                dto.active_tasks = 0;
+            }
             by_id.insert(dto.device_id.clone(), dto);
         }
         for (k, device) in self.devices.read().map_err(|_| unavailable())?.iter() {
@@ -363,7 +384,90 @@ impl DeviceRegistry {
         })
     }
 
-    pub fn send_to_device(
+    fn local_presence(&self, key: &DeviceKey) -> RuntimeResult<Option<bool>> {
+        let devices = self.devices.read().map_err(|_| unavailable())?;
+        let Some(dev) = devices.get(key) else {
+            return Ok(None);
+        };
+        if dev.dto.kind == DeviceKind::Web {
+            return Ok(Some(false));
+        }
+        if let Some(tunnel) = dev.tunnel.as_ref() {
+            return Ok((!tunnel.tx.is_closed()).then_some(true));
+        }
+        if self.relay.is_none() {
+            return Ok(Some(false));
+        }
+        Ok(Some(matches!(
+            dev.dto.status,
+            DeviceStatus::Online | DeviceStatus::Busy
+        )))
+    }
+
+    async fn persisted_online_presence(
+        &self,
+        principal: &PrincipalContext,
+        key: &DeviceKey,
+    ) -> RuntimeResult<bool> {
+        let Some(value) = self
+            .host
+            .storage_get(&principal.tenant_id, &key.storage_key())
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Ok(dto) = serde_json::from_value::<UserDeviceDto>(value) else {
+            return Ok(false);
+        };
+        Ok(dto.tenant_id == principal.tenant_id
+            && dto.user_id == principal.user_id
+            && dto.device_id == key.device_id
+            && dto.kind != DeviceKind::Web
+            && matches!(dto.status, DeviceStatus::Online | DeviceStatus::Busy))
+    }
+
+    /// Returns `true` when `device_id` has a live local tunnel on this replica or,
+    /// when a cross-replica relay is configured, online presence persisted by a peer replica.
+    pub async fn has_online_presence(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+    ) -> RuntimeResult<bool> {
+        if !valid_id(device_id) {
+            return Ok(false);
+        }
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        if let Some(local) = self.local_presence(&key)? {
+            return Ok(local);
+        }
+        if self.relay.is_none() {
+            return Ok(false);
+        }
+        self.persisted_online_presence(principal, &key).await
+    }
+
+    fn try_send_local(
+        &self,
+        key: &DeviceKey,
+        connection: Option<&str>,
+        frame: DeviceTunnelFrame,
+    ) -> RuntimeResult<LocalSend> {
+        let devices = self.devices.read().map_err(|_| unavailable())?;
+        let Some(tunnel) = devices
+            .get(key)
+            .and_then(|d| d.tunnel.as_ref())
+            .filter(|t| connection.is_none_or(|id| id == t.connection_id))
+        else {
+            return Ok(LocalSend::Missing(frame));
+        };
+        match tunnel.tx.try_send(frame) {
+            Ok(()) => Ok(LocalSend::Delivered),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(LocalSend::Full),
+            Err(mpsc::error::TrySendError::Closed(frame)) => Ok(LocalSend::Closed(frame)),
+        }
+    }
+
+    pub async fn send_to_device(
         &self,
         principal: &PrincipalContext,
         device_id: &str,
@@ -371,16 +475,71 @@ impl DeviceRegistry {
         frame: DeviceTunnelFrame,
     ) -> RuntimeResult<()> {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        let devices = self.devices.read().map_err(|_| unavailable())?;
-        let tunnel = devices
+        let frame = match self.try_send_local(&key, connection, frame)? {
+            LocalSend::Delivered => return Ok(()),
+            LocalSend::Full => {
+                return Err(RuntimeError::Other("device delivery unavailable".into()));
+            }
+            LocalSend::Closed(frame) => {
+                if connection.is_some() || self.relay.is_none() {
+                    return Err(RuntimeError::Other("device delivery unavailable".into()));
+                }
+                frame
+            }
+            LocalSend::Missing(frame) => {
+                if connection.is_some() || self.relay.is_none() {
+                    return Err(RuntimeError::Other("target device offline".into()));
+                }
+                frame
+            }
+        };
+        let Some(relay) = self.relay.as_ref() else {
+            return Err(RuntimeError::Other("target device offline".into()));
+        };
+        if !self.has_online_presence(principal, device_id).await? {
+            return Err(RuntimeError::Other("target device offline".into()));
+        }
+        relay
+            .publish(&principal.tenant_id, &principal.user_id, device_id, frame)
+            .await
+    }
+
+    /// Delivers a peer-relayed frame strictly to a live local tunnel on this replica.
+    /// Ignores frames originating from `local_replica_id` and never re-publishes to the relay.
+    pub(crate) fn deliver_relayed_frame(
+        &self,
+        local_replica_id: &str,
+        relayed: RelayedTunnelFrame,
+    ) -> bool {
+        if relayed.origin_replica_id == local_replica_id {
+            return false;
+        }
+        let key = DeviceKey::new(
+            &relayed.tenant_id,
+            &relayed.user_id,
+            &relayed.target_device_id,
+        );
+        let Ok(devices) = self.devices.read() else {
+            return false;
+        };
+        let Some(tunnel) = devices
             .get(&key)
             .and_then(|d| d.tunnel.as_ref())
-            .filter(|t| connection.is_none_or(|id| id == t.connection_id))
-            .ok_or_else(|| RuntimeError::Other("target device offline".into()))?;
-        tunnel
-            .tx
-            .try_send(frame)
-            .map_err(|_| RuntimeError::Other("device delivery unavailable".into()))
+            .filter(|t| !t.tx.is_closed())
+        else {
+            return false;
+        };
+        match tunnel.tx.try_send(relayed.frame) {
+            Ok(()) => true,
+            Err(_) => {
+                tracing::warn!(
+                    tenant_id = %relayed.tenant_id,
+                    device_id = %relayed.target_device_id,
+                    "dropped relayed device tunnel frame because local tunnel is unavailable"
+                );
+                false
+            }
+        }
     }
 
     pub async fn reap_stale(&self, ttl_secs: u64) -> usize {

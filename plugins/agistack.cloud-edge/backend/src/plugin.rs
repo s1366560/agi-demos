@@ -17,19 +17,27 @@ use crate::cloud_client::hub::HubRequest;
 use crate::cloud_client::proxy::ExecutionRoute;
 use crate::cloud_client::{CloudEdgeClient, RemoteTurn, SharedCloudEdgeClient};
 use crate::device_registry::{DeviceRegistry, SharedDeviceRegistry};
+use crate::relay::{spawn_relay_subscriber, DeviceTunnelRelayPort};
 use crate::task_dispatcher::{SharedTaskDispatcher, TaskDispatcher};
 use crate::tunnel_server::handle_device_tunnel;
 
 /// Factory wired into `apps/host` as guest service `"cloud-edge"`.
 pub struct CloudEdgeFactory {
     runtime_profile: String,
+    tunnel_relay: Option<Arc<dyn DeviceTunnelRelayPort>>,
 }
 
 impl CloudEdgeFactory {
     pub fn new(runtime_profile: impl Into<String>) -> Self {
         Self {
             runtime_profile: runtime_profile.into(),
+            tunnel_relay: None,
         }
+    }
+
+    pub fn with_tunnel_relay(mut self, relay: Arc<dyn DeviceTunnelRelayPort>) -> Self {
+        self.tunnel_relay = Some(relay);
+        self
     }
 }
 
@@ -62,17 +70,30 @@ impl PluginFactory for CloudEdgeFactory {
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(CloudEdgePlugin::new(self.runtime_profile.clone()))
+        let mut plugin = CloudEdgePlugin::new(self.runtime_profile.clone());
+        if let Some(relay) = &self.tunnel_relay {
+            plugin = plugin.with_tunnel_relay(Arc::clone(relay));
+        }
+        Arc::new(plugin)
     }
 }
 
 pub struct CloudEdgePlugin {
     runtime_profile: String,
+    tunnel_relay: Option<Arc<dyn DeviceTunnelRelayPort>>,
 }
 
 impl CloudEdgePlugin {
     pub fn new(runtime_profile: String) -> Self {
-        Self { runtime_profile }
+        Self {
+            runtime_profile,
+            tunnel_relay: None,
+        }
+    }
+
+    pub fn with_tunnel_relay(mut self, relay: Arc<dyn DeviceTunnelRelayPort>) -> Self {
+        self.tunnel_relay = Some(relay);
+        self
     }
 }
 
@@ -85,7 +106,11 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
     }
 
     async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
-        let devices: SharedDeviceRegistry = Arc::new(DeviceRegistry::new(host.clone()));
+        let mut registry = DeviceRegistry::new(host.clone());
+        if let Some(relay) = &self.tunnel_relay {
+            registry = registry.with_tunnel_relay(Arc::clone(relay));
+        }
+        let devices: SharedDeviceRegistry = Arc::new(registry);
         let tasks: SharedTaskDispatcher =
             Arc::new(TaskDispatcher::new(host.clone(), Arc::clone(&devices)));
         let client: SharedCloudEdgeClient = Arc::new(CloudEdgeClient::new(
@@ -125,6 +150,15 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
             // CRITICAL: preserve persisted binding + vault secret across clean host restarts.
             client_dispose.shutdown().await;
         });
+
+        // Cross-replica device tunnel relay subscriber (aborted cleanly via EffectStack on dispose).
+        if let Some(relay) = &self.tunnel_relay {
+            let rx = relay.subscribe().await?;
+            let relay_task = spawn_relay_subscriber(Arc::clone(&devices), Arc::clone(relay), rx);
+            host.on_dispose_sync(move || {
+                relay_task.abort();
+            });
+        }
 
         // React to runtime settings updates (e.g. allow_remote_dispatch toggle).
         {

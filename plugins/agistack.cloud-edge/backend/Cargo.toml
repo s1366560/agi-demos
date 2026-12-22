@@ -13,6 +13,7 @@ default = ["in-host"]
 in-host = [
     "agistack-plugin-sdk/in-host",
     "dep:agistack-cloud-edge-contracts",
+    "agistack-cloud-edge-contracts/in-host",
     "dep:agistack-contracts",
     "dep:agistack-harness",
     "dep:agistack-net-guard",

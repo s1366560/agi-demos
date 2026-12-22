@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+#[cfg(feature = "in-host")]
+mod relay;
+#[cfg(feature = "in-host")]
+pub use relay::{DeviceTunnelRelayPort, RelayedTunnelFrame};
+
 /// Where a session's turns execute: locally on the current host, on the bound Cloud host,
 /// or delegated to a specific online device owned by the current user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

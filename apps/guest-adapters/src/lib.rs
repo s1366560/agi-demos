@@ -12,6 +12,7 @@ use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, RuntimeResult};
 use agistack_sandbox_docker::DockerHardeningPolicy;
 
+pub use agistack_cloud_edge_contracts::{DeviceTunnelRelayPort, RelayedTunnelFrame};
 use agistack_core::ports::session_document::SessionDocumentPort;
 use agistack_memory_graph_contracts::storage::TenantMemoryResolver;
 
@@ -66,6 +67,7 @@ pub struct Resources {
     pub state_persistence: Arc<dyn StatePersistencePort>,
     pub schedule_ledger: Arc<dyn agistack_runtime::journal::AggregateLedger>,
     pub schedule_persistence: Arc<dyn SchedulePersistencePort>,
+    pub tunnel_relay: Option<Arc<dyn DeviceTunnelRelayPort>>,
     pub default_provider: String,
     pub default_model: String,
     pub default_base_url: String,
@@ -87,8 +89,13 @@ impl Resources {
         #[cfg(feature = "cloud-edge")]
         {
             let profile = self.runtime_profile.clone();
+            let tunnel_relay = self.tunnel_relay;
             kernel.register_guest_adapter(agistack_cloud_edge::manifest(), move || {
-                Arc::new(agistack_cloud_edge::CloudEdgeFactory::new(profile))
+                let factory = agistack_cloud_edge::CloudEdgeFactory::new(profile);
+                Arc::new(match tunnel_relay {
+                    Some(relay) => factory.with_tunnel_relay(relay),
+                    None => factory,
+                })
             })?;
         }
         #[cfg(feature = "cloud-sandbox")]
