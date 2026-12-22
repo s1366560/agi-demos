@@ -73,6 +73,9 @@ pub struct UiAssemblySettingsSection {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UiAssemblySnapshot {
     pub active_plugins: Vec<String>,
+    /// Fully qualified client views whose page leases start on first navigation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_demand_views: Vec<String>,
     pub views: Vec<UiAssemblyView>,
     pub slots: Vec<UiAssemblySlot>,
     pub commands: Vec<UiAssemblyCommand>,

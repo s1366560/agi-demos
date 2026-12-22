@@ -1,8 +1,9 @@
-import { createContext, useContext, useMemo, useRef } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import type { PackageMessages } from './translations';
 import { settingsModuleUrl } from '@/host/settings/catalog';
 import { useSessionLease } from '@/host/sessionLease';
 import { useClientModule } from '@/host/useClientModule';
+import { useViewPages } from './viewPages';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { ClientPluginProviderProps, ClientUiContributions, ClientPluginProviderEntry } from '@agistack/plugin-ui-sdk';
@@ -11,6 +12,7 @@ export type Bindings = {
   messages?: PackageMessages;
   runtimes?: ReadonlyMap<string,ClientPluginProviderProps['hostRuntime']>;
   pages?: ReadonlyMap<string,UiLeaseDto>;
+  viewPages?: ReadonlyMap<string,UiLeaseDto>;
   embedded?: Omit<ClientPluginProviderProps,'children'>;
   agent?: typeof import('@agistack/agent-runtime-ui').agistackUi.ports.bindings;
   plan?: typeof import('@agistack/plan-todo-ui').agistackUi.ports.bindings;
@@ -32,7 +34,7 @@ export const usePackageBindings = () => useContext(Context);
 // Provider adapters consume the same ESM namespace as the view. A second copy
 // would create unrelated React contexts, Zustand stores and recovery channels.
 function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string|undefined, name: string, key: string,
-  options?:{settings?:boolean; page?:boolean; slot?:string; viewOnly?:boolean; enabled?:boolean}) {
+  options?:{settings?:boolean; page?:boolean; slot?:string; viewOnly?:boolean}) {
   const id = 'agistack.' + name;
   const settings = options?.settings;
   const view = settings ? undefined : assembly.views.find(row => row.plugin_id === id && row.full_view_id === id + ':' + key);
@@ -45,8 +47,8 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   // A non-parallel view has no provider to preload. Let its own view host
   // resolve the public export and own errors, retries and style lifetime.
   const viewOnly = options?.viewOnly;
-  const enabled = options?.enabled ?? true;
-  const active = enabled && assembly.active_plugins.includes(id) && (!viewOnly || !!assembly.parallel_plugins?.includes(id));
+  const onDemand = assembly.on_demand_views?.some(fullId => fullId.startsWith(id + ':'));
+  const active = !onDemand && assembly.active_plugins.includes(id) && (!viewOnly || !!assembly.parallel_plugins?.includes(id));
   const current = entry && active ? url : undefined;
   const scoped = !!assembly.session_plugins?.includes(id);
   const page = !scoped && !!options?.page && active && !!assembly.parallel_plugins?.includes(id);
@@ -107,14 +109,8 @@ export function usePackageComposition(
   session: string | null = null,
   authority?: string,
   activeView?: string,
+  overlay?: string,
 ) {
-  const activatedViewsRef = useRef<Set<string>>(new Set());
-  if (activeView) {
-    activatedViewsRef.current.add(activeView);
-  }
-  const shouldLoadView = (fullViewId: string): boolean =>
-    !activeView || activeView === fullViewId || activatedViewsRef.current.has(fullViewId);
-
   const a = useEntry(assembly, session, authority, 'agent-runtime', 'chat', {page:true});
   const w = useEntry(assembly, session, authority, 'dev-workspace', 'terminal', {page:true});
   const l = useEntry(assembly, session, authority, 'llm-router', 'models-config', {settings:true,page:true});
@@ -125,12 +121,6 @@ export function usePackageComposition(
   const schedule = useEntry(assembly, session, authority, 'orchestration', 'schedules', {
     page: true, viewOnly: true,
   });
-  const graph = useEntry(assembly, session, authority, 'memory-graph', 'memory', {
-    page: true, viewOnly: true, enabled: shouldLoadView('agistack.memory-graph:memory'),
-  });
-  const cua = useEntry(assembly, session, authority, 'cua', 'computer-use', {
-    page: true, viewOnly: true, enabled: shouldLoadView('agistack.cua:computer-use'),
-  });
   const team = useEntry(assembly, session, authority, 'subagent-team', 'team', {
     page: true, viewOnly: true,
   });
@@ -140,9 +130,6 @@ export function usePackageComposition(
   const schedules = !!schedule.loaded?.component ? compatible<NonNullable<Bindings['schedules']>>(schedule, ['SchedulesProvider']) : undefined;
   const teamPorts = !!team.loaded?.component ? compatible<NonNullable<Bindings['team']>>(team, ['TeamProvider']) : undefined;
   const bot = compatible<NonNullable<Bindings['bot']>>(assistant, ['RecoveryProvider']);
-  const audit = useEntry(assembly, session, authority, 'observability', 'observability', {
-    page: true, viewOnly: true, enabled: shouldLoadView('agistack.observability:observability'),
-  });
   const workflows = compatible<NonNullable<Bindings['workflows']>>(flow, [
     'WorkflowPanel', 'WorkflowProvider', 'useWorkflowCount',
   ]);
@@ -167,23 +154,26 @@ export function usePackageComposition(
   const mcp = compatible<NonNullable<Bindings['mcp']>>(m, ['McpProvider', 'useMcpCommands']);
   const sources = useMemo(() => ({ session: agent?.activeSession, workspace: workspace?.workspaceScope }),
     [agent, workspace]);
-  const status = ([
+  const providers = ([
     [agentEntry,agent], [w,workspace], [l,llm], [d,deliverables], [m,mcp], [p,plan], [s,skills],
-    [flow,workflows], [schedule,schedule.loaded?.component], [graph,graph.loaded?.component],
-    [cua,cua.loaded?.component], [team,team.loaded?.component], [audit,audit.loaded?.component], [assistant,bot],
+    [flow,workflows], [schedule,schedule.loaded?.component], [team,team.loaded?.component], [assistant,bot],
   ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
+  const { views, viewPages } = useViewPages(assembly, providers, authority, activeView, overlay);
+  const status = [...providers, ...views];
   const unbound = status.filter(({ active, bound }) => active && !bound);
   const unavailable = unbound.filter(item => !item.backendOnly);
   const pages = useMemo(() => {
     const live = new Map<string,UiLeaseDto>();
-    for (const { page, bound, id, lease } of status) {
+    for (const { page, bound, id, lease } of providers) {
       if (page && bound && lease) live.set(id,lease);
+    }
+    for (const lease of viewPages.values()) {
+      if (!live.has(lease.plugin_id)) live.set(lease.plugin_id, lease);
     }
     return live;
   }, [a.page,a.lease,agent,l.page,l.lease,llm,w.page,w.lease,workspace,d.page,d.lease,deliverables,
     m.page,m.lease,mcp,s.page,s.lease,skills,flow.page,flow.lease,workflows,schedule.page,schedule.lease,schedule.loaded?.component,
-    graph.page,graph.lease,graph.loaded?.component,team.page,team.lease,team.loaded?.component,
-    cua.page,cua.lease,cua.loaded?.component,audit.page,audit.lease,audit.loaded?.component,assistant.page,assistant.lease,bot]);
+    team.page,team.lease,team.loaded?.component,assistant.page,assistant.lease,bot,viewPages]);
   const generations = useMemo(() => {
     if (!pages.size) return assembly.plugin_generations;
     const values = {...assembly.plugin_generations};
@@ -191,15 +181,15 @@ export function usePackageComposition(
     return values;
   },[pages,assembly.plugin_generations]);
   const bindings = useMemo(() => ({
-    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, team: teamPorts,
+    agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, viewPages, schedules, team: teamPorts,
     messages: {
       [a.id]: agent && a.loaded?.messages, [w.id]: workspace && w.loaded?.messages, [l.id]: llm && l.loaded?.messages,
       [d.id]: deliverables && d.loaded?.messages, [p.id]: plan && p.loaded?.messages,
     },
-  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, schedules, teamPorts,
+  }), [agent, workspace, llm, deliverables, mcp, plan, skills, workflows, bot, pages, viewPages, schedules, teamPorts,
     a.loaded?.messages, w.loaded?.messages, l.loaded?.messages, d.loaded?.messages, p.loaded?.messages]);
   const sections = assembly.settings_sections.filter(section => {
-    const owner = status.find(row => row.id === section.plugin_id && row.page);
+    const owner = providers.find(row => row.id === section.plugin_id && row.page);
     if (!owner) return true;
     const view = section.settings_view;
     if (!pages.has(owner.id) || !view || view.entry !== owner.entry || !settingsModuleUrl(section)) return false;
@@ -220,5 +210,5 @@ export function usePackageComposition(
   // capability must not tear down the agent transport and the rest of the UI.
   const embedded = pages.has(l.id) ? l.id : undefined;
   return { bindings, visible, pages, embedded, generations, sections, sources, unavailable, status,
-    sessionEntries:status.filter(item => item.scoped) };
+    sessionEntries:providers.filter(item => item.scoped) };
 }

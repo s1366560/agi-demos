@@ -12,6 +12,7 @@ import {
   browserId,
   can,
   canReach,
+  connectedDevices,
   deviceLabel,
   post,
   useRefresh,
@@ -95,6 +96,7 @@ function Devices({ sdk }: { sdk: PluginUiSdk }) {
   const cloud = status?.runtime_profile === 'cloud';
   const reachable = !!status && canReach(status);
   const online = status && reachable ? available(devices, status) : [];
+  const connected = status ? connectedDevices(devices, status) : [];
   const dispatch = can(sdk, 'dispatch');
   const connect = can(sdk, 'connect');
   const locked = busy || !!error || !reachable;
@@ -357,7 +359,7 @@ function Devices({ sdk }: { sdk: PluginUiSdk }) {
                       className="btn sm danger"
                       data-testid="edge-cancel"
                       onClick={() => cancel(task)}
-                      disabled={locked || !online.some((d) => d.device_id === task.target_device_id)}
+                      disabled={locked || !connected.some((d) => d.device_id === task.target_device_id)}
                     >
                       {tr('cloudEdge.cancelTask')}
                     </button>

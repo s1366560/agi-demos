@@ -144,13 +144,16 @@ choose a session target, verify remote tasks, and recover after a disconnect.
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
 boundaries, and DTO generation. The [upgrade guide](docs/plugin-upgrade/phase-5.md)
-covers all 22 first-party packages, including 18 Wasm modules, 3 MCP programs
-and the declarative workspace layout. It explains which changes require a new
+describes first-party delivery. The [activation and isolation guide](docs/plugin-upgrade/activation.md)
+covers the 22 Wasm packages and two MCP packages, including the Rust process
+pilot and lazy tool discovery. The guides explain which changes require a new
 platform build and how to test a signed upgrade and rollback with work in flight.
+The [process migration plan](docs/plugin-upgrade/process-migration.md) lists
+the remaining Wasm packages, shared capabilities and rollout checks.
 See the [migration plan](docs/plugin-upgrade/migration.md) for the rollout sequence,
 the [original audit](docs/plugin-architecture-audit.md) for the first 21 packages
 and the [architecture design](docs/plugin-architecture-design.md) for the earlier design.
-The [developer CLI guide](docs/plugin-cli.md) walks through all five project
+The [developer CLI guide](docs/plugin-cli.md) walks through project
 templates, reproducible builds, signing and local installation. Use the
 [market guide](docs/plugin-market.md) to generate a static package index.
 

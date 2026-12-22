@@ -164,6 +164,7 @@ it('keeps computer-use routes bound to the current page through an independent p
     const base = publication(current);
     return { ...base, active_plugins: [id], parallel_plugins: [id], settings_sections: [],
       plugin_generations: { [id]: current }, views: [{...base.views[0], plugin_id:id,
+        view: { ...base.views[0].view, id: view, renderer: 'client_module' },
         full_view_id:id + ':' + view, module_url: base.views[0].module_url!.replace(agent,id) }] };
   };
   const uuid = crypto.randomUUID();
@@ -174,14 +175,15 @@ it('keeps computer-use routes bound to the current page through an independent p
     if (init.method === 'DELETE') return new Response(null, { status:204 });
     if (!path.endsWith('/renew')) scope = JSON.parse(String(init.body)).scope;
     return Response.json({ scope, plugin_id:id,lease_id:uuid,entry,generation:'a',expires_at_ms:Date.now()+86_400_000,
-      graph:{plugins:[{plugin_id:id,rev,external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]} });
+      graph:{plugins:[{plugin_id:id,rev,external_imports:[],entries:[entry]}]},
+      assembly:{active_plugins:[id], views:[{...data('a').views[0], module_url:entry}]} });
   });
   vi.stubGlobal('fetch', fetch);
   vi.mocked(useClientModule).mockImplementation((owner, url, name, _, kind) =>
     owner === id && url === entry && name === view && kind === 'views'
       ? { key: owner, component: () => null, retry: () => {} } : undefined);
   try {
-    const ui = renderHook(rev => usePackageComposition(data(rev),null,'owner'), {initialProps:'a'});
+    const ui = renderHook(rev => usePackageComposition(data(rev),null,'owner',id + ':' + view), {initialProps:'a'});
     await waitFor(() => expect(ui.result.current.pages.get(id)?.lease_id).toBe(uuid));
     ui.rerender('b');
     expect(ui.result.current.generations?.[id]).toBe('a');

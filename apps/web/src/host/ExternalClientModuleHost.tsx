@@ -40,7 +40,9 @@ export function ExternalClientModuleHost({
   lease,
 }: ExternalClientModuleHostProps): React.JSX.Element {
   const localId = fullViewId.slice(sdk.pluginId.length + 1);
-  const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views',lease?.generation,lease);
+  // Canvas views share the document. Their stylesheet needs a live owner even
+  // when there is no background provider loading this module.
+  const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views', lease?.generation, lease, false);
   const Component = loaded?.component as ClientPluginViewComponent | undefined;
   const { t } = useI18n();
   if (loaded?.error) {

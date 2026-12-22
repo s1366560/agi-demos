@@ -172,7 +172,7 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   const tunnelUrl = `${cloudHost.wsUrl}/api/v1/p/agistack.cloud-edge/ws/device-tunnel`;
   const simHello = {
     type: 'device_hello', device_id: 'dev-j03-sim', device_name: 'J03 Sim', kind: 'desktop',
-    platform: process.platform, arch: process.arch, app_version: '0.3.0', capabilities: ['cua', 'browser', 'lsp'], workspaces: ['/tmp/j03'],
+    platform: process.platform, arch: process.arch, app_version: '0.3.0', capabilities: ['local_agent', 'cua', 'browser', 'lsp'], workspaces: ['/tmp/j03'],
   };
   const ws1 = await connectRawWs(tunnelUrl, { headers: cloudHost.authHeaders(edgeOrg.member.auth) });
   cleanup.add(() => ws1.close());

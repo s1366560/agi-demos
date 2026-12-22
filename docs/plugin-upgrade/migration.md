@@ -1,6 +1,8 @@
 # AGI Stack 插件分阶段迁移计划
 
-[审计报告](audit.md) · [目标架构](architecture.md) · [计划审批迁移](phase-2.md) · [模型与执行迁移](phase-3a.md) · [工作区与进程迁移](phase-3b.md) · [业务记录与调度迁移](phase-4a.md) · [Bot 与桥接迁移](phase-4b.md) · [交付验收](phase-5.md) · [持续运行](soak.md)
+独立进程试点后的工作见[后续迁移计划](process-migration.md)，涵盖剩余 Wasm 包、原生适配器、跨端执行和交付验证。
+
+[审计报告](audit.md) · [按需激活与独立运行](activation.md) · [目标架构](architecture.md) · [计划审批迁移](phase-2.md) · [模型与执行迁移](phase-3a.md) · [工作区与进程迁移](phase-3b.md) · [业务记录与调度迁移](phase-4a.md) · [Bot 与桥接迁移](phase-4b.md) · [交付验收](phase-5.md) · [持续运行](soak.md)
 
 **阶段 0 处理四个可复现故障。后续第一条完整业务迁移路径选择计划审批。** 它同时涉及真实业务代码、同一会话的写入权、旧卡片恢复、当前权限和跨插件续跑。若固定平台后这条路径仍需更新 Host 或刷新整个 Web，先修复平台接口再扩展到其他插件。
 

@@ -1,6 +1,6 @@
 # AGI Stack 插件目标架构
 
-[审计报告](audit.md) · [分阶段迁移计划](migration.md) · [计划审批迁移](phase-2.md) · [模型与执行迁移](phase-3a.md) · [工作区与进程迁移](phase-3b.md) · [业务记录与调度迁移](phase-4a.md) · [Bot 与桥接迁移](phase-4b.md) · [交付验收](phase-5.md) · [持续运行](soak.md)
+[审计报告](audit.md) · [按需激活与独立运行](activation.md) · [分阶段迁移计划](migration.md) · [计划审批迁移](phase-2.md) · [模型与执行迁移](phase-3a.md) · [工作区与进程迁移](phase-3b.md) · [业务记录与调度迁移](phase-4a.md) · [Bot 与桥接迁移](phase-4b.md) · [交付验收](phase-5.md) · [持续运行](soak.md)
 
 **设计目标**是在平台接口兼容时，发布任何一个业务插件都无需重新构建 Host、Web 或 Electron。切换后，新任务立即使用新版，已有任务继续使用原来的后端、界面、SDK、样式与依赖。用户重开窗口后仍能在原卡片上完成审批。
 

@@ -744,6 +744,7 @@ export function PluginsPanel({
 
       {selectedTab === 'diagnostics' && (
         <PluginDiagnosticsTab
+          plugins={overview?.plugins}
           canEditIndexes={canEditIndexes && !loading}
           onFailure={(id, label) => {
             if (id === 'indexes') setCanEditIndexes(false);

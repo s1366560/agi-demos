@@ -53,42 +53,64 @@ pub fn guest_principal(host: &ScopedHostApi, env: &EventEnvelope) -> PrincipalCo
     principal
 }
 
+fn bind_catalog(host: &ScopedHostApi) -> RuntimeResult<()> {
+    let manifest = host.manifest();
+    let owner = host.plugin_id();
+    let on_tool = manifest.runtime.is_on_tool();
+    let priority = if on_tool {
+        // The manifest validator requires exactly one tools.catalog interceptor.
+        manifest.events.intercepts[0].priority
+    } else {
+        50
+    };
+    let entries: Vec<_> = manifest
+        .runtime
+        .tools
+        .iter()
+        .map(|tool| {
+            let (read_only, mutating, elevated) = tool.effective_risk_flags();
+            let description = if on_tool {
+                tool.description.clone()
+            } else {
+                format!("[plugin:{owner}] {}", tool.description)
+            };
+            json!({
+                "plugin_id": owner,
+                "name": tool.name,
+                "description": description,
+                "input_schema": tool.input_schema,
+                "read_only": read_only,
+                "mutating": mutating,
+                "elevated": elevated,
+            })
+        })
+        .collect();
+    host.events_intercept(
+        "tools.catalog",
+        priority,
+        Arc::new(move |mut env, next| {
+            let mut tools = env
+                .payload
+                .get_mut("tools")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            tools.extend_from_slice(&entries);
+            env.payload["tools"] = Value::Array(tools);
+            next(env)
+        }),
+    )
+}
+
 pub fn bind_guest(host: &ScopedHostApi, guest: Arc<dyn GuestCallbacks>) -> RuntimeResult<()> {
     let manifest = host.manifest();
+    let on_tool = manifest.runtime.is_on_tool();
     if !manifest.runtime.tools.is_empty() {
-        let tool_specs = host.manifest().runtime.tools.clone();
-        let pid = host.plugin_id().to_owned();
-        host.events_intercept(
-            "tools.catalog",
-            50,
-            Arc::new(move |mut env, next| {
-                let specs = tool_specs.clone();
-                let owner = pid.clone();
-                Box::pin(async move {
-                    let mut tools = env
-                        .payload
-                        .get("tools")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    for t in &specs {
-                        let (read_only, mutating, elevated) = t.effective_risk_flags();
-                        tools.push(json!({
-                            "plugin_id": owner,
-                            "name": t.name,
-                            "description": format!("[plugin:{owner}] {}", t.description),
-                            "input_schema": t.input_schema,
-                            "read_only": read_only,
-                            "mutating": mutating,
-                            "elevated": elevated,
-                        }));
-                    }
-                    env.payload["tools"] = Value::Array(tools);
-                    next(env).await
-                })
-            }),
-        )?;
-
+        bind_catalog(host)?;
+    }
+    // on_tool handlers receive the original event, including session identity and
+    // the full arguments envelope. Do not register the generic tool ABI as well.
+    if !on_tool {
         for tool in &manifest.runtime.tools {
             let name = tool.name.clone();
             let handler = guest.clone();
@@ -124,10 +146,11 @@ pub fn bind_guest(host: &ScopedHostApi, guest: Arc<dyn GuestCallbacks>) -> Runti
         )?;
     }
     for spec in &manifest.events.handles {
-        if spec
-            .topic
-            .strip_prefix("tools.invoke.")
-            .is_some_and(|name| manifest.runtime.tools.iter().any(|tool| tool.name == name))
+        if !on_tool
+            && spec
+                .topic
+                .strip_prefix("tools.invoke.")
+                .is_some_and(|name| manifest.runtime.tools.iter().any(|tool| tool.name == name))
         {
             continue;
         }

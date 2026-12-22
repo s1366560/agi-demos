@@ -23,7 +23,7 @@ export function canReach(status: CloudConnectionStatusDto) {
   return status.runtime_profile === 'cloud' || status.connected;
 }
 
-export function available(devices: UserDeviceDto[], status: CloudConnectionStatusDto) {
+export function connectedDevices(devices: UserDeviceDto[], status: CloudConnectionStatusDto) {
   if (!canReach(status)) return [];
   return devices.filter(device => {
     if (device.status !== 'online' && device.status !== 'busy') return false;
@@ -31,6 +31,11 @@ export function available(devices: UserDeviceDto[], status: CloudConnectionStatu
     if (device.device_id !== status.device_id) return true;
     return status.runtime_profile === 'desktop' && device.kind === 'desktop' && status.allow_remote_dispatch;
   });
+}
+
+export function available(devices: UserDeviceDto[], status: CloudConnectionStatusDto) {
+  return connectedDevices(devices, status).filter(device =>
+    Array.isArray(device.capabilities) && device.capabilities.includes('local_agent'));
 }
 
 export function deviceLabel(device: UserDeviceDto, status: CloudConnectionStatusDto | undefined, zh: boolean) {

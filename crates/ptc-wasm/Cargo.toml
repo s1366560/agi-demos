@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 agistack-core = { path = "../core" }
 agistack-plugin-abi = { path = "../plugin-abi" }
+agistack-plugin-host-protocol = { path = "../plugin-host-protocol" }
 agistack-runtime = { path = "../runtime" }
 async-trait.workspace = true
 futures.workspace = true
@@ -17,6 +18,12 @@ serde_json.workspace = true
 tokio.workspace = true
 sha2.workspace = true
 wasmtime = "46"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
+wasmparser = { version = "0.251", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+tempfile = "3"
 wat = "1"

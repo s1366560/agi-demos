@@ -13,7 +13,7 @@
 - **Phase 2**　[观测](../plugins/agistack.observability/README.md)、[计划与待办](../plugins/agistack.plan-todo/README.md)、[交付物](../plugins/agistack.deliverables/README.md)的后端、清单和公开契约已按 ID 聚合。宿主保留工厂装配和受限端口。三个插件都支持原生挂载，观测插件同时验证独立编译的 Rust Guest。
 - **执行与测试**　[执行适配器](../crates/plugins/src/execution/mod.rs)与 [UI 组装](../crates/plugins/src/ui/mod.rs)已分开。Rust 与 QuickJS 共享[工具和事件绑定](../crates/runtime/src/scoped_api/guest.rs)。[插件公共类型](../packages/plugin-contracts/src/index.ts)由 Rust 测试依赖 `ts-rs` 导出，[离线测试工具](../packages/plugin-testkit/src/index.ts)可直接运行 [TypeScript SDK](../packages/plugin-sdk/src/index.ts) 插件。
 - **Phase 3**　[UI SDK](../packages/plugin-ui-sdk/src/index.ts)、[通用组件](../packages/ui-primitives/src/)、[构建预设](../packages/plugin-bundler/src/index.mjs)与三个试点的 UI 已迁出宿主。通过[启动图](../crates/api/src/client_assets.rs)、[资源票据](../crates/api/src/client_tickets.rs)、[受限事件流](../crates/api/src/plugin_events.rs)和[会话投影](../crates/harness/src/runtime/plugin_projections.rs)接入 Web 与 Desktop。详见[前端与实时协议](#前端与实时协议)。
-- **Phase 4**　[开发者 CLI](plugin-cli.md) 支持五种模板和八个子命令。[制品与信任校验](../crates/plugins/src/agipkg/)覆盖打包、签名、安装、重启和重新挂载。[静态市场](plugin-market.md)支持本地包、Git Releases、OCI、npm 和 DSH v1 源。`make test-plugin-cli` 在仓库外构建模板，并用独立的真实宿主验证调试、签名、路由与升级失败恢复。安装仍按 Profile 生效，Cloud 仅接纳受信外部包，租户级开发豁免待安装范围可隔离后再开放。
+- **Phase 4**　[开发者 CLI](plugin-cli.md) 提供六种插件模板。[制品与信任校验](../crates/plugins/src/agipkg/)覆盖打包、签名、安装、重启和重新挂载。[静态市场](plugin-market.md)支持本地包、Git Releases、OCI、npm 和 DSH v1 源。`make test-plugin-cli` 在仓库外构建模板，并用独立的真实宿主验证调试、签名、路由与升级失败恢复。安装仍按 Profile 生效，Cloud 仅接纳受信外部包，租户级开发豁免待安装范围可隔离后再开放。
 - **Phase 5 内置插件迁移**　21 个原生插件都在 [plugins/](../plugins/) 下维护清单和后端，14 个提供 Rust 契约包，其中 11 个导出业务 TypeScript 包。13 个插件提供独立 UI 包。Web 和 Desktop 共用这些入口。平台和插件类型各有唯一的导出位置，旧平台转发文件已移除。具体归属见[第 7.4 节](#74-内置插件的代码归属)。
 - **范围**　上述迁移覆盖现有插件。第 3.6 节的 `client_slots`、会话动态挂载和推荐卡片仍为目标设计。内置原生工厂随宿主编译，只有支持 Guest 目标的插件才可作为独立 Guest 加载。
 
@@ -85,7 +85,8 @@ rows:
 
 ### 后端运行与兼容范围
 
-- **Rust**　[SDK 宏](../crates/plugin-sdk-macros/src/lib.rs)编译时校验 `agistack-plugin.toml`。带持久化端口的工厂用 `plugin_manifest!()`，无宿主构造依赖的插件用 `#[agistack_plugin]`。同一观测实现按 `in-host` 编译为原生工厂，按默认特性编译为独立 Guest，后者的清单导出为 Schema 2.1、`wasm_module` 和 `backend/plugin.wasm`。安装器校验包内路径、文件大小、导入、ABI 与完整清单，失败时保留旧版本。Guest 的单一同步导入由 Wasmtime 桥接到宿主异步事件请求。需要其他异步唤醒机制的 Guest 操作返回 `pending`。
+- **Rust**　[SDK 宏](../crates/plugin-sdk-macros/src/lib.rs)编译时校验 `agistack-plugin.toml`。带持久化端口的工厂用 `plugin_manifest!()`，无宿主构造依赖的插件用 `#[agistack_plugin]`。安装器校验包内路径、文件大小、导入、ABI 与完整清单，失败时保留旧版本。Guest 的单一同步导入由 Wasmtime 桥接到宿主异步事件请求。需要其他异步唤醒机制的 Guest 操作返回 `pending`。
+- **按需进程**　[观测](../plugins/agistack.observability/agistack-plugin.toml)与[工作区面板](../plugins/agistack.rightbar/agistack-plugin.toml)通过 Schema 2.2 声明 `process` 和 `on_request`。安装或显式激活时用临时进程验证已签名的 Wasm 模块。宿主注册路由与 UI，工作进程由每个租户首个通过鉴权的 GET 请求启动。插件已启用但工作进程尚未启动时，管理接口返回 `execution.state = "dormant"`。开发者可用 [rust-process 模板](plugin-cli.md#创建按需启动的-rust-插件)验证该流程。
 - **QuickJS**　[编译缓存](../crates/ptc-wasm/src/ptc/warm/cache.rs)位于 Profile 的 `cache/quickjs` 下，记录 QuickJS 版本、引擎哈希、原始和包装源码摘要。本地缓存只复用本进程已登记摘要的字节码，缓存不可写时可使用内存。受信签名制品可附带 `runtime.bytecode_entry`，执行前复核引擎与源码，失配时回退源码编译。未验证的随包字节码不会执行。保留 `from_runtime_spec_source` 逐次求值入口，供兼容执行器和基准使用。
 - **实例隔离**　挂载前在独立实例内以脱敏配置、无工具权限执行 `activate`。依赖调用者授权的操作应放到业务回调。每个挂载最多保留 4 个实例，按调用主体与工具授权隔离，实际实例首次调用时激活。配置变化在下次调用前通过 `onConfigChange` 通知。正常轮转和卸载调用 `dispose`，异常实例直接丢弃。每次调用重置燃料与时限。默认线性内存上限为 16 MiB。
 - **计划与交付物**　计划审批经 [Agent 授权契约](../plugins/agistack.agent-runtime/contracts/src/lib.rs) 校验会话，通过 `agent.command.send_message` 恢复现有会话。ACP 接入事件总线后会核对计划服务是否激活，停用时拒绝切换到计划模式。无事件总线的独立运行保留本地回退。Desktop 交付物使用定向 `workspace.snapshot` 和受限读写请求，通知只负责使读取失效。`POST /revert` 要带上 `GET /changes` 返回的 `path`、`folder_root`、`revision` 和 `file_version`。旧客户端仅传目录版本会收到 409，应重新展示差异并让用户确认。两个现有 Web 入口均已更新。
@@ -263,7 +264,7 @@ Layer 2: 后端双轨 Guest SDK
   └── @agistack/plugin-testkit      (MockScopedHost 内存态单元测试运行器，零宿主进程启动)
 
 Layer 1: 可移植跨语言 ABI 契约底座
-  ├── crates/plugin-abi             (wasm32-clean Rust crate: Manifest v2.1, Envelope, Http/Ws, Projection, Error)
+  ├── crates/plugin-abi             (wasm32-clean Rust crate: Manifest v2.0–2.2, Envelope, Http/Ws, Projection, Error)
   └── @agistack/plugin-contracts    (由 Rust 导出的 TS 类型与无状态常量，可内联)
 ```
 
@@ -378,7 +379,7 @@ acme.jira-sync/
 目标产物 `<id>-<version>.agipkg` 使用确定性 GZIP 压缩的 USTAR/PAX 归档。现有本地安装入口识别 `.tar.gz`、`.tgz` 和 `.zip`。增加 `.agipkg` 识别与验签后，复用 `crates/plugins/src/archive.rs` 的有界解包逻辑，保留单包 `64 MiB`、单文件 `16 MiB` 和禁止符号链接等限制。
 
 1. **内部标准布局**
-   - `agistack-plugin.json` 保存规范化后的 Schema v2.1 清单，包含构建器填充的 `artifact_hashes` 与 `sdk_api_version`。
+   - `agistack-plugin.json` 保存规范化后的 Schema 2.1 或 2.2 清单，包含构建器填充的 `artifact_hashes` 与 `sdk_api_version`。打包保留 2.2 清单中声明的执行与激活策略。
    - `CHECKSUMS.sha256` 按路径排序，覆盖规范化清单与全部载荷文件，排除摘要表自身和 `SIGNATURE.ed25519`。
    - `SIGNATURE.ed25519` 记录 `key_id`（公钥 SHA-256 前 16 字节的十六进制）、`public_key_ed25519`、`created_at_utc` 及对 `canonical(agistack-plugin.json) || "\n" || CHECKSUMS.sha256` 的 64 字节 Ed25519 签名。先打包再签名，验签时根据外部信任配置认定发布者。
    - `backend/plugin.wasm`（`wasm_module`）或 `backend/entry.mjs` 和可选的 `backend/entry.qjsc`（`wasm_js`），纯 UI 插件可省略。
@@ -396,7 +397,7 @@ acme.jira-sync/
 
 ```text
 # 1. 初始化独立插件仓库脚手架
-agistack-host plugin init <dir> --template <rust-wasm|ts-fullstack|ui-only|mcp-bundle|declarative>
+agistack-host plugin init <dir> --template <rust-wasm|rust-process|ts-fullstack|ui-only|mcp-bundle|declarative>
 
 # 2. 本地树外热重载开发（监听变更 -> 增量编译 -> 推送至本地运行中的 Host 热替换 Fiber 与前端模块图）
 agistack-host plugin dev <dir> [--host http://127.0.0.1:8000] [--once] [--accept-risk]
@@ -433,18 +434,18 @@ agistack-host plugin index-gen --input ./sources.yaml --output ./site/index.json
 
 ---
 
-## 6. Schema v2.1 与核心接口增量变更清单
+## 6. Schema 2.1、2.2 与核心接口增量变更清单
 
 ### 6.1 `schemas/agistack-plugin.schema.json` 向后兼容增量字段
 
-Schema 2.0 继续按现有语义解析。Schema 2.1 的增量字段须在 JSON Schema、Rust 解析与校验、生成的 TypeScript 契约中同步声明。不能仅修改结构体，当前 `PluginManifestV2` 还会显式检查版本。
+Schema 2.0 继续按现有语义解析。Schema 2.1 与 2.2 的增量字段须在 JSON Schema、Rust 解析与校验、生成的 TypeScript 契约中同步声明。`PluginManifestV2` 会显式检查版本。
 
 1. **`runtime.kind` 扩展**　枚举由 `["native_module", "wasm_js", "mcp", "declarative"]` 扩展为 `["native_module", "wasm_module", "wasm_js", "mcp", "declarative"]`。
 2. **`runtime.bytecode_entry`**　可选字符串（如 `"backend/entry.qjsc"`），声明随包预编译的 QuickJS 字节码路径。
 3. **`runtime.limits.max_memory_bytes`**　可选整数（范围 `1048576` 至 `268435456`，默认 `16777216` 即 16 MiB），约束常驻 WASM 实例线性内存上限。
 4. **`multi_instance`**　布尔值（默认 `false`），声明该插件是否允许在 `profile.patch.yaml` 中通过 `op: insert` 实例化多条独立 `EntryRowId`。
 5. **`events.publishes[*]` 新增字段**
-   - `mode`: `"emit" | "parallel" | "serial" | "bail" | "waterfall"`（2.1 默认 `"emit"`，2.0 保留原有发布语义）
+   - `mode`: `"emit" | "parallel" | "serial" | "bail" | "waterfall"`（2.1 起默认 `"emit"`，2.0 保留原有发布语义）
    - `client_visible`: `boolean`（默认 `false`，控制该主题是否允许同租户前端通过 `PluginUiSdk.events.subscribe` 订阅）
 6. **`routes[*].response_mode`**　`"unary" | "sse_stream" | "duplex_ws"`（默认 `"unary"`）。
 7. **顶层 `projections` 数组**　以下片段放入清单 Schema 的 `properties` 中。
@@ -488,6 +489,7 @@ Schema 2.0 继续按现有语义解析。Schema 2.1 的增量字段须在 JSON S
    - `match_key`: `string | null`（用于 `keyed` 插槽匹配，如 `tool.call.toolview` 的工具名）
 9. **`ui.external_imports`**　字符串数组，默认 `[]`，声明除宿主共享表以外依赖的公开 ESM 入口，供 `ClientBootGraph` 拓扑排序。模块引用需经宿主解析，禁止直接导入另一插件的源码。
 10. **`sdk_api_version` 与 `artifact_hashes`**　构建器写入 SDK 接口版本及各载荷相对路径的 SHA-256。摘要映射排除清单自身、摘要表和签名，生成顺序为载荷、清单、摘要表、签名。旧包缺少这些字段时仍可解析，安装信任策略见第 5.4 节。
+11. **`runtime.execution` 与 `runtime.activation`**　Schema 2.2 的[按需策略](../crates/plugin-abi/src/manifest/execution.rs)适用于受信签名且 `parallel = true` 的独立 `wasm_module`。省略两项沿用已有行为。进程模式同时声明 `execution = "process"` 和 `activation = "on_request"`，只支持鉴权后一次返回的 GET 路由、精确授权的事件请求和 UI 声明。客户端插槽逐项匹配 `ui:slot:<slot>` 与 `ui:client_module`。仅由工具调用触发的模块可单独声明 `activation = "on_tool"`，参见[插件管理工具](../plugins/agistack.plugin-tools/agistack-plugin.toml)。
 
 ### 6.2 核心 Rust 与 TypeScript 新增/重构模块映射
 

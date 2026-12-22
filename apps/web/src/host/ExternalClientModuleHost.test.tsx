@@ -7,6 +7,7 @@ import {
 } from '@/host/ExternalClientModuleHost';
 import { createPluginUiSdk, type HostViewContext } from '@/host/PluginUiSdk';
 import { setHostAuthToken } from '@/services/httpBase';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 
 const noopAsync = async (): Promise<void> => {};
 
@@ -41,6 +42,32 @@ describe('ExternalClientModuleHost', () => {
     setHostAuthToken(null);
     globalThis.fetch = origFetch;
     vi.restoreAllMocks();
+  });
+
+  it('applies and retires a leased canvas stylesheet without a background provider', async () => {
+    const id = 'ext.reports';
+    const lease_id = crypto.randomUUID();
+    const entry = '/api/v1/plugins/' + id + '/leases/' + lease_id + '/modules/' + VALID_REV + '/ui/panel.mjs';
+    const css = new URL(entry.replace('panel.mjs', 'assets/panel.12345678.css'), location.origin).href;
+    const lease: UiLeaseDto = {
+      plugin_id: id, scope: 'page-' + crypto.randomUUID(), lease_id, generation: 'first', entry,
+      expires_at_ms: Date.now() + 90_000,
+      graph: { plugins: [{ plugin_id: id, rev: VALID_REV, config: {}, external_imports: [], entries: [entry] }] },
+      assembly: { active_plugins: [id], commands: [], views: [], slots: [], settings_sections: [] },
+    };
+    const sdk = createPluginUiSdk(id, {
+      getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn(), lease, generation: lease.generation,
+    });
+    const loader = vi.fn(async () => ({ default: () => <div>Leased view</div>, __agistack_styles: [css] }));
+    const { unmount } = render(<ExternalClientModuleHost
+      fullViewId={id + ':reports'} title="Reports" moduleUrl={entry} sdk={sdk} host={dummyHost}
+      lease={lease} moduleLoader={loader}
+    />);
+    await screen.findByText('Leased view');
+    expect(loader).toHaveBeenCalledWith(entry);
+    expect(document.head.querySelector('link[data-plugin="ext.reports"]')).toHaveAttribute('href', css);
+    unmount();
+    expect(document.head.querySelector('link[data-plugin="ext.reports"]')).toBeNull();
   });
 
   it('rejects all adversarial module URL bypass vectors and accepts strictly scoped plugin JS assets', () => {

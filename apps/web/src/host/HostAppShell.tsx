@@ -277,10 +277,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, handleStatusFrame, principal?.tenant_id, refreshAssembly]);
 
   const principalKey = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, grants]);
-  const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId);
   // A header action can be ready before its page module. Keep the selection
   // pending until the view and its SDK can share the authorized page lease.
   const overlay = assembly.views.find(v => v.full_view_id === overlayId && isStandalone(v));
+  const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId, overlay?.full_view_id);
   const showPalette = useCallback(() => setPaletteOpen(true), []);
   const showSettings = useCallback(() => openSettings('general'), [openSettings]);
   const { register, isViewActive } = useViewCommands(
@@ -396,7 +396,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
-    refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages, notices);
+    refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages, notices,
+    composition.bindings.viewPages);
   const { bindings, embedded } = composition;
   const ports = useMemo(() => ({ ...bindings, runtimes,
     embedded: embedded ? { sdk: makeSdk(embedded), hostRuntime: runtimes.get(embedded)! } : undefined,
@@ -532,13 +533,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const providerConfigured = hasConfiguredModelProvider(composition.sections);
   const showOnboarding = hasModelsSection && !providerConfigured && !activeScopeKey;
 
-  const unavailable = (id?: string) => {
-    const item = composition.unavailable.find(row => row.id === id);
+  const unavailable = (view?: UiAssemblyViewDto) => {
+    const item = composition.unavailable.find(row => row.id === view?.plugin_id &&
+      (!('fullViewId' in row) || row.fullViewId === view.full_view_id));
     return item && 'blockedBy' in item
       ? composition.unavailable.find(row => row.id === item.blockedBy) ?? item : item;
   };
-  const pending = unavailable(activePluginView?.plugin_id);
-  const blockedOverlay = unavailable(overlay?.plugin_id);
+  const pending = unavailable(activePluginView);
+  const blockedOverlay = unavailable(overlay);
   const retry = (item: typeof pending) => item?.loaded?.retry ?? (item?.denied ? refreshAssembly : undefined);
   const owner = principal?.tenant_id && principal.user_id
     ? JSON.stringify([principal.tenant_id, principal.user_id, principal.project_id ?? 'default']) : '';

@@ -417,7 +417,7 @@ test('T2-PSEC-05: F1.4b agistack.cloud-edge zombie-tunnel eviction on reconnect 
     platform: process.platform,
     arch: process.arch,
     app_version: '0.3.0',
-    capabilities: [],
+    capabilities: ['local_agent'],
     workspaces: [],
   };
 

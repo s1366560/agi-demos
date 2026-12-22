@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.3.6"
+version = "0.3.7"
 description = "Register YAML workflows, review steps that need approval and resume paused runs."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]

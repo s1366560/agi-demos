@@ -114,11 +114,11 @@ jobs:
           make plugin-test-host
           # Leave Cargo outputs intact. Browser and LSP are already stripped.
           stage=$(mktemp -d)
-          for bin in agistack-{host,cua-mcp}; do
+          for bin in agistack-{host,plugin-host,cua-mcp}; do
             strip --strip-debug -o "$stage/$bin" "target/debug/$bin"
           done
           cp target/debug/agistack-{browser-mcp,lsp-mcp} "$stage/"
-          tar -C "$stage" -I 'zstd -T2 -1' -cf "$RUNNER_TEMP/plugin-host.tar.zst" agistack-{host,browser-mcp,cua-mcp,lsp-mcp}
+          tar -C "$stage" -I 'zstd -T2 -1' -cf "$RUNNER_TEMP/plugin-host.tar.zst" agistack-{host,plugin-host,browser-mcp,cua-mcp,lsp-mcp}
       - uses: actions/upload-artifact@v7
         with:
           name: plugin-host
@@ -165,7 +165,7 @@ jobs:
         run: |
           mkdir -p target/debug
           tar -C target/debug --zstd -xf "$RUNNER_TEMP/plugin-host.tar.zst"
-          for bin in target/debug/agistack-{host,browser-mcp,cua-mcp,lsp-mcp}; do
+          for bin in target/debug/agistack-{host,plugin-host,browser-mcp,cua-mcp,lsp-mcp}; do
             test -x "$bin"
           done
       - uses: pnpm/action-setup@v6

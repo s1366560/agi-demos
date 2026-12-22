@@ -124,6 +124,11 @@ fn ui(dir: &Path, id: &str, standalone: bool) -> Result<(), String> {
 pub(super) fn scaffold(dir: &Path, template: &str) -> Result<(), String> {
     let runtime = match template {
         "rust-wasm" => "kind = \"wasm_module\"\nentry = \"backend/plugin.wasm\"",
+        "rust-process" => r#"kind = "wasm_module"
+entry = "backend/plugin.wasm"
+parallel = true
+execution = "process"
+activation = "on_request""#,
         "ts-fullstack" => "kind = \"wasm_js\"\nentry = \"backend/entry.mjs\"\nbytecode_entry = \"backend/entry.qjsc\"",
         "ui-only" | "declarative" => "kind = \"declarative\"",
         "mcp-bundle" => r#"kind = "mcp"
@@ -147,12 +152,20 @@ url = "https://example.org/mcp""#,
             return Err("plugin init requires an empty directory".into());
         }
     }
+    let process = template == "rust-process";
+    let schema = if process { "2.2" } else { "2.1" };
     let mut manifest = format!(
-        "schema_version = \"2.1\"\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\n\n[runtime]\n{runtime}\n"
+        "schema_version = \"{schema}\"\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\n\n[runtime]\n{runtime}\n"
     );
-    let backend = matches!(template, "rust-wasm" | "ts-fullstack");
+    let backend = matches!(template, "rust-wasm" | "rust-process" | "ts-fullstack");
     match template {
-        "rust-wasm" => {
+        "rust-wasm" | "rust-process" => {
+            let version = env!("CARGO_PKG_VERSION");
+            let sdk = if process {
+                format!(r#"{{ version = "{version}", default-features = false }}"#)
+            } else {
+                format!(r#""{version}""#)
+            };
             let cargo = format!(
                 r#"[package]
 name = "hello-plugin"
@@ -164,12 +177,11 @@ rust-version = "{}"
 crate-type = ["cdylib"]
 
 [dependencies]
-agistack-plugin-sdk = "{}"
+agistack-plugin-sdk = {sdk}
 
 [workspace]
 "#,
-                env!("CARGO_PKG_RUST_VERSION"),
-                env!("CARGO_PKG_VERSION")
+                env!("CARGO_PKG_RUST_VERSION")
             );
             write(dir, "backend/Cargo.toml", cargo)?;
             write(dir, "backend/src/lib.rs", GUEST)?;
@@ -242,6 +254,11 @@ renderer = "declarative"
         details.push_str(
             "\nReplace the example URL with your MCP server before setting `enabled = true`.\n",
         );
+    }
+    if process {
+        details.push_str(&format!(
+            "\nKeep `agistack-plugin-host` beside `agistack-host`. The CLI builds Wasm with `--no-default-features`. Sign `dist/{id}-0.1.0.agipkg` with a trusted publisher key before installation. Open **Hello** and choose **Say hello** to start the worker with an authenticated `GET /api/v1/p/{id}/hello`.\n"
+        ));
     }
     write(dir, "docs/DETAIL.md", details)?;
     write(

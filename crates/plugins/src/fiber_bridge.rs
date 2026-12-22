@@ -22,10 +22,22 @@ pub struct PluginReleaseView {
     pub unavailable_optional: Vec<String>,
 }
 
+/// Aggregate worker activity for one currently published plugin row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginExecutionView {
+    pub state: String,
+    pub start_count: u64,
+    pub last_start_reason: Option<String>,
+    pub last_start_ms: Option<u64>,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstalledPluginView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<PluginReleaseView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<PluginExecutionView>,
     pub plugin_id: Option<String>,
     pub multi_instance: bool,
     pub id: String,

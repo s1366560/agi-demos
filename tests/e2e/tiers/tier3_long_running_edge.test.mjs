@@ -365,7 +365,7 @@ test('T3-PCOMB-04: Decision #3 F1.4a-F1.4d + F3.1a-F3.2d multi-replica PG+S3, st
 
   // 4. Zombie tunnel replacement + TaskWireFrame/WaitingApproval + /sync/status + hybrid tool bridge
   const tunnelUrl = `${cloudHost.wsUrl}${EDGE}/ws/device-tunnel`;
-  const hello = { type: 'device_hello', device_id: 'dev-comb04-tunnel', device_name: 'Comb04 Sim', kind: 'desktop', platform: process.platform, arch: process.arch, app_version: '0.3.0', capabilities: ['cua', 'browser', 'lsp'], workspaces: ['/tmp/comb04'] };
+  const hello = { type: 'device_hello', device_id: 'dev-comb04-tunnel', device_name: 'Comb04 Sim', kind: 'desktop', platform: process.platform, arch: process.arch, app_version: '0.3.0', capabilities: ['local_agent', 'cua', 'browser', 'lsp'], workspaces: ['/tmp/comb04'] };
   const ws1 = await connectRawWs(tunnelUrl, { headers: cloudHost.authHeaders(cloudAdminAuth) });
   cleanup.add(() => ws1.close());
   ws1.sendJson(hello);

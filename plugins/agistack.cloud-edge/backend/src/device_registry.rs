@@ -363,6 +363,30 @@ impl DeviceRegistry {
         })
     }
 
+    /// Pin only an authenticated, live agent connection. Receipt recovery
+    /// and cancellation on a later connection do not launch a new task.
+    pub fn dispatch_connection(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+    ) -> RuntimeResult<String> {
+        let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
+        let devices = self.devices.read().map_err(|_| unavailable())?;
+        let offline = || RuntimeError::Other("target device offline".into());
+        let device = devices.get(&key).ok_or_else(offline)?;
+        let tunnel = device
+            .tunnel
+            .as_ref()
+            .filter(|t| !t.tx.is_closed())
+            .ok_or_else(offline)?;
+        if !device.dto.capabilities.iter().any(|c| c == "local_agent") {
+            return Err(RuntimeError::Other(
+                "target device lacks local_agent".into(),
+            ));
+        }
+        Ok(tunnel.connection_id.clone())
+    }
+
     pub fn send_to_device(
         &self,
         principal: &PrincipalContext,

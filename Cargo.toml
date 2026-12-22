@@ -49,6 +49,7 @@ members = [
     "crates/bot-runtime",
     "crates/bot-bridge",
     "crates/plugin-abi",
+    "crates/plugin-host-protocol",
     "crates/skill-core",
     "crates/plugin-sdk",
     "crates/plugin-sdk-macros",
@@ -81,6 +82,7 @@ members = [
     "apps/cua-mcp",
     "apps/lsp-mcp",
     "apps/host",
+    "apps/plugin-host",
     "apps/guest-adapters",
     "tests/snapshots",
     "tests/bench",
@@ -138,3 +140,7 @@ strip = true
 # Required so catch_unwind isolates in-host plugin, event-subscriber, projection,
 # and subagent panics in release builds while in-process guest adapters remain hosted.
 panic = "unwind"
+
+# The on-demand worker's first calls run in a bytecode dispatch loop.
+[profile.release.package.wasmi]
+opt-level = 3

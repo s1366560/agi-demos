@@ -214,7 +214,7 @@ test('T1-PCONT-12: agistack.cloud-edge /ws/device-tunnel hello, heartbeat, strea
     platform: process.platform,
     arch: process.arch,
     app_version: '0.3.0',
-    capabilities: ['cua', 'browser', 'lsp'],
+    capabilities: ['local_agent', 'cua', 'browser', 'lsp'],
     workspaces: ['/tmp/ws'],
   });
   const helloAck = await ws.waitForJson((f) => f.type === 'hello_ack');

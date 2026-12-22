@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { PluginDiagnosticsTab } from './PluginDiagnosticsTab';
+import { sampleOverview } from './PluginsPanel.fixtures';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 
@@ -31,6 +32,41 @@ afterEach(() => {
   cleanup();
   localeRuntime.setLocale('en');
   vi.clearAllMocks();
+});
+
+it('separates a registered plugin from its process state and translates only safe diagnostics', () => {
+  const plugin = { ...sampleOverview.plugins[1], id: 'vendor.audit', name: 'Audit', state: 'active' };
+  const { rerender } = render(<PluginDiagnosticsTab {...props} plugins={[plugin]} />);
+  expect(screen.queryByTestId('plugin-process-diagnostics')).toBeNull();
+  const execution = { state: 'dormant', start_count: 0, last_start_reason: null, last_start_ms: null, last_error: null };
+  rerender(<PluginDiagnosticsTab {...props} plugins={[{ ...plugin, execution }]} />);
+  const card = screen.getByTestId('plugin-process-diagnostics');
+  expect(card).toHaveTextContent('Audit');
+  expect(card).toHaveTextContent('vendor.audit');
+  expect(card).toHaveTextContent('Dormant');
+  expect(card).toHaveTextContent('Start attempts 0');
+  expect(card).not.toHaveTextContent('Last start');
+
+  rerender(<PluginDiagnosticsTab {...props} plugins={[{ ...plugin, execution: {
+    state: 'running', start_count: 2, last_start_reason: 'restart', last_start_ms: 0, last_error: 'worker_exited',
+  } }]} />);
+  expect(card).toHaveTextContent('Running');
+  expect(card).toHaveTextContent('Last start took 0 ms');
+  expect(card).toHaveTextContent('Restart');
+  expect(card).toHaveTextContent('Process exited');
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(card).toHaveTextContent('运行中');
+  expect(card).toHaveTextContent('已尝试启动 2 次');
+  expect(card).toHaveTextContent('上次启动耗时 0 毫秒');
+  expect(card).toHaveTextContent('重新启动');
+  expect(card).toHaveTextContent('进程已退出');
+
+  rerender(<PluginDiagnosticsTab {...props} plugins={[{ ...plugin, execution: {
+    state: 'failed', start_count: 3, last_start_reason: 'untrusted reason', last_start_ms: 52, last_error: 'private stderr',
+  } }]} />);
+  expect(card).toHaveTextContent('运行失败');
+  expect(card).toHaveTextContent('进程错误');
+  expect(card).not.toHaveTextContent(/untrusted|private/);
 });
 
 it('switches the diagnostics UI in place without translating custom data or changing request values', async () => {

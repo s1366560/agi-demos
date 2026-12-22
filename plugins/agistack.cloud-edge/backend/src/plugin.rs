@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use agistack_cloud_edge_contracts::{DispatchTaskRequest, ExecutionTarget};
+use agistack_cloud_edge_contracts::DispatchTaskRequest;
 use agistack_harness::event_contracts::{
     TOPIC_AGENT_EXECUTION_CONTROL, TOPIC_AGENT_EXECUTION_DISPATCH, TOPIC_TOOLS_CATALOG,
 };
@@ -163,34 +163,10 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                     let c = Arc::clone(&c);
                     let t = Arc::clone(&t);
                     async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let tenant_id = env
-                            .payload
-                            .get("tenant_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.tenant_id);
-                        if sid.is_empty() || tenant_id != env.tenant_id {
-                            return Err(RuntimeError::Other(
-                                "execution target scope mismatch".into(),
-                            ));
-                        }
-                        let target = c
-                            .get_session_target(tenant_id, sid, journal.as_ref().ok())
-                            .await?;
-                        if target == ExecutionTarget::Local {
+                        let Some(route) =
+                            ExecutionRoute::resolve(&c, &t, &env, journal.as_ref().ok()).await?
+                        else {
                             return Ok(None);
-                        }
-                        let route = ExecutionRoute {
-                            client: &c,
-                            tasks: &t,
-                            journal,
-                            principal: env.to_principal(),
-                            sid,
-                            target: &target,
                         };
                         let msg = env
                             .payload
@@ -232,34 +208,10 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                     let c = Arc::clone(&c);
                     let t = Arc::clone(&t);
                     async move {
-                        let sid = env
-                            .payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let tenant_id = env
-                            .payload
-                            .get("tenant_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&env.tenant_id);
-                        if sid.is_empty() || tenant_id != env.tenant_id {
-                            return Err(RuntimeError::Other(
-                                "execution target scope mismatch".into(),
-                            ));
-                        }
-                        let target = c
-                            .get_session_target(tenant_id, sid, journal.as_ref().ok())
-                            .await?;
-                        if target == ExecutionTarget::Local {
+                        let Some(route) =
+                            ExecutionRoute::resolve(&c, &t, &env, journal.as_ref().ok()).await?
+                        else {
                             return Ok(None);
-                        }
-                        let route = ExecutionRoute {
-                            client: &c,
-                            tasks: &t,
-                            journal,
-                            principal: env.to_principal(),
-                            sid,
-                            target: &target,
                         };
                         if env.payload["action"] == "query_operation" {
                             let (Some(operation_id), Some(task_id)) = (

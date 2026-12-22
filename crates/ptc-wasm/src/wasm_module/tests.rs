@@ -39,6 +39,16 @@ fn fixture_for(
     invocation: &str,
     request: Value,
 ) -> Vec<u8> {
+    fixture_with_import(manifest, activation, invocation, "events_request", request)
+}
+
+pub(crate) fn fixture_with_import(
+    manifest: &PluginManifestV2,
+    activation: &str,
+    invocation: &str,
+    operation: &str,
+    request: Value,
+) -> Vec<u8> {
     let manifest = serde_json::to_string(manifest).unwrap();
     let request = request.to_string();
     let wat = format!(
@@ -51,7 +61,7 @@ fn fixture_for(
       (data (i32.const 32) "{{\"Ok\":null}}")
       (data (i32.const 64) "{{\"Ok\":1}}")
       (data (i32.const 96) "{{\"Ok\":2}}")
-      (data (i32.const 128) "events_request")
+      (data (i32.const 128) {operation:?})
       (data (i32.const 160) {request:?})
       (data (i32.const 1024) {manifest:?})
       (func (export "__agistack_abi_version") (result i32) i32.const 1)
@@ -60,7 +70,7 @@ fn fixture_for(
       (func (export "__agistack_dealloc") (param i32 i32))
       (func (export "__agistack_manifest") (result i64) i64.const {manifest_ptr})
       (func $request (result i64)
-          i32.const 128 i32.const 14 i32.const 160 i32.const {length} call $host)
+          i32.const 128 i32.const {op_len} i32.const 160 i32.const {length} call $host)
       (func (export "__agistack_activate") (param i32 i32) (result i64)
           {activation} i64.const {ok})
       (func (export "__agistack_invoke") (param i32 i32 i32) (result i64)
@@ -68,6 +78,7 @@ fn fixture_for(
       (func (export "__agistack_dispose")))
     "#,
         manifest_ptr = packed(1024, manifest.len()),
+        op_len = operation.len(),
         length = request.len(),
         ok = packed(32, 11)
     );
@@ -149,6 +160,70 @@ async fn invoke(kernel: &HostKernel, tenant: &str) -> RuntimeResult<Value> {
             json!({}),
         ))
         .await
+}
+
+#[tokio::test]
+async fn on_tool_preflights_then_uses_static_discovery_and_the_event_abi() {
+    let manifest: PluginManifestV2 = serde_json::from_value(json!({
+        "schema_version":"2.2","id":"demo.tools","name":"Tools","version":"1.0.0",
+        "runtime":{"kind":"wasm_module","entry":"backend/plugin.wasm","parallel":true,
+            "activation":"on_tool","tools":[{"name":"count","description":"Count items","read_only":true}]},
+        "permissions":{"required":["event:intercept:tools.catalog","event:handle:tools.invoke.count"]},
+        "provides":["tool:count"],
+        "events":{"handles":[{"topic":"tools.invoke.count"}],"intercepts":[{"topic":"tools.catalog","priority":40}]}
+    })).unwrap();
+    // The guest traps on the generic tool ABI and counts every event it receives.
+    let invocation = format!(
+        r#"
+        local.get 0 i32.const 3 i32.ne if unreachable end
+        global.get $count i32.const 1 i32.add global.set $count
+        i64.const {} i64.const {} global.get $count i32.const 1 i32.eq select"#,
+        packed(64, 8),
+        packed(96, 8)
+    );
+    let module = |start| {
+        let bytes = fixture_for(&manifest, start, &invocation, Value::Null);
+        Arc::new(WasmModuleHost::compile(&bytes, manifest.clone()).unwrap())
+    };
+    let kernel = HostKernel::new("desktop");
+    assert!(kernel
+        .mount_plugin(module("unreachable"), None, None)
+        .await
+        .is_err());
+    kernel.mount_plugin(module(""), None, None).await.unwrap();
+    let principal = PrincipalContext::anonymous("a");
+    for expected in [1, 2] {
+        let catalog = EventEnvelope::new(
+            "tools.catalog",
+            "test",
+            &principal,
+            json!({"tools":[{"name":"other"}]}),
+        );
+        let listing = kernel
+            .events()
+            .run_intercept(
+                catalog,
+                Arc::new(|env| Box::pin(async move { Ok(env.payload) })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            listing["tools"],
+            json!([
+                {"name":"other"},
+                {"plugin_id":"demo.tools","name":"count","description":"Count items",
+                    "input_schema":{"type":"object","properties":{}},
+                    "read_only":true,"mutating":false,"elevated":false}
+            ])
+        );
+        let request = EventEnvelope::new(
+            "tools.invoke.count",
+            "test",
+            &principal,
+            json!({"arguments":{}}),
+        );
+        assert_eq!(kernel.events().request(request).await.unwrap(), expected);
+    }
 }
 
 #[tokio::test]

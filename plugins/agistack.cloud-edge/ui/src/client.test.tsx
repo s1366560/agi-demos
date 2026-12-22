@@ -9,7 +9,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const desktop = { device_id: 'edge', device_name: 'Laptop', kind: 'desktop', status: 'online', platform: 'Mac' };
+const desktop = { device_id: 'edge', device_name: 'Laptop', kind: 'desktop', status: 'online', platform: 'Mac', capabilities: ['local_agent'] };
 const cloud = { runtime_profile: 'cloud', device_id: 'host', connected: false, tunnel_state: 'disconnected' };
 const bound = { ...cloud, allow_remote_dispatch: true, runtime_profile: 'desktop', connected: true, tunnel_state: 'connected', device_id: 'me' };
 const web = { ...desktop, kind: 'web', device_id: 'web', device_name: 'Browser' };
@@ -177,6 +177,28 @@ it('disables remote execution on a disconnected desktop', async () => {
   await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('local'));
   expect(screen.getByRole('option', { name: /Disconnected/ })).toBeDisabled();
   expect(screen.queryByRole('option', { name: /Laptop/ })).toBeNull();
+});
+
+it('keeps a selected device without an agent unavailable and still allows cancellation', async () => {
+  const { sdk, view, fetch } = fixture(url => {
+    if (url === '/cloud/status') return cloud;
+    if (url === '/devices') return { devices: [
+      { ...desktop, capabilities: ['task_receipts_v1'] },
+      { ...desktop, device_id: 'other', device_name: 'Other' },
+    ] };
+    if (url === '/tasks') return { tasks: [task] };
+    return { session_id: 'chat', target: { mode: 'device', device_id: 'edge' } };
+  });
+  const { unmount } = render(<ExecutionTargetSelector sdk={sdk} />);
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('device:edge'));
+  expect(screen.getByRole('option', { selected: true })).toBeDisabled();
+  expect(screen.queryByRole('option', { name: /Laptop/ })).toBeNull();
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  unmount();
+  render(<DevicesAndTasksView {...view} />);
+  expect(await screen.findByTestId('edge-cancel')).toBeEnabled();
+  expect(screen.queryByRole('option', { name: /Laptop/ })).toBeNull();
+  expect(screen.getByRole('option', { name: /Other/ })).toBeEnabled();
 });
 
 it('requires an explicit secure endpoint and clears the token before an uncertain connect', async () => {

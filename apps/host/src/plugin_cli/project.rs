@@ -162,7 +162,26 @@ pub(super) fn build_checked(
             } else {
                 read(&dir.join("backend/plugin.wasm"))?
             };
-            WasmModuleHost::compile(&wasm, manifest.clone()).map_err(io)?;
+            if manifest.runtime.is_process() {
+                // This synchronous entry is also called from a Tokio command.
+                // Give pipe I/O a separate runtime without blocking its caller's reactor.
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(io)?
+                                .block_on(agistack_plugins::validate_process_module(
+                                    &manifest, &wasm,
+                                ))
+                        })
+                        .join()
+                        .map_err(|_| "worker validation interrupted")?
+                })?;
+            } else {
+                WasmModuleHost::compile(&wasm, manifest.clone()).map_err(io)?;
+            }
             write(&stage, "backend/plugin.wasm", wasm)?;
         }
         PluginRuntimeKind::WasmJs => {

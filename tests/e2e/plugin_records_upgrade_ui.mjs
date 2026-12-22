@@ -22,6 +22,7 @@ const panels=[
   ['deliverables','changes','ChangesDeliverablesPanel','Workspace Git Changes'],
 ];
 const names=panels.map(([name])=>name);
+const lazyPages=new Set(['observability','memory-graph']);
 const plugin=name=>'agistack.'+name;
 const stamp=name=>'second-release-'+name;
 const route=(name,path)=>'/api/v1/p/'+plugin(name)+path;
@@ -66,7 +67,18 @@ test('six signed record panels keep their own leases across independent live upg
     async function open(expected=names){
       const page=await context.newPage();
       page.setDefaultTimeout(15000);
-      const leases=new Map(),calls=new Map(),failures=[];
+      const leases=new Map(),calls=new Map(),failures=[],attempted=new Set();
+      page.on('request',request=>{
+        const path=new URL(request.url()).pathname;
+        if(path==='/api/v1/ui/leases' && request.method()==='POST'){
+          attempted.add(request.postDataJSON()?.plugin_id);
+        }
+        for(const name of lazyPages){
+          if(path.startsWith('/api/v1/plugins/'+plugin(name)+'/') && path.endsWith('.mjs')){
+            attempted.add(plugin(name));
+          }
+        }
+      });
       page.on('response',async response=>{
         const path=new URL(response.url()).pathname;
         const request=response.request();
@@ -84,12 +96,19 @@ test('six signed record panels keep their own leases across independent live upg
           else calls.set(path,{key,generation:headers['x-agistack-plugin-generation'],response});
         }
       });
+      const initialAssembly=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/ui/assembly');
       await page.goto(host.url);
+      const assembly=await (await initialAssembly).json();
+      assert.ok(assembly.on_demand_views.includes('agistack.observability:observability'));
+      assert.ok(assembly.commands.some(row=>row.plugin_id===plugin('observability') &&
+        row.command.id==='open-observability'));
+      const eager=expected.filter(name=>!lazyPages.has(name));
       try{
-        await waitUntil(()=>expected.every(name=>leases.has(plugin(name))),{label:'signed record leases',timeoutMs:20000});
+        await waitUntil(()=>eager.every(name=>leases.has(plugin(name))),{label:'signed provider leases',timeoutMs:20000});
       }catch(error){
-        assert.fail(error.message+' missing '+expected.filter(name=>!leases.has(plugin(name)))+' '+failures);
+        assert.fail(error.message+' missing '+eager.filter(name=>!leases.has(plugin(name)))+' '+failures);
       }
+      for(const name of lazyPages) assert.equal(attempted.has(plugin(name)),false,'premature load '+name);
       async function show(name,next){
         const [,view,,title]=panels.find(([key])=>key===name);
         if(view){
@@ -100,6 +119,7 @@ test('six signed record panels keep their own leases across independent live upg
           await nav.click();
         }
         await page.getByText(title,{exact:false}).first().waitFor();
+        if(lazyPages.has(name)) assert.ok(leases.has(plugin(name)),'first navigation acquires '+name);
         assert.equal(await page.getByText(stamp(name),{exact:false}).count(),Number(next),name);
       }
       async function called(name,suffix){
@@ -112,6 +132,10 @@ test('six signed record panels keep their own leases across independent live upg
       }
       return {page,leases,calls,show,called,failures};
     }
+    const reportExecution=async()=>{
+      const {plugins}=await host.json('GET','/api/v1/plugins');
+      return plugins.find(row=>row.id===plugin('observability')).execution;
+    };
     const without=await open(other);
     await without.show('orchestration',false);
     assert.equal(without.leases.has(plugin('workflows')),false);
@@ -130,8 +154,10 @@ test('six signed record panels keep their own leases across independent live upg
         await doc.show(name,next);
         if(name==='orchestration') await doc.called(name,'/schedules');
         if(name==='workflows') await doc.called(name,'/workflows');
+        if(name==='observability') await doc.called(name,'/summary');
         if(name==='memory-graph') await doc.called(name,'/memories');
       }
+      doc.calls.delete(route('observability','/summary'));
       await doc.show('observability',next);
       const audit=doc.page.getByTestId('audit-binding');
       await audit.waitFor();
@@ -144,7 +170,15 @@ test('six signed record panels keep their own leases across independent live upg
     }
     await publish('workflows',0);
     const a=await open();
+    const dormant=await reportExecution();
+    assert.equal(dormant.state,'dormant');
+    assert.equal(dormant.start_count,0);
     const source=await check(a,false,packageVersion(feeds.get('observability')[0]));
+    const running=await reportExecution();
+    assert.equal(running.state,'running');
+    assert.equal(running.start_count,1);
+    assert.equal(running.last_start_reason,'request');
+    assert.ok(Number.isSafeInteger(running.last_start_ms));
     const first=new Map(a.leases);
     await publish('workflows',1);
     const mixed=await open();

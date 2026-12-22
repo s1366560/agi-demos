@@ -8,7 +8,7 @@
 
 ```sh
 make init
-cargo build --locked -p agistack-host
+cargo build --locked -p agistack-host -p agistack-plugin-host
 export AGISTACK_SDK_ROOT="$PWD"
 export PATH="$PWD/target/debug:$PATH"
 mkdir -p "$HOME/agistack-examples"
@@ -20,11 +20,12 @@ agistack-host plugin pack acme.hello --out-dir repeat
 cmp dist/acme.hello-0.1.0.agipkg repeat/acme.hello-0.1.0.agipkg
 ```
 
-目录名是插件 ID。`init` 不覆盖已有项目。五种模板都带 Schema 2.1 清单 `agistack-plugin.toml` 和本地化示例。
+目录名是插件 ID。`init` 不覆盖已有项目。六种模板都带 `agistack-plugin.toml` 和本地化示例。`rust-process` 使用 Schema 2.2，其余模板沿用 Schema 2.1。
 
 | 模板 | 可修改的内容 |
 | --- | --- |
 | `rust-wasm` | `backend/src/lib.rs` 实现 Rust Guest 和 `GET /hello`，`ui/src` 提供前端 |
+| `rust-process` | 独立进程执行 Rust Wasm。用户点击视图中的 **Say hello**，通过鉴权的 `GET /hello` 触发启动 |
 | `ts-fullstack` | `backend/src/index.ts` 通过 QuickJS 执行，`ui/src` 通过 SDK 访问 `/hello` |
 | `ui-only` | 纯客户端视图，前端使用宿主提供的共享模块 |
 | `mcp-bundle` | 按实际服务修改清单中的 MCP 服务器声明和权限 |
@@ -34,9 +35,34 @@ cmp dist/acme.hello-0.1.0.agipkg repeat/acme.hello-0.1.0.agipkg
 
 已有构建流程可用 `plugin pack <dir> --prebuilt --out-dir <dir>` 导入独立的发布目录。输入使用 `agistack-plugin.json` 和已构建的 `backend/`、`ui/` 等资源。只放可发布文件，输出目录置于输入之外。已有签名、摘要、制品元数据和外部字节码会被拒绝。该模式不会检查 TypeScript 源码或运行 Rust 构建，调用方负责原始项目的检查。包上限 64 MiB，单个文件上限 16 MiB。
 
+## 创建按需启动的 Rust 插件
+
+沿用上面的开发环境和示例目录。确保 `agistack-plugin-host` 与 `agistack-host` 在同一目录。CLI 以 `--no-default-features` 编译 `wasm32-unknown-unknown` 模块，检查和打包会启动临时子进程验证模块。
+
+```sh
+agistack-host plugin init acme.reports --template rust-process
+agistack-host plugin check acme.reports --strict
+agistack-host plugin pack acme.reports --out-dir dist
+```
+
+模板把执行位置和启动时机写入签名清单。
+
+```toml
+[runtime]
+kind = "wasm_module"
+entry = "backend/plugin.wasm"
+parallel = true
+execution = "process"
+activation = "on_request"
+```
+
+按下文的[签名和验证](#签名和验证)步骤将 `pkg` 设为 `dist/acme.reports-0.1.0.agipkg`，确认宿主信任发布者后安装。`--accept-risk` 无法替代受信签名。安装和更新时先用短期进程检查激活能否成功。打开 **Hello** 视图并点击 **Say hello**，首个通过鉴权的 `GET /api/v1/p/acme.reports/hello` 启动该租户的工作进程，应看到 `Hello from Rust`。未通过鉴权的请求不会启动工作进程。
+
+进程模式仅支持需要鉴权且一次返回完整响应的 GET 路由。每条路由都要声明精确的 `route:register:<path>` 权限。跨插件查询可声明具体的 `event:request:<topic>` 权限，示例见[观测插件](../plugins/agistack.observability/agistack-plugin.toml)。视图和客户端插槽可随清单注册。插槽须声明 `renderer = "client_module"` 与入口、`ui:client_module` 和对应的 `ui:slot:<slot>` 权限，参见[工作区面板](../plugins/agistack.rightbar/agistack-plugin.toml)。通配授权、宿主服务、存储、密钥与后台事件处理均不在此模式的支持范围。
+
 ## 在工作区添加标签
 
-Schema 2.1 插件可以在 `agistack-plugin.toml` 中声明一个标签。把以下权限合并到已有的 `permissions.required`，从 `ui/src/index.tsx` 导出 `Notes` 组件。组件可通过 `PluginSlotProps<RightbarTabProps>` 访问当前会话、可见状态和标签参数。
+从 Schema 2.1 起，插件可以在 `agistack-plugin.toml` 中声明一个标签。把以下权限合并到已有的 `permissions.required`，从 `ui/src/index.tsx` 导出 `Notes` 组件。组件可通过 `PluginSlotProps<RightbarTabProps>` 访问当前会话、可见状态和标签参数。
 
 ```toml
 [permissions]

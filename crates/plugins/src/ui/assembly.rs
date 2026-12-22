@@ -88,15 +88,11 @@ impl PluginManager {
     /// Aggregate live UI assembly metadata (views, slots, commands, settings sections)
     /// strictly from active plugins.
     pub async fn ui_assembly(&self) -> UiAssemblySnapshot {
-        let mut active_plugins = Vec::new();
-        let mut views = Vec::new();
-        let mut slots = Vec::new();
-        let mut commands = Vec::new();
-        let mut settings_sections = Vec::new();
+        let mut assembly = UiAssemblySnapshot::default();
 
         for manifest in self.kernel.active_manifests() {
             let pid = manifest.id.clone();
-            active_plugins.push(pid.clone());
+            assembly.active_plugins.push(pid.clone());
 
             for view in &manifest.ui.views {
                 let asset_url = if view.renderer == PluginUiRenderer::SandboxIframe {
@@ -111,10 +107,15 @@ impl PluginManager {
                 };
                 let module_url =
                     self.compute_client_module_url(&pid, view.renderer, view.entry.as_deref());
-                views.push(UiAssemblyView {
+                let full_view_id = format!("{pid}:{}", view.id);
+                if manifest.runtime.is_process() && view.renderer == PluginUiRenderer::ClientModule
+                {
+                    assembly.on_demand_views.push(full_view_id.clone());
+                }
+                assembly.views.push(UiAssemblyView {
                     plugin_id: pid.clone(),
                     plugin_name: manifest.name.clone(),
-                    full_view_id: format!("{pid}:{}", view.id),
+                    full_view_id,
                     view: view.clone(),
                     asset_url,
                     module_url,
@@ -138,7 +139,7 @@ impl PluginManager {
                     .as_ref()
                     .filter(|_| slot.renderer == PluginUiRenderer::SandboxIframe)
                     .map(|entry| format!("/api/v1/plugins/{pid}/assets/{entry}"));
-                slots.push(UiAssemblySlot {
+                assembly.slots.push(UiAssemblySlot {
                     module_url,
                     asset_url,
                     plugin_id: pid.clone(),
@@ -147,7 +148,7 @@ impl PluginManager {
             }
 
             for cmd in &manifest.ui.commands {
-                commands.push(UiAssemblyCommand {
+                assembly.commands.push(UiAssemblyCommand {
                     plugin_id: pid.clone(),
                     command: cmd.clone(),
                 });
@@ -180,7 +181,7 @@ impl PluginManager {
                         None
                     }
                 });
-                settings_sections.push(UiAssemblySettingsSection {
+                assembly.settings_sections.push(UiAssemblySettingsSection {
                     revision,
                     plugin_id: pid.clone(),
                     plugin_name: manifest.name.clone(),
@@ -202,16 +203,13 @@ impl PluginManager {
             }
         }
 
-        views.sort_by_key(|v| (v.view.order, v.full_view_id.clone()));
-        slots.sort_by_key(|s| (s.slot.order, s.slot.id.clone()));
-
-        UiAssemblySnapshot {
-            active_plugins,
-            views,
-            slots,
-            commands,
-            settings_sections,
-        }
+        assembly
+            .views
+            .sort_by_key(|v| (v.view.order, v.full_view_id.clone()));
+        assembly
+            .slots
+            .sort_by_key(|s| (s.slot.order, s.slot.id.clone()));
+        assembly
     }
 
     /// Safely read a static UI asset file owned by an installed plugin.

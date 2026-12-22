@@ -1,0 +1,245 @@
+Observability signed process. Linux AMD EPYC 7763. rustc 1.100.1. Release, taskset -c 0,1.
+Before = prior optimized release, bin-after = current. Identical 386606-byte Release guest.
+miss = unset HOME, new scratch on every boot. cached = fresh home for each run, install primes account cache.
+
+--------- before-miss-a ---------
+install wall=11.310s cpu0+1 steal=55.14%
+boots wall=79.421s cpu0+1 steal=55.79%
+probes wall=48.197s cpu0+1 steal=64.52%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=11230302.22 us (n=1)
+Observability signed process: boot P95=31771.38 us, first call P95=5867542.37 us (n=20), warm P95=10852.75 us (n=1000), max sampled Host + worker RSS before/after requests=13396/50540 KiB
+Observability signed process boot P50=16827.46 us P95=31771.38 us P99=76272.40 us (n=20)
+Observability signed process first call P50=3172850.02 us P95=5867542.37 us P99=7742041.93 us (n=20)
+Observability signed process boot + first call P50=3180540.32 us P95=5943814.77 us P99=7769393.76 us (n=20)
+Observability signed process warm P50=1247.24 us P95=10852.75 us P99=30946.34 us (n=1000)
+Observability signed process first call on later boots P50=3172850.02 us P95=7742041.93 us P99=7742041.93 us (n=19)
+Observability signed process first call on initial boot=5595606.39 us (n=1)
+Observability signed process first call after signed install and preflight P50=35549.73 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=23739.04 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 138.81s
+
+
+--------- bin-after-miss-a ---------
+install wall=8.763s cpu0+1 steal=59.15%
+boots wall=11.663s cpu0+1 steal=47.10%
+probes wall=43.450s cpu0+1 steal=60.36%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=8648404.28 us (n=1)
+Observability signed process: boot P95=31622.26 us, first call P95=235859.21 us (n=20), warm P95=25831.98 us (n=1000), max sampled Host + worker RSS before/after requests=13388/32676 KiB
+Observability signed process boot P50=15968.45 us P95=31622.26 us P99=50520.36 us (n=20)
+Observability signed process first call P50=97395.55 us P95=235859.21 us P99=251269.99 us (n=20)
+Observability signed process boot + first call P50=120921.32 us P95=267481.48 us P99=276530.86 us (n=20)
+Observability signed process warm P50=4211.62 us P95=25831.98 us P99=70505.60 us (n=1000)
+Observability signed process first call on later boots P50=98245.82 us P95=251269.99 us P99=251269.99 us (n=19)
+Observability signed process first call on initial boot=47393.19 us (n=1)
+Observability signed process first call after signed install and preflight P50=45163.61 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=50990.56 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.83s
+
+
+--------- before-miss-b ---------
+install wall=7.912s cpu0+1 steal=56.72%
+boots wall=112.187s cpu0+1 steal=67.72%
+probes wall=50.042s cpu0+1 steal=64.59%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=7775237.48 us (n=1)
+Observability signed process: boot P95=55932.47 us, first call P95=15232189.05 us (n=20), warm P95=11862.14 us (n=1000), max sampled Host + worker RSS before/after requests=13068/50228 KiB
+Observability signed process boot P50=13247.25 us P95=55932.47 us P99=103942.90 us (n=20)
+Observability signed process first call P50=3824512.99 us P95=15232189.05 us P99=22832753.35 us (n=20)
+Observability signed process boot + first call P50=3844825.41 us P95=15288121.53 us P99=22842752.33 us (n=20)
+Observability signed process warm P50=1267.82 us P95=11862.14 us P99=35811.68 us (n=1000)
+Observability signed process first call on later boots P50=4190546.15 us P95=22832753.35 us P99=22832753.35 us (n=19)
+Observability signed process first call on initial boot=2143437.81 us (n=1)
+Observability signed process first call after signed install and preflight P50=39683.72 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=33150.79 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 170.05s
+
+
+--------- bin-after-miss-b ---------
+install wall=10.478s cpu0+1 steal=65.75%
+boots wall=24.008s cpu0+1 steal=69.79%
+probes wall=32.253s cpu0+1 steal=49.62%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=10356908.36 us (n=1)
+Observability signed process: boot P95=136114.57 us, first call P95=858100.77 us (n=20), warm P95=80162.79 us (n=1000), max sampled Host + worker RSS before/after requests=13368/33372 KiB
+Observability signed process boot P50=12253.83 us P95=136114.57 us P99=409383.22 us (n=20)
+Observability signed process first call P50=64958.20 us P95=858100.77 us P99=1437510.48 us (n=20)
+Observability signed process boot + first call P50=80494.83 us P95=994215.34 us P99=1846893.70 us (n=20)
+Observability signed process warm P50=4456.55 us P95=80162.79 us P99=276231.62 us (n=1000)
+Observability signed process first call on later boots P50=68115.12 us P95=1437510.48 us P99=1437510.48 us (n=19)
+Observability signed process first call on initial boot=57611.21 us (n=1)
+Observability signed process first call after signed install and preflight P50=41987.31 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=53479.07 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 66.68s
+
+
+--------- before-cached-a ---------
+install wall=11.662s cpu0+1 steal=66.29%
+boots wall=7.843s cpu0+1 steal=47.14%
+probes wall=22.438s cpu0+1 steal=58.97%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=11615452.76 us (n=1)
+Observability signed process: boot P95=69028.07 us, first call P95=212878.61 us (n=20), warm P95=18006.99 us (n=1000), max sampled Host + worker RSS before/after requests=13208/24352 KiB
+Observability signed process boot P50=17816.82 us P95=69028.07 us P99=135737.51 us (n=20)
+Observability signed process first call P50=67512.00 us P95=212878.61 us P99=286293.46 us (n=20)
+Observability signed process boot + first call P50=83847.15 us P95=294231.00 us P99=298728.62 us (n=20)
+Observability signed process warm P50=2071.26 us P95=18006.99 us P99=42684.22 us (n=1000)
+Observability signed process first call on later boots P50=76575.05 us P95=286293.46 us P99=286293.46 us (n=19)
+Observability signed process first call on initial boot=38085.59 us (n=1)
+Observability signed process first call after signed install and preflight P50=55269.08 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=33301.25 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.90s
+
+
+--------- bin-after-cached-a ---------
+install wall=8.961s cpu0+1 steal=58.00%
+boots wall=7.247s cpu0+1 steal=52.43%
+probes wall=30.467s cpu0+1 steal=63.98%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=8798522.72 us (n=1)
+Observability signed process: boot P95=27174.72 us, first call P95=133016.15 us (n=20), warm P95=14185.86 us (n=1000), max sampled Host + worker RSS before/after requests=13380/26968 KiB
+Observability signed process boot P50=16038.14 us P95=27174.72 us P99=30189.20 us (n=20)
+Observability signed process first call P50=51807.49 us P95=133016.15 us P99=1048253.56 us (n=20)
+Observability signed process boot + first call P50=67437.49 us P95=158525.60 us P99=1064642.35 us (n=20)
+Observability signed process warm P50=2000.03 us P95=14185.86 us P99=31227.52 us (n=1000)
+Observability signed process first call on later boots P50=52213.10 us P95=1048253.56 us P99=1048253.56 us (n=19)
+Observability signed process first call on initial boot=48224.68 us (n=1)
+Observability signed process first call after signed install and preflight P50=74551.43 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=110859.79 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.56s
+
+
+--------- before-cached-b ---------
+install wall=3.819s cpu0+1 steal=28.14%
+boots wall=5.632s cpu0+1 steal=44.05%
+probes wall=26.376s cpu0+1 steal=62.51%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=3690385.92 us (n=1)
+Observability signed process: boot P95=23877.90 us, first call P95=107238.16 us (n=20), warm P95=12063.31 us (n=1000), max sampled Host + worker RSS before/after requests=13444/24612 KiB
+Observability signed process boot P50=12179.74 us P95=23877.90 us P99=44159.64 us (n=20)
+Observability signed process first call P50=44274.96 us P95=107238.16 us P99=122826.64 us (n=20)
+Observability signed process boot + first call P50=56394.85 us P95=118258.42 us P99=166986.28 us (n=20)
+Observability signed process warm P50=1775.93 us P95=12063.31 us P99=27557.99 us (n=1000)
+Observability signed process first call on later boots P50=56346.92 us P95=122826.64 us P99=122826.64 us (n=19)
+Observability signed process first call on initial boot=25023.15 us (n=1)
+Observability signed process first call after signed install and preflight P50=23579.81 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=26909.61 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.79s
+
+
+--------- bin-after-cached-b ---------
+install wall=3.644s cpu0+1 steal=24.32%
+boots wall=2.539s cpu0+1 steal=28.26%
+probes wall=13.078s cpu0+1 steal=37.82%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=3611879.81 us (n=1)
+Observability signed process: boot P95=20448.85 us, first call P95=65905.27 us (n=20), warm P95=3774.39 us (n=1000), max sampled Host + worker RSS before/after requests=13048/26344 KiB
+Observability signed process boot P50=9787.48 us P95=20448.85 us P99=22717.99 us (n=20)
+Observability signed process first call P50=29752.53 us P95=65905.27 us P99=122336.55 us (n=20)
+Observability signed process boot + first call P50=41184.43 us P95=80634.39 us P99=145054.54 us (n=20)
+Observability signed process warm P50=938.72 us P95=3774.39 us P99=9065.98 us (n=1000)
+Observability signed process first call on later boots P50=29752.53 us P95=122336.55 us P99=122336.55 us (n=19)
+Observability signed process first call on initial boot=49954.22 us (n=1)
+Observability signed process first call after signed install and preflight P50=31316.50 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=26719.29 us (n=5, fresh worker, mount cache retained if available)
+ok
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.20s
+
+
+--------- signed-miss ---------
+
+running 5 tests
+test compiled_modules_require_a_portable_schema_and_a_relative_binary_path ... ok
+test observability_guest_routes_use_the_host_caller_and_live_grants ... ok
+test process::dropped_http_requests_cancel_callbacks_and_worker_crashes_are_rate_limited ... ok
+test process::recorded_process_lifecycle_and_concurrent_cold_start ... ok
+test upgrade_between_summary_and_audit_cannot_mix_sources ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 64.11s
+
+
+--------- signed-hit ---------
+
+running 5 tests
+test compiled_modules_require_a_portable_schema_and_a_relative_binary_path ... ok
+test observability_guest_routes_use_the_host_caller_and_live_grants ... ok
+test process::dropped_http_requests_cancel_callbacks_and_worker_crashes_are_rate_limited ... ok
+test process::recorded_process_lifecycle_and_concurrent_cold_start ... ok
+test upgrade_between_summary_and_audit_cannot_mix_sources ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 64.46s
+
+
+-------- interrupted before-miss-b attempt, excluded, complete rerun above --------
+install wall=7.117s cpu0+1 steal=51.47%
+boots wall=97.310s cpu0+1 steal=71.20%
+
+running 2 tests
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=6932816.33 us (n=1)
+
+thread 'compare_observability_workers' panicked at tests/bench/tests/plugin_process.rs:112:5:
+assertion `left == right` failed
+  left: 503
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test nearest_rank_keeps_the_twentieth_boot_distinct_from_p95 ... ok
+
+failures:
+
+failures:
+    compare_observability_workers
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 104.17s
+
+
+-------- paired Release child diagnostics / Python callback, no signed installation --------
+round 1 before first incl. ready ms 7376.731 observed code cache at ms 7382.073
+round 1 bin-after first incl. ready ms 92.414 observed code cache at ms 5724.543
+steady CPU0+1 steal 34.4 %
+before n 2000 P50 P95 P99 ms: 1.411 6.329 11.593
+bin-after n 2000 P50 P95 P99 ms: 1.336 6.349 13.48
+round 2 bin-after first incl. ready ms 62.176 observed code cache at ms 4859.044
+round 2 before first incl. ready ms 2536.076 observed code cache at ms 2536.348
+steady CPU0+1 steal 41.58 %
+before n 2000 P50 P95 P99 ms: 1.765 9.55 22.749
+bin-after n 2000 P50 P95 P99 ms: 1.846 10.016 21.602
+
+Direct test of a nonempty directory without compiled code. Init and first HTTP call with event callback. No signed installation or Host.
+wall ms 118.973 143.597 136.149 144.752 220.598 150.468 344.992 183.151 316.81 197.468
+nonempty-miss n 10 P50 P95 P99 ms: 150.468 344.992 344.992
+
+-------- earlier development checks (not benchmark samples) --------
+Before and intermediate builds each timed out in a separate installation validation. An intermediate signed test rolled back on a preflight startup timeout, then passed on rerun.

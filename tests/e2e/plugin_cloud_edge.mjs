@@ -11,6 +11,7 @@ import {pgFixture} from './lib/plan_pg.mjs';
 import {startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
 import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
+import {connectRawWs} from './lib/ws_client.mjs';
 
 const edge='/api/v1/p/agistack.cloud-edge';
 const agent='/api/v1/p/agistack.agent-runtime';
@@ -120,6 +121,34 @@ async function verify(t,storage) {
   const chats=model=>model.requests.filter(r=>r.method==='POST');
   assert.equal(chats(cloudModel).length,1);
   assert.equal(chats(localModel).length,3);
+
+  // Another Desktop is online and the hub can run turns too. Neither may
+  // receive a request for a tunnel which only supports receipt lookups.
+  const limited={mode:'device',device_id:'receipts-only'};
+  const {ticket}=await cloud.issueWsTicket(auth);
+  const socket=await connectRawWs(cloud.wsUrl+edge+'/ws/device-tunnel?ticket='+encodeURIComponent(ticket));
+  try {
+    socket.sendJson({
+      type:'device_hello',device_id:limited.device_id,device_name:'Receipt reader',
+      kind:'headless',platform:process.platform,arch:process.arch,app_version:'test',
+      capabilities:['task_receipts_v1'],workspaces:[],
+    });
+    await socket.waitForJson(f=>f.type==='hello_ack');
+    const {session_id}=await cloud.createSession({title:'Explicit execution target'},auth);
+    const path='/sessions/'+session_id+'/target';
+    await web('PUT',path,limited);
+    const rejected=await cloud.json('POST',agent+'/sessions/'+session_id+'/messages',{
+      auth,json:{operation_id:'missing-agent',message:'Run only on the specified device'},
+    });
+    assert.equal(rejected.failure?.code,'REMOTE_OUTCOME_UNCONFIRMED');
+    assert.deepEqual((await web('GET',path)).target,limited);
+    assert.equal((await web('GET','/tasks')).tasks.length,3);
+    assert.ok(!socket.jsonFrames.some(f=>f.type==='task_dispatch'));
+    assert.equal(chats(cloudModel).length,1);
+    assert.equal(chats(localModel).length,3);
+  } finally {
+    await socket.close();
+  }
 
   // Hold the stream open until we see an actual cancellation. A stop request
   // by itself is not an acknowledgement from the execution host.

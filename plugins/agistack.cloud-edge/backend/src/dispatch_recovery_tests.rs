@@ -27,6 +27,15 @@ async fn tunnel(
     p: &PrincipalContext,
     device: &str,
 ) -> (ChannelWsSink, ChannelWsStream) {
+    tunnel_with_capabilities(kernel, p, device, &["local_agent", "task_receipts_v1"]).await
+}
+
+async fn tunnel_with_capabilities(
+    kernel: &HostKernel,
+    p: &PrincipalContext,
+    device: &str,
+    capabilities: &[&str],
+) -> (ChannelWsSink, ChannelWsStream) {
     let route = kernel.ws_routes().match_ws(ID, "/device-tunnel").unwrap();
     let ((mut tx, mut rx), (sink, stream)) = ws_channel_pair(16);
     tokio::spawn((route.handler)(PluginWsSession {
@@ -40,13 +49,88 @@ async fn tunnel(
     }));
     tx.send_frame(WsFrame::Text(json!({
         "type":"device_hello","device_id":device,"device_name":device,"kind":"desktop",
-        "platform":"linux","arch":"x86_64","app_version":"test","capabilities":["local_agent","task_receipts_v1"],"workspaces":[]
+        "platform":"linux","arch":"x86_64","app_version":"test","capabilities":capabilities,"workspaces":[]
     }).to_string())).await.unwrap();
     let ack = timeout(Duration::from_secs(3), rx.next_frame())
         .await
         .unwrap();
     assert!(matches!(ack, Some(WsFrame::Text(s)) if s.contains("hello_ack")));
     (tx, rx)
+}
+
+#[tokio::test]
+async fn missing_agent_or_tunnel_never_changes_the_selected_session_target() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let host = boot(Arc::new(store.journal())).await;
+    let owner = user_principal("tenant", "alice");
+    let (_other, mut other_rx) = tunnel(&host, &owner, "other").await;
+    let path = "/sessions/work/target";
+    let route = host.routes().match_route(ID, "PUT", path).unwrap();
+    let target = json!({"mode":"device","device_id":"selected"});
+    let mut req = http_req("PUT", path, target.clone(), owner.clone());
+    req.path_params = route.path_params;
+    assert_eq!((route.handler)(req).await.status, 200);
+    let event = |topic| {
+        agistack_runtime::EventEnvelope::new(
+            topic,
+            "agistack.agent-runtime",
+            &owner,
+            json!({"session_id":"work","operation_id":"original","message":"only on selected"}),
+        )
+    };
+    let dispatch = || {
+        host.events()
+            .request_bail(event(TOPIC_AGENT_EXECUTION_DISPATCH))
+    };
+    let offline = dispatch().await.unwrap_err();
+    assert!(offline.to_string().contains("offline"));
+
+    let (_selected, mut selected_rx) =
+        tunnel_with_capabilities(&host, &owner, "selected", &["task_receipts_v1"]).await;
+    let missing = dispatch().await.unwrap_err();
+    assert!(missing.to_string().contains("local_agent"));
+    let manual = json!({"device_id":"selected","prompt":"manual dispatch"});
+    assert_ne!(request(&host, &owner, "/tasks", manual).await.0, 200);
+    assert_eq!(
+        request(&host, &owner, "/tasks", Value::Null).await.1["tasks"],
+        json!([])
+    );
+    assert_eq!(
+        request(&host, &owner, path, Value::Null).await.1["target"],
+        target
+    );
+    assert!(
+        timeout(Duration::from_millis(100), selected_rx.next_frame())
+            .await
+            .is_err()
+    );
+    assert!(timeout(Duration::from_millis(100), other_rx.next_frame())
+        .await
+        .is_err());
+
+    // A fresh request may run only after the selected device advertises the agent.
+    let (_ready, mut ready_rx) = tunnel(&host, &owner, "selected").await;
+    let response = dispatch().await.unwrap().unwrap();
+    let task_id = response["task"]["task_id"].as_str().unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(1), ready_rx.next_frame()).await,
+        Ok(Some(WsFrame::Text(text))) if text.contains(task_id) && text.contains("task_dispatch")
+    ));
+    let (_replacement, mut rx) = tunnel_with_capabilities(&host, &owner, "selected", &[]).await;
+    assert_eq!(
+        dispatch().await.unwrap().unwrap()["task"]["task_id"],
+        task_id
+    );
+    let mut cancel = event(TOPIC_AGENT_EXECUTION_CONTROL);
+    cancel.payload = json!({"session_id":"work","action":"cancel"});
+    let result = host.events().request_bail(cancel).await.unwrap().unwrap();
+    assert_eq!(result["stop_requested"], true);
+    assert_eq!(result["cancelled"], false);
+    assert!(matches!(
+        timeout(Duration::from_secs(1), rx.next_frame()).await,
+        Ok(Some(WsFrame::Text(text))) if text.contains(task_id) && text.contains("task_cancel")
+    ));
+    host.dispose().await;
 }
 
 async fn request(
@@ -214,10 +298,21 @@ async fn one_tunnel_dispatch_across_hosts_and_lost_ack() {
     check(Arc::new(store.journal())).await;
 }
 
-struct FailDispatchUpdate(agistack_storage_sqlite::SqliteStore);
+#[derive(Default)]
+struct DispatchPause {
+    reserved: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+enum Interruption {
+    FailDispatchUpdate,
+    PauseAfterReservation(Arc<DispatchPause>),
+}
+
+struct DispatchJournal(agistack_storage_sqlite::SqliteStore, Interruption);
 
 #[async_trait]
-impl ScopedJournalPort for FailDispatchUpdate {
+impl ScopedJournalPort for DispatchJournal {
     async fn load(&self, scope: JournalScope) -> RuntimeResult<Option<(i64, String)>> {
         self.0.journal().load(scope).await
     }
@@ -236,20 +331,64 @@ impl ScopedJournalPort for FailDispatchUpdate {
         scope: JournalScope,
         batch: JournalBatch,
     ) -> RuntimeResult<bool> {
-        if batch.append.iter().any(|entry| {
-            let body: Value = serde_json::from_str(&entry.body).unwrap();
-            body["task"]["status"] == "dispatched"
-        }) {
+        let has_status = |status: &str| {
+            batch.append.iter().any(|entry| {
+                let body: Value = serde_json::from_str(&entry.body).unwrap();
+                body["task"]["status"] == status
+            })
+        };
+        if matches!(self.1, Interruption::FailDispatchUpdate) && has_status("dispatched") {
             return Err(RuntimeError::Other("injected post-enqueue failure".into()));
         }
-        self.0.journal().compare_and_append(scope, batch).await
+        let reserved = has_status("queued");
+        let saved = self.0.journal().compare_and_append(scope, batch).await?;
+        if saved && reserved {
+            if let Interruption::PauseAfterReservation(pause) = &self.1 {
+                pause.reserved.notify_one();
+                pause.resume.notified().await;
+            }
+        }
+        Ok(saved)
     }
+}
+
+#[tokio::test]
+async fn new_tunnel_cannot_inherit_a_pending_dispatch_before_enqueue() {
+    let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+    let pause = Arc::new(DispatchPause::default());
+    let hook = Interruption::PauseAfterReservation(pause.clone());
+    let host = boot(Arc::new(DispatchJournal(store, hook))).await;
+    let owner = user_principal("tenant", "alice");
+    let (_old, _old_rx) = tunnel(&host, &owner, "mac").await;
+    let body = json!({"device_id":"mac","idempotency_key":"reserved","prompt":"once"});
+    let replace = async {
+        timeout(Duration::from_secs(3), pause.reserved.notified())
+            .await
+            .unwrap();
+        let replacement = tunnel_with_capabilities(&host, &owner, "mac", &["local_agent"]).await;
+        pause.resume.notify_one();
+        replacement
+    };
+    let ((status, result), (_tx, mut rx)) =
+        tokio::join!(request(&host, &owner, "/tasks", body.clone()), replace);
+    assert_eq!(status, 200);
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["error"], "DEVICE_NOT_ENQUEUED");
+    assert_eq!(request(&host, &owner, "/tasks", body).await.1, result);
+    assert!(timeout(Duration::from_millis(100), rx.next_frame())
+        .await
+        .is_err());
+    host.dispose().await;
 }
 
 #[tokio::test]
 async fn post_enqueue_journal_failure_preserves_the_original_query_binding() {
     let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
-    let host = boot(Arc::new(FailDispatchUpdate(store))).await;
+    let host = boot(Arc::new(DispatchJournal(
+        store,
+        Interruption::FailDispatchUpdate,
+    )))
+    .await;
     let owner = user_principal("tenant", "alice");
     let (mut tx, mut rx) = tunnel(&host, &owner, "mac").await;
     let path = "/sessions/work/target";

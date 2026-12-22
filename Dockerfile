@@ -19,6 +19,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY apps/host apps/host
+COPY apps/plugin-host apps/plugin-host
 COPY apps/execd apps/execd
 COPY apps/browser-mcp apps/browser-mcp
 COPY apps/cua-mcp apps/cua-mcp
@@ -28,7 +29,7 @@ COPY tests tests
 COPY plugins plugins
 COPY schemas schemas
 COPY profiles profiles
-RUN cargo build --locked --release -p agistack-host -p agistack-execd
+RUN cargo build --locked --release -p agistack-host -p agistack-plugin-host -p agistack-execd
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates bubblewrap git curl \
@@ -36,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd -m -u 10001 agistack
 WORKDIR /srv/agistack
 COPY --from=rust-builder /app/target/release/agistack-host /usr/local/bin/agistack-host
+COPY --from=rust-builder /app/target/release/agistack-plugin-host /usr/local/bin/agistack-plugin-host
 COPY --from=rust-builder /app/target/release/agistack-execd /usr/local/bin/agistack-execd
 COPY --from=web-builder /app/apps/web/dist /srv/agistack/web-dist
 RUN chown -R agistack:agistack /srv/agistack

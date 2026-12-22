@@ -89,13 +89,31 @@ test('production UI loads all signed packages from their authorized graphs and f
     const bar = page.getByTestId('right-sidebar-host');
     if (!await bar.isVisible()) await page.getByTestId('toggle-rightbar-btn').click();
     await bar.getByTestId('rightbar-add-btn').waitFor();
-    const binding = id => [...leases.values()].find(lease => lease.plugin_id === id && modules.has(lease.entry));
+    const lazy = new Map([
+      ['agistack.observability', 'observability'],
+      ['agistack.memory-graph', 'memory'],
+      [cua, 'computer-use'],
+    ]);
+    const navigate = async fullViewId => {
+      const nav = page.getByTestId('nav-view-' + fullViewId);
+      const more = page.locator('.more-views-toggle[aria-expanded=false]');
+      if (!await nav.count() && await more.count()) await more.click();
+      await nav.click();
+    };
+    const binding = id => [...leases.values()].find(lease => lease.plugin_id === id && modules.has(lease.entry)
+      && (!lazy.has(id) || lease.scope.startsWith('page-')));
+    const providers = leased.filter(id => !lazy.has(id));
     try {
-      await waitUntil(() => leased.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
+      await waitUntil(() => providers.every(binding), { label: 'signed UI providers', timeoutMs: 20000 });
     } catch {
-      assert.fail('Missing signed UI modules: ' + leased.filter(id => !binding(id)).join(', '));
+      assert.fail('Missing signed UI modules: ' + providers.filter(id => !binding(id)).join(', '));
     }
-    for (const id of leased) {
+    for (const id of [...providers, ...lazy.keys()]) {
+      if (lazy.has(id)) {
+        assert.equal(binding(id), undefined, id + ' opened before navigation');
+        await navigate(id + ':' + lazy.get(id));
+        await waitUntil(() => binding(id), { label: 'signed page ' + id, timeoutMs: 20000 });
+      }
       const lease = binding(id);
       const row = lease.graph.plugins.find(item => item.plugin_id === id);
       assert.ok(row.version, id);
@@ -113,13 +131,6 @@ test('production UI loads all signed packages from their authorized graphs and f
     assert.ok(calls.has([agent, active.lease_id, active.generation].join(':')));
     // The CUA page acquires an independent lease. Only read its status.
     // No system permissions are requested and no desktop inputs are sent.
-    const navigate = async fullViewId => {
-      const nav = page.getByTestId('nav-view-' + fullViewId);
-      const more = page.locator('.more-views-toggle[aria-expanded=false]');
-      if (!await nav.count() && await more.count()) await more.click();
-      await nav.click();
-    };
-    await navigate(cua + ':computer-use');
     await page.getByTestId('cua-settings-panel').waitFor();
     const computerUse = binding(cua);
     await waitUntil(() => calls.has([cua, computerUse.lease_id, computerUse.generation].join(':')),

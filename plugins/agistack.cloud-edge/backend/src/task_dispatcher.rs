@@ -233,6 +233,7 @@ impl TaskDispatcher {
 
         // Only the CAS winner may enqueue. An intent left by a crash, even
         // between commit and send, is not evidence that the device did nothing.
+        let mut connection = None;
         let (saved, won) = self
             .update(principal, journal, &task_id, |prior| {
                 if let Some(previous) = prior {
@@ -243,8 +244,13 @@ impl TaskDispatcher {
                     }
                     return Ok(None);
                 }
-                if !self.devices.has_tunnel(principal, &req.device_id, None) {
-                    return Err(RuntimeError::Other("target device offline".into()));
+                // Existing receipts remain readable offline. A new intent must
+                // keep its selected tunnel across journal retries and enqueue.
+                if connection.is_none() {
+                    connection = Some(
+                        self.devices
+                            .dispatch_connection(principal, &req.device_id)?,
+                    );
                 }
                 Ok(Some(intent.clone()))
             })
@@ -252,6 +258,7 @@ impl TaskDispatcher {
         if !won {
             return Ok(saved);
         }
+        let connection = connection.ok_or_else(missing)?;
         journal.check(&principal.tenant_id, &principal.user_id)?;
         // Only a synchronous refusal by the local channel proves no work
         // reached the device. An accepted frame remains open until its
@@ -261,7 +268,7 @@ impl TaskDispatcher {
             .send_to_device(
                 principal,
                 &req.device_id,
-                None,
+                Some(&connection),
                 DeviceTunnelFrame::TaskDispatch {
                     task_id: task_id.clone(),
                     idempotency_key,
@@ -306,7 +313,7 @@ impl TaskDispatcher {
         p: &PrincipalContext,
         journal: &ScopedJournal,
         id: &str,
-        next: impl Fn(Option<&Receipt>) -> RuntimeResult<Option<Receipt>>,
+        mut next: impl FnMut(Option<&Receipt>) -> RuntimeResult<Option<Receipt>>,
     ) -> RuntimeResult<(DispatchedTaskDto, bool)> {
         for _ in 0..16 {
             let (rev, body) = journal

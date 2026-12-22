@@ -32,7 +32,7 @@ export interface HostCanvasRendererProps {
   onConfigure?: (plugin: InstalledPluginDto) => void;
   principal: PrincipalDto | null;
   hostContext: HostViewContext;
-  makeSdk: (pluginId: string) => PluginUiSdk;
+  makeSdk: (pluginId: string, fullViewId?: string) => PluginUiSdk;
   onNavigateView: (viewId: string) => void;
   onNotify: (msg: string) => void;
   onRefreshAssembly: () => Promise<void>;
@@ -48,7 +48,8 @@ export function HostCanvasRenderer({
   onRefreshAssembly,
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
-  const lease = usePackageBindings().pages?.get(activePluginView?.plugin_id ?? '');
+  const { pages, viewPages } = usePackageBindings();
+  const lease = viewPages?.get(activeViewId) ?? pages?.get(activePluginView?.plugin_id ?? '');
 
   const loadingFallback = (
     <div className="workspace-body">
@@ -90,7 +91,7 @@ export function HostCanvasRenderer({
     );
   }
 
-  const sdk = makeSdk(activePluginView.plugin_id);
+  const sdk = makeSdk(activePluginView.plugin_id, activeViewId);
 
   const content = (() => {
     if (activePluginView.view.renderer === 'sandbox_iframe' && activePluginView.asset_url) {

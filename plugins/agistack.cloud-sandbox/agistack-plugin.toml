@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cloud-sandbox"
 name = "Cloud Sandbox Infrastructure"
-version = "0.2.3"
+version = "0.2.4"
 description = "Pluggable per-session isolated cloud sandbox infrastructure (CubeSandbox MicroVM / E2B, Docker, and extensible providers) with live switching."
 category = "sandbox"
 keywords = ["sandbox", "cubesandbox", "microvm", "e2b", "docker", "cloud"]

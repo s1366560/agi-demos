@@ -126,6 +126,29 @@ describe('PluginUiSdk & ClientPluginRegistry', () => {
     expect(() => sdk.routes.url('/file')).toThrow();
   });
 
+  it('keeps distinct canvas and overlay leases for different views from one package', () => {
+    const id = 'ext.reports';
+    const first = {
+      plugin_id: id, generation: 'first', lease_id: crypto.randomUUID(),
+      graph: { plugins: [{ plugin_id: id, rev: 'a'.repeat(64) }] },
+    } as UiLeaseDto;
+    const second = { ...first, lease_id: crypto.randomUUID() };
+    const hook = renderHook((open: boolean) => {
+      const pages = new Map([[id, first]]);
+      const views = new Map([[id + ':main', first]]);
+      if (open) views.set(id + ':more', second);
+      return useHostPluginSdk([id], null, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, undefined,
+        pages, undefined, undefined, views);
+    }, { initialProps: true });
+    const main = hook.result.current(id, id + ':main');
+    const more = hook.result.current(id, id + ':more');
+    expect(main.execution?.id).toBe(first.lease_id);
+    expect(more.execution?.id).toBe(second.lease_id);
+    hook.rerender(false);
+    expect(hook.result.current(id, id + ':main')).toBe(main);
+    expect(() => more.routes.url('/summary')).toThrow();
+  });
+
   it('retains the signed execution for assets, fetch and events even when the caller supplies conflicting headers', async () => {
     const lease = {
       plugin_id:'demo', generation:'first', lease_id:'bfbaae63-6600-45a1-bbed-676728e9637b',

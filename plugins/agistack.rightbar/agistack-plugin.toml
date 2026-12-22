@@ -1,7 +1,7 @@
-schema_version = "2.1"
+schema_version = "2.2"
 id = "agistack.rightbar"
 name = "Workspace panels"
-version = "0.3.3"
+version = "0.3.4"
 description = "Move plugin tabs between the sidebar, bottom panel and floating windows while keeping session layouts separate."
 category = "developer-tools"
 keywords = ["sidebar", "tabs", "panels", "workspace"]
@@ -14,6 +14,8 @@ platforms = ["*"]
 [runtime]
 parallel = true
 kind = "wasm_module"
+execution = "process"
+activation = "on_request"
 entry = "backend/plugin.wasm"
 
 [permissions]

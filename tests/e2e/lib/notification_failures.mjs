@@ -48,6 +48,13 @@ export async function exercisePlugins(page, openChat, screenshots) {
   await page.route(leases, intercept);
   try {
     await openChat();
+    // Visit optional pages before testing their background retry controls.
+    // Provider failures are already visible on the first chat screen.
+    for (const view of ['agistack.memory-graph:memory', 'agistack.cua:computer-use']) {
+      await page.getByTestId('nav-view-' + view).click();
+      await page.locator('.host-view-unavailable [role=alert]').waitFor();
+    }
+    await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
     await waitUntil(() => intercepted.size === optional.size, { label: 'five optional UI leases' });
     await bell.locator('.host-bell-dot').waitFor();
     assert.match(await bell.ariaSnapshot(), /items need attention|有待处理事项/);

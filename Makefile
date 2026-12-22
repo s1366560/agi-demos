@@ -1,8 +1,12 @@
 .PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
+# The Host resolves the worker alongside its own executable, including CLI checks.
+HOST_PACKAGES := -p agistack-host -p agistack-plugin-host
+MCP_PACKAGES := -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+
 help:
 	@echo "AGI Stack Unified Rust Workspace"
-	@echo "  make build        - Build agistack-host, agistack-execd, and apps/web"
+	@echo "  make build        - Build the Host, plugin worker, sidecars, web and desktop apps"
 	@echo "  make dev          - Start agistack-host --profile cloud on :8000"
 	@echo "  make dev-web      - Start Vite dev server on :3000 (proxying :8000)"
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
@@ -41,16 +45,16 @@ init:
 	pnpm install
 
 build: check-workspace
-	cargo build -p agistack-host -p agistack-execd -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build $(HOST_PACKAGES) -p agistack-execd $(MCP_PACKAGES)
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 
 dev:
 ifeq ($(LOCAL_MARKET),1)
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 	node scripts/dev-cloud.mjs --local-market $(DEV_HOST_ARGS)
 else
-	cargo build --locked -p agistack-host
+	cargo build --locked $(HOST_PACKAGES)
 	node scripts/dev-cloud.mjs $(DEV_HOST_ARGS)
 endif
 
@@ -62,8 +66,10 @@ dev-desktop: cua-helper
 dev-desktop: export AGISTACK_CUA_HELPER_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-cua-helper)
 endif
 
+# Prefer the pair built below over an older release in Electron's search path.
+dev-desktop: export AGISTACK_HOST_BIN ?= $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-host$(if $(filter Windows_NT,$(OS)),.exe))
 dev-desktop:
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 	pnpm --filter @agistack/web build
 ifeq ($(LOCAL_MARKET),1)
 	node scripts/plugin-local.mjs desktop $(DEV_DESKTOP_ARGS)
@@ -72,15 +78,15 @@ else
 endif
 
 plugin-local:
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 	node scripts/plugin-local.mjs publish
 
 plugin-seeds:
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 	node scripts/plugin-seeds.mjs
 
 headless:
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 	node scripts/headless.mjs
 
 export-ts:
@@ -109,7 +115,7 @@ test-web:
 
 .PHONY: plugin-test-host plugin-test-web
 plugin-test-host:
-	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+	cargo build --locked $(HOST_PACKAGES) $(MCP_PACKAGES)
 
 plugin-test-web:
 	pnpm --filter @agistack/web build
@@ -165,8 +171,8 @@ test-plugin-cloud-public: plugin-test-host
 test-plugin-standalone:
 	@set -eu; deps="$$(cargo tree --locked -p agistack-host --no-default-features -e normal --prefix none)"; \
 	if printf '%s\n' "$$deps" | grep -E '/plugins/[^/]+/backend\)'; then echo "Unexpected plugin backend in standalone Host"; exit 1; fi
-	@set -eu; trap 'cargo build --locked -p agistack-host' EXIT; \
-	cargo build --locked -p agistack-host --no-default-features; \
+	@set -eu; trap 'cargo build --locked $(HOST_PACKAGES)' EXIT; \
+	cargo build --locked $(HOST_PACKAGES) --no-default-features; \
 	AGISTACK_HOST_BIN="$${CARGO_TARGET_DIR:-target}/debug/agistack-host" node --test tests/e2e/plugin_standalone.mjs
 
 test-plugin-history: plugin-test-host plugin-test-web
@@ -187,11 +193,14 @@ test-quickjs:
 test: test-rust test-web test-quickjs
 
 wasm:
+	cargo build -p agistack-plugin-host
 	cargo build -p agistack-observability --features in-host
 	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi -p agistack-skill-core --target wasm32-unknown-unknown
 	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-rightbar -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
-	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
+	# Match the signed CLI payload for process activation. Keep the debug ABI test above.
+	cargo build --locked -p agistack-observability --release --target wasm32-unknown-unknown --no-default-features
+	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 	AGISTACK_TEST_RECORDS="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_deliverables.wasm" cargo test -p agistack-plugins --test parallel_records -- --ignored
 
 fmt:
@@ -205,8 +214,11 @@ lint:
 	$(MAKE) check-arch
 
 bench:
-	cargo build -p agistack-bench-guest --release --target wasm32-unknown-unknown --no-default-features
-	AGISTACK_BENCH_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_bench_guest.wasm" cargo test -p agistack-bench --release -- --include-ignored --nocapture
+	cargo build -p agistack-plugin-host --release
+	cargo build -p agistack-bench-guest -p agistack-observability --release --target wasm32-unknown-unknown --no-default-features
+	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_observability.wasm" \
+	AGISTACK_BENCH_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_bench_guest.wasm" \
+	cargo test -p agistack-bench --release -- --include-ignored --nocapture
 
 .PHONY: ci-web-bundle
 # Both CI entry points run the workspace typecheck before bundling.
@@ -237,7 +249,7 @@ test-cua-macos test-cua-vision test-cua-apps test-cua-deepseek: export AGISTACK_
 test-cua-macos test-cua-vision test-cua-apps test-cua-deepseek: export AGISTACK_HOST_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-host)
 test-cua-macos test-cua-apps: export AGISTACK_CUA_MCP_BIN := $(abspath $(or $(CARGO_TARGET_DIR),target)/debug/agistack-cua-mcp)
 test-cua-macos: cua-helper check-workspace
-	cargo build --locked -p agistack-cua-mcp -p agistack-host
+	cargo build --locked $(HOST_PACKAGES) -p agistack-cua-mcp
 	cargo test --locked -p agistack-adapters-cua -p agistack-cua-mcp -p agistack-cua-plugin -p agistack-cua-contracts -- --include-ignored
 	cargo test --locked -p agistack-host --test cua_tool_effects
 	pnpm --filter @agistack/cua-ui test
@@ -247,7 +259,7 @@ test-cua-macos: cua-helper check-workspace
 
 test-cua-vision: cua-helper check-workspace
 	@test -n "$$ARK_API_KEY" || { echo "Set ARK_API_KEY to enable billed vision calls"; exit 1; }
-	cargo build --locked -p agistack-host
+	cargo build --locked $(HOST_PACKAGES)
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 	AGISTACK_CUA_LIVE=1 node --test tests/e2e/cua/live.mjs
@@ -258,7 +270,7 @@ test-cua-apps: cua-helper check-workspace
 
 test-cua-deepseek: cua-helper check-workspace
 	@test -n "$$DEEPSEEK_API_KEY" || { echo "Set DEEPSEEK_API_KEY to enable billed vision calls"; exit 1; }
-	cargo build --locked -p agistack-host
+	cargo build --locked $(HOST_PACKAGES)
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 	AGISTACK_CUA_DEEPSEEK=1 node --test tests/e2e/cua/cross_app.mjs
