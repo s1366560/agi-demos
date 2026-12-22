@@ -280,7 +280,10 @@ pub(super) fn materialize(files: &Files, stage: &Path) -> Result<(), String> {
         if let Some(parent) = stage.parent() {
             fs::create_dir_all(parent).map_err(err)?;
         }
+        #[cfg(unix)]
         let mut directory = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let directory = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

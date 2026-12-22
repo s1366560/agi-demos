@@ -212,7 +212,7 @@ jobs:
     needs: [preflight, build-web]
     timeout-minutes: 45
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -322,6 +322,17 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --release -p agistack-host --target "$TARGET"
+
+      - name: Verify Windows ConPTY terminal and vault ACL semantics
+        if: matrix.platform == 'win32'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          AGISTACK_IPC_SECRET: harmless-conpty-scrub-sentinel
+        run: |
+          set -euo pipefail
+          cargo test --locked -p agistack-harness --target "$TARGET" terminal -- --nocapture
+          cargo test --locked -p agistack-vault-auth --target "$TARGET" -- --nocapture
 
       - name: Compile agistack-host for Windows (reproducible link)
         if: matrix.platform == 'win32'
