@@ -27,6 +27,7 @@ mod recovery;
 mod repository;
 mod review;
 mod roles;
+mod rooms;
 mod routines;
 mod sections;
 mod steering;
@@ -197,6 +198,10 @@ struct Account {
     sections: Vec<BotSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     private_archives: Vec<BotPrivateArchive>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_approvals: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_stagnation: BTreeMap<String, rooms::RoomStagnation>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -292,6 +297,14 @@ struct Job {
     seen_event_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_peer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    room_round_queue: Vec<String>,
+    #[serde(default)]
+    room_round_sequential: bool,
+    #[serde(default)]
+    room_unified_policy: bool,
+    #[serde(default)]
+    room_post_request: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -489,12 +502,14 @@ impl Account {
                 .find(|e| e.task_id == t.task_id)
                 .map(|e| e.message_id.clone())
         });
+        let room_mode = self.classify_room_mode(job, kind, from, to);
         self.events.push(BotEnvelope {
             version: VERSION.into(),
             message_id,
             kind,
             audience: Some(audience),
             visible: Some(visible),
+            room_mode,
             from: from.into(),
             to: to.into(),
             conversation_id: t.conversation_id.clone(),
@@ -525,7 +540,6 @@ impl Account {
             },
             seq: self.seq,
             created_at: t.updated_at,
-            ..Default::default()
         });
     }
     fn emit(&mut self, j: &mut Job, kind: BotKind, text: &str) {
@@ -678,6 +692,10 @@ impl Job {
             coordinator_inbox: vec![],
             seen_event_keys: vec![],
             pending_peer: None,
+            room_round_queue: vec![],
+            room_round_sequential: false,
+            room_unified_policy: false,
+            room_post_request: false,
         }
     }
 }

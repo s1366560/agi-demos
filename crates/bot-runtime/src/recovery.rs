@@ -56,6 +56,27 @@ impl Runtime {
                     }
                     return Ok(None);
                 }
+                if cmd.action == "resume_room" {
+                    let room_id = a.resume_room(&cmd)?;
+                    if let Some(id) = op {
+                        let receipt = BotReceipt {
+                            message_id: id.into(),
+                            request_id: room_id.clone(),
+                            task_id: room_id,
+                        };
+                        let seq = a.tick();
+                        a.additions.push(store::Entry {
+                            category: "receipt",
+                            seq,
+                            channel: String::new(),
+                            item: id.into(),
+                            body: serde_json::to_string(&(&digest, &receipt))
+                                .map_err(|_| "invalid receipt")?,
+                        });
+                        return Ok(Some(receipt));
+                    }
+                    return Ok(None);
+                }
                 if matches!(cmd.action.as_str(), "recheck_policy" | "approve") {
                     if let Some(job) = a
                         .jobs
@@ -243,7 +264,7 @@ impl Account {
                         }
                     }
                     check(
-                        j.grants_still_valid(a.active(&j.task.bot_id)?),
+                        a.grants_still_valid_for(&j, a.active(&j.task.bot_id)?),
                         "approval grant changed",
                     )?;
                     if j.task.blocked_tool.is_some() {
@@ -316,7 +337,7 @@ impl Account {
                     "Start a new request to confirm temporary workspace access",
                 )?;
                 check(
-                    j.workspace_matches(a.active(&j.task.bot_id)?) && a.valid(&j),
+                    a.workspace_matches_for(&j, a.active(&j.task.bot_id)?) && a.valid(&j),
                     "workspace or grant changed",
                 )?;
                 check(
@@ -334,6 +355,7 @@ impl Account {
                 next.approval_bindings = j.approval_bindings.clone();
                 next.workspace_scope = j.workspace_scope.clone();
                 next.workspace_pinned = j.workspace_pinned;
+                next.room_unified_policy = j.room_unified_policy;
                 next.task.workspace.clone_from(&j.task.workspace);
                 next.acp_selection = j.acp_selection.clone();
                 next.mentions = j.mentions.clone();

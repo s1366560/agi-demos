@@ -91,6 +91,7 @@ required = [
     "route:register:/capabilities",
     "route:register:/bots",
     "route:register:/rooms",
+    "route:register:/rooms/stop",
     "route:register:/messages",
     "route:register:/control",
     "route:register:/bootstrap",
@@ -347,6 +348,14 @@ path = "/rooms"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /rooms"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/stop"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/stop"
 
 [[routes]]
 response_mode = "unary"

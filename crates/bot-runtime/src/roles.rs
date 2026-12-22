@@ -586,9 +586,11 @@ impl Account {
         }
         updated.version += 1;
         let out = json!({"op": "update_group", "room_id": updated.id, "name": updated.name});
+        let new_members = updated.members.clone();
         self.rooms.insert(updated.id.clone(), updated);
         self.clean_sections();
         self.tick();
+        self.cancel_removed_room_members(&existing.id, &existing.members, &new_members);
         self.cancel_revoked();
         Ok(out)
     }

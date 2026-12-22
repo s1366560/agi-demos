@@ -215,7 +215,7 @@ impl Job {
                 if saved.arguments["action"] == "tool"
                     && !saved.arguments["tool"]
                         .as_str()
-                        .is_some_and(|name| self.permits_tool(live, name))
+                        .is_some_and(|name| account.permits_tool_for(self, live, name))
                 {
                     return Err("Grant revoked".into());
                 }

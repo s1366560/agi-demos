@@ -217,6 +217,7 @@ impl Account {
                     .unwrap_or_default(),
             );
         }
+        self.apply_room_policy(&mut job);
         job
     }
 }

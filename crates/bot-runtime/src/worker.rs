@@ -291,12 +291,16 @@ impl Account {
             .as_ref()
             .and_then(|id| self.jobs.get(id))
         {
-            if !self.targets(parent).contains(&j.task.target) {
+            if j.room_post_request {
+                if !self.valid_room_post_child(parent, j) {
+                    return false;
+                }
+            } else if !self.targets(parent).contains(&j.task.target) {
                 return false;
             }
         }
-        j.archived_grants(b)
-            && j.grants_still_valid(b)
+        j.archived_grants(self, b)
+            && self.grants_still_valid_for(j, b)
             && self.may_use_reviews(j, &j.context.historical_peers)
     }
     pub(super) fn complete(

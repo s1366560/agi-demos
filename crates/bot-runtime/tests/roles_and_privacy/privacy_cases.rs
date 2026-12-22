@@ -138,6 +138,7 @@ async fn private_bot_blocks_parent_child_workspace_overlap_and_gates_outbound_pe
                     workspace: Some(blocked_ws.into()),
                     ..Default::default()
                 },
+                false,
             )
             .await
             .unwrap_err();
@@ -475,6 +476,7 @@ async fn unresolved_relative_paths_workspace_once_live_private_toggle_and_observ
                 workspace: Some(".".into()),
                 ..Default::default()
             },
+            false,
         )
         .await
         .is_err());

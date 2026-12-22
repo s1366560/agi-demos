@@ -114,6 +114,10 @@ mod tests {
         assert!(reply[1]["parameters"]["properties"]
             .get("team_action")
             .is_some());
+        assert!(actions.contains(&json!("post_to_group")));
+        assert!(reply[1]["parameters"]["properties"]
+            .get("post_to_group")
+            .is_some());
         assert_eq!(reply[1], contract(false, false));
 
         for (observe, direct) in [(true, false), (false, true)] {
@@ -127,6 +131,7 @@ mod tests {
                 .as_array()
                 .unwrap();
             assert!(!other_actions.contains(&json!("team_action")));
+            assert!(!other_actions.contains(&json!("post_to_group")));
         }
     }
 }

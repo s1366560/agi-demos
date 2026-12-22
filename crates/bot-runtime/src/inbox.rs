@@ -175,49 +175,52 @@ impl Runtime {
                 auth: Value::Null,
             },
             r,
+            false,
         )
         .await
     }
-    pub async fn save_room(&self, caller: &Caller, mut r: BotRoom) -> Result<BotRoom> {
+    pub async fn save_room(
+        &self,
+        caller: &Caller,
+        r: BotRoom,
+        confirm_auto: bool,
+    ) -> Result<BotRoom> {
         let key = &caller.owner;
-        if let Some(ws) = r.workspace.as_deref() {
-            let trimmed = ws.trim();
-            r.workspace = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-        }
-        let room_ws = r.workspace.as_deref().unwrap_or_default();
-        if !room_ws.is_empty() {
-            let workspace = Path::new(room_ws);
-            check(
-                !room_ws.contains('\0')
-                    && workspace.components().all(|part| match part {
-                        Component::Normal(_) | Component::CurDir => true,
-                        Component::ParentDir => false,
-                        Component::RootDir | Component::Prefix(_) => {
-                            workspace.is_absolute() && workspace.parent().is_some()
-                        }
-                    }),
-                "invalid workspace",
-            )?;
-        }
-        let (candidate_canon, resolved_ws) = self
-            .resolve_account_workspaces(Some(caller), key, room_ws, false, r.archived, None)
-            .await?;
-        self.store
+        let prep = self.prepare_room_save(caller, r, confirm_auto).await?;
+        let saved = self
+            .store
             .update(key, |a| {
-                let mut r = r.clone();
-                if r.id.is_empty() {
+                let mut r = prep.room.clone();
+                let old = if r.id.is_empty() {
                     r.id = id();
-                    r.version = 0
+                    r.version = 0;
+                    None
                 } else {
-                    check(
-                        a.rooms
-                            .get(&r.id)
-                            .is_some_and(|old| old.version == r.version),
-                        "version conflict",
-                    )?
+                    let prev = a.rooms.get(&r.id).ok_or("unknown room")?.clone();
+                    check(prev.version == r.version, "version conflict")?;
+                    Some(prev)
+                };
+                if let Some(prev) = &old {
+                    if r.todos.is_none() {
+                        r.todos.clone_from(&prev.todos);
+                    }
+                    if r.board_tasks.is_none() {
+                        r.board_tasks.clone_from(&prev.board_tasks);
+                    }
+                    if r.goal.is_none() {
+                        r.goal.clone_from(&prev.goal);
+                    }
+                    if r.past_goals.is_none() {
+                        r.past_goals.clone_from(&prev.past_goals);
+                    }
+                    if r.idle_paused.is_none() {
+                        r.idle_paused = prev.idle_paused;
+                        r.idle_pause_reason.clone_from(&prev.idle_pause_reason);
+                    }
+                    if r.part_cutoffs.is_none() {
+                        r.part_cutoffs.clone_from(&prev.part_cutoffs);
+                    }
                 }
-                r.members.sort();
-                r.members.dedup();
                 check(
                     !r.name.trim().is_empty()
                         && r.members.contains(&r.host_id)
@@ -228,16 +231,27 @@ impl Runtime {
                     a.active(member)?;
                 }
                 a.validate_room_members_privacy(&r)?;
-                a.check_room_workspace_isolation(&r, &candidate_canon, &resolved_ws)?;
+                a.check_room_workspace_isolation(&r, &prep.candidate_canon, &prep.resolved_ws)?;
+                let old_members = old.map(|prev| prev.members).unwrap_or_default();
                 r.version += 1;
-                a.rooms.insert(r.id.clone(), r.clone());
+                let room_id = r.id.clone();
+                let new_members = r.members.clone();
+                if prep.clear_approvals {
+                    a.room_approvals.remove(&room_id);
+                } else if let Some(pins) = &prep.pinned_approvals {
+                    a.room_approvals.insert(room_id.clone(), pins.clone());
+                }
+                a.rooms.insert(room_id.clone(), r);
                 a.clean_sections();
-                let saved = a.rooms[&r.id].clone();
+                let saved = a.rooms[&room_id].clone();
                 a.tick();
+                a.cancel_removed_room_members(&room_id, &old_members, &new_members);
                 a.cancel_revoked();
                 Ok(saved)
             })
-            .await
+            .await?;
+        self.notify.notify_one();
+        Ok(saved)
     }
     pub async fn send(&self, c: &Caller, m: BotMessage) -> Result<BotReceipt> {
         check(
@@ -271,25 +285,40 @@ impl Runtime {
                     !target.is_empty() && format!("{kind}:{target}") == m.conversation_id,
                     "invalid conversation",
                 )?;
-                let (owner, members) = match kind.as_str() {
-                    "room" => {
-                        let r = a
-                            .rooms
-                            .get(target)
-                            .filter(|r| !r.archived)
-                            .ok_or("unknown room")?;
-                        (r.host_id.as_str(), r.members.clone())
-                    }
-                    "bot" => (target.as_str(), vec![]),
-                    _ => return Err("invalid conversation".into()),
-                };
+                let mentions = m.mentions.clone().unwrap_or_default();
+                if kind == "room" {
+                    check(m.remember.is_none(), "invalid private memory excerpt")?;
+                    check(m.acp_selection.is_none(), "ACP requires a private Bot")?;
+                    check(
+                        once.as_ref().map_err(Clone::clone)?.is_none(),
+                        "Select a folder for a new private request",
+                    )?;
+                    let r = a
+                        .rooms
+                        .get(target)
+                        .filter(|r| !r.archived)
+                        .ok_or("unknown room")?;
+                    let members = r.members.clone();
+                    check(
+                        mentions.iter().all(|id| {
+                            a.active(id).is_ok_and(|other| other.private != Some(true))
+                                && members.contains(id)
+                        }),
+                        "recipient not granted",
+                    )?;
+                    let receipt = a.enqueue_room_message(c, &m, target, &mentions)?;
+                    a.receipts
+                        .insert(m.message_id.clone(), (digest.clone(), receipt.clone()));
+                    return Ok(receipt);
+                }
+                check(kind == "bot", "invalid conversation")?;
+                let owner = target.as_str();
                 let mut config = a.active(owner)?.clone();
                 // A signed ACP file selection is scoped to the explicit
                 // endpoint preview. Never inflate it into an autonomous run.
                 if m.acp_selection.is_some() {
                     config.autonomous = Some(false);
                 }
-                let mentions = m.mentions.clone().unwrap_or_default();
                 // Replay accepted legacy messages above, but never mix a new
                 // private grant with a route to another task or participant.
                 check(
@@ -300,13 +329,9 @@ impl Runtime {
                     mentions.iter().all(|id| {
                         a.active(id)
                             .is_ok_and(|other| other.private != Some(true) || id == owner)
-                            && if kind == "room" {
-                                members.contains(id)
-                            } else {
-                                id != owner
-                                    && (config.autonomous == Some(true)
-                                        || config.targets.contains(&bot(id)))
-                            }
+                            && id != owner
+                            && (config.autonomous == Some(true)
+                                || config.targets.contains(&bot(id)))
                     }),
                     "recipient not granted",
                 )?;

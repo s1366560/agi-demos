@@ -232,7 +232,11 @@ pub(super) async fn handle(
             let confirm_auto = r.query.get("confirm_auto").is_some_and(|v| v == "true");
             json!(rt.save_definition(&c, r.json_body()?, confirm_auto).await?)
         }
-        "/rooms" => json!(rt.save_room(&c, r.json_body()?).await?),
+        "/rooms" => {
+            let confirm_auto = r.query.get("confirm_auto").is_some_and(|v| v == "true");
+            json!(rt.save_room(&c, r.json_body()?, confirm_auto).await?)
+        }
+        "/rooms/stop" => json!({"ok": true, "stopped": rt.stop_room(&c, r.json_body()?).await?}),
         "/bootstrap" => json!(rt.bootstrap_chief(&c).await?),
         "/sections" => json!(rt.mutate_section(key, r.json_body()?).await?),
         "/privacy/release" => {

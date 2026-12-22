@@ -46,6 +46,7 @@ impl PluginFactory for BotFactory {
                     | "route:register:/bootstrap"
                     | "route:register:/sections"
                     | "route:register:/privacy/release"
+                    | "route:register:/rooms/stop"
             )
         });
         old.events
@@ -57,7 +58,7 @@ impl PluginFactory for BotFactory {
         old.routes.retain(|route| {
             !matches!(
                 route.path.as_str(),
-                "/stream" | "/bootstrap" | "/sections" | "/privacy/release"
+                "/stream" | "/bootstrap" | "/sections" | "/privacy/release" | "/rooms/stop"
             )
         });
         Some(old)
@@ -482,7 +483,7 @@ impl ZeroPrivilegePlugin for BotFactory {
             if (path.starts_with("/acp/")
                 || matches!(
                     path,
-                    "/stream" | "/bootstrap" | "/sections" | "/privacy/release"
+                    "/stream" | "/bootstrap" | "/sections" | "/privacy/release" | "/rooms/stop"
                 ))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
@@ -540,7 +541,7 @@ mod tests {
     fn legacy_guest_contract_excludes_m1_routes_and_validates() {
         let factory = BotFactory::default();
         let current = PluginFactory::manifest(&factory);
-        for path in ["/bootstrap", "/sections", "/privacy/release"] {
+        for path in ["/bootstrap", "/sections", "/privacy/release", "/rooms/stop"] {
             assert!(
                 current.routes.iter().any(|r| r.path == path),
                 "current manifest must declare {path}"
@@ -560,7 +561,13 @@ mod tests {
             .expect("0.2.3 legacy guest contract");
         old.validate()
             .expect("legacy guest contract must validate cleanly");
-        for path in ["/stream", "/bootstrap", "/sections", "/privacy/release"] {
+        for path in [
+            "/stream",
+            "/bootstrap",
+            "/sections",
+            "/privacy/release",
+            "/rooms/stop",
+        ] {
             assert!(
                 !old.routes.iter().any(|r| r.path == path),
                 "0.2.3 legacy contract must exclude route {path}"

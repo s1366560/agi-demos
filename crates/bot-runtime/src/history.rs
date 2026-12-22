@@ -147,14 +147,21 @@ impl Window<'_> {
         }
         let j = self.job;
         let peer = &j.task.target;
+        let is_room = j.task.conversation_id.starts_with("room:");
+        let participants_match = if is_room {
+            (event.from == "user" || event.to == "user")
+                && j.context.origin.as_deref() != Some(event.message_id.as_str())
+        } else {
+            event.parent_task_id.is_none()
+                && event.root_task_id == event.task_id
+                && event.delegation_id.is_none()
+                && ((event.from == "user" && &event.to == peer)
+                    || (event.to == "user" && &event.from == peer))
+        };
         Ok((event.conversation_id == j.task.conversation_id
             && event.task_id != j.task.task_id
-            && event.parent_task_id.is_none()
-            && event.root_task_id == event.task_id
-            && event.delegation_id.is_none()
             && event.in_chat()
-            && ((event.from == "user" && &event.to == peer)
-                || (event.to == "user" && &event.from == peer))
+            && participants_match
             && !event.payload.text.is_empty()
             && (j.history_before != 0 || event.created_at <= j.task.created_at))
             .then_some(event))
@@ -201,7 +208,7 @@ impl Runtime {
             || j.task.routine_id.is_some()
             || j.task.target != bot(&j.config.id)
             || a.active(&j.config.id).is_err()
-            || !private(j) && room.is_none_or(|r| r.archived || r.host_id != j.config.id)
+            || !private(j) && room.is_none_or(|r| r.archived || !r.members.contains(&j.config.id))
         {
             return Ok(vec![]);
         }

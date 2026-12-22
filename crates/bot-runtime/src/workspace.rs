@@ -98,6 +98,7 @@ impl Candidate {
 impl Job {
     pub(super) fn choosing_workspace(&self) -> bool {
         self.autonomous()
+            && !self.room_unified_policy
             && self.workspace_scope.is_none()
             && self.config.workspace.is_empty()
             && !self.once_workspace

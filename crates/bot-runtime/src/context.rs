@@ -412,6 +412,8 @@ impl Account {
             "updates":updates,"history":required_history,"active_tasks":[],"targets":targets,"tools":tools,
             "review":j.phase==Phase::Review,"observe":observe,"routine":j.task.routine_id.is_some(),
             "output":"Call bot_decide exactly once."});
+        self.restrict_post_to_group(j, &mut ctx, &mut system, &mut tool, direct);
+        self.inject_room_context(j, &mut ctx, &mut system);
         if !recovery && !observe && !personal {
             restrict_collaboration(&mut tool, &targets, &tools, j.autonomous());
             if j.autonomous()

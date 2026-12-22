@@ -46,6 +46,13 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let team_op = (action == "team_action")
         .then(|| d["team_action"]["op"].as_str())
         .flatten();
+    let post_intent = (action == "post_to_group")
+        .then(|| {
+            d["post_to_group"]["intent"]
+                .as_str()
+                .or_else(|| d["intent"].as_str())
+        })
+        .flatten();
     json!({
         "action":action,"at":now(),"usage":used,
         "input_tokens":response["input_tokens"].as_u64(),
@@ -53,7 +60,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
         "checked":d["verified"].as_bool(),"announce":d["announce"].as_bool(),
         "verification_present":d["verification"].as_str().is_some_and(|s|!s.trim().is_empty()),
         "reminder_permission":d["reminder_permission"].as_str().filter(|s|matches!(*s,"conflict"|"allowed")),
-        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"observe":j.phase==Phase::Observe,
+        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"observe":j.phase==Phase::Observe,
     })
 }
 
@@ -281,6 +288,7 @@ impl Account {
                 return Err("duplicate assignment target".into());
             }
             let objective = j.assignment(item)?;
+            self.check_room_delegate_target(j, target)?;
             if !allowed.iter().any(|t| t == target) {
                 return Err("target not granted or cycle".into());
             }
@@ -397,11 +405,13 @@ impl Account {
             call["client_sandbox"] = json!(true);
         }
         let live = self.active(&j.task.bot_id)?;
-        if !j.permits_tool(live, name) {
+        if !self.permits_tool_for(j, live, name) {
             return Err("tool grant revoked".into());
         }
         let read = is_workspace_read(name);
-        let pinned = if j.autonomous() {
+        let pinned = if j.room_unified_policy && !name.starts_with("mcp__") {
+            self.room_tool_pinned(j, name, &tool["binding"])
+        } else if j.autonomous() {
             j.binding_matches(name, &tool["binding"])
         } else {
             self.approvals
@@ -417,11 +427,16 @@ impl Account {
         };
         let external = name.starts_with("mcp__") || name == "bash" && j.config.allow_network;
         let private_external = j.is_private() && external;
+        let live_preapproved = if j.room_unified_policy {
+            self.room_tool_auto_allowed(j, name)
+        } else {
+            j.autonomous() || live.preapproved.iter().any(|x| x == name)
+        };
         let allowed = read
             || !(j.tainted_for_tool() || external && j.context.guarded || private_external)
                 && pinned
                 && j.config.preapproved.iter().any(|x| x == name)
-                && (j.autonomous() || live.preapproved.iter().any(|x| x == name));
+                && live_preapproved;
         call["automatic"] = json!(allowed && !read);
         self.announce_step(j, d);
         if allowed {
@@ -495,7 +510,8 @@ impl Account {
                 | "schedule"
                 | "propose_memory"
                 | "select_workspace"
-                | "team_action"),
+                | "team_action"
+                | "post_to_group"),
             ) => a,
             _ => {
                 j.audit
@@ -602,6 +618,9 @@ impl Account {
             "read_history" => self.select_history(j, d)?,
             "schedule" => self.schedule_reminder(j, d)?,
             "propose_memory" => self.propose_preference(j, d)?,
+            "answer" if j.room_round_sequential && rooms::is_pass_reply(text) => {
+                self.finish(j, BotState::Completed, "[PASS]");
+            }
             "answer"
                 if d["verified"] == true
                     && !text.trim().is_empty()
@@ -654,6 +673,7 @@ impl Account {
             "delegate" | "message" => self.delegate(j, d)?,
             "tool" => self.tool(j, d, tools)?,
             "team_action" => self.team_action(j, d)?,
+            "post_to_group" => self.post_to_group(j, d)?,
             "append" | "status" | "cancel" => self.route_control(j, action, d)?,
             _ => return Err("invalid or unverified decision".into()),
         }

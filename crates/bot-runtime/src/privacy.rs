@@ -405,6 +405,8 @@ impl Account {
         }
         if is_observe {
             self.dispatch_observe_peer(j, &proposal)?;
+        } else if proposal["phase"] == "post_to_group" {
+            self.dispatch_post_to_group(j, &proposal)?;
         } else {
             self.dispatch_delegation(j, &proposal)?;
         }

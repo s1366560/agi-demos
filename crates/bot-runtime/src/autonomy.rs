@@ -192,7 +192,7 @@ impl Runtime {
             .flatten()
             .filter(|t| {
                 let name = t["name"].as_str().unwrap_or_default();
-                j.permits_tool(live, name)
+                a.permits_tool_for(j, live, name)
                     && (!j.autonomous() || j.binding_matches(name, &t["binding"]))
             })
             .cloned()

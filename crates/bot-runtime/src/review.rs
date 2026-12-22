@@ -113,12 +113,17 @@ impl Account {
     fn peer<'a>(&'a self, parent: &Job, id: &str, review: &Review) -> Option<&'a Job> {
         self.jobs.get(id).filter(|child| {
             let t = &child.task;
+            let allowed_route = if child.room_post_request {
+                self.valid_room_post_child(parent, child)
+            } else {
+                t.conversation_id == parent.task.conversation_id
+                    && self.targets(parent).contains(&review.target)
+            };
             review.prior.is_none()
-                && t.conversation_id == parent.task.conversation_id
-                && self.targets(parent).contains(&review.target)
-                && self
-                    .active(&t.bot_id)
-                    .is_ok_and(|live| child.archived_grants(live) && child.grants_still_valid(live))
+                && allowed_route
+                && self.active(&t.bot_id).is_ok_and(|live| {
+                    child.archived_grants(self, live) && self.grants_still_valid_for(child, live)
+                })
                 && t.task_id == id
                 && t.parent_task_id.as_ref() == Some(&parent.task.task_id)
                 && t.root_task_id == parent.task.root_task_id

@@ -135,7 +135,7 @@ impl Account {
             return Err("Repository review was not offered for this operation".into());
         }
         let binding = |name: &str| -> Result<String> {
-            if !j.permits_tool(self.active(&j.config.id)?, name) {
+            if !self.permits_tool_for(j, self.active(&j.config.id)?, name) {
                 return Err("Workspace permission revoked".into());
             }
             tools
