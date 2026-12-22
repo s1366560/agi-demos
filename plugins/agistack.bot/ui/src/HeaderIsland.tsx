@@ -75,9 +75,9 @@ export function HeaderIsland({
   const lastGoalSignal = useRef(openGoalSignal);
 
   useEffect(() => {
-    if (openGoalSignal !== lastGoalSignal.current) {
+    if (openGoalSignal > lastGoalSignal.current) {
       lastGoalSignal.current = openGoalSignal;
-      if (openGoalSignal > 0 && room?.goal) {
+      if (room?.goal) {
         setOpenPod('goal');
       }
     }

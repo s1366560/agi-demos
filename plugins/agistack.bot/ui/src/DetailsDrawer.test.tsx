@@ -714,6 +714,11 @@ describe('BotWorkspace Details-first wiring', () => {
     rerender(<HeaderIsland {...baseProps} room={room2} openGoalSignal={1} />);
     expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
 
+    // Entering Inbox (statusOnly omits openGoalSignal -> defaults to 0) and returning must NOT rewind or reopen GoalIslandPod
+    rerender(<HeaderIsland {...baseProps} statusOnly room={room2} />);
+    rerender(<HeaderIsland {...baseProps} room={room2} openGoalSignal={1} />);
+    expect(screen.queryByRole('region', { name: 'Group goal' })).toBeNull();
+
     // Incrementing openGoalSignal again DOES open GoalIslandPod for the active room
     rerender(<HeaderIsland {...baseProps} room={room2} openGoalSignal={2} />);
     expect(screen.getByRole('region', { name: 'Group goal' })).toBeVisible();
