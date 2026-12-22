@@ -117,6 +117,7 @@ async function verify(page, api, feed, versions, nextAgent) {
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
   await page.getByTestId('composer-plus-btn').waitFor();
   await page.getByTestId('composer-model-selector').click();
+  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
   await page.getByTestId('llm-models-settings-panel').waitFor();
   await page.keyboard.press('Escape');
   await page.getByTestId('settings-modal').waitFor({ state: 'detached' });
