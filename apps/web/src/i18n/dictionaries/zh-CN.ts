@@ -1,3 +1,4 @@
+import { desktopUpdaterZh } from './desktopUpdater';
 import { noticeZh } from './notifications';
 import { pluginAuditZh } from './pluginAudit';
 import { pluginHubZh } from './pluginHub';
@@ -7,6 +8,7 @@ import { pluginTasksZh } from './pluginTasks';
 import type { I18nDictionary } from '@/i18n/dictionaries/en';
 
 export const ZH_CN_DICTIONARY: I18nDictionary = {
+  ...desktopUpdaterZh,
   ...noticeZh,
   ...pluginAuditZh,
   ...pluginHubZh,

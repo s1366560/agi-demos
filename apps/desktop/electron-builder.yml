@@ -1,0 +1,76 @@
+appId: com.agistack.desktop
+productName: AGI Stack
+asar: true
+
+directories:
+  buildResources: build
+  output: release
+
+files:
+  - dist/**/*
+  - update-trusted-keys.json
+  - package.json
+
+extraResources:
+  - from: staged/bin
+    to: .
+    filter:
+      - agistack-host
+      - agistack-host.exe
+  - from: staged/web-dist
+    to: web-dist
+  - from: staged/build-meta.json
+    to: build-meta.json
+
+# AppImage toolset 1.0.3 uses the static-pie runtime (20251108) without libfuse2.
+toolsets:
+  appimage: "1.0.3"
+
+# app-builder-lib@26.18.1 GithubOptions schema forbids useMultipleRangeRequest
+# (only GenericServerOptions accepts it); electron-updater@6.8.12 BaseGitHubProvider
+# hardcodes isUseMultipleRangeRequest: false unconditionally for GitHub Releases.
+publish:
+  - provider: github
+    owner: s1366560
+    repo: agi-stack-releases
+    vPrefixedTagName: true
+    releaseType: release
+
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icons/icon.icns
+  minimumSystemVersion: "14.0"
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  artifactName: AGI-Stack-${version}-mac-${arch}.${ext}
+  target:
+    - dmg
+    - zip
+
+dmg:
+  writeUpdateInfo: false
+
+win:
+  icon: build/icons/icon.ico
+  artifactName: AGI-Stack-Setup-${version}-${arch}.${ext}
+  target:
+    - nsis
+
+nsis:
+  # Deterministic UUIDv5 of appId "com.agistack.desktop" under ELECTRON_BUILDER_NS_UUID.
+  guid: 8e217e65-f9f2-5a7c-99a3-1ca3f071ef0a
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  differentialPackage: true
+  deleteAppDataOnUninstall: false
+
+linux:
+  executableName: agi-stack
+  icon: build/icons/icon.png
+  category: Development
+  artifactName: AGI-Stack-${version}-linux-${arch}.${ext}
+  target:
+    - AppImage

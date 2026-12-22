@@ -8,6 +8,8 @@ node_modules/
 .pnpm-store/
 apps/web/dist/
 apps/desktop/dist/
+apps/desktop/staged/
+apps/desktop/release/
 *.tsbuildinfo
 
 # Python bytecode, virtual environments & packaging
