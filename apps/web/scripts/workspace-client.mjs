@@ -53,7 +53,9 @@ async function editInactiveWorkspace(page, root) {
   const settings = page.getByTestId('settings-modal');
   await settings.getByTestId('settings-locale-select').selectOption('zh-CN');
   await settings.getByTestId('theme-card-dark').click();
-  assert.equal(await settings.getByTestId('settings-cat-workspace').count(), 0);
+  await settings.getByTestId('settings-cat-workspace').click();
+  await settings.getByTestId('schema-settings-agistack.tools-workspace')
+    .locator('[data-setting=docker_image]').waitFor();
   await page.keyboard.press('Escape');
   await settings.waitFor({state:'hidden'});
   await sidebar.getByText('工作区', {exact:true}).waitFor();
@@ -244,7 +246,12 @@ export async function exerciseWorkspace(page, app, directory) {
   assert.equal(await base.inputValue(), 'refs/heads/release');
   await done.click();
   const attachment = 'integration.txt';
-  await page.getByLabel('Attach local file').setInputFiles({
+  await page.getByTestId('composer-plus-btn').click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByTestId('plus-command-popover').getByRole('button', {name: /Attach file or image|上传文件或图片/}).click(),
+  ]);
+  await chooser.setFiles({
     name: attachment, mimeType: 'text/plain', buffer: Buffer.from('Verify the API contract.'),
   });
   await page.locator('.composer-attachments').getByText(attachment, {exact:true}).waitFor();
