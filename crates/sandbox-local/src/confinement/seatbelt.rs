@@ -1,4 +1,4 @@
-use super::SandboxPolicy;
+use super::{overlaps, SandboxPolicy};
 use std::path::{Path, PathBuf};
 
 // Seatbelt matches resolved paths. A protected directory may not exist yet,
@@ -16,12 +16,22 @@ fn physical_path(path: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn denied_read_paths(policy: &SandboxPolicy) -> Vec<PathBuf> {
-    // Always retain the configured spelling, even if resolution fails.
-    let mut denied = policy.effective_denied_read_paths();
-    for index in 0..denied.len() {
-        if let Some(resolved) = physical_path(&denied[index]) {
-            if !denied.contains(&resolved) {
-                denied.push(resolved);
+    // Apply the same workspace and mount exemptions to both spellings.
+    let allowed: Vec<_> = std::iter::once(&policy.workspace_root)
+        .chain(&policy.writable_paths)
+        .map(|root| physical_path(root).unwrap_or_else(|| root.clone()))
+        .collect();
+    let mut denied = Vec::new();
+    for candidate in policy.effective_denied_read_paths() {
+        let resolved = physical_path(&candidate);
+        let target = resolved.as_deref().unwrap_or(&candidate);
+        if allowed.iter().any(|root| overlaps(root, target)) {
+            continue;
+        }
+        // Retain the configured spelling even if resolution fails.
+        for path in std::iter::once(candidate).chain(resolved) {
+            if !denied.contains(&path) {
+                denied.push(path);
             }
         }
     }
@@ -32,6 +42,37 @@ pub(super) fn denied_read_paths(policy: &SandboxPolicy) -> Vec<PathBuf> {
 mod tests {
     use crate::confinement::{build_macos_seatbelt_profile, SandboxPolicy};
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn resolved_denials_respect_workspace_and_mount_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let alias = root.join("alias");
+        let workspace = root.join("workspace");
+        let mount = root.join("mount");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir_all(mount.join("nested")).unwrap();
+        symlink(&root, &alias).unwrap();
+
+        let mut policy = SandboxPolicy::for_workspace(&workspace);
+        policy.writable_paths.push(alias.join("mount/nested"));
+        policy.denied_read_paths.extend([
+            alias.join("workspace"),
+            alias.join("workspace/future"),
+            mount.clone(),
+            alias.join("workspace-private"),
+        ]);
+
+        let denied = super::denied_read_paths(&policy);
+        for allowed in [workspace.clone(), workspace.join("future"), mount] {
+            assert!(
+                !denied.contains(&allowed),
+                "unexpected denial of {allowed:?}"
+            );
+        }
+        assert!(denied.contains(&alias.join("workspace-private")));
+        assert!(denied.contains(&root.join("workspace-private")));
+    }
 
     #[test]
     fn seatbelt_denies_alias_and_physical_path_even_for_a_future_directory() {

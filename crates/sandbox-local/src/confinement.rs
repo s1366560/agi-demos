@@ -169,10 +169,7 @@ impl SandboxPolicy {
             .into_iter()
             .chain(self.denied_read_paths.iter().cloned())
         {
-            if allowed
-                .iter()
-                .any(|w| w.starts_with(&candidate) || candidate.starts_with(w))
-            {
+            if allowed.iter().any(|w| overlaps(w, &candidate)) {
                 continue;
             }
             if !out.contains(&candidate) {
@@ -181,6 +178,10 @@ impl SandboxPolicy {
         }
         out
     }
+}
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// Construct `bwrap` command-line arguments confining writes to `policy.all_writable_paths()`.
