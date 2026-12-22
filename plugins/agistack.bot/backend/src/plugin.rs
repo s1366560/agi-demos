@@ -23,6 +23,23 @@ const SUBSCRIBE: &str = "event:subscribe:host.plugin.activated";
 
 pub const LEGACY_GRANT: (&str, &str, &str) = (ID, "storage:bot:self", STORE);
 
+const V0_4_0_ROUTES: &[&str] = &[
+    "/bootstrap",
+    "/sections",
+    "/privacy/release",
+    "/rooms/stop",
+    "/rooms/todos",
+    "/rooms/tasks",
+    "/rooms/goal",
+    "/memories/journal",
+    "/memories/undo",
+    "/search",
+    "/side",
+    "/side/{id}",
+    "/usage",
+    "/bots/batch-model",
+];
+
 #[derive(Clone, Default)]
 pub struct BotFactory(agistack_bot_runtime::Publication);
 
@@ -31,60 +48,43 @@ impl PluginFactory for BotFactory {
         crate::manifest()
     }
     fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
-        if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
+        let is_pre_v2 = matches!(version, "0.2.1" | "0.2.2" | "0.2.3");
+        let is_v0_3 = matches!(
+            version,
+            "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5"
+        );
+        if !is_pre_v2 && !is_v0_3 {
             return None;
         }
-        // Previous coordinator guests lack V2 event grants, SSE streaming, and M1/M2/M3 routes.
         let mut old = crate::manifest();
-        old.runtime.parallel = false;
+        old.version = version.to_string();
+        // Pre-0.4.0 guests lack the 0.4.0 team/mission/memory/console routes and grants.
         old.permissions.required.retain(|grant| {
-            !matches!(
-                grant.as_str(),
-                "event:publish:bot.v2.changed"
-                    | "event:subscribe:bot.v2.event.bridge"
-                    | "route:register:/stream"
-                    | "route:register:/bootstrap"
-                    | "route:register:/sections"
-                    | "route:register:/privacy/release"
-                    | "route:register:/rooms/stop"
-                    | "route:register:/rooms/todos"
-                    | "route:register:/rooms/tasks"
-                    | "route:register:/rooms/goal"
-                    | "route:register:/memories/journal"
-                    | "route:register:/memories/undo"
-                    | "route:register:/search"
-                    | "route:register:/side"
-                    | "route:register:/side/{id}"
-                    | "route:register:/usage"
-                    | "route:register:/bots/batch-model"
-            )
+            grant
+                .strip_prefix("route:register:")
+                .is_none_or(|path| !V0_4_0_ROUTES.contains(&path))
         });
-        old.events
-            .publishes
-            .retain(|spec| spec.topic != TOPIC_BOT_CHANGED_V2);
-        old.events
-            .subscribes
-            .retain(|spec| spec.topic != TOPIC_BRIDGE_EVENT_V2);
-        old.routes.retain(|route| {
-            !matches!(
-                route.path.as_str(),
-                "/stream"
-                    | "/bootstrap"
-                    | "/sections"
-                    | "/privacy/release"
-                    | "/rooms/stop"
-                    | "/rooms/todos"
-                    | "/rooms/tasks"
-                    | "/rooms/goal"
-                    | "/memories/journal"
-                    | "/memories/undo"
-                    | "/search"
-                    | "/side"
-                    | "/side/{id}"
-                    | "/usage"
-                    | "/bots/batch-model"
-            )
-        });
+        old.routes
+            .retain(|route| !V0_4_0_ROUTES.contains(&route.path.as_str()));
+        if is_pre_v2 {
+            // Polling 0.2.1-0.2.3 guests also lack parallel leases, V2 event grants, and SSE streaming.
+            old.runtime.parallel = false;
+            old.permissions.required.retain(|grant| {
+                !matches!(
+                    grant.as_str(),
+                    "event:publish:bot.v2.changed"
+                        | "event:subscribe:bot.v2.event.bridge"
+                        | "route:register:/stream"
+                )
+            });
+            old.events
+                .publishes
+                .retain(|spec| spec.topic != TOPIC_BOT_CHANGED_V2);
+            old.events
+                .subscribes
+                .retain(|spec| spec.topic != TOPIC_BRIDGE_EVENT_V2);
+            old.routes.retain(|route| route.path != "/stream");
+        }
         Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
@@ -504,25 +504,7 @@ impl ZeroPrivilegePlugin for BotFactory {
         }
         for route in &host.manifest().routes {
             let (method, path) = (route.method.as_str(), route.path.as_str());
-            if (path.starts_with("/acp/")
-                || matches!(
-                    path,
-                    "/stream"
-                        | "/bootstrap"
-                        | "/sections"
-                        | "/privacy/release"
-                        | "/rooms/stop"
-                        | "/rooms/todos"
-                        | "/rooms/tasks"
-                        | "/rooms/goal"
-                        | "/memories/journal"
-                        | "/memories/undo"
-                        | "/search"
-                        | "/side"
-                        | "/side/{id}"
-                        | "/usage"
-                        | "/bots/batch-model"
-                ))
+            if (path.starts_with("/acp/") || path == "/stream" || V0_4_0_ROUTES.contains(&path))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
                     .is_err()
@@ -576,9 +558,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_guest_contract_excludes_m1_m2_and_m3_routes_and_validates() {
+    fn legacy_guest_contract_handles_0_2_and_0_3_releases_and_validates() {
         let factory = BotFactory::default();
         let current = PluginFactory::manifest(&factory);
+        assert_eq!(current.version, "0.4.0");
         current
             .validate()
             .expect("current manifest must validate cleanly");
@@ -616,32 +599,102 @@ mod tests {
                 "current manifest must declare route:register:{path}"
             );
         }
-        assert!(factory.legacy_guest_contract("cloud", "0.3.5").is_none());
+        for current_or_unknown in ["0.4.0", "0.2.0", "0.2.4", "0.3.6", "0.4.1"] {
+            assert!(
+                factory
+                    .legacy_guest_contract("cloud", current_or_unknown)
+                    .is_none(),
+                "{current_or_unknown} must not return a legacy guest contract"
+            );
+        }
+        for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"] {
+            let old = factory
+                .legacy_guest_contract("cloud", version)
+                .unwrap_or_else(|| panic!("{version} legacy guest contract"));
+            assert_eq!(old.version, version);
+            assert!(old.runtime.parallel);
+            old.validate()
+                .expect("0.3.x legacy guest contract must validate cleanly");
+            assert!(
+                old.routes.iter().any(|r| r.path == "/stream"),
+                "{version} must keep /stream"
+            );
+            assert!(
+                old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "route:register:/stream"),
+                "{version} must keep route:register:/stream"
+            );
+            assert!(
+                old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "event:publish:bot.v2.changed")
+                    && old
+                        .permissions
+                        .required
+                        .iter()
+                        .any(|g| g == "event:subscribe:bot.v2.event.bridge"),
+                "{version} must keep V2 event grants"
+            );
+            assert!(
+                old.events
+                    .publishes
+                    .iter()
+                    .any(|spec| spec.topic == TOPIC_BOT_CHANGED_V2)
+                    && old
+                        .events
+                        .subscribes
+                        .iter()
+                        .any(|spec| spec.topic == TOPIC_BRIDGE_EVENT_V2),
+                "{version} must keep V2 event specs"
+            );
+            for path in V0_4_0_ROUTES {
+                assert!(
+                    !old.routes.iter().any(|r| r.path == *path),
+                    "{version} legacy contract must exclude route {path}"
+                );
+                assert!(
+                    !old.permissions
+                        .required
+                        .iter()
+                        .any(|g| g == &format!("route:register:{path}")),
+                    "{version} legacy contract must exclude grant route:register:{path}"
+                );
+            }
+        }
         for version in ["0.2.1", "0.2.2", "0.2.3"] {
             let old = factory
                 .legacy_guest_contract("cloud", version)
                 .unwrap_or_else(|| panic!("{version} legacy guest contract"));
+            assert_eq!(old.version, version);
+            assert!(!old.runtime.parallel);
             old.validate()
-                .expect("legacy guest contract must validate cleanly");
-            for path in [
-                "/stream",
-                "/bootstrap",
-                "/sections",
-                "/privacy/release",
-                "/rooms/stop",
-                "/rooms/todos",
-                "/rooms/tasks",
-                "/rooms/goal",
-                "/memories/journal",
-                "/memories/undo",
-                "/search",
-                "/side",
-                "/side/{id}",
-                "/usage",
-                "/bots/batch-model",
-            ] {
+                .expect("0.2.x legacy guest contract must validate cleanly");
+            assert!(
+                !old.events
+                    .publishes
+                    .iter()
+                    .any(|spec| spec.topic == TOPIC_BOT_CHANGED_V2)
+                    && !old
+                        .events
+                        .subscribes
+                        .iter()
+                        .any(|spec| spec.topic == TOPIC_BRIDGE_EVENT_V2),
+                "{version} legacy contract must exclude V2 events"
+            );
+            assert!(
+                !old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "event:publish:bot.v2.changed"
+                        || g == "event:subscribe:bot.v2.event.bridge"),
+                "{version} legacy contract must exclude V2 event grants"
+            );
+            for path in std::iter::once(&"/stream").chain(V0_4_0_ROUTES.iter()) {
                 assert!(
-                    !old.routes.iter().any(|r| r.path == path),
+                    !old.routes.iter().any(|r| r.path == *path),
                     "{version} legacy contract must exclude route {path}"
                 );
                 assert!(
