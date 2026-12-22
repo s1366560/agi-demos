@@ -7,13 +7,24 @@ use agistack_operator::backup_exec::{
     load_backup_env_from_lookup, load_restore_env_from_lookup, run_backup_exec, run_restore_exec,
 };
 use agistack_operator::crd::{render_crd_files, render_crds_yaml};
+use agistack_operator::runtime::{
+    parse_run_args_with_lookup, run_operator, OperatorRunConfig, RunParseOutcome,
+};
 
 const USAGE: &str = "\
 Usage: agistack-operator <subcommand> [options]
 
 Subcommands:
   crds [--out-dir <dir>]         Emit deterministic agistack.io/v1alpha1 CRD YAML to stdout or files
-  run                            Run Kubernetes controllers, leader election, and metrics server
+  run [options]                  Run Kubernetes controllers, leader election, and health/metrics server
+    --watch-namespace <ns>       Watch a single namespace (env: AGISTACK_OPERATOR_WATCH_NAMESPACE)
+    --metrics-bind <addr>        Health/metrics bind address (default: 0.0.0.0:8081)
+    --leader-election[=bool]     Enable Lease leader election (env: AGISTACK_OPERATOR_LEADER_ELECTION)
+    --lease-name <name>          Leader Lease name (default: agistack-operator-leader)
+    --lease-namespace <ns>       Leader Lease namespace (env: POD_NAMESPACE, default: default)
+    --holder-id <id>             Leader Lease holder identity (env: POD_NAME, default: random UUID)
+    --default-backup-tools-image <img:tag>
+                                 Default backup/restore runner image (env: AGISTACK_OPERATOR_BACKUP_TOOLS_IMAGE)
   backup-exec                    Run inside backup Job Pods to dump PostgreSQL and sync S3 artifacts
   restore-exec [--validate-only] Run inside restore Job Pods to validate and restore PostgreSQL and S3
 ";
@@ -21,20 +32,31 @@ Subcommands:
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Crds { out_dir: Option<PathBuf> },
-    Run,
+    Run(Box<OperatorRunConfig>),
     BackupExec,
     RestoreExec { validate_only: bool },
     Help,
 }
 
+#[cfg(test)]
 fn parse_args(args: &[String]) -> Result<Command, String> {
+    parse_args_with_lookup(args, &|k| std::env::var(k).ok())
+}
+
+fn parse_args_with_lookup<F>(args: &[String], lookup: &F) -> Result<Command, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
     let Some((sub, rest)) = args.split_first() else {
         return Err(format!("missing subcommand\n\n{USAGE}"));
     };
     match sub.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "crds" => parse_crds_args(rest),
-        "run" => Ok(Command::Run),
+        "run" => match parse_run_args_with_lookup(rest, lookup)? {
+            RunParseOutcome::Run(cfg) => Ok(Command::Run(Box::new(cfg))),
+            RunParseOutcome::Help => Ok(Command::Help),
+        },
         "backup-exec" => parse_backup_exec_args(rest),
         "restore-exec" => parse_restore_exec_args(rest),
         other => Err(format!("unknown subcommand '{other}'\n\n{USAGE}")),
@@ -122,7 +144,7 @@ async fn dispatch_with_lookup<F>(args: &[String], lookup: F) -> Result<Option<St
 where
     F: Fn(&str) -> Option<String>,
 {
-    match parse_args(args)? {
+    match parse_args_with_lookup(args, &lookup)? {
         Command::Help => Ok(Some(USAGE.to_string())),
         Command::Crds { out_dir: None } => Ok(Some(render_crds_yaml()?)),
         Command::Crds {
@@ -132,7 +154,10 @@ where
             tracing::info!(dir = %dir.display(), count, "wrote CRD YAML files");
             Ok(None)
         }
-        Command::Run => Err("`agistack-operator run` is not yet wired".into()),
+        Command::Run(cfg) => {
+            run_operator(*cfg).await?;
+            Ok(None)
+        }
         Command::BackupExec => {
             let env = load_backup_env_from_lookup(lookup)?;
             let summary = run_backup_exec(env).await?;
@@ -210,7 +235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_parses_backup_restore_and_placeholder_subcommands_cleanly() {
+    async fn cli_parses_run_backup_restore_and_help_subcommands_cleanly() {
         assert_eq!(
             parse_args(&["backup-exec".into()]).expect("parse backup-exec"),
             Command::BackupExec
@@ -231,13 +256,35 @@ mod tests {
         assert!(parse_args(&["backup-exec".into(), "--unknown".into()]).is_err());
         assert!(parse_args(&["restore-exec".into(), "--unknown".into()]).is_err());
 
-        let err = dispatch(&["run".into()])
+        let run_env = BTreeMap::from([
+            ("POD_NAMESPACE", "op-ns".to_string()),
+            ("POD_NAME", "op-pod-0".to_string()),
+        ]);
+        let parsed_run = parse_args_with_lookup(
+            &[
+                "run".into(),
+                "--watch-namespace".into(),
+                "tenant-a".into(),
+                "--leader-election".into(),
+                "--metrics-bind=127.0.0.1:8081".into(),
+            ],
+            &|k| run_env.get(k).cloned(),
+        )
+        .expect("parse run subcommand");
+        match parsed_run {
+            Command::Run(cfg) => {
+                assert_eq!(cfg.watch_namespace.as_deref(), Some("tenant-a"));
+                assert!(cfg.leader_election);
+                assert_eq!(cfg.lease_namespace, "op-ns");
+                assert_eq!(cfg.holder_id, "op-pod-0");
+            }
+            other => panic!("expected Command::Run, got {other:?}"),
+        }
+        assert!(dispatch(&["run".into(), "--help".into()])
             .await
-            .expect_err("placeholder run subcommand should return Err");
-        assert!(
-            err.contains("not yet wired"),
-            "unexpected error for run: {err}"
-        );
+            .expect("run --help")
+            .is_some());
+        assert!(dispatch(&["run".into(), "--unknown".into()]).await.is_err());
 
         assert!(dispatch(&["--help".into()]).await.expect("help").is_some());
         assert!(dispatch(&["crds".into(), "--unknown".into()])

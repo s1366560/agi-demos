@@ -874,8 +874,10 @@ dependencies = [
  "agistack-storage-s3",
  "agistack-vault-auth",
  "async-trait",
+ "axum",
  "chrono",
  "cron",
+ "futures",
  "k8s-openapi",
  "kube",
  "rustls 0.23.48",
@@ -886,9 +888,12 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
  "zeroize",
 ]
 
