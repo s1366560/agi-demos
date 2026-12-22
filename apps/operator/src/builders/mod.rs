@@ -123,11 +123,12 @@ pub fn hardened_pod_security_context() -> PodSecurityContext {
     }
 }
 
-/// Non-root container security context (`uid 10001`, no privilege escalation, drop `ALL`, `RuntimeDefault`).
+/// Non-root container security context (`uid/gid 10001`, no privilege escalation, drop `ALL`, `RuntimeDefault`).
 pub fn hardened_container_security_context() -> SecurityContext {
     SecurityContext {
         run_as_non_root: Some(true),
         run_as_user: Some(NON_ROOT_UID),
+        run_as_group: Some(NON_ROOT_UID),
         allow_privilege_escalation: Some(false),
         capabilities: Some(Capabilities {
             drop: Some(vec!["ALL".to_string()]),

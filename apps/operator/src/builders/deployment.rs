@@ -8,8 +8,8 @@ use k8s_openapi::api::apps::v1::{
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar, ExecAction,
     HTTPGetAction, Lifecycle, LifecycleHandler, PersistentVolumeClaimVolumeSource,
-    PodSecurityContext, PodSpec, PodTemplateSpec, Probe, SecretEnvSource, SecurityContext, Volume,
-    VolumeMount,
+    PodSecurityContext, PodSpec, PodTemplateSpec, Probe, SecretEnvSource, SecurityContext,
+    TCPSocketAction, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -63,14 +63,20 @@ pub fn build_deployment(cluster: &AgiStackCluster, opts: DeploymentBuildOpts) ->
     let has_seed_plugins = seed_image.is_some() || seed_pvc.is_some();
     let is_dind = cluster.spec.sandbox.mode == SandboxMode::DinD;
 
-    let mut containers = vec![build_host_container(cluster, &opts, has_seed_plugins)];
-    if is_dind {
-        containers.push(build_dind_sidecar(cluster));
-    }
+    let containers = vec![build_host_container(cluster, &opts, has_seed_plugins)];
 
-    let init_containers = seed_image
-        .as_deref()
-        .map(|img| vec![build_seed_init_container(cluster, img)]);
+    let mut init_list = Vec::new();
+    if let Some(img) = seed_image.as_deref() {
+        init_list.push(build_seed_init_container(cluster, img));
+    }
+    if is_dind {
+        init_list.push(build_dind_sidecar(cluster));
+    }
+    let init_containers = if init_list.is_empty() {
+        None
+    } else {
+        Some(init_list)
+    };
 
     let volumes = build_pod_volumes(seed_image.is_some(), seed_pvc.as_deref(), is_dind);
 
@@ -472,12 +478,28 @@ fn build_dind_sidecar(cluster: &AgiStackCluster) -> Container {
         name: DIND_CONTAINER_NAME.to_string(),
         image: Some(dind.image),
         image_pull_policy: cluster.spec.image.pull_policy.clone(),
+        restart_policy: Some("Always".to_string()),
+        args: Some(vec![
+            "--host=tcp://127.0.0.1:2375".to_string(),
+            "--host=unix:///var/run/docker.sock".to_string(),
+        ]),
         env: Some(vec![env_plain("DOCKER_TLS_CERTDIR", "")]),
         resources: dind.resources,
         security_context: Some(SecurityContext {
             privileged: Some(true),
             run_as_non_root: Some(false),
             run_as_user: Some(0),
+            run_as_group: Some(0),
+            ..Default::default()
+        }),
+        startup_probe: Some(Probe {
+            tcp_socket: Some(TCPSocketAction {
+                host: Some("127.0.0.1".to_string()),
+                port: IntOrString::Int(2375),
+            }),
+            period_seconds: Some(2),
+            timeout_seconds: Some(2),
+            failure_threshold: Some(30),
             ..Default::default()
         }),
         volume_mounts: Some(vec![VolumeMount {

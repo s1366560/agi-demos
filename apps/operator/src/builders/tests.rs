@@ -128,6 +128,7 @@ pub(super) fn assert_env_secret_ref(
 pub(super) fn assert_hardened_security_context(sc: &SecurityContext, ctx_label: &str) {
     assert_eq!(sc.run_as_non_root, Some(true), "{ctx_label}: runAsNonRoot");
     assert_eq!(sc.run_as_user, Some(10001), "{ctx_label}: runAsUser");
+    assert_eq!(sc.run_as_group, Some(10001), "{ctx_label}: runAsGroup");
     assert_eq!(
         sc.allow_privilege_escalation,
         Some(false),
@@ -502,13 +503,18 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
     let init = pod_spec
         .init_containers
         .as_deref()
-        .expect("seed-plugins initContainer");
-    assert_eq!(init.len(), 1);
+        .expect("seed-plugins + dind native sidecar in initContainers");
+    assert_eq!(
+        init.len(),
+        2,
+        "expected seed-plugins initContainer followed by dind native sidecar"
+    );
     assert_eq!(init[0].name, "seed-plugins");
     assert_eq!(
         init[0].image.as_deref(),
         Some("ghcr.io/s1366560/agistack-seed-plugins:v0.3.0")
     );
+    assert_eq!(init[0].restart_policy, None);
     assert_hardened_security_context(
         init[0]
             .security_context
@@ -519,12 +525,13 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
     let init_cmd = init[0].command.as_deref().unwrap_or_default().join(" ");
     assert!(init_cmd.contains("/seed-plugins/."));
 
-    assert_eq!(pod_spec.containers.len(), 2, "expected host + dind sidecar");
-    let host = pod_spec
-        .containers
-        .iter()
-        .find(|c| c.name == "agistack-host")
-        .expect("agistack-host container");
+    assert_eq!(
+        pod_spec.containers.len(),
+        1,
+        "regular containers must hold only agistack-host when dind runs as native sidecar"
+    );
+    let host = &pod_spec.containers[0];
+    assert_eq!(host.name, "agistack-host");
     assert_hardened_security_context(
         host.security_context
             .as_ref()
@@ -549,19 +556,48 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
         .expect("host seed-plugins mount");
     assert_eq!(seed_mount.read_only, Some(true));
 
-    let dind = pod_spec
-        .containers
-        .iter()
-        .find(|c| c.name == "dind")
-        .expect("dind sidecar container");
+    // Native Kubernetes sidecar container in initContainers with loopback-only bind & TCP startupProbe.
+    let dind = &init[1];
+    assert_eq!(dind.name, "dind");
     assert_eq!(dind.image.as_deref(), Some("docker:27.4-dind"));
     assert_eq!(
-        dind.security_context.as_ref().and_then(|s| s.privileged),
-        Some(true)
+        dind.restart_policy.as_deref(),
+        Some("Always"),
+        "dind must run as a Kubernetes native sidecar (restartPolicy: Always)"
     );
+    assert_eq!(
+        dind.args.as_deref(),
+        Some(
+            &[
+                "--host=tcp://127.0.0.1:2375".to_string(),
+                "--host=unix:///var/run/docker.sock".to_string(),
+            ][..]
+        ),
+        "unauthenticated DinD daemon must bind strictly to loopback 127.0.0.1:2375"
+    );
+    let dind_sc = dind
+        .security_context
+        .as_ref()
+        .expect("dind securityContext");
+    assert_eq!(dind_sc.privileged, Some(true));
+    assert_eq!(dind_sc.run_as_non_root, Some(false));
+    assert_eq!(dind_sc.run_as_user, Some(0));
+    assert_eq!(dind_sc.run_as_group, Some(0));
     assert_env_value(dind, "DOCKER_TLS_CERTDIR", "");
+    let dind_probe = dind
+        .startup_probe
+        .as_ref()
+        .expect("dind TCP startupProbe to gate agistack-host boot");
+    let dind_tcp = dind_probe
+        .tcp_socket
+        .as_ref()
+        .expect("dind startupProbe tcpSocket");
+    assert_eq!(dind_tcp.host.as_deref(), Some("127.0.0.1"));
+    assert_eq!(dind_tcp.port, IntOrString::Int(2375));
+    assert_eq!(dind_probe.period_seconds, Some(2));
+    assert_eq!(dind_probe.failure_threshold, Some(30));
 
-    // Case B: seedVolumeClaimName (read-only PVC, no initContainer).
+    // Case B: seedVolumeClaimName + CubeSandbox (read-only PVC, no initContainers).
     let mut pvc_cluster = base_cluster();
     pvc_cluster.spec.plugins.seed_volume_claim_name = Some("shared-plugins-pvc".into());
     let pvc_dep = build_deployment(&pvc_cluster, DeploymentBuildOpts::default());
@@ -586,4 +622,22 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
         .expect("persistentVolumeClaim source");
     assert_eq!(pvc_src.claim_name, "shared-plugins-pvc");
     assert_eq!(pvc_src.read_only, Some(true));
+
+    // Case C: DinD without seedImage emits solely the native dind sidecar in initContainers.
+    let mut dind_only_cluster = base_cluster();
+    dind_only_cluster.spec.sandbox.mode = SandboxMode::DinD;
+    let dind_only_pod = build_deployment(&dind_only_cluster, DeploymentBuildOpts::default())
+        .spec
+        .unwrap()
+        .template
+        .spec
+        .unwrap();
+    let dind_only_init = dind_only_pod
+        .init_containers
+        .as_deref()
+        .expect("dind-only initContainers");
+    assert_eq!(dind_only_init.len(), 1);
+    assert_eq!(dind_only_init[0].name, "dind");
+    assert_eq!(dind_only_init[0].restart_policy.as_deref(), Some("Always"));
+    assert_eq!(dind_only_pod.containers.len(), 1);
 }
