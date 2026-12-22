@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Boxes, RefreshCw } from 'lucide-react';
 import { StatusBanner } from '@agistack/ui-primitives';
 
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
 import { PluginInstallReview } from '@/components/PluginInstallReview';
 import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
 import { matchesSelection, needsApproval, PluginBatchUpdateReview } from './PluginUpdateReview';
+import { PluginPanelHeader, type PluginSubTab } from './PluginPanelHeader';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
 import { PluginCustomInstallTab, PluginTasksTab } from '@/components/PluginOpsTabs';
 import { PluginDiagnosticsTab } from '@/components/PluginDiagnosticsTab';
@@ -17,7 +17,7 @@ import { inProgress, usePluginTaskPolling, usePluginTasks } from '@/host/notific
 import { marketIssue, marketIssueArgs } from './marketIssues';
 import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
-import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
+import { useSlotRegistry } from '@/slots/SlotRegistry';
 
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { InstallPlanDto } from '@/generated/InstallPlanDto';
@@ -42,7 +42,6 @@ function reviewError(error: unknown): PanelMessage {
 }
 
 type BatchUpdate = { phase: 'previewing' | 'applying' } | { phase: 'review'; rows: PluginUpdateReviewDto[] };
-type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagnostics';
 
 export type PluginNavigation = { tab: PluginSubTab; select: (tab: PluginSubTab) => void };
 
@@ -572,60 +571,16 @@ export function PluginsPanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="plugins-panel">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-          <Boxes size={16} />
-          {t('settings.cat.plugins')}
-        </span>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <SlotHost name="plugins.header" props={{}} />
-          <button
-            type="button"
-            className="btn sm"
-            disabled={loading}
-            onClick={() => selectedTab === 'tasks' ? refreshTasks() : void loadAll()}
-          >
-            <RefreshCw size={12} />
-            {t(loading ? 'plugin.hub.refreshing' : 'common.refresh')}
-          </button>
-        </div>
-      </div>
-
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} role="tablist">
-        {(
-          [
-            ['installed', t('plugin.installedTab.filter', { kind: t('plugin.installed'), count: overview?.plugins.length ?? 0 })],
-            ['market', t('plugin.market')],
-            ['custom', t('plugin.install')],
-            [
-              'tasks',
-              activeTasksCount > 0
-                ? t('plugin.hub.activeTasks', { count: activeTasksCount })
-                : t('plugin.hub.tasks', { count: tasks.length }),
-            ],
-            ['diagnostics', t('plugin.hub.diagnostics')],
-          ] as const
-        ).filter(([id]) => manage || id === 'installed').map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={selectedTab === id}
-            className={`btn sm ${selectedTab === id ? 'primary' : 'ghost'}`}
-            onClick={() => { setNotice(null); setSubTab(id); }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <PluginPanelHeader
+        selectedTab={selectedTab}
+        manage={manage}
+        loading={loading}
+        installedCount={overview?.plugins.length ?? 0}
+        activeTasksCount={activeTasksCount}
+        taskCount={tasks.length}
+        onSelect={(id) => { setNotice(null); setSubTab(id); }}
+        onRefresh={() => selectedTab === 'tasks' ? refreshTasks() : void loadAll()}
+      />
 
       {!!pageUpdates?.length && (
         <StatusBanner tone="warning" role="status">
