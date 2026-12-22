@@ -11,7 +11,8 @@ import { startMockLlm } from './lib/mock_llm.mjs';
 import { publicPairs } from './lib/public_dual_packages.mjs';
 import { recordingDesktop } from './lib/recording_desktop.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
+import { publicMarketArgs } from './lib/public_market.mjs';
+import { allowMarketWithLoopbackModel } from './lib/public_upgrade_host.mjs';
 
 test('Chrome keeps public Cloud releases mounted across upgrades and rollback on PostgreSQL and MinIO',
   {timeout:2400000}, async t => {
@@ -24,14 +25,14 @@ test('Chrome keeps public Cloud releases mounted across upgrades and rollback on
       const cloud = await startCloudWithSuperadmin(t, {
         adminPassword:randomSecret()+'!Aa',
         hostOpts:{
-          ...kit.options, skipDefaultPlugins:true, extraArgs:['--web-dist',web],
+          ...kit.options, skipDefaultPlugins:true, extraArgs:['--web-dist',web, ...publicMarketArgs('cloud')],
           env:{...kit.options.env, AGISTACK_STORAGE_BACKEND:'postgres'},
         },
       });
       host = cloud.host;
       const api = await kit.installSupport(host, cloud.adminAuth);
       mock = await startMockLlm();
-      await allowLoopbackNetworkPolicy(host, cloud.adminAuth);
+      await allowMarketWithLoopbackModel(host, cloud.adminAuth);
       assert.ok((await host.configureMockLlm(mock,{auth:cloud.adminAuth})).ok);
       await host.createSession({session_id:'renderer-flow', title:'Renderer stream'}, cloud.adminAuth);
       client = await launchCloud({...cloud, t, kit, mock, gates, api});

@@ -36,22 +36,35 @@ export function baseVersion(id) {
   return '0.3.0';
 }
 
+// These services changed their guest contract. Keep exercising rejection of
+// the original signed release, then start live turns at the first usable one.
+const compatibleSince = new Map([
+  ['agistack.cua', '0.3.7'],
+  ['agistack.workflows', '0.3.6'],
+]);
+
 export async function loadTargets(targets, load) {
   const pairs = new Map();
   for (const { id, version } of targets) {
-    const base = baseVersion(id);
+    const first = baseVersion(id);
+    const base = compatibleSince.get(id) ?? first;
+    const rejected = first !== base ? await load(id, first) : undefined;
     const original = await load(id, base);
-    // Sandbox debuted with a single parallel release. Verify and exercise
-    // that release, then use the ordinary upgrade path once a second exists.
-    if (id === 'agistack.cloud-sandbox' && version === base) {
-      pairs.set(id, { original });
+    if (rejected) assert.equal(rejected.signer, original.signer, id);
+    if ((rejected || id === 'agistack.cloud-sandbox') && version === base) {
+      pairs.set(id, { original, rejected });
       continue;
     }
     assert.notEqual(version, base, id);
     const updated = await load(id, version);
     assert.equal(original.signer, updated.signer, id);
-    assert.equal(!!original.client, !!updated.client, id);
-    pairs.set(id, { original, updated });
+    if (id === 'agistack.browser') {
+      assert.equal(original.client, undefined, id);
+      assert.ok(updated.client, id);
+    } else {
+      assert.equal(!!original.client, !!updated.client, id);
+    }
+    pairs.set(id, { original, updated, rejected });
   }
   return pairs;
 }

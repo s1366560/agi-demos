@@ -407,9 +407,10 @@ it('opens Tasks directly, refreshes and cancels without waiting for the profile 
   expect(overview).not.toHaveBeenCalled();
   fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull());
+  // The deferred overview resumes in an effect after the terminal task renders.
+  await waitFor(() => expect(overview).toHaveBeenCalledOnce());
   expect(cancel).toHaveBeenCalledExactlyOnceWith(task.id);
   expect(poll).toHaveBeenCalledTimes(3);
-  expect(overview).toHaveBeenCalledOnce();
 });
 
 it('discovers an external update when switching to Tasks while the Installed overview is pending', async () => {

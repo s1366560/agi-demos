@@ -8,10 +8,9 @@ import test from 'node:test';
 import { createEphemeralDirs, randomSecret } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
-import { onlineProfileEnv, verifiedIndex, verifiedPackage } from './lib/public_market.mjs';
+import { publicMarketArgs, onlineProfileEnv, verifiedIndex, verifiedPackage } from './lib/public_market.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
-import { exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
+import { allowMarketWithLoopbackModel, exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
 
 const router = 'agistack.llm-router';
 const agent = 'agistack.agent-runtime';
@@ -54,7 +53,7 @@ async function run(t, profile, { one, two, unchanged }) {
     assert.deepEqual(readdirSync(dataDir), []);
     const options = {
       profile, dataDir, workspaceDir, skipDefaultPlugins: true,
-      env: onlineProfileEnv(profile, rootDir),
+      env: onlineProfileEnv(profile, rootDir), extraArgs: publicMarketArgs(profile),
     };
     if (profile === 'desktop') host = await startHost(options);
     else ({ host, adminAuth: auth } = await startCloudWithSuperadmin(t, {
@@ -67,7 +66,7 @@ async function run(t, profile, { one, two, unchanged }) {
       await api.install(initial.get(id));
       await api.installed(initial.get(id));
     }
-    if (profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
+    if (profile === 'cloud') await allowMarketWithLoopbackModel(host, auth);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     const ctx = { host, auth, mock, api, gates, sockets };
     await exerciseRelease(t, ctx, { original: one, updated: two }, undefined, true);

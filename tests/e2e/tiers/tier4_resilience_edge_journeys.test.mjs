@@ -201,15 +201,38 @@ test('T4-PJOURNEY-01: Multi-tenant Cloud security, lease reclaim, CubeSandbox to
   const cons = await createWasmPluginPackage(cloudDirs.rootDir, { id: 'e2e.j01-cons', toolName: 'j01_cons', dependencies: [{ target: 'capability:j01-cap', version_range: '^1.0.0', optional: false }] });
   assert.equal((await sharedKit.installCustom(host, cons.id, cons.dir, adminAuth)).status, 'done');
 
-  const parRes = await Promise.all(Array.from({ length: 6 }, (_, i) => host.request('POST', `/api/v1/p/${prov.id}/echo`, { auth: adminAuth, json: { seq: i } })));
-  for (const r of parRes) { assert.equal(r.status, 200); assert.equal(r.headers.get('x-j01-hdr'), 'ok'); }
+  // QuickJS admits four active calls per mount. Exercise both a full pool
+  // and reuse of those instances without relying on earlier calls finishing.
+  for (const batch of [[0, 1, 2, 3], [4, 5]]) {
+    await Promise.all(batch.map(async seq => {
+      const r = await host.request('POST', `/api/v1/p/${prov.id}/echo`, { auth: adminAuth, json: { seq } });
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('x-j01-hdr'), 'ok');
+      assert.equal(r.json.echo.seq, seq);
+    }));
+  }
 
-  await host.json('POST', `/api/v1/plugins/${prov.id}/toggle`, { auth: adminAuth, json: { enabled: false, cascade: true } });
+  const disableWithConsumer = async () => {
+    const disabled = await host.json('POST', `/api/v1/plugins/${prov.id}/toggle`, {
+      auth: adminAuth, json: { enabled: false, cascade: true },
+    });
+    assert.equal(disabled.enabled, false);
+    assert.ok(disabled.affected_plugins.includes(cons.id));
+    assert.match((await readProfilePatchYaml(cloudDirs.dataDir, 'cloud')) || '', /cascade_disabled_dependents[\s\S]*e2e\.j01-cons/);
+  };
+  await disableWithConsumer();
   assert.equal((await host.request('POST', `/api/v1/p/${prov.id}/echo`, { auth: adminAuth, json: { p: 1 } })).status, 503);
   await host.json('POST', `/api/v1/plugins/${prov.id}/toggle`, { auth: adminAuth, json: { enabled: true, cascade: false } });
   assert.equal((await host.request('POST', `/api/v1/p/${prov.id}/echo`, { auth: adminAuth, json: { p: 2 } })).status, 200);
-  await host.json('POST', `/api/v1/plugins/${prov.id}/toggle`, { auth: adminAuth, json: { enabled: false, cascade: true } });
-  assert.match((await readProfilePatchYaml(cloudDirs.dataDir, 'cloud')) || '', /cascade_disabled_dependents[\s\S]*e2e\.j01-cons/);
+  // Only consumers disabled by the current cascade are recorded. Re-enable the
+  // consumer explicitly after checking that the provider-only toggle left it off.
+  const afterEnable = await host.json('GET', '/api/v1/plugins', { auth: adminAuth });
+  assert.equal(afterEnable.plugins.find(p => p.id === cons.id)?.enabled, false);
+  const restored = await host.json('POST', `/api/v1/plugins/${cons.id}/toggle`, {
+    auth: adminAuth, json: { enabled: true, cascade: false },
+  });
+  assert.equal(restored.state, 'active');
+  await disableWithConsumer();
 
   // Dedicated purge plugin so e2e.j01-cons stays cascade-disabled across Cloud restart
   const purgePkg = await createWasmPluginPackage(cloudDirs.rootDir, { id: 'e2e.j01-purge', toolName: 'j01_purge' });

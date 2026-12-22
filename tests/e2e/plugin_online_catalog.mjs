@@ -6,9 +6,9 @@ import test from 'node:test';
 import { createEphemeralDirs, randomSecret } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
-import { onlineProfileEnv } from './lib/public_market.mjs';
+import { publicMarketArgs, onlineProfileEnv } from './lib/public_market.mjs';
 import { agent, router, signedCatalog } from './lib/public_upgrade_catalog.mjs';
-import { exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
+import { allowMarketWithLoopbackModel, exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
 import { businessProbe, publicProbeEnv } from './lib/public_upgrade_probes.mjs';
 import { prepareProcesses, processProbe } from './lib/public_upgrade_process.mjs';
 import { heldTurns } from './lib/public_upgrade_stream.mjs';
@@ -111,10 +111,7 @@ async function run(t, profile, catalog) {
     const processes = catalog.has(workspace)
       ? await prepareProcesses({ profile, dataDir, workspaceDir, env, t })
       : undefined;
-    const options = { profile, dataDir, workspaceDir, env, skipDefaultPlugins: true };
-    if (profile === 'cloud' && process.env.DEV_MARKET_FAKE_DNS === '1') {
-      options.extraArgs = ['--dev-market-fake-dns'];
-    }
+    const options = { profile, dataDir, workspaceDir, env, skipDefaultPlugins: true, extraArgs: publicMarketArgs(profile) };
     if (profile === 'desktop') host = await startHost(options);
     else ({ host, adminAuth: auth } = await startCloudWithSuperadmin(t, {
       hostOpts: options, adminPassword: randomSecret() + '!Aa',
@@ -125,21 +122,16 @@ async function run(t, profile, catalog) {
     const order = new Set([...first, ...catalog.keys()]);
     for (const id of order) {
       if (profile === 'cloud' && id === workspace) continue;
-      const { original } = catalog.get(id);
+      const { original, rejected } = catalog.get(id);
+      if (rejected) {
+        const service = id.slice('agistack.'.length);
+        await assert.rejects(api.inspect(rejected), new RegExp('incompatible guest service contract: ' + service));
+        t.diagnostic('Rejected obsolete service contract for ' + rejected.spec);
+      }
       await api.install(original);
       await api.installed(original);
     }
-    if (profile === 'cloud') {
-      // The mock needs loopback. Keep DNS strict even during downloads after activation.
-      const path = '/api/v1/security/network-policy';
-      const current = await host.json('GET', path, {auth});
-      assert.equal(current.policy.mode, 'strict');
-      await host.json('PUT', path, {auth, json:{
-        revision:current.revision,
-        policy:{...current.policy, mode:'custom', allow_loopback:true,
-          allowed_hosts:['127.0.0.1','s1366560.github.io','github.com','release-assets.githubusercontent.com']},
-      }});
-    }
+    if (profile === 'cloud') await allowMarketWithLoopbackModel(host, auth);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     for (const [id, pair] of catalog) {
       if (id === router || id === agent) continue;
