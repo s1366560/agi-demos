@@ -52,8 +52,7 @@ export async function exerciseSettings(page, app) {
     assert.equal(await modal.getByTestId('unified-settings-assembler').count(), 0);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
     if (theme !== 'system') assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
-    // This fixture installs the tools-workspace settings contributor.
-    assert.equal(await modal.getByTestId('settings-cat-workspace').count(), 1);
+    assert.ok(await modal.getByTestId('settings-cat-workspace').isVisible());
     assert.equal(await modal.getByTestId('settings-cat-extensions').count(), 0);
     assert.equal(await modal.getByTestId('settings-cat-skills-mcp').count(), 0);
     assert.ok(await modal.evaluate(el => el.clientWidth >= el.scrollWidth && el.getBoundingClientRect().left >= 0));
@@ -90,6 +89,7 @@ export async function exerciseSettings(page, app) {
   await modal.locator('.settings-rail-nav button').first().click({timeout:5000});
   const schema = modal.getByTestId('schema-settings-agistack.tools-workspace');
   await schema.waitFor({timeout:5000});
+  assert.equal(await modal.getByTestId('settings-cat-workspace').getAttribute('aria-current'), 'page');
   assert.equal(await modal.getByTestId('unified-settings-assembler').count(), 1);
   assert.deepEqual(configReads, ['GET', 'GET']);
   assert.ok(await schema.locator('[data-setting=docker_image]').evaluate(el => el === document.activeElement));
@@ -101,8 +101,9 @@ export async function exerciseSettings(page, app) {
   await url.waitFor({timeout:5000});
   await assertGuestBoundary(url);
   await page.keyboard.press('Escape');
-  await chat(page).getByRole('button',{name:/^Session options/}).click({timeout:5000});
+  await chat(page).getByTestId('composer-plus-btn').click({timeout:5000});
   const options = chat(page).getByLabel('Agent preset for subsequent messages');
+  await options.waitFor({timeout:5000});
   assert.equal(await options.locator('option').count(), 3, 'Host default and two discoverable presets');
   await page.keyboard.press('Escape');
   const model = selectorFrame.getByTestId('composer-model-selector');
@@ -117,9 +118,11 @@ export async function exerciseSettings(page, app) {
   assert.equal(await editorFrame.getByTestId('llm-tab-network').count(), 0);
   await modal.getByTestId('settings-cat-network').click();
   const policy = modal.getByTestId('network-security-pane');
-  const defaultMode = policy.getByTestId('network-mode-' + (app ? 'unrestricted' : 'strict'));
-  await defaultMode.waitFor({timeout:5000});
-  assert.equal(await defaultMode.getAttribute('aria-checked'), 'true');
+  const defaultMode = profile === 'cloud' ? 'strict' : 'unrestricted';
+  const selected = policy.getByTestId('network-mode-' + defaultMode);
+  await selected.waitFor({timeout:5000});
+  assert.equal(await selected.getAttribute('aria-checked'), 'true');
+  assert.equal(await policy.getByRole('radio', {checked:true}).count(), 1);
   await capture(page, profile + '-network');
   await page.keyboard.press('Escape');
   const {app:bot,header} = botSurfaces(page);

@@ -670,6 +670,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           />
         )}
         <FirstBootSetup
+          activePluginCount={assembly.active_plugins.length}
           inspect={!!assembly.host_access?.can_inspect_plugins}
           manage={!!assembly.host_access?.can_manage_plugins}
           emptyCanvas={canvasViews.length === 0}
@@ -685,6 +686,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           {(bindings.chat && activeViewId === 'agistack.agent-runtime:chat') || retained.some(view=>view.view === activeViewId) || composition.scheduleViews.schedule?.view === activeViewId
             ? null : pending ? pausedUi(pending) ?? <UnavailableView retry={retry(pending)} /> : <HostCanvasRenderer
             profile={health?.profile}
+            pageUpdates={composition.pageUpdates}
             navigation={{ tab: pluginTab, select: selectPluginTab }}
             onConfigure={configure}
             activeViewId={activeViewId}

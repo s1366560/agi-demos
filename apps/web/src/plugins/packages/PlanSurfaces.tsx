@@ -60,7 +60,7 @@ export function planSurfaces(component:unknown,onLabels:(input:unknown)=>void) {
         (id:string)=>channel.call(i ? 'refreshTodos':'refreshPlanAndMode',id).catch(()=>{})]));
       return { refreshByTool, onResume:channel.onResume,
         applyDraftMode:(id:string,mode:Mode)=>channel.call('applyDraftMode',id,mode),
-        changeMode:(mode:Mode)=>{ void channel.call('changeMode',mode).catch(()=>{}); },
+        changeMode:(mode:Mode)=>channel.call('changeMode',mode).catch(()=>{}),
       };
     },[channel]);
     return useMemo(()=>actions && snapshot ? {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Gauge, Minimize2 } from 'lucide-react';
+import { Minimize2 } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { ActionPopover } from '../ActionPopover';
 import { translateLocal } from '../locale';
@@ -49,12 +49,11 @@ export function ContextMeter({
     <ActionPopover
       label={`${meterLabel} · ${ratioLabel}`}
       trigger={
-        <>
-          <Gauge size={14} />
-          <span className="usage-count" data-testid="context-meter-count">
-            {count}
-          </span>
-        </>
+        <span
+          className="composer-context-ring"
+          aria-hidden="true"
+          style={{ '--context-fill': `${contextRatio * 100}%`, color: barTone } as React.CSSProperties}
+        />
       }
     >
       {(close) => (
@@ -67,6 +66,7 @@ export function ContextMeter({
             <span>{meterLabel}</span>
             <span className="mono">{contextPercent}%</span>
           </div>
+          <span className="mono" data-testid="context-meter-count">{count} / {formatTokens(contextWindow)}</span>
           <div
             role="progressbar"
             aria-label={meterLabel}

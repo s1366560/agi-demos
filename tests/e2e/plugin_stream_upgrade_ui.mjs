@@ -130,9 +130,10 @@ async function open(client,id,v2=false) {
 }
 
 async function layout(page,v2) {
-  const icon=guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector').locator('svg.model-selector-icon');
-  await icon.waitFor();
-  assert.equal(await icon.getAttribute('width'),v2?'18':'13');
+  const selector=guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector');
+  await selector.waitFor();
+  await waitUntil(()=>selector.evaluate((el,weight)=>getComputedStyle(el).fontWeight===weight,v2?'700':'500'),
+    {label:'published model selector font weight'});
   await waitUntil(()=>chat(page).locator('.chat-topbar-right').evaluate((el,reversed)=>{
     const [first,last]=[el.firstElementChild,el.lastElementChild].map(node=>node.getBoundingClientRect().x);
     return getComputedStyle(el).flexDirection===(reversed?'row-reverse':'row') && (reversed?first>last:first<last);

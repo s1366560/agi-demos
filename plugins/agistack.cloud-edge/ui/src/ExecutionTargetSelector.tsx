@@ -3,7 +3,7 @@ import type { ExecutionTarget } from '@agistack/cloud-edge-contracts/generated/E
 import type { UserDeviceDto } from '@agistack/cloud-edge-contracts/generated/UserDeviceDto';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
-import { Cloud, Laptop, Monitor } from 'lucide-react';
+import { ChevronDown, Cloud, Laptop, Monitor } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import {
   account,
@@ -16,6 +16,7 @@ import {
   useWebPresence,
 } from './edge';
 import { translateCloudEdge, type CloudEdgeI18nKey } from './locale';
+import './executionTarget.css';
 
 type Props = { sdk: PluginUiSdk; sessionId?: string | null };
 type Selection = { session_id: string; target: ExecutionTarget };
@@ -136,25 +137,14 @@ function SessionTarget({
 
   return (
     <>
-      <label
-        className="session-action-btn"
-        title={tr('cloudEdge.targetTitle')}
-        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, minWidth: 0 }}
-      >
-        <Icon size={13} />
+      <label className="edge-target" title={tr('cloudEdge.targetTitle')}>
+        <Icon size={14} />
         <select
           data-testid="edge-target"
           aria-label={label}
           disabled={locked}
           value={value}
           onChange={(e) => void change(e.target.value)}
-          style={{
-            background: 'transparent',
-            border: 'none',
-            color: 'inherit',
-            fontSize: 12,
-            maxWidth: 170,
-          }}
         >
           {!value && (
             <option value="">
@@ -183,13 +173,10 @@ function SessionTarget({
             );
           })}
         </select>
+        <ChevronDown size={12} />
       </label>
       {error && (
-        <span
-          role="alert"
-          className="pill err"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-        >
+        <span role="alert" className="pill err edge-target-error">
           {error === 'write'
             ? tr('cloudEdge.targetWriteUnconfirmed')
             : tr('cloudEdge.targetUnavailable')}

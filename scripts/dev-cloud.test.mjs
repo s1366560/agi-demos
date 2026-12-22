@@ -23,6 +23,32 @@ test('plain make dev starts authenticated loopback SQLite without exported varia
   assert.ok(!first.args.includes(first.env.SECRET_KEY));
 });
 
+test('development market DNS is an explicit Host argument, with shell overriding .env', t => {
+  const flag = '--dev-market-fake-dns';
+  const prepare = fixture(t, 'DEV_MARKET_FAKE_DNS=1');
+  assert.ok(prepare().args.includes(flag));
+  const disabled = prepare([], {DEV_MARKET_FAKE_DNS: '0'});
+  assert.ok(!disabled.args.includes(flag));
+  assert.ok(!Object.hasOwn(disabled.env, 'DEV_MARKET_FAKE_DNS'));
+  const env = {DEV_MARKET_FAKE_DNS: '1'};
+  const plan = fixture(t, 'DEV_MARKET_FAKE_DNS=0')(['--bind', '[::1]:0'], env);
+  assert.ok(plan.args.includes(flag));
+  assert.equal(env.DEV_MARKET_FAKE_DNS, '1');
+  assert.ok(!Object.hasOwn(plan.env, 'DEV_MARKET_FAKE_DNS'));
+  assert.equal(prepare([flag]).args.filter(arg => arg === flag).length, 1);
+  assert.throws(() => prepare([], {DEV_MARKET_FAKE_DNS: 'yes'}), /DEV_MARKET_FAKE_DNS/);
+});
+
+test('development market DNS refuses non-loopback and non-Cloud targets', t => {
+  const prepare = fixture(t, 'DEV_MARKET_FAKE_DNS=1');
+  const env = {SECRET_KEY: randomBytes(32).toString('hex')};
+  for (const bind of ['0.0.0.0:8000', '[::]:8000', '192.168.1.10:8000']) {
+    assert.throws(() => prepare(['--bind', bind], env), /loopback Cloud/);
+  }
+  assert.throws(() => prepare(['--profile', 'desktop'], env), /loopback Cloud/);
+  assert.throws(() => fixture(t)(['--bind', '[::]:0', '--dev-market-fake-dns'], env), /loopback Cloud/);
+});
+
 test('load the project cloud config as data, preserve shell overrides and reject the published sample key', t => {
   const sample = randomBytes(32).toString('hex');
   const secret = randomBytes(32).toString('hex');

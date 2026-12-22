@@ -119,10 +119,13 @@ impl Operations {
         let ops = self.clone();
         let legacy = events::checked(host, next);
         let provider = host.clone();
+        let desktop = host.runtime_profile() == "desktop";
         host.events_handle_with_service_journal(
             topic,
             "agistack.agent-runtime:write",
-            super::schedule::trusted,
+            move |env| {
+                super::schedule::trusted(env) || (desktop && super::remote::device_sender(env))
+            },
             move |mut env, journal| {
                 let ops = ops.clone();
                 let legacy = legacy.clone();

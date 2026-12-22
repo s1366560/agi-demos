@@ -6,8 +6,8 @@
 //! immediately without restart.
 
 use agistack_net_guard::{
-    evaluate_url_policy, global_policy_config, set_global_policy, GlobalNetworkPolicyConfig,
-    NetworkPolicyMode,
+    dev_market_fake_dns_enabled, evaluate_url_policy, global_policy_config, set_global_policy,
+    GlobalNetworkPolicyConfig, NetworkPolicyMode, NetworkPurpose,
 };
 use agistack_runtime::{HostKernel, PrincipalContext};
 use axum::http::StatusCode;
@@ -122,6 +122,7 @@ impl HostNetworkPolicyManager {
         GlobalNetworkPolicyDto {
             profile: profile.to_string(),
             can_manage,
+            dev_market_fake_dns: dev_market_fake_dns_enabled().then_some(true),
             revision: guard.revision,
             policy: GlobalNetworkPolicyConfigDto::from(guard.policy.clone()),
         }
@@ -204,6 +205,7 @@ impl HostNetworkPolicyManager {
         Ok(GlobalNetworkPolicyDto {
             profile: profile.to_string(),
             can_manage: true,
+            dev_market_fake_dns: dev_market_fake_dns_enabled().then_some(true),
             revision: next.revision,
             policy: GlobalNetworkPolicyConfigDto::from(next.policy),
         })
@@ -232,7 +234,19 @@ impl HostNetworkPolicyManager {
             }
             None => self.state.lock().await.policy.clone(),
         };
-        let policy = cfg.to_net_guard_policy();
+        let purpose = match req.purpose.as_deref().unwrap_or("general") {
+            "general" => NetworkPurpose::General,
+            "market" => NetworkPurpose::Market,
+            "web_fetch" => NetworkPurpose::WebFetch,
+            "mcp" => NetworkPurpose::Mcp,
+            _ => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"Unknown network purpose"})),
+                ))
+            }
+        };
+        let policy = cfg.for_purpose(purpose);
         let outcome = evaluate_url_policy(raw_url, &policy).await;
         Ok(TestGlobalNetworkPolicyResponse {
             allowed: outcome.allowed,
@@ -281,6 +295,7 @@ mod tests {
             // Update to custom policy with blocklist
             let principal = PrincipalContext::local_desktop();
             let custom = GlobalNetworkPolicyConfigDto {
+                synthetic_dns_grants: None,
                 mode: "custom".into(),
                 allow_loopback: true,
                 allow_private_ips: false,
@@ -331,6 +346,7 @@ mod tests {
             // Test URL against active policy
             let blocked = reloaded
                 .test_url(TestGlobalNetworkPolicyRequest {
+                    purpose: None,
                     url: "https://blocked.example.com/v1".into(),
                     policy: None,
                 })
@@ -340,6 +356,7 @@ mod tests {
 
             let allowed = reloaded
                 .test_url(TestGlobalNetworkPolicyRequest {
+                    purpose: None,
                     url: "http://127.0.0.1:11434/v1".into(),
                     policy: None,
                 })
@@ -366,6 +383,7 @@ mod tests {
 
             let meta = mgr
                 .test_url(TestGlobalNetworkPolicyRequest {
+                    purpose: None,
                     url: "http://169.254.169.254/latest/meta-data/".into(),
                     policy: None,
                 })
@@ -375,6 +393,7 @@ mod tests {
 
             let loopback = mgr
                 .test_url(TestGlobalNetworkPolicyRequest {
+                    purpose: None,
                     url: "http://127.0.0.1:9000".into(),
                     policy: None,
                 })
@@ -384,6 +403,7 @@ mod tests {
 
             let principal = PrincipalContext::local_desktop();
             let custom = GlobalNetworkPolicyConfigDto {
+                synthetic_dns_grants: None,
                 mode: "custom".into(),
                 allow_loopback: true,
                 allow_private_ips: false,

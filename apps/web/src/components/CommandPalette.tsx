@@ -18,6 +18,12 @@ export interface CommandPaletteProps {
   actions: CommandAction[];
 }
 
+function dismissDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog?.open) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
 export function CommandPalette({
   open,
   onClose,
@@ -59,17 +65,7 @@ export function CommandPalette({
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
       clearTimeout(focusTimer);
-      if (dialog) {
-        if (typeof dialog.close === 'function' && dialog.open) {
-          try {
-            dialog.close();
-          } catch {
-            dialog.removeAttribute('open');
-          }
-        } else {
-          dialog.removeAttribute('open');
-        }
-      }
+      dismissDialog(dialog);
       const prev = opener.current;
       opener.current = null;
       if (prev && prev.isConnected) {
@@ -94,10 +90,10 @@ export function CommandPalette({
 
   const execute = (action: CommandAction | undefined): void => {
     if (!action) return;
-    // A native modal makes its opener inert. Restore it before a command
-    // such as Settings captures the element to focus when that dialog closes.
-    dialogRef.current?.close?.();
+    // A new dialog opened by the command needs to capture the original launcher.
+    dismissDialog(dialogRef.current);
     focusSurface(opener.current);
+    opener.current = null;
     onClose();
     action.run();
   };

@@ -1,6 +1,8 @@
 import type { LocalOperation,PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { recoveryStore } from '../useRecoveryStore';
 
+const maxTextLength=262144;
+
 function bounded(value:unknown,limit:number):string {
   if (typeof value!=='string' || value.length>limit) throw Error('Invalid recovery field');
   return value;
@@ -10,7 +12,7 @@ function operation(input:unknown):LocalOperation {
   const data=input as LocalOperation;
   if (!data?.id || !['approval','send','steer','cancel','remote'].includes(data.kind)) throw Error();
   const out:LocalOperation={id:bounded(data.id,128),kind:data.kind};
-  if (data.text!==undefined) out.text=bounded(data.text,262144);
+  if (data.text!==undefined) out.text=bounded(data.text,maxTextLength);
   if (data.turn!==undefined) {
     if (!Number.isSafeInteger(data.turn) || data.turn<0) throw Error();
     out.turn=data.turn;
@@ -31,7 +33,9 @@ export function agentRecovery(sdk:PluginUiSdk,[method,session,data,clear]:unknow
   const store=recoveryStore(owner,sdk.pluginId,key,true);
   switch (method) {
     case 'load':return store.load();
-    case 'draft':return store.saveDraft(bounded(data,262144));
+    case 'draft':
+      if (typeof data!=='string') throw Error('Invalid draft');
+      return data.length>maxTextLength ? store.rejectDraft() : store.saveDraft(data);
     case 'remember':return store.remember(operation(data),clear===true);
     case 'forget':return store.forget(bounded(data,128));
     default:throw Error('Unknown recovery method');

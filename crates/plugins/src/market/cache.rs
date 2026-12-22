@@ -44,7 +44,11 @@ impl PluginMarketService {
         self.cache_dir.join(format!("{digest}.json"))
     }
 
-    pub(super) async fn cached_index(&self, idx: &MarketIndexConfig, refresh: bool) -> Response {
+    pub(super) async fn cached_index(
+        &self,
+        idx: &MarketIndexConfig,
+        refresh: bool,
+    ) -> Result<(Vec<MarketPluginSummary>, Vec<String>), String> {
         let generation = self.requests.generation.load(Ordering::Acquire);
         let path = self.cache_path(idx);
         let now = now_epoch_secs();
@@ -63,7 +67,7 @@ impl PluginMarketService {
                 .filter(|c| now - c.fetched_at_secs < CACHE_TTL_SECS)
             {
                 let _guard = self.current(idx, generation)?;
-                return Ok(c.items.clone());
+                return Ok((c.items.clone(), Vec::new()));
             }
         }
         let flight = self.requests.flight(generation, &path)?;
@@ -85,10 +89,16 @@ impl PluginMarketService {
             .clone();
         let _guard = self.current(idx, generation)?;
         match result {
+            Ok(items) => Ok((items, Vec::new())),
             Err(err) if !refresh && !err.contains("signature") => {
-                cached.map(|c| c.items).ok_or(err)
+                // Stale hits remain usable, but misses cannot establish absence.
+                let Some(cached) = cached else {
+                    return Err(err);
+                };
+                let warning = format!("index '{}' unavailable: {err}", idx.id);
+                Ok((cached.items, vec![warning]))
             }
-            other => other,
+            Err(err) => Err(err),
         }
     }
 

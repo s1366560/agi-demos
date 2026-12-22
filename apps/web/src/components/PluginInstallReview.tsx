@@ -81,6 +81,10 @@ export function PluginInstallReview({
     && review.target_version === report.version && review.signer_key_id === report.signer_key_id
     && review.expected_sha256 === report.package_sha256;
   const requiresConsent = review && matchesReport && needsApproval(review);
+  const force = localMarket && mode === 'reinstall';
+  // Even same-signer repairs of skipped packages need the inspected release.
+  // Exceptions use the digest-bound update path and cannot override consent.
+  const reviewed = matchesReport && !acceptCompatibility && !acceptDevelopment && !force;
   const [approvedReview, setApprovedReview] = useState<string | null>(null);
   const moduleMigration = report.ui_module_migration;
   const migration = review ? undefined : moduleMigration ?? report.session_document_migration;
@@ -92,7 +96,7 @@ export function PluginInstallReview({
     busy ||
     missingDigest ||
     (review && !matchesReport) ||
-    (requiresConsent && (incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
+    (requiresConsent && (!reviewed || incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
     (migration !== undefined && (!canManageGrants || !validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
     (incompatible && !acceptCompatibility) ||
@@ -110,7 +114,7 @@ export function PluginInstallReview({
         : {};
       if (mode !== 'install' && onUpdate) {
         await onUpdate(report.id, {
-          ...(requiresConsent || (matchesReport && decision.allow_notifications != null) ? { approved_review: review } : approval),
+          ...(reviewed ? { approved_review: review } : approval),
           ...decision,
           target_version: report.version,
           ...(localMarket ? { local_spec: spec } : {}),
@@ -118,7 +122,7 @@ export function PluginInstallReview({
           accept_risk: acceptCompatibility || acceptDevelopment,
           risk_reason: reason.trim() || undefined,
           allow_downgrade: false,
-          force: localMarket && mode === 'reinstall',
+          force,
           ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
         });
       } else {

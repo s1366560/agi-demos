@@ -119,7 +119,8 @@ async function verify(page, api, feed, versions, nextAgent) {
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
   await chat(page).getByTestId('composer-plus-btn').waitFor();
   await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector').click();
-  await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-manage-btn').click();
+  await guest(page,'agistack.llm-router','composer.model-selector')
+    .getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
   await guest(page.getByTestId('settings-modal'),'agistack.llm-router').getByTestId('llm-models-settings-panel').waitFor();
   await page.keyboard.press('Escape');
   await page.getByTestId('settings-modal').waitFor({ state: 'detached' });

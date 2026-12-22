@@ -27,11 +27,13 @@ function hasOverride(env, name) {
 }
 
 export function prepareDevCloud(args, options = {}) {
-  const {root = resolve(import.meta.dirname, '..'), env = process.env} = options;
+  const {root = resolve(import.meta.dirname, '..')} = options;
+  // Consume the development switch here. The Host only accepts an explicit flag.
+  const {DEV_MARKET_FAKE_DNS: marketDns, ...env} = options.env ?? process.env;
   const local = args[0] === '--local-market';
   // Build local packages before loading any Cloud credentials into the Host environment.
   const exe = process.platform === 'win32' ? 'agistack-host.exe' : 'agistack-host';
-  const plan = local ? prepareLocalMarket('cloud', args.slice(1), options) : {
+  const plan = local ? prepareLocalMarket('cloud', args.slice(1), {...options, env}) : {
     command: resolve(root, env.CARGO_TARGET_DIR || 'target', 'debug', exe),
     args: ['--profile', 'cloud', '--bind', '127.0.0.1:8000', ...args],
     env: {...env},
@@ -48,6 +50,14 @@ export function prepareDevCloud(args, options = {}) {
 
   const bind = plan.args[plan.args.lastIndexOf('--bind') + 1];
   const loopback = /^(?:127\.\d+\.\d+\.\d+|\[::1\]):\d+$/.test(bind);
+  const setting = (marketDns ?? file.DEV_MARKET_FAKE_DNS ?? '0').trim();
+  if (setting !== '0' && setting !== '1') throw new Error('DEV_MARKET_FAKE_DNS must be 0 or 1');
+  const flag = '--dev-market-fake-dns';
+  if (setting === '1' && !plan.args.includes(flag)) plan.args.push(flag);
+  if (plan.args.includes(flag)) {
+    const profile = plan.args[plan.args.lastIndexOf('--profile') + 1];
+    if (!loopback || profile !== 'cloud') throw new Error(flag + ' requires a loopback Cloud host');
+  }
   const sample = readConfig(root, '.env.example').SECRET_KEY;
   if (!plan.env.SECRET_KEY || plan.env.SECRET_KEY.trim() === sample?.trim()) {
     if (!loopback) throw new Error('Set a private SECRET_KEY before binding Cloud outside loopback');

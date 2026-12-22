@@ -1,8 +1,10 @@
 import { afterEach,expect,it,vi } from 'vitest';
+import { renderHook,act } from '@testing-library/react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { agentSurface } from './agentSurface';
 import { agentRecovery } from './agentRecovery';
-import { placement } from '@/plugins/packages/ChatSurface';
+import { placement, menuClip } from '@/plugins/packages/ChatSurface';
+import { useStorageRisks } from '@/host/notifications/storage';
 
 afterEach(()=>{localStorage.clear();vi.unstubAllGlobals();});
 
@@ -43,6 +45,36 @@ it('keeps style, document and callback fields outside the placement contract',()
   expect(placement({left:10,top:4,width:22,position:'fixed',zIndex:9999,draftMode:'other'}))
     .toEqual({left:10,top:4,width:22});
   for(const width of [NaN,Infinity,-1,'200px',32768]) expect(()=>placement({top:0,left:0,width})).toThrow();
+});
+
+it('clips sibling documents under the add menu and the mode picker inside its scrollport',()=>{
+  const menu={x:20,y:80,width:300,height:180};
+  const box=placement({left:40,top:100,width:100,height:26,menu,limit:120});
+  expect(box.limit).toBe(120);
+  expect(menuClip('toolbar',box)).toBe('inset(100%)');
+  expect(menuClip('mode',box)).toBe("path('M0 0h100v26h-100Z')");
+  expect(menuClip('mode',{...box,top:40})).toBe('inset(100%)');
+  expect(menuClip('workspace',{...box,top:70})).toBe("path('M0 0h100v10h-100Z')");
+  expect(placement({...box,menu:{...menu,y:Infinity},limit:-1}).menu).toBeUndefined();
+  expect(placement({...box,limit:'100vw'}).limit).toBeUndefined();
+});
+
+it('reports oversized drafts after earlier writes settle and clears only on a later save',async()=>{
+  const recovery=vi.fn().mockResolvedValue({draft:'',operations:[]});
+  vi.stubGlobal('agistackDesktop',{recovery});
+  const sdk={pluginId:'agistack.agent-runtime',auth:{getPrincipal:()=>({tenant_id:'t',user_id:'u'})}} as PluginUiSdk;
+  const view=renderHook(useStorageRisks);
+  const risk=()=>view.result.current.find(row=>row.session==='large')?.draft;
+  await act(async()=>{
+    const previous=agentRecovery(sdk,['draft','large','first']);
+    await agentRecovery(sdk,['draft','large','x'.repeat(262145)]);
+    await previous;
+  });
+  expect(recovery).toHaveBeenCalledTimes(1);
+  expect(risk()).toBe(true);
+  await act(async()=>{await agentRecovery(sdk,['draft','large','x'.repeat(262144)]);});
+  expect(recovery).toHaveBeenCalledTimes(2);
+  expect(risk()).toBeUndefined();
 });
 
 it('binds recovery to the authenticated owner and stores only supported operation fields',async()=>{

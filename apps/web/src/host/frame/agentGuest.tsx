@@ -114,7 +114,9 @@ export function agentGuest(env:GuestEnvironment, transport?:ReturnType<typeof gu
     onResume:fn=>{resume.add(fn);return ()=>resume.delete(fn);},
     mode:'unknown',todoCount:0,pendingApproval:false,
   };
-  const changeMode=(mode:string)=>send('changeMode',mode);
+  // The composer must not submit a draft until the original controller
+  // acknowledges the switch. Plan owns failed-write notices and recovery.
+  const changeMode=(mode:string)=>request<void>('changeMode',mode).catch(()=>{});
   const applyDraftMode=(id:string,mode:string)=>request<void>('draftMode',id,mode);
   const right=()=>send('right');
   const bottom=()=>send('bottom');

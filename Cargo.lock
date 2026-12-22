@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-agent-runtime"
-version = "0.3.11"
+version = "0.3.13"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-contracts",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-cloud-edge"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "agistack-cloud-edge-contracts",
  "agistack-contracts",
@@ -605,6 +605,7 @@ dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
  "agistack-browser-plugin",
+ "agistack-cloud-edge",
  "agistack-contracts",
  "agistack-core",
  "agistack-cua-plugin",
@@ -688,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-llm-router"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "agistack-bot-contracts",
  "agistack-bot-protocol",
@@ -891,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-plan-todo"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",

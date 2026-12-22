@@ -108,3 +108,12 @@ it('localizes host audit records and preserves the original log and unrecognized
   expect(screen.getByText(/\[INFO\]\[install\].*Installed & hot-mounted/)).toBeVisible();
   expect(props.onClearLogs).not.toHaveBeenCalled();
 });
+
+it('drops legacy URL user information and query strings from diagnostic details and titles', () => {
+  const url = 'https://private@example.org/index.json?private=data';
+  render(<PluginDiagnosticsTab {...props} indexes={[{ ...index, url }]} diagnostics={{
+    ...diagnostics, index_checks: [{ ...index, ok: false, message: 'unreachable: ' + url }],
+  }} />);
+  expect(document.body.innerHTML).not.toContain('private');
+  expect(screen.getByText(/unreachable: https:\/\/example.org/)).toBeVisible();
+});

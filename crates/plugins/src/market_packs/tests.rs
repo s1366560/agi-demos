@@ -76,7 +76,7 @@ impl Fixture {
     }
 
     async fn install(&self, ids: &[String]) -> BatchInstallResult {
-        let plan = self.manager.resolve_install_plan(ids).await;
+        let plan = self.manager.resolve_install_plan(ids).await.unwrap();
         assert!(plan.unresolved.is_empty(), "{plan:?}");
         let result = self
             .manager
@@ -96,10 +96,17 @@ async fn development_bootstrap_archives_cannot_shadow_online_pack_candidates() {
     let f = Fixture::new();
     let ids = ["acme.demo".to_owned()];
     f.package(&ids[0], &[], json!([]));
-    let seeded = f.manager.resolve_install_plan(&ids).await;
+    let seeded = f.manager.resolve_install_plan(&ids).await.unwrap();
     assert_eq!(seeded.to_install_count, 1);
     f.manager.market().enable_local_dir(&f.seed).unwrap();
-    assert_eq!(f.manager.resolve_install_plan(&ids).await.unresolved, ids);
+    assert_eq!(
+        f.manager
+            .resolve_install_plan(&ids)
+            .await
+            .unwrap()
+            .unresolved,
+        ids
+    );
 }
 
 #[tokio::test]
@@ -122,7 +129,7 @@ async fn pack_uses_signed_metadata_and_orders_direct_and_capability_dependencies
     );
     f.package("third.provider", &["capability:custom"], json!([]));
     let ids = ["pack:core-agent".into(), "agistack.agent-runtime".into()];
-    let plan = f.manager.resolve_install_plan(&ids).await;
+    let plan = f.manager.resolve_install_plan(&ids).await.unwrap();
     assert_eq!(plan.to_install_count, 4, "{plan:?}");
     assert_eq!(
         plan.steps
@@ -176,7 +183,11 @@ async fn existing_owner_satisfies_dependencies_without_being_replaced() {
     f.install(&["current".into()]).await;
     f.package("alternative", &["capability:provider"], json!([]));
     f.package("consumer", &[], json!([{"target":"capability:provider"}]));
-    let plan = f.manager.resolve_install_plan(&["consumer".into()]).await;
+    let plan = f
+        .manager
+        .resolve_install_plan(&["consumer".into()])
+        .await
+        .unwrap();
     assert_eq!(plan.to_install_count, 1);
     assert_eq!(plan.steps[0].plugin_id, "current");
     assert!(plan.steps[0].already_installed);
@@ -185,7 +196,8 @@ async fn existing_owner_satisfies_dependencies_without_being_replaced() {
     let blocked = f
         .manager
         .resolve_install_plan(&["alternative".into()])
-        .await;
+        .await
+        .unwrap();
     assert_eq!(blocked.unresolved, ["capability:provider"]);
     assert_eq!(blocked.to_install_count, 0);
 }
@@ -196,7 +208,7 @@ async fn cannot_swap_signed_seed_between_preview_and_confirmation() {
     let ids = ["first".into(), "second".into()];
     f.package("first", &[], json!([]));
     f.package("second", &[], json!([]));
-    let plan = f.manager.resolve_install_plan(&ids).await;
+    let plan = f.manager.resolve_install_plan(&ids).await.unwrap();
     assert_eq!(plan.to_install_count, 2);
     f.package("second", &["capability:extra"], json!([]));
     let err = f
@@ -270,7 +282,7 @@ async fn cannot_guess_an_ambiguous_owner_or_ignore_a_version_range() {
         json!([{"target":"provider.a","version_range":"^4.0.0"}]),
     );
     for id in ["consumer", "outdated"] {
-        let plan = f.manager.resolve_install_plan(&[id.into()]).await;
+        let plan = f.manager.resolve_install_plan(&[id.into()]).await.unwrap();
         assert_eq!(plan.to_install_count, 0);
         assert!(!plan.unresolved.is_empty());
     }
@@ -298,7 +310,14 @@ async fn safe_mode_and_untrusted_seeds_cannot_install() {
     let other_key = f.seed.join("other.key");
     agipkg::keygen(&other_key).unwrap();
     agipkg::sign(&path, &other_key).unwrap();
-    assert_eq!(f.manager.resolve_install_plan(&ids).await.unresolved, ids);
+    assert_eq!(
+        f.manager
+            .resolve_install_plan(&ids)
+            .await
+            .unwrap()
+            .unresolved,
+        ids
+    );
     assert!(f
         .manager
         .enqueue_batch_install(&ids, true, true)
@@ -436,7 +455,7 @@ async fn one_confirmation_applies_two_signed_updates_with_distinct_notification_
         assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
         assert_eq!(pm.manifest_for(&task.plugin_id).unwrap().version, "1.1.0");
     }
-    assert!(pm.check_updates(false).await.is_empty());
+    assert!(pm.check_updates(false).await.unwrap().is_empty());
     assert!(pm.notifications_granted(&ids[0]));
     assert!(!pm.notifications_granted(&ids[1]));
 }
@@ -451,7 +470,7 @@ async fn signed_batch_preflight_keeps_task_reads_live_on_one_worker() {
     let pm = fixture.manager.clone();
     let initial = pm.tasks().list().len();
     let preflight = tokio::spawn(async move {
-        let catalog = pm.check_updates(false).await;
+        let catalog = pm.check_updates(false).await.unwrap();
         let reviews = pm.preview_updates(ids.clone()).await.unwrap();
         assert_eq!(reviews.len(), ids.len());
         assert!(reviews
@@ -508,7 +527,7 @@ async fn signed_install_plan_only_grants_selected_notification_permissions() {
         f.write(&m);
     }
     let pm = &f.manager;
-    let plan = pm.resolve_install_plan(&ids).await;
+    let plan = pm.resolve_install_plan(&ids).await.unwrap();
     assert_eq!(plan.to_install_count, 2);
     assert!(plan
         .steps
@@ -537,4 +556,72 @@ async fn signed_install_plan_only_grants_selected_notification_permissions() {
     }
     assert!(pm.notifications_granted(&ids[0]));
     assert!(!pm.notifications_granted(&ids[1]));
+}
+
+#[tokio::test]
+async fn update_check_and_inspection_surface_an_unavailable_index() {
+    use crate::market::{MarketIndexConfig, MarketIndexKind};
+    use agistack_net_guard::{with_global_policy_async, GlobalNetworkPolicyConfig};
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        let fixture = Fixture::new();
+        let pm = &fixture.manager;
+        let index = MarketIndexConfig {
+            id: "staging".into(),
+            name: "Staging".into(),
+            url: "https://127.0.0.1/index.json?private=value".into(),
+            kind: MarketIndexKind::DshV1,
+            enabled: true,
+            priority: 0,
+            public_key: None,
+        };
+        pm.replace_indexes(vec![index]).unwrap();
+        let _strict = agistack_net_guard::ScopedGlobalPolicyGuard::install(
+            GlobalNetworkPolicyConfig::strict(),
+        );
+        let warning = pm.check_updates(true).await.unwrap_err();
+        assert!(warning.contains("MARKET_NETWORK_DENIED: 127.0.0.1"));
+        assert!(!warning.contains("private"));
+        assert_eq!(
+            pm.inspect_spec("demo.unknown@1.0.0").await.unwrap_err(),
+            warning
+        );
+        assert_eq!(
+            pm.preview_updates(vec!["demo.unknown".into()])
+                .await
+                .unwrap_err(),
+            warning
+        );
+        assert_eq!(pm.enqueue_batch_update(None).await.unwrap_err(), warning);
+        assert!(pm.tasks.list().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn plan_does_not_misreport_policy_denial_as_a_missing_dependency() {
+    use agistack_net_guard::{
+        with_global_policy_async, GlobalNetworkPolicyConfig, NetworkPolicyMode,
+    };
+    let fixture = Fixture::new();
+    let pm = &fixture.manager;
+    let defaults = crate::PluginMarketService::open(fixture.seed.as_path()).list_indexes();
+    pm.replace_indexes(defaults).unwrap();
+    let policy = GlobalNetworkPolicyConfig {
+        mode: NetworkPolicyMode::Custom,
+        blocked_hosts: vec!["s1366560.github.io".into()],
+        ..GlobalNetworkPolicyConfig::strict()
+    };
+    with_global_policy_async(policy, || async {
+        let specs = ["agistack.llm-router".to_owned()];
+        let expected = pm.resolve_install_plan(&specs).await.unwrap_err();
+        assert!(expected.contains("MARKET_NETWORK_DENIED: s1366560.github.io"));
+        assert_eq!(
+            pm.enqueue_batch_install(&specs, false, false)
+                .await
+                .unwrap_err(),
+            expected
+        );
+        assert!(pm.tasks.list().is_empty());
+    })
+    .await;
 }

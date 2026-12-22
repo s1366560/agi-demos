@@ -50,3 +50,35 @@ it('preselects a retained grant on reinstall without sending a new approval unle
     update_review: { ...review('a'), notification_granted: false } }} />);
   expect(input).not.toBeChecked();
 });
+
+it.each([false, true])('submits a signed upgrade with the matching consent path (incompatible=%s)', async incompatible => {
+  const approval = review('a');
+  const report = {
+    ...sampleInspection, id: approval.plugin_id, installed: true, installed_version: approval.current_version,
+    version: approval.target_version, signer_key_id: approval.signer_key_id, trusted: true,
+    package_sha256: approval.expected_sha256, update_review: approval, permissions_optional: ['ui:notify'],
+    compatibility: incompatible ? { ...sampleInspection.compatibility, state: 'incompatible' as const,
+      reason: 'old desktop' } : sampleInspection.compatibility,
+  };
+  const submit = vi.fn().mockResolvedValue(undefined);
+  render(<PluginInstallReview spec="a@1.0.1" mode="update" profile="desktop" report={report}
+    canManageGrants onInstall={vi.fn()} onUpdate={submit} />);
+  const confirm = screen.getByTestId('plugin-confirm-install');
+  if (incompatible) {
+    expect(confirm).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/old desktop/));
+    fireEvent.click(screen.getByTestId('notification-grant'));
+  }
+  await act(async () => fireEvent.click(confirm));
+  expect(submit).toHaveBeenCalledOnce();
+  const [id, request] = submit.mock.calls[0];
+  expect(id).toBe(approval.plugin_id);
+  expect(request.expected_sha256).toBe(approval.expected_sha256);
+  if (incompatible) {
+    expect(request).toMatchObject({ allow_incompatible: true, accept_risk: true, allow_notifications: true });
+    expect(request).not.toHaveProperty('approved_review');
+  } else {
+    expect(request.approved_review).toEqual(approval);
+    expect(request).not.toHaveProperty('allow_notifications');
+  }
+});

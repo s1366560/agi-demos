@@ -116,6 +116,18 @@ impl PluginManager {
         &self,
         dir: &Path,
     ) -> Result<(PluginManifestV2, PackageTrust), String> {
+        let (manifest, trust) = self.read_package_metadata(dir)?;
+        self.kernel
+            .preflight_guest_service(&manifest)
+            .map_err(err)?;
+        Ok((manifest, trust))
+    }
+
+    /// Signed metadata only. Loading or running a package requires read_candidate.
+    pub(crate) fn read_package_metadata(
+        &self,
+        dir: &Path,
+    ) -> Result<(PluginManifestV2, PackageTrust), String> {
         let portable = has_markers(dir)?;
         let (manifest, signer_key_id, trusted) = if portable {
             let verified = verified_directory(dir, &self.profile_dir)?;
@@ -128,13 +140,9 @@ impl PluginManager {
         if agistack_runtime::scoped_api::service::service_name(&manifest)
             .map_err(err)?
             .is_some()
+            && !trusted
         {
-            if !trusted {
-                return Err("guest service requires a trusted publisher".into());
-            }
-            self.kernel
-                .preflight_guest_service(&manifest)
-                .map_err(err)?;
+            return Err("guest service requires a trusted publisher".into());
         }
         Ok((
             manifest,

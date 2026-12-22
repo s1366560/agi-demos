@@ -70,7 +70,7 @@ export function ExternalClientModuleHost({
       <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
         <PluginSdkProvider sdk={sdk}>
           <ClientView Component={Component} id={fullViewId} sdk={sdk} host={host}
-            config={loaded?.config} />
+            config={loaded?.config} version={loaded?.version} />
         </PluginSdkProvider>
       </div>
     </Suspense>

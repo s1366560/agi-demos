@@ -17,6 +17,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatStatusCards } from './ChatStatusCards';
 import { ComposerDock } from './composer/ComposerDock';
+import { ComposerGate } from './composer/ComposerGate';
 import { MarkdownBody } from '@agistack/ui-primitives';
 import { useComposerDraft } from './composer/useComposerDraft';
 import { ActionPopover } from './ActionPopover';
@@ -110,7 +111,7 @@ export function ChatWorkbench({
   const { t, locale } = useI18n();
   const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
-  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, TodoDock, workspace, media } = useAgentPorts();
+  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace, media } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
   const onChangeExecutionMode = localSession && changeMode
     ? (mode:'execute'|'plan') => editDraft?.({mode}) : changeModeOverride ?? changeMode;
@@ -416,15 +417,59 @@ export function ChatWorkbench({
   const hasHitlGate =
     effectiveApprovals.length > 0 || (awaitingHuman && Boolean(activeSessionId)) || hasPendingPlan;
 
+  const needsReview = awaitingHuman && effectiveApprovals.length === 0 && !hasPendingPlan;
+  const composerDock = (
+    <ComposerDock
+      key={activeSessionId ?? localSession?.id}
+      canSubmit={canSubmit}
+      steer={steer}
+      reviewing={checking}
+      unavailablePreset={unavailablePreset}
+      activeSessionId={activeSessionId}
+      draft={draft}
+      onDraftChange={setDraft}
+      isStreaming={isTurnActivelyRunning}
+      isWelcomeEmpty={isWelcomeEmpty}
+      executionMode={executionMode}
+      permissionPreset={permissionPreset}
+      presets={presets}
+      selectedPresetId={selectedPresetId}
+      onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
+      onOpenPermissionsSettings={onOpenPermissionsSettings}
+      onChangeExecutionMode={onChangeExecutionMode}
+      onOpenModelsSettings={onOpenModelsSettings}
+      stagedAttachments={stagedAttachments}
+      uploading={uploading || sending}
+      uploadErr={uploadErr}
+      onAttachFiles={attachFiles}
+      onRemoveAttachment={removeAttachment}
+      snapshot={snapshot}
+      slashCommands={slashCommands}
+      onSubmit={submit}
+      onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
+      textareaRef={textareaRef}
+    />
+  );
+
   const composerElement = (
     <SlotHost
       name="conversation.composer"
       props={{ sessionId: activeSessionId, isStreaming: isTurnActivelyRunning }}
     >
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
-        {hasHitlGate ? (
-          <div className="composer-gate-wrap" data-testid="hitl-takeover-gate">
-            <TodoDock />
+        {needsReview && activeSessionId && !unresolvedHitlCalls.length && operationId && !lastTurn?.uncertainTool ? (
+          <SupervisionPanel
+            key={reviewKey}
+            routes={routes}
+            sessionId={activeSessionId}
+            operationId={operationId}
+            review={review}
+            onSettled={status => setSettled({ key: reviewKey, status })}
+            onReload={onSelectSession}
+            onOpenModelsSettings={onOpenModelsSettings}
+          />
+        ) : hasHitlGate ? (
+          <ComposerGate>
             {effectiveApprovals.map((ap) => (
               <ApprovalCard
                 key={ap.call_id}
@@ -436,7 +481,7 @@ export function ChatWorkbench({
               />
             ))}
 
-            {awaitingHuman && effectiveApprovals.length === 0 && activeSessionId && !hasPendingPlan && (
+            {needsReview && activeSessionId && (
               unresolvedHitlCalls.length > 0 ? (
                 <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
                   <div className="hitl-title-group">
@@ -447,17 +492,6 @@ export function ChatWorkbench({
                     </button>
                   </div>
                 </div>
-              ) : operationId && !lastTurn?.uncertainTool ? (
-                <SupervisionPanel
-                  key={reviewKey}
-                  routes={routes}
-                  sessionId={activeSessionId}
-                  operationId={operationId}
-                  review={review}
-                  onSettled={status => setSettled({ key: reviewKey, status })}
-                  onReload={onSelectSession}
-                  onOpenModelsSettings={onOpenModelsSettings}
-                />
               ) : (
                 <div className="hitl-actions">
                   <span role="status">{t('supervision.unknown')}</span>
@@ -476,39 +510,8 @@ export function ChatWorkbench({
             {hasPendingPlan && (
               <PlanReviewCard key={activeSessionId} onApprovePlan={onApprovePlan} />
             )}
-          </div>
-        ) : (
-          <ComposerDock
-            key={activeSessionId ?? localSession?.id}
-            canSubmit={canSubmit}
-            steer={steer}
-            reviewing={checking}
-            unavailablePreset={unavailablePreset}
-            activeSessionId={activeSessionId}
-            draft={draft}
-            onDraftChange={setDraft}
-            isStreaming={isTurnActivelyRunning}
-            isWelcomeEmpty={isWelcomeEmpty}
-            executionMode={executionMode}
-            permissionPreset={permissionPreset}
-            presets={presets}
-            selectedPresetId={selectedPresetId}
-            onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
-            onOpenPermissionsSettings={onOpenPermissionsSettings}
-            onChangeExecutionMode={onChangeExecutionMode}
-            onOpenModelsSettings={onOpenModelsSettings}
-            stagedAttachments={stagedAttachments}
-            uploading={uploading || sending}
-            uploadErr={uploadErr}
-            onAttachFiles={attachFiles}
-            onRemoveAttachment={removeAttachment}
-            snapshot={snapshot}
-            slashCommands={slashCommands}
-            onSubmit={submit}
-            onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
-            textareaRef={textareaRef}
-          />
-        )}
+          </ComposerGate>
+        ) : composerDock}
       </div>
     </SlotHost>
   );

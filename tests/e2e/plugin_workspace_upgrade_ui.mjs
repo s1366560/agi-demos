@@ -18,7 +18,7 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
   t.after(()=>kit.cleanup());
   const files=[
     ['dev-workspace','TerminalWorkspacesPanel',"{t('rightbar.tab.terminal')}"],
-    ['mcp','locale.ts',"'mcp.title': 'MCP Servers"],
+    ['mcp','McpSettingsPanel',"{tr('mcp.title')}"],
     ['skills-rules','locale.ts','Progressive Skills (SKILL.md)'],
   ];
   const feeds=files.map(([name,file,before])=>({
@@ -40,7 +40,7 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
   const browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
     {executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
   try{
-    // Both signed generation markers are in the plugins' English dictionaries.
+    // The assertions below use English headings on every release.
     const context=await browser.newContext({viewport:{width:1540,height:1000},locale:'en-US'});
     // Restrict the disposable Desktop credential to the host's loopback origin.
     const origin=new URL(host.url).origin;
@@ -98,6 +98,7 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
         const root=guest(page,id);
         const heading=root.locator('section.card').getByText(title+(v2?' generation-two-'+name:''),{exact:true});
         await heading.waitFor();
+        if(name==='skills-rules') assert.equal(await heading.count(),1,'one skills panel on the MCP page');
         assert.equal(await root.getByText('generation-two-'+name,{exact:false}).count(),Number(v2));
         await assertGuestBoundary(heading);
         assert.equal(await page.locator(guestSelector(id)).getAttribute('data-lease'),tickets.get(id));

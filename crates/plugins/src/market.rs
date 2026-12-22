@@ -9,6 +9,7 @@
 //! - Safe package README/detail reader (1 MiB cap, traversal guard, frontmatter strip).
 
 mod cache;
+pub(crate) mod errors;
 mod local;
 pub use local::{LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX};
 use std::collections::BTreeMap;
@@ -498,6 +499,9 @@ impl PluginMarketService {
                 sha256: None,
             }]);
         }
+        if let Some(warning) = resp.warnings.into_iter().next() {
+            return Err(warning);
+        }
         Err(format!(
             "plugin '{plugin_id}' not found in enabled market indexes"
         ))
@@ -517,7 +521,7 @@ impl PluginMarketService {
                     && i.public_key == expected.public_key
             })
             .ok_or("official signed index disabled or changed")?;
-        self.cached_index(&idx, true).await
+        self.cached_index(&idx, true).await.map(|(items, _)| items)
     }
 
     async fn load_index_items_with_refresh(
@@ -571,8 +575,7 @@ impl PluginMarketService {
             return Ok((items, Vec::new()));
         }
 
-        let items = self.cached_index(idx, force_refresh).await?;
-        Ok((items, Vec::new()))
+        self.cached_index(idx, force_refresh).await
     }
 
     async fn fetch_remote_index(
@@ -589,42 +592,13 @@ impl PluginMarketService {
         policy: NetGuardPolicy,
     ) -> Result<Vec<MarketPluginSummary>, String> {
         let guard = ValidatedHttpClient::new(policy);
-        let (client, url) = guard
-            .prepare_url(&idx.url)
-            .await
-            .map_err(|e| format!("fetch {}: {e}", idx.url))?;
-        let resp = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("fetch {}: {e}", idx.url))?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {} from {}", resp.status(), idx.url));
-        }
-        let raw_bytes = read_response_bytes_strict(resp, MARKET_MAX_INDEX_BYTES)
-            .await
-            .map_err(|e| format!("read {}: {e}", idx.url))?;
+        let raw_bytes = fetch_index_bytes(&guard, &idx.url, MARKET_MAX_INDEX_BYTES).await?;
 
         if let Some(expected_pk) = idx.public_key.as_deref() {
             let sig_url = format!("{}.sig", idx.url);
-            let (sig_client, sig_target) = guard
-                .prepare_url(&sig_url)
+            let sig_bytes = fetch_index_bytes(&guard, &sig_url, 4096)
                 .await
-                .map_err(|e| format!("fetch signature {sig_url}: {e}"))?;
-            let sig_resp = sig_client
-                .get(sig_target)
-                .send()
-                .await
-                .map_err(|e| format!("fetch signature {sig_url}: {e}"))?;
-            if !sig_resp.status().is_success() {
-                return Err(format!(
-                    "index signature unavailable (HTTP {}) from {sig_url}",
-                    sig_resp.status()
-                ));
-            }
-            let sig_bytes = read_response_bytes_strict(sig_resp, 4096)
-                .await
-                .map_err(|e| format!("read signature {sig_url}: {e}"))?;
+                .map_err(|e| format!("index signature unavailable: {e}"))?;
             let (_, trusted) = crate::market_index::output::verify_index_bytes(
                 &raw_bytes,
                 &sig_bytes,
@@ -638,7 +612,7 @@ impl PluginMarketService {
         }
 
         let payload: Value = serde_json::from_slice(&raw_bytes)
-            .map_err(|e| format!("decode JSON from {}: {e}", idx.url))?;
+            .map_err(|e| format!("decode JSON from {}: {e}", errors::host(&idx.url)))?;
 
         match idx.kind {
             MarketIndexKind::DshV1 => parse_dsh_v1_index(&payload, &idx.id, &idx.url),
@@ -646,6 +620,32 @@ impl PluginMarketService {
             MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok(Vec::new()),
         }
     }
+}
+
+async fn fetch_index_bytes(
+    guard: &ValidatedHttpClient,
+    raw: &str,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let (client, url) = guard
+        .prepare_url(raw)
+        .await
+        .map_err(|e| errors::guard(raw, e))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| errors::unavailable(raw))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "{} HTTP {}",
+            errors::unavailable(raw),
+            resp.status().as_u16()
+        ));
+    }
+    read_response_bytes_strict(resp, budget)
+        .await
+        .map_err(|e| errors::guard(raw, e))
 }
 
 /// Merge a plugin summary from a lower-priority index into the accumulated map:
@@ -754,7 +754,7 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
 }
 
 fn market_net_guard_policy() -> NetGuardPolicy {
-    NetGuardPolicy::global()
+    NetGuardPolicy::global_for(agistack_net_guard::NetworkPurpose::Market)
         .with_timeout(Duration::from_secs(10))
         .with_connect_timeout(Duration::from_secs(5))
         .with_max_response_bytes(MARKET_MAX_INDEX_BYTES)

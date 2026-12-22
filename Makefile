@@ -4,6 +4,7 @@ help:
 	@echo "AGI Stack Unified Rust Workspace"
 	@echo "  make build        - Build agistack-host, agistack-execd, and apps/web"
 	@echo "  make dev          - Start agistack-host --profile cloud on :8000"
+	@echo "  make dev DEV_MARKET_FAKE_DNS=1 - Trust synthetic DNS for the official market on loopback Cloud"
 	@echo "  make dev-web      - Start Vite dev server on :3000 (proxying :8000)"
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
 	@echo "  make cua-helper  - Build the background macOS Computer Use helper (macOS 14+)"
@@ -45,6 +46,8 @@ build: check-workspace
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 
+# Keep this launcher opt-in out of MAKEFLAGS inherited by the Host's children.
+dev: MAKEOVERRIDES := $(filter-out DEV_MARKET_FAKE_DNS=%,$(MAKEOVERRIDES))
 dev:
 ifeq ($(LOCAL_MARKET),1)
 	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp

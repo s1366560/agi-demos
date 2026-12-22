@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
 import { HostAppShell } from '@/host/HostAppShell';
 import { clientPluginRegistry } from '@/host/PluginUiSdk';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -141,4 +142,15 @@ it('keeps ongoing provisioning in the bell when a view is already usable', async
   await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('No current issues'));
   expect(screen.getByRole('dialog')).toHaveTextContent('Core plugins installed');
   expect(screen.getByRole('dialog')).not.toHaveTextContent('Installing core plugins');
+});
+
+it('clears an obsolete setup failure when a repaired plugin joins the assembly', async () => {
+  const status = (count: number) => (
+    <FirstBootSetup activePluginCount={count} manage onRefresh={vi.fn()} onOpen={vi.fn()} />
+  );
+  const view = render(status(1));
+  expect(await screen.findByText('Retry Core Setup')).toBeVisible();
+  vi.mocked(hostApiClient.getBootstrapStatus).mockResolvedValue(ready);
+  view.rerender(status(2));
+  await waitFor(() => expect(screen.queryByText('Retry Core Setup')).toBeNull());
 });

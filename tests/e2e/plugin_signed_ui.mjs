@@ -18,6 +18,7 @@ const plugins = join(REPO_ROOT, 'plugins');
 const agent = 'agistack.agent-runtime';
 const session = 'signed-ui-test';
 const cua = 'agistack.cua';
+const bridge = 'agistack.browser';
 const team = 'agistack.subagent-team';
 const edge = 'agistack.cloud-edge';
 const sandbox = 'agistack.cloud-sandbox';
@@ -30,8 +31,8 @@ test('production UI loads all signed packages from their authorized graphs and f
     const ids = readdirSync(plugins).filter(id => id.startsWith('agistack.') &&
       existsSync(join(plugins, id, 'ui', 'src')));
     assert.ok(ids.includes(agent) && ids.includes('agistack.llm-router'));
-    for (const id of [cua, edge, sandbox]) assert.ok(ids.includes(id), id);
-    const unleased = [edge, sandbox, 'agistack.browser'];
+    const unleased = [edge, sandbox, bridge];
+    for (const id of [cua, ...unleased]) assert.ok(ids.includes(id), id);
     const leased = ids.filter(id => !unleased.includes(id));
     // The Browser plugin now depends on the MCP service at activation.
     const ordered = new Set(['agistack.llm-router', agent, 'agistack.mcp', ...ids]);
@@ -124,7 +125,9 @@ test('production UI loads all signed packages from their authorized graphs and f
       await waitUntil(() => bindings(changes).some(lease =>
         calls.has([changes, lease.lease_id, lease.generation].join(':'))),
         { label: 'Changes hydration before opening either view', timeoutMs: 10000 });
-      await checkSignedSurfaces(page, bar, navigate);
+      const status = (id, path) => page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
+      await Promise.all([status(bridge, '/status'), checkSignedSurfaces(page, bar, navigate)]);
       await navigate(cua + ':computer-use');
       const leaseId = await checkGuest(page, cua, guest => guest.getByTestId('cua-settings-panel'), {styled:true});
       const computerUse = leases.get(leaseId);
@@ -134,8 +137,6 @@ test('production UI loads all signed packages from their authorized graphs and f
 
       // These cloud plugins still resolve through the authorized boot graph.
       // Exercise the real lazily loaded view and settings entry.
-      const status = (id, path) => page.waitForResponse(response =>
-        new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
       await Promise.all([status(edge, '/tasks'), navigate(edge + ':cloud-edge-devices')]);
       await checkGuest(page, edge, guest => guest.getByRole('heading', { name: 'Logged-In Devices & Remote Tasks' }));
       await page.getByTestId('nav-host:settings').click();

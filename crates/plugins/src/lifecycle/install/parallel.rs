@@ -8,11 +8,13 @@ use agistack_runtime::{permission_matches, PluginManifestV2};
 use super::intent::InstallIntent;
 use super::*;
 use crate::config::transaction::PatchTransaction;
+use crate::lifecycle::ui_contract::same_ui_contract;
 use crate::log_store::ParallelRelease;
 use crate::market_packs::provides;
 
 pub(super) struct Candidate<'a> {
     pub rollback: bool,
+    pub repair: Option<&'a PluginManifestV2>,
     pub manifest: PluginManifestV2,
     pub source: &'a str,
     pub staging_dir: &'a Path,
@@ -147,6 +149,7 @@ impl PluginManager {
     ) -> Result<(impl Future<Output = ()> + Send + 'static, TaskCompletion), String> {
         let Candidate {
             rollback,
+            repair,
             manifest,
             source,
             staging_dir,
@@ -172,7 +175,7 @@ impl PluginManager {
             // offline. Defer only unchanged required edges without a live
             // provider. Activation checks the full signed manifest again.
             let mut candidate = manifest.clone();
-            if let Some(previous) = self.manifest_for(id) {
+            if let Some(previous) = self.manifest_for(id).as_ref().or(repair) {
                 candidate.dependencies.retain(|dep| {
                     dep.optional
                         || !previous.dependencies.contains(dep)
@@ -252,12 +255,18 @@ impl PluginManager {
                 .map_err(|e| e.to_string())?,
             None => false,
         };
-        if session_busy
-            || pinned
-            || legacy_busy
-            || evicted.is_some_and(|r| self.has_ui_references(id, &r.sha256))
-        {
+        let panel_busy = evicted.is_some_and(|r| self.has_ui_references(id, &r.sha256));
+        if session_busy || pinned || legacy_busy || panel_busy {
             self.collect_unselected(id, Some(&sha256));
+            if panel_busy
+                && manifest
+                    .ui
+                    .slots
+                    .iter()
+                    .any(|s| s.slot == "workspace.rightbar")
+            {
+                return Err("plugin_manager/parallel_slots_busy: workspace layout".into());
+            }
             return Err(BUSY.into());
         }
         let mut release = ParallelRelease {
@@ -289,12 +298,12 @@ impl PluginManager {
                     || (before.runtime.kind == agistack_runtime::PluginRuntimeKind::WasmModule
                         && !stream_service(before)
                         && !agistack_runtime::session_module(before)
-                        && (!before.ui.same_entries(&manifest.ui)
+                        && (!same_ui_contract(&before.ui, &manifest.ui)
                             || before.routes != manifest.routes
                             || before.runtime.kind != manifest.runtime.kind))
                     || ((stream_service(before) || stream_service(&manifest))
                         && (service_name(before).ok() != service_name(&manifest).ok()
-                            || (!before.ui.same_entries(&manifest.ui)
+                            || (!same_ui_contract(&before.ui, &manifest.ui)
                                 && !settings_transition(before, &manifest, approved, restoring))))
             })
         {
@@ -305,7 +314,7 @@ impl PluginManager {
         }
         // A prior host can have installed an opt-in build in the old location.
         // Import it only after checking its original record, signer and digest.
-        if let Some(old) = current.filter(|_| legacy && !same) {
+        if let Some(old) = current.filter(|_| legacy && !same && repair.is_none()) {
             let path = self.installed_dir.join(id);
             let (old_manifest, _) = self.read_installed(&path)?;
             if old_manifest.runtime.parallel {
@@ -320,6 +329,24 @@ impl PluginManager {
         // rechecks retirement atomically during prepare_policy_change.
         let mut retiring: Vec<_> = evicted.map(|r| r.sha256.clone()).into_iter().collect();
         let mut _admission = None;
+        // A skipped guest cannot be a runnable rollback slot. Drain every
+        // reference before retiring it with the normal journal transaction.
+        if repair.is_some() {
+            let old = current.ok_or(STALE)?;
+            _admission = Some(self.kernel.freeze_policy_runs(id).map_err(|_| BUSY)?);
+            if self.kernel.has_retired_executions(id)
+                || self.has_ui_references(id, &old.sha256)
+                || self
+                    .kernel
+                    .policy_in_use(&manifest, &old.sha256)
+                    .await
+                    .map_err(|e| e.to_string())?
+            {
+                return Err(BUSY.into());
+            }
+            retiring.push(old.sha256.clone());
+            release.previous = None;
+        }
         if let Some(old) = release.previous.as_ref() {
             let retained = self
                 .kernel

@@ -7,7 +7,7 @@ import { tabMessages, retainedView, type RetainedView, useChangesView } from './
 import type { PackageMessages } from './translations';
 import { settingsModuleUrl } from '@/host/settings/catalog';
 import { useSessionLease } from '@/host/sessionLease';
-import { IncompatibleUi } from '@/host/clientBootGraph';
+import { IncompatibleUi, pageNeedsReload } from '@/host/clientBootGraph';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
@@ -17,6 +17,7 @@ export type Bindings = {
   messages?: PackageMessages;
   runtimes?: ReadonlyMap<string,ClientPluginProviderProps['hostRuntime']>;
   pages?: ReadonlyMap<string,UiLeaseDto>;
+  pageOwners?: ReadonlySet<string>;
   embedded?: Pick<ClientPluginProviderProps,'sdk'>;
   chat?: ReturnType<typeof agentSurface>;
   agent?: typeof import('@agistack/agent-runtime-ui').agistackUi.ports.bindings;
@@ -72,7 +73,8 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
     viewOnly || options?.providerPort === 'WorkspaceSurface' ? 'views' : undefined, lease?.generation ?? assembly.plugin_generations?.[id],
     lease,selector ? composerSlot : slotPort ? options.slot : undefined,options?.providerPort);
   const error = unsupported ? new IncompatibleUi() : undefined;
-  return { id, active, entry, scoped, page, lease, backendOnly, viaSlot: !!slot,
+  const pageUpdate = page && !!lease && !!current && pageNeedsReload(lease, current);
+  return { id, active, entry, scoped, page, pageUpdate, lease, backendOnly, viaSlot: !!slot,
     loaded: error ? {...loaded,error} : ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
     denied: active && (!current || missingSlot) };
 }
@@ -176,12 +178,15 @@ export function usePackageComposition(
   ] as const).map(([entry, module]) => ({...entry, bound: !!module}));
   const unbound = status.filter(({ active, bound }) => active && !bound);
   const unavailable = unbound.filter(item => !item.backendOnly);
-  const pages = useMemo(() => {
+  const { pages, pageOwners } = useMemo(() => {
     const live = new Map<string,UiLeaseDto>();
+    const pageOwners = new Set<string>();
     for (const { page, bound, id, lease } of status) {
-      if (page && bound && lease) live.set(id,lease);
+      if (!page) continue;
+      pageOwners.add(id);
+      if (bound && lease) live.set(id,lease);
     }
-    return live;
+    return { pages: live, pageOwners };
   }, [a.page,a.lease,chat,l.page,l.lease,llm,w.page,w.lease,workspace,d.page,d.lease,deliverables,
     m.page,m.lease,mcp,s.page,s.lease,skills,flow.page,flow.lease,workflows,schedule.page,schedule.lease,schedule.loaded?.component,
     graph.page,graph.lease,graph.loaded?.component,team.page,team.lease,team.loaded?.component,
@@ -193,12 +198,12 @@ export function usePackageComposition(
     return values;
   },[pages,assembly.plugin_generations]);
   const bindings = useMemo(() => ({
-    chat, workspace, modelSelector:llm, deliverables, plan, pages,
+    chat, workspace, modelSelector:llm, deliverables, plan, pages, pageOwners,
     messages: {
       [w.id]: workspace && w.loaded?.messages,
       [p.id]: plan && p.loaded?.messages,
     },
-  }), [chat, workspace, llm, deliverables, plan, pages,
+  }), [chat, workspace, llm, deliverables, plan, pages, pageOwners,
     w.loaded?.messages, p.loaded?.messages]);
   const labels = planLabels && planLabels.entry === p.loaded?.component ? planLabels.labels : undefined;
   const tabWorkspace = workspaceLabels && workspaceLabels.entry === w.loaded?.component ? workspaceLabels.labels : undefined;
@@ -226,6 +231,7 @@ export function usePackageComposition(
   // capability must not tear down the agent transport and the rest of the UI.
   const embedded = llm ? l.id : undefined;
   return { bindings, tabLabels, visible, pages, retained, standalone, scheduleViews, embedded, generations, sections, sources, unavailable, status,
+    pageUpdates:status.filter(item => item.bound && item.pageUpdate).map(item => item.id),
     sessionEntries:status.filter(item => item.scoped).map(item=>({...item,
       controller:item.id === p.id ? plan?.PlanProvider : undefined})) };
 }

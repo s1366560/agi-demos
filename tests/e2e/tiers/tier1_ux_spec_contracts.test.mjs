@@ -254,10 +254,18 @@ test('T1-PUX-08: F5.3a Unified Automations & Runs UI contract (7 schedule kinds,
   assert.deepEqual(failures, [], `F5.3a audit failed:\n${failures.join('\n')}`);
 });
 
-test('T1-PUX-09: F5.3b Cloud-Edge/Sandbox generated DTO parity and live workspace Settings category in /api/v1/ui/assembly', async (t) => {
+test('T1-PUX-09: F5.3b Cloud-Edge session targets, generated DTO parity and live workspace Settings category in /api/v1/ui/assembly', async (t) => {
   const ux = auditPhase5UiAndPlugins(REPO_ROOT);
   const failures = ux.failures.filter((f) => f.includes('F5.3b'));
   assert.deepEqual(failures, [], `F5.3b audit failed:\n${failures.join('\n')}`);
+
+  // A target belongs to a session. Exercise the real selector with no session,
+  // stale reads and rejected writes, including the user-visible error state.
+  const edgeUi = spawnSync(process.execPath, [
+    'node_modules/vitest/vitest.mjs', 'run', '../../plugins/agistack.cloud-edge/ui/src/client.test.tsx',
+  ], { cwd: path.join(REPO_ROOT, 'apps/web'), encoding: 'utf8', timeout: 60_000 });
+  assert.ifError(edgeUi.error);
+  assert.equal(edgeUi.status, 0, `Cloud-Edge UI tests failed:\n${edgeUi.stdout}\n${edgeUi.stderr}`);
 
   const { host } = await ensureHostWithPlugins(t, {
     profile: 'desktop',

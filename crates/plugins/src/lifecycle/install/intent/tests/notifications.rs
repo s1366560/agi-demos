@@ -123,7 +123,10 @@ async fn a_wildcard_is_not_notification_consent() {
     let mut patch = ProfilePatchFile::default();
     patch.set_granted_permissions(ID, vec!["*".into()], &[]);
     let m = notifications("1.0.0");
-    let intent = pm.install_intent(&m, &mut patch, &[], None).await.unwrap();
+    let intent = pm
+        .install_intent(&m, &mut patch, &[], None, None)
+        .await
+        .unwrap();
     assert_eq!(intent.grants, m.permissions.required);
     assert_eq!(
         patch.granted_permissions_for(ID, &m.permissions.required),

@@ -63,6 +63,8 @@ it('recovers a bound continuation with no user message and skips only via the ve
   fireEvent.click(button);
   fireEvent.click(button);
   expect(await screen.findByText('Task completed')).toBeVisible();
+  expect(screen.queryByTestId('hitl-takeover-gate')).toBeNull();
+  expect(screen.getByRole('textbox')).toBeEnabled();
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[0][0]).toBe('/operations/original?session_id=s');
   expect(fetch.mock.calls[1][0]).toBe('/operations/original/review?action=supervision');
@@ -96,6 +98,7 @@ it('offers reassessment alone on older history and does not require a composer d
   expect(screen.queryByRole('button',{name:/跳过/})).toBeNull();
   fireEvent.click(button);
   expect(await screen.findByText('任务已继续')).toBeVisible();
+  expect(screen.queryByRole('textbox')).toBeNull();
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
     session_id:'s',request_id:expect.any(String),expected_revision:7,action:'reassess',
@@ -122,15 +125,22 @@ it('never promotes a valid pause to a skip and requires bounded guidance', async
 
 it('reconciles a lost reply by following a cancelled successor without another write', async () => {
   seed([bound,review]);
-  const {fetch} = open(vi.fn().mockResolvedValueOnce(paused).mockRejectedValueOnce(new Error())
+  const {fetch,onSend,onSteer} = open(vi.fn().mockResolvedValueOnce(paused).mockRejectedValueOnce(new Error())
     .mockResolvedValueOnce({...paused,successor_id:'child'})
     .mockResolvedValueOnce({session_id:'s',operation_id:'child',status:'cancelled'}));
   fireEvent.click(await screen.findByRole('button',{name:'End task'}));
-  fireEvent.click(await screen.findByRole('button',{name:'Check progress'}));
+  const check = await screen.findByRole('button',{name:'Check progress'});
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(check);
   await screen.findByText('Task ended');
   expect(fetch.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
   expect(screen.queryByRole('button',{name:skip})).toBeNull();
   expect(screen.queryByTestId('hitl-takeover-gate')).toBeNull();
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input,{target:{value:'Start another task'}});
+  fireEvent.keyDown(input,{key:'Enter',code:'Enter'});
+  await waitFor(()=>expect(onSend).toHaveBeenCalledWith('Start another task'));
+  expect(onSteer).not.toHaveBeenCalled();
 });
 
 it.each(['cancelled','completed'])('restores a fresh composer for a verified %s successor only', async status => {
@@ -233,6 +243,7 @@ it('never opens a supervision action when a pending approval owns the turn', () 
   seed([bound,review],'awaiting_human',['call-id']);
   const {fetch} = open();
   expect(screen.getByRole('button',{name:'Reload approval'})).toBeVisible();
+  expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.queryByRole('button',{name:skip})).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
 });

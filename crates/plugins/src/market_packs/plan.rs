@@ -35,7 +35,7 @@ fn roots(specs: &[String]) -> VecDeque<String> {
 }
 
 impl PluginManager {
-    pub(super) async fn prepare_market_batch(&self, specs: &[String]) -> Resolved {
+    pub(super) async fn prepare_market_batch(&self, specs: &[String]) -> Result<Resolved, String> {
         let mut sources = Sources::new(self);
         let mut known = self
             .all_known_manifests()
@@ -109,9 +109,13 @@ impl PluginManager {
                         official,
                     }
                 } else {
-                    let Ok(candidate) = sources.inspect(&id).await else {
-                        unresolved.insert(id);
-                        continue;
+                    let candidate = match sources.inspect(&id).await {
+                        Ok(candidate) => candidate,
+                        Err(e) if crate::market::errors::is_network(&e) => return Err(e),
+                        Err(_) => {
+                            unresolved.insert(id);
+                            continue;
+                        }
                     };
                     queue.extend(candidate.manifest.required_dependency_targets());
                     candidate
@@ -221,6 +225,6 @@ impl PluginManager {
         plan.plan_sha256 = crate::market_download::sha256_hex(
             &serde_json::to_vec(&(&plan, bindings)).expect("serializable install plan"),
         );
-        Resolved { plan, sources }
+        Ok(Resolved { plan, sources })
     }
 }

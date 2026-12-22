@@ -391,7 +391,7 @@ pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
     let args: WebFetchArgs = serde_json::from_str(input_json)
         .map_err(|e| CoreError::Tool(format!("invalid web_fetch args: {e}")))?;
     let cap = args.max_bytes.clamp(1024, 256 * 1024);
-    let policy = NetGuardPolicy::global()
+    let policy = NetGuardPolicy::global_for(agistack_net_guard::NetworkPurpose::WebFetch)
         .with_timeout(Duration::from_secs(20))
         .with_connect_timeout(Duration::from_secs(10))
         .with_max_response_bytes(cap);

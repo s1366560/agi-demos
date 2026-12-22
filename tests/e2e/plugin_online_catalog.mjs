@@ -13,7 +13,7 @@ import { businessProbe, publicProbeEnv } from './lib/public_upgrade_probes.mjs';
 import { prepareProcesses, processProbe } from './lib/public_upgrade_process.mjs';
 import { heldTurns } from './lib/public_upgrade_stream.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
+
 
 const workspace = 'agistack.dev-workspace';
 const processIds = new Set(['browser', 'lsp', 'dev-workspace', 'mcp', 'cua', 'rightbar', 'tools-workspace']
@@ -28,6 +28,16 @@ async function exercise(t, ctx, { original, updated }) {
   const probe = await (processIds.has(id) ? processProbe : businessProbe)({
     ...ctx, get, post, id, sessionId,
   });
+  if (!updated) {
+    await probe('original');
+    const page = await ctx.api.acquire(original, sessionId);
+    try {
+      await page?.renew();
+    } finally {
+      await page?.close();
+    }
+    return;
+  }
   await exerciseRelease(t, ctx, { original, updated }, probe);
 }
 
@@ -98,27 +108,43 @@ async function run(t, profile, catalog) {
   try {
     assert.deepEqual(readdirSync(dataDir), []);
     const env = { ...onlineProfileEnv(profile, rootDir), ...publicProbeEnv(workspaceDir) };
-    const processes = await prepareProcesses({ profile, dataDir, workspaceDir, env, t });
+    const processes = catalog.has(workspace)
+      ? await prepareProcesses({ profile, dataDir, workspaceDir, env, t })
+      : undefined;
     const options = { profile, dataDir, workspaceDir, env, skipDefaultPlugins: true };
+    if (profile === 'cloud' && process.env.DEV_MARKET_FAKE_DNS === '1') {
+      options.extraArgs = ['--dev-market-fake-dns'];
+    }
     if (profile === 'desktop') host = await startHost(options);
     else ({ host, adminAuth: auth } = await startCloudWithSuperadmin(t, {
       hostOpts: options, adminPassword: randomSecret() + '!Aa',
     }));
     mock = await startMockLlm();
     const api = publicHost({ t, host, auth, profile, dataDir });
-    const order = new Set([router, agent, 'agistack.tools-workspace', 'agistack.mcp', workspace, ...catalog.keys()]);
+    const first = processes ? [router, agent, 'agistack.tools-workspace', 'agistack.mcp', workspace] : [router, agent];
+    const order = new Set([...first, ...catalog.keys()]);
     for (const id of order) {
       if (profile === 'cloud' && id === workspace) continue;
       const { original } = catalog.get(id);
       await api.install(original);
       await api.installed(original);
     }
-    if (profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
+    if (profile === 'cloud') {
+      // The mock needs loopback. Keep DNS strict even during downloads after activation.
+      const path = '/api/v1/security/network-policy';
+      const current = await host.json('GET', path, {auth});
+      assert.equal(current.policy.mode, 'strict');
+      await host.json('PUT', path, {auth, json:{
+        revision:current.revision,
+        policy:{...current.policy, mode:'custom', allow_loopback:true,
+          allowed_hosts:['127.0.0.1','s1366560.github.io','github.com','release-assets.githubusercontent.com']},
+      }});
+    }
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     for (const [id, pair] of catalog) {
-      if (!pair.updated) continue;
+      if (id === router || id === agent) continue;
       const blocked = profile === 'cloud' && [workspace, 'agistack.browser', 'agistack.lsp'].includes(id);
-      const label = blocked ? 'Cloud restriction ' : 'Upgrade and rollback ';
+      const label = blocked ? 'Cloud restriction ' : pair.updated ? 'Upgrade and rollback ' : 'Single release ';
       await t.test(label + id, async child => {
         const ctx = { host, auth, api, profile, mock, processes, workspaceDir, gates, sockets };
         try {
@@ -138,6 +164,15 @@ async function run(t, profile, catalog) {
     await dirs.cleanup();
   }
 }
+
+// Use fresh profiles so the sandbox provider cannot affect local process
+// fixtures, and a failed historical upgrade cannot block either cloud probe.
+test('public Cloud Edge and Cloud Sandbox releases', { timeout: 300000 }, async t => {
+  const catalog = await signedCatalog({ cloudOnly: true });
+  for (const profile of ['desktop', 'cloud']) {
+    await t.test(profile, child => run(child, profile, catalog));
+  }
+});
 
 test('public catalog upgrades one signed plugin at a time', { timeout: 1800000 }, async t => {
   const catalog = await signedCatalog();

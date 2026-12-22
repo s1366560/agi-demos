@@ -340,6 +340,251 @@ async fn postgres_tunnel_handoff_deduplicates_dispatch_and_reconciles_remote_com
 
 #[tokio::test]
 #[ignore = "requires an isolated AGISTACK_EDGE_TEST_DATABASE_URL"]
+async fn postgres_forwards_to_the_only_live_tunnel_and_confirms_cancellation() {
+    let url = std::env::var("AGISTACK_EDGE_TEST_DATABASE_URL").unwrap();
+    let first = agistack_storage_pg::PgStore::connect(&url, 8)
+        .await
+        .unwrap();
+    first.migrate().await.unwrap();
+    let second = agistack_storage_pg::PgStore::connect(&url, 8)
+        .await
+        .unwrap();
+    let a = boot(Arc::new(first.journal())).await;
+    let b = boot(Arc::new(second.journal())).await;
+    let alice = user_principal(&uuid::Uuid::new_v4().to_string(), "alice");
+    let (mut tx, mut rx) = tunnel(&a, &alice, "node").await;
+    let body = json!({
+        "device_id":"node","idempotency_key":"one","prompt":"single delivery",
+        "preset_id":"demo","timeout_ms":20000
+    });
+    let (x, y) = tokio::join!(
+        request(&b, &alice, "/tasks", body.clone()),
+        request(&b, &alice, "/tasks", body.clone()),
+    );
+    assert_eq!(x.0, 200, "{x:?}");
+    assert_eq!(y.0, 200, "{y:?}");
+    let id = x.1["task_id"].as_str().unwrap();
+    assert_eq!(y.1["task_id"], id);
+    let path = format!("/tasks/{id}");
+    let cancel = format!("{path}/cancel");
+    for stranger in [
+        user_principal(&alice.tenant_id, "bob"),
+        user_principal(&uuid::Uuid::new_v4().to_string(), "alice"),
+    ] {
+        assert_eq!(request(&b, &stranger, &path, Value::Null).await.0, 404);
+        assert_eq!(request(&b, &stranger, &cancel, json!({})).await.0, 400);
+        assert_eq!(request(&b, &stranger, "/tasks", body.clone()).await.0, 400);
+    }
+    let dispatch = next_command(&mut rx).await;
+    assert_eq!(dispatch["type"], "task_dispatch");
+    assert_eq!(dispatch["task_id"], id);
+    for field in ["prompt", "idempotency_key", "preset_id", "timeout_ms"] {
+        assert_eq!(dispatch[field], body[field], "{field}");
+    }
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"task_ack","task_id":id,"remote_session_id":"remote"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    wait_status(&b, &alice, &path, "running").await;
+    let (code, current) = request(&b, &alice, &cancel, json!({})).await;
+    assert_eq!(code, 200);
+    assert_eq!(current["status"], "running");
+    let command = next_command(&mut rx).await;
+    assert_eq!(command["type"], "task_cancel");
+    assert_eq!(command["task_id"], id);
+    tx.send_frame(WsFrame::Text(
+        json!({"type":"task_failed","task_id":id,"error":"AGENT_ABORTED"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    wait_status(&b, &alice, &path, "cancelled").await;
+    assert_eq!(
+        request(&b, &alice, "/tasks", body).await.1["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        request(&a, &alice, &path, Value::Null).await.1["status"],
+        "cancelled"
+    );
+    assert!(timeout(Duration::from_secs(3), rx.next_frame())
+        .await
+        .is_err());
+    a.dispose().await;
+    b.dispose().await;
+}
+
+async fn next_command(rx: &mut ChannelWsStream) -> Value {
+    let frame = timeout(Duration::from_secs(8), rx.next_frame())
+        .await
+        .unwrap();
+    let Some(WsFrame::Text(text)) = frame else {
+        panic!("expected device command")
+    };
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn wait_status(host: &HostKernel, owner: &PrincipalContext, path: &str, status: &str) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, task) = request(host, owner, path, Value::Null).await;
+            assert_eq!(code, 200);
+            if task["status"] == status {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated AGISTACK_EDGE_TEST_DATABASE_URL"]
+async fn postgres_replaced_tunnel_cannot_write_a_result_or_retire_the_new_lease() {
+    let url = std::env::var("AGISTACK_EDGE_TEST_DATABASE_URL").unwrap();
+    let pg = agistack_storage_pg::PgStore::connect(&url, 8)
+        .await
+        .unwrap();
+    pg.migrate().await.unwrap();
+    let a = boot(Arc::new(pg.journal())).await;
+    let b = boot(Arc::new(pg.journal())).await;
+    let owner = user_principal(&uuid::Uuid::new_v4().to_string(), "alice");
+    let (mut old, mut old_rx) = tunnel(&a, &owner, "node").await;
+    let body = json!({"device_id":"node","idempotency_key":"handoff","prompt":"one turn"});
+    let (code, task) = request(&b, &owner, "/tasks", body.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(task["status"], "dispatched");
+    let id = task["task_id"].as_str().unwrap();
+    let sent = next_command(&mut old_rx).await;
+    assert_eq!(sent["type"], "task_dispatch");
+    assert_eq!(sent["task_id"], id);
+
+    // Both sockets have the same authenticated identity and device ID. Only
+    // the latest registration may reply, including during receipt recovery.
+    let (mut current, mut current_rx) = tunnel(&b, &owner, "node").await;
+    let lookup = next_command(&mut current_rx).await;
+    assert_eq!(lookup["type"], "task_receipt_query");
+    assert_eq!(lookup["task_id"], id);
+    for frame in [
+        json!({"type":"task_completed","task_id":id,"final_text":"stale"}),
+        json!({"type":"heartbeat","device_id":"node","active_tasks":0,"ts_ms":1}),
+    ] {
+        old.send_frame(WsFrame::Text(frame.to_string()))
+            .await
+            .unwrap();
+    }
+    // The heartbeat is ordered after the stale result and must fail renewal.
+    let close = timeout(Duration::from_secs(3), old_rx.next_frame())
+        .await
+        .unwrap();
+    assert!(matches!(close, None | Some(WsFrame::Close)));
+    let path = format!("/tasks/{id}");
+    let (_, pending) = request(&b, &owner, &path, Value::Null).await;
+    assert_eq!(pending["status"], "dispatched");
+    assert!(pending["final_text"].is_null());
+
+    current
+        .send_frame(WsFrame::Text(
+            json!({"type":"task_completed","task_id":id,"final_text":"confirmed"}).to_string(),
+        ))
+        .await
+        .unwrap();
+    wait_status(&a, &owner, &path, "completed").await;
+    let (_, replay) = request(&a, &owner, "/tasks", body).await;
+    assert_eq!(replay["task_id"], id);
+    assert_eq!(replay["final_text"], "confirmed");
+    assert!(timeout(Duration::from_millis(150), current_rx.next_frame())
+        .await
+        .is_err());
+    a.dispose().await;
+    b.dispose().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated AGISTACK_EDGE_TEST_DATABASE_URL"]
+async fn postgres_stops_routing_after_close_or_heartbeat_expiry() {
+    let url = std::env::var("AGISTACK_EDGE_TEST_DATABASE_URL").unwrap();
+    let pg = agistack_storage_pg::PgStore::connect(&url, 8)
+        .await
+        .unwrap();
+    pg.migrate().await.unwrap();
+    let a = HostKernel::new("cloud");
+    a.attach_journal_port(Arc::new(pg.journal()));
+    a.attach_identity_port(Arc::new(Identity));
+    a.mount_plugin(
+        CloudEdgeFactory::new("cloud").build(),
+        Some(json!({"heartbeat_ttl_secs": 15})),
+        None,
+    )
+    .await
+    .unwrap();
+    let b = boot(Arc::new(pg.journal())).await;
+    let alice = user_principal(&uuid::Uuid::new_v4().to_string(), "alice");
+    let (mut closing, _reader) = tunnel(&a, &alice, "leaving").await;
+    let (_silent, _reader2) = tunnel(&a, &alice, "silent").await;
+    let (mut live, mut replies) = tunnel(&a, &alice, "healthy").await;
+    let heartbeats = tokio::spawn(async move {
+        loop {
+            let frame =
+                json!({"type":"heartbeat","device_id":"healthy","active_tasks":0,"ts_ms":1});
+            live.send_frame(WsFrame::Text(frame.to_string()))
+                .await
+                .unwrap();
+            let ack = timeout(Duration::from_secs(3), replies.next_frame())
+                .await
+                .unwrap();
+            assert!(matches!(ack, Some(WsFrame::Text(s)) if s.contains("heartbeat_ack")));
+            // Include a small network delay between normal client ticks.
+            tokio::time::sleep(
+                crate::cloud_client::DEFAULT_HEARTBEAT_INTERVAL + Duration::from_millis(250),
+            )
+            .await;
+        }
+    });
+    let visible = async |device: &str| {
+        let (code, list) = request(&b, &alice, "/devices", Value::Null).await;
+        assert_eq!(code, 200);
+        list["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["device_id"] == device && d["status"] == "online")
+    };
+    assert!(visible("leaving").await && visible("silent").await);
+    closing.send_frame(WsFrame::Close).await.unwrap();
+    // Only a deliberate close should remove a fresh lease. The other device
+    // stops heartbeating without closing its TCP connection.
+    for (device, seconds) in [("leaving", 5), ("silent", 22)] {
+        timeout(Duration::from_secs(seconds), async {
+            while visible(device).await {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if device == "leaving" {
+            assert!(visible("silent").await);
+        }
+        let payload = json!({"device_id":device,"prompt":"no live tunnel"});
+        let (code, reply) = request(&b, &alice, "/tasks", payload).await;
+        assert_eq!(code, 400, "{reply:?}");
+        assert!(reply["error"].as_str().unwrap().contains("offline"));
+    }
+    // Wait past both the lease boundary and a delayed renewal attempt.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        visible("healthy").await,
+        "normal heartbeats must outlive the shortest lease"
+    );
+    heartbeats.abort();
+    assert!(heartbeats.await.unwrap_err().is_cancelled());
+    a.dispose().await;
+    b.dispose().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated AGISTACK_EDGE_TEST_DATABASE_URL"]
 async fn postgres_target_does_not_fall_back_to_local_after_host_handoff() {
     let url = std::env::var("AGISTACK_EDGE_TEST_DATABASE_URL").unwrap();
     let pg = agistack_storage_pg::PgStore::connect(&url, 8)

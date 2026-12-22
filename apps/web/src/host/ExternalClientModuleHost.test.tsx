@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -6,7 +7,9 @@ import {
   isAllowedPluginModuleUrl,
 } from '@/host/ExternalClientModuleHost';
 import { createPluginUiSdk, type HostViewContext } from '@/host/PluginUiSdk';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import { setHostAuthToken } from '@/services/httpBase';
+import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 const noopAsync = async (): Promise<void> => {};
 
@@ -41,6 +44,37 @@ describe('ExternalClientModuleHost', () => {
     setHostAuthToken(null);
     globalThis.fetch = origFetch;
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    [undefined, false], ['0.2.0', false], ['0.3.5-local.12', false],
+    ['0.3.6', true], ['0.3.10', true],
+  ] as const)('mounts one workflow outlet for the authorized schedules version %s', async (version, ownsSlot) => {
+    const id = 'agistack.orchestration';
+    const sdk = createPluginUiSdk(id, { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
+    const registry = new SlotRegistry();
+    const slot = 'orchestration.workflows';
+    registry.defineSlot(slot, 'list');
+    registry.register(slot, { id: 'workflows', render: () => <span>workflow panel</span> });
+    const leaseId = 'bdadd3ae-d665-4211-b84f-70f1da7fee68';
+    const entry = `/api/v1/plugins/${id}/leases/${leaseId}/modules/${VALID_REV}/ui/panel.mjs`;
+    const lease = {
+      plugin_id: id, lease_id: leaseId, generation: 'pinned', entry,
+      graph: { plugins: [{ plugin_id: id, version, sandbox:true, rev: VALID_REV, entries: [entry], external_imports: [] }] },
+    } as unknown as UiLeaseDto;
+    function Schedules({ children }: { children?: ReactNode }) {
+      return <section>Schedules{ownsSlot && <SlotHost name={slot} props={{}} />}{children}</section>;
+    }
+    const loader = vi.fn().mockResolvedValue({ agistackUi: { sdkVersion: 1, views: { schedules: Schedules } } });
+    globalThis.fetch = vi.fn();
+    render(<SlotRegistryProvider registry={registry}>
+      <ExternalClientModuleHost fullViewId={id + ':schedules'} title="Schedules" moduleUrl={entry}
+        sdk={sdk} host={dummyHost} moduleLoader={loader} lease={lease} />
+    </SlotRegistryProvider>);
+    await screen.findByText('Schedules');
+    expect(screen.getAllByText('workflow panel')).toHaveLength(1);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(loader).toHaveBeenCalledExactlyOnceWith(entry);
   });
 
   it('rejects all adversarial module URL bypass vectors and accepts strictly scoped plugin JS assets', () => {

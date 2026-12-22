@@ -92,8 +92,6 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
             host.clone(),
             self.runtime_profile.clone(),
         )?);
-        client.init_identity().await;
-
         let initial_settings = host.settings_get();
         if let Some(allow) = initial_settings
             .get("allow_remote_dispatch")
@@ -101,14 +99,21 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         {
             client.set_allow_remote_dispatch(allow);
         }
-        let ttl_secs = initial_settings
-            .get("heartbeat_ttl_secs")
-            .and_then(Value::as_u64)
-            .unwrap_or(45)
-            .clamp(15, 600);
-
-        // Restore any previously persisted Cloud binding & auto-reconnect on Desktop startup.
-        client.restore_binding().await;
+        // A signed candidate cannot persist its identity and must not take
+        // over the active tunnel before its generation is published.
+        if !self.runtime_profile.eq_ignore_ascii_case("cloud") {
+            let published = Arc::clone(&client);
+            host.on_published(move || async move {
+                if published.init_identity().await.is_err() {
+                    published.set_tunnel_state(
+                        "disconnected",
+                        Some("device identity storage unavailable".into()),
+                    );
+                    return;
+                }
+                published.restore_binding().await;
+            })?;
+        }
 
         // Background stale device reaper (aborted cleanly when plugin disposes).
         let reaper_devices = Arc::clone(&devices);
@@ -116,7 +121,9 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
             loop {
                 interval.tick().await;
-                let _ = reaper_devices.reap_stale(ttl_secs).await;
+                let _ = reaper_devices
+                    .reap_stale(reaper_devices.heartbeat_ttl_secs())
+                    .await;
             }
         });
         let client_dispose = Arc::clone(&client);
@@ -332,10 +339,11 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                     async move {
                         // Tool envelopes identify the session. The journal holds
                         // the authenticated user who actually started this turn.
-                        let principal = journal?.bound_principal()?;
+                        let journal = journal?;
+                        let principal = journal.bound_principal()?;
                         let value = match c.hub_tool(&principal, HubRequest::Devices).await? {
                             Some(value) => value,
-                            None => json!({"devices":d.list_for_principal(&principal).await?}),
+                            None => json!({"devices":d.visible_devices(&principal, Some(&journal)).await?}),
                         };
                         Ok(json!({"output":value.to_string()}))
                     }

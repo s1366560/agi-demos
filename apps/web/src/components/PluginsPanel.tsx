@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Boxes, RefreshCw } from 'lucide-react';
+import { StatusBanner } from '@agistack/ui-primitives';
 
 import { FirstBootSetup, SetupDetails } from '@/components/FirstBootSetupOverlay';
 import { PluginInstallReview } from '@/components/PluginInstallReview';
 import { PluginInstalledTab, type PluginEditorOptions } from '@/components/PluginInstalledTab';
 import { matchesSelection, needsApproval, PluginBatchUpdateReview } from './PluginUpdateReview';
+import { PluginPanelHeader, type PluginSubTab } from './PluginPanelHeader';
 import { PluginMarketTab } from '@/components/PluginMarketTab';
 import { PluginCustomInstallTab, PluginTasksTab } from '@/components/PluginOpsTabs';
 import { PluginDiagnosticsTab } from '@/components/PluginDiagnosticsTab';
@@ -14,9 +15,10 @@ import { InlineIssues } from '@/host/notifications/InlineIssues';
 import { declaresNotifications } from './NotificationGrant';
 import { usePanel } from '@/host/notifications/panels';
 import { inProgress, pluginLabel, usePluginTaskPolling, usePluginTasks } from '@/host/notifications/pluginTasks';
+import { marketIssue, marketIssueArgs } from './marketIssues';
 import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
-import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
+import { useSlotRegistry } from '@/slots/SlotRegistry';
 
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { InstallPlanDto } from '@/generated/InstallPlanDto';
@@ -33,27 +35,28 @@ import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto'
 import type { PluginUpdateReviewDto } from '@/generated/PluginUpdateReviewDto';
 import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 
-type PanelMessage = { key: I18nKey; params?: TranslationParams };
+type PanelMessage = { key: I18nKey; params?: TranslationParams; detail?: string };
 
 function reviewError(error: unknown): PanelMessage {
-  return { key: error instanceof HttpError && [400,409].includes(error.status)
+  return marketIssue(error) ?? { key: error instanceof HttpError && [400,409].includes(error.status)
     ? 'plugin.update.stale' : 'notice.reviewAction' };
 }
 
 type BatchUpdate = { phase: 'previewing' | 'applying' } | { phase: 'review'; rows: PluginUpdateReviewDto[] };
-type PluginSubTab = 'market' | 'installed' | 'custom' | 'tasks' | 'diagnostics';
 
 export type PluginNavigation = { tab: PluginSubTab; select: (tab: PluginSubTab) => void };
 
 export function PluginsPanel({
   navigation,
   profile,
+  pageUpdates,
   onOpenPlugins,
   onAssemblyChanged,
   access, onConfigure, sections,
 }: PluginEditorOptions & {
   navigation?: PluginNavigation;
   profile?: string;
+  pageUpdates?: readonly string[];
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
@@ -103,7 +106,7 @@ export function PluginsPanel({
   const panel = usePanel(`plugins:${selectedTab}`);
   const tracking = usePluginTasks();
   const setError = (error: PanelMessage | null) => {
-    if (error) panel.report('action',error.key);
+    if (error) panel.report('action',error.key,error.detail);
     else panel.resolve('action','removed');
   };
   useEffect(() => {
@@ -146,7 +149,7 @@ export function PluginsPanel({
     } catch (err) {
       if (request === marketRequest.current) {
         setMarket(null);
-        panel.report('market','notice.marketRead');
+        panel.report('market', ...marketIssueArgs(err, 'notice.marketRead'));
       }
     } finally {
       if (request === marketRequest.current) setSearching(false);
@@ -295,7 +298,7 @@ export function PluginsPanel({
       setError(null);
       return await hostApiClient.planMarketInstall(specs);
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
       return null;
     }
   };
@@ -321,7 +324,7 @@ export function PluginsPanel({
         await onAssemblyChanged?.();
       }
     } catch (err) {
-      panel.report('batch','notice.checkTask');
+      panel.report('batch', ...marketIssueArgs(err, 'notice.checkTask'));
     }
   };
 
@@ -332,7 +335,7 @@ export function PluginsPanel({
       tracking?.submitted([task]);
       await showQueuedTasks([task]);
     } catch (err) {
-      panel.report('install','notice.checkTask');
+      panel.report('install', ...marketIssueArgs(err, 'notice.checkTask'));
     }
   };
 
@@ -388,13 +391,14 @@ export function PluginsPanel({
       // A preview can expire after submitting. Keep the original tab's write outcome.
       const stale = rollback ? 'plugin.rollback.stale' : 'plugin.update.stale';
       const key = err instanceof HttpError && [400,409].includes(err.status) ? stale : 'notice.checkTask';
-      panel.report('update:' + pluginId, key);
+      panel.report('update:' + pluginId, ...marketIssueArgs(err, key));
     }
   };
 
   const handleCheckUpdates = async (): Promise<void> => {
     setCheckingUpdates(true);
     setError(null);
+    setNotice(null);
     try {
       const found = await hostApiClient.checkPluginUpdates(true);
       setUpdates(found);
@@ -402,7 +406,7 @@ export function PluginsPanel({
         ? { key: 'plugin.hub.updatesAvailable', params: { count: found.length } }
         : { key: 'plugin.hub.upToDate' });
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
     } finally {
       setCheckingUpdates(false);
     }
@@ -434,7 +438,7 @@ export function PluginsPanel({
       await showQueuedTasks(tasks);
     } catch (err) {
       if (err instanceof HttpError && [400,409].includes(err.status)) setError(reviewError(err));
-      else panel.report('batch','notice.checkTask');
+      else panel.report('batch', ...marketIssueArgs(err, 'notice.checkTask'));
     } finally {
       setBatch(null);
     }
@@ -463,7 +467,7 @@ export function PluginsPanel({
       if (!controller.signal.aborted) {
         setBatch(null);
         // Preview can fail during download or verification before any task exists.
-        setError({ key: err instanceof HttpError && err.status === 409
+        setError(marketIssue(err) ?? { key: err instanceof HttpError && err.status === 409
           ? 'plugin.update.stale' : 'plugin.update.reviewFailed' });
       }
     }
@@ -524,7 +528,10 @@ export function PluginsPanel({
         if (ok === results.length) {
           panel.resolve('sync');
           reportCheck({ key: 'plugin.syncResult', params: { ok, total: results.length } });
-        } else panel.report('sync','notice.marketSync');
+        } else {
+          const issue = results.map(row => marketIssue(row.error)).find(Boolean);
+          panel.report('sync', issue?.key ?? 'notice.marketSync', issue?.detail);
+        }
       }
       if (activeTab.current === 'diagnostics') {
         await loadAll();
@@ -533,7 +540,9 @@ export function PluginsPanel({
         setMarketRevision((revision) => revision + 1);
       }
     } catch (err) {
-      if (request === syncRequest.current) panel.report('sync',refreshingLocal ? 'plugin.localSyncFailed' : 'notice.marketSync');
+      if (request === syncRequest.current) {
+        panel.report('sync', ...marketIssueArgs(err, refreshingLocal ? 'plugin.localSyncFailed' : 'notice.marketSync'));
+      }
     }
   };
 
@@ -553,69 +562,30 @@ export function PluginsPanel({
       setError(null);
       return await hostApiClient.inspectPlugin({ spec });
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
       return null;
     }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="plugins-panel">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-          <Boxes size={16} />
-          {t('settings.cat.plugins')}
-        </span>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {notice && <small className="host-settings-feedback" role="status">{t(notice.key, notice.params)}</small>}
-          <SlotHost name="plugins.header" props={{}} />
-          <button
-            type="button"
-            className="btn sm"
-            disabled={loading}
-            onClick={() => selectedTab === 'tasks' ? refreshTasks() : void loadAll()}
-          >
-            <RefreshCw size={12} />
-            {t(loading ? 'plugin.hub.refreshing' : 'common.refresh')}
-          </button>
-        </div>
-      </div>
+      <PluginPanelHeader
+        selectedTab={selectedTab}
+        feedback={notice ? t(notice.key, notice.params) : undefined}
+        manage={manage}
+        loading={loading}
+        installedCount={overview?.plugins.length ?? 0}
+        activeTasksCount={activeTasksCount}
+        taskCount={tasks.length}
+        onSelect={(id) => { setNotice(null); setSubTab(id); }}
+        onRefresh={() => selectedTab === 'tasks' ? refreshTasks() : void loadAll()}
+      />
 
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} role="tablist">
-        {(
-          [
-            ['installed', t('plugin.installedTab.filter', { kind: t('plugin.installed'), count: overview?.plugins.length ?? 0 })],
-            ['market', t('plugin.market')],
-            ['custom', t('plugin.install')],
-            [
-              'tasks',
-              activeTasksCount > 0
-                ? t('plugin.hub.activeTasks', { count: activeTasksCount })
-                : t('plugin.hub.tasks', { count: tasks.length }),
-            ],
-            ['diagnostics', t('plugin.hub.diagnostics')],
-          ] as const
-        ).filter(([id]) => manage || id === 'installed').map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={selectedTab === id}
-            className={`btn sm ${selectedTab === id ? 'primary' : 'ghost'}`}
-            onClick={() => { setNotice(null); setSubTab(id); }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
+      {!!pageUpdates?.length && (
+        <StatusBanner tone="warning" role="status">
+          {t((profile ?? diagnostics?.profile) === 'desktop' ? 'plugin.ops.reloadWindow' : 'plugin.ops.reloadPage', { plugins: pageUpdates.join(', ') })}
+        </StatusBanner>
+      )}
       <InlineIssues panel={panel} busy={loading || searching} reload={() => {
         void loadAll();
         if (selectedTab === 'market' && marketReady) setMarketRevision(n=>n+1);
@@ -623,7 +593,7 @@ export function PluginsPanel({
 
       {navigation && <SetupDetails />}
       {!navigation && access.can_inspect_plugins && (
-        <FirstBootSetup manage={manage} onOpen={setSubTab} onRefresh={onAssemblyChanged ?? loadAll} />
+        <FirstBootSetup activePluginCount={overview?.plugins.length} manage={manage} onOpen={setSubTab} onRefresh={onAssemblyChanged ?? loadAll} />
       )}
 
       {selectedTab === 'market' && marketReady && (
@@ -732,6 +702,7 @@ export function PluginsPanel({
       {selectedTab === 'tasks' && (
         <PluginTasksTab
           tasks={tasks}
+          profile={profile ?? diagnostics?.profile}
           panel={panel}
           pendingRestarts={overview?.pending_restarts ?? []}
           onCancelTask={async (taskId) => {

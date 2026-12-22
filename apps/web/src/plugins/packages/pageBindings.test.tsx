@@ -43,7 +43,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
     const uuid=crypto.randomUUID();
     const rev='a'.repeat(64);
     const entry='/api/v1/plugins/'+id+'/leases/'+uuid+'/modules/'+rev+'/ui/client.mjs';
-    const lease={scope:request.scope,plugin_id:id,lease_id:uuid,entry,generation:'a',expires_at_ms:Date.now()+86_400_000,
+    const lease={scope:request.scope,plugin_id:id,lease_id:uuid,entry,generation:'lease-activation',expires_at_ms:Date.now()+86_400_000,
       graph:{plugins:[{plugin_id:id,rev,sandbox:true, external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]}};
     renewals.set(path+'/'+uuid+'/renew',lease);
     return Response.json(lease);
@@ -52,20 +52,29 @@ it('mounts one page lease per provider, not one per session or activation', asyn
   const ui=renderHook(({rev,sid}) => usePackageComposition(publication(rev),sid,'owner'),
     {initialProps:{rev:'a',sid:'A'}});
   expect(ui.result.current.visible).toEqual([]);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
   await waitFor(()=>expect(ui.result.current.visible).toEqual([agent,model]));
   const pages=ui.result.current.pages;
   expect(pages.size).toBe(2);
+  expect(ui.result.current.pageUpdates).toEqual([]);
   expect(ui.result.current.embedded).toBe(model);
   await act(async()=>ui.rerender({rev:'b',sid:'B'}));
   expect(opens).toEqual([agent,model]);
   expect(ui.result.current.pages.get(agent)).toBe(pages.get(agent));
   expect(ui.result.current.pages.get(model)).toBe(pages.get(model));
   expect(ui.result.current.visible).toEqual([agent,model]);
+  expect(ui.result.current.pageUpdates).toEqual([agent,model]);
+  // Rolling back to the exact UI already loaded needs no refresh.
+  await act(async()=>ui.rerender({rev:'a',sid:'B'}));
+  expect(ui.result.current.pageUpdates).toEqual([]);
+  expect(opens).toEqual([agent,model]);
   denied=true;
   ui.rerender({rev:'c',sid:'B'});
   await waitFor(()=>expect(ui.result.current.visible).toEqual([]));
   expect(ui.result.current.bindings.chat).toBeUndefined();
   expect(ui.result.current.pages.size).toBe(0);
+  expect(ui.result.current.pageUpdates).toEqual([]);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
   expect(ui.result.current.embedded).toBeUndefined();
   expect(ui.result.current.sections).toHaveLength(0);
 });
@@ -105,6 +114,7 @@ it.each([
   // A package advertised for parallel UI still needs its declared slot.
   ui.rerender({ ...data, parallel_plugins: [id] });
   expect(ui.result.current.unavailable).toMatchObject([{ id, denied: true }]);
+  expect(ui.result.current.bindings.pageOwners).toEqual(new Set([id]));
   expect(ui.result.current.visible).toEqual([]);
   expect(vi.mocked(useClientModule).mock.calls.filter(([owner, url]) => owner === id && url)).toHaveLength(0);
 
@@ -139,6 +149,7 @@ it('loads authorized non-parallel packages and removes bindings once assets are 
   });
   expect(ui.result.current.bindings.chat?.Frame).toBe(modules.AgentRuntimeProvider);
   expect(ui.result.current.pages.size).toBe(0);
+  expect(ui.result.current.bindings.pageOwners?.size).toBe(0);
   expect(ui.result.current.visible).toEqual([agent, model]);
   ui.rerender({ data: { ...legacy, views: [], settings_sections: [] } });
   expect(ui.result.current.bindings.chat).toBeUndefined();

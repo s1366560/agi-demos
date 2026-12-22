@@ -30,6 +30,8 @@ describe('Composer unified + / @ inputTrigger engine', () => {
     expect(execItems.some((i) => i.section === 'add' && i.value === '__attach__')).toBe(true);
     expect(execItems.some((i) => i.section === 'commands' && i.value === '/plan')).toBe(true);
     expect(execItems.some((i) => i.section === 'commands' && i.value === '/fork')).toBe(true);
+    expect(execItems.find(i => i.value === '/compact')?.icon).toBe('compact');
+    expect(execItems.find(i => i.value === '/clear')?.icon).toBe('clear');
 
     const planItems = buildCommandItems({ executionMode: 'plan', t: (k) => k });
     expect(planItems.some((i) => i.section === 'commands' && i.value === '/execute')).toBe(true);

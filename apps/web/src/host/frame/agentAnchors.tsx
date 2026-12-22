@@ -2,15 +2,25 @@ import { useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import type { AgentPorts } from '@agistack/agent-runtime-ui/ports';
 import type { GuestEnvironment } from './channel';
 import type { SelectorProps } from './workspaceChannel';
+import { box as rectangle, type Box } from './layoutGeometry';
 
 export type Anchor = 'model'|'mode'|'todos'|'review'|'workspace'|'storage'|'toolbar';
 export type Placement = {
   left:number;top:number;width:number;
+  height?:number;menu?:Box;limit?:number;
   selection?:Pick<SelectorProps,'session'|'value'|'disabled'>;
   draftMode?:'execute'|'plan';
 };
 type Size = {width:number;height:number};
 type Mode = ComponentProps<AgentPorts['ModeToggle']>;
+
+function toolbarLimit(node:HTMLElement) {
+  const row=node.closest<HTMLElement>('.composer-environment');
+  if (!row) return;
+  const style=getComputedStyle(row);
+  const width=row.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+  return Math.floor(row.querySelector('.composer-workspace') ? width/2 : width);
+}
 
 // Each host-owned surface has one placeholder. Its measured size flows back
 // to the guest so a growing review card participates in normal chat layout.
@@ -20,18 +30,23 @@ export function agentAnchors(env:GuestEnvironment) {
   let mode:Mode|undefined;
   // Coalesce geometry reads across the six sibling surfaces. Idle chat
   // windows must not sample the DOM continuously while waiting for input.
-  const readers=new Set<()=>void>();
+  const readers=new Set<(menu?:Box)=>void>();
+  const menuRect=()=>{
+    const menu=document.querySelector('.composer-menu');
+    return menu ? rectangle(menu.getBoundingClientRect()) : undefined;
+  };
   let frame=0;
   const schedule=()=>{
     if (frame || !readers.size) return;
     frame=requestAnimationFrame(()=>{
       frame=0;
-      readers.forEach(read=>read());
+      const menu=menuRect();
+      readers.forEach(read=>read(menu));
     });
   };
   const changes=new MutationObserver(schedule);
   const resize=new ResizeObserver(schedule);
-  function observe(node:HTMLElement,read:()=>void) {
+  function observe(node:HTMLElement,read:(menu?:Box)=>void) {
     if (!readers.size) {
       changes.observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});
       window.addEventListener('resize',schedule);
@@ -41,7 +56,7 @@ export function agentAnchors(env:GuestEnvironment) {
     }
     readers.add(read);
     resize.observe(node);
-    read();
+    read(menuRect());
     return ()=>{
       resize.unobserve(node);
       readers.delete(read);
@@ -68,9 +83,11 @@ export function agentAnchors(env:GuestEnvironment) {
     useLayoutEffect(()=>{
       const element=ref.current!;
       let last='';
-      return observe(element,()=>{
+      return observe(element,menu=>{
         const box=element.getBoundingClientRect();
-        const next={left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width)};
+        const next={left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),
+          limit:name==='toolbar'?toolbarLimit(element):undefined,
+          height:menu?Math.round(box.height):undefined,menu};
         const key=JSON.stringify(next);
         if (key!==last) {
           last=key;
@@ -87,7 +104,7 @@ export function agentAnchors(env:GuestEnvironment) {
     return <AnchorBox name="workspace" selection={props}/>;
   }
   function ModeToggle(props:Mode) {
-    mode=props;
+    useLayoutEffect(()=>{mode=props;return ()=>{mode=undefined;};},[props]);
     return <AnchorBox name="mode" draftMode={props.draftMode}/>;
   }
   return {

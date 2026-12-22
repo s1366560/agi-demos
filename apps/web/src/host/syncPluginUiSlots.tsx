@@ -25,8 +25,8 @@ type Slot = UiAssemblySlotDto | Legacy;
 type Dispose = () => void;
 const registries = new WeakMap<SlotRegistry, Map<string, Dispose>>();
 
-function SlotModule({ item, context, props, next, children, load, lease, session }: {
-  session?: boolean;
+function SlotModule({ item, context, props, next, children, load, lease, shared }: {
+  shared?: boolean;
   lease?: UiLeaseDto;
   item: UiAssemblySlotDto;
   context: SlotContext;
@@ -53,16 +53,13 @@ function SlotModule({ item, context, props, next, children, load, lease, session
       ),
     };
   }, [context, sdk.pluginId, mount]);
-  const bindings = usePackageBindings();
   const header = item.slot === 'header.actions' && !!item.action_view;
   const skills = item.slot === 'workspace.resources' && item.plugin_id === 'agistack.skills-rules' && item.id === 'skills';
-  const page = !lease && !session && (header || skills) ? bindings.pages?.get(item.plugin_id) : undefined;
+  const page = shared && header ? lease : undefined;
   const indicator = usePageIndicator(sdk,!!page && header && page.assembly.views.some(v=>
     v.full_view_id === item.action_view && v.view.nav_group === 'standalone'));
-  const pinned = page ? boundSlot(page,item) : item;
-  const ticket = lease ?? page;
-  const state = useClientModule(item.plugin_id, pinned?.module_url ?? undefined, pinned?.export_name ?? 'default',
-    load, undefined, ticket?.generation, ticket, item.slot,
+  const state = useClientModule(item.plugin_id, item.module_url ?? undefined, item.export_name ?? 'default',
+    load, undefined, lease?.generation, lease, item.slot,
     skills ? 'SkillsProvider' :
     item.slot === 'rightbar.tab.body' && item.plugin_id === 'agistack.deliverables' ? 'DeliverablesProvider' : undefined);
   const ui = (state?.exports as { agistackUi?: ClientUiContributions } | undefined)?.agistackUi;
@@ -93,18 +90,30 @@ function SlotModule({ item, context, props, next, children, load, lease, session
       ? (props as Record<string, unknown>)
       : undefined;
   if (!load && item.plugin_id === 'agistack.dev-workspace' && item.slot === 'rightbar.tab.body' &&
-      ((item.id === 'terminal' && pinned?.export_name === 'TerminalTabSlot') ||
-        (item.id === 'files' && pinned?.export_name === 'FilesTabSlot'))) {
+      ((item.id === 'terminal' && item.export_name === 'TerminalTabSlot') ||
+        (item.id === 'files' && item.export_name === 'FilesTabSlot'))) {
     return <WorkspacePanel {...extraProps} Frame={Component} sdk={scoped} name={item.id} props={props}/>;
   }
   const render = () => <PluginSurface messages={messages}><Component {...extraProps} {...context} {...local} sdk={scoped} props={props}
     open={open} {...{indicator}} config={state.config} next={next}>{children}</Component></PluginSurface>;
-  if (!lease || session) return render();
+  if (!lease || shared) return render();
   const Provider = ui?.provider ?? Fragment;
   if (load && isPanelLayout(item.slot)) return render();
   return <PluginSdkProvider sdk={scoped}>
     <Provider>{render()}</Provider>
   </PluginSdkProvider>;
+}
+
+function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'>) {
+  const { pages, pageOwners } = usePackageBindings();
+  const lease = pages?.get(item.plugin_id);
+  // A root launcher can open the page before its lease arrives. Once leased,
+  // the launcher and page must share the same authorized module and context.
+  const launcher = item.scope === 'root' && item.slot === 'header.actions' && !!item.action_view;
+  const pending = !launcher && pageOwners?.has(item.plugin_id);
+  const bound = lease ? boundSlot(lease, item) : pending ? undefined : item;
+  if (!bound) return rest.children ?? rest.next?.() ?? null;
+  return <SlotModule key={lease?.lease_id} item={bound} {...rest} lease={lease} shared />;
 }
 
 function SessionSlot({item,props,context,load}: {
@@ -122,7 +131,7 @@ function SessionSlot({item,props,context,load}: {
   }
   return <PluginSdkProvider sdk={version.sdk} sessionId={context.sessionId}>
     <SlotModule key={version.lease?.lease_id} item={bound} props={props} context={context}
-      load={load} lease={version.lease} session />
+      load={load} lease={version.lease} shared />
   </PluginSdkProvider>;
 }
 
@@ -208,7 +217,7 @@ export function syncPluginUiSlots(
             return <SandboxIframeHost pluginId={owner} title={full.title} assetUrl={full.asset_url!} sdk={sdk} />;
           }
           return <PluginSdkProvider sdk={sdk} sessionId={context.sessionId}>
-            <SlotModule item={full} props={props} context={context} next={next} load={load}>{children}</SlotModule>
+            <PageSlot item={full} props={props} context={context} next={next} load={load}>{children}</PageSlot>
           </PluginSdkProvider>;
         }
         if (item.slot === 'header.actions' && target && owner && makeSdk) {

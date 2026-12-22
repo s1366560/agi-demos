@@ -192,7 +192,7 @@ impl PluginManager {
         self.open_artifact_cached(id, &record).ok()
     }
 
-    fn artifact_dir(&self, digest: &str) -> Result<PathBuf, String> {
+    pub(super) fn artifact_dir(&self, digest: &str) -> Result<PathBuf, String> {
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid artifact digest".into());
         }

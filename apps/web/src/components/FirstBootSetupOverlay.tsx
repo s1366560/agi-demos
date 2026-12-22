@@ -15,10 +15,11 @@ export function SetupDetails() {
 }
 
 /** Provisioning may still be incomplete when the first plugin has already mounted. */
-export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, active = true, inspect = true, children }: {
+export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, activePluginCount, active = true, inspect = true, children }: {
   inspect?: boolean;
   children?: React.ReactNode;
   active?: boolean;
+  activePluginCount?: number;
   emptyCanvas?: boolean;
   manage: boolean;
   onRefresh: () => Promise<void>;
@@ -65,7 +66,7 @@ export function FirstBootSetup({ manage, onRefresh, onOpen, emptyCanvas, active 
     }
     void check();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [attempt, inspect, panel]);
+  }, [attempt, inspect, panel, activePluginCount]);
 
   async function retry() {
     if (!manage || retrying || state?.status !== 'failed') return;
