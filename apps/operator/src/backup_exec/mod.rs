@@ -6,15 +6,24 @@ pub mod pg_tools;
 pub mod s3_sync;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_connector;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use agistack_storage_s3::connect_with_config;
+use agistack_storage_s3::{connect_with_config, S3Config};
+use async_trait::async_trait;
 use chrono::Utc;
 use tempfile::TempDir;
 
-use crate::builders::TERMINATION_LOG_PATH;
+use crate::builders::{
+    ENV_BACKUP_ID, ENV_BACKUP_S3_ACCESS_KEY, ENV_BACKUP_S3_SECRET_KEY, ENV_BACKUP_S3_SESSION_TOKEN,
+    ENV_DATABASE_URL, ENV_RESTORE_MANIFEST_KEY, ENV_RESTORE_VALIDATE_ONLY,
+    ENV_SOURCE_S3_ACCESS_KEY, ENV_SOURCE_S3_SECRET_KEY, ENV_SOURCE_S3_SESSION_TOKEN,
+    ENV_TERMINATION_LOG_PATH, ENV_VAULT_MASTER_KEY, TERMINATION_LOG_PATH,
+};
 
 pub use crate::crd::validate_disjoint_s3_prefixes;
 pub use env::{BackupExecEnv, RestoreExecEnv};
@@ -31,6 +40,37 @@ pub use s3_sync::{
     validate_restore_purge_safety, verify_backup_s3_objects, ObjectTransferStore, S3RestoreOutcome,
     S3RestoreParams, S3TransferAdapter, DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
 };
+
+/// Clone an [`S3Config`] for strictly read-only operations (`ensure_bucket = false`) so
+/// connecting performs `HeadBucket` rather than a mutating `CreateBucket` API call.
+pub fn read_only_s3_config(cfg: &S3Config) -> S3Config {
+    let mut ro = cfg.clone();
+    ro.ensure_bucket = false;
+    ro
+}
+
+/// Abstraction for establishing [`ObjectTransferStore`] connections from [`S3Config`].
+///
+/// Enables deferring target S3 connections until Phase 2 of restore and verifying read-only
+/// `ensure_bucket` flags deterministically in unit tests.
+#[async_trait]
+pub trait ObjectStoreConnector: Send + Sync {
+    async fn connect(&self, cfg: &S3Config) -> Result<Arc<dyn ObjectTransferStore>, String>;
+}
+
+/// Production [`ObjectStoreConnector`] backed by `agistack_storage_s3::connect_with_config`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct S3StoreConnector;
+
+#[async_trait]
+impl ObjectStoreConnector for S3StoreConnector {
+    async fn connect(&self, cfg: &S3Config) -> Result<Arc<dyn ObjectTransferStore>, String> {
+        let store = connect_with_config(cfg)
+            .await
+            .map_err(|err| format!("{err}"))?;
+        Ok(Arc::new(S3TransferAdapter::new(store)))
+    }
+}
 
 fn create_private_scratch_dir(base_dir: &Path, prefix: &str) -> Result<TempDir, String> {
     fs::create_dir_all(base_dir).map_err(|err| {
@@ -100,167 +140,186 @@ fn redact_with_strings(text: &str, secrets: &[String]) -> String {
     redact_secrets(text, &refs)
 }
 
-/// Execute a backup using real `pg_dump` and S3 connections.
-pub async fn run_backup_exec(env: BackupExecEnv) -> Result<TerminationSummary, String> {
-    let secrets = env.secret_values();
-    if let Err(err) = env.validate() {
-        let redacted = redact_with_strings(&err, &secrets);
-        record_failure_summary(
-            &env.termination_log_path,
-            "backup",
-            Some(env.backup_id.clone()),
-            None,
-            None,
-            &redacted,
-        );
-        return Err(redacted);
-    }
-
-    let backup_store = match connect_with_config(&env.backup_s3).await {
-        Ok(store) => S3TransferAdapter::new(store),
-        Err(err) => {
-            let redacted = redact_with_strings(
-                &format!("failed to connect to backup S3 bucket: {err}"),
-                &secrets,
-            );
-            record_failure_summary(
-                &env.termination_log_path,
-                "backup",
-                Some(env.backup_id.clone()),
-                None,
-                None,
-                &redacted,
-            );
-            return Err(redacted);
-        }
-    };
-    let source_store = if env.include_s3_artifacts {
-        let Some(ref src_cfg) = env.source_s3 else {
-            let msg = "source S3 configuration is required when includeS3Artifacts is true";
-            record_failure_summary(
-                &env.termination_log_path,
-                "backup",
-                Some(env.backup_id.clone()),
-                None,
-                None,
-                msg,
-            );
-            return Err(msg.to_string());
-        };
-        match connect_with_config(src_cfg).await {
-            Ok(store) => Some(S3TransferAdapter::new(store)),
-            Err(err) => {
-                let redacted = redact_with_strings(
-                    &format!("failed to connect to source S3 bucket: {err}"),
-                    &secrets,
-                );
-                record_failure_summary(
-                    &env.termination_log_path,
-                    "backup",
-                    Some(env.backup_id.clone()),
-                    None,
-                    None,
-                    &redacted,
-                );
-                return Err(redacted);
+fn collect_raw_env_secrets<F: Fn(&str) -> Option<String>>(lookup: &F) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for key in [
+        ENV_DATABASE_URL,
+        ENV_VAULT_MASTER_KEY,
+        ENV_SOURCE_S3_ACCESS_KEY,
+        ENV_SOURCE_S3_SECRET_KEY,
+        ENV_SOURCE_S3_SESSION_TOKEN,
+        ENV_BACKUP_S3_ACCESS_KEY,
+        ENV_BACKUP_S3_SECRET_KEY,
+        ENV_BACKUP_S3_SESSION_TOKEN,
+    ] {
+        if let Some(val) = lookup(key).filter(|s| !s.trim().is_empty()) {
+            if key == ENV_DATABASE_URL {
+                if let Ok(conn) = PgConnectionConfig::parse_database_url(&val) {
+                    if let Some(ref pw) = conn.password {
+                        secrets.push(pw.clone());
+                    }
+                } else if let Ok(parsed) = url::Url::parse(val.trim()) {
+                    if let Some(pw) = parsed.password() {
+                        secrets.push(pw.to_string());
+                    }
+                }
             }
+            secrets.push(val);
         }
+    }
+    secrets
+}
+
+/// Record a compact redacted failure [`TerminationSummary`] when CLI env parsing or validation
+/// fails prior to invoking [`run_backup_exec`] or [`run_restore_exec`].
+pub fn record_env_failure_from_lookup<F>(
+    lookup: F,
+    operation: &str,
+    validate_only: Option<bool>,
+    raw_error: &str,
+) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let secrets = collect_raw_env_secrets(&lookup);
+    let redacted = redact_with_strings(raw_error, &secrets);
+    let term_path = lookup(ENV_TERMINATION_LOG_PATH)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(TERMINATION_LOG_PATH));
+    let backup_id = if operation == "backup" {
+        lookup(ENV_BACKUP_ID)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     } else {
         None
     };
-
-    let pg = SystemPgTools::default();
-    run_backup_with_deps(
-        &env,
-        &pg,
-        source_store.as_ref().map(|s| s as &dyn ObjectTransferStore),
-        &backup_store,
-    )
-    .await
+    let manifest_key = if operation != "backup" {
+        lookup(ENV_RESTORE_MANIFEST_KEY)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+    record_failure_summary(
+        &term_path,
+        operation,
+        backup_id,
+        manifest_key,
+        validate_only,
+        &redacted,
+    );
+    redacted
 }
 
-/// Execute a backup validation/restore using real `pg_restore` and S3 connections.
-pub async fn run_restore_exec(env: RestoreExecEnv) -> Result<TerminationSummary, String> {
-    let secrets = env.secret_values();
-    let op = if env.validate_only {
+/// Load and validate [`BackupExecEnv`] from `lookup`, writing a redacted failure
+/// [`TerminationSummary`] to `AGISTACK_TERMINATION_LOG_PATH` on parse/validation error.
+pub fn load_backup_env_from_lookup<F>(lookup: F) -> Result<BackupExecEnv, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    BackupExecEnv::from_lookup(&lookup)
+        .map_err(|err| record_env_failure_from_lookup(&lookup, "backup", None, &err))
+}
+
+/// Load and validate [`RestoreExecEnv`] from `lookup`, writing a redacted failure
+/// [`TerminationSummary`] to `AGISTACK_TERMINATION_LOG_PATH` on parse/validation error.
+pub fn load_restore_env_from_lookup<F>(
+    lookup: F,
+    cli_validate_only: bool,
+) -> Result<RestoreExecEnv, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let effective_validate_only = cli_validate_only
+        || lookup(ENV_RESTORE_VALIDATE_ONLY)
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+    let op = if effective_validate_only {
         "restore-validate"
     } else {
         "restore"
     };
-    if let Err(err) = env.validate() {
-        let redacted = redact_with_strings(&err, &secrets);
-        record_failure_summary(
-            &env.termination_log_path,
-            op,
-            None,
-            Some(env.manifest_key.clone()),
-            Some(env.validate_only),
-            &redacted,
-        );
-        return Err(redacted);
-    }
+    RestoreExecEnv::from_lookup(&lookup, cli_validate_only).map_err(|err| {
+        record_env_failure_from_lookup(&lookup, op, Some(effective_validate_only), &err)
+    })
+}
 
-    let backup_store = match connect_with_config(&env.backup_s3).await {
-        Ok(store) => S3TransferAdapter::new(store),
-        Err(err) => {
-            let redacted = redact_with_strings(
-                &format!("failed to connect to backup S3 bucket: {err}"),
-                &secrets,
-            );
-            record_failure_summary(
-                &env.termination_log_path,
-                op,
-                None,
-                Some(env.manifest_key.clone()),
-                Some(env.validate_only),
-                &redacted,
-            );
-            return Err(redacted);
-        }
-    };
-    let source_store = if env.restore_s3_artifacts && !env.validate_only {
-        let Some(ref src_cfg) = env.source_s3 else {
-            let msg = "source S3 configuration is required when restoreS3Artifacts is true";
-            record_failure_summary(
-                &env.termination_log_path,
-                op,
-                None,
-                Some(env.manifest_key.clone()),
-                Some(env.validate_only),
-                msg,
-            );
-            return Err(msg.to_string());
-        };
-        match connect_with_config(src_cfg).await {
-            Ok(store) => Some(S3TransferAdapter::new(store)),
-            Err(err) => {
-                let redacted = redact_with_strings(
-                    &format!("failed to connect to source S3 bucket: {err}"),
-                    &secrets,
-                );
-                record_failure_summary(
-                    &env.termination_log_path,
-                    op,
-                    None,
-                    Some(env.manifest_key.clone()),
-                    Some(env.validate_only),
-                    &redacted,
-                );
-                return Err(redacted);
-            }
-        }
+/// Execute a backup using real `pg_dump` and S3 connections.
+pub async fn run_backup_exec(env: BackupExecEnv) -> Result<TerminationSummary, String> {
+    run_backup_with_connector(&env, &SystemPgTools::default(), &S3StoreConnector).await
+}
+
+/// Execute a backup validation/restore using real `pg_restore` and S3 connections.
+pub async fn run_restore_exec(env: RestoreExecEnv) -> Result<TerminationSummary, String> {
+    run_restore_with_connector(&env, &SystemPgTools::default(), &S3StoreConnector).await
+}
+
+async fn run_backup_with_connector_inner(
+    env: &BackupExecEnv,
+    pg_runner: &dyn PgToolRunner,
+    connector: &dyn ObjectStoreConnector,
+) -> Result<TerminationSummary, String> {
+    env.validate()?;
+    let backup_store = connector
+        .connect(&env.backup_s3)
+        .await
+        .map_err(|err| format!("failed to connect to backup S3 bucket: {err}"))?;
+    let source_store = if env.include_s3_artifacts {
+        let src_cfg = env.source_s3.as_ref().ok_or_else(|| {
+            "source S3 configuration is required when includeS3Artifacts is true".to_string()
+        })?;
+        // Backup only reads from source_s3; never issue a mutating CreateBucket on source.
+        let ro_src = read_only_s3_config(src_cfg);
+        let store = connector
+            .connect(&ro_src)
+            .await
+            .map_err(|err| format!("failed to connect to source S3 bucket: {err}"))?;
+        Some(store)
     } else {
         None
     };
 
-    let pg = SystemPgTools::default();
-    run_restore_with_deps(
-        &env,
-        &pg,
-        source_store.as_ref().map(|s| s as &dyn ObjectTransferStore),
-        &backup_store,
+    run_backup_inner(
+        env,
+        pg_runner,
+        source_store.as_deref(),
+        backup_store.as_ref(),
     )
     .await
+}
+
+/// Execute backup workflow against an injected PostgreSQL runner and S3 store connector.
+pub async fn run_backup_with_connector(
+    env: &BackupExecEnv,
+    pg_runner: &dyn PgToolRunner,
+    connector: &dyn ObjectStoreConnector,
+) -> Result<TerminationSummary, String> {
+    let secrets = env.secret_values();
+    match run_backup_with_connector_inner(env, pg_runner, connector).await {
+        Ok(summary) => {
+            record_termination_summary(&env.termination_log_path, &summary)?;
+            Ok(summary)
+        }
+        Err(err) => {
+            let redacted = redact_with_strings(&err, &secrets);
+            record_failure_summary(
+                &env.termination_log_path,
+                "backup",
+                Some(env.backup_id.clone()),
+                None,
+                None,
+                &redacted,
+            );
+            Err(redacted)
+        }
+    }
 }
 
 async fn run_backup_inner(
@@ -352,7 +411,7 @@ async fn run_backup_inner(
     })
 }
 
-/// Execute backup workflow against injected PostgreSQL and S3 adapters (used by production & tests).
+/// Execute backup workflow against injected PostgreSQL and S3 adapters (used by tests).
 pub async fn run_backup_with_deps(
     env: &BackupExecEnv,
     pg_runner: &dyn PgToolRunner,
@@ -380,10 +439,72 @@ pub async fn run_backup_with_deps(
     }
 }
 
+enum RestoreSourceStore<'a> {
+    Preconnected(Option<&'a dyn ObjectTransferStore>),
+    Deferred(&'a dyn ObjectStoreConnector),
+}
+
+async fn run_restore_with_connector_inner(
+    env: &RestoreExecEnv,
+    pg_runner: &dyn PgToolRunner,
+    connector: &dyn ObjectStoreConnector,
+) -> Result<TerminationSummary, String> {
+    env.validate()?;
+    // Restore only reads from backup_s3; never issue a mutating CreateBucket on backup bucket.
+    let ro_backup = read_only_s3_config(&env.backup_s3);
+    let backup_store = connector
+        .connect(&ro_backup)
+        .await
+        .map_err(|err| format!("failed to connect to backup S3 bucket: {err}"))?;
+    run_restore_inner(
+        env,
+        pg_runner,
+        RestoreSourceStore::Deferred(connector),
+        backup_store.as_ref(),
+    )
+    .await
+}
+
+/// Execute restore/validate workflow against an injected PostgreSQL runner and S3 connector.
+///
+/// Connects `backup_s3` strictly read-only (`ensure_bucket = false`) and defers connecting
+/// target `source_s3` until Phase 2 (after all Phase 1 integrity checks pass and never in
+/// `--validate-only` mode).
+pub async fn run_restore_with_connector(
+    env: &RestoreExecEnv,
+    pg_runner: &dyn PgToolRunner,
+    connector: &dyn ObjectStoreConnector,
+) -> Result<TerminationSummary, String> {
+    let secrets = env.secret_values();
+    let op = if env.validate_only {
+        "restore-validate"
+    } else {
+        "restore"
+    };
+    match run_restore_with_connector_inner(env, pg_runner, connector).await {
+        Ok(summary) => {
+            record_termination_summary(&env.termination_log_path, &summary)?;
+            Ok(summary)
+        }
+        Err(err) => {
+            let redacted = redact_with_strings(&err, &secrets);
+            record_failure_summary(
+                &env.termination_log_path,
+                op,
+                None,
+                Some(env.manifest_key.clone()),
+                Some(env.validate_only),
+                &redacted,
+            );
+            Err(redacted)
+        }
+    }
+}
+
 async fn run_restore_inner(
     env: &RestoreExecEnv,
     pg_runner: &dyn PgToolRunner,
-    source_store: Option<&dyn ObjectTransferStore>,
+    source_store: RestoreSourceStore<'_>,
     backup_store: &dyn ObjectTransferStore,
 ) -> Result<TerminationSummary, String> {
     env.validate()?;
@@ -394,7 +515,7 @@ async fn run_restore_inner(
     };
 
     // Phase 1: Download & validate manifest, vault fingerprint, purge guards, and ALL SHA-256
-    // checksums BEFORE mutating PostgreSQL or target S3.
+    // checksums BEFORE connecting target S3 or mutating PostgreSQL / S3.
     let manifest_bytes = backup_store
         .get_bytes(&env.manifest_key)
         .await?
@@ -483,7 +604,7 @@ async fn run_restore_inner(
         });
     }
 
-    // Phase 2: All integrity & safety checks passed -> restore PostgreSQL, then S3.
+    // Phase 2: All integrity & safety checks passed -> restore PostgreSQL, then connect & restore S3.
     let scratch = create_private_scratch_dir(&env.scratch_dir, "agistack-restore-")?;
     let dump_path = scratch.path().join("postgres.dump");
     fs::write(&dump_path, &dump_bytes)
@@ -498,9 +619,23 @@ async fn run_restore_inner(
         let src_cfg = env.source_s3.as_ref().ok_or_else(|| {
             "source S3 configuration is required when restoreS3Artifacts is true".to_string()
         })?;
-        let src_store = source_store.ok_or_else(|| {
-            "source S3 transfer store is required when restoreS3Artifacts is true".to_string()
-        })?;
+        let deferred_store;
+        let src_store: &dyn ObjectTransferStore = match source_store {
+            RestoreSourceStore::Preconnected(Some(store)) => store,
+            RestoreSourceStore::Preconnected(None) => {
+                return Err(
+                    "source S3 transfer store is required when restoreS3Artifacts is true"
+                        .to_string(),
+                );
+            }
+            RestoreSourceStore::Deferred(connector) => {
+                deferred_store = connector
+                    .connect(src_cfg)
+                    .await
+                    .map_err(|err| format!("failed to connect to source S3 bucket: {err}"))?;
+                deferred_store.as_ref()
+            }
+        };
         restore_s3_objects(
             src_store,
             backup_store,
@@ -538,7 +673,7 @@ async fn run_restore_inner(
     })
 }
 
-/// Execute restore/validate workflow against injected PostgreSQL and S3 adapters.
+/// Execute restore/validate workflow against injected PostgreSQL and S3 adapters (used by tests).
 pub async fn run_restore_with_deps(
     env: &RestoreExecEnv,
     pg_runner: &dyn PgToolRunner,
@@ -551,7 +686,14 @@ pub async fn run_restore_with_deps(
     } else {
         "restore"
     };
-    match run_restore_inner(env, pg_runner, source_store, backup_store).await {
+    match run_restore_inner(
+        env,
+        pg_runner,
+        RestoreSourceStore::Preconnected(source_store),
+        backup_store,
+    )
+    .await
+    {
         Ok(summary) => {
             record_termination_summary(&env.termination_log_path, &summary)?;
             Ok(summary)

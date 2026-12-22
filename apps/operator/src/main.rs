@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agistack_operator::backup_exec::{
-    run_backup_exec, run_restore_exec, BackupExecEnv, RestoreExecEnv,
+    load_backup_env_from_lookup, load_restore_env_from_lookup, run_backup_exec, run_restore_exec,
 };
 use agistack_operator::crd::{render_crd_files, render_crds_yaml};
 
@@ -115,6 +115,13 @@ fn write_crds_to_dir(dir: &Path) -> Result<usize, String> {
 }
 
 async fn dispatch(args: &[String]) -> Result<Option<String>, String> {
+    dispatch_with_lookup(args, |k| std::env::var(k).ok()).await
+}
+
+async fn dispatch_with_lookup<F>(args: &[String], lookup: F) -> Result<Option<String>, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
     match parse_args(args)? {
         Command::Help => Ok(Some(USAGE.to_string())),
         Command::Crds { out_dir: None } => Ok(Some(render_crds_yaml()?)),
@@ -127,12 +134,12 @@ async fn dispatch(args: &[String]) -> Result<Option<String>, String> {
         }
         Command::Run => Err("`agistack-operator run` is not yet wired".into()),
         Command::BackupExec => {
-            let env = BackupExecEnv::from_env()?;
+            let env = load_backup_env_from_lookup(lookup)?;
             let summary = run_backup_exec(env).await?;
             Ok(Some(format!("{}\n", summary.to_compact_json()?)))
         }
         Command::RestoreExec { validate_only } => {
-            let env = RestoreExecEnv::from_env(validate_only)?;
+            let env = load_restore_env_from_lookup(lookup, validate_only)?;
             let summary = run_restore_exec(env).await?;
             Ok(Some(format!("{}\n", summary.to_compact_json()?)))
         }
@@ -173,7 +180,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use agistack_operator::backup_exec::{TerminationSummary, MAX_TERMINATION_SUMMARY_BYTES};
     use agistack_operator::crd::{BACKUP_CRD_FILE, CLUSTER_CRD_FILE, RESTORE_CRD_FILE};
 
     #[tokio::test]
@@ -233,5 +243,61 @@ mod tests {
         assert!(dispatch(&["crds".into(), "--unknown".into()])
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn cli_backup_and_restore_env_failures_write_redacted_termination_summary() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bk_term = tmp.path().join("bk-term.json");
+        let bk_env = BTreeMap::from([
+            ("AGISTACK_BACKUP_ID", "bk-cli-fail".to_string()),
+            ("DATABASE_URL", "postgres://agi:topsecret@pg/db".to_string()),
+            (
+                "AGISTACK_TERMINATION_LOG_PATH",
+                bk_term.to_string_lossy().to_string(),
+            ),
+        ]);
+        let bk_err = dispatch_with_lookup(&["backup-exec".into()], |k| bk_env.get(k).cloned())
+            .await
+            .expect_err("missing backup env vars must fail");
+        assert!(!bk_err.contains("topsecret"));
+        let bk_raw = fs::read_to_string(&bk_term).expect("backup termination log written");
+        assert!(bk_raw.len() <= MAX_TERMINATION_SUMMARY_BYTES);
+        assert!(!bk_raw.contains("topsecret"));
+        let bk_summary: TerminationSummary =
+            serde_json::from_str(&bk_raw).expect("valid backup TerminationSummary JSON");
+        assert!(!bk_summary.ok);
+        assert_eq!(bk_summary.operation, "backup");
+        assert_eq!(bk_summary.backup_id.as_deref(), Some("bk-cli-fail"));
+
+        let rs_term = tmp.path().join("rs-term.json");
+        let rs_env = BTreeMap::from([
+            (
+                "AGISTACK_RESTORE_MANIFEST_KEY",
+                "nightly/b1/manifest.json".to_string(),
+            ),
+            (
+                "AGISTACK_TERMINATION_LOG_PATH",
+                rs_term.to_string_lossy().to_string(),
+            ),
+        ]);
+        let rs_err =
+            dispatch_with_lookup(&["restore-exec".into(), "--validate-only".into()], |k| {
+                rs_env.get(k).cloned()
+            })
+            .await
+            .expect_err("missing restore env vars must fail");
+        assert!(rs_err.contains("AGISTACK_RESTORE_NAME"));
+        let rs_raw = fs::read_to_string(&rs_term).expect("restore termination log written");
+        assert!(rs_raw.len() <= MAX_TERMINATION_SUMMARY_BYTES);
+        let rs_summary: TerminationSummary =
+            serde_json::from_str(&rs_raw).expect("valid restore TerminationSummary JSON");
+        assert!(!rs_summary.ok);
+        assert_eq!(rs_summary.operation, "restore-validate");
+        assert_eq!(rs_summary.validate_only, Some(true));
+        assert_eq!(
+            rs_summary.manifest_key.as_deref(),
+            Some("nightly/b1/manifest.json")
+        );
     }
 }

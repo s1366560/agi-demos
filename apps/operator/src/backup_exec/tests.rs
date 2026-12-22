@@ -21,15 +21,15 @@ use crate::crd::{
     AgiStackRestoreSpec, S3BackupDestination, S3CredentialsSecretRef,
 };
 
-struct MockPgRunner {
+pub(super) struct MockPgRunner {
     dump_payload: Vec<u8>,
-    dump_calls: AtomicUsize,
-    restore_calls: AtomicUsize,
+    pub(super) dump_calls: AtomicUsize,
+    pub(super) restore_calls: AtomicUsize,
     restored_payload: Mutex<Option<Vec<u8>>>,
 }
 
 impl MockPgRunner {
-    fn new(dump_payload: &[u8]) -> Self {
+    pub(super) fn new(dump_payload: &[u8]) -> Self {
         Self {
             dump_payload: dump_payload.to_vec(),
             dump_calls: AtomicUsize::new(0),
@@ -64,13 +64,13 @@ impl PgToolRunner for MockPgRunner {
     }
 }
 
-fn test_s3_config(bucket: &str, prefix: Option<&str>) -> S3Config {
+pub(super) fn test_s3_config(bucket: &str, prefix: Option<&str>) -> S3Config {
     let mut cfg = S3Config::new(bucket, "us-east-1", "test-ak", "test-sk");
     cfg.key_prefix = prefix.map(str::to_string);
     cfg
 }
 
-fn sample_key_hex(byte: u8) -> String {
+pub(super) fn sample_key_hex(byte: u8) -> String {
     format!("{byte:02x}").repeat(32)
 }
 
