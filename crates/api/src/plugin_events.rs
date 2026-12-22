@@ -32,6 +32,7 @@ struct Subscription {
     generation: u64,
     rx: mpsc::Receiver<EventEnvelope>,
     effects: EffectStack,
+    _sse_guard: Option<crate::metrics::SseConnectionGuard>,
 }
 
 impl Drop for Subscription {
@@ -83,10 +84,18 @@ impl Subscription {
 
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
         while self.active() {
-            let event = match tokio::time::timeout(Duration::from_secs(15), self.rx.recv()).await {
-                Ok(Some(event)) => event,
-                Ok(None) => return None,
-                Err(_) => return Some((Ok(Event::default().comment("keepalive")), self)),
+            if self.state.shutdown.is_cancelled() {
+                return None;
+            }
+            let shutdown = self.state.shutdown.clone();
+            let event = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return None,
+                res = tokio::time::timeout(Duration::from_secs(15), self.rx.recv()) => match res {
+                    Ok(Some(event)) => event,
+                    Ok(None) => return None,
+                    Err(_) => return Some((Ok(Event::default().comment("keepalive")), self)),
+                }
             };
             if !self.sessions_allowed(&event.payload).await {
                 continue;
@@ -284,6 +293,7 @@ pub(crate) async fn stream(
         generation,
         rx,
         effects: EffectStack::new(),
+        _sse_guard: None,
     };
     if !sub.active()
         || !patterns.iter().all(|pattern| {
@@ -301,6 +311,7 @@ pub(crate) async fn stream(
     {
         return Err(StatusCode::FORBIDDEN);
     }
+    sub._sse_guard = Some(sub.state.metrics.track_sse_connection());
     let kernel = &sub.state.kernel;
     kernel.events().subscribe_local_publisher(
         kernel.scope(),
@@ -326,13 +337,27 @@ pub(crate) async fn stream(
 }
 
 pub(crate) fn generation(state: &ApiState, plugin: &str) -> Option<String> {
-    static BOOT: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
-    state
+    let seq = state
         .kernel
         .context()
         .plugin_registry()
-        .active_generation(plugin)
-        .map(|seq| format!("{}-{seq}", *BOOT))
+        .active_generation(plugin)?;
+    if state.deterministic_plugin_generations {
+        let manifest = state.kernel.active_manifest(plugin)?;
+        let artifact_material = state
+            .plugin_manager
+            .installed_artifact_digest(plugin)
+            .unwrap_or_else(|| serde_json::to_string(&manifest).unwrap_or_default());
+        let payload = format!(
+            "{}\0{}\0{}",
+            manifest.id, manifest.version, artifact_material
+        );
+        let digest = agistack_vault_auth::sha256_hex(payload.as_bytes());
+        let short_digest = &digest[..16];
+        return Some(format!("det-{}-{short_digest}", manifest.version));
+    }
+    static BOOT: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    Some(format!("{}-{seq}", *BOOT))
 }
 
 /// UI actions retain the authenticated principal and never impersonate a

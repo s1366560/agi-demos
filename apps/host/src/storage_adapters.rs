@@ -35,18 +35,21 @@ pub use agistack_memory_graph_contracts::storage::{
 
 /// Execute an async PostgreSQL/S3 future from synchronous port traits cleanly without
 /// stalling Tokio multi-thread workers or panicking on current-thread test runtimes.
-fn block_on_cloud_io<F, T>(fut: F) -> T
+pub(crate) fn block_on_cloud_io<F, T>(fut: F) -> T
 where
-    F: std::future::Future<Output = T> + Send + 'static,
-    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
 {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| handle.block_on(fut))
         }
-        Ok(handle) => std::thread::spawn(move || handle.block_on(fut))
-            .join()
-            .expect("cloud io bridge thread panicked"),
+        Ok(handle) => std::thread::scope(|scope| {
+            scope
+                .spawn(move || handle.block_on(fut))
+                .join()
+                .expect("cloud io bridge thread panicked")
+        }),
         Err(_) => {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -479,4 +482,8 @@ pub struct StorageBundle {
     pub image_resolver: Option<Arc<dyn ImageBlobResolver>>,
     pub audit_persistence: Option<Arc<dyn AuditPersistencePort>>,
     pub ws_ticket_backend: Option<Arc<dyn WsTicketBackend>>,
+    pub asset_ticket_backend: Option<Arc<dyn agistack_api::client_tickets::AssetTicketBackend>>,
+    pub ui_lease_backend: Option<Arc<dyn agistack_plugins::UiLeaseBackend>>,
+    pub tunnel_relay: Option<Arc<dyn agistack_guest_adapters::DeviceTunnelRelayPort>>,
+    pub readiness_check: Option<Arc<dyn agistack_api::state::ReadinessCheck>>,
 }

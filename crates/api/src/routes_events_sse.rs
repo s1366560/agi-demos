@@ -114,6 +114,7 @@ struct SseStreamState {
     overflow: Arc<AtomicBool>,
     rx: mpsc::Receiver<EventEnvelope>,
     effects: EffectStack,
+    _sse_guard: crate::metrics::SseConnectionGuard,
 }
 
 impl Drop for SseStreamState {
@@ -403,6 +404,7 @@ pub async fn stream_events(
         .or(query.last_event_id.as_deref())
         .and_then(|raw| raw.trim().parse::<u64>().ok());
 
+    let _sse_guard = state.metrics.track_sse_connection();
     let stream_state = SseStreamState {
         state,
         caller: principal,
@@ -412,6 +414,7 @@ pub async fn stream_events(
         overflow,
         rx,
         effects,
+        _sse_guard,
     };
     let connected =
         stream::once(async { Ok::<Event, Infallible>(Event::default().comment("connected")) });

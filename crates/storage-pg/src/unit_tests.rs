@@ -9,14 +9,16 @@ use agistack_core::agent::session::{
     ContentBlock, MessageSource, SessionEventPayload, SessionMetaUpdate, SessionPersistencePort,
 };
 use agistack_core::agent::session_lease::SessionLeaseToken;
+use agistack_core::model::{GraphExport, GraphStats, GraphStatsScope};
 use agistack_core::ports::{
-    CoreError, MemoryRepository, ProjectionCheckpointPort, ScoredId, VectorIndexPort,
+    CoreError, GraphStore, MemoryRepository, ProjectionCheckpointPort, ScoredId, VectorIndexPort,
 };
 use sqlx::postgres::PgPoolOptions;
 
 use std::time::{Duration, Instant};
 
 use crate::checkpoint_store::{MULTI_TENANT_LOAD_CHECKPOINT_SQL, MULTI_TENANT_SAVE_CHECKPOINT_SQL};
+use crate::identity_store::{PgNewApiKey, PgNewDeviceToken, TOKEN_KIND_API_KEY, TOKEN_KIND_DEVICE};
 use crate::memory_store::{
     classify_save_embedding, SaveEmbeddingPlan, CLEAR_MEMORY_VECTOR_SQL,
     DELETE_STALE_PROJECT_VECTOR_SQL, MOVE_MEMORY_VECTOR_PROJECT_SQL, SAVE_MEMORY_UPSERT_SQL,
@@ -26,7 +28,9 @@ use crate::sql_util::{
     escape_like_pattern, extract_search_text, normalize_project, normalize_tenant,
     sanitize_tsquery_input, validate_write_lease, RowLeaseState,
 };
-use crate::{PgStore, DEFAULT_CONNECT_TIMEOUT, INITIAL_SCHEMA_SQL, MIGRATION_0002_SQL};
+use crate::{
+    PgStore, DEFAULT_CONNECT_TIMEOUT, INITIAL_SCHEMA_SQL, MIGRATION_0002_SQL, MIGRATION_0013_SQL,
+};
 
 fn lazy_store() -> PgStore {
     let pool = PgPoolOptions::new()
@@ -448,4 +452,193 @@ async fn connect_with_timeout_bounds_unreachable_pg_and_redacts_password() {
         !err.contains("super-secret-pg-unit-pass"),
         "PG connect error must not leak credentials: {err}"
     );
+}
+
+#[test]
+fn migration_0013_is_idempotent_and_defines_multi_replica_tables_and_api_key_columns() {
+    for required in [
+        "ALTER TABLE api_keys",
+        "ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member'",
+        "ADD COLUMN IF NOT EXISTS token_kind TEXT NOT NULL DEFAULT 'api_key'",
+        "ADD COLUMN IF NOT EXISTS device_id TEXT",
+        "CREATE INDEX IF NOT EXISTS idx_api_keys_device_active",
+        "WHERE revoked_at_ms IS NULL",
+        "CREATE INDEX IF NOT EXISTS idx_api_keys_kind_active",
+        "CREATE TABLE IF NOT EXISTS plugin_encrypted_secrets",
+        "record_key TEXT PRIMARY KEY",
+        "encrypted_value TEXT NOT NULL",
+        "updated_at_ms BIGINT NOT NULL",
+        "CREATE TABLE IF NOT EXISTS client_asset_tickets",
+        "ticket_hash TEXT PRIMARY KEY",
+        "session_json JSONB NOT NULL",
+        "revisions_json JSONB NOT NULL",
+        "valid_until_secs BIGINT NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_client_asset_tickets_valid_until",
+        "CREATE INDEX IF NOT EXISTS idx_client_asset_tickets_lease",
+        "CREATE INDEX IF NOT EXISTS idx_client_asset_tickets_user_session",
+        "CREATE TABLE IF NOT EXISTS client_ui_leases",
+        "lease_id TEXT NOT NULL",
+        "project_id TEXT NOT NULL",
+        "owner_tenant TEXT NOT NULL",
+        "owner_user TEXT NOT NULL",
+        "plugin_id TEXT NOT NULL",
+        "payload_json JSONB NOT NULL",
+        "expires_at_ms BIGINT NOT NULL",
+        "PRIMARY KEY (project_id, lease_id)",
+        "CREATE INDEX IF NOT EXISTS idx_client_ui_leases_project_expires",
+        "CREATE INDEX IF NOT EXISTS idx_client_ui_leases_owner",
+    ] {
+        assert!(
+            MIGRATION_0013_SQL.contains(required),
+            "migration 0013 missing required clause: {required}"
+        );
+    }
+    assert!(
+        !MIGRATION_0013_SQL.contains("lease_id TEXT PRIMARY KEY"),
+        "client_ui_leases must use composite PRIMARY KEY (project_id, lease_id)"
+    );
+
+    let migrator = sqlx::migrate!("./migrations");
+    assert!(
+        migrator.migrations.iter().any(|m| m.version == 13),
+        "embedded migrator must include migration version 13"
+    );
+}
+
+#[tokio::test]
+async fn multi_replica_stores_enforce_offline_validation_and_fast_path_guards() {
+    let store = lazy_store();
+
+    // Identity validation guards fail fast before touching PostgreSQL.
+    let identity = store.identity_store();
+    assert!(identity.ensure_tenant("   ", "Blank").await.is_err());
+    let overlong_tenant = "t".repeat(65);
+    assert!(identity
+        .ensure_tenant(&overlong_tenant, "Too Long")
+        .await
+        .is_err());
+    assert!(identity
+        .create_user_with_membership("u-1", "not-an-email", "hash", "User", "default", "member")
+        .await
+        .is_err());
+    assert!(identity
+        .bootstrap_admin_if_empty("u-1", "invalid", "hash", "Admin", "default", "superadmin")
+        .await
+        .is_err());
+    assert!(identity
+        .mint_device_token(PgNewDeviceToken {
+            id: "devk-1",
+            tenant_id: "default",
+            user_id: "u-1",
+            device_id: "bad device/id",
+            label: "laptop",
+            key_prefix: "as_dev_12345678",
+            key_hash: "deadbeef",
+            role: "member",
+            expires_at_ms: None,
+        })
+        .await
+        .is_err());
+    assert!(identity
+        .mint_api_key(PgNewApiKey {
+            id: "key-1",
+            tenant_id: "",
+            user_id: "u-1",
+            label: "ci",
+            key_prefix: "as_sk_12345678",
+            key_hash: "deadbeef",
+            role: "member",
+            scopes: &[],
+            expires_at_ms: None,
+        })
+        .await
+        .is_err());
+    assert!(identity
+        .verify_key_by_hash("   ", TOKEN_KIND_API_KEY)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!identity
+        .revoke_key_by_kind("", "key-1", None, TOKEN_KIND_API_KEY)
+        .await
+        .unwrap());
+    assert_eq!(
+        identity
+            .revoke_device_tokens("", "u-1", "dev-1")
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(identity
+        .list_keys_by_kind("", None, TOKEN_KIND_DEVICE)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(identity
+        .list_users_for_tenant("  ")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(identity
+        .get_membership_role("", "u-1")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!identity.user_has_superadmin_role("  ").await.unwrap());
+    assert!(identity.list_memberships("  ").await.unwrap().is_empty());
+
+    // Secret store validation guards.
+    let secrets = store.secret_store();
+    assert!(secrets.get("").await.is_err());
+    assert!(secrets.get("bad\nkey").await.is_err());
+    assert!(secrets.put("k1", "").await.is_err());
+    assert!(secrets.delete("").await.is_err());
+    assert!(secrets.list_keys_with_prefix("bad\0prefix").await.is_err());
+    assert!(secrets.delete_with_prefix("").await.is_err());
+
+    // Graph store fast-path guards.
+    let graph = store.graph_store("tenant-a");
+    assert_eq!(graph.tenant_id(), "tenant-a");
+    assert!(graph
+        .search_entities("p1", "foo", 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        graph
+            .stats(GraphStatsScope::Projects(vec![]))
+            .await
+            .unwrap(),
+        GraphStats::default()
+    );
+    assert_eq!(
+        graph
+            .export(GraphStatsScope::Projects(vec![]))
+            .await
+            .unwrap(),
+        GraphExport::default()
+    );
+    assert_eq!(
+        graph
+            .count_episodes_older_than(GraphStatsScope::Projects(vec![]), 1000)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        graph
+            .delete_episodes_older_than(GraphStatsScope::Projects(vec![]), 1000)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Client ticket & UI lease offline guards.
+    let tickets = store.asset_tickets();
+    assert!(tickets.lookup("   ", 100).await.unwrap().is_none());
+    assert_eq!(tickets.revoke_by_lease("  ").await.unwrap(), 0);
+    assert_eq!(tickets.revoke_by_session("", "s1").await.unwrap(), 0);
+
+    let leases = store.ui_leases("  ");
+    assert_eq!(leases.project_id(), "default");
 }

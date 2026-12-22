@@ -450,6 +450,7 @@ pub(crate) async fn handle_socket_with_ping_interval(
     initial_session: Option<String>,
     ping_interval: Duration,
 ) {
+    let _ws_guard = state.metrics.track_ws_connection();
     let (mut sender, mut receiver) = socket.split();
     let subscribed: SubMap = Arc::new(Mutex::new(BTreeMap::new()));
     let lagged_sessions: LaggedSet = Arc::new(StdMutex::new(BTreeSet::new()));

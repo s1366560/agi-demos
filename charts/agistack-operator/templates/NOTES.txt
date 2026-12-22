@@ -1,0 +1,21 @@
+AGI Stack Operator has been installed into namespace {{ .Release.Namespace }}.
+
+1. Verify operator rollout:
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "agistack-operator.fullname" . }}
+
+2. Inspect readiness, active leader status, and metrics endpoints:
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agistack-operator.fullname" . }} 8081:{{ .Values.service.port }}
+   curl -s http://127.0.0.1:8081/readyz
+   curl -s http://127.0.0.1:8081/leaderz
+   curl -s http://127.0.0.1:8081/metrics
+
+3. Watch scope:
+{{- if .Values.watchNamespace }}
+   Single namespace mode: {{ .Values.watchNamespace }}
+{{- else }}
+   Cluster-wide mode (all namespaces)
+{{- end }}
+
+4. Create your first AgiStackCluster:
+   See deploy/examples/cluster-production.yaml (production external PG/S3)
+   or deploy/examples/dev-backing-services.yaml + deploy/examples/cluster-dev.yaml (local evaluation).

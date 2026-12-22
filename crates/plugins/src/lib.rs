@@ -69,5 +69,5 @@ pub use task_queue::{
     PluginTaskKind, PluginTaskQueue, PluginTaskSnapshot, PluginTaskStatus, TaskCompletion,
     TaskContext,
 };
-pub use ui::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
+pub use ui::{PluginAssetResponse, UiLeaseBackend, UiLeaseTxnFn, PERM_UI_CLIENT_MODULE};
 pub use wasm_host::WasmPluginToolHost;

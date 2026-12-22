@@ -234,6 +234,12 @@ impl TaskDispatcher {
             },
         };
 
+        let remote_online = !journal.shared_scheduling()
+            && !self.devices.has_tunnel(principal, &req.device_id, None)
+            && self
+                .devices
+                .has_online_presence(principal, &req.device_id)
+                .await?;
         let frame = DeviceTunnelFrame::TaskDispatch {
             task_id: task_id.clone(),
             idempotency_key: idempotency_key.clone(),
@@ -261,6 +267,7 @@ impl TaskDispatcher {
                     }
                     if !journal.shared_scheduling()
                         && !self.devices.has_tunnel(principal, &req.device_id, None)
+                        && !remote_online
                     {
                         return Err(RuntimeError::Other("target device offline".into()));
                     }
@@ -278,6 +285,7 @@ impl TaskDispatcher {
         let enqueued = self
             .devices
             .send_to_device(principal, &req.device_id, None, frame)
+            .await
             .is_ok();
         self.mark_enqueued(principal, journal, saved, enqueued)
             .await
@@ -424,14 +432,16 @@ impl TaskDispatcher {
             if row.item != device || !valid_task_id(&row.channel) {
                 return Err(invalid());
             }
-            self.devices.send_to_device(
-                p,
-                device,
-                Some(connection),
-                DeviceTunnelFrame::TaskReceiptQuery {
-                    task_id: row.channel.clone(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    p,
+                    device,
+                    Some(connection),
+                    DeviceTunnelFrame::TaskReceiptQuery {
+                        task_id: row.channel.clone(),
+                    },
+                )
+                .await?;
             cursor = row.seq;
         }
         Ok(if rows.len() == 32 { cursor } else { 0 })
@@ -623,14 +633,16 @@ impl TaskDispatcher {
                 | DispatchedTaskStatus::Cancelled
                 | DispatchedTaskStatus::Failed
         ) {
-            self.devices.send_to_device(
-                principal,
-                &target.target_device_id,
-                None,
-                DeviceTunnelFrame::TaskCancel {
-                    task_id: task_id.to_string(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    principal,
+                    &target.target_device_id,
+                    None,
+                    DeviceTunnelFrame::TaskCancel {
+                        task_id: task_id.to_string(),
+                    },
+                )
+                .await?;
         }
         // The remote terminal frame, not a successful enqueue, confirms cancellation.
         Ok(target)
@@ -743,51 +755,4 @@ impl TaskDispatcher {
 pub(crate) type SharedTaskDispatcher = Arc<TaskDispatcher>;
 
 #[cfg(test)]
-mod wire_frame_tests {
-    use super::*;
-
-    #[test]
-    fn canonical_projection_and_session_event_trigger_waiting_approval() {
-        let proj = json!({
-            "wire": "projection",
-            "session_id": "remote-s1",
-            "snapshot": {
-                "pending_hitl_calls": ["call_edge_1"],
-                "last_turn_end_reason": "awaiting_human"
-            }
-        });
-        assert!(is_waiting_approval_wire_frame("wire.projection", &proj));
-        assert!(!is_resumed_running_wire_frame("wire.projection", &proj));
-
-        let ev = json!({
-            "wire": "session_event",
-            "session_id": "remote-s1",
-            "event": {
-                "event_type": "turn_end",
-                "payload": {
-                    "type": "turn_end",
-                    "data": { "turn": 1, "reason": "awaiting_human" }
-                }
-            }
-        });
-        assert!(is_waiting_approval_wire_frame("wire.session_event", &ev));
-    }
-
-    #[test]
-    fn cleared_projection_and_stream_frame_resume_running() {
-        let cleared = json!({
-            "wire": "projection",
-            "session_id": "remote-s1",
-            "snapshot": {
-                "pending_hitl_calls": [],
-                "last_turn_end_reason": "completed"
-            }
-        });
-        assert!(!is_waiting_approval_wire_frame("wire.projection", &cleared));
-        assert!(is_resumed_running_wire_frame("wire.projection", &cleared));
-        assert!(is_resumed_running_wire_frame(
-            "wire.stream_frame",
-            &json!({"wire": "stream_frame"})
-        ));
-    }
-}
+mod wire_frame_tests;

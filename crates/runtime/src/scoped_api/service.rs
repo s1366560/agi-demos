@@ -199,11 +199,24 @@ impl HostKernel {
         &self,
         manifest: &PluginManifestV2,
     ) -> crate::manifest::PluginSettingsSpec {
-        service_name(manifest)
+        let mut spec = service_name(manifest)
             .ok()
             .flatten()
             .and_then(|name| self.service_factory(manifest, name).ok())
-            .map_or_else(|| manifest.settings.clone(), |f| f.manifest().settings)
+            .map_or_else(|| manifest.settings.clone(), |f| f.manifest().settings);
+        if let Some(overlay) = self
+            .settings_default_overlays
+            .read()
+            .ok()
+            .and_then(|map| map.get(&manifest.id).cloned())
+        {
+            if spec.defaults.is_object() && overlay.is_object() {
+                crate::merge_json_overlay(&mut spec.defaults, &overlay);
+            } else if overlay.is_object() {
+                spec.defaults = overlay;
+            }
+        }
+        spec
     }
 
     fn service_factory(

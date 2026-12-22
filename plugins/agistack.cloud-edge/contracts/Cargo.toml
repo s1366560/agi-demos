@@ -5,7 +5,19 @@ edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"
 
+[features]
+default = []
+in-host = [
+    "dep:agistack-plugin-sdk",
+    "agistack-plugin-sdk/in-host",
+    "dep:async-trait",
+    "dep:tokio",
+]
+
 [dependencies]
+agistack-plugin-sdk = { path = "../../../crates/plugin-sdk", version = "0.2.0", optional = true }
+async-trait = { version = "0.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["sync"], optional = true }
 ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }

@@ -36,6 +36,7 @@ impl HostProfile {
 pub struct HostCli {
     pub profile: HostProfile,
     pub bind: Option<String>,
+    pub metrics_bind: Option<String>,
     pub workspace: PathBuf,
     pub data_dir: PathBuf,
     pub data_dir_explicit: bool,
@@ -72,8 +73,20 @@ impl HostCli {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        Self::parse_from_args_with_env(raw_args, |key| std::env::var(key).ok())
+    }
+
+    pub fn parse_from_args_with_env<I, S, F>(raw_args: I, env_get: F) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+        F: Fn(&str) -> Option<String>,
+    {
         let mut profile = HostProfile::Headless;
         let mut bind = None;
+        let mut metrics_bind = env_get("AGISTACK_METRICS_BIND")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut data_dir = workspace.join(".agistack-data");
         let mut data_dir_explicit = false;
@@ -83,13 +96,12 @@ impl HostCli {
         let mut preset = None;
         let mut plugin_packages = Vec::new();
         let mut disable_external_plugins = false;
-        let mut seed_plugins_dir = std::env::var("AGISTACK_SEED_PLUGINS_DIR")
-            .ok()
+        let mut seed_plugins_dir = env_get("AGISTACK_SEED_PLUGINS_DIR")
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
         let mut skip_default_plugins = false;
         let mut dev_market_fake_dns = false;
-        let mut local_market_dir = std::env::var_os("AGISTACK_LOCAL_MARKET_DIR")
+        let mut local_market_dir = env_get("AGISTACK_LOCAL_MARKET_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
 
@@ -102,6 +114,12 @@ impl HostCli {
                     }
                 }
                 "--bind" => bind = args.next(),
+                "--metrics-bind" => {
+                    metrics_bind = args
+                        .next()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
                 "--workspace" => {
                     if let Some(v) = args.next() {
                         workspace = PathBuf::from(v);
@@ -146,6 +164,7 @@ impl HostCli {
         Self {
             profile,
             bind,
+            metrics_bind,
             workspace,
             data_dir,
             data_dir_explicit,

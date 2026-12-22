@@ -237,7 +237,8 @@ impl TaskDispatcher {
             j.check(&p.tenant_id, &p.user_id)?;
             let sent = self
                 .devices
-                .send_to_device(p, device, Some(connection), cmd.frame);
+                .send_to_device(p, device, Some(connection), cmd.frame)
+                .await;
             if dispatch {
                 self.mark_enqueued(p, j, task, sent.is_ok()).await?;
             } else {

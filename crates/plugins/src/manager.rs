@@ -187,6 +187,34 @@ impl PluginManager {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// Attach a shared multi-replica UI lease persistence backend (such as PostgreSQL).
+    /// Switches UI lease storage off local `ui-leases.json` and enables deterministic
+    /// cross-pod lease generation tokens (`cloud-{generation}`).
+    pub fn attach_ui_lease_backend(&self, backend: Arc<dyn crate::ui::UiLeaseBackend>) {
+        self.ui_leases.attach_backend(backend);
+    }
+
+    /// Return the content digest of the currently installed disk package for `plugin_id`,
+    /// if installed on disk (used for deterministic cross-replica plugin generations).
+    pub fn installed_artifact_digest(&self, plugin_id: &str) -> Option<String> {
+        let pkg = self.disk_package_for(plugin_id)?;
+        if let Some(sha) = self
+            .ledger
+            .read()
+            .ok()
+            .and_then(|ledger| {
+                ledger
+                    .packages
+                    .get(&pkg.manifest.id)
+                    .map(|r| r.sha256.clone())
+            })
+            .filter(|s| !s.is_empty())
+        {
+            return Some(sha);
+        }
+        pkg.package_binding.filter(|s| !s.is_empty())
+    }
+
     pub fn kernel(&self) -> &HostKernel {
         &self.kernel
     }

@@ -6,16 +6,24 @@
 //! 5. Security, permissions, users, and tenants (`TenantUserStore` + `PermissionGrantTable`)
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use agistack_plugins::PluginManager;
 use agistack_runtime::{EffectStack, HostKernel, PrincipalContext, RouteAuthMode};
 use agistack_vault_auth::{verify_session_token, TenantRole, TenantUserStore};
+use async_trait::async_trait;
 use axum::extract::ws::WebSocket;
 use futures::future::BoxFuture;
 
+use crate::metrics::HostMetrics;
 use crate::ws_ticket::WsTicketStore;
+
+/// Pluggable async readiness check (e.g. PostgreSQL `SELECT 1`) evaluated by `GET /ready`.
+#[async_trait]
+pub trait ReadinessCheck: Send + Sync {
+    async fn check(&self) -> Result<(), String>;
+}
 
 /// Result of authenticating a WebSocket upgrade request via one-time `?ticket=` or headers.
 pub enum WsAuthOutcome {
@@ -145,7 +153,7 @@ impl ShutdownSignal {
     }
 
     pub fn cancel(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -192,6 +200,17 @@ pub struct ApiState {
     pub(crate) device_revoke_hook_attached: Arc<AtomicBool>,
     /// Process-wide graceful shutdown signal closed on SIGTERM/SIGINT so WS and SSE streams drain cleanly.
     pub shutdown: ShutdownSignal,
+    /// Decoupled pre-drain flag flipped immediately on SIGTERM before stopping listeners.
+    pub draining: Arc<AtomicBool>,
+    /// Optional external readiness probe (e.g. Cloud PostgreSQL `SELECT 1`).
+    pub readiness_check: Option<Arc<dyn ReadinessCheck>>,
+    /// When true, `GET /ready` returns `503` until default plugin bootstrap reaches `Completed`.
+    pub require_plugin_bootstrap_ready: bool,
+    /// Process-local Prometheus counters and active WS/SSE connection gauges.
+    pub metrics: Arc<HostMetrics>,
+    /// When true (multi-replica Cloud mode), emits deterministic `det-{version}-{digest}`
+    /// plugin generation tokens across pods instead of process-local `{BOOT}-{seq}`.
+    pub deterministic_plugin_generations: bool,
 }
 
 fn ephemeral_csprng_secret() -> Vec<u8> {
@@ -240,12 +259,35 @@ impl ApiState {
             cors_origins: Vec::new(),
             device_revoke_hook_attached: Arc::new(AtomicBool::new(false)),
             shutdown: ShutdownSignal::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            readiness_check: None,
+            require_plugin_bootstrap_ready: false,
+            metrics: Arc::new(HostMetrics::new()),
+            deterministic_plugin_generations: false,
         }
     }
 
     pub fn with_shutdown_token(mut self, shutdown: ShutdownSignal) -> Self {
         self.shutdown = shutdown;
         self
+    }
+
+    pub fn with_readiness_check(mut self, check: Arc<dyn ReadinessCheck>) -> Self {
+        self.readiness_check = Some(check);
+        self
+    }
+
+    pub fn with_require_plugin_bootstrap_ready(mut self, required: bool) -> Self {
+        self.require_plugin_bootstrap_ready = required;
+        self
+    }
+
+    pub fn mark_draining(&self) {
+        self.draining.store(true, Ordering::Release);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
     }
 
     pub fn with_ws_registry(mut self, ws_registry: HostWsRegistry) -> Self {
@@ -255,6 +297,19 @@ impl ApiState {
 
     pub fn with_ws_tickets(mut self, ws_tickets: WsTicketStore) -> Self {
         self.ws_tickets = ws_tickets;
+        self
+    }
+
+    pub fn with_asset_ticket_backend(
+        mut self,
+        backend: Arc<dyn crate::client_tickets::AssetTicketBackend>,
+    ) -> Self {
+        self.asset_tickets = self.asset_tickets.with_backend(backend);
+        self
+    }
+
+    pub fn with_deterministic_plugin_generations(mut self, enabled: bool) -> Self {
+        self.deterministic_plugin_generations = enabled;
         self
     }
 

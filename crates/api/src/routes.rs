@@ -91,6 +91,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 
     let mut router = Router::new()
         .route("/health", get(health))
+        .route("/ready", get(crate::metrics::ready_handler))
         .merge(crate::client_assets::resource_routes())
         .merge(crate::client_leases::resource_routes())
         .route("/api/v1/ws", get(ws_handler))
@@ -108,7 +109,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
             any(dispatch_plugin_subpath),
         )
         .nest("/api/v1", host_api_routes)
-        .layer(middleware::from_fn(trace_layer))
+        .layer(middleware::from_fn_with_state(state.clone(), trace_layer))
         .layer(cors)
         .with_state(state);
 
@@ -221,7 +222,12 @@ fn build_cors_layer(origins: &[String]) -> CorsLayer {
     base.allow_origin(parsed)
 }
 
-async fn trace_layer(mut request: axum::extract::Request, next: Next) -> Response {
+async fn trace_layer(
+    State(state): State<ApiState>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    state.metrics.record_http_request();
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.uri().path().to_string();

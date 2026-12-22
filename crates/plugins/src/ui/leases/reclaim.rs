@@ -25,31 +25,43 @@ impl PluginManager {
             }
         }
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read_raw_synced()?;
-        let now = now_ms()?;
-        let mut reclaimed_expired = 0usize;
-        let mut reclaimed_idle = 0usize;
-        rows.retain(|_, row| {
-            if row.expires_at_ms <= now {
-                reclaimed_expired += 1;
-                return false;
-            }
-            if let Some(threshold) = idle_ms {
-                let matches_plugin = plugin_id.is_none_or(|id| row.pins.contains_key(id));
-                let last_active = if row.last_active_at_ms > 0 {
-                    row.last_active_at_ms
-                } else {
-                    row.expires_at_ms.saturating_sub(TTL_MS)
-                };
-                if matches_plugin && now.saturating_sub(last_active) >= threshold {
-                    reclaimed_idle += 1;
-                    return false;
-                }
-            }
-            true
-        });
-        if reclaimed_expired > 0 || reclaimed_idle > 0 {
-            self.ui_leases.save(&rows)?;
+        let report = self.ui_leases.mutate_raw_synced(
+            || UiLeaseError::Unavailable,
+            |rows| {
+                let now = now_ms()?;
+                let mut reclaimed_expired = 0usize;
+                let mut reclaimed_idle = 0usize;
+                rows.retain(|_, row| {
+                    if row.expires_at_ms <= now {
+                        reclaimed_expired += 1;
+                        return false;
+                    }
+                    if let Some(threshold) = idle_ms {
+                        let matches_plugin = plugin_id.is_none_or(|id| row.pins.contains_key(id));
+                        let last_active = if row.last_active_at_ms > 0 {
+                            row.last_active_at_ms
+                        } else {
+                            row.expires_at_ms.saturating_sub(TTL_MS)
+                        };
+                        if matches_plugin && now.saturating_sub(last_active) >= threshold {
+                            reclaimed_idle += 1;
+                            return false;
+                        }
+                    }
+                    true
+                });
+                let dirty = reclaimed_expired > 0 || reclaimed_idle > 0;
+                Ok((
+                    dirty,
+                    UiLeaseReclaimReport {
+                        reclaimed_expired,
+                        reclaimed_idle,
+                        remaining: rows.len(),
+                    },
+                ))
+            },
+        )?;
+        if report.reclaimed_expired > 0 || report.reclaimed_idle > 0 {
             self.logs.record(
                 "info",
                 "ui_leases",
@@ -57,20 +69,16 @@ impl PluginManager {
                 None,
                 format!(
                     "Reclaimed {} expired and {} idle UI lease(s)",
-                    reclaimed_expired, reclaimed_idle
+                    report.reclaimed_expired, report.reclaimed_idle
                 ),
                 serde_json::json!({
-                    "reclaimed_expired": reclaimed_expired,
-                    "reclaimed_idle": reclaimed_idle,
-                    "remaining": rows.len(),
+                    "reclaimed_expired": report.reclaimed_expired,
+                    "reclaimed_idle": report.reclaimed_idle,
+                    "remaining": report.remaining,
                     "idle_ms": idle_ms,
                 }),
             );
         }
-        Ok(UiLeaseReclaimReport {
-            reclaimed_expired,
-            reclaimed_idle,
-            remaining: rows.len(),
-        })
+        Ok(report)
     }
 }

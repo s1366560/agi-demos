@@ -16,12 +16,56 @@ const COOKIE: &str = "agistack_modules";
 const TTL: u64 = 120;
 const MAX_TICKETS: usize = 2048;
 
+/// Serializable browser ES module cookie ticket persisted in a multi-replica backend.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredAssetTicket {
+    pub ticket_hash: String,
+    pub session: AuthClaims,
+    pub lease_id: Option<String>,
+    pub valid_until_secs: u64,
+    pub revisions: BTreeMap<String, String>,
+}
+
+/// Optional distributed persistence backend for multi-replica Cloud deployments
+/// (e.g. PostgreSQL `client_asset_tickets`).
+pub trait AssetTicketBackend: Send + Sync {
+    /// Persist a hashed asset ticket and opportunistically prune expired tickets
+    /// relative to `now_secs`.
+    fn insert(&self, ticket: StoredAssetTicket, now_secs: u64) -> Result<(), String>;
+
+    /// Look up a non-expired ticket by its SHA-256 hex digest.
+    fn lookup(&self, ticket_hash: &str, now_secs: u64)
+        -> Result<Option<StoredAssetTicket>, String>;
+
+    /// Revoke all tickets matching `(user_id, session_id, tenant_id)` and optional `lease_id`,
+    /// returning the distinct `Option<String>` cookie scopes whose cookies should be cleared.
+    ///
+    /// When `lease_id` is `None` (session logout), implementations MUST omit any lease ID
+    /// still backed by another active login so transferred lease cookies are not cleared.
+    fn revoke_for_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        tenant_id: &str,
+        lease_id: Option<&str>,
+        now_secs: u64,
+    ) -> Result<Vec<Option<String>>, String>;
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct AssetTickets {
     tickets: Arc<Mutex<VecDeque<Ticket>>>,
+    backend: Option<Arc<dyn AssetTicketBackend>>,
     // A lease renewal and its HTTP ticket form one operation with respect
     // to close. Asset GETs and unrelated boot graphs never wait on this lock.
     pub(crate) leases: Arc<tokio::sync::RwLock<()>>,
+}
+
+impl AssetTickets {
+    pub(crate) fn with_backend(mut self, backend: Arc<dyn AssetTicketBackend>) -> Self {
+        self.backend = Some(backend);
+        self
+    }
 }
 
 struct Ticket {
@@ -125,14 +169,29 @@ pub(crate) fn issue_for(
     }
     let key = agistack_vault_auth::secrets::try_generate_urlsafe_token(32)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let revisions = Arc::new(
-        graph
-            .plugins
-            .iter()
-            .map(|p| (p.plugin_id.clone(), p.rev.clone()))
-            .collect(),
-    );
+    let revisions_map: BTreeMap<String, String> = graph
+        .plugins
+        .iter()
+        .map(|p| (p.plugin_id.clone(), p.rev.clone()))
+        .collect();
     let value = asset_cookie(headers, lease, &key, age)?;
+    if let Some(backend) = &state.asset_tickets.backend {
+        let ticket_hash = agistack_vault_auth::sha256_hex(key.as_bytes());
+        backend
+            .insert(
+                StoredAssetTicket {
+                    ticket_hash,
+                    session,
+                    lease_id: lease.map(str::to_owned),
+                    valid_until_secs: valid_until,
+                    revisions: revisions_map,
+                },
+                current,
+            )
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        return Ok(value);
+    }
+    let revisions = Arc::new(revisions_map);
     let mut tickets = state
         .asset_tickets
         .tickets
@@ -160,37 +219,53 @@ pub(crate) fn revoke(
     lease: Option<&str>,
 ) -> Result<Vec<HeaderValue>, StatusCode> {
     let session = bearer_session(state, headers)?;
-    let mut expired = BTreeSet::new();
-    // A successfully released lease can still have a browser cookie after
-    // the Host restarted or an earlier ticket was evicted from the cache.
-    expired.insert(lease.map(str::to_owned));
     let current = now()?;
-    let mut tickets = state
-        .asset_tickets
-        .tickets
-        .lock()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    tickets.retain(|ticket| {
-        let remove = ticket.session.session_id == session.session_id
-            && ticket.session.user_id == session.user_id
-            && ticket.session.tenant_id == session.tenant_id
-            && (lease.is_none() || ticket.lease.as_deref() == lease);
-        if remove {
-            expired.insert(ticket.lease.clone());
+    let expired: BTreeSet<Option<String>> = if let Some(backend) = &state.asset_tickets.backend {
+        let mut set: BTreeSet<Option<String>> = backend
+            .revoke_for_session(
+                &session.user_id,
+                &session.session_id,
+                &session.tenant_id,
+                lease,
+                current,
+            )
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .into_iter()
+            .collect();
+        set.insert(lease.map(str::to_owned));
+        set
+    } else {
+        let mut expired = BTreeSet::new();
+        // A successfully released lease can still have a browser cookie after
+        // the Host restarted or an earlier ticket was evicted from the cache.
+        expired.insert(lease.map(str::to_owned));
+        let mut tickets = state
+            .asset_tickets
+            .tickets
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        tickets.retain(|ticket| {
+            let remove = ticket.session.session_id == session.session_id
+                && ticket.session.user_id == session.user_id
+                && ticket.session.tenant_id == session.tenant_id
+                && (lease.is_none() || ticket.lease.as_deref() == lease);
+            if remove {
+                expired.insert(ticket.lease.clone());
+            }
+            !remove
+        });
+        if lease.is_none() {
+            // A restored window may have transferred the same lease to a new
+            // login. Its cookie shares the old name but belongs to that login.
+            for ticket in tickets
+                .iter()
+                .filter(|t| t.valid_until > current && t.lease.is_some())
+            {
+                expired.remove(&ticket.lease);
+            }
         }
-        !remove
-    });
-    if lease.is_none() {
-        // A restored window may have transferred the same lease to a new
-        // login. Its cookie shares the old name but belongs to that login.
-        for ticket in tickets
-            .iter()
-            .filter(|t| t.valid_until > current && t.lease.is_some())
-        {
-            expired.remove(&ticket.lease);
-        }
-    }
-    drop(tickets);
+        expired
+    };
     expired
         .into_iter()
         .map(|id| asset_cookie(headers, id.as_deref(), "", 0))
@@ -250,7 +325,15 @@ impl AssetAccess {
             .find(|(name, _)| *name == expected)
             .map(|(_, v)| v)
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        let (session, revisions) = {
+        let (session, revisions) = if let Some(backend) = &state.asset_tickets.backend {
+            let ticket_hash = agistack_vault_auth::sha256_hex(key.as_bytes());
+            let ticket = backend
+                .lookup(&ticket_hash, current)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .filter(|t| t.valid_until_secs > current && t.lease_id.as_deref() == lease)
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            (ticket.session, Arc::new(ticket.revisions))
+        } else {
             let tickets = state
                 .asset_tickets
                 .tickets

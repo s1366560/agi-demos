@@ -48,6 +48,7 @@ agistack-plan-todo = { path = "../../plugins/agistack.plan-todo/backend", featur
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"], optional = true }
 agistack-memory-graph-contracts = { path = "../../plugins/agistack.memory-graph/contracts", features = ["core-conversions"] }
 agistack-workspace-policy = { path = "../../crates/workspace-policy" }
+agistack-cloud-edge-contracts = { path = "../../plugins/agistack.cloud-edge/contracts", features = ["in-host"] }
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
 agistack-core = { path = "../../crates/core" }
 agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }

@@ -1,9 +1,10 @@
 //! Personal notification switches live next to the host identity, not in the
 //! shared plugin configuration. No messages, actions or evidence are stored.
+use crate::tenant_store::IdentityBacking;
 use crate::TenantUserStore;
 use rusqlite::params;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationPreference {
     pub plugin_id: String,
     pub enabled: bool,
@@ -17,7 +18,13 @@ impl TenantUserStore {
         tenant_id: &str,
         user_id: &str,
     ) -> Result<Vec<NotificationPreference>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn_lock = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.notification_preferences(profile, tenant_id, user_id);
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn_lock.lock().map_err(|_| "identity db lock poisoned")?;
         let mut query = conn
             .prepare(
                 "SELECT plugin_id, enabled, revision FROM host_notification_preferences
@@ -48,7 +55,20 @@ impl TenantUserStore {
         enabled: bool,
         expected_revision: u32,
     ) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn_lock = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.set_notification_preference(
+                    profile,
+                    tenant_id,
+                    user_id,
+                    plugin_id,
+                    enabled,
+                    expected_revision,
+                );
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn_lock.lock().map_err(|_| "identity db lock poisoned")?;
         let changed = if expected_revision == 0 {
             conn.execute(
                 "INSERT INTO host_notification_preferences

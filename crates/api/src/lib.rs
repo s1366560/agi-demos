@@ -3,13 +3,14 @@
 
 mod client_assets;
 mod client_leases;
-mod client_tickets;
+pub mod client_tickets;
 pub mod contracts_device_auth;
 pub mod contracts_dynamic;
 pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod contracts_profile;
 pub mod dynamic_router;
+pub mod metrics;
 pub mod network_policy;
 pub mod notification_preferences;
 mod plugin_events;
@@ -26,7 +27,7 @@ pub mod ws_ticket;
 
 pub use network_policy::HostNetworkPolicyManager;
 pub use routes::build_router;
-pub use state::{ApiState, HostWsRegistry, PluginWsHandler, WsAuthOutcome};
+pub use state::{ApiState, HostWsRegistry, PluginWsHandler, ReadinessCheck, WsAuthOutcome};
 pub use ws_ticket::WsTicketStore;
 
 #[cfg(test)]
