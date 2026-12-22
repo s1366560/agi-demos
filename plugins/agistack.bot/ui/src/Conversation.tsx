@@ -1,19 +1,21 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown, ArrowUp, AtSign, CircleAlert, Plus, Reply, X,
 } from 'lucide-react';
 
-import { inChat, isActive, type BotClient } from './client';
 import { AcpSelection, sharingTargets } from './AcpSelection';
 import { ActionCard } from './ActionCard';
 import { legacyCheckpointNotice } from './budget';
+import { inChat, isActive, type BotClient } from './client';
+import { applyMentionInsert, ComposerMenus, type SlashCommandId } from './ComposerMenus';
+import { Exchange, type ExchangeTarget } from './Exchange';
 import { useBotI18n } from './i18n';
 import { PrivateMemory } from './PrivateMemory';
-import { RecoveryActions } from './RecoveryActions';
-import { Exchange, type ExchangeTarget } from './Exchange';
-import { Older, Outgoing, ThreadRow } from './ThreadRows';
-import { useReadCursor, useReadingPosition, useTimeline, type Bookmarks, type Location } from './timeline';
+import { RecoveryActions, RoomPausedCard } from './RecoveryActions';
 import { Avatar } from './shared';
+import { LiveActivityRow, Older, Outgoing, ThreadRow } from './ThreadRows';
+import { useReadCursor, useReadingPosition, useTimeline, type Bookmarks, type Location } from './timeline';
+import { isImeComposing } from './ui/motion';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
@@ -50,11 +52,18 @@ interface Props {
   reply: (task: BotTask) => void;
   edit: () => void;
   connections: () => void;
+  onGoalCommand?: (args?: string) => void;
+  onSideCommand?: (args?: string) => void;
+  onRoutineCommand?: (args?: string) => void;
+  onNewPartCommand?: (args?: string) => void;
 }
 
-export function Conversation({ data, conversation, bot, tasks, messages, authorized, mentions, client, input,
+export function Conversation({
+  data, conversation, bot, tasks, messages, authorized, mentions, client, input,
   outbox, foreground, exchangeTarget, exchange, inspect, reply, room, edit, connections, library,
-  select, settings, jump, bookmarks, workspace, workspaceOnce, clearOnce }: Props) {
+  select, settings, jump, bookmarks, workspace, workspaceOnce, clearOnce,
+  onGoalCommand, onSideCommand, onRoutineCommand, onNewPartCommand,
+}: Props) {
   const { bt, t, locale } = useBotI18n();
   const { draft, setDraft } = outbox;
   const timeline = useTimeline(messages, client.page, '/history?conversation_id=' + encodeURIComponent(conversation));
@@ -89,6 +98,10 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
   useReadCursor(scroll, client.control, conversation, visible, active && !position.seeking);
   const [menu, setMenu] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [caret, setCaret] = useState(() => draft.text.length);
+  const composerKeyRef = useRef<(event: KeyboardEvent<HTMLTextAreaElement>) => boolean>(() => false);
+
   const canShare = !room && !draft.reply && !draft.remember && !workspaceOnce && !mentions.length &&
     (!draft.nonce || outbox.requiresAcp) && sharingTargets(bot).length > 0;
   const lastResponse = useMemo(() => {
@@ -107,6 +120,17 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
   // stays last. Older, unpaged actions are still available above the thread.
   const attention = tasks.filter(t => !t.control && isActive(t) && (t.state === 'waiting_approval' || t.state === 'unknown' ||
     (t.state === 'waiting_input' && (t.blocked_tool || t.workspace_choices?.length) && !lastResponse.has(t.task_id))));
+  const runningTasks = useMemo(
+    () => tasks.filter(t =>
+      !t.control && isActive(t) && !['waiting_approval', 'waiting_input', 'unknown', 'cancelling'].includes(t.state),
+    ),
+    [tasks],
+  );
+  const mentionTargets = useMemo(() => {
+    if (!room) return authorized;
+    const roomMembers = data.bots.filter(b => !b.archived && !b.disabled && room.members.includes(b.id));
+    return roomMembers.length > 0 ? roomMembers : authorized;
+  }, [room, data.bots, authorized]);
   const decisionAt = useMemo(() => {
     const positions = new Map<string, number>();
     for (const e of visible) {
@@ -132,27 +156,49 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
     if (active && !position.detached && !position.seeking && scroll.current) {
       scroll.current.scrollTop = scroll.current.scrollHeight;
     }
-  }, [active, position.detached, position.seeking, visible.length, outbox.items.length, attention.length]);
+  }, [active, position.detached, position.seeking, visible.length, outbox.items.length, attention.length, runningTasks.length]);
 
   function send() {
     const text = draft.text.trim();
     if (disabled || !text || privateMention || scopeConflict || reselect || outbox.requiresAcp) return;
+    if (text.startsWith('/side ') && !room && bot && onSideCommand) {
+      const question = text.slice(6).trim();
+      setDraft({ text: '' });
+      setCaret(0);
+      onSideCommand(question);
+      return;
+    }
+    if (text.startsWith('/goal ') && room && onGoalCommand) {
+      const goalArgs = text.slice(6).trim();
+      setDraft({ text: '' });
+      setCaret(0);
+      onGoalCommand(goalArgs);
+      return;
+    }
     client.setError('');
     outbox.send(mentions, workspaceOnce);
+    setCaret(0);
     clearOnce();
   }
 
   function mention(botName: string) {
-    const prefix = draft.text.trimEnd().replace(/@$/, '').trimEnd();
-    setDraft({ text: (prefix ? prefix + ' ' : '') + '@' + botName + ' ' });
+    const area = input.current;
+    const pos = area?.selectionStart ?? draft.text.length;
+    const { nextText, nextCaret } = applyMentionInsert(draft.text, pos, pos, botName);
+    setDraft({ text: nextText });
+    setCaret(nextCaret);
     setMenu(false);
-    input.current?.focus();
+    requestAnimationFrame(() => {
+      area?.focus();
+      area?.setSelectionRange(nextCaret, nextCaret);
+    });
   }
 
   function chooseMemory() {
     const area = input.current;
     const selected = area?.value.slice(area.selectionStart, area.selectionEnd).trim();
     setMenu(false);
+    if (area) setCaret(area.selectionStart);
     if (selected && draft.text.includes(selected) && [...selected].length <= 16000) {
       setDraft({ remember: selected });
       client.setError('');
@@ -162,15 +208,58 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
     area?.focus();
   }
 
-  function planRoutine() {
+  function planRoutine(fromSlash = false) {
     setMenu(false);
-    if (draft.text || draft.reply || draft.nonce || workspaceOnce) {
+    if ((!fromSlash && draft.text) || draft.reply || draft.nonce || workspaceOnce) {
       client.setError(bt('bot.conversation.draftSafeRoutine'));
     } else {
-      setDraft({ text: bt('bot.conversation.planRoutinePrompt') });
+      const next = bt('bot.conversation.planRoutinePrompt');
+      setDraft({ text: next });
+      setCaret(next.length);
     }
     input.current?.focus();
   }
+
+  function handleSlashCommand(command: SlashCommandId) {
+    setMenu(false);
+    if (command === 'goal') {
+      onGoalCommand?.();
+    } else if (command === 'side') {
+      onSideCommand?.();
+    } else if (command === 'routine') {
+      if (onRoutineCommand) onRoutineCommand();
+      else planRoutine(true);
+    } else if (command === 'new-part') {
+      onNewPartCommand?.();
+    }
+  }
+
+  async function handleStopLive() {
+    if (stopping || runningTasks.length === 0) return;
+    setStopping(true);
+    try {
+      if (room) {
+        await client.stopRoom(room.id);
+      } else {
+        const runningIds = new Set(runningTasks.map(t => t.task_id));
+        const targets = runningTasks.filter(t => !t.parent_task_id || !runningIds.has(t.parent_task_id));
+        const toCancel = targets.length > 0 ? targets : runningTasks;
+        await Promise.all(
+          toCancel.map(t =>
+            client.control({ action: 'cancel', task_id: t.task_id, expected_revision: t.revision }),
+          ),
+        );
+      }
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  const hasThread = Boolean(
+    visible.length || outbox.items.length || attention.length ||
+    runningTasks.length || room?.idle_paused || timeline.more || timeline.error,
+  );
+  const isMultiline = draft.text.includes('\n');
 
   return <>
     {exchangeTarget && <Exchange key={exchangeTarget.taskId} target={exchangeTarget} bookmarks={bookmarks}
@@ -179,7 +268,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
     <div className="bot-conversation" hidden={!!exchangeTarget}>
     <div className="bot-scroll" ref={scroll} role="log" onScroll={position.remember}>
       {position.missing && <p role="status">{bt('bot.conversation.originalMessageMissing')}</p>}
-      {visible.length || outbox.items.length || attention.length || timeline.more || timeline.error
+      {hasThread
         ? <div className="bot-thread">
           <Older timeline={timeline} />
           {attention.filter(t => !decisionAt.has(t.task_id)).map(task => task.state === 'waiting_input'
@@ -200,7 +289,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
               </div>}
               {task && decisionAt.get(task.task_id) === event.seq
                 ? <ActionCard key={task.approval_id ?? task.task_id} task={task} control={client.control} bots={data.bots} />
-                : <ThreadRow event={event} bots={data.bots} reply={reply} exchange={exchange}
+                : <ThreadRow event={event} bots={data.bots} room={room} reply={reply} exchange={exchange}
                     task={task?.control ? related : task}
                     controls={showRecovery && <RecoveryActions compact task={task} tasks={tasks} control={client.control} inspect={inspect}
                       checkpointRevision={event.type === 'task.input_required' ? event.requirements_revision : undefined}
@@ -209,7 +298,16 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
                 <PrivateMemory client={client} bot={bot.id} receipt={task.memory_receipt} />}
             </div>;
           })}
+          {room?.idle_paused && <RoomPausedCard key={`${room.id}:${room.version}:paused`} room={room} control={client.control} />}
           <Outgoing outbox={outbox} />
+          <LiveActivityRow
+            tasks={tasks}
+            runningTasks={runningTasks}
+            bots={data.bots}
+            room={room}
+            stopping={stopping}
+            onStop={() => void handleStopLive()}
+          />
         </div>
         : <div className="bot-welcome">
           <Avatar bot={bot} group={!!room} />
@@ -232,6 +330,22 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
     </div> : <div className="bot-dock">
       {position.detached && <button className="btn icon-only bot-latest" aria-label={bt('bot.conversation.jumpToLatest')}
         onClick={position.latest}><ArrowDown size={16} /></button>}
+      <ComposerMenus
+        text={draft.text}
+        caret={caret}
+        inputRef={input}
+        room={room}
+        bot={bot}
+        bots={data.bots}
+        mentionTargets={mentionTargets}
+        suppressed={menu}
+        onChangeText={(nextText, nextCaret) => {
+          setDraft({ text: nextText });
+          setCaret(nextCaret);
+        }}
+        onSlashCommand={handleSlashCommand}
+        keyHandlerRef={composerKeyRef}
+      />
       {menu && <section className="bot-popover">
         <div className="bot-row">
           <strong>{bt('bot.conversation.mentionOrReply')}</strong>
@@ -242,7 +356,7 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
         {!room && <button className="bot-entry bot-row" onClick={() => { setMenu(false); workspace(); }}>
           <Plus size={14} />{bot?.autonomous ? bt('bot.editor.sectionPermissions') : bt('bot.conversation.chooseWorkspace')}
         </button>}
-        <button className="bot-entry bot-row" onClick={planRoutine}>
+        <button className="bot-entry bot-row" onClick={() => planRoutine(false)}>
           <Plus size={14} />{bt('bot.conversation.planRoutine')}
         </button>
         {!room && <button className="bot-entry bot-row" onClick={() => { setMenu(false); library(); }}>
@@ -288,22 +402,27 @@ export function Conversation({ data, conversation, bot, tasks, messages, authori
         <CircleAlert size={16} />
         <span>{bt('bot.conversation.scopeConflictError')}</span>
       </div>}
-      <div className="bot-composer">
+      <div className="bot-composer" data-multiline={isMultiline ? 'true' : undefined}>
         <button className="btn ghost icon-only" title={bt('bot.conversation.mentionOrReply')}
           aria-label={bt('bot.conversation.mentionOrReply')} aria-expanded={menu}
           onClick={() => setMenu(!menu)}><Plus size={18} /></button>
         <textarea ref={input} rows={1} aria-label={prompt} placeholder={prompt} value={draft.text}
           onChange={e => {
             setDraft({ text: e.target.value });
-            setMenu(authorized.length > 0 && /(^|\s)@$/.test(e.target.value));
+            setCaret(e.target.selectionStart ?? e.target.value.length);
           }}
+          onSelect={e => setCaret(e.currentTarget.selectionStart ?? 0)}
+          onClick={e => setCaret(e.currentTarget.selectionStart ?? 0)}
+          onKeyUp={e => setCaret(e.currentTarget.selectionStart ?? 0)}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
-            if (e.key === 'Escape' && menu) { e.preventDefault(); setMenu(false); }
+            if (composerKeyRef.current(e)) return;
+            if (isImeComposing(e)) return;
+            if (e.key === 'Escape' && menu) { e.preventDefault(); e.stopPropagation(); setMenu(false); return; }
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); setMenu(false); send(); }
           }} />
         <button className="btn primary icon-only" title={label} aria-label={label}
-          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect || outbox.requiresAcp} onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
+          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect || outbox.requiresAcp}
+          onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
       </div>
     </div>}
     </div>

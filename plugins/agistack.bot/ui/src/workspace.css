@@ -157,9 +157,11 @@
 .bot-reply { padding: 6px 12px; font-size: 12px; color: var(--text-secondary); }
 .bot-reply > button { margin-left: auto; }
 .bot-composer {
-  display: flex; gap: 10px; align-items: flex-end; padding: 11px 12px;
-  background: var(--bg-elevated); border-radius: 27px; border: 1px solid var(--border-hairline);
+  display: flex; gap: 10px; align-items: flex-end; min-height: 44px; padding: 6px 10px;
+  background: var(--bg-elevated); border-radius: var(--bt-radius-composer); border: 1px solid var(--border-hairline);
+  transition: border-radius var(--bt-dur-fast) ease, border-color var(--bt-dur-fast) ease;
 }
+.bot-composer[data-multiline='true'] { border-radius: var(--bt-radius-composer-multi); }
 .bot-composer:focus-within { border-color: var(--border-strong); }
 .bot-composer textarea {
   flex: 1; min-width: 0; padding: 5px 0; min-height: 32px; height: 32px;

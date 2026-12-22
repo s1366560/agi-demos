@@ -21,6 +21,7 @@ import type { BotMemoryReceipt } from '@agistack/bot-contracts/generated/BotMemo
 import type { BotPrivateArchive } from '@agistack/bot-contracts/generated/BotPrivateArchive';
 import type { BotReceipt } from '@agistack/bot-contracts/generated/BotReceipt';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
+import type { BotRoomStopCommand } from '@agistack/bot-contracts/generated/BotRoomStopCommand';
 import type { BotSection } from '@agistack/bot-contracts/generated/BotSection';
 import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSectionCommand';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
@@ -512,6 +513,10 @@ export function useBotClient(sdk: PluginUiSdk) {
           : [...prev.rooms, saved],
       }),
     ),
+    stopRoom: (roomId: string, memberId?: string) => {
+      const payload: BotRoomStopCommand = memberId ? { room_id: roomId, member_id: memberId } : { room_id: roomId };
+      return post<{ ok: boolean; stopped: number }>('/rooms/stop', payload);
+    },
     acpFiles: useCallback((bot: string, signal: AbortSignal) => http.current.fetch<string[]>(
       '/acp/files?bot_id=' + encodeURIComponent(bot), {signal,cache:'no-store'}), []),
     previewAcp: (request: BotAcpPaths) => http.current.fetch<BotAcpSelection>('/acp/preview', {

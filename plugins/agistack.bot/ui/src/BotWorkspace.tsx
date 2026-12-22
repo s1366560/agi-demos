@@ -3,6 +3,7 @@ import { ArrowLeft, Bot, ChevronRight, PanelLeftOpen, Plus, Search, Sparkles, Us
 
 import './ui/tokens.css';
 import './ui/DynamicIsland.css';
+import './ui/DeepView.css';
 import './TeamSidebar.css';
 import './workspace.css';
 import './TaskCenter.css';
