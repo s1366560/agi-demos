@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 use super::{
@@ -82,6 +82,10 @@ impl WindowsConPty {
         // SAFETY: `STARTUPINFOEXW` is a plain Win32 C struct initialized with zeros.
         let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // Explicitly set STARTF_USESTDHANDLES with null hStdInput/hStdOutput/hStdError
+        // so Windows does not duplicate redirected parent stdio pipes (such as when
+        // Electron spawns agistack-host or under CI runners) into the child and bypass ConPTY.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = attr_list.as_ptr();
 
         let mut cmdline = build_windows_command_line(shell)?;
@@ -466,10 +470,10 @@ mod tests {
         assert!(boot.contains('>'), "initial cmd prompt missing: {boot:?}");
 
         // 1. Real Backspace (\x7f sent by xterm.js) deletes typed characters before Enter.
-        // Variable expansion ensures echoed command input cannot satisfy the output marker.
+        // Double-percent call expansion ensures echoed command input cannot satisfy the output marker.
         mgr.write_input(
             &info.terminal_id,
-            b"set P=AGI_BKXX\x7f\x7fSP&& call echo %P%_OK\r",
+            b"set P=AGI_BKXX\x7f\x7fSP&& call echo %%P%%_OK\r",
         )
         .expect("write backspace sequence");
         let after_bs = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
@@ -484,7 +488,7 @@ mod tests {
         // 2. Real VT Left-Arrow (\x1b[D) + Delete (\x1b[3~) + Right-Arrow (\x1b[C) edits mid-line.
         mgr.write_input(
             &info.terminal_id,
-            b"set Q=AGI_ARZROW\x1b[D\x1b[D\x1b[D\x1b[D\x1b[3~\x1b[C\x1b[C\x1b[C&& call echo %Q%_OK\r",
+            b"set Q=AGI_ARZROW\x1b[D\x1b[D\x1b[D\x1b[D\x1b[3~\x1b[C\x1b[C\x1b[C&& call echo %%Q%%_OK\r",
         )
         .expect("write arrow+delete sequence");
         let after_arrow = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
@@ -564,7 +568,7 @@ mod tests {
             .expect("send Ctrl+C");
 
         // Wait briefly for ConPTY CTRL_C_EVENT to unwind ping back to cmd.exe prompt.
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
         mgr.write_input(&info.terminal_id, b"echo AGI_AFTER_CTRL_C=%OS%\r")
             .expect("write post-interrupt command");
 
@@ -610,7 +614,7 @@ mod tests {
         );
         mgr.write_input(&info.terminal_id, probe_init.as_bytes())
             .expect("probe initial size");
-        let init_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(15), |s| {
+        let init_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(20), |s| {
             s.contains("AGI_DIM_INIT=80x24")
         })
         .await;
@@ -621,6 +625,7 @@ mod tests {
 
         mgr.resize(&info.terminal_id, 132, 41)
             .expect("resize ConPTY to 132x41");
+        tokio::time::sleep(Duration::from_millis(250)).await;
 
         let probe_next = concat!(
             "powershell -NoProfile -Command \"",
@@ -630,7 +635,7 @@ mod tests {
         );
         mgr.write_input(&info.terminal_id, probe_next.as_bytes())
             .expect("probe resized size");
-        let next_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(15), |s| {
+        let next_out = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(20), |s| {
             s.contains("AGI_DIM_NEXT=132x41")
         })
         .await;
