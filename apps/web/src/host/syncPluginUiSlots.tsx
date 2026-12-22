@@ -94,11 +94,13 @@ function SlotModule({ item, context, props, next, children, load, lease, shared 
 }
 
 function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'>) {
-  // The page provider and its slots share one module namespace and React context.
-  // Only owners without a page lease contract may use the published module.
   const { pages, pageOwners } = usePackageBindings();
   const lease = pages?.get(item.plugin_id);
-  const bound = lease ? boundSlot(lease, item) : pageOwners?.has(item.plugin_id) ? undefined : item;
+  // A root launcher can open the page before its lease arrives. Once leased,
+  // the launcher and page must share the same authorized module and context.
+  const launcher = item.scope === 'root' && item.slot === 'header.actions' && !!item.action_view;
+  const pending = !launcher && pageOwners?.has(item.plugin_id);
+  const bound = lease ? boundSlot(lease, item) : pending ? undefined : item;
   if (!bound) return rest.children ?? rest.next?.() ?? null;
   return <SlotModule key={lease?.lease_id} item={bound} {...rest} lease={lease} shared />;
 }

@@ -282,7 +282,7 @@ it('keeps child outlets local to one mounted component and closes stale registra
   }
 });
 
-it('opens the owning Bot view through the signed module header and retires it on unmount', async () => {
+it('opens the Bot view from its signed header while the page lease is pending', async () => {
   const { BotHeaderAction } = await import('@agistack/bot-ui/header');
   const registry = new SlotRegistry();
   const id = 'agistack.bot';
@@ -301,9 +301,19 @@ it('opens the owning Bot view through the signed module header and retires it on
   try {
     syncPluginUiSlots(registry, [{ ...header(id), entry, module_url, export_name: 'BotHeaderAction' }],
       navigate, () => sdk, load);
-    render(<SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>);
+    const view = (lease?: UiLeaseDto) => <PackageBindings value={{
+      pages: lease ? new Map([[id, lease]]) : new Map(), pageOwners: new Set([id]),
+    }}>
+      <SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>
+    </PackageBindings>;
+    const mount = render(view());
     fireEvent.click(await screen.findByTestId('open-bot-workspace'));
     expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+    // A lease that omits the launcher must retire the published action.
+    mount.rerender(view({ plugin_id: id, assembly: { slots: [] } } as unknown as UiLeaseDto));
+    expect(screen.queryByTestId('open-bot-workspace')).toBeNull();
+    mount.rerender(view());
+    expect(await screen.findByTestId('open-bot-workspace')).toBeVisible();
     act(() => clearPluginUiSlots(registry));
     expect(screen.queryByTestId('open-bot-workspace')).toBeNull();
   } finally {
