@@ -63,12 +63,38 @@ fn opt_text(ta: &Value, key: &str, max_chars: usize) -> Result<Option<String>> {
     Ok(Some(s))
 }
 
+fn opt_members(ta: &Value) -> Result<Option<Vec<String>>> {
+    let Some(val) = ta.get("members") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let arr = val.as_array().ok_or("invalid members")?;
+    let mut members = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or("invalid members")?.trim();
+        if s.is_empty() {
+            return Err("invalid members".into());
+        }
+        members.push(s.to_owned());
+    }
+    Ok(Some(members))
+}
+
 fn parse_room_mode(val: &Value) -> Result<BotRoomMode> {
     match val.as_str() {
         Some("admin_first") => Ok(BotRoomMode::AdminFirst),
         Some("everyone") => Ok(BotRoomMode::Everyone),
         _ => Err("invalid room mode".into()),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TeamActionRole {
+    Main,
+    GroupAdmin,
+    Regular,
 }
 
 impl Account {
@@ -92,39 +118,101 @@ impl Account {
         }
     }
 
-    pub(super) fn offers_team_action(&self, j: &Job) -> bool {
-        if matches!(j.phase, Phase::Observe | Phase::Introduce)
+    pub(super) fn team_action_role(&self, j: &Job) -> Option<TeamActionRole> {
+        if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.task.memory_receipt.is_some()
             || j.check_prior_work()
             || j.depth != 0
             || j.task.control == Some(true)
             || j.task.routine_id.is_some()
+            || j.context.report
         {
-            return false;
+            return None;
         }
-        let Ok(live) = self.active(&j.task.bot_id) else {
-            return false;
-        };
+        let live = self.active(&j.task.bot_id).ok()?;
         if live.is_main == Some(true) {
-            return true;
+            Some(TeamActionRole::Main)
+        } else if self
+            .rooms
+            .values()
+            .any(|r| !r.archived && r.host_id == live.id)
+        {
+            Some(TeamActionRole::GroupAdmin)
+        } else {
+            Some(TeamActionRole::Regular)
         }
-        j.task
-            .conversation_id
-            .strip_prefix("room:")
-            .and_then(|id| self.rooms.get(id))
-            .is_some_and(|r| !r.archived && r.host_id == live.id)
     }
 
-    pub(super) fn restrict_team_action(&self, j: &Job, tool: &mut Value) {
-        if self.offers_team_action(j) {
-            return;
-        }
+    pub(super) fn restrict_team_action(
+        &self,
+        j: &Job,
+        system: &mut String,
+        tool: &mut Value,
+        direct: bool,
+    ) {
         let props = &mut tool["parameters"]["properties"];
+        let Some(role) = self.team_action_role(j) else {
+            if let Some(actions) = props["action"]["enum"].as_array_mut() {
+                actions.retain(|v| v != "team_action");
+            }
+            if let Some(fields) = props.as_object_mut() {
+                fields.remove("team_action");
+            }
+            return;
+        };
         if let Some(actions) = props["action"]["enum"].as_array_mut() {
-            actions.retain(|v| v != "team_action");
+            if !actions.iter().any(|v| v == "team_action") {
+                actions.push(json!("team_action"));
+            }
         }
+        if direct {
+            system.push_str(
+                "\nUse team_action for permitted Bot/group ops; never change workspace or permissions.",
+            );
+        }
+        let schema = match role {
+            TeamActionRole::Main => props
+                .get("team_action")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| {
+                    reasoning::contract(false, false)["parameters"]["properties"]["team_action"]
+                        .clone()
+                }),
+            TeamActionRole::GroupAdmin => json!({
+                "type": "object",
+                "required": ["op"],
+                "properties": {
+                    "op": {"type": "string", "enum": ["update_bot", "update_group", "list_bots"]},
+                    "room_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "role": {"type": "string"},
+                    "description": {"type": "string"},
+                    "instructions": {"type": "string"},
+                    "greeting": {"type": "string"},
+                    "color": {"type": "string"},
+                    "notice": {"type": "string"},
+                    "host_id": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["admin_first", "everyone"]},
+                    "members": {"type": "array", "items": {"type": "string"}}
+                }
+            }),
+            TeamActionRole::Regular => json!({
+                "type": "object",
+                "required": ["op"],
+                "properties": {
+                    "op": {"type": "string", "enum": ["update_bot", "list_bots"]},
+                    "name": {"type": "string"},
+                    "role": {"type": "string"},
+                    "description": {"type": "string"},
+                    "instructions": {"type": "string"},
+                    "greeting": {"type": "string"},
+                    "color": {"type": "string"}
+                }
+            }),
+        };
         if let Some(fields) = props.as_object_mut() {
-            fields.remove("team_action");
+            fields.insert("team_action".into(), schema);
         }
     }
 
@@ -162,7 +250,13 @@ impl Account {
     }
 
     pub(super) fn team_action(&mut self, j: &mut Job, d: &Value) -> Result<()> {
-        if !matches!(j.phase, Phase::Decide | Phase::Review) || j.task.memory_receipt.is_some() {
+        if !matches!(j.phase, Phase::Decide | Phase::Review)
+            || j.task.memory_receipt.is_some()
+            || j.depth != 0
+            || j.task.control == Some(true)
+            || j.task.routine_id.is_some()
+            || j.context.report
+        {
             return Err("team_action is not available in this phase".into());
         }
         let ta = d
@@ -260,11 +354,9 @@ impl Account {
 
     fn ta_update_bot(&mut self, actor: &BotDefinition, is_main: bool, ta: &Value) -> Result<Value> {
         check_no_forbidden_fields(ta)?;
-        let target_id = ta["bot_id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&actor.id)
-            .to_owned();
+        let target_id = opt_text(ta, "bot_id", 128)?
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| actor.id.clone());
         let existing = self
             .bots
             .get(&target_id)
@@ -353,18 +445,7 @@ impl Account {
         let host_id = opt_text(ta, "host_id", 128)?
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| actor.id.clone());
-        let mut members: Vec<String> = ta
-            .get("members")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut members = opt_members(ta)?.unwrap_or_default();
         if !members.contains(&host_id) {
             members.push(host_id.clone());
         }
@@ -420,14 +501,15 @@ impl Account {
         ta: &Value,
     ) -> Result<Value> {
         check_no_forbidden_fields(ta)?;
-        let room_id = ta["room_id"]
-            .as_str()
-            .or_else(|| ta["group_id"].as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("missing room_id")?;
+        let room_id = match opt_text(ta, "room_id", 128)? {
+            Some(id) if !id.is_empty() => id,
+            _ => opt_text(ta, "group_id", 128)?
+                .filter(|s| !s.is_empty())
+                .ok_or("missing room_id")?,
+        };
         let existing = self
             .rooms
-            .get(room_id)
+            .get(&room_id)
             .filter(|r| !r.archived)
             .ok_or("unknown room")?
             .clone();
@@ -471,14 +553,7 @@ impl Account {
         if let Some(new_host) = opt_text(ta, "host_id", 128)?.filter(|s| !s.is_empty()) {
             updated.host_id = new_host;
         }
-        if let Some(arr) = ta.get("members").and_then(Value::as_array) {
-            let mut members: Vec<String> = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
+        if let Some(mut members) = opt_members(ta)? {
             members.sort();
             members.dedup();
             let has_unified = existing
@@ -523,14 +598,15 @@ impl Account {
             let hint = self.main_bot_hint();
             return Err(format!("Only {hint} or the user can archive a group."));
         }
-        let room_id = ta["room_id"]
-            .as_str()
-            .or_else(|| ta["group_id"].as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("missing room_id")?;
+        let room_id = match opt_text(ta, "room_id", 128)? {
+            Some(id) if !id.is_empty() => id,
+            _ => opt_text(ta, "group_id", 128)?
+                .filter(|s| !s.is_empty())
+                .ok_or("missing room_id")?,
+        };
         let room = self
             .rooms
-            .get_mut(room_id)
+            .get_mut(&room_id)
             .filter(|r| !r.archived)
             .ok_or("unknown room")?;
         room.archived = true;
@@ -552,13 +628,12 @@ impl Account {
             let hint = self.main_bot_hint();
             return Err(format!("Only {hint} or the user can stop another Bot."));
         }
-        let target_id = ta["bot_id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
+        let target_id = opt_text(ta, "bot_id", 128)?
+            .filter(|s| !s.is_empty())
             .ok_or("missing bot_id")?;
         let target = self
             .bots
-            .get(target_id)
+            .get(&target_id)
             .filter(|b| !b.archived)
             .ok_or("unknown bot")?;
         if target.private == Some(true) && target.id != actor.id {
@@ -669,3 +744,7 @@ impl Runtime {
         Ok(chief)
     }
 }
+
+#[cfg(test)]
+#[path = "roles_tests.rs"]
+mod tests;

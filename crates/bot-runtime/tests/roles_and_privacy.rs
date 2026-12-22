@@ -47,8 +47,10 @@ pub(crate) fn msg(conversation_id: &str, text: &str) -> BotMessage {
 pub(crate) struct ScriptedPorts {
     pub llm: Mutex<VecDeque<Result<Value>>>,
     pub seen_prompts: Mutex<Vec<Value>>,
+    pub seen_tools: Mutex<Vec<Value>>,
     pub checkouts: Mutex<Vec<Value>>,
     pub resolve_map: Mutex<BTreeMap<String, String>>,
+    pub unresolved_paths: Mutex<std::collections::BTreeSet<String>>,
     pub catalog_tools: Mutex<Vec<Value>>,
     pub agent_calls: Mutex<Vec<Value>>,
 }
@@ -59,10 +61,16 @@ impl ScriptedPorts {
     }
 
     pub fn set_resolve(&self, from: &str, to: &str) {
+        self.unresolved_paths.lock().unwrap().remove(from);
         self.resolve_map
             .lock()
             .unwrap()
             .insert(from.into(), to.into());
+    }
+
+    pub fn set_unresolved(&self, path: &str) {
+        self.resolve_map.lock().unwrap().remove(path);
+        self.unresolved_paths.lock().unwrap().insert(path.into());
     }
 
     pub fn set_checkouts(&self, list: Vec<Value>) {
@@ -77,6 +85,9 @@ impl ScriptedPorts {
 #[async_trait]
 impl Ports for ScriptedPorts {
     async fn resolve_folder(&self, _: &Caller, path: &str) -> Option<String> {
+        if self.unresolved_paths.lock().unwrap().contains(path) {
+            return None;
+        }
         self.resolve_map
             .lock()
             .unwrap()
@@ -114,6 +125,7 @@ impl Ports for ScriptedPorts {
                 let prompt: Value =
                     serde_json::from_str(input["prompt"].as_str().unwrap_or("{}")).unwrap();
                 self.seen_prompts.lock().unwrap().push(prompt);
+                self.seen_tools.lock().unwrap().push(input["tool"].clone());
                 let next = self.llm.lock().unwrap().pop_front().unwrap_or_else(|| {
                     Ok(json!({
                         "arguments": {

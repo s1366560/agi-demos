@@ -295,10 +295,7 @@ impl Account {
         let isolated = j.task.memory_receipt.is_some() || j.check_prior_work();
         j.phase != Phase::Observe
             && self.targets(j).is_empty()
-            && (isolated
-                || (tools.is_empty()
-                    && self.active_context(j).is_empty()
-                    && !self.offers_team_action(j)))
+            && (isolated || (tools.is_empty() && self.active_context(j).is_empty()))
     }
 
     pub(crate) fn assemble_context(
@@ -331,11 +328,7 @@ impl Account {
             })
             .collect::<Vec<_>>();
         let tools=tools.iter().map(|t|json!({"name":t["name"],"description":t["description"],"parameters":t["parameters"]})).collect::<Vec<_>>();
-        let direct = !observe
-            && targets.is_empty()
-            && tools.is_empty()
-            && tasks.is_empty()
-            && !self.offers_team_action(j);
+        let direct = !observe && targets.is_empty() && tools.is_empty() && tasks.is_empty();
         let memories = self.memory_for(j);
         let has_history = !history.is_empty();
         let guarded = j.is_strictly_guarded();
@@ -381,7 +374,7 @@ impl Account {
             history::offer_read(j, &mut tool);
         }
         j.restrict_decision(&mut tool, !tasks.is_empty());
-        self.restrict_team_action(j, &mut tool);
+        self.restrict_team_action(j, &mut system, &mut tool, direct);
         if !recovery && repository::eligible(j, &tools) {
             repository::offer(&mut system, &mut tool);
         }
@@ -420,15 +413,14 @@ impl Account {
             "review":j.phase==Phase::Review,"observe":observe,"routine":j.task.routine_id.is_some(),
             "output":"Call bot_decide exactly once."});
         if !recovery && !observe && !personal {
-            if j.autonomous() {
-                restrict_collaboration(&mut tool, &targets);
-                if !targets.is_empty()
-                    && tools
-                        .iter()
-                        .any(|t| matches!(t["name"].as_str(), Some("write" | "edit" | "patch")))
-                {
-                    system.push_str("\nVerify simple file changes using your own read-back. Never delegate a completed write for verification. For an independent review, share only a read-only objective and the permitted inputs.");
-                }
+            restrict_collaboration(&mut tool, &targets, &tools, j.autonomous());
+            if j.autonomous()
+                && !targets.is_empty()
+                && tools
+                    .iter()
+                    .any(|t| matches!(t["name"].as_str(), Some("write" | "edit" | "patch")))
+            {
+                system.push_str("\nVerify simple file changes using your own read-back. Never delegate a completed write for verification. For an independent review, share only a read-only objective and the permitted inputs.");
             }
             j.offer_workspace(&mut ctx, &mut system, &mut tool);
             if targets.iter().any(|t| t["target"] == "agent:default") {
@@ -671,9 +663,9 @@ impl Account {
     }
 }
 
-// Only expose actions supported by the current task's live collaborators.
-// The runtime independently rechecks membership when applying the proposal.
-fn restrict_collaboration(tool: &mut Value, targets: &[Value]) {
+// Only expose actions supported by the current task's live collaborators and tools.
+// The runtime independently rechecks membership and grants when applying the proposal.
+fn restrict_collaboration(tool: &mut Value, targets: &[Value], tools: &[Value], autonomous: bool) {
     let props = &mut tool["parameters"]["properties"];
     let has_bot = targets
         .iter()
@@ -682,17 +674,25 @@ fn restrict_collaboration(tool: &mut Value, targets: &[Value]) {
         actions.retain(|v| match v.as_str() {
             Some("message") => has_bot,
             Some("delegate") => !targets.is_empty(),
+            Some("tool") => !tools.is_empty(),
             _ => true,
         });
     }
-    if targets.is_empty() {
-        if let Some(fields) = props.as_object_mut() {
+    if let Some(fields) = props.as_object_mut() {
+        if targets.is_empty() {
             fields.remove("assignments");
             fields.remove("report_first");
         }
-    } else if let Some(assignments) = props.get_mut("assignments") {
-        assignments["items"]["properties"]["target"]["enum"] =
-            Value::Array(targets.iter().map(|t| t["target"].clone()).collect());
+        if tools.is_empty() {
+            fields.remove("tool");
+            fields.remove("arguments");
+        }
+    }
+    if autonomous && !targets.is_empty() {
+        if let Some(assignments) = props.get_mut("assignments") {
+            assignments["items"]["properties"]["target"]["enum"] =
+                Value::Array(targets.iter().map(|t| t["target"].clone()).collect());
+        }
     }
 }
 

@@ -401,3 +401,278 @@ async fn private_bot_blocks_parent_child_workspace_overlap_and_gates_outbound_pe
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn unresolved_relative_paths_workspace_once_live_private_toggle_and_observe_supersede() {
+    let ports = Arc::new(ScriptedPorts::default());
+    ports.set_resolve("/repo", "/repo");
+    ports.set_resolve("/repo/secret", "/repo/secret");
+    ports.set_resolve("/repo/secret/sub", "/repo/secret/sub");
+    ports.set_resolve("/repo/secret2", "/repo/secret2");
+    ports.set_catalog_tools(vec![
+        json!({"name": "read", "binding": "b".repeat(64)}),
+        json!({"name": "list", "binding": "c".repeat(64)}),
+    ]);
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports.clone(),
+    );
+    let c = caller();
+
+    let helper = rt
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "Helper".into(),
+                autonomous: Some(false),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Critical #1: Private Bot on /repo/secret vs unresolved relative "." must fail closed.
+    let priv_bot = rt
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "SecretBot".into(),
+                private: Some(true),
+                autonomous: Some(false),
+                workspace: "/repo/secret".into(),
+                approval_mode: Some(BotApprovalMode::ReadOnly),
+                targets: vec![format!("bot:{}", helper.id), "agent:default".into()],
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+
+    ports.set_unresolved(".");
+    assert!(rt
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "UnresolvedPublic".into(),
+                autonomous: Some(false),
+                workspace: ".".into(),
+                approval_mode: Some(BotApprovalMode::ReadOnly),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .is_err());
+    assert!(rt
+        .save_room(
+            &c,
+            BotRoom {
+                name: "UnresolvedRoom".into(),
+                host_id: helper.id.clone(),
+                members: vec![helper.id.clone()],
+                workspace: Some(".".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err());
+
+    // Important #5: workspace_once must fail closed against active Private Bot (parent/exact/child/unresolved)
+    // and allow sibling /repo/secret2.
+    for blocked in ["/repo", "/repo/secret", "/repo/secret/sub", "."] {
+        let mut m = msg(&format!("bot:{}", helper.id), "Inspect once");
+        m.workspace_once = Some(blocked.into());
+        assert!(
+            rt.send(&c, m).await.is_err(),
+            "expected workspace_once={blocked} to be rejected against Private Bot"
+        );
+    }
+    let mut sibling_once = msg(&format!("bot:{}", helper.id), "Inspect sibling");
+    sibling_once.workspace_once = Some("/repo/secret2".into());
+    let sibling_receipt = rt.send(&c, sibling_once).await.unwrap();
+    rt.control(
+        &c,
+        BotControl {
+            task_id: sibling_receipt.task_id,
+            action: "cancel".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Important #3: Toggling private = true on a live public Bot cancels its in-flight public job.
+    let mut toggle_bot = rt
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "GoingPrivate".into(),
+                autonomous: Some(false),
+                targets: vec![format!("bot:{}", helper.id)],
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let in_flight = rt
+        .send(&c, msg(&format!("bot:{}", toggle_bot.id), "Public task"))
+        .await
+        .unwrap();
+    toggle_bot.private = Some(true);
+    rt.save_definition(&c, toggle_bot, false).await.unwrap();
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    let cancelled = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_id == in_flight.task_id)
+        .unwrap();
+    assert_eq!(cancelled.state, BotState::Cancelled);
+
+    // Important #4: Superseding a paused observe pending_peer approval via user follow-up (append_from)
+    // preserves WaitingChildren while active children still exist and clears the stale approval.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "delegate",
+            "text": "",
+            "assignments": [{
+                "target": format!("bot:{}", helper.id),
+                "excerpts": ["check status"]
+            }]
+        }
+    })));
+    let runner = serve(&rt);
+    let priv_req = rt
+        .send(
+            &c,
+            msg(&format!("bot:{}", priv_bot.id), "Please check status"),
+        )
+        .await
+        .unwrap();
+    let paused = wait_task(&rt, &c.owner, &priv_req.task_id, BotState::WaitingApproval).await;
+
+    // Approve initial delegation -> child asks question -> parent observe proposes spawn_child -> pauses in WaitingApproval.
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "ask", "text": "Need clarification"}
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "spawn_child",
+            "target": "agent:default",
+            "objective": "Run helper",
+            "text": ""
+        }
+    })));
+    rt.control(
+        &c,
+        BotControl {
+            task_id: priv_req.task_id.clone(),
+            action: "approve".into(),
+            approval_id: paused.approval_id.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let observe_paused =
+        wait_task(&rt, &c.owner, &priv_req.task_id, BotState::WaitingApproval).await;
+    assert_eq!(
+        observe_paused.approval.as_ref().unwrap().kind,
+        BotApprovalKind::Peer
+    );
+
+    // Abort runner before sending follow-up so we can inspect the exact state committed by append_from.
+    runner.abort();
+    let _ = runner.await;
+
+    let mut followup = msg(&format!("bot:{}", priv_bot.id), "Also include branch info");
+    followup.reply_to = Some(priv_req.task_id.clone());
+    rt.send(&c, followup).await.unwrap();
+
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    let parent_after = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_id == priv_req.task_id)
+        .unwrap();
+    assert_eq!(parent_after.state, BotState::WaitingChildren);
+    assert!(parent_after.approval.is_none());
+    assert!(parent_after.approval_id.is_none());
+
+    // Old observe approval_id can no longer be approved.
+    assert!(rt
+        .control(
+            &c,
+            BotControl {
+                task_id: priv_req.task_id.clone(),
+                action: "approve".into(),
+                approval_id: observe_paused.approval_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err());
+
+    // Archive Private Bot -> workspace_once is STILL blocked by private_archives until released.
+    let mut to_archive = priv_bot.clone();
+    to_archive.archived = true;
+    let archived = rt.save_definition(&c, to_archive, false).await.unwrap();
+    let mut blocked_archive = msg(&format!("bot:{}", helper.id), "Read archived");
+    blocked_archive.workspace_once = Some("/repo/secret".into());
+    assert!(rt
+        .send(&c, blocked_archive)
+        .await
+        .unwrap_err()
+        .contains("WORKSPACE_CONFLICT"));
+
+    rt.release_private_archive(&c.owner, &archived.id)
+        .await
+        .unwrap();
+    let mut allowed_after_release = msg(&format!("bot:{}", helper.id), "Read released");
+    allowed_after_release.workspace_once = Some("/repo/secret".into());
+    rt.send(&c, allowed_after_release).await.unwrap();
+
+    // Reverse Critical #1: saving a Private Bot on /repo/secret while an existing public Bot
+    // uses unresolved relative "." must also fail closed.
+    let ports2 = Arc::new(ScriptedPorts::default());
+    ports2.set_resolve("/repo/secret", "/repo/secret");
+    ports2.set_unresolved(".");
+    ports2.set_catalog_tools(vec![
+        json!({"name": "read", "binding": "b".repeat(64)}),
+        json!({"name": "list", "binding": "c".repeat(64)}),
+    ]);
+    let rt2 = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports2,
+    );
+    rt2.save_definition(
+        &c,
+        BotDefinition {
+            name: "ExistingRel".into(),
+            autonomous: Some(false),
+            workspace: ".".into(),
+            approval_mode: Some(BotApprovalMode::ReadOnly),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(rt2
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "NewPrivate".into(),
+                private: Some(true),
+                autonomous: Some(false),
+                workspace: "/repo/secret".into(),
+                approval_mode: Some(BotApprovalMode::ReadOnly),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .is_err());
+}

@@ -474,12 +474,33 @@ impl Account {
             && j.task.changes.is_none()
             && (matches!(j.phase, Phase::Tool(_)) || j.pending_peer.is_some())
         {
-            // A pending, undispatched tool proposal was made against older
-            // requirements. A later click must not authorize the old action.
+            // A pending, undispatched tool or peer proposal was made against
+            // older requirements. A later click must not authorize the old action.
+            let observe_peer = j
+                .pending_peer
+                .as_ref()
+                .is_some_and(|p| p["phase"] == "observe");
+            let pending_children = observe_peer
+                && self.jobs.values().any(|x| {
+                    x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                        && !x.task.state.terminal()
+                });
             j.audit.push(
                 json!({"action":"approval_superseded","revision":j.context.revision,"at":now()}),
             );
-            j.set(BotState::Planning, Phase::Decide);
+            if pending_children {
+                if self.jobs.values().any(|x| {
+                    x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                        && x.task.target.starts_with("acp:")
+                        && !x.task.state.terminal()
+                }) {
+                    self.unsupported_steer(j);
+                }
+                j.pending_supplement = true;
+                j.set(BotState::WaitingChildren, Phase::Observe);
+            } else {
+                j.set(BotState::Planning, Phase::Decide);
+            }
         } else if j.task.state == BotState::WaitingInput {
             if j.task.budget_block.is_some() {
                 // Recheck the window when resuming with the new requirements.
@@ -592,5 +613,80 @@ impl Account {
         }
         self.wake_owner(j, text);
         self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn private_parent_with_child(child_state: BotState) -> (Account, Job, String) {
+        let mut a = Account::default();
+        let parent_cfg = BotDefinition {
+            id: "priv".into(),
+            name: "Secret".into(),
+            private: Some(true),
+            autonomous: Some(false),
+            targets: vec!["bot:helper".into()],
+            ..Default::default()
+        };
+        let helper_cfg = BotDefinition {
+            id: "helper".into(),
+            name: "Helper".into(),
+            ..Default::default()
+        };
+        a.bots.insert(parent_cfg.id.clone(), parent_cfg.clone());
+        a.bots.insert(helper_cfg.id.clone(), helper_cfg.clone());
+
+        let mut parent = a.new_job(parent_cfg, Value::Null, "bot:priv".into(), "check".into());
+        let mut child = a.new_job(helper_cfg, Value::Null, "bot:priv".into(), "sub".into());
+        child.depth = 1;
+        child.task.parent_task_id = Some(parent.task.task_id.clone());
+        child.task.request_id = parent.task.request_id.clone();
+        child.task.root_task_id = parent.task.root_task_id.clone();
+        child.set(child_state, Phase::Idle);
+        let child_id = child.task.task_id.clone();
+        a.jobs.insert(child_id.clone(), child);
+
+        a.pause_private_peer_observe(
+            &mut parent,
+            "spawn_child",
+            "bot:helper",
+            json!({"phase":"observe","action":"spawn_child","target":"bot:helper","objective":"extra"}),
+            json!({"kind":"peer","action":"spawn_child","target":"bot:helper"}),
+        )
+        .unwrap();
+        assert_eq!(parent.task.state, BotState::WaitingApproval);
+        assert!(parent.pending_peer.is_some());
+        (a, parent, child_id)
+    }
+
+    #[test]
+    fn append_superseding_observe_pending_peer_preserves_waiting_children_when_active() {
+        let (mut a, mut parent, _child_id) = private_parent_with_child(BotState::Running);
+        a.append_from(&mut parent, "new instruction", Some(id()))
+            .unwrap();
+        assert_eq!(parent.task.state, BotState::WaitingChildren);
+        assert_eq!(parent.phase, Phase::Observe);
+        assert!(parent.pending_supplement);
+        assert!(parent.pending_peer.is_none());
+        assert!(parent.task.approval.is_none());
+        assert!(parent.task.approval_id.is_none());
+        assert!(parent
+            .audit
+            .iter()
+            .any(|row| row["action"] == "approval_superseded"));
+    }
+
+    #[test]
+    fn append_superseding_observe_pending_peer_plans_when_no_active_children_remain() {
+        let (mut a, mut parent, _child_id) = private_parent_with_child(BotState::Completed);
+        a.append_from(&mut parent, "new instruction", Some(id()))
+            .unwrap();
+        assert_eq!(parent.task.state, BotState::Planning);
+        assert_eq!(parent.phase, Phase::Decide);
+        assert!(!parent.pending_supplement);
+        assert!(parent.pending_peer.is_none());
+        assert!(parent.task.approval.is_none());
     }
 }

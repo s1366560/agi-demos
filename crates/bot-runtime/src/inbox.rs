@@ -110,6 +110,7 @@ impl Runtime {
                 key,
                 &b.workspace,
                 b.private == Some(true),
+                b.archived,
                 (!b.id.is_empty()).then_some(b.id.as_str()),
             )
             .await?;
@@ -199,7 +200,7 @@ impl Runtime {
             )?;
         }
         let (candidate_canon, resolved_ws) = self
-            .resolve_account_workspaces(Some(caller), key, room_ws, false, None)
+            .resolve_account_workspaces(Some(caller), key, room_ws, false, r.archived, None)
             .await?;
         self.store
             .update(key, |a| {
@@ -343,7 +344,14 @@ impl Runtime {
                 };
                 job.restrict_acp(&m)?;
                 a.authorize_memory(&mut job, &m)?;
-                job.apply_once(once.as_ref().map_err(Clone::clone)?.as_ref())?;
+                if let Some(grant) = once.as_ref().map_err(Clone::clone)?.as_ref() {
+                    a.check_once_workspace_isolation(
+                        &job,
+                        &grant.canonical_root,
+                        &grant.resolved_protected,
+                    )?;
+                    job.apply_once(Some(grant))?;
+                }
                 if !followup {
                     job.context.origin = Some(m.message_id.clone());
                 }

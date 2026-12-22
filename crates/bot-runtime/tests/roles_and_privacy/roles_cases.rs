@@ -435,3 +435,202 @@ async fn main_bot_creates_public_bot_and_group_while_rejecting_sandbox_escalatio
 
     runner.abort();
 }
+
+#[tokio::test]
+async fn team_action_schema_narrowing_depth_guard_and_malformed_payloads() {
+    let ports = Arc::new(ScriptedPorts::default());
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports.clone(),
+    );
+    let c = caller();
+
+    let chief = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Chief".into(),
+                is_main: Some(true),
+                autonomous: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let admin = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Admin".into(),
+                autonomous: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let regular = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Worker".into(),
+                autonomous: Some(false),
+                targets: vec![format!("bot:{}", chief.id)],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let room = rt
+        .room(
+            &c.owner,
+            BotRoom {
+                name: "Ops".into(),
+                host_id: admin.id.clone(),
+                members: vec![admin.id.clone(), regular.id.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let runner = serve(&rt);
+
+    // Regular Bot receives narrowed team_action schema in DM and can self-update.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "team_action",
+            "text": "",
+            "team_action": {"op": "update_bot", "greeting": "Hello from Worker"}
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Updated self", "verified": true, "verification": "done"}
+    })));
+    let reg_req = rt
+        .send(&c, msg(&format!("bot:{}", regular.id), "Update greeting"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &reg_req.task_id, BotState::Completed).await;
+    {
+        let tools = ports.seen_tools.lock().unwrap();
+        let props = &tools[0]["parameters"]["properties"];
+        assert!(props["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("team_action")));
+        assert_eq!(
+            props["team_action"]["properties"]["op"]["enum"],
+            json!(["update_bot", "list_bots"])
+        );
+    }
+
+    // Group Admin in DM (bot:<id>) receives Group Admin narrowed schema (including update_group).
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Ready", "verified": true, "verification": "ok"}
+    })));
+    let admin_dm = rt
+        .send(&c, msg(&format!("bot:{}", admin.id), "Check group"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &admin_dm.task_id, BotState::Completed).await;
+    {
+        let tools = ports.seen_tools.lock().unwrap();
+        let props = &tools.last().unwrap()["parameters"]["properties"];
+        assert!(props["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("team_action")));
+        assert_eq!(
+            props["team_action"]["properties"]["op"]["enum"],
+            json!(["update_bot", "update_group", "list_bots"])
+        );
+    }
+
+    // Delegated child turn (depth == 1) on Main Bot must NOT offer or permit team_action.
+    let tools_before_delegate = ports.seen_tools.lock().unwrap().len();
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "delegate",
+            "text": "",
+            "assignments": [{
+                "target": format!("bot:{}", chief.id),
+                "objective": "Create a rogue bot"
+            }]
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "team_action",
+            "text": "",
+            "team_action": {"op": "create_bot", "name": "DelegatedRogue"}
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "fail", "text": "Delegated child failed"}
+    })));
+    let del_req = rt
+        .send(
+            &c,
+            msg(&format!("bot:{}", regular.id), "Ask Chief to spawn"),
+        )
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &del_req.task_id, BotState::Failed).await;
+    {
+        let tools = ports.seen_tools.lock().unwrap();
+        // Index +0 is regular deciding to delegate; index +1 is delegated Chief (depth == 1).
+        let child_props = &tools[tools_before_delegate + 1]["parameters"]["properties"];
+        assert!(
+            !child_props["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("team_action")),
+            "delegated Main Bot turn must not offer team_action"
+        );
+        assert!(child_props.get("team_action").is_none());
+    }
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert!(!snap.bots.iter().any(|b| b.name == "DelegatedRogue"));
+    let child_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.parent_task_id.as_deref() == Some(del_req.task_id.as_str()))
+        .expect("delegated chief child task");
+    assert_eq!(child_task.state, BotState::Failed);
+
+    // Malformed team_action payloads fail closed without mutating self or room.
+    for bad_ta in [
+        json!({"op": "update_bot", "bot_id": 123, "name": "Corrupted"}),
+        json!({"op": "update_bot", "bot_id": {}, "name": "Corrupted"}),
+        json!({"op": "create_group", "name": "Bad1", "members": "not-an-array"}),
+        json!({"op": "create_group", "name": "Bad2", "members": [regular.id, 42]}),
+        json!({"op": "update_group", "room_id": room.id, "members": "not-an-array"}),
+        json!({"op": "update_group", "room_id": room.id, "members": [admin.id, 99]}),
+    ] {
+        ports.push_llm(Ok(json!({
+            "arguments": {"action": "team_action", "text": "", "team_action": bad_ta}
+        })));
+        let req = rt
+            .send(&c, msg(&format!("bot:{}", chief.id), "Malformed"))
+            .await
+            .unwrap();
+        let failed = wait_task(&rt, &c.owner, &req.task_id, BotState::Failed).await;
+        assert_eq!(failed.state, BotState::Failed);
+    }
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert_eq!(
+        snap.bots.iter().find(|b| b.id == chief.id).unwrap().name,
+        "Chief"
+    );
+    assert_eq!(
+        snap.rooms
+            .iter()
+            .find(|r| r.id == room.id)
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+
+    runner.abort();
+}
