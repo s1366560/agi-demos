@@ -362,6 +362,7 @@ impl Runtime {
             rooms: a.rooms.into_values().collect(),
             tasks: Vec::new(),
             messages: Vec::new(),
+            ..Default::default()
         };
         // The recent event window can still cover this cursor after a
         // terminal task has been evicted. Page both streams on every delta.
@@ -492,6 +493,7 @@ impl Account {
             },
             seq: self.seq,
             created_at: t.updated_at,
+            ..Default::default()
         });
     }
     fn emit(&mut self, j: &mut Job, kind: BotKind, text: &str) {

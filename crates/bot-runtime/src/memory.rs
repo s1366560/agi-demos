@@ -279,6 +279,7 @@ impl Account {
                 task_id: Some(j.task.task_id.clone()),
                 message_id: message_id.or_else(|| j.context.origin.clone()),
                 updated_at: now(),
+                ..Default::default()
             };
             let outcome = receipt(&entry);
             book.entries.push(entry);

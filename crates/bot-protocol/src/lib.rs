@@ -42,6 +42,14 @@ mod events;
 pub use events::*;
 mod mission;
 pub use mission::*;
+mod team;
+pub use team::*;
+mod group;
+pub use group::*;
+mod side;
+pub use side::*;
+mod usage;
+pub use usage::*;
 
 dto!(BotEndpoint {
     #[ts(optional)] pub available: Option<bool>,
@@ -93,11 +101,56 @@ dto!(BotDefinition {
     #[ts(optional)] pub allow_public_links: Option<bool>,
     #[ts(optional)] pub muted: Option<bool>,
     #[ts(optional)] pub introduce: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub is_main: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub private: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub pin_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")] pub part_cutoff: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub model_blocked: Option<String>,
 });
 
 dto!(BotRoom {
     pub id: String, pub name: String, pub host_id: String,
     pub members: Vec<String>, pub version: u32, pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub mode: Option<BotRoomMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub approval_mode: Option<BotApprovalMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub pin_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub todos: Option<Vec<BotGroupTodo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub board_tasks: Option<Vec<BotBoardTask>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub goal: Option<BotGroupGoal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub past_goals: Option<Vec<BotGroupGoal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub idle_paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub idle_pause_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, number>")]
+    pub part_cutoffs: Option<std::collections::BTreeMap<String, i64>>,
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -332,6 +385,8 @@ dto!(BotEnvelope {
     pub payload: BotPayload,
     #[ts(optional)] pub visible: Option<bool>,
     #[ts(optional)] pub audience: Option<BotAudience>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)] pub room_mode: Option<BotRoomMessageKind>,
     #[ts(type="number")] pub seq: i64, #[ts(type="number")] pub created_at: i64,
 });
 
@@ -386,7 +441,22 @@ dto!(BotSnapshot {
     pub activity_reads: Option<std::collections::BTreeMap<String, i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub sections: Option<Vec<BotSection>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub inbox: Option<BotInbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, number>")]
+    pub unread_by_conversation: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub missions: Option<std::collections::BTreeMap<String, BotMissionLedger>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub private_archives: Option<Vec<BotPrivateArchive>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, number>")]
+    pub side_chat_counts: Option<std::collections::BTreeMap<String, u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub has_more: Option<bool>,
     #[ts(type="number")] pub revision: i64, pub bots: Vec<BotDefinition>,
@@ -443,5 +513,59 @@ mod selected_tests {
         let msg: BotMessage = serde_json::from_value(json!({"acp_selection":value})).unwrap();
         assert_eq!(json!(msg)["acp_selection"], value);
         assert!(json!(BotMessage::default()).get("acp_selection").is_none());
+    }
+
+    #[test]
+    fn legacy_definitions_rooms_and_snapshots_deserialize_with_safe_defaults() {
+        let bot: BotDefinition = serde_json::from_str(r#"{"id":"b1","name":"Old"}"#).unwrap();
+        assert_eq!(bot.is_main, None);
+        assert_eq!(bot.private, None);
+        assert_eq!(bot.section_id, None);
+        assert_eq!(bot.pinned, None);
+        assert_eq!(bot.pin_order, None);
+        assert_eq!(bot.color, None);
+        assert_eq!(bot.part_cutoff, None);
+        assert_eq!(bot.model_blocked, None);
+
+        let room: BotRoom =
+            serde_json::from_str(r#"{"id":"r1","name":"Team","host_id":"b1","members":["b1"]}"#)
+                .unwrap();
+        assert_eq!(room.notice, None);
+        assert_eq!(room.mode, None);
+        assert_eq!(room.workspace, None);
+        assert_eq!(room.approval_mode, None);
+        assert_eq!(room.section_id, None);
+        assert_eq!(room.pinned, None);
+        assert_eq!(room.pin_order, None);
+        assert_eq!(room.todos, None);
+        assert_eq!(room.board_tasks, None);
+        assert_eq!(room.goal, None);
+        assert_eq!(room.past_goals, None);
+        assert_eq!(room.idle_paused, None);
+        assert_eq!(room.idle_pause_reason, None);
+        assert_eq!(room.part_cutoffs, None);
+
+        let env: BotEnvelope = serde_json::from_str(
+            r#"{"version":"1.0","message_id":"m1","type":"message.send","from":"user","to":"bot:b1","conversation_id":"bot:b1"}"#,
+        )
+        .unwrap();
+        assert_eq!(env.room_mode, None);
+
+        let mem: BotMemory =
+            serde_json::from_str(r#"{"id":"mem1","version":1,"text":"Remember this"}"#).unwrap();
+        assert_eq!(mem.scope, None);
+        assert_eq!(mem.scope_id, None);
+        assert_eq!(mem.topic, None);
+        assert_eq!(mem.author, None);
+
+        let snap: BotSnapshot =
+            serde_json::from_str(r#"{"revision":1,"bots":[],"rooms":[],"tasks":[],"messages":[]}"#)
+                .unwrap();
+        assert_eq!(snap.sections, None);
+        assert_eq!(snap.inbox, None);
+        assert_eq!(snap.unread_by_conversation, None);
+        assert_eq!(snap.missions, None);
+        assert_eq!(snap.private_archives, None);
+        assert_eq!(snap.side_chat_counts, None);
     }
 }
