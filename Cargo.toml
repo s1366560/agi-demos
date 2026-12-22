@@ -141,6 +141,13 @@ strip = true
 # and subagent panics in release builds while in-process guest adapters remain hosted.
 panic = "unwind"
 
-# The on-demand worker's first calls run in a bytecode dispatch loop.
+# The on-demand worker's first calls run in a bytecode dispatch loop, and
+# background native promotion runs Cranelift on a single worker thread.
 [profile.release.package.wasmi]
 opt-level = 3
+
+[profile.release.package.cranelift-codegen]
+opt-level = 2
+
+[profile.release.package.regalloc2]
+opt-level = 2

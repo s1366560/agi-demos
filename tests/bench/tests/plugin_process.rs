@@ -253,13 +253,126 @@ async fn measure_after_install() {
     }
 }
 
+async fn measure_steady_after_promotion() {
+    let observer = Observer::new();
+    let kernel = HostKernel::new("cloud");
+    kernel
+        .mount_plugin(Arc::new(Agent), None, None)
+        .await
+        .unwrap();
+    let manager = observer.manager(&kernel);
+    let task = observer.install(&manager, &observer.manifest, true).await;
+    assert_eq!(task.status, PluginTaskStatus::Done, "{task:?}");
+    let handler = kernel
+        .routes()
+        .match_route(ID, "GET", "/audit")
+        .unwrap()
+        .handler;
+    let first = invoke(&handler, "steady").await;
+    // Wait past CompileStart's quiet window + native promotion, then warm 20 calls
+    // before sampling 1,000 steady-state requests.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    for _ in 0..20 {
+        let _ = invoke(&handler, "steady").await;
+    }
+    let mut steady = Vec::with_capacity(1000);
+    for _ in 0..1000 {
+        steady.push(invoke(&handler, "steady").await);
+    }
+    let rss = rss_kib(1);
+    let stats = percentiles_us(&steady);
+    println!(
+        "Observability signed process post-promotion steady: first={:.2} us, steady P50={:.2} us P95={:.2} us P99={:.2} us (n=1000, failures=0), Host + worker RSS={rss} KiB",
+        first as f64 / 1000.0,
+        stats.p50,
+        stats.p95,
+        stats.p99
+    );
+    kernel.dispose().await;
+}
+
+async fn measure_nonempty_cache_miss() {
+    let observer = Observer::new();
+    let first = HostKernel::new("cloud");
+    first
+        .mount_plugin(Arc::new(Agent), None, None)
+        .await
+        .unwrap();
+    let manager = observer.manager(&first);
+    let task = observer.install(&manager, &observer.manifest, true).await;
+    assert_eq!(task.status, PluginTaskStatus::Done, "{task:?}");
+    first.dispose().await;
+
+    let home = std::env::var_os("HOME").expect("set private HOME for nonempty_miss");
+    let cache = std::path::PathBuf::from(home).join(".agistack-plugin-code-v1");
+    let mut cold = Vec::with_capacity(BOOTS);
+    let mut warm = Vec::with_capacity(BOOTS * WARM_PER_BOOT);
+    let mut rss = 0;
+    for _ in 0..BOOTS {
+        // Keep the cache root non-empty (`modules/` exists) without compiled code for this module.
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(cache.join("modules")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(
+                cache.join("modules"),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        let kernel = HostKernel::new("cloud");
+        kernel
+            .mount_plugin(Arc::new(Agent), None, None)
+            .await
+            .unwrap();
+        let manager = observer.manager(&kernel);
+        manager.bootstrap_installed_plugins().await;
+        let handler = kernel
+            .routes()
+            .match_route(ID, "GET", "/audit")
+            .unwrap()
+            .handler;
+        cold.push(invoke(&handler, "miss").await);
+        for _ in 0..WARM_PER_BOOT {
+            warm.push(invoke(&handler, "miss").await);
+        }
+        rss = rss.max(rss_kib(1));
+        kernel.dispose().await;
+    }
+    let cold_stats = percentiles_us(&cold);
+    let warm_stats = percentiles_us(&warm);
+    println!(
+        "Observability signed process nonempty-cache-miss: first call P50={:.2} us P95={:.2} us P99={:.2} us (n={BOOTS}), warm P50={:.2} us P95={:.2} us P99={:.2} us (n={}, failures=0), max Host + worker RSS={rss} KiB",
+        cold_stats.p50,
+        cold_stats.p95,
+        cold_stats.p99,
+        warm_stats.p50,
+        warm_stats.p95,
+        warm_stats.p99,
+        warm.len(),
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires the release Plugin Host and Observability guest from make bench"]
 async fn compare_observability_workers() {
     // Separate processes keep one engine's allocator/cache out of the other's RSS.
     const MODE: &str = "AGISTACK_BENCH_OBSERVABILITY_MODE";
     if let Ok(mode) = std::env::var(MODE) {
-        assert!(matches!(mode.as_str(), "direct" | "process"));
+        assert!(matches!(
+            mode.as_str(),
+            "direct" | "process" | "steady" | "nonempty_miss"
+        ));
+        if mode == "steady" {
+            measure_steady_after_promotion().await;
+            return;
+        }
+        if mode == "nonempty_miss" {
+            measure_nonempty_cache_miss().await;
+            return;
+        }
         measure(mode == "process").await;
         if mode == "process" {
             measure_after_install().await;

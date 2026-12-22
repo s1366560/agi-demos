@@ -656,3 +656,32 @@ async fn portable_cpu_bound_invocation_obeys_wall_budget_without_host_calls() {
     drop(pipe);
     worker.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn portable_zero_callback_repeat_calls_isolate_memory_across_post_response_spares() {
+    let m = manifest();
+    // Traps if global $count was carried across invocations (proves fresh isolated store per call).
+    let code = fixture_with_import(
+        &m,
+        "",
+        "global.get $count if unreachable end i32.const 1 global.set $count i64.const 0x4000000008",
+        "events_request",
+        Value::Null,
+    );
+    let (mut pipe, worker) = launch_portable(init(m, &code)).await;
+    assert!(matches!(
+        receive(&mut pipe).await,
+        WorkerFrame::Ready { .. }
+    ));
+    for id in 1..=5 {
+        write_frame(&mut pipe, &invoke(id)).await.unwrap();
+        let WorkerFrame::Response { id: actual, result } = receive(&mut pipe).await else {
+            panic!("expected response for zero-callback call {id}");
+        };
+        assert_eq!(actual, id);
+        assert_eq!(result.unwrap(), json!(1));
+        tokio::task::yield_now().await;
+    }
+    drop(pipe);
+    worker.await.unwrap().unwrap();
+}

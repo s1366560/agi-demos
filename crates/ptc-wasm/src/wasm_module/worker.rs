@@ -130,6 +130,10 @@ impl ProcessModule {
         })
     }
 
+    pub(crate) fn is_native(&self) -> bool {
+        matches!(self.image.backend, Backend::Native(_))
+    }
+
     pub(crate) fn matches_settings(&self, settings: &Value) -> bool {
         *settings == self.image.settings
     }

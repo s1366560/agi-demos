@@ -64,6 +64,8 @@ impl Source {
         std::thread::Builder::new()
             .name("plugin-compiler".into())
             .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let _ = rustix::process::setpriority_process(None, 10);
                 let _ = send.send(compile(&source));
             })
             .map_err(|_| Error::msg("cannot start plugin compiler"))?;

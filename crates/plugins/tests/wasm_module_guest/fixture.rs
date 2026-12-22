@@ -118,15 +118,27 @@ impl SignedPackage {
         )
     }
 
+    #[allow(dead_code)]
     pub async fn install(
         &self,
         manager: &Arc<PluginManager>,
         manifest: &PluginManifestV2,
         signed: bool,
     ) -> PluginTaskSnapshot {
+        self.install_bytes(manager, manifest, &self.bytes, signed)
+            .await
+    }
+
+    pub async fn install_bytes(
+        &self,
+        manager: &Arc<PluginManager>,
+        manifest: &PluginManifestV2,
+        bytes: &[u8],
+        signed: bool,
+    ) -> PluginTaskSnapshot {
         let package = self.dir.path().join("source");
         let archive = self.dir.path().join("package.agipkg");
-        fs::write(package.join("backend/plugin.wasm"), &self.bytes).unwrap();
+        fs::write(package.join("backend/plugin.wasm"), bytes).unwrap();
         fs::write(
             package.join("agistack-plugin.json"),
             serde_json::to_vec(manifest).unwrap(),
@@ -181,27 +193,9 @@ impl Observer {
         manifest: &PluginManifestV2,
         signed: bool,
     ) -> PluginTaskSnapshot {
-        let package = self.inner.dir.path().join("source");
-        let archive = self.inner.dir.path().join("observer.agipkg");
-        fs::write(package.join("backend/plugin.wasm"), &self.bytes).unwrap();
-        fs::write(
-            package.join("agistack-plugin.json"),
-            serde_json::to_vec(manifest).unwrap(),
-        )
-        .unwrap();
-        pack(&package, &archive).unwrap();
-        if signed {
-            sign(&archive, &self.inner.dir.path().join("publisher.key")).unwrap();
-        }
-        let task = manager
-            .enqueue_install(PluginInstallRequest {
-                spec: archive.to_str().unwrap().into(),
-                allow_incompatible: false,
-                accept_risk: false,
-                risk_reason: None,
-            })
-            .unwrap();
-        manager.tasks().wait_for(&task.id, 90_000).await.unwrap()
+        self.inner
+            .install_bytes(manager, manifest, &self.bytes, signed)
+            .await
     }
 }
 

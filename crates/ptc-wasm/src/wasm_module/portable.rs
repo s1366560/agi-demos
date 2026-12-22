@@ -237,7 +237,7 @@ pub(super) struct Instance {
 impl Instance {
     // Meter all functions, including the allocator used for callback replies,
     // against a single budget. Yield so cancellation and wall time are observed.
-    const QUANTUM: u64 = 250_000;
+    const QUANTUM: u64 = 1_000_000;
 
     fn reset(&mut self, fuel: u64) -> Result<()> {
         let credit = fuel.min(Self::QUANTUM);
@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn memory_growth_can_span_fuel_slices_but_not_exceed_either_budget() {
         let mut manifest = crate::process::tests::manifest();
-        manifest.runtime.limits.max_memory_bytes = Some(32 * MIB);
+        manifest.runtime.limits.max_memory_bytes = Some(96 * MIB);
         let bytes = crate::wasm_module::tests::fixture_with_import(
             &manifest,
             "",
@@ -369,16 +369,16 @@ mod tests {
         let engine = crate::ptc::worker_engine().unwrap();
         let program = Program::compile(&bytes, manifest, engine).unwrap();
         let mut guest = program.start(json!({}), &OnceLock::new()).await.unwrap();
-        // Wasmi charges 256,000 fuel for 250 pages, more than one slice.
+        // Wasmi charges 1,024,000 fuel for 1,000 pages, more than one 1M-fuel slice.
         let invoke = guest.invoke;
         guest.reset(Instance::QUANTUM).unwrap();
-        assert!(guest.call(invoke, (2, 250, 0)).await.is_err());
+        assert!(guest.call(invoke, (2, 1000, 0)).await.is_err());
         assert_eq!(guest.memory.size(&guest.store), 1);
         guest.reset(guest.max_fuel).unwrap();
-        assert_eq!(guest.call(invoke, (2, 250, 0)).await.unwrap(), 1);
-        assert_eq!(guest.memory.size(&guest.store), 251);
-        // One page past the manifest's 512-page limit must still trap.
-        assert!(guest.call(invoke, (2, 262, 0)).await.is_err());
-        assert_eq!(guest.memory.size(&guest.store), 251);
+        assert_eq!(guest.call(invoke, (2, 1000, 0)).await.unwrap(), 1);
+        assert_eq!(guest.memory.size(&guest.store), 1001);
+        // One page past the manifest's 1,536-page (96 MiB) limit must still trap.
+        assert!(guest.call(invoke, (2, 536, 0)).await.is_err());
+        assert_eq!(guest.memory.size(&guest.store), 1001);
     }
 }

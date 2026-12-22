@@ -221,7 +221,10 @@ pub(super) async fn serve_ready(
                 if job.handle.id() != call.task || call.reply.is_closed() {
                     continue;
                 }
-                prefetch = job.allow_prefetch && call.call_id == 1;
+                // On fast local callbacks, priming a Wasmi spare on the single-threaded
+                // reactor competes directly with completing the active response. Only
+                // overlap mid-callback priming on the native engine.
+                prefetch = module.is_native() && job.allow_prefetch && call.call_id == 1;
                 job.waiting = Some((call.call_id, call.reply));
                 WorkerFrame::Call { id: call.id, call_id: call.call_id, call: call.call }
             }
@@ -234,17 +237,18 @@ pub(super) async fn serve_ready(
                 if active.get(&id).is_none_or(|job| job.handle.id() != task) {
                     continue;
                 }
-                active.remove(&id);
+                let allow = active.remove(&id).is_some_and(|job| job.allow_prefetch);
                 if promotion.is_some() {
                     compiler.completed(Instant::now());
                 }
                 served |= result.is_ok();
+                prefetch = allow && result.is_ok() && active.is_empty();
                 WorkerFrame::Response { id, result }
             }
         };
         write_frame(&mut output, &outbound).await?;
-        // A one-off call leaves no spare. On repeat traffic, only start
-        // priming once the frame is sent and all guests await host replies.
+        // A one-off call leaves no spare. On repeat traffic, prime once the frame
+        // is flushed and no active guest is competing for the single reactor thread.
         if prefetch && active.values().all(|job| job.waiting.is_some()) {
             module.prepare_spare();
         }

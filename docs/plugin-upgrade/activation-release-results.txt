@@ -243,3 +243,21 @@ nonempty-miss n 10 P50 P95 P99 ms: 150.468 344.992 344.992
 
 -------- earlier development checks (not benchmark samples) --------
 Before and intermediate builds each timed out in a separate installation validation. An intermediate signed test rolled back on a preflight startup timeout, then passed on rerun.
+
+
+-------- P0 follow-up Release benchmark (Linux x86_64 devbox, rustc 1.100.1, identical Release Observability guest) --------
+Changes: post-response idle spare priming (avoiding portable callback starvation and covering zero-callback plugins), Wasmi fuel quantum 1_000_000, Linux compiler thread nice +10, Cargo release opt-level=2 for cranelift-codegen and regalloc2.
+
+1. Empty cache (env -u HOME, n=20 boots, n=1000 warm, failures=0):
+   baseline: install=1316.05 ms | first P50=35.09 P95=40.71 P99=46.83 ms | warm P50=1.52 P95=2.72 P99=4.05 ms | RSS=12720/27068 KiB
+   after:    install=1011.84 ms | first P50=35.78 P95=37.63 P99=40.46 ms | warm P50=1.43 P95=2.04 P99=3.31 ms | RSS=13432/25284 KiB
+
+2. Non-empty cache directory miss (modules/ exists without match, n=20 boots, n=1000 warm, failures=0):
+   after:    first P50=88.68 P95=96.17 P99=98.08 ms | warm P50=1.46 P95=2.47 P99=9.70 ms | RSS=32280 KiB
+
+3. Preflight cache hit (fresh HOME, n=20 boots, n=1000 warm, failures=0):
+   baseline: install=1352.49 ms | first P50=25.40 P95=27.73 P99=28.67 ms | warm P50=0.72 P95=1.00 P99=1.38 ms | RSS=12972/23752 KiB
+   after:    install=922.62 ms  | first P50=26.04 P95=27.70 P99=28.61 ms | warm P50=0.63 P95=0.78 P99=1.05 ms | RSS=12500/22860 KiB
+
+4. Post-promotion steady state (env -u HOME after native engine swap, n=1000 steady, failures=0):
+   after:    first=24.81 ms | steady P50=0.68 P95=1.25 P99=1.34 ms | RSS=22188 KiB
