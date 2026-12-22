@@ -177,6 +177,24 @@ impl Account {
         if ledger.active_goal.is_empty() && ledger.requirements.is_empty() {
             return None;
         }
+        let part_cutoff = if bot_id.is_empty() {
+            0
+        } else {
+            self.history_cutoff(bot_id, conversation_id)
+        };
+        let active_tasks: Vec<&TrackedTaskNode> = if part_cutoff > 0 {
+            ledger
+                .active_tasks
+                .iter()
+                .filter(|node| {
+                    self.jobs
+                        .get(&node.task_id)
+                        .is_some_and(|job| job.history_before > part_cutoff)
+                })
+                .collect()
+        } else {
+            ledger.active_tasks.iter().collect()
+        };
         let cutoff_rev = conversation_id
             .strip_prefix("room:")
             .and_then(|room_id| self.room_mission_cutoffs.get(room_id))
@@ -202,7 +220,7 @@ impl Account {
                 "revision": ledger.revision,
                 "active_goal": ledger.active_goal,
                 "requirements": active_reqs,
-                "active_tasks": ledger.active_tasks,
+                "active_tasks": active_tasks,
                 "decisions": ledger.decisions,
             }));
         }
@@ -217,7 +235,6 @@ impl Account {
         if filtered.is_empty() {
             return None;
         }
-        let part_cutoff = self.history_cutoff(bot_id, conversation_id);
         let active_goal = filtered
             .last()
             .map(|r| clip(&r.text, 512))
@@ -233,15 +250,6 @@ impl Account {
                     "status": r.status,
                     "text": r.text,
                 })
-            })
-            .collect();
-        let active_tasks: Vec<&TrackedTaskNode> = ledger
-            .active_tasks
-            .iter()
-            .filter(|node| {
-                self.jobs
-                    .get(&node.task_id)
-                    .is_some_and(|job| job.history_before == 0 || job.history_before > part_cutoff)
             })
             .collect();
         Some(json!({

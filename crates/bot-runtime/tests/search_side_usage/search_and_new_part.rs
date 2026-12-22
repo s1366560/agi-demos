@@ -435,3 +435,60 @@ async fn new_part_advances_model_history_floor_only_when_idle_while_keeping_hist
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn new_part_excludes_pre_part_failed_task_from_mission_ledger_active_tasks() {
+    let ports = Arc::new(TestPorts::default());
+    let store = sqlite::open(std::path::Path::new(":memory:")).unwrap();
+    let rt = Runtime::new(store, ports.clone());
+    let c = caller();
+
+    let bot = define_bot(&rt, &c, "Lead", "openai", "gpt-4o").await;
+    let conv = format!("bot:{}", bot.id);
+
+    let worker = rt.clone();
+    let handle = tokio::spawn(async move { worker.serve().await });
+
+    // Turn 1 ends in BotState::Failed with distinctive objective and failure text.
+    ports.push_llm(Err("FAILED_SUMMARY_MARKER_66".into()));
+    let r1 = rt
+        .send(&c, msg(&conv, "Handle FAILED_PRE_PART_SECRET_55"))
+        .await
+        .unwrap();
+    let t1 = wait_task_terminal(&rt, &c.owner, &r1.task_id).await;
+    assert_eq!(t1.state, BotState::Failed);
+
+    // /new-part succeeds because BotState::Failed is terminal.
+    rt.submit_control(
+        &c,
+        BotControl {
+            action: "new_part".into(),
+            task_id: conv.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Next turn after /new-part must NOT see the pre-part Failed task's objective or summary anywhere.
+    ports.seen_prompts.lock().unwrap().clear();
+    ports.push_llm(answer_ok("Clean post-part reply", 20, 10));
+    let r2 = rt
+        .send(&c, msg(&conv, "Start clean work after failure"))
+        .await
+        .unwrap();
+    wait_task_terminal(&rt, &c.owner, &r2.task_id).await;
+
+    let prompt = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
+    let rendered = prompt.to_string();
+    assert!(
+        !rendered.contains("FAILED_PRE_PART_SECRET_55"),
+        "pre-part Failed task objective leaked into post-part prompt: {rendered}"
+    );
+    assert!(
+        !rendered.contains("FAILED_SUMMARY_MARKER_66"),
+        "pre-part Failed task summary leaked into post-part prompt: {rendered}"
+    );
+
+    handle.abort();
+}
