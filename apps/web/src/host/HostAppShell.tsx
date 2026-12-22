@@ -22,6 +22,7 @@ import { useReconnect } from './notifications/useReconnect';
 import { useFeedback } from './notifications/useFeedback';
 import { useHostPluginSdk } from './useHostPluginSdk';
 import { usePaletteActions } from './usePaletteActions';
+import { useDesktopUpdater } from './useDesktopUpdater';
 import { useViewCommands } from './useViewCommands';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -155,6 +156,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     setPaletteOpen(false);
     setSettingsOpen(true);
   }, []);
+  useDesktopUpdater(notices, openSettings);
   const configure = useCallback((plugin: InstalledPluginDto) => {
     const section = assemblyRef.current.settings_sections.find(s => s.plugin_id === plugin.id);
     if (!section && plugin.enabled) return;
