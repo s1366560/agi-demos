@@ -5,6 +5,8 @@
 pub mod leader;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_leader_timing;
 
 use std::fmt::Debug;
 use std::net::SocketAddr;
@@ -512,7 +514,7 @@ async fn run_operator_inner(
         .await
         .map_err(|err| format!("failed to initialize Kubernetes client: {err}"))?;
 
-    let elector = if config.leader_election {
+    let elector_lease = if config.leader_election {
         let lease_cfg = LeaseConfig::new(
             &config.lease_name,
             &config.lease_namespace,
@@ -522,36 +524,47 @@ async fn run_operator_inner(
             Arc::new(KubeLeasePort::new(client.clone())),
             lease_cfg,
         ));
-        if !elector.wait_until_acquired(&shutdown).await {
+        let Some(acquired_at) = elector.wait_until_acquired(&shutdown).await else {
             tracing::info!("shutdown requested before leader lease was acquired");
             return Ok(());
+        };
+        if acquired_at.elapsed() >= elector.config().renew_deadline {
+            tracing::error!(
+                lease = %elector.config().lease_name,
+                namespace = %elector.config().lease_namespace,
+                holder = %elector.config().holder_id,
+                "initial leader lease acquisition exceeded renew deadline; refusing to start controllers"
+            );
+            return Err("lost Kubernetes leader election lease".into());
         }
-        Some(elector)
+        Some((elector, acquired_at))
     } else {
         None
     };
 
+    let elector_ref = elector_lease.as_ref().map(|(el, _)| el.as_ref());
     if shutdown.is_cancelled() {
-        release_lease_best_effort(elector.as_deref()).await;
+        release_lease_best_effort(elector_ref).await;
         return Ok(());
     }
 
     metrics.set_leader(true);
     if shutdown.is_cancelled() {
         metrics.set_leader(false);
-        release_lease_best_effort(elector.as_deref()).await;
+        release_lease_best_effort(elector_ref).await;
         return Ok(());
     }
     let controller_cancel = shutdown.child_token();
     let renew_stop = shutdown.child_token();
 
-    let renew_task = elector.as_ref().map(|el| {
+    let renew_task = elector_lease.as_ref().map(|(el, acquired_at)| {
         let el = Arc::clone(el);
+        let acquired_at = *acquired_at;
         let metrics = Arc::clone(&metrics);
         let renew_stop = renew_stop.clone();
         let controller_cancel = controller_cancel.clone();
         tokio::spawn(async move {
-            el.run_renew_loop(metrics, renew_stop, controller_cancel)
+            el.run_renew_loop(acquired_at, metrics, renew_stop, controller_cancel)
                 .await
         })
     });
@@ -588,7 +601,7 @@ async fn run_operator_inner(
     };
 
     if !lost_leadership {
-        release_lease_best_effort(elector.as_deref()).await;
+        release_lease_best_effort(elector_ref).await;
         Ok(())
     } else {
         Err("lost Kubernetes leader election lease".into())

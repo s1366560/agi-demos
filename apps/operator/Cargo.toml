@@ -37,4 +37,5 @@ uuid.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

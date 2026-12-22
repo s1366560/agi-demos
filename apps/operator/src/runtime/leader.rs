@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -10,6 +10,7 @@ use k8s_openapi::api::coordination::v1::{Lease, LeaseSpec};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{MicroTime, ObjectMeta};
 use kube::api::{Api, PostParams};
 use kube::Client;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::metrics::OperatorMetrics;
@@ -300,14 +301,17 @@ impl<P: LeasePort> LeaseElector<P> {
 
     /// Poll until this replica acquires leadership or `shutdown` is cancelled.
     ///
-    /// Returns `true` when leadership was acquired and `false` if shutdown fired first.
-    pub async fn wait_until_acquired(&self, shutdown: &CancellationToken) -> bool {
+    /// Returns `Some(attempt_started)` captured immediately before the winning
+    /// [`Self::try_acquire_or_renew`] call so [`Self::run_renew_loop`] bounds renewal against the
+    /// timestamp written to `Lease.spec.renewTime`, or `None` if shutdown fired first.
+    pub async fn wait_until_acquired(&self, shutdown: &CancellationToken) -> Option<Instant> {
         loop {
             if shutdown.is_cancelled() {
-                return false;
+                return None;
             }
+            let attempt_started = Instant::now();
             let attempt = tokio::select! {
-                () = shutdown.cancelled() => return false,
+                () = shutdown.cancelled() => return None,
                 res = self.try_acquire_or_renew(Utc::now()) => res,
             };
             match attempt {
@@ -321,7 +325,7 @@ impl<P: LeasePort> LeaseElector<P> {
                         transitions,
                         "acquired leader election lease"
                     );
-                    return true;
+                    return Some(attempt_started);
                 }
                 Ok(LeaseOutcome::HeldByOther {
                     holder_id,
@@ -347,7 +351,7 @@ impl<P: LeasePort> LeaseElector<P> {
             }
 
             tokio::select! {
-                () = shutdown.cancelled() => return false,
+                () = shutdown.cancelled() => return None,
                 () = tokio::time::sleep(self.config.retry_period) => {}
             }
         }
@@ -355,19 +359,25 @@ impl<P: LeasePort> LeaseElector<P> {
 
     /// Continuously renew leadership until `shutdown` fires or leadership is lost.
     ///
+    /// `acquired_at` MUST be captured immediately before the winning lease write so that
+    /// `renew_deadline` is strictly enforced from the timestamp persisted in `Lease.spec.renewTime`
+    /// without overshooting via slow RPC latency or unbounded `retry_period` sleeps.
+    ///
     /// On lease loss or renewal deadline expiration, immediately clears `metrics.set_leader(false)`
     /// and cancels `controller_cancel` so reconciliation stops before another replica takes over.
     pub async fn run_renew_loop(
         &self,
+        acquired_at: Instant,
         metrics: Arc<OperatorMetrics>,
         shutdown: CancellationToken,
         controller_cancel: CancellationToken,
     ) -> LeaderLoopExit {
-        let mut last_renewed = Instant::now();
+        let mut last_renewed = acquired_at;
+        let mut last_attempt_failed = false;
+
         loop {
-            tokio::select! {
-                () = shutdown.cancelled() => return LeaderLoopExit::ShutdownRequested,
-                () = tokio::time::sleep(self.config.retry_period) => {}
+            if shutdown.is_cancelled() {
+                return LeaderLoopExit::ShutdownRequested;
             }
 
             let remaining = self
@@ -382,6 +392,39 @@ impl<P: LeasePort> LeaseElector<P> {
                 );
             }
 
+            // On failure, back off by `retry_period` clamped to `remaining`. On success, wait only
+            // the time remaining until `last_renewed + retry_period` (clamped to `remaining`) so
+            // a slow successful RPC never sleeps past the remaining renewal budget.
+            let wait_dur = if last_attempt_failed {
+                remaining.min(self.config.retry_period)
+            } else {
+                let until_next_tick = self
+                    .config
+                    .retry_period
+                    .saturating_sub(last_renewed.elapsed());
+                remaining.min(until_next_tick)
+            };
+
+            if !wait_dur.is_zero() {
+                tokio::select! {
+                    () = shutdown.cancelled() => return LeaderLoopExit::ShutdownRequested,
+                    () = tokio::time::sleep(wait_dur) => {}
+                }
+            }
+
+            let remaining = self
+                .config
+                .renew_deadline
+                .saturating_sub(last_renewed.elapsed());
+            if remaining.is_zero() {
+                return self.relinquish_on_loss(
+                    &metrics,
+                    &controller_cancel,
+                    "leader lease renewal deadline exceeded",
+                );
+            }
+
+            let attempt_started = Instant::now();
             let outcome = tokio::select! {
                 () = shutdown.cancelled() => return LeaderLoopExit::ShutdownRequested,
                 res = tokio::time::timeout(remaining, self.try_acquire_or_renew(Utc::now())) => res,
@@ -389,7 +432,15 @@ impl<P: LeasePort> LeaseElector<P> {
 
             match outcome {
                 Ok(Ok(LeaseOutcome::Renewed { .. } | LeaseOutcome::Acquired { .. })) => {
-                    last_renewed = Instant::now();
+                    last_renewed = attempt_started;
+                    last_attempt_failed = false;
+                    if last_renewed.elapsed() >= self.config.renew_deadline {
+                        return self.relinquish_on_loss(
+                            &metrics,
+                            &controller_cancel,
+                            "leader lease renewal completed after renew deadline",
+                        );
+                    }
                 }
                 Ok(Ok(LeaseOutcome::HeldByOther { holder_id, .. })) => {
                     return self.relinquish_on_loss(
@@ -399,6 +450,7 @@ impl<P: LeasePort> LeaseElector<P> {
                     );
                 }
                 Ok(Err(err)) => {
+                    last_attempt_failed = true;
                     tracing::warn!(
                         lease = %self.config.lease_name,
                         namespace = %self.config.lease_namespace,

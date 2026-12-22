@@ -437,9 +437,15 @@ async fn lease_renewal_loop_cancels_controllers_and_clears_leader_on_lease_loss(
     let shutdown = CancellationToken::new();
     let controller_cancel = CancellationToken::new();
 
+    let acquired_at = tokio::time::Instant::now();
     let exit = tokio::time::timeout(
         Duration::from_secs(2),
-        pod_a.run_renew_loop(Arc::clone(&metrics), shutdown, controller_cancel.clone()),
+        pod_a.run_renew_loop(
+            acquired_at,
+            Arc::clone(&metrics),
+            shutdown,
+            controller_cancel.clone(),
+        ),
     )
     .await
     .expect("renew loop must exit promptly on lease loss");
@@ -525,7 +531,7 @@ async fn lease_election_wait_aborts_cleanly_on_shutdown_while_standby() {
         tokio::time::timeout(Duration::from_secs(2), pod_b.wait_until_acquired(&shutdown))
             .await
             .expect("standby wait exits promptly on shutdown");
-    assert!(!acquired);
+    assert!(acquired.is_none());
     assert_eq!(
         port.stored("op-ns", "agistack-operator-leader")
             .unwrap()
@@ -552,7 +558,12 @@ async fn lease_renewal_loop_relinquishes_leadership_after_renew_deadline_errors(
 
     let exit = tokio::time::timeout(
         Duration::from_secs(2),
-        elector.run_renew_loop(Arc::clone(&metrics), shutdown, controller_cancel.clone()),
+        elector.run_renew_loop(
+            tokio::time::Instant::now(),
+            Arc::clone(&metrics),
+            shutdown,
+            controller_cancel.clone(),
+        ),
     )
     .await
     .expect("renew loop must exit after renew_deadline expires");
