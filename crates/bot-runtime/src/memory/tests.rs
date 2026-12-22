@@ -263,54 +263,52 @@ fn legacy_account_json_without_multi_scope_memory_fields_deserializes_cleanly() 
 
 #[test]
 fn optional_updates_and_identity_memory_take_priority_over_large_scoped_memories() {
-    let mut a = account("personal identity fact");
+    let personal_note = format!("personal identity fact {}", "p".repeat(260));
+    let mut a = account(&personal_note);
     a.bots.get_mut("lead").unwrap().context_tokens = 12_000;
-    // Seed large team_memory entries (~3,800 chars total) that exceed the tight remaining optional budget.
-    for (idx, fill) in [(1, 'a'), (2, 'b')] {
+    // Seed 60 fine-grained (~125-byte JSON) team_memory entries so they saturate
+    // optional_limit down to <125 bytes of slack; if packed before optional/identity
+    // (~360+ bytes each), both would be evicted.
+    for idx in 1..=60_i64 {
         a.team_memory.entries.push(BotMemory {
-            id: format!("tm-{idx}"),
+            id: format!("tm-{idx:02}"),
             version: 1,
             conversation_id: "team".into(),
             source: BotMemorySource::Setting,
             state: BotMemoryStatus::Saved,
-            text: std::iter::repeat_n(fill, 1_900).collect(),
+            text: format!("team-fact-{idx:02}-{}", "t".repeat(67)),
             updated_at: idx,
             scope: Some(BotMemoryScope::Team),
             scope_id: Some("team".into()),
             ..Default::default()
         });
     }
+    let status_update = format!("active status update stays visible {}", "s".repeat(260));
     let mut j = request(&a);
-    j.record(
-        context::Kind::Status,
-        None,
-        "active status update stays visible".into(),
-    );
+    j.record(context::Kind::Status, None, status_update.clone());
 
     let prepared = a.prepare_context(&j, &[], String::new(), vec![]).unwrap();
     let ctx: Value = serde_json::from_str(prepared.payload["prompt"].as_str().unwrap()).unwrap();
     assert!(
-        ctx["updates"]
-            .to_string()
-            .contains("active status update stays visible"),
-        "optional Status update must not be crowded out by large team_memory"
+        ctx["updates"].to_string().contains(&status_update),
+        "optional Status update must not be crowded out by fine-grained team_memory"
     );
     assert!(
         ctx["identity"]["memory"]
             .to_string()
-            .contains("personal identity fact"),
-        "personal identity.memory must not be crowded out by large team_memory"
+            .contains(&personal_note),
+        "personal identity.memory must not be crowded out by fine-grained team_memory"
     );
     let team_len = ctx
         .get("team_memory")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     assert!(
-        team_len < 2,
-        "tight context window should cap large team_memory after packing optional and identity.memory"
+        (1..60).contains(&team_len),
+        "tight context window should partially pack team_memory after optional and identity.memory (got {team_len})"
     );
 
-    // Also verify room turns keep optional Peer updates ahead of huge group_memory (10k+ chars).
+    // Verify room turns keep a >260-char optional Peer update ahead of 60 fine-grained group_memory entries.
     a.rooms.insert(
         "r1".into(),
         BotRoom {
@@ -321,53 +319,51 @@ fn optional_updates_and_identity_memory_take_priority_over_large_scoped_memories
             ..Default::default()
         },
     );
-    for idx in 1..=5 {
+    for idx in 1..=60_i64 {
         a.group_memories
             .entry("r1".into())
             .or_default()
             .entries
             .push(BotMemory {
-                id: format!("gm-{idx}"),
+                id: format!("gm-{idx:02}"),
                 version: 1,
                 conversation_id: "room:r1".into(),
                 source: BotMemorySource::Setting,
                 state: BotMemoryStatus::Saved,
-                text: "g".repeat(2_000),
+                text: format!("group-fact-{idx:02}-{}", "g".repeat(66)),
                 updated_at: idx,
                 scope: Some(BotMemoryScope::Group),
                 scope_id: Some("r1".into()),
                 ..Default::default()
             });
     }
+    let peer_update = format!(
+        "peer update stays ahead of group_memory {}",
+        "r".repeat(260)
+    );
     let mut room_job = a.new_job(
         a.bots["lead"].clone(),
         Value::Null,
         "room:r1".into(),
         "room work".into(),
     );
-    room_job.record(
-        context::Kind::Peer,
-        None,
-        "peer update stays ahead of group_memory".into(),
-    );
+    room_job.record(context::Kind::Peer, None, peer_update.clone());
     let room_prepared = a
         .prepare_context(&room_job, &[], String::new(), vec![])
         .unwrap();
     let room_ctx: Value =
         serde_json::from_str(room_prepared.payload["prompt"].as_str().unwrap()).unwrap();
     assert!(
-        room_ctx["updates"]
-            .to_string()
-            .contains("peer update stays ahead of group_memory"),
-        "optional Peer update must not be crowded out by large group_memory"
+        room_ctx["updates"].to_string().contains(&peer_update),
+        "optional Peer update must not be crowded out by fine-grained group_memory"
     );
     let group_len = room_ctx
         .get("group_memory")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     assert!(
-        group_len < 5,
-        "tight room context window must cap huge group_memory after preserving optional updates"
+        (1..60).contains(&group_len),
+        "tight room context window should partially pack group_memory after optional updates (got {group_len})"
     );
 }
 
