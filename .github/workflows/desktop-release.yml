@@ -323,6 +323,17 @@ jobs:
           set -euo pipefail
           cargo build --locked --release -p agistack-host --target "$TARGET"
 
+      - name: Verify Windows ConPTY terminal and vault ACL semantics
+        if: matrix.platform == 'win32'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          AGISTACK_IPC_SECRET: harmless-conpty-scrub-sentinel
+        run: |
+          set -euo pipefail
+          cargo test --locked -p agistack-harness --target "$TARGET" terminal -- --nocapture
+          cargo test --locked -p agistack-vault-auth --target "$TARGET" private_file_permissions -- --nocapture
+
       - name: Compile agistack-host for Windows (reproducible link)
         if: matrix.platform == 'win32'
         shell: bash
