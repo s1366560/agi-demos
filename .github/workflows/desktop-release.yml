@@ -332,7 +332,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p agistack-harness --target "$TARGET" terminal -- --nocapture
-          cargo test --locked -p agistack-vault-auth --target "$TARGET" private_file_permissions -- --nocapture
+          cargo test --locked -p agistack-vault-auth --target "$TARGET" -- --nocapture
 
       - name: Compile agistack-host for Windows (reproducible link)
         if: matrix.platform == 'win32'

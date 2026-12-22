@@ -62,7 +62,7 @@ mod windows_acl {
     use std::{mem::zeroed, ptr::addr_of};
 
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, GENERIC_ALL, HANDLE},
+        Foundation::{CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, HANDLE},
         Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT},
         Security::{
             AddAccessAllowedAceEx, GetLengthSid, GetTokenInformation, InitializeAcl, TokenUser,
@@ -70,6 +70,7 @@ mod windows_acl {
             DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
             PSID, TOKEN_QUERY, TOKEN_USER,
         },
+        Storage::FileSystem::FILE_ALL_ACCESS,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
 
@@ -101,9 +102,14 @@ mod windows_acl {
             if unsafe { InitializeAcl(acl, acl_byte_len as u32, ACL_REVISION) } == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // Use file-specific `FILE_ALL_ACCESS` (0x001F01FF) rather than generic
+            // `GENERIC_ALL` so NTFS persists one canonical ACE on both files and
+            // inheritable directories without remapping generic bits or splitting
+            // directory entries into an extra inherit-only ACE.
             // SAFETY: `acl` was initialized above and has enough capacity for one access ACE
             // containing the validated current-user SID.
-            if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, ace_flags, GENERIC_ALL, sid) } == 0
+            if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, ace_flags, FILE_ALL_ACCESS, sid) }
+                == 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -263,6 +269,11 @@ mod windows_acl {
             == 0
             || control & SE_DACL_PROTECTED == 0
         {
+            eprintln!(
+                "windows_acl_contains_only_current_user missing SE_DACL_PROTECTED for {}: control=0x{:04x}",
+                path.display(),
+                control
+            );
             return Ok(false);
         }
         let mut present = 0;
@@ -290,6 +301,11 @@ mod windows_acl {
         } == 0
             || size_information.AceCount != 1
         {
+            eprintln!(
+                "windows_acl_contains_only_current_user unexpected ACE count for {}: ace_count={}",
+                path.display(),
+                size_information.AceCount
+            );
             return Ok(false);
         }
         let mut ace = null_mut();
@@ -309,7 +325,15 @@ mod windows_acl {
         } else {
             0
         };
-        if allowed_ace.Mask != GENERIC_ALL || allowed_ace.Header.AceFlags != expected_flags {
+        if allowed_ace.Mask != FILE_ALL_ACCESS || allowed_ace.Header.AceFlags != expected_flags {
+            eprintln!(
+                "windows_acl_contains_only_current_user mismatch for {}: mask=0x{:08x} (expected 0x{:08x}), flags=0x{:02x} (expected 0x{:02x})",
+                path.display(),
+                allowed_ace.Mask,
+                FILE_ALL_ACCESS,
+                allowed_ace.Header.AceFlags,
+                expected_flags
+            );
             return Ok(false);
         }
         let ace_sid = addr_of!(allowed_ace.SidStart).cast_mut().cast::<c_void>();
