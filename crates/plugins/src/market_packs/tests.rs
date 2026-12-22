@@ -370,6 +370,12 @@ async fn seed_updates(fixture: &Fixture, ids: &[String], payload: &[u8]) {
         assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
         m.version = "1.1.0".into();
         m.permissions.required.push("storage:kv:self".into());
+        m.schema_version = "2.1".into();
+        m.ui = serde_json::from_value(json!({
+            "isolation":"sandbox","notifications":{"types":["notice"]}
+        }))
+        .unwrap();
+        m.permissions.optional.push("ui:notify".into());
         let archive = fs::read(fixture.write_with_payload(&m, payload)).unwrap();
         packages.push(json!({
             "id":id, "name":id, "versions":[{
@@ -404,12 +410,12 @@ async fn seed_updates(fixture: &Fixture, ids: &[String], payload: &[u8]) {
 }
 
 #[tokio::test]
-async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grants() {
+async fn one_confirmation_applies_two_signed_updates_with_distinct_notification_grants() {
     let fixture = Fixture::new();
     let pm = &fixture.manager;
     let ids = ["demo.one", "demo.two"].map(str::to_owned).to_vec();
     seed_updates(&fixture, &ids, &[]).await;
-    let reviews = pm.preview_updates(ids).await.unwrap();
+    let mut reviews = pm.preview_updates(ids.clone()).await.unwrap();
     assert_eq!(reviews.len(), 2);
     assert!(reviews
         .iter()
@@ -419,6 +425,10 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
     let before = pm.tasks().list().len();
     assert!(pm.enqueue_confirmed_updates(altered).await.is_err());
     assert_eq!(pm.tasks().list().len(), before);
+    for row in &mut reviews {
+        assert_eq!(row.notification_granted, Some(false));
+        row.allow_notifications = Some(row.plugin_id == ids[0]);
+    }
     let tasks = pm.enqueue_confirmed_updates(reviews).await.unwrap();
     assert_eq!(tasks.len(), 2);
     for task in tasks {
@@ -427,6 +437,8 @@ async fn one_confirmation_applies_two_signed_updates_without_reusing_stale_grant
         assert_eq!(pm.manifest_for(&task.plugin_id).unwrap().version, "1.1.0");
     }
     assert!(pm.check_updates(false).await.is_empty());
+    assert!(pm.notifications_granted(&ids[0]));
+    assert!(!pm.notifications_granted(&ids[1]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -479,4 +491,50 @@ async fn signed_batch_preflight_keeps_task_reads_live_on_one_worker() {
         peak < Duration::from_secs(1),
         "queue read stalled for {peak:?}"
     );
+}
+
+#[tokio::test]
+async fn signed_install_plan_only_grants_selected_notification_permissions() {
+    let f = Fixture::new();
+    let ids = ["demo.one", "demo.two"].map(str::to_string);
+    for id in &ids {
+        let mut m = PluginManifestV2::new(id, id, "1.0.0", PluginRuntimeKind::Declarative);
+        m.schema_version = "2.1".into();
+        m.permissions.optional.push("ui:notify".into());
+        m.ui = serde_json::from_value(json!({
+            "isolation":"sandbox","notifications":{"types":["notice"]}
+        }))
+        .unwrap();
+        f.write(&m);
+    }
+    let pm = &f.manager;
+    let plan = pm.resolve_install_plan(&ids).await;
+    assert_eq!(plan.to_install_count, 2);
+    assert!(plan
+        .steps
+        .iter()
+        .all(|step| step.permissions_optional == ["ui:notify"]));
+    for invalid in [vec![ids[0].clone(), ids[0].clone()], vec!["absent".into()]] {
+        assert!(pm
+            .enqueue_batch_install_with_notifications(
+                &ids,
+                false,
+                false,
+                &plan.plan_sha256,
+                &invalid
+            )
+            .await
+            .is_err());
+        assert!(pm.tasks.list().is_empty());
+    }
+    let result = pm
+        .enqueue_batch_install_with_notifications(&ids, false, false, &plan.plan_sha256, &ids[..1])
+        .await
+        .unwrap();
+    for job in result.enqueued_tasks {
+        let done = pm.tasks.wait_for(&job.id, 15000).await.unwrap();
+        assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+    }
+    assert!(pm.notifications_granted(&ids[0]));
+    assert!(!pm.notifications_granted(&ids[1]));
 }

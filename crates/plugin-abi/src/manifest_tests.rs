@@ -403,3 +403,61 @@ fn parallel_is_opt_in_and_requires_schema_21() {
     wire["runtime"]["parallel"] = json!("true");
     assert!(serde_json::from_value::<PluginManifestV2>(wire).is_err());
 }
+
+#[test]
+fn notification_policy_requires_an_optional_capability_and_read_only_pending_source() {
+    let spec = json!({
+        "schema_version":"2.1", "id":"test.ui", "name":"Test", "version":"1.0.0",
+        "runtime":{"kind":"declarative"}, "permissions":{"optional":["ui:notify"]},
+        "ui":{"isolation":"sandbox", "notifications":{
+            "types":["notice","action_required"], "actions":["open_record"],
+            "reasons":["unconfirmed"], "pending_source":"/operations/pending-notices"
+        }},
+        "routes":[{"method":"GET","path":"/operations/{id}","permission":"test.ui:read"}]
+    });
+    let validate = |v| {
+        serde_json::from_value::<PluginManifestV2>(v)
+            .map_err(|e| e.to_string())
+            .and_then(|manifest| manifest.validate())
+    };
+    validate(spec.clone()).unwrap();
+    for (pointer, value) in [
+        ("/schema_version", json!("2.0")),
+        ("/permissions", json!({"required":["ui:notify"]})),
+        ("/permissions/optional", json!(["ui:*"])),
+        ("/permissions/optional", json!(["ui:notify", "ui:notify"])),
+        ("/ui/isolation", json!("shared")),
+        ("/ui/notifications/types", json!(["notice"])),
+        ("/ui/notifications", json!([["notice"]])),
+        ("/ui/notifications/pending_source", Value::Null),
+        ("/ui/notifications/types", json!(["urgent"])),
+        ("/ui/notifications/actions", json!(["execute"])),
+        ("/ui/notifications/reasons", json!([])),
+        ("/ui/notifications/pending_source", json!("/other/pending")),
+        ("/ui/notifications/pending_source", json!("/operations/..")),
+        ("/ui/notifications/pending_source", json!("/operations/%2f")),
+        (
+            "/ui/notifications/pending_source",
+            json!("/operations/test?x=1"),
+        ),
+        ("/routes/0/method", json!("POST")),
+        ("/routes/0/permission", json!("test.ui:write")),
+        (
+            "/routes/0",
+            json!({"method":"GET","path":"/operations/{id}", "auth":"public"}),
+        ),
+        (
+            "/ui/notifications",
+            json!({"types":["notice"],"placement":"top"}),
+        ),
+    ] {
+        let mut invalid = spec.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value.clone();
+        assert!(validate(invalid).is_err(), "{pointer} = {value}");
+    }
+    let mut undeclared = spec;
+    undeclared["ui"] = json!({});
+    assert!(validate(undeclared.clone()).is_err());
+    undeclared["permissions"] = json!({});
+    validate(undeclared).unwrap();
+}

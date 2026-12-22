@@ -88,7 +88,31 @@ impl From<UiAssemblySettingsSection> for UiAssemblySettingsSectionDto {
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
+pub struct UiNotificationPolicyDto {
+    pub granted: bool,
+    pub types: Vec<String>,
+    pub actions: Vec<String>,
+    pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct UiAssemblyDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sandbox_plugins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        type = "Record<string, import('./UiNotificationPolicyDto').UiNotificationPolicyDto>"
+    )]
+    pub notification_policies: Option<std::collections::BTreeMap<String, UiNotificationPolicyDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub parallel_plugins: Option<Vec<String>>,
@@ -111,6 +135,24 @@ pub struct UiAssemblyDto {
 impl From<UiAssemblySnapshot> for UiAssemblyDto {
     fn from(s: UiAssemblySnapshot) -> Self {
         Self {
+            sandbox_plugins: Some(s.sandbox_plugins),
+            notification_policies: Some(
+                s.notification_policies
+                    .into_iter()
+                    .map(|(id, (granted, spec))| {
+                        (
+                            id,
+                            UiNotificationPolicyDto {
+                                granted,
+                                types: spec.types,
+                                actions: spec.actions,
+                                reasons: spec.reasons,
+                                pending_source: spec.pending_source,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
             host_access: None,
             parallel_plugins: None,
             session_plugins: None,

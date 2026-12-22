@@ -1,3 +1,4 @@
+import { chat, sessionList } from './lib/plugin_frames.mjs';
 // Real signed plugins, navigation, journals and HTTP. Only the five UI lease
 // failures and the interrupted event sequence in an isolated profile are injected.
 import assert from 'node:assert/strict';
@@ -12,6 +13,7 @@ import { startMockLlm } from './lib/mock_llm.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 import { exerciseModules } from './lib/module_feedback.mjs';
 import { exercisePlugins } from './lib/notification_failures.mjs';
+import { sampleNotices } from './lib/notice_timings.mjs';
 import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -22,8 +24,8 @@ const A = 'session-a',
   B = 'session-b',
   C = 'session-c';
 const partial = 'Checks finished. The report is still being written.';
-const bell = (page) => page.locator('.chat-topbar .host-bell:visible');
-const input = (page) => page.locator('.composer-textarea');
+const bell = (page) => page.locator('[data-chat-slot="header"] .host-bell:visible');
+const input = (page) => chat(page).locator('.composer-textarea');
 
 function injectInterruptedTurn(dataDir) {
   // The mock returned text and a terminal receipt. Replace the final event in
@@ -75,11 +77,11 @@ function injectInterruptedTurn(dataDir) {
 }
 
 async function select(page, id) {
-  await page
+  await sessionList(page)
     .getByTestId('session-item-' + id)
     .locator('.session-item-hit, .ws-session-main')
     .click();
-  await page.locator('.session-title-chip[data-session-id="' + id + '"]').waitFor();
+  await chat(page).locator('.session-title-chip[data-session-id="' + id + '"]').waitFor();
   await input(page).waitFor();
 }
 
@@ -138,14 +140,15 @@ async function fixture(t, native, modules = false) {
         ? [
             'llm-router',
             'agent-runtime',
-            ...(native ? ['dev-workspace', 'rightbar'] : []),
+            ...(native ? ['dev-workspace', 'rightbar', 'deliverables'] : []),
             'bot',
             'orchestration',
             'workflows',
             'subagent-team',
           ]
-        : ['llm-router', 'agent-runtime', 'plan-todo', 'memory-graph', 'cua', 'subagent-team', 'bot'],
+        : ['llm-router', 'agent-runtime', 'plan-todo', 'mcp', 'skills-rules', 'subagent-team', 'bot'],
       auth,
+      {notifications: modules ? ['bot','dev-workspace','deliverables','orchestration','workflows','subagent-team'] : []},
     );
     if (!native) await allowLoopbackNetworkPolicy(host, auth);
     await host.configureMockLlm(mock, { auth });
@@ -165,7 +168,8 @@ async function fixture(t, native, modules = false) {
   }
   const baseline = mock.requests.length;
   assert.ok(baseline > 0);
-  const run = async (fn) => {
+  const run = async (fn, observe) => {
+    const started = Date.now();
     const server = native ? null : await start();
     const browser = native
       ? null
@@ -180,8 +184,9 @@ async function fixture(t, native, modules = false) {
     page.setDefaultTimeout(25000);
     try {
       if (dir) await mkdir(dir, { recursive: true });
+      if (!native) await page.goto(server.url);
+      const startup = observe?.(page, started);
       if (native) await input(page).waitFor();
-      else await page.goto(server.url);
       const open = async () => {
         if (!native) {
           await page.getByTestId('host-login-email').fill(email);
@@ -190,9 +195,7 @@ async function fixture(t, native, modules = false) {
         }
         await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
         await select(page, B);
-        await page.waitForFunction(
-          () => getComputedStyle(document.querySelector('.chat-topbar')).display === 'flex',
-        );
+        assert.equal(await chat(page).locator('.chat-topbar').evaluate(node=>getComputedStyle(node).display),'flex');
       };
       await open();
       if (fn === exercisePlugins || modules)
@@ -208,6 +211,7 @@ async function fixture(t, native, modules = false) {
         },
         dir,
         native,
+        await startup,
       );
     } catch (err) {
       if (dir && !page.isClosed() && !(await page.getByTestId('host-login-password').isVisible()))
@@ -269,15 +273,16 @@ async function review(page, _reload, dir) {
     .first()
     .click();
   await older;
-  const rows = page.locator('.tool-review fieldset');
+  const rows = chat(page).locator('.tool-review fieldset');
   await rows.nth(2).waitFor();
   assert.equal(await rows.locator('legend').count(), 3);
-  assert.equal(await page.locator('.turn-result').count(), 1);
-  assert.equal(await page.getByText(partial, { exact: false }).count(), 1);
-  assert.equal(await page.getByText(/Model settings|模型设置/).count(), 0);
-  assert.equal(await page.locator('.tool-review fieldset[data-selected=true]').count(), 1);
+  assert.equal(await chat(page).locator('.turn-result').count(), 1);
+  assert.equal(await chat(page).getByText(partial, { exact: false }).count(), 1);
+  assert.equal(await chat(page).getByText(/Model settings|模型设置/).count(), 0);
+  assert.equal(await chat(page).locator('.tool-review fieldset[data-selected=true]').count(), 1);
   // The original execution record must be focused for keyboard inspection.
-  await page.waitForFunction(() => {
+  const documentFrame = await (await page.locator('iframe[data-channel="agent"]').elementHandle()).contentFrame();
+  await documentFrame.waitForFunction(() => {
     const target = document.querySelector('[data-review-target] .disclosure-header');
     const rect = target?.getBoundingClientRect();
     return target === document.activeElement && rect.top >= 0 && rect.bottom <= innerHeight;
@@ -285,7 +290,7 @@ async function review(page, _reload, dir) {
   await bell(page).locator('.host-bell-dot').waitFor({ state: 'detached' });
   for (const width of [768, 767, 1280]) {
     await page.setViewportSize({ width, height: 920 });
-    await page.waitForFunction(() => {
+    await documentFrame.waitForFunction(() => {
       const row = document.querySelector('.turn-result');
       return row && row.scrollWidth <= row.clientWidth && document.body.scrollWidth <= innerWidth;
     });
@@ -308,9 +313,11 @@ async function review(page, _reload, dir) {
   await global.locator('.host-bell-dot').waitFor();
   await global.click();
   await actions.first().waitFor();
+  // The source is re-read after each business receipt, never dismissed optimistically.
+  await actions.nth(1).waitFor({state:'detached'});
   assert.equal(await actions.count(), 1);
   await actions.click();
-  await page.locator('.tool-review fieldset[data-selected=true]').waitFor();
+  await chat(page).locator('.tool-review fieldset[data-selected=true]').waitFor();
   await bell(page).locator('.host-bell-dot').waitFor({ state: 'detached' });
   await select(page, B);
   await bell(page).click();
@@ -325,7 +332,7 @@ async function resume(page) {
   assert.equal(await action.count(), 1);
   assert.equal(await page.locator('.host-notifications section').last().locator('article').count(), 0);
   await action.click();
-  const selected = page.locator('.tool-review fieldset[data-selected=true]');
+  const selected = chat(page).locator('.tool-review fieldset[data-selected=true]');
   await selected.waitFor();
   assert.match(await selected.locator('legend').innerText(), /3/);
   await selected.getByRole('button', { name: /Stop tracking|停止跟进/ }).click();
@@ -343,25 +350,25 @@ for (const native of [false, true])
       await run(exercisePlugins);
       interrupt();
       await run(review);
+      if (process.env.AGISTACK_NOTICE_SAMPLES)
+        await sampleNotices(t, run, page => select(page, B), Number(process.env.AGISTACK_NOTICE_SAMPLES));
       await run(resume);
       await run(async (page, reload) => {
-        // A scan from the old document can finish during reload. Only read a
-        // response whose request started after the new main frame committed.
-        const scan = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(async () => {
-          const requests = new WeakSet();
-          const track = (request) => {
-            if (request.url().includes('/operations/pending?view=tool-reviews')) requests.add(request);
+        // Observe the response consumed by the new document. Electron can
+        // evict network response bodies while the previous frame is unloading.
+        await page.addInitScript(() => {
+          const request = window.fetch;
+          window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (response.ok && response.url.includes('/operations/pending-notices')) {
+              window.reviewScan ??= response.clone().json().then(data => data.items);
+            }
+            return response;
           };
-          page.on('request', track);
-          try {
-            const response = await page.waitForResponse((r) => requests.has(r.request()) && r.ok());
-            return await response.json();
-          } finally {
-            page.off('request', track);
-          }
         });
-        const [checked] = await Promise.all([scan, reload()]);
-        assert.deepEqual(checked.items, []);
+        await reload();
+        await page.waitForFunction(() => Boolean(window.reviewScan));
+        assert.deepEqual(await page.evaluate(() => window.reviewScan), []);
         await bell(page).waitFor();
         assert.equal(await bell(page).locator('.host-bell-dot').count(), 0);
       });

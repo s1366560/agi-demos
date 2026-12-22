@@ -75,3 +75,13 @@ it('translates installed plugin controls without losing a pending permission gra
   await act(async () => { fireEvent.click(screen.getByText('保存权限')); });
   expect(save).toHaveBeenCalledWith(plugin.id, [grant], 9);
 });
+
+it('includes optional notification grants in the installed permission count', () => {
+  render(<PluginInstalledTab
+    plugins={[{ ...plugin, permissions_required: ['ui:view'], permissions_optional: ['ui:notify'],
+      permissions_granted: ['ui:view', 'ui:notify'] }]}
+    access={{ can_manage_grants: true }}
+    onToggle={vi.fn()} onUpdatePermissions={vi.fn()} onUpdate={vi.fn()} onUninstall={vi.fn()} />);
+  fireEvent.click(screen.getByText('Metrics'));
+  expect(screen.getByText('2/2')).toBeVisible();
+});

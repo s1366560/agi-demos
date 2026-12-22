@@ -1,13 +1,16 @@
 import type { SessionUiSlotSpec as SessionUiSlotPayload } from '@/generated/SessionUiSlotSpec';
 import type { SessionPluginView as ProposedSessionPlugin } from '@/generated/SessionPluginView';
 import type { PluginRecommendation } from '@/generated/PluginRecommendation';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createStore, useStore, type StoreApi } from 'zustand';
 
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import type { SlotRegistry } from '@/slots/SlotRegistry';
 import type { NotificationStore } from './notifications/store';
-import { localeRuntime } from '@/i18n/localeRuntime';
+import { usePluginTasks } from './notifications/pluginTasks';
+import { useRecommendationGrant } from './notifications/recommendationGrant';
+import { localeRuntime, useI18n } from '@/i18n/localeRuntime';
 
 export const SESSION_DYNAMIC_PLUGIN_TOPICS = [
   'host.session_plugin.proposed',
@@ -19,6 +22,67 @@ export const SESSION_DYNAMIC_PLUGIN_TOPICS = [
 
 type Registration = { sessionId: string | null; dispose: () => void };
 type MountedRegistration = Registration & { rev: string; slot: string; entryId: string };
+type RecommendationRegistration = Registration & { pending: StoreApi<boolean> };
+
+// Only the mounted composer is inside PanelFeedback. The registration outlives
+// it when switching conversations, so keep its submission lock on the entry.
+function RecommendationActions({ rec, pending, permission, current, dismiss, refresh, reportUnconfirmed }: {
+  rec: PluginRecommendation;
+  pending: StoreApi<boolean>;
+  permission: StoreApi<boolean>;
+  current: () => boolean;
+  dismiss: () => void;
+  refresh: () => Promise<void>;
+  reportUnconfirmed: () => void;
+}) {
+  const tasks = usePluginTasks();
+  const { t } = useI18n();
+  const busy = useStore(pending);
+  const grant = useRecommendationGrant(rec, permission, current, busy);
+  const confirm = async () => {
+    if (pending.getState() || !current() || grant.checking) return;
+    pending.setState(true);
+    try {
+      if (rec.action === 'install') {
+        if (!rec.source?.trim()) return;
+        const task = await hostApiClient.installPlugin({
+          spec: rec.source, allow_incompatible: false, accept_risk: false, risk_reason: null,
+          ...grant.choice(),
+        });
+        // The host owns an accepted task even if its original card is gone.
+        tasks?.submitted([task]);
+      } else if (rec.action === 'enable') {
+        const result = await hostApiClient.togglePlugin(rec.plugin_id, { enabled: true });
+        tasks?.toggled(result);
+      }
+    } catch {
+      if (rec.action === 'install' && tasks) tasks.reportSubmissionFailure();
+      else if (current()) reportUnconfirmed();
+      // A lost response does not establish that the write failed. Leave only
+      // the verification action, never a second submit for the same request.
+      dismiss();
+      return;
+    } finally {
+      pending.setState(false);
+    }
+    if (!current()) return;
+    dismiss();
+    await refresh();
+  };
+  return (
+    <div className="approval-card-actions">
+      {grant.control}
+      <button type="button" className="btn primary sm" disabled={busy || grant.checking}
+        data-testid="plugin-recommend-confirm-btn" onClick={() => void confirm()}>
+        {t(rec.action === 'install' ? 'plugin.action.install' : 'plugin.enable')}
+      </button>
+      <button type="button" className="btn ghost sm" disabled={busy}
+        data-testid="plugin-recommend-dismiss-btn" onClick={dismiss}>
+        {t('common.dismiss')}
+      </button>
+    </div>
+  );
+}
 
 // Bare fragments have no color scheme, so Chromium paints an opaque white
 // canvas in dark workspaces. Complete documents control their own appearance.
@@ -42,7 +106,12 @@ export function useSessionDynamicPlugins(
   managedExternally = false,
   restoreTenantId?: string,
   notices?: NotificationStore,
+  canReviewNotifications = false,
 ): (frame: EventStreamFrameDto) => void {
+  // Permission changes must reach an existing action card without disposing
+  // unrelated approvals or losing its submission lock.
+  const [permission] = useState(() => createStore<boolean>(() => canReviewNotifications));
+  useLayoutEffect(() => permission.setState(canReviewNotifications), [permission, canReviewNotifications]);
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const frameHandlerRef = useRef<((frame: EventStreamFrameDto) => void) | null>(null);
@@ -56,7 +125,37 @@ export function useSessionDynamicPlugins(
 
     const approvalDisposers = new Map<string, Registration>();
     const mountedDisposers = new Map<string, MountedRegistration>();
-    const recDisposers = new Map<string, Registration>();
+    const recDisposers = new Map<string, RecommendationRegistration>();
+    const lifetime = new AbortController();
+    const publication = notices?.connect('', lifetime.signal);
+    // A read-restricted account cannot follow a link to the task queue.
+    const reportUnconfirmed = () => {
+      const title = localeRuntime.translate('notice.checkChange');
+      if (!publication) return onNotify(title);
+      publication.publishNotice({
+        id: 'recommendation', title, context: localeRuntime.translate('notice.plugin'),
+        action: {
+          label: localeRuntime.translate('notice.checked'),
+          run: () => publication.withdrawNotice('recommendation', 'resolved'),
+        },
+      });
+    };
+    // A failed read after a successful write may only retry the read.
+    const refresh = async () => {
+      if (lifetime.signal.aborted) return;
+      try {
+        await onAssemblyChanged();
+        publication?.withdrawNotice('refresh', 'resolved');
+      } catch {
+        if (lifetime.signal.aborted) return;
+        const title = localeRuntime.translate('notice.refresh');
+        if (!publication) onNotify(title);
+        else publication.publishNotice({
+          id: 'refresh', title,
+          action: { label: localeRuntime.translate('auth.retry'), run: refresh },
+        });
+      }
+    };
 
     const disposeSessionEntries = (sessionId?: string) => {
       for (const entries of [approvalDisposers, mountedDisposers, recDisposers]) {
@@ -199,8 +298,16 @@ export function useSessionDynamicPlugins(
         } else if (topic === 'host.plugin.recommended') {
           const rec = payload as unknown as PluginRecommendation;
           if (!rec.recommendation_id || !rec.plugin_id || !['install', 'enable'].includes(rec.action)
-            || (rec.action === 'install' && !rec.source)) return;
-          recDisposers.get(rec.recommendation_id)?.dispose();
+            || (rec.action === 'install' && (typeof rec.source !== 'string' || !rec.source.trim()))) return;
+          const previous = recDisposers.get(rec.recommendation_id);
+          const pending = previous?.pending ?? createStore<boolean>(() => false);
+          previous?.dispose();
+          const current = () => recDisposers.get(rec.recommendation_id)?.dispose === dispose;
+          const dismiss = () => {
+            if (!current()) return;
+            recDisposers.delete(rec.recommendation_id);
+            dispose();
+          };
           const dispose = slotRegistry.register('conversation.composer', {
             id: `plugin-recommendation:${rec.recommendation_id}`,
             pluginId: 'host',
@@ -220,51 +327,15 @@ export function useSessionDynamicPlugins(
                       <span>{rec.plugin_id}</span>
                     </div>
                     <p className="approval-card-body">{rec.reason}</p>
-                    <div className="approval-card-actions">
-                      <button
-                        type="button"
-                        className="btn primary sm"
-                        data-testid="plugin-recommend-confirm-btn"
-                        onClick={() => {
-                          const run =
-                            rec.action === 'install' && rec.source
-                              ? hostApiClient.installPlugin({
-                                  spec: rec.source,
-                                  allow_incompatible: false,
-                                  accept_risk: false,
-                                  risk_reason: null,
-                                })
-                              : hostApiClient.togglePlugin(rec.plugin_id, { enabled: true });
-                          void run
-                            .then(() => {
-                              recDisposers.get(rec.recommendation_id)?.dispose();
-                              recDisposers.delete(rec.recommendation_id);
-                              return onAssemblyChanged();
-                            })
-                            .catch(() => onNotify(localeRuntime.translate('notice.failed')));
-                        }}
-                      >
-                        {rec.action === 'install' ? 'Install' : 'Enable'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        data-testid="plugin-recommend-dismiss-btn"
-                        onClick={() => {
-                          recDisposers.get(rec.recommendation_id)?.dispose();
-                          recDisposers.delete(rec.recommendation_id);
-                        }}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
+                    <RecommendationActions rec={rec} pending={pending} current={current} permission={permission}
+                      dismiss={dismiss} refresh={refresh} reportUnconfirmed={reportUnconfirmed} />
                   </div>
                   {next ? next(props) : children}
                 </>
               );
             },
           });
-          recDisposers.set(rec.recommendation_id, { sessionId: rec.session_id, dispose });
+          recDisposers.set(rec.recommendation_id, { sessionId: rec.session_id, dispose, pending });
         }
     };
 
@@ -328,6 +399,7 @@ export function useSessionDynamicPlugins(
       : subscribeHostEvents(SESSION_DYNAMIC_PLUGIN_TOPICS, handleFrame);
 
     return () => {
+      lifetime.abort();
       frameHandlerRef.current = null;
       restoreRef.current = null;
       restoring = undefined;
@@ -335,7 +407,7 @@ export function useSessionDynamicPlugins(
       unsubEvents?.();
       disposeSessionEntries();
     };
-  }, [enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry, notices]);
+  }, [enabled, managedExternally, onAssemblyChanged, onNotify, slotRegistry, notices, permission]);
 
   useEffect(() => {
     if (enabled && activeSessionId && restoreTenantId) {

@@ -1,5 +1,4 @@
-// Source fixtures for isolated component tests. Production obtains these
-// namespaces from loadClientEntry after checking the active boot graph.
+// Only component tests import plugin namespaces. Production renders opaque frames.
 import type { ComponentProps, ReactNode } from 'react';
 import * as agent from '@agistack/agent-runtime-ui';
 import * as bot from '@agistack/bot-ui';
@@ -11,8 +10,8 @@ import * as deliverables from '@agistack/deliverables-ui';
 import * as workflows from '@agistack/workflows-ui';
 import * as skills from '@agistack/skills-rules-ui';
 import { PackageBindings } from '@/plugins/packages/composition';
-import { AgentBindings as AgentPorts } from '@/plugins/packages/AgentProvider';
-import { WorkspaceBindings as WorkspacePorts } from '@/plugins/packages/WorkspaceProvider';
+import { AgentBindings as AgentPorts } from '@/integration/AgentFixtures';
+import { WorkspaceBindings as WorkspacePorts } from '@/integration/WorkspaceFixtures';
 import { createPluginUiSdk as createSdk } from '@/host/PluginUiSdk';
 
 export const packages = {

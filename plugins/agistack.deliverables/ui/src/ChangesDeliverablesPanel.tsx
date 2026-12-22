@@ -6,6 +6,7 @@ import { Button, ConfirmDialog, MarkdownBody, Panel } from '@agistack/ui-primiti
 import type { WorkspaceChangeDto } from '@agistack/dev-workspace-contracts/generated/WorkspaceChangeDto';
 import { lookupDeliverablesMessage } from './locale';
 import type { DeliverablesMessageKey } from './locale';
+import { copyPath } from './copyPath';
 import { useChanges, changeKey as fileKey, diffLineClass } from './useChanges';
 
 function statusPillClass(status: string): string {
@@ -75,7 +76,7 @@ export function ChangesDeliverablesPanel({ sdk }: { sdk: PluginUiSdk }): React.J
   const handleCopyPath = async (path: string): Promise<void> => {
     setStatusMsg(null);
     try {
-      await navigator.clipboard.writeText(path);
+      await copyPath(path);
       setClipboard('copied');
     } catch {
       setClipboard('copy');

@@ -1,4 +1,5 @@
 // Explicit live acceptance. Both clients use the public market on first launch.
+import { chat } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -44,9 +45,9 @@ async function checkBootstrap(t, profile, dataDir, get, releases) {
 async function echo(t, page, get, errors) {
   const message = 'public-market-ui-round-trip';
   await page.getByTestId('nav-view-' + agent + ':chat').click();
-  await page.locator('.composer-textarea').fill(message);
-  await page.locator('.composer-send-btn').click();
-  const replies = page.getByTestId('agent-timeline').locator('[data-testid^="assistant-reply-"]');
+  await chat(page).locator('.composer-textarea').fill(message);
+  await chat(page).locator('.composer-send-btn').click();
+  const replies = chat(page).getByTestId('agent-timeline').locator('[data-testid^="assistant-reply-"]');
   await replies.filter({ hasText: 'Received: ' + message }).waitFor();
   assert.equal(await replies.count(), 1);
   assert.match(await replies.innerText(), /agistack local-dev model/);

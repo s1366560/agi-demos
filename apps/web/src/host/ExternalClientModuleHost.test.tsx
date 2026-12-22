@@ -28,7 +28,7 @@ const dummyHost: HostViewContext = {
 const VALID_REV = 'a'.repeat(64);
 function graph(id: string) {
   return Response.json({plugins: [{
-    plugin_id: id, rev: VALID_REV, config: {}, external_imports: [],
+    plugin_id: id, rev: VALID_REV, config: {}, sandbox:true, external_imports: [],
     entries: [`/api/v1/plugins/${id}/modules/${VALID_REV}/ui/panel.mjs`],
   }]});
 }
@@ -85,7 +85,7 @@ describe('ExternalClientModuleHost', () => {
     );
   });
 
-  it('fails closed on untrusted module URLs and exposes strictly React (never createPluginUiSdk) on window.__AGISTACK_HOST__', async () => {
+  it('fails closed on untrusted module URLs and installs no global plugin runtime', async () => {
     const sdk = createPluginUiSdk('ext.demo', {
       getPrincipal: () => null,
       navigate: vi.fn(),
@@ -130,14 +130,7 @@ describe('ExternalClientModuleHost', () => {
       expect(screen.getByTestId('loaded-ext-view')).toHaveTextContent('Loaded ext.demo');
     });
 
-    expect(window.__AGISTACK_HOST__).toBeDefined();
-    expect(Object.isFrozen(window.__AGISTACK_HOST__)).toBe(true);
-    expect(Object.keys(window.__AGISTACK_HOST__ as unknown as Record<string, unknown>)).toEqual([
-      'React',
-    ]);
-    expect(
-      'createPluginUiSdk' in (window.__AGISTACK_HOST__ as unknown as Record<string, unknown>),
-    ).toBe(false);
+    expect(window).not.toHaveProperty('__AGISTACK_HOST__');
   });
 
   it('exchanges JWT for a graph ticket and imports the authorized ESM URL with a relative chunk base', async () => {

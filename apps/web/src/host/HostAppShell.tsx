@@ -1,5 +1,9 @@
+import { IncompatibleUi } from './clientBootGraph';
+import { PausedPlugin } from './PausedPlugin';
 import { PluginSurface } from './PluginSurface';
 import { activePackageProviders, activePackageWidgets } from '@/plugins/packages';
+import { RetainedViews } from '@/plugins/packages/retainedViews';
+import { ScheduleSurfaces } from '@/plugins/packages/ScheduleSurfaces';
 import { PackageBindings, usePackageComposition } from '@/plugins/packages/composition';
 import { SessionPackage } from './SessionPackage';
 import { useAssemblyRecovery } from './useAssemblyRecovery';
@@ -10,16 +14,17 @@ import {
   WORKSPACE_STATUS_TOPICS,
   WorkspaceStatusBar,
 } from './WorkspaceStatusBar';
-import { PluginStatusBanners } from './PluginStatusBanners';
 import { RecoveryBanner, useIdentityPause } from './RecoveryBanner';
 import {
   BackgroundFailure, NotificationButton, NotificationCenter, StorageWarning, TransientFeedback, UnavailableView,
 } from './notifications/NotificationCenter';
+import { useNotificationPreferences } from './notifications/preferences';
+import { usePendingNotifications } from './notifications/pending';
 import { NotificationStore } from './notifications/store';
-import { BackgroundProviders } from '@/plugins/packages/BackgroundProviders';
 import { PanelFeedback } from './notifications/panels';
 import { useReconnect } from './notifications/useReconnect';
 import { useFeedback } from './notifications/useFeedback';
+import { useSkillsPage } from './frame/skillsPage';
 import { useHostPluginSdk } from './useHostPluginSdk';
 import { usePaletteActions } from './usePaletteActions';
 import { useViewCommands } from './useViewCommands';
@@ -37,7 +42,7 @@ import { OnboardingChecklist } from '@/components/OnboardingChecklist';
 import type { PluginNavigation } from '@/components/PluginsPanel';
 import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
 import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
-import { isStandalone, StandaloneView } from '@/host/StandaloneView';
+import { isStandalone, StandaloneSurfaces } from '@/host/StandaloneView';
 import {
   clampLeftWidth,
   computeLayoutColumns,
@@ -65,6 +70,7 @@ import { CLIENT_SLOTS_TOPICS, useClientSlotsBridge } from '@/host/useClientSlots
 import { SESSION_DYNAMIC_PLUGIN_TOPICS, useSessionDynamicPlugins } from '@/host/useSessionDynamicPlugins';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
+import { ChatSurface } from '@/plugins/packages/ChatSurface';
 import { SlotEntryBoundary, SlotHost, SlotSessionProvider, useSlotRegistry } from '@/slots/SlotRegistry';
 
 import { canOpen, categoryOf, inactiveSection, targetOf } from '@/host/settings/catalog';
@@ -116,6 +122,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [origin, setOrigin] = useState<HTMLElement | null>(null);
   const grants = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, principal?.role, principal?.permissions.slice().sort()]);
   const notices = useMemo(() => new NotificationStore(), [grants]);
+  const preferences = useNotificationPreferences(principal, health?.profile, assembly);
   const [notice, showNotice] = useFeedback(grants);
 
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -216,6 +223,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   }, [applyAssembly]);
 
   const paused = useIdentityPause(refreshAssembly);
+  useLayoutEffect(() => {
+    notices.configure(assembly, id => paused ? false : preferences.decision(id));
+  }, [notices, assembly, preferences, paused]);
+  usePendingNotifications(assembly, paused ? null : principal, notices, setActiveViewId);
   const previousGrants = useRef(grants);
   useLayoutEffect(() => {
     if (previousGrants.current === grants) return;
@@ -232,12 +243,13 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     permission => permission === '*' || permission === 'host:events:inspect',
   ) ?? false;
   useAssemblyRecovery(canInspectHostEvents, refreshAssembly);
-  const statusEvents = useWorkspaceStatusEvents(health?.profile ?? 'local');
+  const statusEvents = useWorkspaceStatusEvents(health?.profile ?? 'local', canInspectHostEvents ? notices : undefined, setActiveViewId);
   const handleStatusFrame = statusEvents.handleStatusFrame;
   const handleClientSlotsFrame = useClientSlotsBridge(canInspectHostEvents, activeScopeKey, slotRegistry, true);
   const handleSessionPluginFrame = useSessionDynamicPlugins(
     canInspectHostEvents, activeScopeKey, slotRegistry, showNotice, refreshAssembly, true,
     health?.profile === 'desktop' ? principal?.tenant_id : undefined, notices,
+    !paused && assembly.host_access?.can_manage_plugins && assembly.host_access.can_manage_grants,
   );
   // Live plugin hot-mount/toggle/uninstall + client_slots + session plugins + workspace status on 1 multiplexed SSE stream.
   useEffect(() => {
@@ -300,25 +312,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     }
   }, [activeProviders.length]);
 
-  const runtimes = useMemo(() => new Map(activeProviders.map(({ pluginId }) => {
-    const runtime: HostRuntimeBridgeApi = {
-      setConnectionStatus: setRuntimeConnected, onReconnect,
-      setRuntimeError: error => setRuntimeError(old => error ? pluginId : old === pluginId ? null : old),
-      setActiveScopeKey,
-      notify: showNotice,
-      navigate: id => { if (isViewActive()) setActiveViewId(id); },
-      isViewAvailable: id => composition.visible.some(plugin =>
-        assembly.views.some(view => view.plugin_id === plugin && view.full_view_id === id)),
-      isViewActive,
-      onMenuCommand: callback => register(pluginId, callback),
-    };
-    return [pluginId, runtime] as const;
-  })), [activeProviders, assembly.views, composition.visible, onReconnect, register, isViewActive, setActiveViewId, showNotice]);
-
   const autoCollapseLeft = viewportWidth < SIDEBAR_AUTO_COLLAPSE;
   const compact = needsPanelOverlay(viewportWidth, sidebarOpen && !autoCollapseLeft, leftWidth);
   const dock = useRightbar(assembly, composition.visible, health?.profile ?? 'local', principal, activeScopeKey, compact,
-    composition.bindings.messages);
+    composition.tabLabels);
   const { read, toggle: handleToggleRightbar, state: rightbarDock, available, toggleBottom } = dock;
   const handleOpenFile = useCallback((path: string, line?: number) => {
     const spec = fileResource(composition.sources.workspace, path, line, undefined, composition.sources.session);
@@ -376,7 +373,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       onOpenSettings: openSettings,
       onOpenCommandPalette: showPalette,
       onNavigateView: setActiveViewId,
-      onNotify: showNotice,
+      onNotify: () => {},
       onAssemblyChanged: refreshAssembly,
     }),
     [
@@ -397,11 +394,30 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
     refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages, notices);
-  const { bindings, embedded } = composition;
+  const runtimes = useMemo(() => new Map(activeProviders.map(({ pluginId }) => {
+    const runtime: HostRuntimeBridgeApi = {
+      setConnectionStatus: setRuntimeConnected, onReconnect,
+      setRuntimeError: error => setRuntimeError(old => error ? pluginId : old === pluginId ? null : old),
+      setActiveScopeKey,
+      notify: makeSdk(pluginId).ui.notify,
+      navigate: id => { if (isViewActive()) setActiveViewId(id); },
+      isViewAvailable: id => composition.visible.some(plugin =>
+        assembly.views.some(view => view.plugin_id === plugin && view.full_view_id === id)),
+      isViewActive,
+      onMenuCommand: callback => register(pluginId, callback),
+    };
+    return [pluginId, runtime] as const;
+  })), [activeProviders, assembly.views, composition.visible, onReconnect, register, isViewActive, setActiveViewId, makeSdk]);
+
+  const { bindings, embedded, retained } = composition;
   const ports = useMemo(() => ({ ...bindings, runtimes,
-    embedded: embedded ? { sdk: makeSdk(embedded), hostRuntime: runtimes.get(embedded)! } : undefined,
+    skillsSdk: bindings.pages?.has('agistack.skills-rules') ? makeSdk('agistack.skills-rules') : undefined,
+    workflowSdk: bindings.pages?.has('agistack.workflows') ? makeSdk('agistack.workflows') : undefined,
+    mcpSdk: bindings.pages?.has('agistack.mcp') ? makeSdk('agistack.mcp') : undefined,
+    embedded: embedded ? { sdk: makeSdk(embedded) } : undefined,
   }), [bindings, embedded, makeSdk, runtimes]);
 
+  useSkillsPage(ports.skillsSdk, openSettings);
   const activePluginView: UiAssemblyViewDto | undefined = useMemo(
     () => assembly.views.find((v) => v.full_view_id === activeViewId),
     [activeViewId, assembly.views],
@@ -508,7 +524,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     ],
   );
 
-  const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen';
+  const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen' &&
+    ((bindings.chat && activeViewId === 'agistack.agent-runtime:chat') || !activePluginView.view.entry);
 
   const rightIsFullscreen =
     rightbarDock.expanded && (rightbarDock.fullscreen || columns.rightAutoFullscreen);
@@ -540,6 +557,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const pending = unavailable(activePluginView?.plugin_id);
   const blockedOverlay = unavailable(overlay?.plugin_id);
   const retry = (item: typeof pending) => item?.loaded?.retry ?? (item?.denied ? refreshAssembly : undefined);
+  const pausedUi = (item: typeof pending) => item?.loaded?.error instanceof IncompatibleUi
+    ? <PausedPlugin id={item.id} assembly={assembly} open={() => selectPluginTab('installed')} /> : undefined;
   const owner = principal?.tenant_id && principal.user_id
     ? JSON.stringify([principal.tenant_id, principal.user_id, principal.project_id ?? 'default']) : '';
   const identity = paused && <RecoveryBanner />;
@@ -575,7 +594,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           onCollapse={() => setSidebarOpen(false)}
           onSelectView={setActiveViewId}
           onOpenSettings={() => openSettings('general')}
-          onNotify={showNotice}
           onDragLeft={handleDragLeft}
         />
       )}
@@ -608,10 +626,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
                 profile={health?.profile ?? 'local'}
                 runtimeConnected={runtimeConnected}
                 hasHealth={Boolean(health)}
-                unavailableCount={composition.unavailable.length}
                 executionTarget={statusEvents.executionTarget}
-                attentionItems={statusEvents.attentionItems}
-                onJumpToView={setActiveViewId}
               />
               <SlotHost name="header.actions" props={{}} />
               <NotificationButton />
@@ -641,14 +656,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         )}
 
         {!overlay && !settingsOpen && !rightIsFullscreen && identity}
-        {!overlay && !settingsOpen && !rightIsFullscreen && (
-          <PluginStatusBanners
-            unavailable={composition.unavailable}
-            refreshAssembly={refreshAssembly}
-          />
-        )}
-        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvasViews.length === 0}
-          active={activeViewId === 'host:plugins'} manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
         {showOnboarding && (
           <OnboardingChecklist
             hasProviderConfigured={providerConfigured}
@@ -662,20 +669,35 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
             }}
           />
         )}
-        {pending ? <UnavailableView retry={retry(pending)} /> : <HostCanvasRenderer
-          profile={health?.profile}
-          navigation={{ tab: pluginTab, select: selectPluginTab }}
-          onConfigure={configure}
-          activeViewId={activeViewId}
-          activePluginView={activePluginView}
-          assembly={assembly}
-          principal={principal}
-          hostContext={hostContext}
-          makeSdk={makeSdk}
-          onNavigateView={setActiveViewId}
-          onNotify={showNotice}
-          onRefreshAssembly={refreshAssembly}
-        />}
+        <FirstBootSetup
+          inspect={!!assembly.host_access?.can_inspect_plugins}
+          manage={!!assembly.host_access?.can_manage_plugins}
+          emptyCanvas={canvasViews.length === 0}
+          active={activeViewId === 'host:plugins' && (pluginTab === 'tasks' ||
+            (pluginTab === 'installed' && (!canvasViews.length || !assembly.host_access?.can_manage_plugins)))}
+          onOpen={selectPluginTab} onRefresh={refreshAssembly}
+        >
+          {bindings.chat && <ChatSurface key={makeSdk('agistack.agent-runtime').execution?.id}
+            chat={bindings.chat} session={activeScopeKey} sdk={makeSdk('agistack.agent-runtime')} host={hostContext}
+            active={activeViewId === 'agistack.agent-runtime:chat'} covered={!!overlay || settingsOpen}/>}
+          <RetainedViews views={retained} active={activeViewId} makeSdk={makeSdk} onReconnect={onReconnect} />
+          <ScheduleSurfaces views={composition.scheduleViews} active={activeViewId} makeSdk={makeSdk} onReconnect={onReconnect} />
+          {(bindings.chat && activeViewId === 'agistack.agent-runtime:chat') || retained.some(view=>view.view === activeViewId) || composition.scheduleViews.schedule?.view === activeViewId
+            ? null : pending ? pausedUi(pending) ?? <UnavailableView retry={retry(pending)} /> : <HostCanvasRenderer
+            profile={health?.profile}
+            navigation={{ tab: pluginTab, select: selectPluginTab }}
+            onConfigure={configure}
+            activeViewId={activeViewId}
+            activePluginView={activePluginView}
+            assembly={assembly}
+            principal={principal}
+            hostContext={hostContext}
+            makeSdk={makeSdk}
+            onNavigateView={setActiveViewId}
+            onNotify={showNotice}
+            onRefreshAssembly={refreshAssembly}
+          />}
+        </FirstBootSetup>
         <StorageWarning legacy />
         {!overlay && !settingsOpen && feedback}
         <div className="shell-bottom-track" style={{ height: rightIsFullscreen ? 0 : rightbarDock.bottomHeight }}>
@@ -683,7 +705,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         </div>
       </main>
       <div ref={dock.setRight} className={`rightbar-column-wrap${rightIsFullscreen ? ' fullscreen' : ''}`}
-        style={{ display: showRightColumn ? 'flex' : 'none' }} />
+        style={{ display: showRightColumn ? 'flex' : 'none' }}>
+        {rightIsFullscreen && <div className="host-panel-tools"><NotificationButton /></div>}
+      </div>
       <div ref={dock.setOverlay} className="shell-overlay-track" />
       {dock.controller}
       {paused && rightIsFullscreen && !overlay && !settingsOpen &&
@@ -698,9 +722,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const content = (
-    <BackgroundProviders makeSdk={makeSdk} runtimes={runtimes}>
+    <>
       {shellContent}
       <SettingsModal
+        notificationPreferences={preferences}
         identity={identity}
         feedback={paused ? undefined : notice}
         open={settingsOpen}
@@ -722,7 +747,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         onNotify={showNotice}
         onRefreshAssembly={refreshAssembly}
       />
-    </BackgroundProviders>
+    </>
   );
 
   return (
@@ -731,11 +756,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
       overlaySource={overlay?.plugin_id} closeOverlay={closeOverlay}
       session={activeScopeKey} localIssue={overlay ? blockedOverlay?.id : pending?.id}
       runtime={runtimeError && assembly.active_plugins.includes(runtimeError) ? runtimeError : null}
-      stale={stale} refresh={refreshAssembly} origin={origin} onOpen={setOrigin}>
+      openPlugins={() => selectPluginTab('installed')} stale={stale} refresh={refreshAssembly} origin={origin} onOpen={setOrigin}>
     <PanelFeedback store={notices} assembly={assembly} openSettings={openSettings} select={selectPluginTab}>
     <PackageBindings value={ports}><PluginSurface><SlotSessionProvider value={activeScopeKey}>
       {activeProviders.reduceRight<React.ReactNode>((acc, entry) => {
-        if (entry.pluginId === embedded) return acc;
         const session = composition.sessionEntries.find(row => row.id === entry.pluginId);
         if (session) return <SessionPackage key={entry.pluginId} item={session}
           makeSdk={makeSdk} session={activeScopeKey} runtime={runtimes.get(entry.pluginId)!}>{acc}</SessionPackage>;
@@ -753,24 +777,12 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           </SlotEntryBoundary>
         );
       }, content)}
-      {overlay && (
-        <StandaloneView
-          key={overlay.full_view_id + ':' + (composition.pages.get(overlay.plugin_id)?.lease_id
-            ?? composition.generations?.[overlay.plugin_id])}
-          identity={!settingsOpen && identity}
-          feedback={!settingsOpen && feedback}
-          blocked={blockedOverlay && <UnavailableView retry={retry(blockedOverlay)} close={closeOverlay} />}
-          activeViewId={overlay.full_view_id}
-          activePluginView={overlay}
-          assembly={assembly}
-          principal={principal}
-          hostContext={{ ...hostContext, onCloseView: closeOverlay }}
-          makeSdk={makeSdk}
-          onNavigateView={setActiveViewId}
-          onNotify={showNotice}
-          onRefreshAssembly={refreshAssembly}
-        />
-      )}
+      <StandaloneSurfaces overlay={overlay} retained={composition.standalone} settingsOpen={settingsOpen || !!origin}
+        identity={!settingsOpen && identity} feedback={!settingsOpen && feedback}
+        blocked={blockedOverlay && (pausedUi(blockedOverlay) ?? <UnavailableView retry={retry(blockedOverlay)} close={closeOverlay} />)}
+        assembly={assembly} principal={principal} hostContext={{ ...hostContext, onCloseView: closeOverlay }}
+        makeSdk={makeSdk} onNavigateView={setActiveViewId} onNotify={showNotice} onRefreshAssembly={refreshAssembly}
+      />
     </SlotSessionProvider></PluginSurface></PackageBindings>
     </PanelFeedback>
     </NotificationCenter>

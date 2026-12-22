@@ -14,12 +14,13 @@ export function useSessionNavigation(sdk: PluginUiSdk) {
     sessions: s.sessions, sessionSummaries: s.sessionSummaries, activeSessionId: s.activeSessionId,
   })));
   const snapshot = useMemo(() => structuredClone(source), [source]);
+  const sessionStatusById = useSessionStore(useShallow(s => s.sessionStatusById));
   const search = useCallback((q: string) => {
     const params = new URLSearchParams({ q, limit: '16' });
     return sdk.routes.fetch<SessionSearchHitDto[]>(`/sessions/search?${params}`);
   }, [sdk]);
   return {
-    ...snapshot, search, handleNewSession, SessionMenu, selectAndHydrate,
+    ...snapshot, sessionStatusById, search, handleNewSession, SessionMenu, selectAndHydrate,
   };
 }
 

@@ -32,7 +32,8 @@ fn adds_journal(old: &PluginManifestV2, new: &PluginManifestV2) -> bool {
     let mut permissions = new.permissions.clone();
     let before = permissions.required.len();
     permissions.required.retain(|p| p != "storage:journal:self");
-    permissions.required.len() + 1 == before && old.permissions == permissions
+    permissions.required.len() + 1 == before
+        && old.permissions.same_backend_permissions(&permissions)
 }
 
 impl PluginManager {
@@ -56,14 +57,14 @@ impl PluginManager {
                 .map_err(|e| e.to_string())?;
         let isolated = retained && (adds_journal(old, next) || adds_journal(next, old));
         if !(retained || (session_module(old) && session_module(next)))
-            || (old.permissions != next.permissions && !isolated)
+            || (!old.permissions.same_backend_permissions(&next.permissions) && !isolated)
             || old.events != next.events
             || old.routes != next.routes
             || old.runtime != next.runtime
             || old.dependencies != next.dependencies
             || old.provides != next.provides
             || old.settings != next.settings
-            || old.ui != next.ui
+            || !old.ui.same_entries(&next.ui)
             || old.projections != next.projections
         {
             return Err("session releases must share one interface and authority".into());

@@ -207,18 +207,37 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
     const command: ClientWireCommand = op.kind === 'cancel' ? { ...base,type:'cancel',expected_turn:op.turn }
       : op.kind === 'steer' ? {...base,type:'steer',message:op.text ?? '',expected_turn:op.turn}
       : {...base,type:'send_message',message:op.text ?? '',preset_id:op.preset ?? null,attachment_ids:[...(op.attachmentIds ?? [])]};
-    const sent = ws && socket.current === ws && ws.send(command);
+    let sent = false;
+    let stopped = false;
+    let timer:ReturnType<typeof setTimeout> | undefined;
+    let transmitting = false;
+    let rejection:FailureInfo | undefined;
     const reconcileLater = () => {
       clear();
       if (mounted.current && state().activeSessionId === sid) void check(sid,op,sent && op.kind === 'send' ? 0 : 1);
     };
-    let timer = setTimeout(reconcileLater,sent ? (op.kind === 'send' ? 1500 : 10000) : 0);
     const clear = watch(sid,op.id,() => {
+      stopped = true;
       clearTimeout(timer);
       pending.delete(op.id);
       if (stopKey) stopping.current.delete(stopKey);
     });
-    if (sent && (op.kind === 'send' || op.kind === 'steer')) {
+    // Install both listeners before contacting the Host. A receipt, socket
+    // close or cancellation can race the asynchronous transport response.
+    const transmit = async (first:boolean) => {
+      transmitting = true;
+      try { sent = !!ws && socket.current === ws && await ws.send(command); }
+      catch { sent = false; }
+      transmitting = false;
+      if (stopped) return;
+      if (!sent) pending.delete(op.id);
+      clearTimeout(timer);
+      timer = setTimeout(reconcileLater,sent ? (first && op.kind === 'send' ? 1500 : 10000) : 0);
+      const early = rejection;
+      rejection = undefined;
+      if (early && sent) pending.get(op.id)?.retry(early);
+    };
+    if (ws && (op.kind === 'send' || op.kind === 'steer')) {
       const rejected = new Set<string>();
       let waiting = false;
       const live = () => mounted.current && state().activeSessionId === sid &&
@@ -237,6 +256,10 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         }
         if (waiting || rejected.has(failure.diagnostic_id)) return true;
         if (rejected.size >= 6) return false;
+        if (transmitting) {
+          rejection ??= failure;
+          return true;
+        }
         const delay = Math.max(failure.retry_after_ms ?? 0, Math.min(10000, 1000 * 2 ** rejected.size));
         rejected.add(failure.diagnostic_id);
         clearTimeout(timer);
@@ -244,11 +267,12 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
         timer = setTimeout(() => {
           waiting = false;
           if (!live()) return clear();
-          timer = setTimeout(reconcileLater, ws.send(command) ? 10000 : 0);
+          void transmit(false);
         }, delay);
         return true;
       }});
     }
+    await transmit(true);
     return true;
   }, [owner, socket, check, watch]);
   return {send, ingest, owner};

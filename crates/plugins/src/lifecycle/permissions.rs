@@ -171,6 +171,8 @@ pub(super) fn validate_grants(
     let allowed = &manifest.permissions;
     if grants.iter().any(|grant| {
         grant.is_empty()
+            || (grant == agistack_runtime::manifest::PERM_UI_NOTIFY
+                && manifest.ui.notifications.is_none())
             || !allowed
                 .required
                 .iter()

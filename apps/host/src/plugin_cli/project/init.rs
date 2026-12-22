@@ -67,7 +67,7 @@ export default function View() {
       const response = await sdk.routes.fetch<{ message: string }>('/hello');
       setMessage(response.message);
     } catch {
-      sdk.ui.notify('Could not load the greeting.');
+      setMessage('Could not load the greeting.');
     }
   }
   return <Panel>
@@ -78,15 +78,18 @@ export default function View() {
 }
 "#;
 
-const UI_ONLY: &str = r#"import { usePluginSdk } from '@agistack/plugin-ui-sdk';
+const UI_ONLY: &str = r#"import { useState } from 'react';
+import { usePluginSdk } from '@agistack/plugin-ui-sdk';
 import { Button, Panel } from '@agistack/ui-primitives';
 import './styles.css';
 
 export default function View() {
   const sdk = usePluginSdk();
+  const [message, setMessage] = useState('');
   return <Panel>
     <h2 className="plugin-title">{sdk.pluginId}</h2>
-    <Button onClick={() => sdk.ui.notify('Hello from the UI')}>Say hello</Button>
+    <Button onClick={() => setMessage('Hello from the UI')}>Say hello</Button>
+    <p aria-live="polite">{message}</p>
   </Panel>;
 }
 "#;
@@ -199,6 +202,9 @@ agistack-plugin-sdk = "{}"
             r#"
 [assets]
 ui_dir = "ui"
+
+[ui]
+isolation = "sandbox"
 
 [[ui.views]]
 id = "hello"

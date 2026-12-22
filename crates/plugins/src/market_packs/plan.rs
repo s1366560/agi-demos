@@ -189,6 +189,7 @@ impl PluginManager {
                     .into_iter()
                     .collect(),
                 permissions: m.permissions.required,
+                permissions_optional: m.permissions.optional,
                 official: candidate.official,
             });
             if let Some(source) = candidate.source {

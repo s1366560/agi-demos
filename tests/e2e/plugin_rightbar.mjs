@@ -1,3 +1,4 @@
+import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
 // Signed plugins running against the built Web and Electron clients.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -7,6 +8,7 @@ import test from 'node:test';
 import { DEFAULT_TIMEOUT_MS, assertBinaryExists, randomSecret, REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { assertGuestBoundary, guest, guestSelector } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -17,6 +19,9 @@ const alternative = 'example.compact';
 const session = 'panel-session';
 const draft = 'Review the changes and update the plan.';
 const layout = 'agistack.rightbar';
+const workspacePanel = (page,name,index=0) => guest(page.locator(
+  '[data-host-tab="agistack.dev-workspace:'+name+'"][data-host-surface=body][data-visible=true]',
+).nth(index),'agistack.dev-workspace','rightbar.tab.body');
 const pluginApi = '/api/v1/plugins/';
 
 function samplePackage(kit, id, name, slots, code) {
@@ -39,6 +44,8 @@ kind = "declarative"
 ui_dir = "ui"
 [permissions]
 required = ${JSON.stringify(['ui:client_module', ...slots.map(([name]) => 'ui:slot:' + name)])}
+[ui]
+isolation = "sandbox"
 ${slots.map(([slot, component, scope, options = '']) => `
 [[ui.slots]]
 slot = "${slot}"
@@ -64,7 +71,7 @@ function samplePackages(kit) {
     import { usePluginSdk, type PluginSlotProps } from '@agistack/plugin-ui-sdk';
     export function Notes({ sessionId }: PluginSlotProps) {
       const sdk = usePluginSdk();
-      return <label data-testid="notes-body" style={{ display: 'grid', padding: 16, gap: 12 }}>
+      return <label data-testid="notes-body" tabIndex={0} style={{ display: 'grid', padding: 16, gap: 12 }}>
         <small style={{ color: 'var(--text-muted)' }}>{sdk.pluginId}/{sessionId}</small>
         <textarea data-testid="notes-input" aria-label="Notes" rows={8}
           style={{ width: '100%', padding: 12, resize: 'vertical', borderRadius: 8, font: 'inherit' }} />
@@ -107,27 +114,37 @@ async function seed(kit, host, auth) {
   await host.createSession({ session_id: session, title: 'Panels' }, auth);
 }
 
+// Electron follows the operating system's locale, including on restart.
+async function selectEnglish(page) {
+  await page.getByTestId('nav-host:settings').click();
+  await page.getByTestId('settings-locale-select').selectOption('en');
+  await page.getByTestId('settings-close-btn').click();
+  await page.getByTestId('settings-modal').waitFor({state:'detached'});
+}
+
 // Use the running desktop's install queue. Each intermediate UI must work
 // without restarting Electron, even when the workspace provider arrives last.
 async function installPanels(page, api, packages) {
-  const sidebar = page.getByTestId('right-sidebar-host');
+  const sidebar = layoutFrame(page).getByTestId('right-sidebar-host');
   const guide = sidebar.getByTestId('rightbar-guide');
-  const nav = page.getByTestId('host-sidebar');
-  const panels = page.getByTestId('toggle-rightbar-btn');
-  const bottom = page.getByTestId('toggle-bottom-btn');
-  const menu = nav.locator('[data-testid^="session-item-"] .session-action-btn').first();
+  const nav = sessionList(page);
+  const panels = chat(page).getByTestId('toggle-rightbar-btn');
+  const bottom = chat(page).getByTestId('toggle-bottom-btn');
+  const menu = nav.locator('[data-testid^="session-item-"] :is(.session-action-btn,.ws-icon)').first();
   const checkMenu = async () => {
     await menu.click();
-    const panel = nav.locator('.session-action-panel');
+    const surface = page.locator('iframe[data-channel=agent-menu]');
+    const panel = surface.contentFrame().locator('.session-action-panel');
     await panel.waitFor();
-    await waitUntil(async () => await panel.evaluate(el => getComputedStyle(el).position) === 'fixed',
+    await waitUntil(async () => await panel.evaluate(el => getComputedStyle(el).display) === 'grid',
       { label: 'signed session menu stylesheet' });
-    assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
-    await page.keyboard.press('Escape');
+    await assertGuestBoundary(panel);
+    assert.equal(await surface.evaluate(el => getComputedStyle(el.parentElement).position), 'fixed');
+    await panel.getByRole('button').first().press('Escape');
     await panel.waitFor({ state: 'detached' });
   };
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.getByTestId('composer-plus-btn').waitFor();
+  await chat(page).getByTestId('composer-plus-btn').waitFor();
   assert.equal(await panels.count(), 0);
   await nav.getByRole('searchbox', { name: /search sessions/i }).waitFor();
   await checkMenu();
@@ -140,14 +157,14 @@ async function installPanels(page, api, packages) {
   assert.equal(await bottom.count(), 0);
   await install(api, packages.changes);
   await guide.getByTestId('rightbar-guide-changes').click();
-  const changes = sidebar.getByTestId('rightbar-changes-tab');
+  const changes = guest(page,'agistack.deliverables','rightbar.tab.body').getByTestId('rightbar-changes-tab');
   await changes.waitFor();
   await changes.getByText(/workspace plugin/i).waitFor();
   assert.equal(await guide.getByTestId('rightbar-guide-files').count(), 0);
   await install(api, packages.workspace);
   await bottom.waitFor();
   await changes.getByText(/working tree is clean/i).waitFor();
-  await page.getByTestId('workspace-tree-sidebar').waitFor();
+  await sessionList(page).getByTestId('workspace-tree-sidebar').waitFor();
   await checkMenu();
   await sidebar.getByTestId('rightbar-tab-changes').getByRole('button', { name: /close tab/i }).click();
   await guide.getByTestId('rightbar-guide-files').waitFor();
@@ -176,7 +193,53 @@ async function install(api, archive) {
   assert.equal(completed.status, 'done', completed.error);
 }
 
-async function exercise(page, api, archives, isDesktop) {
+async function rememberSeat(frame, control) {
+  const owner = frame.owner();
+  const originalFrame = await owner.elementHandle();
+  const originalControl = await control.elementHandle();
+  return async () => {
+    assert.equal(await owner.evaluate((node,prior) => node === prior,originalFrame),true,'original tab iframe');
+    assert.equal(await control.evaluate((node,prior) => node === prior,originalControl),true,'original tab document and control');
+  };
+}
+
+async function resizeTerminal(app, page, input, verifyDraft) {
+  // Exercise a real native resize without lowering the 960px desktop minimum.
+  // At 150% zoom, the minimum is 640 CSS px and crosses the 768px layout edge.
+  const terminal = workspacePanel(page,'terminal');
+  const verifyTerminal = await rememberSeat(terminal,terminal.getByTestId('pty-output'));
+  const original = await app.evaluate(({BrowserWindow}) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    const previous = {size:window.getContentSize(),zoom:window.webContents.getZoomFactor()};
+    window.webContents.setZoomFactor(1.5);
+    window.setContentSize(960,previous.size[1]);
+    return previous;
+  });
+  const body = page.locator('[data-host-tab="agistack.dev-workspace:terminal"][data-host-surface=body][data-visible=true]');
+  try {
+    await page.waitForFunction(() => window.innerWidth < 768);
+    await waitUntil(async () => await body.getAttribute('data-host-region') === 'overlay', {label:'compact terminal'});
+    await verifyTerminal();
+    await verifyDraft();
+    assert.equal(await input.inputValue(),'responsive draft');
+    await checkShell(page,terminal,'echo result=$((a * 34))','result=986');
+  } finally {
+    await app.evaluate(({BrowserWindow},previous) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.setContentSize(...previous.size);
+      window.webContents.setZoomFactor(previous.zoom);
+    },original);
+  }
+  await page.waitForFunction(() => window.innerWidth >= 768);
+  await waitUntil(async () => await body.getAttribute('data-host-region') === 'bottom',{label:'restored terminal'});
+  await verifyTerminal();
+  await verifyDraft();
+  assert.equal(await input.inputValue(),'responsive draft');
+  await checkShell(page,terminal,'echo result=$((a * 35))','result=1015');
+}
+
+async function exercise(page, api, archives, app) {
+  const isDesktop = !!app;
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
@@ -184,7 +247,7 @@ async function exercise(page, api, archives, isDesktop) {
     const state = await api('POST', pluginApi + id + '/toggle', { enabled, cascade: false });
     assert.equal(state.enabled, enabled);
   };
-  const sidebar = page.getByTestId('right-sidebar-host');
+  const sidebar = layoutFrame(page).getByTestId('right-sidebar-host');
   const panel = name => sidebar.getByTestId('rightbar-' + name);
   const screenshot = async name => {
     const dir = process.env.AGISTACK_E2E_SCREENSHOTS;
@@ -192,32 +255,49 @@ async function exercise(page, api, archives, isDesktop) {
   };
   const select = async name => {
     if (!await panel('guide').isVisible()) await panel('add-btn').click();
+    await panel('guide').waitFor();
+    await waitUntil(async () => !await page.locator('[data-host-region=right][data-host-surface=body][data-visible=true]').count(),
+      {label:'previous tab has yielded its seat to the guide'});
     await panel('guide-' + name).click();
   };
 
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.locator('[data-session-id="' + session + '"]').first().waitFor();
-  await page.getByTestId('toggle-rightbar-btn').click();
+  await chat(page).locator('[data-session-id="' + session + '"]').first().waitFor();
+  await chat(page).getByTestId('toggle-rightbar-btn').click();
   await panel('guide').waitFor();
+  await assertGuestBoundary(sidebar);
   assert.equal(await panel('guide-notes').count(), 0);
 
   // No client rebuild or page reload between installation and first use.
   await install(api, archives.notes);
-  await panel('guide-notes').getByTestId('notes-guide').waitFor();
+  await guest(page,fixtureId,'rightbar.guide').getByTestId('notes-guide').waitFor();
   await screenshot('guide');
   await select('notes');
-  const notes = page.getByTestId('notes-body');
+  const notesFrame = guest(page,fixtureId,'rightbar.tab.body');
+  const notes = notesFrame.getByTestId('notes-body');
   await notes.waitFor();
+  await assertGuestBoundary(notes);
   assert.equal(await notes.textContent(), fixtureId + '/' + session);
-  await panel('tab-notes').getByTestId('notes-title').waitFor();
-  const input = page.getByTestId('notes-input');
+  await guest(page,fixtureId,'rightbar.tab.title').getByTestId('notes-title').waitFor();
+  const input = notesFrame.getByTestId('notes-input');
   await input.fill(draft);
+  // A shortcut in a separately loaded tab still targets its own dock.
+  await notes.press('Control+Alt+t');
+  await panel('guide').waitFor();
+  await panel('tab-notes').click();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), draft);
   await select('changes');
-  await page.getByTestId('rightbar-changes-tab').waitFor();
+  await guest(page,'agistack.deliverables','rightbar.tab.body').getByTestId('rightbar-changes-tab').waitFor();
   await select('plan');
-  await page.getByTestId('rightbar-plan-tab').waitFor();
+  const plan = page.frameLocator('iframe[data-plugin-frame="agistack.plan-todo"][data-plan-role="tab"]')
+    .getByTestId('rightbar-plan-tab');
+  await plan.waitFor();
+  await assertGuestBoundary(plan);
 
+  const dockWidth = (await sidebar.boundingBox()).width;
   await panel('fullscreen-btn').click();
+  await waitUntil(async () => (await sidebar.boundingBox())?.width > dockWidth, {label:'fullscreen layout'});
   await panel('tab-plan').dragTo(panel('tab-changes'));
   const tabOrder = await sidebar.locator('[data-testid^="rightbar-tab-"]').evaluateAll(nodes =>
     nodes.map(node => node.dataset.testid));
@@ -227,11 +307,13 @@ async function exercise(page, api, archives, isDesktop) {
   await panel('split-btn').click();
   await panel('secondary-pane').waitFor({ state: 'hidden' });
   await panel('fullscreen-btn').click();
+  await waitUntil(async () => (await sidebar.boundingBox())?.width === dockWidth, {label:'restore layout'});
 
   await panel('tab-notes').click({ button: 'right' });
+  await page.locator('[data-layout-menu=true]').waitFor();
   await screenshot('menu');
-  await page.getByTestId('rightbar-move-float').click();
-  const floating = page.getByTestId('rightbar-window');
+  await layoutFrame(page).getByTestId('rightbar-move-float').click();
+  const floating = layoutFrame(page).getByTestId('rightbar-window');
   await floating.waitFor();
   assert.equal(await input.inputValue(), draft);
   const title = await floating.getByTestId('rightbar-window-title').boundingBox();
@@ -243,27 +325,40 @@ async function exercise(page, api, archives, isDesktop) {
   await page.mouse.move(x + 58, y + 32, { steps: 6 });
   await page.mouse.up();
   await waitUntil(async () => (await floating.boundingBox())?.x > title.x + 40, { label: 'drag floating window' });
+  const corner = await floating.getByTestId('rightbar-window-resize').boundingBox();
+  const before = await floating.boundingBox();
+  assert.ok(corner && before);
+  const cx = corner.x + corner.width / 2;
+  const cy = corner.y + corner.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx - 40, cy - 24, {steps:5});
+  await page.mouse.up();
+  await waitUntil(async () => (await floating.boundingBox())?.width < before.width - 24, {label:'resize floating window'});
+  assert.equal(await input.inputValue(), draft);
   await screenshot('float');
   await floating.getByTestId('rightbar-dock-right').click();
   await floating.waitFor({ state: 'hidden' });
   await input.waitFor();
   assert.equal(await input.inputValue(), draft);
   await toggle(fixtureId, false);
-  await notes.waitFor({ state: 'detached' });
+  await page.locator(guestSelector(fixtureId,'rightbar.tab.body')).waitFor({state:'detached'});
   await panel('add-btn').click();
   assert.equal(await panel('guide-notes').count(), 0);
   await toggle(fixtureId, true);
   await select('notes');
   await notes.waitFor();
   assert.equal(await input.inputValue(), '');
+  await input.fill('responsive draft');
+  const verifyDraft = await rememberSeat(notesFrame,input);
 
   if (isDesktop) {
     await select('files');
-    await page.getByTestId('rightbar-files-tab').waitFor();
+    await workspacePanel(page,'files').getByTestId('rightbar-files-tab').waitFor();
     const primary = panel('primary-pane');
     const openFile = async (name, content) => {
-      await primary.getByRole('button', { name, exact: true }).click();
-      await primary.getByText(content, { exact: true }).waitFor();
+      await workspacePanel(page,'files').getByRole('button', { name, exact: true }).click();
+      await workspacePanel(page,'files').getByText(content, { exact: true }).waitFor();
     };
     await openFile('first.txt', 'First preview');
     await openFile('second.txt', 'Second preview');
@@ -271,39 +366,55 @@ async function exercise(page, api, archives, isDesktop) {
     // The explorer and two file previews keep independent state.
     assert.equal(await panel('tab-files').count(), 3);
     await panel('fullscreen-btn').click();
-    await panel('tab-files').filter({ hasText: 'second.txt' }).dragTo(primary, {
-      targetPosition: { x: 12, y: 200 },
-    });
+    await waitUntil(async () => (await sidebar.boundingBox())?.width > dockWidth, {label:'fullscreen file tabs'});
+    const fileTab = await panel('tab-files').filter({hasText:'second.txt'}).boundingBox();
+    const target = await primary.boundingBox();
+    assert.ok(fileTab && target);
+    await page.mouse.move(fileTab.x + fileTab.width / 2, fileTab.y + fileTab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(fileTab.x + fileTab.width / 2, fileTab.y + fileTab.height, {steps:4});
+    await page.locator('[data-layout-dragging=true]').waitFor();
+    await page.mouse.move(target.x + 12, target.y + 200, {steps:12});
+    await page.mouse.up();
     await panel('secondary-pane').waitFor();
-    await sidebar.getByText('First preview', { exact: true }).waitFor();
-    await sidebar.getByText('Second preview', { exact: true }).waitFor();
+    await workspacePanel(page,'files',0).getByText('First preview', { exact: true }).waitFor();
+    await workspacePanel(page,'files',1).getByText('Second preview', { exact: true }).waitFor();
     await screenshot('files');
     await panel('split-btn').click();
     await panel('fullscreen-btn').click();
+    await waitUntil(async () => (await sidebar.boundingBox())?.width === dockWidth, {label:'restore file tabs'});
     await select('terminal');
-    const bottom = page.getByTestId('rightbar-bottom');
-    await bottom.getByTestId('rightbar-terminal-tab').waitFor();
-    await bottom.getByTestId('terminal-create').click();
-    await checkShell(page, bottom, 'a=29; echo result=$((a * 31))', 'result=899');
+    const bottom = layoutFrame(page).getByTestId('rightbar-bottom');
+    await workspacePanel(page,'terminal').getByTestId('rightbar-terminal-tab').waitFor();
+    await workspacePanel(page,'terminal').getByTestId('terminal-create').click();
+    await checkShell(page, workspacePanel(page,'terminal'), 'a=29; echo result=$((a * 31))', 'result=899');
+    await resizeTerminal(app,page,input,verifyDraft);
     await bottom.getByTestId('rightbar-tab-terminal').click({ button: 'right' });
-    await page.getByTestId('rightbar-move-float').click();
-    await checkShell(page, floating, 'echo result=$((a * 32))', 'result=928');
+    await page.locator('[data-layout-menu=true]').waitFor();
+    await layoutFrame(page).getByTestId('rightbar-move-float').click();
+    await checkShell(page, workspacePanel(page,'terminal'), 'echo result=$((a * 32))', 'result=928');
     await floating.getByTestId('rightbar-dock-bottom').click();
-    await checkShell(page, bottom, 'echo result=$((a * 33))', 'result=957');
+    await checkShell(page, workspacePanel(page,'terminal'), 'echo result=$((a * 33))', 'result=957');
     await screenshot('terminal');
-    await bottom.getByTestId('terminal-terminate').click();
-    await bottom.getByTestId('terminal-terminate').waitFor({ state: 'detached' });
+    await workspacePanel(page,'terminal').getByTestId('terminal-terminate').click();
+    await workspacePanel(page,'terminal').getByTestId('terminal-terminate').waitFor({ state: 'detached' });
   } else {
     const viewport = page.viewportSize();
-    await input.fill('responsive draft');
     await page.setViewportSize({ width: 390, height: 780 });
     await panel('fullscreen-btn').waitFor({ state: 'detached' });
     await input.waitFor();
+    // The responsive controls and the host's viewport allocation arrive in
+    // separate messages. Check identity only once both have moved.
+    await waitUntil(async () => (await sidebar.boundingBox())?.width === 390, {label:'390px compact dock'});
     assert.equal((await sidebar.boundingBox()).width, 390);
+    await verifyDraft();
+    assert.equal(await input.inputValue(),'responsive draft');
     await screenshot('narrow');
     await page.setViewportSize(viewport);
     await panel('fullscreen-btn').waitFor();
+    await waitUntil(async () => (await sidebar.boundingBox())?.width === dockWidth, {label:'desktop width after compact dock'});
     assert.ok((await sidebar.boundingBox()).width < viewport.width);
+    await verifyDraft();
     assert.equal(await input.inputValue(), 'responsive draft');
     await panel('add-btn').click();
     assert.equal(await panel('guide-files').count(), 0);
@@ -313,18 +424,19 @@ async function exercise(page, api, archives, isDesktop) {
   await panel('collapse-btn').click();
   await sidebar.waitFor({ state: 'hidden' });
   await toggle(layout, false);
-  await sidebar.waitFor({ state: 'detached' });
-  await page.getByTestId('toggle-rightbar-btn').waitFor({ state: 'detached' });
-  await page.getByTestId('composer-plus-btn').waitFor();
-  const button = page.getByTestId('toggle-rightbar-btn');
+  await waitUntil(async () => await page.locator(guestSelector(layout)).count() === 0, {label:'both layout mounts removed'});
+  await chat(page).getByTestId('toggle-rightbar-btn').waitFor({ state: 'detached' });
+  await chat(page).getByTestId('composer-plus-btn').waitFor();
+  const button = chat(page).getByTestId('toggle-rightbar-btn');
   if (!isDesktop) {
     await install(api, archives.compact);
     await button.click();
-    const compact = page.getByTestId('compact-panel');
-    await compact.getByTestId('notes-body').waitFor();
+    const compact = layoutFrame(page,alternative).getByTestId('compact-panel');
+    await assertGuestBoundary(compact);
+    await guest(page,fixtureId,'rightbar.tab.body').getByTestId('notes-body').waitFor();
     assert.equal(await notes.textContent(), fixtureId + '/' + session);
     await toggle(alternative, false);
-    await compact.waitFor({ state: 'detached' });
+    await page.locator(guestSelector(alternative)).waitFor({state:'detached'});
     await button.waitFor({ state: 'detached' });
   }
   await toggle(layout, true);
@@ -350,7 +462,7 @@ test('signed workspace panels accept live contributions and release them on disa
       headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }),
     });
     try {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale:'en-US' });
       await page.goto(host.url);
       await page.getByTestId('host-login-email').fill(adminEmail);
       await page.getByTestId('host-login-password').fill(adminPassword);
@@ -394,11 +506,12 @@ test('signed workspace panels accept live contributions and release them on disa
       page.setDefaultTimeout(15000);
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
+      await selectEnglish(page);
       await installPanels(page, api, packages);
       assert.deepEqual(errors, []);
-      await exercise(page, api, archives, true);
-      await page.getByTestId('toggle-rightbar-btn').click();
-      const panel = page.getByTestId('right-sidebar-host');
+      await exercise(page, api, archives, app);
+      await chat(page).getByTestId('toggle-rightbar-btn').click();
+      const panel = layoutFrame(page).getByTestId('right-sidebar-host');
       if (!await panel.getByTestId('rightbar-guide').isVisible()) {
         await panel.getByTestId('rightbar-add-btn').click();
       }
@@ -406,17 +519,18 @@ test('signed workspace panels accept live contributions and release them on disa
       await panel.getByRole('button', { name: 'Hide Plan' }).click();
       await panel.getByRole('button', { name: 'Done' }).click();
       await panel.getByTestId('rightbar-guide-files').click();
-      await panel.getByRole('button', { name: 'first.txt', exact: true }).click();
-      await panel.getByText('First preview', { exact: true }).waitFor();
+      await workspacePanel(page,'files').getByRole('button', { name: 'first.txt', exact: true }).click();
+      await workspacePanel(page,'files').getByText('First preview', { exact: true }).waitFor();
     } finally { await app.close(); }
 
     // A new localhost port starts with empty browser storage.
     const restarted = await launch();
     try {
       const page = await restarted.firstWindow();
+      await selectEnglish(page);
       await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-      const panel = page.getByTestId('right-sidebar-host');
-      await panel.getByText('First preview', { exact: true }).waitFor();
+      const panel = layoutFrame(page).getByTestId('right-sidebar-host');
+      await workspacePanel(page,'files').getByText('First preview', { exact: true }).waitFor();
       await panel.getByTestId('rightbar-add-btn').click();
       await panel.getByTestId('rightbar-guide-files').waitFor();
       assert.equal(await panel.getByTestId('rightbar-guide-plan').count(), 0);

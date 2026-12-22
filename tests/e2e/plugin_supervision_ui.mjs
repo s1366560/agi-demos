@@ -1,4 +1,5 @@
 // Real signed plugins and host, with a deterministic provider on a private loopback port.
+import { chat, sessionList } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -67,8 +68,8 @@ function scenario(mock,stop,cloud=false,pauseAt=Infinity) {
 
 async function open(page,id) {
   await page.getByTestId('nav-view-'+agent+':chat').click();
-  await page.getByTestId('session-item-'+id).locator('.session-item-hit').click();
-  await page.locator('[data-session-id="'+id+'"]').waitFor();
+  await sessionList(page).getByTestId('session-item-'+id).locator('.session-item-hit').click();
+  await chat(page).locator('[data-session-id="'+id+'"]').waitFor();
 }
 
 async function run(page,mock,get,workspace,kit,t,login) {
@@ -83,11 +84,11 @@ async function run(page,mock,get,workspace,kit,t,login) {
   assert.equal((await get(root+'/permissions')).preset,'workspace_write');
   const send=async (id,retrying=true)=>{
     await open(page,id);
-    await page.locator('.composer-textarea').fill(prompt);
-    await page.locator('.composer-send-btn').click();
+    await chat(page).locator('.composer-textarea').fill(prompt);
+    await chat(page).locator('.composer-send-btn').click();
     if (!retrying) return;
-    await page.getByTestId('supervision-progress').waitFor();
-    await page.locator('.composer-stop-btn').waitFor();
+    await chat(page).getByTestId('supervision-progress').waitFor();
+    await chat(page).locator('.composer-stop-btn').waitFor();
   };
   const events=id=>get(root+'/sessions/'+id+'/events');
   const operation=(id,op)=>get(root+'/operations/'+encodeURIComponent(op)+'?session_id='+id);
@@ -104,14 +105,14 @@ async function run(page,mock,get,workspace,kit,t,login) {
   try {
     await send(cancelled);
     await waitUntil(()=>stop.reviews.length===2,{label:'second review in flight'});
-    await page.locator('.composer-textarea').fill(liveGuidance);
-    await page.locator('.composer-textarea').press('Enter');
-    const queued=page.locator('[data-testid^="pending-steer-"]').filter({hasText:liveGuidance});
+    await chat(page).locator('.composer-textarea').fill(liveGuidance);
+    await chat(page).locator('.composer-textarea').press('Enter');
+    const queued=chat(page).locator('[data-testid^="pending-steer-"]').filter({hasText:liveGuidance});
     await queued.waitFor();
     const queuedId=(await queued.getAttribute('data-testid')).slice('pending-steer-'.length);
     await waitUntil(async()=> (await operation(cancelled,queuedId)).status==='completed',
       {label:'queued steering before stopping the review'});
-    await page.locator('.composer-stop-btn').click();
+    await chat(page).locator('.composer-stop-btn').click();
     await waitUntil(async()=>eventsOf(await events(cancelled),'turn_end').at(-1)?.reason==='aborted',
       {label:'stop bound to the live turn'});
     const rows=await events(cancelled);
@@ -126,14 +127,14 @@ async function run(page,mock,get,workspace,kit,t,login) {
   const cloud=Boolean(login);
   const {steps,reviews}=scenario(mock,false,cloud);
   await send(paused);
-  await page.locator('.composer-textarea').fill(liveGuidance);
-  await page.locator('.composer-textarea').press('Enter');
-  const pending=page.locator('[data-testid^="pending-steer-"]').filter({hasText:liveGuidance});
+  await chat(page).locator('.composer-textarea').fill(liveGuidance);
+  await chat(page).locator('.composer-textarea').press('Enter');
+  const pending=chat(page).locator('[data-testid^="pending-steer-"]').filter({hasText:liveGuidance});
   await pending.waitFor();
   const steer=(await pending.getAttribute('data-testid')).slice('pending-steer-'.length);
   await waitUntil(async()=> (await operation(paused,steer)).status==='completed',
     {label:'accepted live guidance'});
-  const panel=page.getByTestId('supervision-panel');
+  const panel=chat(page).getByTestId('supervision-panel');
   const skip=panel.getByRole('button',{name:/Skip this review and replan|跳过本次监督并重新规划/});
   await skip.waitFor({timeout:140000});
   assert.equal(steps.length,8);
@@ -157,9 +158,9 @@ async function run(page,mock,get,workspace,kit,t,login) {
   await open(page,paused);
   await skip.waitFor();
   for (const id of skipped) {
-    await page.getByTestId('timeline-tool-'+id).getByText(/Not run|未执行/).waitFor();
+    await chat(page).getByTestId('timeline-tool-'+id).getByText(/Not run|未执行/).waitFor();
   }
-  assert.equal(await page.getByTestId('hitl-fallback-banner').count(),0);
+  assert.equal(await chat(page).getByTestId('hitl-fallback-banner').count(),0);
   const posts=[];
   page.on('request',req=>{
     const url=new URL(req.url());
@@ -168,8 +169,11 @@ async function run(page,mock,get,workspace,kit,t,login) {
   });
   await panel.getByRole('textbox').fill(guidance);
   await skip.press('Enter');
-  const approval=page.getByTestId('approval-card-fresh-write');
+  const approval=chat(page).getByTestId('approval-card-fresh-write');
   await approval.waitFor();
+  const waiting=sessionList(page).getByTestId('session-item-'+paused)
+    .locator('[data-session-status="awaiting_approval"]');
+  await waiting.waitFor();
   assert.equal(posts.length,1);
   assert.equal(posts[0].action,'skip_once');
   assert.equal(posts[0].guidance,guidance);
@@ -180,9 +184,10 @@ async function run(page,mock,get,workspace,kit,t,login) {
   assert.ok(JSON.stringify(steps[8].messages).includes(prompt));
   assert.ok(JSON.stringify(steps[8].messages).includes(liveGuidance),'guidance from the review must survive reload');
   await approval.getByRole('button',{name:cloud ? /Deny|拒绝/ : /Approve Once|本次允许/}).click();
-  await page.getByText('Final marker recorded.',{exact:false}).first().waitFor();
+  await chat(page).getByText('Final marker recorded.',{exact:false}).first().waitFor();
   await waitUntil(async()=>eventsOf(await events(paused),'turn_end').at(-1)?.reason==='completed',
     {label:'approval continuation completed'});
+  await waiting.waitFor({state:'hidden'});
   const after=await events(paused);
   assert.deepEqual(audit(after,'supervisor.intervention.v1').map(x=>x.action),['skip_once']);
   assert.equal(eventsOf(after,'user_message').filter(x=>x.message_id==='op-'+steer).length,1);
@@ -238,17 +243,26 @@ async function run(page,mock,get,workspace,kit,t,login) {
   const terminate=panel.getByRole('button',{name:/End task|结束任务/});
   await terminate.waitFor();
   const origin=audit(await events(ended),'operation.bound.v1').at(-1).message.slice(3);
-  await terminate.click();
+  const [ending]=await Promise.all([
+    page.waitForResponse(res=>res.request().method()==='POST' && new URL(res.url()).pathname===root+'/operations/'+origin+'/review'),
+    terminate.click(),
+  ]);
+  assert.equal(ending.request().postDataJSON().action,'end_task');
+  assert.equal(ending.status(),200);
+  const confirmation=await ending.json();
+  assert.equal(confirmation.session_id,ended);
+  assert.equal(confirmation.status,'cancelled');
   await waitUntil(async()=>{
     const prior=await operation(ended,origin);
-    return prior.successor_id && (await operation(ended,prior.successor_id)).status==='cancelled';
+    return prior.successor_id===confirmation.operation_id && (await operation(ended,prior.successor_id)).status==='cancelled';
   },{label:'end original task once'});
-  const terminal=page.getByText(/^(Task ended|任务已结束)$/);
+  const terminal=chat(page).getByText(/^(Task ended|任务已结束)$/);
   await terminal.waitFor();
   await page.reload();
   if (login) await login();
   await open(page,ended);
   await terminal.waitFor();
+  await chat(page).locator('.composer-textarea').waitFor();
   assert.equal(await panel.count(),0);
   assert.equal(end.reviews.length,1);
   assert.equal(end.steps.length,8);
@@ -259,8 +273,8 @@ async function run(page,mock,get,workspace,kit,t,login) {
   try {
     await send(abandoned);
     await waitUntil(()=>old.reviews.length===2,{label:'hold review before ending'});
-    await page.locator('.composer-textarea').fill(liveGuidance);
-    await page.locator('.composer-textarea').press('Enter');
+    await chat(page).locator('.composer-textarea').fill(liveGuidance);
+    await chat(page).locator('.composer-textarea').press('Enter');
     await pending.waitFor();
     oldSteer=(await pending.getAttribute('data-testid')).slice('pending-steer-'.length);
     await waitUntil(async()=> (await operation(abandoned,oldSteer)).status==='completed',
@@ -268,14 +282,14 @@ async function run(page,mock,get,workspace,kit,t,login) {
   } finally { old.release(); }
   await terminate.click();
   await terminal.waitFor();
-  await page.getByText(liveGuidance).waitFor({state:'hidden'});
+  await chat(page).getByText(liveGuidance).waitFor({state:'hidden'});
   await page.reload();
   if (login) await login();
   await open(page,abandoned);
   await terminal.waitFor();
   const fresh='Summarize the workspace. This is a new independent task.';
-  await page.locator('.composer-textarea').fill(fresh);
-  await page.locator('.composer-send-btn').click();
+  await chat(page).locator('.composer-textarea').fill(fresh);
+  await chat(page).locator('.composer-send-btn').click();
   await waitUntil(async()=>eventsOf(await events(abandoned),'turn_end').at(-1)?.reason==='completed',
     {label:'new task after ending with queued guidance'});
   const independent=await events(abandoned);
@@ -284,7 +298,7 @@ async function run(page,mock,get,workspace,kit,t,login) {
   assert.ok(!JSON.stringify(old.steps[8].messages).includes(liveGuidance));
   assert.equal(eventsOf(independent,'user_message').filter(x=>x.message_id==='op-'+oldSteer).length,0);
   assert.deepEqual(audit(independent,'supervisor.steering_discarded.v1').map(x=>x.message),['op-'+oldSteer]);
-  await page.getByText(liveGuidance).waitFor({state:'hidden'});
+  await chat(page).getByText(liveGuidance).waitFor({state:'hidden'});
   checkSkipped(independent);
 }
 
@@ -334,7 +348,7 @@ test('Electron stops supervision and replans once without bypassing approval',{t
   });
   try {
     const page=await app.firstWindow();
-    await page.locator('.composer-textarea').waitFor();
+    await chat(page).locator('.composer-textarea').waitFor();
     const get=path=>page.evaluate(async url=>{
       const response=await fetch(url);
       if (!response.ok) throw new Error(url+' '+response.status);

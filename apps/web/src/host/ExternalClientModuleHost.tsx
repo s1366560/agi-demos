@@ -7,6 +7,8 @@ import {
 } from '@/host/PluginUiSdk';
 import { ClientView } from '@/plugins/packages/ClientView';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
+import { IncompatibleUi } from './clientBootGraph';
+import { PausedPlugin } from './PausedPlugin';
 import { useClientModule } from './useClientModule';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
@@ -27,22 +29,25 @@ export interface ExternalClientModuleHostProps {
   host: HostViewContext;
   moduleLoader?: ExternalModuleLoader;
   lease?: UiLeaseDto;
+  assembly?: import('@/generated/UiAssemblyDto').UiAssemblyDto;
 }
 
-/** Scoped native ESM imports preserve browser MIME checks and relative chunk resolution. */
 export function ExternalClientModuleHost({
   fullViewId,
   title,
   moduleUrl,
   sdk,
   host,
-  moduleLoader,
+  moduleLoader, assembly,
   lease,
 }: ExternalClientModuleHostProps): React.JSX.Element {
   const localId = fullViewId.slice(sdk.pluginId.length + 1);
   const loaded = useClientModule(sdk.pluginId, moduleUrl, localId, moduleLoader, 'views',lease?.generation,lease);
   const Component = loaded?.component as ClientPluginViewComponent | undefined;
   const { t } = useI18n();
+  if (loaded?.error instanceof IncompatibleUi) {
+    return <PausedPlugin id={sdk.pluginId} assembly={assembly} open={() => host.onNavigateView('host:plugins')} />;
+  }
   if (loaded?.error) {
     const reason = new Map([
       ['Blocked untrusted plugin module URL', 'notice.untrusted'],

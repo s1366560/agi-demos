@@ -97,7 +97,7 @@ export function ObservabilityPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Ele
             title,
             viewId: VIEW_ID,
             suppressWhenVisible: true,
-            action: { label: zh ? '查看审计' : 'View audit', run: () => ui.navigate(VIEW_ID) },
+            action: { id: 'open_record',  label: zh ? '查看审计' : 'View audit', run: () => ui.navigate(VIEW_ID) },
           });
         }
       }

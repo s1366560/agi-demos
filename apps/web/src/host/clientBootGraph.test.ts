@@ -6,7 +6,7 @@ const rev = 'a'.repeat(64);
 const entry = (id: string) => `/api/v1/plugins/${id}/modules/${rev}/ui/client.mjs`;
 const legacy = `/api/v1/plugins/demo/assets/ui/client.mjs?rev=${rev}`;
 const row = (id: string, external_imports: string[] = []) => ({
-  plugin_id: id, rev, entries: [entry(id)], external_imports, config: { visible: true },
+  sandbox: true, plugin_id: id, rev, entries: [entry(id)], external_imports, config: { visible: true },
 });
 
 describe('authorized module graph', () => {
@@ -16,6 +16,17 @@ describe('authorized module graph', () => {
     document.head.querySelectorAll('meta[property="csp-nonce"], script[type="importmap"]')
       .forEach(node => node.remove());
   });
+
+  it.each(['agistack.agent-runtime','agistack.dev-workspace','agistack.rightbar'])(
+    'fetches %s only as sandbox data even for an old provider request', async id => {
+      const code = 'throw Error("Host must not evaluate a signed client");';
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({plugins:[row(id)]}))
+        .mockResolvedValueOnce(new Response(code,{headers:{'content-type':'application/javascript'}})));
+      const client = await loadClientEntry(id,entry(id),undefined,undefined,undefined,'provider');
+      expect(client.exports).toBeUndefined();
+      expect('resources' in client && client.resources.modules[new URL(entry(id),location.origin).href]).toEqual(code);
+      expect(document.head.querySelector('script[type="importmap"],link[data-plugin]')).toBeNull();
+    });
 
   it.each([
     { id: 'production', nonce: 'test-nonce' },
@@ -75,6 +86,27 @@ describe('authorized module graph', () => {
     expect(() => resolveClientEntry({plugins}, 'demo', leased('demo'))).toThrow();
     expect(() => resolveClientEntry({plugins}, 'demo', leased('demo').replace(lease, 'other'), lease)).toThrow();
     expect(() => resolveClientEntry({plugins: [plugins[0],row('base')]}, 'demo', leased('demo'), lease)).toThrow();
+  });
+
+  it('does not expand a provider binding to another package in its import graph', async () => {
+    const plugins = [row('demo',['react','base']),row('base')];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({plugins})));
+    const load = vi.fn().mockResolvedValue({});
+    await expect(loadClientEntry('demo',legacy,load,undefined,undefined,'provider'))
+      .rejects.toThrow('Plugin UI update required');
+    expect(load).not.toHaveBeenCalled();
+    expect(document.head.querySelector('script[type="importmap"]')).toBeNull();
+  });
+
+  it('stops before evaluating an incompatible UI or dependency', async () => {
+    const load = vi.fn();
+    for (const bad of ['demo', 'base']) {
+      const plugins = [row('demo', ['base']), row('base')].map(p =>
+        p.plugin_id === bad ? { ...p, sandbox: undefined } : p);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({plugins})));
+      await expect(loadClientEntry('demo', legacy, load)).rejects.toThrow('Plugin UI update required');
+      expect(load).not.toHaveBeenCalled();
+    }
   });
 
   it('cancels before evaluating a module after account changes', async () => {

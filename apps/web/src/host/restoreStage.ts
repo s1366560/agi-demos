@@ -1,7 +1,8 @@
 type Stage = 'service' | 'identity' | 'plugins' | 'workspace' | 'configuration' | 'sessions' | 'history' | 'creation';
 
 // A timeout ends the wait, never dispatches the original operation again.
-export async function restoreStage<T>(stage: Stage, work: Promise<T>): Promise<T> {
+export async function restoreStage<T>(stage: Stage, work: Promise<T>,
+  report?:(stage:Stage,result:string,elapsed:number)=>void): Promise<T> {
   const start = performance.now();
   let result = 'failed';
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -17,6 +18,7 @@ export async function restoreStage<T>(stage: Stage, work: Promise<T>): Promise<T
   } finally {
     clearTimeout(timer);
     const elapsed = Math.round(performance.now() - start);
-    void window.agistackDesktop?.reportRestore?.(stage, result, elapsed).catch(() => {});
+    if (report) report(stage,result,elapsed);
+    else void window.agistackDesktop?.reportRestore?.(stage, result, elapsed).catch(() => {});
   }
 }

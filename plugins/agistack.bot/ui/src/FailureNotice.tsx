@@ -1,3 +1,4 @@
+import { PageActions } from './recovery';
 import { checkpointHintKeys } from './budget';
 import { createContext, useContext, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
@@ -49,6 +50,7 @@ export function failureHint(failure?: FailureInfo): readonly [string, string] {
 export function FailureNotice({ failure, compact }: { failure?: FailureInfo; compact?: boolean }) {
   const { bt } = useBotI18n();
   const settings = useContext(BotSettings);
+  const copy = useContext(PageActions)?.copyDiagnostic ?? navigator.clipboard?.writeText.bind(navigator.clipboard);
   const [copied, setCopied] = useState<'ok' | 'failed'>();
   const network = failure?.code === 'SSRF_DENIED';
   const known = failure && Object.hasOwn(failureKeys, failure.code);
@@ -63,8 +65,8 @@ export function FailureNotice({ failure, compact }: { failure?: FailureInfo; com
     {!compact && diagnostic && <details>
       <summary>{bt('bot.failure.viewDiagnostic')}</summary>
       <code className="bot-text">{diagnostic}</code>
-      {navigator.clipboard && <button className="btn sm" onClick={() => {
-        void navigator.clipboard.writeText(diagnostic).then(() => setCopied('ok')).catch(() => setCopied('failed'));
+      {copy && <button className="btn sm" onClick={() => {
+        void copy(diagnostic).then(() => setCopied('ok')).catch(() => setCopied('failed'));
       }}>{copied === 'ok' ? bt('bot.failure.copied') : bt('bot.failure.copyDiagnosticId')}</button>}
       {copied === 'failed' && <span role="alert">{bt('bot.failure.copyFailed')}</span>}
     </details>}

@@ -9,14 +9,14 @@ import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot'
 import type { BotStatus } from '@agistack/bot-contracts/generated/BotStatus';
 import type { PluginSlotProps } from '@agistack/plugin-ui-sdk';
 
-export function BotHeaderAction({ sdk, open }: Pick<PluginSlotProps, 'sdk' | 'open'>) {
-  const { bt } = useBotI18n();
+export function useStatus(sdk:PluginSlotProps['sdk'],enabled:boolean) {
   const notices = botNotices(sdk);
   const http = sdk.routes;
   const [last, setLast] = useState<{ owner: typeof notices; status: BotStatus }>();
   const status = last?.owner === notices ? last.status : undefined;
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -51,7 +51,17 @@ export function BotHeaderAction({ sdk, open }: Pick<PluginSlotProps, 'sdk' | 'op
       clearTimeout(timer);
       controller.abort();
     };
-  }, [http, notices]);
+  }, [http, notices, enabled]);
+  return status;
+}
+
+export function BotHeaderAction({ sdk, open, indicator }: Pick<PluginSlotProps, 'sdk' | 'open'> & {
+  indicator?:{unread:number;pending:number}|null;
+}) {
+  const { bt } = useBotI18n();
+  const local = useStatus(sdk,indicator === undefined);
+  const status = indicator === undefined ? local :
+    indicator && {unread:indicator.unread,pending_approvals:indicator.pending};
 
   const pending = status?.pending_approvals ?? 0;
   const unread = status?.unread ?? 0;

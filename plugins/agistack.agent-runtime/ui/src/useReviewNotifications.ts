@@ -134,7 +134,8 @@ export function useReviewNotifications(
     });
     window.addEventListener('online',online);
     document.addEventListener('visibilitychange',online);
-    void inbox.scan();
+    // A host with pending-source support already scans before the provider mounts.
+    if (!sdk.ui?.onPendingNotice) void inbox.scan();
     return () => {
       mounted = false;
       clearTimeout(timer);

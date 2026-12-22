@@ -32,7 +32,7 @@ export function SessionPackage({item, makeSdk, session, runtime, children}: {
   const sdkFactory = useRef(makeSdk);
   sdkFactory.current = makeSdk;
   const adapter = (item.loaded?.exports as {agistackUi?:ClientUiContributions} | undefined)?.agistackUi;
-  const provider = item.bound && adapter?.sessionProvider;
+  const provider = item.bound && (item.controller ?? adapter?.sessionProvider);
   const version = useMemo(() => provider && (!session || lease)
     ? {sdk:sdkFactory.current(id,lease), session, lease} : undefined, [id,provider,lease,session]);
   const mounted = useRef<Version | undefined>(undefined);

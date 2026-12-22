@@ -46,8 +46,10 @@ async fn install_panel_version(
         "name": "Cache Panel",
         "version": version,
         "runtime": { "kind": "declarative", "parallel": true },
-        "permissions": { "required": ["ui:client_module", "ui:slot:header.actions"] },
+        "permissions": { "required": ["ui:client_module", "ui:slot:header.actions"], "optional":["ui:notify"] },
         "ui": {
+            "isolation":"sandbox",
+            "notifications":{"types":["notice"]},
             "slots": [{
                 "slot": "header.actions",
                 "id": "panel",
@@ -649,4 +651,53 @@ async fn bootstrap_invalidates_warm_artifact_cache_and_purges_invalid_packages()
             .resolve_active_ui_lease(&owner, &lease.lease_id, PANEL_ID, &lease.generation, None)
             .is_none());
     }
+}
+
+#[tokio::test]
+async fn notification_policy_is_bound_to_a_current_release_even_across_rollback() {
+    let root = tempfile::tempdir().unwrap();
+    let (pm, _) = setup_signed_manager(root.path()).await;
+    let owner = UiLeaseOwner::new("project", &PrincipalContext::local_desktop(), "login");
+    assert_eq!(
+        install_panel_version(root.path(), &pm, "1.0.0").await,
+        PluginTaskStatus::Done
+    );
+    let mut grants = pm.kernel.permissions().plugin_grants(PANEL_ID);
+    grants.push("ui:notify".into());
+    pm.update_plugin_permissions(PANEL_ID, grants)
+        .await
+        .unwrap();
+    let old = acquire_panel_lease(&pm, &owner, "first").await.unwrap();
+    assert!(old.modules[0].1.sandbox);
+    assert!(old.assembly.notification_policies[PANEL_ID].0);
+    assert_eq!(
+        install_panel_version(root.path(), &pm, "2.0.0").await,
+        PluginTaskStatus::Done
+    );
+    let current = acquire_panel_lease(&pm, &owner, "second").await.unwrap();
+    assert!(current.assembly.notification_policies[PANEL_ID].0);
+    let former = pm
+        .ui_lease(
+            &owner,
+            &old.lease_id,
+            Some(&PrincipalContext::local_desktop()),
+        )
+        .await
+        .unwrap();
+    assert!(former.assembly.notification_policies.is_empty());
+    let (_, revision) = pm.parallel_entry(PANEL_ID).unwrap();
+    let rollback = pm.enqueue_rollback(PANEL_ID, revision).unwrap();
+    let done = pm.tasks().wait_for(&rollback.id, 10000).await.unwrap();
+    assert_eq!(done.status, PluginTaskStatus::Done, "{done:?}");
+    let former = pm
+        .ui_lease(
+            &owner,
+            &old.lease_id,
+            Some(&PrincipalContext::local_desktop()),
+        )
+        .await
+        .unwrap();
+    assert!(former.assembly.notification_policies.is_empty());
+    let fresh = acquire_panel_lease(&pm, &owner, "third").await.unwrap();
+    assert!(fresh.assembly.notification_policies[PANEL_ID].0);
 }

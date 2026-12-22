@@ -61,6 +61,8 @@ export function useHostPluginSdk(
       // A panel of a streaming package may open its own PTY. Use that
       // panel's lease, never the page's generation or the current release.
       sources, readNavigation, lease, pageLease: !!lease && !!pages?.has(pluginId),
+      pendingOwner: !surface,
+      notificationGeneration: versions?.[pluginId],
       generation: lease?.generation ?? versions?.[pluginId],
       getPrincipal: () => state.current.principal,
       getActivePlugins: () => state.current.active,

@@ -117,6 +117,9 @@ pub struct InstalledPluginDto {
     pub dependents: Vec<String>,
     pub tools: Vec<String>,
     pub permissions_required: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permissions_optional: Option<Vec<String>>,
     pub permissions_granted: Vec<String>,
     pub declared_permissions: Vec<DeclaredPermissionDto>,
     pub routes: Vec<PluginRouteSpecDto>,
@@ -162,6 +165,7 @@ impl From<InstalledPluginView> for InstalledPluginDto {
             dependents: v.dependents,
             tools: v.tools,
             permissions_required: v.permissions_required,
+            permissions_optional: Some(v.permissions_optional),
             permissions_granted: v.permissions_granted,
             declared_permissions: v.declared_permissions.into_iter().map(Into::into).collect(),
             routes: v.routes.into_iter().map(Into::into).collect(),
@@ -225,6 +229,9 @@ pub struct PluginInspectDto {
     pub provides: Vec<String>,
     pub dependencies: Vec<String>,
     pub permissions_required: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permissions_optional: Option<Vec<String>>,
     pub declared_permissions: Vec<DeclaredPermissionDto>,
     pub declared_tools: Vec<String>,
     pub declared_routes: Vec<PluginRouteSpecDto>,
@@ -270,6 +277,7 @@ impl From<PluginInspectResult> for PluginInspectDto {
             provides: r.provides,
             dependencies: r.dependencies,
             permissions_required: r.permissions_required,
+            permissions_optional: Some(r.permissions_optional),
             declared_permissions: r.declared_permissions.into_iter().map(Into::into).collect(),
             declared_tools: r.declared_tools,
             declared_routes: r.declared_routes.into_iter().map(Into::into).collect(),
@@ -459,6 +467,9 @@ impl From<PluginConfigUpdateResult> for PluginConfigUpdateResponse {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginInstallRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_notifications: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_document_migration: Option<String>,

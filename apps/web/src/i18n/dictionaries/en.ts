@@ -55,7 +55,6 @@ export const EN_DICTIONARY = {
   'shell.panelUnavailable': 'This tab is unavailable. Check the workspace panels and the plugin providing the tab.',
   'shell.viewIsolated': 'Plugin View Isolated',
   'shell.reconnectingWorkspace': 'Reconnecting workspace...',
-  'shell.pluginsUnavailable': '{count} plugins unavailable · {ids}',
   'shell.retryAll': 'Retry all',
 
   // Right Sidebar
@@ -297,9 +296,6 @@ export const EN_DICTIONARY = {
   'status.execution.localDesktop': 'Local Desktop',
   'status.execution.cloudRemote': 'Cloud Remote',
   'status.execution.target': 'Target: {name}',
-  'status.attention.pending': '{count} pending',
-  'status.attention.label': 'Pending approvals and failures',
-  'status.attention.none': 'All clear',
   'palette.placeholder': 'Type a command, view, setting, or session...',
   'palette.filterLabel': 'Filter commands',
   'palette.empty': 'No matching commands',

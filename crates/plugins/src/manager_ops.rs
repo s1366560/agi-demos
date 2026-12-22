@@ -263,6 +263,7 @@ impl PluginManager {
             provides: manifest.provides.clone(),
             dependencies: manifest.required_dependency_targets(),
             permissions_required: manifest.permissions.required.clone(),
+            permissions_optional: manifest.permissions.optional.clone(),
             declared_permissions: manifest.permissions.declares.clone(),
             declared_tools: manifest
                 .runtime

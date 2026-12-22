@@ -9,10 +9,10 @@ import { WorkflowProvider } from '@agistack/workflows-ui/provider';
 import { WorkflowPanel } from '@agistack/workflows-ui';
 import { SchedulesPanel as Schedules } from '@agistack/orchestration-ui';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
-import { AgentBindings } from '@/plugins/packages/AgentProvider';
+import { AgentBindings } from '@/integration/AgentFixtures';
 import { McpSettingsPanel as Panel } from '@agistack/mcp-ui';
 import { McpView } from '@/plugins/packages/McpView';
-import { WorkspaceProvider } from '@/plugins/packages/WorkspaceProvider';
+import { WorkspaceProvider } from './WorkspaceFixtures';
 import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 import { host, testSdk } from './render';
 
@@ -22,6 +22,12 @@ export function ChatWorkbench(props: Omit<ComponentProps<typeof Chat>, 'sdk'>) {
 
 export function WorkspaceTreeSidebar({ sdk, host }: ClientPluginViewProps) {
   return <Sidebar host={host} navigation={useSessionNavigation(sdk)} />;
+}
+
+// The guest frame has no access to host outlets. Keep the source fixture
+// from mounting a second resources slot without the host rescan callback.
+function McpGuestPanel(props: ComponentProps<typeof Panel>) {
+  return <Panel {...props} resources={false} />;
 }
 
 export function McpSettingsPanel() {
@@ -44,7 +50,7 @@ export function McpSettingsPanel() {
       <SkillsProvider sdk={testSdk('skills-rules')} hostRuntime={host}>
         <WorkflowProvider sdk={testSdk('workflows')} hostRuntime={host}>
           <WorkspaceProvider sdk={testSdk('dev-workspace')} hostRuntime={host}>
-            <McpView Panel={Panel} sdk={testSdk('mcp')} />
+            <McpView Panel={McpGuestPanel} sdk={testSdk('mcp')} />
           </WorkspaceProvider>
         </WorkflowProvider>
       </SkillsProvider>

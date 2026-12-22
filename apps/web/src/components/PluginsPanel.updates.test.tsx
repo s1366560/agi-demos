@@ -62,7 +62,7 @@ it('shows each new permission and signer change before applying exactly the appr
   fireEvent.click(button);
   const confirm = await screen.findByTestId('plugin-batch-update-confirm');
   fireEvent.click(confirm);
-  fireEvent.click(confirm);
+  await act(async () => { fireEvent.click(confirm); });
   expect(hostApiClient.applyPluginUpdates).toHaveBeenCalledExactlyOnceWith({ reviewed_updates: fresh });
   await screen.findByTestId('plugin-task-ptask-1234');
 });
@@ -346,6 +346,7 @@ it('polls queued updates without piling up profile reads on each assembly event'
   fireEvent.click(screen.getByText('Compiled WASM (1)'));
   fireEvent.click(screen.getByText('Update All (1)'));
   const card = await screen.findByTestId('plugin-task-batch-1');
+  expect(screen.queryByText(/queued .*update task/i)).toBeNull();
   expect(within(card).getByRole('button', { name: 'Cancel' })).toBeEnabled();
   for (let i = 0; i < 8; i++) {
     panel.rerender(<PluginsPanel access={admin} onAssemblyChanged={refresh} sections={[]} />);

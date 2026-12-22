@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { waitUntil } from './env.mjs';
 import { id } from './plugin_soak_fixture.mjs';
+import { guestSelector } from './plugin_frames.mjs';
 
 const run = promisify(execFile);
 const interval = 100;
@@ -42,6 +43,52 @@ async function connections(pid) {
   }
 }
 
+// Run each lifetime probe inside its own sandbox. A host-level probe tracks
+// frame wrappers separately, including detached frames retained after GC.
+async function probeFrames(page,active) {
+  const frames = page.locator(guestSelector(id));
+  const wrappers = await frames.evaluateAll(elements=>{
+    const refs=window.soakFrameRefs ??= [];
+    const live=new Set(refs.map(ref=>ref.deref()).filter(Boolean));
+    for(const el of elements) live.add(el);
+    window.soakFrameRefs=Array.from(live,el=>new WeakRef(el));
+    return {reachableFrames:live.size,leases:elements.map(el=>el.dataset.lease)};
+  });
+  const documents=await Promise.all(wrappers.leases.map((_,index)=>
+    frames.nth(index).contentFrame().locator('html').evaluate((html,plugin)=>{
+      const detail=[];
+      dispatchEvent(new CustomEvent('soak-ping',{detail}));
+      const count=key=>{
+        const refs=window.soakRefs;
+        refs[key]=refs[key].filter(ref=>ref.deref());
+        return new Set(refs[key].map(ref=>ref.deref())).size;
+      };
+      const tags=Array.from(html.querySelectorAll('link[rel=stylesheet], style'));
+      return {
+        detail, styleNodes:tags.length, styles:tags.filter(t=>t.dataset.plugin===plugin).length,
+        reachableScopeCallbacks:count('callbacks'), reachableSdks:count('sdks'),
+        reachableBodies:count('bodies'), reachableModels:count('models'),
+        reachableModuleEntries:count('entries'),
+      };
+    },id)));
+  const shell=await page.locator('link[rel=stylesheet], style').evaluateAll((nodes,plugin)=>({
+    styleNodes:nodes.length, panelStyles:nodes.filter(t=>t.dataset.plugin===plugin).length,
+  }),id);
+  assert.equal(shell.panelStyles,0,'guest stylesheet in host document');
+  const sum=key=>documents.reduce((total,row)=>total+row[key],0);
+  const detail=documents.flatMap(row=>row.detail);
+  const perPanel=active.map(({lease})=>documents.reduce((n,row,i)=>
+    n+(wrappers.leases[i]===lease ? row.styles : 0),0));
+  return {
+    styleNodes:shell.styleNodes+sum('styleNodes'), panelStyles:sum('styles'), perPanel,
+    activeListeners:detail.length, reachableFrames:wrappers.reachableFrames,
+    exactListeners:JSON.stringify(detail.sort())===JSON.stringify(active.map(a=>a.lease).sort()),
+    reachableScopeCallbacks:sum('reachableScopeCallbacks'),reachableSdks:sum('reachableSdks'),
+    reachableBodies:sum('reachableBodies'),reachableModels:sum('reachableModels'),
+    reachableModuleEntries:sum('reachableModuleEntries'),
+  };
+}
+
 export async function monitor(browser, page, hostPid) {
   const top=await browser.newBrowserCDPSession();
   const processesInfo=await top.send('SystemInfo.getProcessInfo');
@@ -60,7 +107,7 @@ export async function monitor(browser, page, hostPid) {
   await dev.send('Network.enable');
   page.on('response',response=>{
     const path = new URL(response.url()).pathname;
-    if(response.ok() && response.request().resourceType()==='script' &&
+    if(response.ok() && ['fetch','script'].includes(response.request().resourceType()) &&
        path.startsWith('/api/v1/plugins/'+id+'/leases/') && path.endsWith('.mjs')) modules.add(path);
   });
   const samples=[];
@@ -77,32 +124,12 @@ export async function monitor(browser, page, hostPid) {
     await waitUntil(()=>page.workers().length>=active.length,{label:'panel Workers'});
     const before=await dev.send('Runtime.getHeapUsage');
     await dev.send('HeapProfiler.collectGarbage');
-    const [after,dom,row,tcp,workers,links,ui] = await Promise.all([
+    const [after,dom,row,tcp,workers,ui] = await Promise.all([
       dev.send('Runtime.getHeapUsage'),
       dev.send('Memory.getDOMCounters'),
       sample(),connections(hostPid),
       Promise.all(page.workers().map(worker=>worker.evaluate(()=>self.name))),
-      page.locator('link[rel=stylesheet], style').evaluateAll((tags,{plugin,leases})=>{
-        const styles=tags.filter(t=>t.dataset.plugin===plugin);
-        const perPanel=leases.map(key=>styles.filter(t=>t.href.includes('/leases/'+key+'/')).length);
-        return {styleNodes:tags.length, panelStyles:styles.length, perPanel};
-      },{plugin:id,leases:active.map(a=>a.lease)}),
-      page.evaluate(leases=>{
-        const detail=[];
-        dispatchEvent(new CustomEvent('soak-ping',{detail}));
-        const count=key=>{
-          const refs=window.soakRefs;
-          refs[key]=refs[key].filter(ref=>ref.deref());
-          return new Set(refs[key].map(ref=>ref.deref())).size;
-        };
-        return {
-          activeListeners:detail.length,
-          exactListeners:JSON.stringify(detail.sort())===JSON.stringify(leases.sort()),
-          reachableScopeCallbacks:count('callbacks'), reachableSdks:count('sdks'),
-          reachableBodies:count('bodies'), reachableModels:count('models'),
-          reachableModuleEntries:count('entries'),
-        };
-      },active.map(a=>a.lease)),
+      probeFrames(page,active),
     ]);
     if(error) throw error;
     const owned=workers.filter(name=>name?.startsWith('notes-')).sort();
@@ -113,10 +140,11 @@ export async function monitor(browser, page, hostPid) {
     assert.ok(ui.exactListeners,'listener must belong to an open panel');
     // The floating window owns a body. Only the docked tab renders a title slot.
     const expected=active.length===2 ? [1,2] : active.length ? [2] : [];
-    assert.deepEqual(links.perPanel,expected,'unexpected style ownership');
-    assert.equal(links.panelStyles,expected.reduce((sum,n)=>sum+n,0),'orphaned styles');
+    assert.deepEqual(ui.perPanel,expected,'unexpected style ownership');
+    assert.equal(ui.panelStyles,expected.reduce((sum,n)=>sum+n,0),'orphaned styles');
+    assert.equal(ui.reachableFrames,expected.reduce((sum,n)=>sum+n,0),'orphaned guest frame');
     assert.equal(ui.reachableScopeCallbacks,active.length,'SDK callback retained after GC');
-    return {...row, ...links, ...ui, leases:active.length, leaseCookies:tickets.length, panelCookies, workers:workers.length,
+    return {...row, ...ui, leases:active.length, leaseCookies:tickets.length, panelCookies, workers:workers.length,
       panelWorkers:owned.length, hostTcp:tcp, webSockets:sockets.size, eventStreams:streams.size,
       heapUsedBytes:before.usedSize, heapAfterGcBytes:after.usedSize, embedderAfterGcBytes:after.embedderHeapUsedSize,
       domNodes:dom.nodes, documents:dom.documents, jsEventListeners:dom.jsEventListeners,

@@ -289,12 +289,12 @@ impl PluginManager {
                     || (before.runtime.kind == agistack_runtime::PluginRuntimeKind::WasmModule
                         && !stream_service(before)
                         && !agistack_runtime::session_module(before)
-                        && (before.ui != manifest.ui
+                        && (!before.ui.same_entries(&manifest.ui)
                             || before.routes != manifest.routes
                             || before.runtime.kind != manifest.runtime.kind))
                     || ((stream_service(before) || stream_service(&manifest))
                         && (service_name(before).ok() != service_name(&manifest).ok()
-                            || (before.ui != manifest.ui
+                            || (!before.ui.same_entries(&manifest.ui)
                                 && !settings_transition(before, &manifest, approved, restoring))))
             })
         {
@@ -575,7 +575,7 @@ fn settings_transition(
                 .all(|cap| m.permissions.required.iter().any(|p| p == cap))
         })
     };
-    ui == base.ui
+    ui.same_entries(&base.ui)
         && slot.renderer == PluginUiRenderer::ClientModule
         && slot.entry.as_deref().is_some_and(|entry| !entry.is_empty())
         && settings.id == slot.id
@@ -633,14 +633,16 @@ fn can_drain_legacy(old: &PluginManifestV2, next: &PluginManifestV2, approved: &
     {
         return false;
     }
-    if old.permissions == next.permissions
+    if old.permissions.same_backend_permissions(&next.permissions)
         || agistack_runtime::scoped_api::service::first_ui_transition(old, next)
     {
         return true;
     }
     let mut before = next.permissions.clone();
     before.required.retain(|p| !approved.contains(&p.as_str()));
-    !approved.is_empty() && !old.runtime.parallel && before == old.permissions
+    !approved.is_empty()
+        && !old.runtime.parallel
+        && before.same_backend_permissions(&old.permissions)
 }
 
 #[cfg(test)]

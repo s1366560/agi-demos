@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 import { render, testSdk } from '../render';
-import { SessionSidebar } from '@/plugins/packages/SessionSidebar';
+import { SessionSidebar } from '@/integration/AgentFixtures';
 import { ChatWorkbench } from '../views';
 
 afterEach(() => {

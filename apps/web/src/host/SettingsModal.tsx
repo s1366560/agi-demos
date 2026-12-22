@@ -1,7 +1,10 @@
+import { focusSurface } from '@/host/frame/focus';
 import React, { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Boxes, Cpu, FolderCog, Globe, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
+import { ArrowUpRight, Bell, Boxes, Cpu, FolderCog, Globe, Radio, Shield, Sliders, Workflow, X } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
+import type { NotificationPreferences } from '@/host/notifications/preferences';
+import { NotificationSettingsPane } from '@/host/settings/NotificationSettingsPane';
 import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
 import { UnifiedSettingsAssembler, type UnifiedSettingsAssemblerProps } from '@/host/UnifiedSettingsAssembler';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -20,6 +23,7 @@ export type SettingsCloseGuard = () => boolean | string;
 interface Props extends Omit<UnifiedSettingsAssemblerProps, 'section' | 'inactive' | 'canManageConfig'> {
   open: boolean;
   identity?: React.ReactNode;
+  notificationPreferences?: NotificationPreferences;
   feedback?: string;
   initialCategory?: string;
   sections: Section[];
@@ -36,7 +40,7 @@ export function SettingsModal(props: Props) {
   return <SettingsDialog key={JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id])} {...props} />;
 }
 
-function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, generations, principal, identity, feedback,
+function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSection, sections, generations, principal, identity, feedback, notificationPreferences,
   access = {}, profile = 'local', onClose, onNavigateView, onNotify, onRefreshAssembly, makeSdk }: Props) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
@@ -84,7 +88,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
     else dialog.open = true;
     return () => {
       dialog.close?.();
-      if (previous instanceof HTMLElement) queueMicrotask(() => previous.focus({ preventScroll: true }));
+      if (previous instanceof HTMLElement) queueMicrotask(() => focusSurface(previous));
     };
   }, []);
 
@@ -122,6 +126,7 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
   });
   const entries = [
     { id: 'general', label: t('settings.cat.general'), icon: Sliders, keywords: 'general 通用 语言 language theme 外观 主题 font 字号 message 消息 shortcuts 快捷键' },
+    ...(notificationPreferences ? [{ id: 'notifications', label: t('notice.title'), icon: Bell, keywords: 'notifications mute 通知 插件 静音' }] : []),
     { id: 'models', label: t('settings.cat.models'), icon: Cpu, keywords: 'models 模型 api key provider 提供商 目录' },
     { id: 'agent-loop', label: t('settings.cat.agentLoop'), icon: Workflow, keywords: 'agent 智能体 permissions 权限 预设 preset' },
     { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder sandbox 沙箱 lsp 语言服务器' },
@@ -201,6 +206,8 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
           {identity}
           <div className="settings-content-scroll" key={category}>
             {category === 'general' && <><GeneralSettingsPane /><SlotHost name="settings.section" props={{}} /></>}
+            {category === 'notifications' && notificationPreferences &&
+              <NotificationSettingsPane preferences={notificationPreferences} />}
             {selected && <>
               {category !== 'plugin' && group.length > 1 && !term && <div className="settings-targets">
                 {group.map(s => <button key={s.plugin_id} className={'btn sm ' + (s === selected ? 'primary' : 'ghost')}

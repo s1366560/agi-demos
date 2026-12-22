@@ -10,6 +10,28 @@ describe('CommandPalette', () => {
     act(() => localeRuntime.setLocale('en'));
   });
 
+  it('closes the native dialog before a command opens another modal and captures focus', () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    try {
+      opener.focus();
+      const run = vi.fn(() => document.activeElement);
+      render(<CommandPalette open onClose={vi.fn()} actions={[
+        { id:'settings', group:'Settings', label:'Settings', run },
+      ]} />);
+      const dialog = screen.getByTestId('command-palette') as HTMLDialogElement;
+      const input = screen.getByPlaceholderText(/Type a command/i);
+      const close = vi.fn(() => { dialog.open = false; });
+      Object.defineProperty(dialog, 'close', { value: close, configurable: true });
+      input.focus();
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(close).toHaveBeenCalledBefore(run);
+      expect(run).toHaveReturnedWith(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
   it('uses native dialog semantics, scrolls active item into view, localizes copy, and executes on Enter', () => {
     const scrollSpy = vi.fn();
     Element.prototype.scrollIntoView = scrollSpy;

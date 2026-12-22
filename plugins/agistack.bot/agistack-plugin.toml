@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
-version = "0.3.5"
+version = "0.3.6"
 description = "Manage Bot conversations, delegate tasks and follow their progress and approvals."
 category = "productivity"
 keywords = ["bot", "assistant", "chat", "delegation"]
@@ -94,7 +94,7 @@ required = [
     "route:register:/messages",
     "route:register:/control",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.bot:use"
@@ -370,6 +370,7 @@ secret_fields = []
 [settings.ui_schema]
 
 [ui]
+isolation = "sandbox"
 external_imports = []
 
 [[ui.views]]
@@ -406,3 +407,7 @@ view_id = "agistack.bot:workspace"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

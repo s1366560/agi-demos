@@ -26,6 +26,10 @@ pub fn host_auth_routes() -> Router<ApiState> {
     Router::new()
         .route("/auth/login", post(auth_login))
         .route("/auth/me", get(auth_me))
+        .route(
+            "/auth/me/notification-preferences",
+            get(crate::notification_preferences::read).put(crate::notification_preferences::update),
+        )
         .route("/auth/api-keys", get(list_api_keys).post(create_api_key))
         .route("/auth/api-keys/{id}", delete(revoke_api_key))
         .route("/auth/device-tokens", post(create_device_token))

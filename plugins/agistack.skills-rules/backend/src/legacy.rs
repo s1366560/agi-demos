@@ -21,6 +21,10 @@ pub(super) fn contract(version: &str) -> Option<PluginManifestV2> {
     }
     let mut old = crate::manifest();
     old.version = version.into();
+    // These historical packages predate host notifications and isolation.
+    old.ui.notifications = None;
+    old.ui.isolation = None;
+    old.permissions.optional.retain(|p| p != "ui:notify");
     // The original single-tool release predates the standalone settings
     // view and the client-visible skill change notifications.
     old.permissions.required.retain(|grant| grant != "ui:view");

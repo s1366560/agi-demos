@@ -13,6 +13,7 @@ import {
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { useAttachmentUrl } from '@agistack/ui-primitives';
+import { useCopyAction } from '../media';
 
 import type { AttachmentMetaDto } from '@agistack/plugin-contracts/generated/AttachmentMetaDto';
 import type { TokenUsageDto } from '@agistack/plugin-contracts/generated/TokenUsageDto';
@@ -122,7 +123,7 @@ export function UserAttachments({
   imageIds: readonly string[];
   attachmentMetaById?: ReadonlyMap<string, AttachmentMetaDto>;
 }): React.JSX.Element | null {
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ id:string; src: string; alt: string } | null>(null);
   const attachmentUrl = useAttachmentUrl();
   if (!attachmentUrl || imageIds.length === 0) return null;
 
@@ -157,7 +158,7 @@ export function UserAttachments({
                 type="button"
                 className={`user-image-tile ${singleImage ? 'single' : 'multi'}`}
                 disabled={!src}
-                onClick={() => src && setLightbox({ src, alt: img.name })}
+                onClick={() => src && setLightbox({ id:img.id, src, alt: img.name })}
                 title={img.name}
               >
                 <img src={src} alt={img.name} />
@@ -190,7 +191,11 @@ export function UserAttachments({
             <div className="card-title">
               <span className="mono">{lightbox.alt}</span>
               <div style={{ display: 'flex', gap: 6 }}>
-                <a
+                {attachmentUrl.download ? (
+                  <button type="button" className="btn sm" onClick={()=>attachmentUrl.download?.(lightbox.id,lightbox.alt)}>
+                    <Download size={12} /> Download
+                  </button>
+                ) : <a
                   className="btn sm"
                   href={lightbox.src}
                   download={lightbox.alt}
@@ -198,7 +203,7 @@ export function UserAttachments({
                 >
                   <Download size={12} />
                   Download
-                </a>
+                </a>}
                 <button
                   type="button"
                   className="btn sm"
@@ -325,15 +330,7 @@ export function MessageIconActions({
   usage?: TokenUsageDto | null;
 }): React.JSX.Element {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = (): void => {
-    if (copyText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(copyText).catch(() => {});
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
-  };
+  const {copied,handleCopy}=useCopyAction(copyText);
 
   const clock = formatMessageClock(timestampMs);
 

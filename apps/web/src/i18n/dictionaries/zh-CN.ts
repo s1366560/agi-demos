@@ -57,7 +57,6 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'shell.panelUnavailable': '无法打开标签页，请检查工作区面板和对应的业务插件是否已启用。',
   'shell.viewIsolated': '插件视图已隔离',
   'shell.reconnectingWorkspace': '正在重新连接工作区...',
-  'shell.pluginsUnavailable': '{count} 个插件暂不可用 · {ids}',
   'shell.retryAll': '全部重试',
 
   // Right Sidebar
@@ -298,9 +297,6 @@ export const ZH_CN_DICTIONARY: I18nDictionary = {
   'status.execution.localDesktop': '本地桌面',
   'status.execution.cloudRemote': '云端托管',
   'status.execution.target': '执行目标：{name}',
-  'status.attention.pending': '{count} 项待处理',
-  'status.attention.label': '待处理的审批与失败项',
-  'status.attention.none': '无待处理项',
   'palette.placeholder': '输入命令、视图、设置或会话...',
   'palette.filterLabel': '筛选命令',
   'palette.empty': '没有匹配的命令',

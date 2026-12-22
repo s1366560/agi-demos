@@ -3,14 +3,16 @@ import { Pin } from 'lucide-react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { SessionSearchHitDto } from '@agistack/plugin-contracts/generated/SessionSearchHitDto';
 import type { SessionSummaryDto } from '@agistack/plugin-contracts/generated/SessionSummaryDto';
-import { SessionMenu } from './SessionMenu';
+import { SessionMenu as LocalMenu } from './SessionMenu';
 
-import { useSessionStore } from './sessionStore';
+import type { SessionRuntimeStatus } from './sessionStore';
 import { translateLocal } from './locale';
 
 interface SessionSidebarListProps {
+  SessionMenu?:typeof LocalMenu;
   sessions: string[];
   sessionSummaries: Record<string, SessionSummaryDto>;
+  sessionStatusById: Record<string, SessionRuntimeStatus>;
   activeSessionId: string | null;
   searchQuery: string;
   searchHits: SessionSearchHitDto[];
@@ -18,10 +20,9 @@ interface SessionSidebarListProps {
 }
 
 export function SessionSidebarList({
-  sessions, sessionSummaries, activeSessionId, searchQuery, searchHits, onSelect,
+  SessionMenu = LocalMenu, sessions, sessionSummaries, sessionStatusById, activeSessionId, searchQuery, searchHits, onSelect,
 }: SessionSidebarListProps) {
   const { t, locale } = useI18n();
-  const sessionStatusById = useSessionStore((s) => s.sessionStatusById);
   const [archived, setArchived] = useState(false);
   const query = searchQuery.trim().toLowerCase();
   const hits = new Map(searchHits.map(hit => [hit.session_id, hit.snippet]));

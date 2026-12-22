@@ -8,7 +8,7 @@ export const localId = 'demo.local-market';
 export const indexId = 'agistack-local';
 export const api = '/api/v1/plugins';
 
-export function localProject(t) {
+export function localProject(t, { notifications = false } = {}) {
   const kit = signedPackages();
   t.after(kit.cleanup);
   const archives = join(kit.stage, 'local packages');
@@ -24,7 +24,9 @@ type = "object"
 [settings.schema.properties.label]
 type = "string"
 `);
-  const source = readFileSync(manifest, 'utf8');
+  const initial = readFileSync(manifest, 'utf8');
+  const source = notifications ? initial.replace('[permissions]', '[permissions]\noptional = ["ui:notify"]') +
+    '\n[ui.notifications]\ntypes = ["notice"]\n' : initial;
   const publish = (revision, { version = '0.1.0', fail = false } = {}) => {
     writeFileSync(manifest, source.replace('version = "0.1.0"', 'version = "' + version + '"'));
     writeFileSync(join(src, 'backend/src/index.ts'), `
@@ -34,7 +36,16 @@ type = "string"
         routes: { 'GET /hello'() { return {status: 200, body: {revision: ${revision}}}; } },
       });
     `);
-    writeFileSync(join(src, 'ui/src/index.tsx'), `
+    writeFileSync(join(src, 'ui/src/index.tsx'), notifications ? `
+      import { usePluginSdk } from '@agistack/plugin-ui-sdk';
+      export default function View() {
+        const sdk = usePluginSdk();
+        return <button data-testid="local-market-active"
+          onClick={() => sdk.ui.publishNotice?.({ id: 'demo', title: 'Signed plugin reminder' })}>
+          Revision ${revision}
+        </button>;
+      }
+    ` : `
       export default function View() {
         return <div data-testid="local-market-active">Revision ${revision}</div>;
       }

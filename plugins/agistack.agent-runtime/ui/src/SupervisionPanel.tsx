@@ -66,11 +66,12 @@ type Props = {
   operationId: string;
   routes: Pick<PluginUiSdk['routes'], 'fetch'>;
   review?: ReviewState;
+  onSettled: (status: 'completed' | 'cancelled') => void;
   onReload?: (id: string) => void;
   onOpenModelsSettings?: () => void;
 };
 
-export function SupervisionPanel({sessionId, operationId, routes, review, onReload, onOpenModelsSettings}: Props) {
+export function SupervisionPanel({sessionId, operationId, routes, review, onSettled, onReload, onOpenModelsSettings}: Props) {
   const {t} = useI18n();
   const [guidance, setGuidance] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -167,9 +168,10 @@ export function SupervisionPanel({sessionId, operationId, routes, review, onRelo
     }
   }
 
-  if (!error && receipt && !isParent && ['completed','cancelled'].includes(receipt.status)) {
-    return <div role="status">{t('supervision.' + receipt.status)}</div>;
-  }
+  const settled = !error && !isParent && (receipt?.status === 'completed' || receipt?.status === 'cancelled')
+    ? receipt.status : undefined;
+  useEffect(() => { if (settled) onSettled(settled); }, [settled, onSettled]);
+  if (settled) return null;
   if (!actions.length || !review) {
     const running = receipt && ['accepted','running','cancelling'].includes(receipt.status);
     const status = busy ? 'checkingReceipt' : error ?? (remotePause(receipt) ? 'remote'

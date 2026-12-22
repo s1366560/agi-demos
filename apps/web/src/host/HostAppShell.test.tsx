@@ -363,7 +363,7 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
     });
 
     await waitFor(() => {
-      expect(notifySpy).toHaveBeenCalledWith('hello from sandbox iframe');
+      expect(notifySpy).not.toHaveBeenCalled();
       expect(mockPostMessage).toHaveBeenCalledWith(
         { type: 'agistack:sdk:response', id: 42, result: { ok: true } },
         '*',
@@ -643,11 +643,11 @@ describe('HostAppShell & Zero-Privilege Frontend Assembly', () => {
       expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
       expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
 
-      // Shell notice banner update still preserves exact PluginUiSdk and HostViewContext object identity
+      // An undeclared plugin cannot display a shell notification.
       fireEvent.click(screen.getByTestId('emit-notice'));
-      await waitFor(() => {
-        expect(screen.getByText('hello notice')).toBeInTheDocument();
-      });
+      expect(screen.queryByText('hello notice')).toBeNull();
+      fireEvent.click(screen.getByRole('button', {name:/Notifications/}));
+      expect(screen.queryByText('hello notice')).toBeNull();
       expect(seenSdks[seenSdks.length - 1]).toBe(settledSdk);
       expect(seenHosts[seenHosts.length - 1]).toBe(settledHost);
 

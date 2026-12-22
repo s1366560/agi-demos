@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer Use"
-version = "0.3.7"
+version = "0.3.8"
 description = "Inspect and control desktop applications with per-app consent. Actual input requires operating system permissions."
 category = "automation"
 keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]
@@ -62,7 +62,7 @@ required = [
     "ui:slot:rightbar.tab.body",
     "ui:view",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.cua:manage"
@@ -227,6 +227,7 @@ max_click_hold_ms = 5000
 search_keywords = "电脑操作 辅助程序 computer use"
 
 [ui]
+isolation = "sandbox"
 commands = []
 external_imports = []
 
@@ -255,3 +256,7 @@ entry = "ui/client.mjs"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

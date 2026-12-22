@@ -4,10 +4,39 @@ use super::{
     attempts, error, store::RECEIPT, valid_operation_id, Operations, Record, RuntimeResult, Sha256,
     Store,
 };
-use agistack_contracts::recovery::{AgentToolOutcome, PendingToolReview, PendingToolReviewPage};
+use agistack_contracts::recovery::{
+    AgentToolOutcome, OperationReceipt, PendingNoticeDto, PendingNoticePageDto, PendingToolReview,
+    PendingToolReviewPage,
+};
 use agistack_plugin_sdk::native::journal::JournalQuery;
 use sha2::Digest;
 use std::collections::BTreeMap;
+
+pub(super) fn notices(page: PendingToolReviewPage) -> PendingNoticePageDto {
+    PendingNoticePageDto {
+        items: page
+            .items
+            .into_iter()
+            .map(|item| PendingNoticeDto {
+                // Unique across deletion / recreation and repeated tool call ids.
+                id: serde_json::json!([
+                    item.session_id,
+                    item.session_created_at_ms,
+                    item.operation_id,
+                    item.seq
+                ])
+                .to_string(),
+                reason: "tool_outcome_unknown".into(),
+                revision: item.revision,
+                sequence: item.seq,
+                view_id: Some("agistack.agent-runtime:chat".into()),
+                session_id: Some(item.session_id),
+                created_at_ms: Some(item.session_created_at_ms),
+            })
+            .collect(),
+        next_cursor: page.next_cursor,
+    }
+}
 
 impl Store {
     async fn clock(&self) -> RuntimeResult<i64> {
@@ -51,6 +80,45 @@ impl Store {
 }
 
 impl Operations {
+    /// A notification link can only rediscover the original reviewable record.
+    /// Unlike the general operation endpoint this never reconciles or resumes a job.
+    pub(super) async fn pending_record(
+        &self,
+        store: &Store,
+        sid: &str,
+        id: &str,
+    ) -> RuntimeResult<OperationReceipt> {
+        if !valid_operation_id(id) {
+            return Err(error("INVALID_OPERATION"));
+        }
+        let stale = || error("STALE_OPERATION");
+        let clock = store.clock().await?;
+        let record = store
+            .lookup(id)
+            .await?
+            .filter(|r| {
+                attempts::candidate(r)
+                    && r.sender.is_none()
+                    && r.receipt.session_id.as_deref() == Some(sid)
+            })
+            .ok_or_else(stale)?;
+        if !self
+            .session_visible(store, sid, &record.session_owner, record.session_created)
+            .await?
+        {
+            return Err(stale());
+        }
+        let attempts = self.attempts(store, sid, &[&record]).await?.remove(0);
+        if attempts.items.is_empty() {
+            return Err(stale());
+        }
+        let receipt = self.current_reviews(store, &record, attempts).await?;
+        if store.clock().await? != clock {
+            return Err(stale());
+        }
+        Ok(receipt)
+    }
+
     pub(super) async fn pending(
         &self,
         store: &Store,

@@ -1,3 +1,4 @@
+import { chat } from './plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -49,7 +50,7 @@ export async function launchCloud({t, kit, host, mock, gates, adminEmail, adminP
     const page = await app.newPage({viewport:{width:1640, height:1024}, locale:'en-US'});
     const {responses, errors, sockets, frames} = observePage(page);
     const lease = await login(page, host.url, adminEmail, adminPassword);
-    await page.locator('.composer-textarea').waitFor({timeout:90000});
+    await chat(page).locator('.composer-textarea').waitFor({timeout:90000});
     t.diagnostic('Chrome ' + app.version() + ' signed in to Cloud');
     await kit.firstInstall(api);
     const alive = () => assert.ok(app.isConnected() && !page.isClosed(), 'same Chrome page');

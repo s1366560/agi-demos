@@ -1,3 +1,4 @@
+import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
 // Resolve the real production UI against a fresh profile and one signed release
 // per installed package. Missing code must remain missing, even after a reload.
 import assert from 'node:assert/strict';
@@ -6,6 +7,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { REPO_ROOT, waitUntil } from './lib/env.mjs';
+import { checkGuest, checkSignedSurfaces, checkSettingsSurfaces, launchSignedDesktop } from './lib/signed_ui_surfaces.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { registerCleanup } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
@@ -16,6 +18,7 @@ const plugins = join(REPO_ROOT, 'plugins');
 const agent = 'agistack.agent-runtime';
 const session = 'signed-ui-test';
 const cua = 'agistack.cua';
+const team = 'agistack.subagent-team';
 const edge = 'agistack.cloud-edge';
 const sandbox = 'agistack.cloud-sandbox';
 
@@ -28,8 +31,10 @@ test('production UI loads all signed packages from their authorized graphs and f
       existsSync(join(plugins, id, 'ui', 'src')));
     assert.ok(ids.includes(agent) && ids.includes('agistack.llm-router'));
     for (const id of [cua, edge, sandbox]) assert.ok(ids.includes(id), id);
-    const leased = ids.filter(id => id !== edge && id !== sandbox);
-    const ordered = new Set(['agistack.llm-router', agent, ...ids]);
+    const unleased = [edge, sandbox, 'agistack.browser'];
+    const leased = ids.filter(id => !unleased.includes(id));
+    // The Browser plugin now depends on the MCP service at activation.
+    const ordered = new Set(['agistack.llm-router', agent, 'agistack.mcp', ...ids]);
     const host = await startHost({ ...kit.options, extraArgs: ['--web-dist', web] });
     cleanup.add(() => host.stop());
     await kit.install(host, [...ordered].map(id => id.slice('agistack.'.length)));
@@ -38,16 +43,21 @@ test('production UI loads all signed packages from their authorized graphs and f
       ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }) });
     cleanup.add(() => browser.close());
     const origin = new URL(host.url).origin;
-    const open = async denied => {
-      const page = await browser.newPage({ viewport: { width: 1540, height: 1000 }, locale: 'en-US' });
+    const open = async (denied, native) => {
+      const page = native ?? await browser.newPage({ viewport: { width: 1540, height: 1000 }, locale: 'en-US' });
       page.setDefaultTimeout(20000);
       const modules = new Set(), leases = new Map(), calls = new Set(), failures = [];
       const graphs = new Map();
-      let blocked = 0, agentRequests = 0;
+      let blocked = 0, agentRequests = 0, pendingReads = 0;
       page.on('request', request => {
         const url = new URL(request.url());
         if (url.origin === origin && url.pathname.startsWith('/api/v1/p/' + agent + '/')) {
-          agentRequests++;
+          // The host can recover pending business actions even with no
+          // usable UI. Only that exact unleased read is expected here.
+          const headers = request.headers();
+          if (request.method() === 'GET' && url.pathname === '/api/v1/p/' + agent + '/operations/pending-notices' &&
+              !headers['x-agistack-ui-lease'] && headers['x-agistack-plugin-generation']) pendingReads++;
+          else agentRequests++;
         }
       });
       page.on('pageerror', error => failures.push(error.name));
@@ -68,7 +78,7 @@ test('production UI loads all signed packages from their authorized graphs and f
             headers['x-agistack-plugin-generation']].join(':'));
         }
       });
-      await page.route('**/*', route => {
+      if (!native) await page.route('**/*', route => {
         const req = route.request(), url = new URL(req.url());
         if (url.origin !== origin) return route.abort();
         if (denied && url.pathname.startsWith('/api/v1/plugins/' + agent + '/') &&
@@ -78,73 +88,92 @@ test('production UI loads all signed packages from their authorized graphs and f
         }
         return route.continue({ headers: { ...req.headers(), ...host.authHeaders() } });
       });
-      await page.goto(host.url);
-      return { page, leases, modules, graphs, calls, failures, blocked: () => blocked, agentRequests: () => agentRequests };
+      if (native) await page.reload();
+      else await page.goto(host.url);
+      return { page, leases, modules, graphs, calls, failures, blocked: () => blocked, agentRequests: () => agentRequests, pendingReads: () => pendingReads };
     };
 
-    const { page, leases, modules, graphs, calls, failures } = await open(false);
-    await page.getByTestId('nav-view-' + agent + ':chat').click();
-    await page.getByTestId('session-item-' + session).locator('.ws-session-main').click();
-    await page.locator('[data-session-id="' + session + '"]').first().waitFor();
-    const bar = page.getByTestId('right-sidebar-host');
-    if (!await bar.isVisible()) await page.getByTestId('toggle-rightbar-btn').click();
-    await bar.getByTestId('rightbar-add-btn').waitFor();
-    const binding = id => [...leases.values()].find(lease => lease.plugin_id === id && modules.has(lease.entry));
-    try {
-      await waitUntil(() => leased.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
-    } catch {
-      assert.fail('Missing signed UI modules: ' + leased.filter(id => !binding(id)).join(', '));
-    }
-    for (const id of leased) {
-      const lease = binding(id);
-      const row = lease.graph.plugins.find(item => item.plugin_id === id);
-      assert.ok(row.version, id);
-      assert.ok(row.entries.includes(lease.entry), id);
-      assert.equal(lease.entry, '/api/v1/plugins/' + id + '/leases/' + lease.lease_id +
-        '/modules/' + row.rev + '/ui/client.mjs', id);
-      if (existsSync(join(plugins, id, 'ui/src/styles.css'))) {
-        const prefix = lease.entry.replace(/client\.mjs$/, 'assets/');
-        await page.waitForFunction(({ id, prefix }) => [...document.querySelectorAll('link[data-plugin]')]
-          .some(el => el.dataset.plugin === id && new URL(el.href).pathname.startsWith(prefix) && !!el.sheet),
-        { id, prefix });
+    const verify = async native => {
+      const { page, leases, modules, graphs, calls, failures } = await open(false, native);
+      await page.getByTestId('nav-view-' + agent + ':chat').click();
+      await sessionList(page).getByTestId('session-item-' + session).locator('.ws-session-main').click();
+      await chat(page).locator('[data-session-id="' + session + '"]').first().waitFor();
+      await checkGuest(page.locator('[data-chat-surface]'),agent,frame=>frame.locator('.chat-workbench'),{styled:true});
+      await checkGuest(page.locator('[data-testid="host-sidebar"]'),'agistack.dev-workspace',
+        frame=>frame.getByTestId('session-item-' + session),{styled:true});
+      const bar = layoutFrame(page).getByTestId('right-sidebar-host');
+      if (!await bar.isVisible()) await chat(page).getByTestId('toggle-rightbar-btn').click();
+      await bar.getByTestId('rightbar-add-btn').waitFor();
+      await checkGuest(page,'agistack.rightbar',frame=>frame.getByTestId('right-sidebar-host'),{slot:'workspace.rightbar',styled:true});
+      const bindings = id => [...leases.values()].filter(lease => lease.plugin_id === id && modules.has(lease.entry));
+      const binding = id => bindings(id).at(-1);
+      // The CUA page acquires an independent lease. Only read its status.
+      // No system permissions are requested and no desktop inputs are sent.
+      const navigate = async fullViewId => {
+        const nav = page.getByTestId('nav-view-' + fullViewId);
+        const more = page.locator('.more-views-toggle[aria-expanded=false]');
+        if (!await nav.count() && await more.count()) await more.click();
+        await nav.click();
+      };
+      await checkGuest(page, edge, guest => guest.getByTestId('edge-target'), {slot:'composer.toolbar'});
+      // Team updates its notices while Chat is active, even before its first visit.
+      await waitUntil(() => bindings(team).some(lease =>
+        calls.has([team, lease.lease_id, lease.generation].join(':'))),
+        { label: 'Team background read with the page lease', timeoutMs: 10000 });
+      const changes = 'agistack.deliverables';
+      await waitUntil(() => bindings(changes).some(lease =>
+        calls.has([changes, lease.lease_id, lease.generation].join(':'))),
+        { label: 'Changes hydration before opening either view', timeoutMs: 10000 });
+      await checkSignedSurfaces(page, bar, navigate);
+      await navigate(cua + ':computer-use');
+      const leaseId = await checkGuest(page, cua, guest => guest.getByTestId('cua-settings-panel'), {styled:true});
+      const computerUse = leases.get(leaseId);
+      assert.equal(computerUse?.plugin_id, cua);
+      await waitUntil(() => calls.has([cua, computerUse.lease_id, computerUse.generation].join(':')),
+        { label: 'CUA requests with the page lease', timeoutMs: 10000 });
+
+      // These cloud plugins still resolve through the authorized boot graph.
+      // Exercise the real lazily loaded view and settings entry.
+      const status = (id, path) => page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
+      await Promise.all([status(edge, '/tasks'), navigate(edge + ':cloud-edge-devices')]);
+      await checkGuest(page, edge, guest => guest.getByRole('heading', { name: 'Logged-In Devices & Remote Tasks' }));
+      await page.getByTestId('nav-host:settings').click();
+      await checkSettingsSurfaces(page);
+      await Promise.all([status(sandbox, '/status'), page.getByTestId('settings-cat-section:' + sandbox).click()]);
+      await checkGuest(page, sandbox, guest => guest.getByRole('heading', { name: /^Active Session Sandboxes/ }));
+      try {
+        await waitUntil(() => leased.every(binding), { label: 'all signed UI modules', timeoutMs: 20000 });
+      } catch {
+        assert.fail('Missing signed UI modules: ' + leased.filter(id => !binding(id)).join(', '));
       }
-    }
-    const active = binding(agent);
-    assert.ok(calls.has([agent, active.lease_id, active.generation].join(':')));
-    // The CUA page acquires an independent lease. Only read its status.
-    // No system permissions are requested and no desktop inputs are sent.
-    const navigate = async fullViewId => {
-      const nav = page.getByTestId('nav-view-' + fullViewId);
-      const more = page.locator('.more-views-toggle[aria-expanded=false]');
-      if (!await nav.count() && await more.count()) await more.click();
-      await nav.click();
-    };
-    await navigate(cua + ':computer-use');
-    await page.getByTestId('cua-settings-panel').waitFor();
-    const computerUse = binding(cua);
-    await waitUntil(() => calls.has([cua, computerUse.lease_id, computerUse.generation].join(':')),
-      { label: 'CUA requests with the page lease', timeoutMs: 10000 });
+      for (const id of leased) {
+        const lease = binding(id);
+        const row = lease.graph.plugins.find(item => item.plugin_id === id);
+        assert.equal(row.sandbox, true, id);
+        assert.ok(row.version, id);
+        assert.ok(row.entries.includes(lease.entry), id);
+        assert.equal(lease.entry, '/api/v1/plugins/' + id + '/leases/' + lease.lease_id +
+          '/modules/' + row.rev + '/ui/client.mjs', id);
+        assert.equal(await page.locator('link[data-plugin="' + id + '"]').count(), 0, id);
+        assert.equal(await page.locator('style[data-plugin="' + id + '"]').count(), 0, id);
+      }
+      assert.ok(bindings(agent).some(active => calls.has([agent, active.lease_id, active.generation].join(':'))));
 
-    // These cloud plugins still resolve through the authorized boot graph.
-    // Exercise the real lazily loaded view and settings entry.
-    const status = (id, path) => page.waitForResponse(response =>
-      new URL(response.url()).pathname === '/api/v1/p/' + id + path && response.ok());
-    await Promise.all([status(edge, '/tasks'), navigate(edge + ':cloud-edge-devices')]);
-    await page.getByRole('heading', { name: 'Logged-In Devices & Remote Tasks' }).waitFor();
-    await page.getByTestId('nav-host:settings').click();
-    await Promise.all([status(sandbox, '/status'), page.getByTestId('settings-cat-section:' + sandbox).click()]);
-    await page.getByRole('heading', { name: /^Active Session Sandboxes/ }).waitFor();
-    for (const id of [edge, sandbox]) {
-      const row = graphs.get(id);
-      assert.ok(row?.version, id);
-      const entry = '/api/v1/plugins/' + id + '/modules/' + row.rev + '/ui/client.mjs';
-      assert.ok(row.entries.includes(entry), id);
-      assert.ok(modules.has(entry), id);
-      assert.equal(binding(id), undefined, id);
-    }
-    assert.deepEqual(failures, []);
-    t.diagnostic(ids.length + ' signed UI entries loaded in one production document');
-    await page.close();
+      for (const id of unleased) {
+        const row = graphs.get(id);
+        assert.equal(row?.sandbox, true, id);
+        assert.ok(row.version, id);
+        const entry = '/api/v1/plugins/' + id + '/modules/' + row.rev + '/ui/client.mjs';
+        assert.ok(row.entries.includes(entry), id);
+        assert.ok(modules.has(entry), id);
+        assert.equal(binding(id), undefined, id);
+      }
+      assert.deepEqual(failures, []);
+      t.diagnostic((native ? 'Electron' : 'Chrome') + ' loaded ' + ids.length + ' signed UI entries');
+      if (!native) await page.close();
+    };
+    await verify();
 
     const rejected = await open(true);
     await rejected.page.getByTestId('nav-view-' + agent + ':chat').click();
@@ -153,8 +182,25 @@ test('production UI loads all signed packages from their authorized graphs and f
     await unavailable.getByRole('button', { name: 'Retry' }).waitFor();
     assert.doesNotMatch(await unavailable.innerText(), /agistack\.|client\.mjs/);
     assert.ok(rejected.blocked() > 0);
-    assert.equal(await rejected.page.getByTestId('session-item-' + session).count(), 0);
+    assert.equal(await sessionList(rejected.page).getByTestId('session-item-' + session).count(), 0);
     assert.equal(await rejected.page.locator('link[data-plugin="' + agent + '"]').count(), 0);
+    await waitUntil(() => rejected.pendingReads() > 0, { label: 'host recovery while the Agent UI is denied' });
     assert.equal(rejected.agentRequests(), 0, 'the rejected entry must not initiate any Agent calls');
     assert.deepEqual(rejected.failures, []);
+    await rejected.page.close();
+
+    await host.stop({ keepDirs:true });
+    const app = await launchSignedDesktop(kit, web);
+    try {
+      const native = await app.firstWindow();
+      await native.getByTestId('nav-view-' + agent + ':chat').waitFor();
+      // Electron inherits the system locale. Match Chrome via the app's
+      // actual preference before reloading the instrumented document.
+      await native.getByTestId('nav-host:settings').click();
+      await native.getByTestId('settings-locale-select').selectOption('en');
+      await native.getByTestId('settings-close-btn').click();
+      await verify(native);
+    } finally {
+      await app.close();
+    }
   });

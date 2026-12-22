@@ -85,7 +85,11 @@ export function createUiServices(pluginId: string, opts: {
       previousSource = source;
       if (workspace !== previousWorkspace) {
         previousWorkspace = workspace;
-        workspaceGeneration++;
+        // A successful workspace rescan refreshes metadata without switching
+        // roots. Keep the Skills request owner alive to receive its result.
+        const sameSkillsRoot = pluginId === PLUGIN_IDS.SKILLS_RULES && workspaceRevision != null &&
+          previous?.workspaceRevision === workspaceRevision;
+        if (!sameSkillsRoot) workspaceGeneration++;
       }
       previous = Object.freeze({
         sessionId, locale, projections, workspaceRevision, workspaceGeneration, capabilityGeneration, folderCount,
