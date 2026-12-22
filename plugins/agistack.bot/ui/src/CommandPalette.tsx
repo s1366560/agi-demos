@@ -75,6 +75,12 @@ export function CommandPalette({
   clientRef.current = client;
   const searchGenRef = useRef(0);
   const listboxId = useId();
+  const restoreFocusRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  if (open && !wasOpenRef.current) {
+    restoreFocusRef.current = true;
+  }
+  wasOpenRef.current = open;
 
   useEffect(() => {
     if (!open) {
@@ -239,6 +245,11 @@ export function CommandPalette({
   const clampedIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
   const activeItem = clampedIndex >= 0 ? items[clampedIndex] : undefined;
 
+  function activateItem(item: PaletteItem) {
+    restoreFocusRef.current = false;
+    item.run();
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (isImeComposing(event)) return;
     if (event.key === 'ArrowDown') {
@@ -252,7 +263,7 @@ export function CommandPalette({
     } else if (event.key === 'Enter') {
       if (!activeItem) return;
       event.preventDefault();
-      activeItem.run();
+      activateItem(activeItem);
     }
   }
 
@@ -272,6 +283,7 @@ export function CommandPalette({
       onClose={onClose}
       label={bt('bot.workspace.search')}
       size="md"
+      restoreFocus={restoreFocusRef}
       initialFocusRef={inputRef}
       className="bt-palette-dialog"
     >
@@ -319,7 +331,7 @@ export function CommandPalette({
                   aria-selected={selected}
                   className="bt-palette-item"
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => item.run()}
+                  onClick={() => activateItem(item)}
                 >
                   {item.icon}
                   <span className="bt-palette-item-body">

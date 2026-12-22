@@ -1,244 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
-import {
-  CalendarClock, CheckCircle2, Cpu, ExternalLink, ListChecks,
-  Pause, Play, RotateCw, XCircle,
-} from 'lucide-react';
+import { CheckCircle2, Cpu, XCircle } from 'lucide-react';
 
 import { errorText, type BotClient } from './client';
-import { useBotI18n, type BotMessageKey } from './i18n';
+import { useBotI18n } from './i18n';
 import { BotAvatar } from './ui/Avatar';
 import { EmptyState } from './ui/Controls';
 
 import type { BotBatchModelResult } from '@agistack/bot-contracts/generated/BotBatchModelResult';
 import type { BotCapabilities } from '@agistack/bot-contracts/generated/BotCapabilities';
 import type { BotModelOption } from '@agistack/bot-contracts/generated/BotModelOption';
-import type { BotRoutine } from '@agistack/bot-contracts/generated/BotRoutine';
-import type { BotRoutineAction } from '@agistack/bot-contracts/generated/BotRoutineAction';
-import type { BotSchedule } from '@agistack/bot-contracts/generated/BotSchedule';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
-import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
-const SCHEDULE_KIND_KEYS: Record<BotSchedule['kind'], BotMessageKey> = {
-  once: 'bot.routines.kind.once',
-  interval: 'bot.routines.kind.interval',
-  daily: 'bot.routines.kind.daily',
-  weekly: 'bot.routines.kind.weekly',
-  monthly: 'bot.routines.kind.monthly',
-  cron: 'bot.routines.kind.cron',
-};
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError';
-}
-
-function conversationDisplayName(conversationId: string, data: BotSnapshot): string {
-  if (conversationId.startsWith('bot:')) {
-    const id = conversationId.slice(4);
-    return data.bots.find((b) => b.id === id)?.name || id;
-  }
-  if (conversationId.startsWith('room:')) {
-    const id = conversationId.slice(5);
-    return data.rooms.find((r) => r.id === id)?.name || id;
-  }
-  return conversationId;
-}
-
-function formatNextRun(item: BotRoutine, locale: string): string {
-  if (!item.next_run_at) return '';
-  const at = new Date(item.next_run_at);
-  const timeZone = 'time_zone' in item.schedule ? item.schedule.time_zone : undefined;
-  try {
-    return at.toLocaleString(locale, {
-      timeZone,
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    });
-  } catch {
-    return at.toLocaleString(locale);
-  }
-}
-
-export interface RoutinesPanelProps {
-  sdk: PluginUiSdk;
-  data: BotSnapshot;
-  client: BotClient;
-  onOpenRoutines?: (conversationKey: string) => void;
-  onSelectConversation: (conversationKey: string) => void;
-  onClose: () => void;
-}
-
-export function ConsoleRoutinesPanel({
-  sdk,
-  data,
-  client,
-  onOpenRoutines,
-  onSelectConversation,
-  onClose,
-}: RoutinesPanelProps): JSX.Element {
-  const { bt, locale } = useBotI18n();
-  const [items, setItems] = useState<BotRoutine[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  const sdkRef = useRef(sdk);
-  sdkRef.current = sdk;
-  const clientRef = useRef(client);
-  clientRef.current = client;
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    const controller = new AbortController();
-    setLoading(true);
-    setError('');
-    const fetcher =
-      typeof clientRef.current.routines === 'function'
-        ? clientRef.current.routines(controller.signal)
-        : sdkRef.current.routes.fetch<BotRoutine[]>('/routines', { signal: controller.signal, cache: 'no-store' });
-    void fetcher
-      .then((list) => {
-        if (controller.signal.aborted || !mountedRef.current) return;
-        setItems(list);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || !mountedRef.current || isAbortError(err)) return;
-        setError(errorText(err, clientRef.current.getLocale()));
-        setLoading(false);
-      });
-    return () => {
-      mountedRef.current = false;
-      controller.abort();
-    };
-  }, []);
-
-  async function act(item: BotRoutine, action: BotRoutineAction) {
-    if (busyId) return;
-    setBusyId(item.id);
-    setError('');
-    try {
-      const payload = { id: item.id, version: item.version, action };
-      const updated =
-        typeof clientRef.current.controlRoutine === 'function'
-          ? await clientRef.current.controlRoutine(payload)
-          : await sdkRef.current.routes.fetch<BotRoutine>('/routines/control', {
-              method: 'POST',
-              body: JSON.stringify(payload),
-            });
-      if (!mountedRef.current) return;
-      setItems((prev) => [
-        ...prev.filter((r) => r.id !== updated.id),
-        ...(action === 'remove' ? [] : [updated]),
-      ]);
-    } catch (err) {
-      if (mountedRef.current) setError(errorText(err, clientRef.current.getLocale()));
-    } finally {
-      if (mountedRef.current) setBusyId(null);
-    }
-  }
-
-  const sorted = useMemo(
-    () =>
-      [...items].sort(
-        (a, b) => (a.next_run_at ?? Infinity) - (b.next_run_at ?? Infinity) || a.name.localeCompare(b.name),
-      ),
-    [items],
-  );
-
-  return (
-    <>
-      <div className="bt-console-head">
-        <h2>{bt('bot.console.routinesHeading')}</h2>
-      </div>
-
-      {error && <div className="bot-banner" role="alert">{error}</div>}
-
-      {loading ? (
-        <p role="status" className="bot-empty">{bt('bot.console.routinesLoading')}</p>
-      ) : sorted.length === 0 ? (
-        <EmptyState
-          icon={<CalendarClock size={24} />}
-          title={bt('bot.console.routinesEmpty')}
-          description={bt('bot.console.routinesEmptyDesc')}
-        />
-      ) : (
-        <div className="bt-console-list">
-          {sorted.map((item) => {
-            const isBusy = busyId === item.id;
-            const convName = conversationDisplayName(item.conversation_id, data);
-            return (
-              <div key={item.id} className="bt-console-row">
-                <div className="bt-console-row-main">
-                  {item.report ? <ListChecks size={18} /> : <CalendarClock size={18} />}
-                  <div className="bt-console-card-meta">
-                    <span className="bt-console-card-title">{item.name}</span>
-                    <span className="bt-console-card-desc">
-                      {bt('bot.console.routineConversation', { name: convName })}
-                      {' · '}
-                      {item.enabled && item.next_run_at
-                        ? bt('bot.routines.nextRun', { when: formatNextRun(item, locale) })
-                        : item.exhausted
-                          ? bt('bot.routines.ended')
-                          : bt('bot.routines.paused')}
-                    </span>
-                    <div className="bt-console-pills">
-                      <span className="bt-console-pill">{bt(SCHEDULE_KIND_KEYS[item.schedule.kind])}</span>
-                      {item.last_error && (
-                        <span className="bt-console-pill" data-tone="warn">
-                          {bt('bot.routines.lastRunIncomplete')}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <div className="bt-console-row-controls">
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={isBusy}
-                    onClick={() => void act(item, 'run')}
-                  >
-                    <Play size={13} />
-                    {bt('bot.routines.runNow')}
-                  </button>
-                  {!item.exhausted && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={isBusy}
-                      onClick={() => void act(item, item.enabled ? 'pause' : 'resume')}
-                    >
-                      {item.enabled ? <Pause size={13} /> : <RotateCw size={13} />}
-                      {item.enabled ? bt('bot.routines.pause') : bt('bot.routines.resume')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    onClick={() => {
-                      if (onOpenRoutines) {
-                        onOpenRoutines(item.conversation_id);
-                      } else {
-                        onSelectConversation(item.conversation_id);
-                        onClose();
-                      }
-                    }}
-                  >
-                    <ExternalLink size={13} />
-                    {bt('bot.console.openRoutineEditor')}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
-  );
-}
+const REASONING_KEEP = '__keep__';
 
 function modelOptionLabel(option: BotModelOption): string {
   const id = option.provider + '/' + option.model;
@@ -261,7 +34,7 @@ export function ConsoleBatchModelsPanel({ data, client }: BatchModelsPanelProps)
   const [modelChoice, setModelChoice] = useState('');
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
-  const [reasoning, setReasoning] = useState('');
+  const [reasoning, setReasoning] = useState(REASONING_KEEP);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<BotBatchModelResult | null>(null);
@@ -321,7 +94,7 @@ export function ConsoleBatchModelsPanel({ data, client }: BatchModelsPanelProps)
         bot_ids: activeSelected,
         provider: provider.trim(),
         model: model.trim(),
-        ...(reasoning ? { reasoning } : {}),
+        ...(reasoning !== REASONING_KEEP ? { reasoning } : {}),
       });
       if (mountedRef.current) setResult(res);
     } catch (err) {
@@ -428,7 +201,8 @@ export function ConsoleBatchModelsPanel({ data, client }: BatchModelsPanelProps)
                   value={reasoning}
                   onChange={(e) => setReasoning(e.target.value)}
                 >
-                  <option value="">{bt('bot.console.batchKeepReasoning')}</option>
+                  <option value={REASONING_KEEP}>{bt('bot.console.batchKeepReasoning')}</option>
+                  <option value="">{bt('bot.console.batchResetReasoning')}</option>
                   <option value="low">{bt('bot.model.low')}</option>
                   <option value="medium">{bt('bot.model.medium')}</option>
                   <option value="high">{bt('bot.model.high')}</option>

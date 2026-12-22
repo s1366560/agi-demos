@@ -35,6 +35,7 @@ import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
 import type { BotRoomStopCommand } from '@agistack/bot-contracts/generated/BotRoomStopCommand';
 import type { BotRoutine } from '@agistack/bot-contracts/generated/BotRoutine';
 import type { BotRoutineControl } from '@agistack/bot-contracts/generated/BotRoutineControl';
+import type { BotRun } from '@agistack/bot-contracts/generated/BotRun';
 import type { BotSearchResult } from '@agistack/bot-contracts/generated/BotSearchResult';
 import type { BotSection } from '@agistack/bot-contracts/generated/BotSection';
 import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSectionCommand';
@@ -549,6 +550,12 @@ export function useBotClient(sdk: PluginUiSdk) {
     post<BotRoutine>('/routines/save', routine), [post]);
   const controlRoutine = useCallback((command: BotRoutineControl) =>
     post<BotRoutine>('/routines/control', command), [post]);
+  const runs = useCallback((routineId: string, before?: number, signal?: AbortSignal) => {
+    const cursor = before != null ? '&before=' + before : '';
+    return http.current.fetch<BotRun[]>('/runs?routine_id=' + encodeURIComponent(routineId) + cursor, {
+      signal, cache: 'no-store',
+    });
+  }, []);
 
   return {
     notices, checkControls, unchecked:count, missing, setMissing, getLocale, memoryUpdatedAt,
@@ -557,7 +564,7 @@ export function useBotClient(sdk: PluginUiSdk) {
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),
     memoriesByScope, memoryJournal, undoMemory, searchMessages,
     listSideChats, askSideChat, deleteSideChat, newPart, usageReport, batchModels,
-    routines, saveRoutine, controlRoutine,
+    routines, saveRoutine, controlRoutine, runs,
     controlMemory: async (command: BotMemoryControl) => {
       const receipt = await post<BotMemoryReceipt>('/memories/control', command);
       if (mounted.current) setMemoryUpdatedAt(Date.now());

@@ -202,6 +202,18 @@ button.bt-palette-item:hover { background: var(--bt-hover); }
 }
 .bt-palette-hints { display: flex; align-items: center; gap: 12px; }
 
+.bt-console-routine-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px 14px;
+  border-radius: var(--bt-radius-card); border: 1px solid var(--bt-hairline); background: var(--bt-surface); min-width: 0;
+}
+.bt-console-routine-form {
+  padding: 14px 16px; border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-line); background: var(--bt-surface);
+}
+.bt-console-history { font-size: 12.5px; color: var(--bt-ink-2); }
+.bt-console-history > summary { cursor: pointer; font-weight: 500; color: var(--bt-ink-2); }
+.bt-console-history-body { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+
 @media (max-width: 720px) {
   .bt-dialog.bt-console-dialog { width: calc(100vw - 16px); height: min(760px, 94dvh); }
   .bt-console-layout { grid-template-columns: minmax(0, 1fr); }

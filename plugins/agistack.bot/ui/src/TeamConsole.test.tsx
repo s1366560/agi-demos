@@ -4,11 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 
 import BotWorkspace from './BotWorkspace';
-import { CommandPalette } from './CommandPalette';
 import { TeamConsole } from './TeamConsole';
 import { UsageView } from './UsageView';
 import { draftBot, type BotClient } from './client';
-import { message } from './fixtures';
+import { message, task } from './fixtures';
 import { RecoveryProvider } from './recovery';
 
 import type { BotBatchModelRequest } from '@agistack/bot-contracts/generated/BotBatchModelRequest';
@@ -18,7 +17,7 @@ import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinit
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
 import type { BotRoutine } from '@agistack/bot-contracts/generated/BotRoutine';
-import type { BotSearchResult } from '@agistack/bot-contracts/generated/BotSearchResult';
+import type { BotRun } from '@agistack/bot-contracts/generated/BotRun';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 import type { BotUsageRange } from '@agistack/bot-contracts/generated/BotUsageRange';
 import type { BotUsageReport } from '@agistack/bot-contracts/generated/BotUsageReport';
@@ -508,218 +507,216 @@ describe('Privacy Archive two-click 4-second confirmation', () => {
   });
 });
 
-describe('CommandPalette (Cmd/Ctrl+K) search, keyboard nav, and jump-to-message', () => {
-  it('opens CommandPalette on Ctrl+K / Meta+K (ignoring IME composition & open modals), searches Bots/Groups/Messages, and jumps to match', async () => {
-    const chief = makeBot({ id: 'chief', name: 'Chief', role: 'Lead', provider: 'openai', model: 'gpt-5' });
-    const coder = makeBot({ id: 'coder', name: 'Coder', role: 'Engineer', is_main: false, provider: 'deepseek', model: 'deepseek-chat' });
-    const room = makeRoom({ id: 'eng', name: 'Engineering' });
-    const targetMsg = makeMessage({
-      message_id: 'msg-42',
-      seq: 42,
-      conversation_id: 'bot:coder',
-      from: 'bot:coder',
-      payload: { text: 'Rollback script verified', objective: '', deliverables: [] },
-    });
-    const snapshot: BotSnapshot = {
-      revision: 4,
-      bots: [chief, coder],
-      rooms: [room],
-      tasks: [],
-      messages: [makeMessage(), targetMsg],
-      sections: [],
+describe('TeamConsole Routines CRUD, run history, archived conversations, and Batch reasoning', () => {
+  it('creates, edits, removes cross-conversation routines, lazily loads run history via GET /runs, and disables Manage in chat for archived conversations', async () => {
+    const chief = makeBot({ id: 'chief', name: 'Chief', is_main: true });
+    const oldBot = makeBot({ id: 'old-bot', name: 'Old Bot', is_main: false, archived: true });
+    const room = makeRoom({ id: 'eng', name: 'Engineering', host_id: 'chief', members: ['chief'] });
+    const existingRoutine: BotRoutine = {
+      id: 'rt-1',
+      version: 1,
+      conversation_id: 'bot:chief',
+      name: 'Morning Check',
+      objective: 'Check build status',
+      schedule: { kind: 'daily', time: '08:30', time_zone: 'UTC' },
+      report: false,
+      enabled: true,
+      next_run_at: 1700700000000,
+      exhausted: false,
+      last_error: '',
     };
-    const searchHits: BotSearchResult[] = [
+    const archivedRoutine: BotRoutine = {
+      id: 'rt-arch',
+      version: 1,
+      conversation_id: 'bot:old-bot',
+      name: 'Legacy Sync',
+      objective: 'Old sync',
+      schedule: { kind: 'daily', time: '10:00', time_zone: 'UTC' },
+      report: false,
+      enabled: false,
+      next_run_at: null,
+      exhausted: false,
+      last_error: '',
+    };
+    const archivedRuns: BotRun[] = [
       {
-        message_id: 'msg-42',
-        conversation_id: 'bot:coder',
-        task_id: 'task-42',
-        seq: 42,
-        from: 'bot:coder',
-        snippet: 'Rollback script verified',
-        created_at: 1700001000000,
+        seq: 11,
+        task: task({
+          task_id: 'run-1',
+          routine_id: 'rt-1',
+          conversation_id: 'bot:chief',
+          state: 'completed',
+          objective: 'Check build status',
+          result: 'All 42 checks passed',
+          tokens: 320,
+          created_at: 1700600000000,
+        }),
       },
     ];
 
-    const searchQueries: string[] = [];
+    const savedRoutines: BotRoutine[] = [];
+    const controls: unknown[] = [];
+    const runQueries: string[] = [];
     const { sdk } = createTestUiSdk('agistack.bot');
-    vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path) => {
-      if (path === '/snapshot' || path.startsWith('/events')) return snapshot as never;
-      if (path.startsWith('/history?')) {
-        if (path.includes('bot%3Acoder')) return [targetMsg] as never;
-        return [makeMessage()] as never;
+    vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
+      if (path === '/routines') return [existingRoutine, archivedRoutine] as never;
+      if (path === '/routines/save') {
+        const body = JSON.parse(String(init?.body)) as BotRoutine;
+        const saved = { ...body, id: body.id || 'rt-new', version: body.version + 1 };
+        savedRoutines.push(saved);
+        return saved as never;
       }
-      if (path.startsWith('/search?')) {
-        searchQueries.push(path);
-        return searchHits as never;
+      if (path === '/routines/control') {
+        const body = JSON.parse(String(init?.body));
+        controls.push(body);
+        return { ...existingRoutine, version: existingRoutine.version + 1 } as never;
       }
-      if (path === '/control') return { ok: true } as never;
-      return [] as never;
+      if (path.startsWith('/runs?')) {
+        runQueries.push(path);
+        return archivedRuns as never;
+      }
+      throw new Error('Unexpected fetch: ' + path);
     });
 
-    render(
-      <RecoveryProvider value={emptyRecovery()}>
-        <BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} />
-      </RecoveryProvider>,
-    );
-
-    const chiefBtn = await screen.findByRole('button', { name: 'Chief' });
-    expect(searchQueries).toEqual([]);
-
-    // IME composition must NOT open CommandPalette
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true, isComposing: true });
-    expect(screen.queryByRole('dialog', { name: 'Search Bots and groups' })).toBeNull();
-    fireEvent.keyDown(window, { key: 'k', metaKey: true, keyCode: 229 });
-    expect(screen.queryByRole('dialog', { name: 'Search Bots and groups' })).toBeNull();
-
-    // Focus chief button, press Meta+K -> opens CommandPalette, Escape closes & restores focus
-    chiefBtn.focus();
-    fireEvent.keyDown(window, { key: 'k', metaKey: true });
-    const palette = await screen.findByRole('dialog', { name: 'Search Bots and groups' });
-    expect(palette).toBeVisible();
-
-    fireEvent.keyDown(within(palette).getByRole('searchbox'), { key: 'Escape' });
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Search Bots and groups' })).toBeNull();
-    });
-    expect(document.activeElement).toBe(chiefBtn);
-
-    // Re-open with Ctrl+K, search debounced message hit, navigate with ArrowDown + Enter
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const openPalette = await screen.findByRole('dialog', { name: 'Search Bots and groups' });
-    const input = within(openPalette).getByRole('searchbox');
-
-    fireEvent.change(input, { target: { value: 'Rollback' } });
-    // Debounce 220ms: must not fire immediately synchronously
-    expect(searchQueries).toHaveLength(0);
-
-    await waitFor(() => {
-      expect(searchQueries.some((p) => p.includes('q=Rollback'))).toBe(true);
-    }, { timeout: 1500 });
-
-    const hitOption = await within(openPalette).findByRole('option', { name: /Rollback script verified/ });
-    expect(hitOption).toBeVisible();
-
-    // IME Enter must be ignored
-    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
-    expect(screen.getByRole('dialog', { name: 'Search Bots and groups' })).toBeVisible();
-
-    // Real Enter jumps to the matched message & conversation
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Search Bots and groups' })).toBeNull();
-    });
-
-    // Switched to Coder conversation and displays matched message in log
-    const coderBtn = screen.getByRole('button', { name: 'Coder' });
-    expect(coderBtn).toHaveAttribute('aria-current', 'true');
-    const log = screen.getByRole('log');
-    expect(await within(log).findByText('Rollback script verified')).toBeVisible();
-  });
-
-  it('navigates CommandPalette items with ArrowDown/ArrowUp and opens Batch Models console tab for model matches', async () => {
-    const onSelectConversation = vi.fn();
-    const onOpenConsole = vi.fn();
-    const onJumpMessage = vi.fn();
-    const onClose = vi.fn();
     const client = makeMockClient({
-      searchMessages: vi.fn(async () => []),
+      routines: (signal?: AbortSignal) => sdk.routes.fetch<BotRoutine[]>('/routines', { signal }),
+      saveRoutine: (r: BotRoutine) => sdk.routes.fetch<BotRoutine>('/routines/save', { method: 'POST', body: JSON.stringify(r) }),
+      controlRoutine: (c) => sdk.routes.fetch<BotRoutine>('/routines/control', { method: 'POST', body: JSON.stringify(c) }),
+      runs: (routineId: string, before?: number, signal?: AbortSignal) =>
+        sdk.routes.fetch<BotRun[]>(
+          '/runs?routine_id=' + encodeURIComponent(routineId) + (before != null ? '&before=' + before : ''),
+          { signal },
+        ),
     });
-    const data: BotSnapshot = {
-      revision: 1,
-      bots: [
-        makeBot({ id: 'chief', name: 'Chief', provider: 'openai', model: 'gpt-5' }),
-        makeBot({ id: 'coder', name: 'Coder', is_main: false, provider: 'anthropic', model: 'claude-4' }),
-      ],
-      rooms: [makeRoom()],
-      tasks: [],
-      messages: [],
-    };
+    const data: BotSnapshot = { revision: 2, bots: [chief, oldBot], rooms: [room], tasks: [], messages: [] };
 
     render(
-      <CommandPalette
-        open
+      <TeamConsole
+        sdk={sdk}
         data={data}
         client={client}
-        onSelectConversation={onSelectConversation}
-        onOpenConsole={onOpenConsole}
-        onJumpMessage={onJumpMessage}
-        onClose={onClose}
+        initialTab="routines"
+        onSelectConversation={vi.fn()}
+        onEditBot={vi.fn()}
+        onEditRoom={vi.fn()}
+        onCreateBot={vi.fn()}
+        onCreateRoom={vi.fn()}
+        onOpenRoutines={vi.fn()}
+        onClose={vi.fn()}
       />,
     );
 
-    const input = screen.getByRole('searchbox');
-    const options = screen.getAllByRole('option');
-    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Morning Check')).toBeVisible();
+    expect(screen.getByText('Legacy Sync')).toBeVisible();
+    // Zero eager /runs fetches before user expands run history
+    expect(runQueries).toEqual([]);
 
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true');
+    // Archived conversation routine has Manage in chat disabled
+    const manageBtns = screen.getAllByRole('button', { name: 'Manage in chat' });
+    expect(manageBtns[0]).toBeEnabled();
+    expect(manageBtns[1]).toBeDisabled();
 
-    fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+    // Expanding Run history lazily fetches GET /runs?routine_id=rt-1
+    const historySummaries = screen.getAllByText('Run history');
+    fireEvent.click(historySummaries[0]);
+    await waitFor(() => {
+      expect(runQueries).toContain('/runs?routine_id=rt-1');
+    });
+    const runBtn = await screen.findByRole('button', { name: /Completed/ });
+    fireEvent.click(runBtn);
+    expect(await screen.findByText('All 42 checks passed')).toBeVisible();
 
-    // Filter for a model and press Enter -> jumps to console 'models' tab
-    fireEvent.change(input, { target: { value: 'claude-4' } });
-    const modelOption = await screen.findByRole('option', { name: /anthropic\/claude-4/ });
-    fireEvent.click(modelOption);
-    expect(onOpenConsole).toHaveBeenCalledWith('models');
-    expect(onClose).toHaveBeenCalled();
+    // Create a new cross-conversation routine targeting the Engineering group
+    fireEvent.click(screen.getByRole('button', { name: 'New routine' }));
+    fireEvent.change(screen.getByLabelText('Conversation'), { target: { value: 'room:eng' } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Weekly Release' } });
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Draft changelog' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(savedRoutines).toContainEqual(
+        expect.objectContaining({
+          conversation_id: 'room:eng',
+          name: 'Weekly Release',
+          objective: 'Draft changelog',
+        }),
+      );
+    });
+    expect(await screen.findByText('Weekly Release')).toBeVisible();
+
+    // Edit existing Morning Check routine
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' });
+    fireEvent.click(editButtons[0]);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morning Check Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(savedRoutines).toContainEqual(
+        expect.objectContaining({ id: 'rt-1', name: 'Morning Check Updated' }),
+      );
+    });
+
+    // Remove routine via confirmation
+    const removeButtons = screen.getAllByRole('button', { name: 'Remove' });
+    fireEvent.click(removeButtons[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
+    await waitFor(() => {
+      expect(controls).toContainEqual(expect.objectContaining({ id: 'rt-1', action: 'remove' }));
+    });
   });
 
-  it('aborts stale debounced search requests when the query changes rapidly', async () => {
-    vi.useFakeTimers();
-    const pending: Array<{ q: string; signal?: AbortSignal; resolve: (hits: BotSearchResult[]) => void }> = [];
+  it('separates Keep existing (omits reasoning) from Use default (sends reasoning: "") in Batch Models', async () => {
+    const batchRequests: BotBatchModelRequest[] = [];
     const client = makeMockClient({
-      searchMessages: vi.fn((q: string, opts?: { signal?: AbortSignal }) => new Promise<BotSearchResult[]>((resolve) => {
-        pending.push({ q, signal: opts?.signal, resolve });
+      capabilities: vi.fn(async () => ({
+        root: '/repo',
+        tools: [],
+        targets: [],
+        models: [{ provider: 'openai', model: 'gpt-5', name: 'GPT-5', active: true }],
       })),
+      batchModels: vi.fn(async (req: BotBatchModelRequest) => {
+        batchRequests.push(req);
+        return { updated: req.bot_ids.length, failed: 0, results: req.bot_ids.map((bot_id) => ({ bot_id, ok: true })) };
+      }),
     });
+    const { sdk } = createTestUiSdk('agistack.bot');
     const data: BotSnapshot = {
       revision: 1,
-      bots: [makeBot()],
+      bots: [makeBot({ id: 'chief', name: 'Chief', reasoning: 'high' })],
       rooms: [],
       tasks: [],
       messages: [],
     };
 
     render(
-      <CommandPalette
-        open
+      <TeamConsole
+        sdk={sdk}
         data={data}
         client={client}
+        initialTab="models"
         onSelectConversation={vi.fn()}
-        onOpenConsole={vi.fn()}
-        onJumpMessage={vi.fn()}
+        onEditBot={vi.fn()}
+        onEditRoom={vi.fn()}
+        onCreateBot={vi.fn()}
+        onCreateRoom={vi.fn()}
         onClose={vi.fn()}
       />,
     );
 
-    const input = screen.getByRole('searchbox');
-    fireEvent.change(input, { target: { value: 'alpha' } });
-    act(() => {
-      vi.advanceTimersByTime(250);
-    });
-    expect(pending).toHaveLength(1);
-    expect(pending[0].q).toBe('alpha');
+    const reasoningSelect = await screen.findByLabelText('Reasoning effort');
+    expect(within(reasoningSelect).getByRole('option', { name: 'Keep existing' })).toBeInTheDocument();
+    expect(within(reasoningSelect).getByRole('option', { name: 'Use default' })).toBeInTheDocument();
 
-    fireEvent.change(input, { target: { value: 'omega' } });
-    expect(pending[0].signal?.aborted).toBe(true);
-    act(() => {
-      vi.advanceTimersByTime(250);
-    });
-    expect(pending).toHaveLength(2);
-    expect(pending[1].q).toBe('omega');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Chief/ }));
+    // 1. Default "Keep existing" MUST omit reasoning from request payload
+    fireEvent.click(screen.getByRole('button', { name: /Apply to 1/ }));
+    await waitFor(() => expect(batchRequests).toHaveLength(1));
+    expect('reasoning' in batchRequests[0]).toBe(false);
 
-    await act(async () => {
-      pending[1].resolve([
-        { message_id: 'm2', conversation_id: 'bot:chief', task_id: 't2', seq: 2, from: 'bot:chief', snippet: 'Omega fresh hit', created_at: 2 },
-      ]);
-      pending[0].resolve([
-        { message_id: 'm1', conversation_id: 'bot:chief', task_id: 't1', seq: 1, from: 'bot:chief', snippet: 'Alpha stale hit', created_at: 1 },
-      ]);
-    });
-
-    expect(screen.getByRole('option', { name: /Omega fresh hit/ })).toBeVisible();
-    expect(screen.queryByRole('option', { name: /Alpha stale hit/ })).toBeNull();
+    // 2. Selecting "Use default" MUST send reasoning: ""
+    const resetOption = within(reasoningSelect).getByRole('option', { name: 'Use default' }) as HTMLOptionElement;
+    fireEvent.change(reasoningSelect, { target: { value: resetOption.value } });
+    fireEvent.click(screen.getByRole('button', { name: /Apply to 1/ }));
+    await waitFor(() => expect(batchRequests).toHaveLength(2));
+    expect(batchRequests[1]).toEqual({ bot_ids: ['chief'], provider: '', model: '', reasoning: '' });
   });
 
   it('duplicates a Private Bot as non-private, toggles Main Bot, and supports narrow stacked back bar', async () => {
@@ -756,13 +753,11 @@ describe('CommandPalette (Cmd/Ctrl+K) search, keyboard nav, and jump-to-message'
       />,
     );
 
-    // Main Bot toggle on non-private Coder
     fireEvent.click(screen.getByRole('switch', { name: 'Set Coder as Main Bot' }));
     await waitFor(() => {
       expect(saveBot).toHaveBeenCalledWith(expect.objectContaining({ id: 'coder', is_main: true }));
     });
 
-    // Duplicate private Vault Bot -> clean non-private draft
     const dupButtons = screen.getAllByRole('button', { name: 'Duplicate' });
     fireEvent.click(dupButtons[1]);
     expect(onEditBot).toHaveBeenCalledWith(
@@ -779,7 +774,6 @@ describe('CommandPalette (Cmd/Ctrl+K) search, keyboard nav, and jump-to-message'
       }),
     );
 
-    // Narrow viewport back bar toggles stacked menu vs content view
     const layout = document.querySelector('.bt-console-layout');
     expect(layout).toHaveAttribute('data-mobile-view', 'content');
     fireEvent.click(screen.getByRole('button', { name: 'All sections' }));

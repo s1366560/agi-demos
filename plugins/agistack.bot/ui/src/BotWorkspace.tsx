@@ -661,10 +661,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         onCreateBot={sectionId => { setConsoleTab(null); createBot(sectionId); }}
         onCreateRoom={sectionId => { setConsoleTab(null); createRoom(sectionId); }}
         onOpenRoutines={conversationKey => {
-          if (openSource(conversationKey)) {
-            setConsoleTab(null);
-            setRoutinesOpen(true);
-          }
+          if (!entries.some(item => item.key === conversationKey)) return false;
+          select(conversationKey);
+          setConsoleTab(null);
+          setRoutinesOpen(true);
+          return true;
         }}
         onClose={() => setConsoleTab(null)}
       />

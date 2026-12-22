@@ -29,7 +29,7 @@ interface Props {
   hideTrigger?: boolean;
 }
 
-const scheduleKindKeys: Record<BotSchedule['kind'], BotMessageKey> = {
+export const scheduleKindKeys: Record<BotSchedule['kind'], BotMessageKey> = {
   once: 'bot.routines.kind.once',
   interval: 'bot.routines.kind.interval',
   daily: 'bot.routines.kind.daily',
@@ -48,7 +48,7 @@ const weekdayKeys: readonly BotMessageKey[] = [
   'bot.routines.weekday.7',
 ];
 
-function byKind(kind: BotSchedule['kind'], before?: BotSchedule): BotSchedule {
+export function byKind(kind: BotSchedule['kind'], before?: BotSchedule): BotSchedule {
   const time_zone = before && 'time_zone' in before ? before.time_zone : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const time = before && 'time' in before ? before.time : '09:00';
   switch (kind) {
@@ -61,12 +61,12 @@ function byKind(kind: BotSchedule['kind'], before?: BotSchedule): BotSchedule {
   }
 }
 
-function draft(conversation: string, report: boolean): BotRoutine {
+export function draftRoutine(conversation: string, report: boolean): BotRoutine {
   return { id: '', conversation_id: conversation, version: 0, report, name: '', objective: '', enabled: false,
     schedule: byKind('daily'), last_error: '', next_run_at: null, exhausted: false };
 }
 
-function nextLabel(item: BotRoutine, locale: string) {
+export function nextLabel(item: BotRoutine, locale: string) {
   if (!item.next_run_at) return '';
   const at = new Date(item.next_run_at);
   const timeZone = 'time_zone' in item.schedule ? item.schedule.time_zone : undefined;
@@ -75,7 +75,7 @@ function nextLabel(item: BotRoutine, locale: string) {
   } catch { return at.toLocaleString(locale); }
 }
 
-function ScheduleFields({ value, report, change }: {
+export function ScheduleFields({ value, report, change }: {
   value: BotSchedule; report: boolean; change: (schedule: BotSchedule) => void;
 }) {
   const { bt } = useBotI18n();
@@ -313,9 +313,9 @@ export function Routines({
       {editing ? <RoutineEditor initial={editing} busy={busy} back={() => { setEditing(null); setError(''); }}
         save={item => void post(item)} /> : <div className="bot-stack bot-form">
         <div className="bot-row bot-wrap">
-          <button className="btn primary sm" disabled={busy} onClick={() => setEditing(draft(conversation, false))}>
+          <button className="btn primary sm" disabled={busy} onClick={() => setEditing(draftRoutine(conversation, false))}>
             <CalendarPlus size={15} />{bt('bot.routines.newRoutine')}</button>
-          <button className="btn sm" disabled={busy} onClick={() => setEditing(draft(conversation, true))}>
+          <button className="btn sm" disabled={busy} onClick={() => setEditing(draftRoutine(conversation, true))}>
             <ListChecks size={15} />{bt('bot.routines.newReport')}</button>
         </div>
         {!items.length && <div className="bot-empty"><CalendarClock size={25} />

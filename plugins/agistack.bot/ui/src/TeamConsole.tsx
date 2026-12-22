@@ -5,8 +5,9 @@ import {
 
 import type { BotClient } from './client';
 import { useBotI18n } from './i18n';
-import { ConsoleBatchModelsPanel, ConsoleRoutinesPanel } from './TeamConsoleOpsPanels';
+import { ConsoleBatchModelsPanel } from './TeamConsoleOpsPanels';
 import { ConsoleBotsPanel, ConsoleGroupsPanel, ConsoleOverviewPanel } from './TeamConsolePanels';
+import { ConsoleRoutinesPanel } from './TeamConsoleRoutines';
 import { Dialog } from './ui/Controls';
 import { UsageView } from './UsageView';
 import './TeamConsole.css';
@@ -30,7 +31,7 @@ export interface TeamConsoleProps {
   onEditRoom: (room: BotRoom) => void;
   onCreateBot: (sectionId?: string) => void;
   onCreateRoom: (sectionId?: string) => void;
-  onOpenRoutines?: (conversationKey: string) => void;
+  onOpenRoutines?: (conversationKey: string) => boolean | void;
   onClose: () => void;
 }
 

@@ -191,28 +191,47 @@ export function PopoverMenu({
   );
 }
 
+function isTopmostModal(dialogEl: HTMLElement | null): boolean {
+  if (typeof document === 'undefined' || !dialogEl) return true;
+  if (document.querySelector('dialog[open]')) return false;
+  for (const modal of document.querySelectorAll<HTMLElement>('[aria-modal="true"]')) {
+    if (modal === dialogEl) continue;
+    if (dialogEl.contains(modal)) return false;
+    if (dialogEl.compareDocumentPosition(modal) & Node.DOCUMENT_POSITION_FOLLOWING) return false;
+  }
+  return true;
+}
+
 export interface DialogProps {
   open: boolean; onClose: () => void; title?: ReactNode; label?: string;
   size?: 'sm' | 'md' | 'lg' | 'console'; closeOnBackdrop?: boolean;
+  restoreFocus?: boolean | RefObject<boolean>;
   initialFocusRef?: RefObject<HTMLElement | null>; footer?: ReactNode; className?: string; children: ReactNode;
 }
 
 export function Dialog({
   open, onClose, title, label, size = 'md', closeOnBackdrop = true,
-  initialFocusRef, footer, className = '', children,
+  restoreFocus = true, initialFocusRef, footer, className = '', children,
 }: DialogProps): JSX.Element | null {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusPropRef = useRef(restoreFocus);
+  restoreFocusPropRef.current = restoreFocus;
   const titleId = useId();
 
-  useEscapeLayer(onClose, open, ESCAPE_PRIORITY.DIALOG);
+  useEscapeLayer(onClose, open, ESCAPE_PRIORITY.DIALOG, () => isTopmostModal(dialogRef.current));
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     const target = initialFocusRef?.current ?? getFocusableElements(dialogRef.current)[0] ?? dialogRef.current;
     target?.focus?.({ preventScroll: true });
-    return () => { restoreElementFocus(previousFocusRef.current); previousFocusRef.current = null; };
+    return () => {
+      const cfg = restoreFocusPropRef.current;
+      const shouldRestore = typeof cfg === 'boolean' ? cfg : cfg.current;
+      if (shouldRestore) restoreElementFocus(previousFocusRef.current);
+      previousFocusRef.current = null;
+    };
   }, [open, initialFocusRef]);
 
   const onKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
