@@ -109,14 +109,14 @@ fn parse_stages_value(val: &Value) -> Result<Option<Vec<BotGoalStage>>> {
                     }
                     Some(_) => return Err("invalid stage tasks: expected array".into()),
                 };
-                let _ = opt_str_field(item, "evidence")?;
-                let _ = opt_str_field(item, "rework_note")?;
+                let evidence = opt_str_field(item, "evidence")?;
+                let rework_note = opt_str_field(item, "rework_note")?;
                 stages.push(BotGoalStage {
                     title: title.to_owned(),
                     acceptance: acceptance.to_owned(),
                     status: BotGoalStageStatus::Pending,
-                    evidence: None,
-                    rework_note: None,
+                    evidence,
+                    rework_note,
                     tasks,
                 });
             }
@@ -234,12 +234,28 @@ fn validate_stages(
                 report,
             });
         }
+        let evidence = match st.evidence.as_deref() {
+            Some(raw) => Some(validate_text(
+                raw,
+                "stage evidence",
+                MAX_GOAL_EVIDENCE,
+                true,
+            )?),
+            None => None,
+        };
+        let rework_note = match st.rework_note.as_deref() {
+            Some(raw) => {
+                let cleaned = validate_text(raw, "rework_note", MAX_GOAL_NOTE, false)?;
+                (!cleaned.is_empty()).then_some(cleaned)
+            }
+            None => None,
+        };
         out.push(BotGoalStage {
             title,
             acceptance,
             status: st.status,
-            evidence: st.evidence.clone(),
-            rework_note: st.rework_note.clone(),
+            evidence,
+            rework_note,
             tasks,
         });
     }
@@ -576,10 +592,20 @@ impl Account {
                                     stage.evidence =
                                         goal.stages.get(idx).and_then(|old| old.evidence.clone());
                                 }
+                                stage.rework_note = None;
                             } else if idx == cur {
                                 stage.status = BotGoalStageStatus::Active;
+                                stage.evidence = None;
+                                if st[idx].rework_note.is_none() {
+                                    stage.rework_note = goal
+                                        .stages
+                                        .get(idx)
+                                        .and_then(|old| old.rework_note.clone());
+                                }
                             } else {
                                 stage.status = BotGoalStageStatus::Pending;
+                                stage.evidence = None;
+                                stage.rework_note = None;
                             }
                         }
                     } else {

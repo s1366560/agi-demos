@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::Notify;
+
 #[path = "common/sqlite.rs"]
 mod sqlite;
 
@@ -18,6 +20,8 @@ mod sqlite;
 mod goal_advance;
 #[path = "group_work/goal_engine.rs"]
 mod goal_engine;
+#[path = "group_work/review_fixes.rs"]
+mod review_fixes;
 #[path = "group_work/todos_board.rs"]
 mod todos_board;
 
@@ -55,6 +59,10 @@ pub(crate) struct GroupWorkPorts {
     pub llm_calls: AtomicUsize,
     pub catalog_tools: Mutex<Vec<Value>>,
     pub tool_invocations: Mutex<Vec<Value>>,
+    pub tool_invoke_err: Mutex<Option<String>>,
+    pub hold_requests: Mutex<Vec<String>>,
+    pub hold_entered: Arc<Notify>,
+    pub hold_release: Arc<Notify>,
 }
 
 impl Default for GroupWorkPorts {
@@ -68,6 +76,10 @@ impl Default for GroupWorkPorts {
             llm_calls: AtomicUsize::new(0),
             catalog_tools: Mutex::new(Vec::new()),
             tool_invocations: Mutex::new(Vec::new()),
+            tool_invoke_err: Mutex::new(None),
+            hold_requests: Mutex::new(Vec::new()),
+            hold_entered: Arc::new(Notify::new()),
+            hold_release: Arc::new(Notify::new()),
         }
     }
 }
@@ -87,6 +99,14 @@ impl GroupWorkPorts {
     pub fn set_catalog_tools(&self, tools: Vec<Value>) {
         *self.catalog_tools.lock().unwrap() = tools;
     }
+
+    pub fn set_tool_invoke_err(&self, err: Option<String>) {
+        *self.tool_invoke_err.lock().unwrap() = err;
+    }
+
+    pub fn hold_request(&self, text: &str) {
+        self.hold_requests.lock().unwrap().push(text.into());
+    }
 }
 
 #[async_trait]
@@ -104,6 +124,9 @@ impl Ports for GroupWorkPorts {
             }
             "tools.invoke" => {
                 self.tool_invocations.lock().unwrap().push(input);
+                if let Some(err) = self.tool_invoke_err.lock().unwrap().clone() {
+                    return Err(err);
+                }
                 Ok(json!({"output": "ok", "denied": false}))
             }
             "llm.bot.generate" => {
@@ -115,6 +138,21 @@ impl Ports for GroupWorkPorts {
                 self.seen_systems.lock().unwrap().push(system.clone());
                 self.seen_tools.lock().unwrap().push(tool.clone());
                 self.llm_calls.fetch_add(1, Ordering::SeqCst);
+
+                let req_text = prompt["request"].as_str().unwrap_or_default().to_owned();
+                let should_hold = {
+                    let mut holds = self.hold_requests.lock().unwrap();
+                    if let Some(pos) = holds.iter().position(|h| h == &req_text) {
+                        holds.remove(pos);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_hold {
+                    self.hold_entered.notify_waiters();
+                    self.hold_release.notified().await;
+                }
 
                 if let Some(next) = self.llm_queue.lock().unwrap().pop_front() {
                     return next;

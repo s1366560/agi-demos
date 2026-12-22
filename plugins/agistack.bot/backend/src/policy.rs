@@ -119,9 +119,19 @@ mod tests {
             .get("post_to_group")
             .is_some());
         assert!(actions.contains(&json!("room_action")));
-        assert!(reply[1]["parameters"]["properties"]
+        let room_action = reply[1]["parameters"]["properties"]
             .get("room_action")
-            .is_some());
+            .expect("room_action schema");
+        let room_ops = room_action["properties"]["op"]["enum"]
+            .as_array()
+            .expect("room_action op enum");
+        for op in [
+            "list", "add", "check", "remove", "clear", "open", "update", "complete", "cancel",
+            "show", "draft", "start", "pass", "rework", "revise", "pause", "resume", "stop",
+        ] {
+            assert!(room_ops.contains(&json!(op)), "missing room_action op {op}");
+        }
+        assert!(!room_ops.contains(&json!("note")));
         assert_eq!(reply[1], contract(false, false));
 
         for (observe, direct) in [(true, false), (false, true)] {

@@ -116,7 +116,7 @@ impl Account {
         state: BotState,
         text: &str,
     ) {
-        if state == BotState::Cancelled {
+        if !state.terminal() || state == BotState::Cancelled {
             return;
         }
         let made_progress = job_made_goal_progress(j);

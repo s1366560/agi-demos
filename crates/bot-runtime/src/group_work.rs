@@ -135,15 +135,17 @@ impl Account {
         }
 
         let live_actor = phase_ok.then(|| self.active(&j.task.bot_id).ok()).flatten();
-        let authorized_in_room = match (active_room, live_actor) {
+        let has_active_rooms = self.rooms.values().any(|r| !r.archived);
+        let authorized_room_action = match (active_room, live_actor) {
             (Some(room), Some(actor)) => {
                 actor.is_main == Some(true) || room.members.iter().any(|m| m == &actor.id)
             }
+            (None, Some(actor)) => actor.is_main == Some(true) && has_active_rooms,
             _ => false,
         };
 
         let props = &mut tool["parameters"]["properties"];
-        if !authorized_in_room {
+        if !authorized_room_action {
             if let Some(actions) = props["action"]["enum"].as_array_mut() {
                 actions.retain(|v| v != "room_action");
             }

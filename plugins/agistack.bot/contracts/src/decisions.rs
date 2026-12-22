@@ -46,7 +46,16 @@ fn room_action_schema() -> Value {
         "required": ["kind", "op"],
         "properties": {
             "kind": {"type": "string", "enum": ["todo", "board_task", "goal"]},
-            "op": {"type": "string"},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "list", "add", "check", "remove", "clear",
+                    "open", "update", "complete", "cancel", "show",
+                    "draft", "start", "pass", "rework", "revise",
+                    "pause", "resume", "stop"
+                ],
+                "description": "todo: list|add|check|remove|clear; board_task: open|update|complete|cancel|show; goal: draft|start|pass|complete|rework|revise|pause|resume|stop|cancel|clear|show"
+            },
             "room_id": {"type": "string"},
             "todo_id": {"type": "string"},
             "task_id": {"type": "string"},
