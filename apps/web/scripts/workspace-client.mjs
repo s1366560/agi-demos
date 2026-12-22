@@ -246,7 +246,12 @@ export async function exerciseWorkspace(page, app, directory) {
   assert.equal(await base.inputValue(), 'refs/heads/release');
   await done.click();
   const attachment = 'integration.txt';
-  await page.getByLabel('Attach local file').setInputFiles({
+  await page.getByTestId('composer-plus-btn').click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByTestId('plus-command-popover').getByRole('button', {name: /Attach file or image|上传文件或图片/}).click(),
+  ]);
+  await chooser.setFiles({
     name: attachment, mimeType: 'text/plain', buffer: Buffer.from('Verify the API contract.'),
   });
   await page.locator('.composer-attachments').getByText(attachment, {exact:true}).waitFor();

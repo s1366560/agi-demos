@@ -70,6 +70,7 @@ async function fixture(t) {
     const pending=await api('GET',plans+id+'/plan');
     assert.equal(pending.version,count);
     assert.equal(pending.status,'pending_approval');
+    assert.equal((await api('GET',plans+id+'/mode')).mode,'plan');
   }
   async function verify(api,id,expected) {
     await waitUntil(async () => {
@@ -96,13 +97,13 @@ async function select(page,id) {
 
 async function review(api,page,id,revision=1) {
   await select(page,id);
-  // A pending approval owns the composer. Verify the persisted mode while
-  // the gate is visible, then check the restored controls after approval.
   const gate=page.getByTestId('hitl-takeover-gate');
   const card=gate.getByTestId('plan-review-card').filter({hasText:title(id,revision)});
   await card.waitFor();
   assert.equal((await api('GET',plans+id+'/mode')).mode,'plan');
-  assert.equal(await page.locator('.composer-textarea, .mode-toggle').count(),0);
+  // The approval card takes the composer's place until this revision is resolved.
+  assert.equal(await page.locator('.composer-textarea').count(),0);
+  assert.equal(await page.getByTestId('composer-plus-btn').count(),0);
   const actions=card.locator('.hitl-actions');
   assert.equal(await actions.evaluate(el=>getComputedStyle(el).flexDirection),id===B?'column':'row');
   await waitUntil(()=>actions.evaluate((el,column)=>{
@@ -137,8 +138,14 @@ async function approve(page,id,card) {
   assert.ok(receipt.operation_id);
   await card.waitFor({state:'detached'});
   await page.locator('[data-testid="plan-dispatch"][data-status="dispatched"]').first().waitFor();
-  await page.locator('.mode-toggle button[aria-pressed="true"]').first().waitFor();
-  assert.equal(await page.locator('.mode-toggle button').first().getAttribute('aria-pressed'),'true');
+  await page.getByTestId('composer-plus-btn').click();
+  const menu=page.getByTestId('plus-command-popover');
+  await waitUntil(()=>menu.locator('.mode-toggle button').evaluateAll(buttons=>
+    buttons.length===2 && buttons[0].getAttribute('aria-pressed')==='true'
+      && buttons[1].getAttribute('aria-pressed')==='false'
+  ),{label:'execution mode confirmed after approval for '+id});
+  await page.keyboard.press('Escape');
+  await menu.waitFor({state:'detached'});
   return receipt.operation_id;
 }
 

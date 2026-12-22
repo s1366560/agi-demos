@@ -87,13 +87,14 @@ export async function exerciseSettings(page, app) {
   await modal.locator('.settings-rail-nav button').first().click();
   await modal.getByTestId('models-dev-url-input').waitFor({timeout:5000});
   await page.keyboard.press('Escape');
-  await page.getByRole('button',{name:/^Session options/}).click({timeout:5000});
+  await page.getByTestId('composer-plus-btn').click({timeout:5000});
   const options = page.getByLabel('Agent preset for subsequent messages');
+  await options.waitFor({timeout:5000});
   assert.equal(await options.locator('option').count(), 3, 'Host default and two discoverable presets');
   await page.keyboard.press('Escape');
   const model = page.getByTestId('composer-model-selector');
   await model.click({timeout:5000});
-  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
+  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click({timeout:5000});
   await modal.getByTestId('unified-settings-assembler').waitFor({timeout:5000});
   await modal.getByTestId('llm-provider-select').waitFor({timeout:5000});
   assert.equal(await modal.getByTestId('llm-tab-network').count(),0);
@@ -106,7 +107,7 @@ export async function exerciseSettings(page, app) {
   const selected = policy.getByTestId('network-mode-' + defaultMode);
   await selected.waitFor({timeout:5000});
   assert.equal(await selected.getAttribute('aria-checked'), 'true');
-  assert.equal(await policy.getByRole('radio', {checked: true}).count(), 1);
+  assert.equal(await policy.getByRole('radio', {checked:true}).count(), 1);
   await capture(page, profile + '-network');
   await page.keyboard.press('Escape');
   await page.getByTestId('open-bot-workspace').click({timeout:5000});

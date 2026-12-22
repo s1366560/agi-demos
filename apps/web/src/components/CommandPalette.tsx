@@ -17,7 +17,7 @@ export interface CommandPaletteProps {
   actions: CommandAction[];
 }
 
-function closePalette(dialog: HTMLDialogElement | null) {
+function dismissDialog(dialog: HTMLDialogElement | null) {
   if (!dialog?.open) return;
   if (typeof dialog.close === 'function') dialog.close();
   else dialog.removeAttribute('open');
@@ -64,7 +64,7 @@ export function CommandPalette({
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
       clearTimeout(focusTimer);
-      closePalette(dialog);
+      dismissDialog(dialog);
       const prev = opener.current;
       opener.current = null;
       if (prev && prev.isConnected) {
@@ -89,9 +89,8 @@ export function CommandPalette({
 
   const execute = (action: CommandAction | undefined): void => {
     if (!action) return;
-    // A modal makes its opener inert. Release it before a command such as
-    // Settings captures the element that should regain focus on close.
-    closePalette(dialogRef.current);
+    // A new dialog opened by the command needs to capture the original launcher.
+    dismissDialog(dialogRef.current);
     opener.current?.focus({ preventScroll: true });
     opener.current = null;
     onClose();

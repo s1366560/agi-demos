@@ -31,25 +31,31 @@ describe('CommandPalette', () => {
     const scrollSpy = vi.fn();
     Element.prototype.scrollIntoView = scrollSpy;
     const runFirst = vi.fn();
-    const runSecond = vi.fn();
+    const runSecond = vi.fn(() => document.activeElement === launcher &&
+      !screen.getByTestId('command-palette').hasAttribute('open'));
     const onClose = vi.fn();
     const actions: CommandAction[] = [
       { id: 'a', group: 'Views', label: 'Agent Chat', run: runFirst },
       { id: 'b', group: 'Settings', label: 'Workspace Settings', run: runSecond },
     ];
 
+    render(<button>Open commands</button>);
+    const launcher = screen.getByRole('button', { name: 'Open commands' });
+    launcher.focus();
     render(<CommandPalette open onClose={onClose} actions={actions} />);
 
     const dialog = screen.getByTestId('command-palette');
     expect(dialog.tagName).toBe('DIALOG');
 
     const input = screen.getByPlaceholderText(/Type a command/i);
+    input.focus();
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
 
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(runSecond).toHaveBeenCalledTimes(1);
+    expect(runSecond).toHaveReturnedWith(true);
     expect(runFirst).not.toHaveBeenCalled();
 
     act(() => localeRuntime.setLocale('zh-CN'));
