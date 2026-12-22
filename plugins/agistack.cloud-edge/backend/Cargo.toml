@@ -1,6 +1,6 @@
 [package]
 name = "agistack-cloud-edge"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"

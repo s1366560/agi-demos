@@ -103,7 +103,7 @@ export async function streamPackages(kit,{legacy=false}={}) {
   const [model1,model2,oldModel]=release(kit,'llm-router',[
     ['backend/src/protocol.rs',/body\["stream_options"\]\s*=\s*json!\(\{"include_usage":\s*true\}\);/,
       '$&\n        body["store"] = json!(false);'],
-    ['ui/src/composer/ModelSelector.tsx','<Icon size={13}','<Icon size={18}'],
+    ['ui/src/styles/selector.css','font-weight: 500;','font-weight: 700;'],
   ],legacy);
   const [agent1,agent2,oldAgent]=release(kit,'agent-runtime',[
     ['backend/src/policy.rs','const USER_MESSAGE_PREFIX: &str = "";','const USER_MESSAGE_PREFIX: &str = "[V2] ";'],

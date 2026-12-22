@@ -1,8 +1,9 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
 import { render, testSdk } from '../render';
 import { SessionSidebar } from '@/plugins/packages/SessionSidebar';
+import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 import { ChatWorkbench } from '../views';
 
 afterEach(() => {
@@ -18,14 +19,76 @@ function setup() {
   return actions;
 }
 
+it('keeps the session target above the editor and permissions available next to the add button', async () => {
+  const store = useSessionStore.getState();
+  store.setActiveSession('a');
+  store.setPermissionPreset('full_access');
+  const registry = new SlotRegistry();
+  registry.register<{ sessionId: string }>('composer.toolbar', {
+    id: 'target',
+    render: ({ sessionId }) => <button>Target {sessionId}</button>,
+  });
+  const onOpenPermissionsSettings = vi.fn();
+  const onSend = vi.fn();
+  render(<SlotRegistryProvider registry={registry}>
+    <ChatWorkbench onOpenPermissionsSettings={onOpenPermissionsSettings}
+      onSend={onSend} onSteer={vi.fn()} onCancel={vi.fn()} onFork={vi.fn()} />
+  </SlotRegistryProvider>);
+  const context = within(screen.getByRole('group', { name: 'Execution environment' }));
+  expect(context.getByRole('button', { name: 'Target a' })).toBeInTheDocument();
+  const editor = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(editor, { target: { value: 'keep my draft' } });
+  const permission = screen.getByRole('button', { name: 'Global tool permissions · Full Access' });
+  expect(context.queryByRole('button', { name: /Global tool permissions/ })).toBeNull();
+  expect(editor.compareDocumentPosition(permission) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(permission);
+  expect(onOpenPermissionsSettings).toHaveBeenCalledOnce();
+  expect(editor).toHaveValue('keep my draft');
+  expect(onSend).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
+  expect(onSend).toHaveBeenCalledWith('keep my draft');
+});
+
+it('refits an unchanged draft when the chat column narrows and widens', () => {
+  const callbacks = new Map<Element, () => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private notify: () => void) {}
+    observe(element: Element) { callbacks.set(element, this.notify); }
+    disconnect() { callbacks.clear(); }
+  });
+  setup();
+  const editor = screen.getByRole('textbox', { name: 'Message' });
+  let width = 700;
+  Object.defineProperties(editor, {
+    clientWidth: { get: () => width },
+    scrollHeight: { get: () => width < 400 ? 185 : 72 },
+  });
+  fireEvent.change(editor, { target: { value: 'An existing draft' } });
+  expect(editor.style.height).toBe('72px');
+  width = 350;
+  callbacks.get(editor)?.();
+  expect(editor.style.height).toBe('168px');
+  expect(editor.style.overflowY).toBe('auto');
+  width = 700;
+  callbacks.get(editor)?.();
+  expect(editor.style.height).toBe('72px');
+  expect(editor).toHaveValue('An existing draft');
+});
+
 it('exposes files and commands in plus menu, preserves drafts, and dismisses keyboard suggestions', () => {
   const { onSend } = setup();
   const input = screen.getByRole('textbox');
   fireEvent.change(input, {target: {value: 'draft'}});
   fireEvent.click(screen.getByTestId('composer-plus-btn'));
-  expect(screen.getAllByRole('option').length).toBeGreaterThanOrEqual(2);
+  const menu = within(screen.getByRole('dialog'));
+  expect(menu.getByRole('button', { name: /Attach file or image/ })).toBeInTheDocument();
+  expect(menu.getByRole('button', { name: /Clear input/ })).toBeInTheDocument();
   expect(screen.getByText('Attach file or image')).toBeInTheDocument();
+  expect(fireEvent.keyDown(input, {key: 'Tab', shiftKey: true})).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByTestId('composer-plus-btn'));
   fireEvent.keyDown(input, {key: 'Escape'});
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(input).toHaveValue('draft');
   fireEvent.change(input, {target: {value: '/'}});
   expect(screen.getByTestId('slash-popover')).toBeInTheDocument();
@@ -54,12 +117,17 @@ it('isolates presets, does not expose inherited model identifiers and blocks unr
   store.setPresets([{id: 'preset', name: 'special', display_name: 'Special', model: 'inherit',
     max_iterations: 3, can_spawn: false, allowed_tools: []}]);
   setup();
-  fireEvent.click(screen.getByRole('button', {name: 'Session options'}));
+  expect(screen.queryByLabelText(/Agent preset/)).toBeNull();
+  fireEvent.click(screen.getByTestId('composer-plus-btn'));
   expect(screen.queryByText(/inherit/)).toBeNull();
   fireEvent.change(screen.getByLabelText(/Agent preset/), {target: {value: 'preset'}});
-  expect(screen.getByRole('button', {name: /Session options.*Special/})).toBeInTheDocument();
+  expect(screen.getByLabelText(/Agent preset/)).toHaveDisplayValue('Special');
+  fireEvent.keyDown(screen.getByLabelText(/Agent preset/), {key: 'Escape'});
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('textbox')).toHaveFocus();
   act(() => store.setActiveSession('b'));
-  expect(screen.getByRole('button', {name: 'Session options'})).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('composer-plus-btn'));
+  expect(screen.getByLabelText(/Agent preset/)).toHaveDisplayValue('Host default');
   act(() => { store.setActiveSession('a'); store.setPresets([]); });
   fireEvent.change(screen.getByRole('textbox'), {target: {value: 'test'}});
   expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
@@ -84,11 +152,11 @@ it('continues an existing hidden preset without adding it to the directory or ot
   expect(send).toBeEnabled();
   await act(async () => { fireEvent.click(send); });
   expect(onSend).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole('button',{name:/Session options.*workspace-planner/}));
+  fireEvent.click(screen.getByTestId('composer-plus-btn'));
   expect(screen.getByLabelText(/Agent preset/)).toHaveValue(hidden);
   expect(screen.getByRole('option',{name:hidden})).toBeDisabled();
   fireEvent.change(screen.getByLabelText(/Agent preset/), {target:{value:'public'}});
-  fireEvent.click(screen.getByRole('button',{name:/Session options.*Public/}));
+  expect(screen.getByLabelText(/Agent preset/)).toHaveDisplayValue('Public');
   expect(screen.queryByRole('option',{name:hidden})).toBeNull();
   act(() => store.setActiveSession('b'));
   fireEvent.change(screen.getByRole('textbox'), {target:{value:'blocked'}});

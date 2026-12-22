@@ -97,6 +97,10 @@ async function inspectDevelopmentPackage(page, pkg, profile) {
   const toggle = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/plugins/' + id + '/toggle')
     && res.request().method() === 'POST', {timeout:5000});
   await panel.getByTestId('toggle-plugin-' + id).click({timeout:5000});
+  if (profile === 'desktop') {
+    const confirm = page.getByRole('dialog', {name: 'Disable Browser fixture?'});
+    await confirm.getByRole('button', {name: 'Disable', exact: true}).click();
+  }
   const toggled = await toggle;
   assert.equal(toggled.status(), 200);
   assert.equal(toggled.request().postDataJSON().expected_patch_revision, body.expected_patch_revision + 1);
