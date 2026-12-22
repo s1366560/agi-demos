@@ -132,3 +132,138 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
         Some("https://a.example/1.0.0.agipkg")
     );
 }
+
+#[tokio::test]
+async fn failed_index_lookup_is_not_an_absent_plugin_or_a_missing_version() {
+    agistack_net_guard::with_global_policy_async(
+        agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        || async {
+            let dir = tempfile::tempdir().unwrap();
+            let market = PluginMarketService::open(dir.path());
+            // A URL saved before the current policy was applied.
+            let index = MarketIndexConfig {
+                url: "https://127.0.0.1/index.json?private=value".into(),
+                ..default_github_index()
+            };
+            *market.indexes.write().unwrap() = vec![index.clone(), default_builtin_index()];
+            let error = market
+                .resolve_remote_download("demo.unknown@1.0.0")
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains("MARKET_NETWORK_DENIED: 127.0.0.1"),
+                "{error}"
+            );
+            assert!(!error.contains("private"));
+            assert_eq!(
+                market.versions_for("demo.unknown").await.unwrap_err(),
+                error
+            );
+            let refresh = market.refresh_indexes(Some(&index.id)).await;
+            assert!(!refresh[0].ok);
+            assert!(!refresh[0].error.as_deref().unwrap().contains("private"));
+
+            // A catalog ID with no remote archive still uses the bundled package.
+            let bundled = &official_curated_plugins()[0].id;
+            assert!(market
+                .resolve_remote_download(bundled)
+                .await
+                .unwrap()
+                .is_none());
+            market.replace_indexes(vec![]).unwrap();
+            assert!(market
+                .resolve_remote_download("demo.unknown")
+                .await
+                .unwrap()
+                .is_none());
+            assert!(market
+                .versions_for("demo.unknown")
+                .await
+                .unwrap_err()
+                .contains("not found in enabled market indexes"));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stale_market_cache_retains_usable_packages_without_hiding_failed_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let market = PluginMarketService::open(dir.path());
+    let index = MarketIndexConfig {
+        url: "invalid-index".into(),
+        public_key: None,
+        ..default_github_index()
+    };
+    *market.indexes.write().unwrap() = vec![index.clone()];
+    let body = serde_json::json!({
+        "version":1,"packages":[{"id":"demo.sample","name":"Demo","version":"1.0.0",
+        "versions":[{"version":"1.0.0","sha256":"a".repeat(64),"signer_key_id":"b".repeat(32),
+            "download_url":"https://example.org/1.0.0.agipkg"}]}]
+    });
+    let record = CachedIndexFile {
+        fetched_at_secs: 0,
+        items: parse_dsh_v1_index(&body, &index.id, "https://example.org/catalog.json").unwrap(),
+    };
+    std::fs::create_dir_all(&market.cache_dir).unwrap();
+    std::fs::write(
+        market.cache_path(&index),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let response = market
+        .search(
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .await;
+    assert_eq!(response.total, 1);
+    assert_eq!(response.warnings.len(), 1);
+    assert!(market
+        .resolve_remote_download("demo.sample@1.0.0")
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        market
+            .resolve_remote_download("demo.sample@2.0.0")
+            .await
+            .unwrap_err(),
+        response.warnings[0]
+    );
+    assert_eq!(
+        market
+            .resolve_remote_download("demo.other")
+            .await
+            .unwrap_err(),
+        response.warnings[0]
+    );
+
+    // A failed preferred index must not prevent fallback to a healthy index.
+    let healthy = MarketIndexConfig {
+        id: "mirror".into(),
+        url: "https://example.org/catalog.json".into(),
+        ..index.clone()
+    };
+    let available = CachedIndexFile {
+        fetched_at_secs: now_epoch_secs(),
+        items: parse_dsh_v1_index(&body, &healthy.id, &healthy.url).unwrap(),
+    };
+    std::fs::write(
+        market.cache_path(&healthy),
+        serde_json::to_vec(&available).unwrap(),
+    )
+    .unwrap();
+    let broken = MarketIndexConfig {
+        id: "broken".into(),
+        ..index
+    };
+    *market.indexes.write().unwrap() = vec![broken, healthy];
+    let remote = market
+        .resolve_remote_download_preferring_index("demo.sample", Some("broken"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote.source_label, "market:mirror");
+}

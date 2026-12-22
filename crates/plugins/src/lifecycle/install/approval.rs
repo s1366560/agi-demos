@@ -305,7 +305,7 @@ impl PluginManager {
         }
         let candidates: Vec<_> = self
             .check_updates(false)
-            .await
+            .await?
             .into_iter()
             .filter(|item| wanted.contains(&item.plugin_id))
             .collect();

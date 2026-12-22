@@ -8,7 +8,7 @@ import {assertBinaryExists, DEFAULT_TIMEOUT_MS} from './lib/env.mjs';
 import {verifyPublication} from '../../scripts/check-market-publication.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
-import {extractToolResultText, findToolResults} from './lib/scenario_helpers.mjs';
+import {extractToolResultText, findToolResults, startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
 
 test('6. signed offline market, DSH previews and full package restart', async t => {
   const kit = signedPackages();
@@ -140,4 +140,60 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   await assertStates('active');
   assert.equal((await items())[0].content,'Package result');
   assert.ok((await get('subagent-team/status')).active);
+});
+
+test('Cloud keeps development market DNS separate from persistent per-purpose rules', async t => {
+  const path = '/api/v1/security/network-policy';
+  const {host, adminAuth: auth} = await startCloudWithSuperadmin(t, {
+    hostOpts: {extraArgs: ['--dev-market-fake-dns']},
+  });
+  const get = () => host.json('GET', path, {auth});
+  const original = await get();
+  assert.equal(original.dev_market_fake_dns, true);
+  assert.equal(original.policy.mode, 'strict');
+  assert.equal(original.policy.allow_synthetic_dns, false);
+  assert.equal(original.policy.synthetic_dns_grants, undefined);
+  const save = (revision, policy) => host.request('PUT', path, {auth, json:{revision, policy}});
+  const base = {...original.policy, mode:'custom', blocked_hosts:['s1366560.github.io']};
+  const rules = {market:['GitHub.COM'], web_fetch:['docs.example.org'], mcp:['tools.example.org']};
+  const invalid = await save(original.revision, {...base, synthetic_dns_grants:{market:['*.example.org']}});
+  assert.equal(invalid.status, 400);
+  assert.equal((await get()).revision, original.revision);
+  const updated = await save(original.revision, {...base, synthetic_dns_grants:rules});
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.json.policy.synthetic_dns_grants, {...rules,market:['github.com']});
+  assert.equal((await save(original.revision, original.policy)).status,409);
+
+  // No DNS or external server is required. The explicit block beats the dev overlay.
+  const probe = (purpose,url) => host.request('POST',path+'/test',{auth,json:{purpose,url}});
+  const denied = await probe('market','https://s1366560.github.io/');
+  assert.equal(denied.json.allowed,false);
+  assert.match(denied.json.reason,/blocklist/);
+  assert.equal((await probe('other','https://s1366560.github.io/')).status,400);
+  for (const purpose of ['general','market','web_fetch','mcp']) {
+    assert.equal((await probe(purpose,'https://198.18.0.1')).json.allowed,false);
+  }
+  const inspect = await host.request('POST','/api/v1/plugins/inspect',{
+    auth,json:{spec:'agistack.cloud-edge@0.2.8'},
+  });
+  assert.equal(inspect.status,400);
+  assert.match(inspect.json.error,/MARKET_NETWORK_DENIED.*s1366560\.github\.io/);
+  assert.doesNotMatch(inspect.json.error,/package path not found/);
+
+  await host.stop({keepDirs:true});
+  let restarted;
+  t.after(async () => {
+    await restarted?.host.stop();
+    await host.cleanupDirs();
+  });
+  restarted = await startCloudWithSuperadmin(t, {
+    hostOpts: {dataDir:host.dataDir,workspaceDir:host.workspaceDir},
+  });
+  const active = await restarted.host.json('GET', path, {auth:restarted.adminAuth});
+  assert.ok(!active.dev_market_fake_dns);
+  assert.deepEqual(active.policy,updated.json.policy);
+  const reset = await restarted.host.json('PUT', path, {
+    auth:restarted.adminAuth,json:{revision:active.revision,policy:original.policy},
+  });
+  assert.deepEqual(reset.policy,original.policy);
 });

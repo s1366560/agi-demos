@@ -74,7 +74,11 @@ pub(super) async fn check_plugin_updates(
     Query(query): Query<UpdateCheckQuery>,
 ) -> Result<Json<Vec<PluginUpdateCandidateDto>>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
-    let updates = state.plugin_manager.check_updates(query.refresh).await;
+    let updates = state
+        .plugin_manager
+        .check_updates(query.refresh)
+        .await
+        .map_err(bad_request)?;
     Ok(Json(updates.into_iter().map(Into::into).collect()))
 }
 
@@ -295,7 +299,11 @@ pub(super) async fn plan_market_install(
     Json(req): Json<crate::contracts_plugins::PluginInstallPlanRequest>,
 ) -> Result<Json<crate::contracts_plugins::InstallPlanDto>, (StatusCode, Json<Value>)> {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_INSPECT)?;
-    let plan = state.plugin_manager.resolve_install_plan(&req.specs).await;
+    let plan = state
+        .plugin_manager
+        .resolve_install_plan(&req.specs)
+        .await
+        .map_err(bad_request)?;
     Ok(Json(plan.into()))
 }
 

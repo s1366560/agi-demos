@@ -13,6 +13,7 @@ import { useI18n, type I18nKey, type TranslationParams } from '@/i18n/localeRunt
 import { InlineIssues } from '@/host/notifications/InlineIssues';
 import { usePanel } from '@/host/notifications/panels';
 import { inProgress, usePluginTaskPolling, usePluginTasks } from '@/host/notifications/pluginTasks';
+import { marketIssue, marketIssueArgs } from './marketIssues';
 import { HttpError } from '@/services/httpBase';
 import { hostApiClient } from '@/services/hostApiClient';
 import { SlotHost, useSlotRegistry } from '@/slots/SlotRegistry';
@@ -32,10 +33,10 @@ import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto'
 import type { PluginUpdateReviewDto } from '@/generated/PluginUpdateReviewDto';
 import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 
-type PanelMessage = { key: I18nKey; params?: TranslationParams };
+type PanelMessage = { key: I18nKey; params?: TranslationParams; detail?: string };
 
 function reviewError(error: unknown): PanelMessage {
-  return { key: error instanceof HttpError && [400,409].includes(error.status)
+  return marketIssue(error) ?? { key: error instanceof HttpError && [400,409].includes(error.status)
     ? 'plugin.update.stale' : 'notice.reviewAction' };
 }
 
@@ -102,7 +103,7 @@ export function PluginsPanel({
   const panel = usePanel(`plugins:${selectedTab}`);
   const tracking = usePluginTasks();
   const setError = (error: PanelMessage | null) => {
-    if (error) panel.report('action',error.key);
+    if (error) panel.report('action',error.key,error.detail);
     else panel.resolve('action','removed');
   };
   useEffect(() => {
@@ -140,7 +141,7 @@ export function PluginsPanel({
     } catch (err) {
       if (request === marketRequest.current) {
         setMarket(null);
-        panel.report('market','notice.marketRead');
+        panel.report('market', ...marketIssueArgs(err, 'notice.marketRead'));
       }
     } finally {
       if (request === marketRequest.current) setSearching(false);
@@ -288,7 +289,7 @@ export function PluginsPanel({
       setError(null);
       return await hostApiClient.planMarketInstall(specs);
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
       return null;
     }
   };
@@ -314,7 +315,7 @@ export function PluginsPanel({
         await onAssemblyChanged?.();
       }
     } catch (err) {
-      panel.report('batch','notice.checkTask');
+      panel.report('batch', ...marketIssueArgs(err, 'notice.checkTask'));
     }
   };
 
@@ -326,7 +327,7 @@ export function PluginsPanel({
       setNotice({ key: 'plugin.hub.installQueued', params: { task: task.id, id: task.plugin_id } });
       await showQueuedTasks([task]);
     } catch (err) {
-      panel.report('install','notice.checkTask');
+      panel.report('install', ...marketIssueArgs(err, 'notice.checkTask'));
     }
   };
 
@@ -389,13 +390,14 @@ export function PluginsPanel({
       // A preview can expire after submitting. Keep the original tab's write outcome.
       const stale = rollback ? 'plugin.rollback.stale' : 'plugin.update.stale';
       const key = err instanceof HttpError && [400,409].includes(err.status) ? stale : 'notice.checkTask';
-      panel.report('update:' + pluginId, key);
+      panel.report('update:' + pluginId, ...marketIssueArgs(err, key));
     }
   };
 
   const handleCheckUpdates = async (): Promise<void> => {
     setCheckingUpdates(true);
     setError(null);
+    setNotice(null);
     try {
       const found = await hostApiClient.checkPluginUpdates(true);
       setUpdates(found);
@@ -403,7 +405,7 @@ export function PluginsPanel({
         ? { key: 'plugin.hub.updatesAvailable', params: { count: found.length } }
         : { key: 'plugin.hub.upToDate' });
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
     } finally {
       setCheckingUpdates(false);
     }
@@ -436,7 +438,7 @@ export function PluginsPanel({
       await showQueuedTasks(tasks);
     } catch (err) {
       if (err instanceof HttpError && [400,409].includes(err.status)) setError(reviewError(err));
-      else panel.report('batch','notice.checkTask');
+      else panel.report('batch', ...marketIssueArgs(err, 'notice.checkTask'));
     } finally {
       setBatch(null);
     }
@@ -465,7 +467,7 @@ export function PluginsPanel({
       if (!controller.signal.aborted) {
         setBatch(null);
         // Preview can fail during download or verification before any task exists.
-        setError({ key: err instanceof HttpError && err.status === 409
+        setError(marketIssue(err) ?? { key: err instanceof HttpError && err.status === 409
           ? 'plugin.update.stale' : 'plugin.update.reviewFailed' });
       }
     }
@@ -524,7 +526,10 @@ export function PluginsPanel({
       } else {
         const ok = results.filter((r) => r.ok).length;
         if (ok === results.length) panel.resolve('sync');
-        else panel.report('sync','notice.marketSync');
+        else {
+          const issue = results.map(row => marketIssue(row.error)).find(Boolean);
+          panel.report('sync', issue?.key ?? 'notice.marketSync', issue?.detail);
+        }
         setNotice({ key: 'plugin.syncResult', params: { ok, total: results.length } });
       }
       if (activeTab.current === 'diagnostics') {
@@ -534,7 +539,9 @@ export function PluginsPanel({
         setMarketRevision((revision) => revision + 1);
       }
     } catch (err) {
-      if (request === syncRequest.current) panel.report('sync',refreshingLocal ? 'plugin.localSyncFailed' : 'notice.marketSync');
+      if (request === syncRequest.current) {
+        panel.report('sync', ...marketIssueArgs(err, refreshingLocal ? 'plugin.localSyncFailed' : 'notice.marketSync'));
+      }
     }
   };
 
@@ -555,7 +562,7 @@ export function PluginsPanel({
       setError(null);
       return await hostApiClient.inspectPlugin({ spec });
     } catch (err) {
-      setError({key:'notice.reviewAction'});
+      setError(marketIssue(err) ?? {key:'notice.reviewAction'});
       return null;
     }
   };

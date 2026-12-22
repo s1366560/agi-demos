@@ -1,4 +1,5 @@
 import { usePanelRecords, type PanelIssues } from '@/host/notifications/panels';
+import { marketIssueText } from './marketIssues';
 import { displayText } from '@/host/notifications/displayText';
 import React, { useState } from 'react';
 import { FileSearch, ListChecks, ShieldAlert, XCircle } from 'lucide-react';
@@ -133,6 +134,7 @@ export function PluginTasksTab({
 }): React.JSX.Element {
   const { t } = useI18n();
   const records = usePanelRecords(panel);
+  const message = (text: string) => marketIssueText(t, text) || displayText(text) || t('notice.pluginIssue');
   const taskLabel = (value: string): string => {
     const key = `plugin.ops.task.${value}`;
     const label = t(key);
@@ -223,7 +225,7 @@ export function PluginTasksTab({
               <div role="status">{t('plugin.releaseBusy')}</div>
             ) : task.error && <details>
                 <summary className="host-issue">{t('notice.pluginFailure')}</summary>
-                <p>{displayText(task.error) || t('notice.pluginIssue')}</p>
+                <p>{message(task.error)}</p>
               </details>}
             {task.kind === 'update' && task.error === 'parallel release requires additional permissions' && (
               <div>{t('plugin.ops.updatePermissions')}</div>
@@ -244,7 +246,7 @@ export function PluginTasksTab({
                   margin: 0,
                 }}
               >
-                {task.lines.map(line => displayText(line) || t('notice.pluginIssue')).join('\n')}
+                {task.lines.map(message).join('\n')}
               </pre>
             )}
           </div>

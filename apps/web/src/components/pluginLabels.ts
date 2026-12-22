@@ -1,3 +1,4 @@
+import { marketIssueText, safeMarketText } from './marketIssues';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { PluginRuntimeKind } from '@/generated/PluginRuntimeKind';
 import type { I18nKey, useI18n } from '@/i18n/localeRuntime';
@@ -38,7 +39,10 @@ export function marketIndexName(t: PluginTranslate, index: MarketIndexConfigDto)
   return index.name;
 }
 
-export function healthMessage(t: PluginTranslate, message: string) {
+export function healthMessage(t: PluginTranslate, raw: string) {
+  const issue = marketIssueText(t, raw);
+  if (issue) return issue;
+  const message = safeMarketText(raw);
   if (message === 'embedded curated catalog ready') return t('plugin.diag.embedded');
   if (message === 'local market directory ready') return t('plugin.diag.localReady');
   if (message === 'local market directory unavailable') return t('plugin.diag.localUnavailable');
@@ -54,7 +58,10 @@ export function healthMessage(t: PluginTranslate, message: string) {
   return message;
 }
 
-export function marketWarning(t: PluginTranslate, message: string): string {
+export function marketWarning(t: PluginTranslate, raw: string): string {
+  const issue = marketIssueText(t, raw);
+  if (issue) return issue;
+  const message = safeMarketText(raw);
   if (message === 'market sources changed during search; retry') return t('plugin.diag.sourcesChanged');
   const unavailable = /^index '([^']+)' unavailable: (.+)$/.exec(message);
   if (!unavailable) return healthMessage(t, message);

@@ -44,6 +44,7 @@ pub struct GlobalNetworkPolicyConfig {
     pub allow_system_proxy: bool,
     pub allowed_hosts: Vec<String>,
     pub blocked_hosts: Vec<String>,
+    pub synthetic_dns_grants: crate::SyntheticDnsGrants,
 }
 
 impl Default for GlobalNetworkPolicyConfig {
@@ -65,6 +66,7 @@ impl GlobalNetworkPolicyConfig {
             allow_system_proxy: true,
             allowed_hosts: Vec::new(),
             blocked_hosts: Vec::new(),
+            synthetic_dns_grants: Default::default(),
         }
     }
 
@@ -80,6 +82,7 @@ impl GlobalNetworkPolicyConfig {
             allow_system_proxy: false,
             allowed_hosts: Vec::new(),
             blocked_hosts: Vec::new(),
+            synthetic_dns_grants: Default::default(),
         }
     }
 
@@ -95,6 +98,12 @@ impl GlobalNetworkPolicyConfig {
                 Ok(())
             }
             NetworkPolicyMode::Custom => {
+                self.synthetic_dns_grants.normalize()?;
+                if !self.synthetic_dns_grants.is_empty()
+                    && (self.allow_synthetic_dns || self.allow_system_proxy || self.allow_redirects)
+                {
+                    return Err("Scoped DNS grants require global synthetic DNS, system proxy and automatic redirects to be disabled".into());
+                }
                 self.allowed_hosts = normalize_host_list(&self.allowed_hosts, "allowed_hosts")?;
                 self.blocked_hosts = normalize_host_list(&self.blocked_hosts, "blocked_hosts")?;
                 Ok(())
@@ -116,6 +125,8 @@ impl GlobalNetworkPolicyConfig {
             allow_system_proxy: self.allow_system_proxy,
             user_agent: None,
             synthetic_dns_host: None,
+            synthetic_dns_hosts: Vec::new(),
+            purpose: crate::NetworkPurpose::General,
             allowed_hosts: self.allowed_hosts.clone(),
             blocked_hosts: self.blocked_hosts.clone(),
         }
@@ -145,7 +156,9 @@ pub fn global_policy_config() -> GlobalNetworkPolicyConfig {
 
 /// Publish a new global network security policy configuration for all outbound clients.
 pub fn set_global_policy(mut config: GlobalNetworkPolicyConfig) {
-    let _ = config.normalize_and_validate();
+    if config.normalize_and_validate().is_err() {
+        config = GlobalNetworkPolicyConfig::strict();
+    }
     let mut guard = global_store().write().unwrap_or_else(|e| e.into_inner());
     *guard = config;
 }
@@ -323,6 +336,7 @@ mod tests {
             allow_system_proxy: true,
             allowed_hosts: vec!["*.Example.com.".into(), "127.0.0.1".into()],
             blocked_hosts: vec!["evil.example.com".into()],
+            synthetic_dns_grants: Default::default(),
         };
         cfg.normalize_and_validate().unwrap();
         assert_eq!(cfg.allowed_hosts, vec!["*.example.com", "127.0.0.1"]);

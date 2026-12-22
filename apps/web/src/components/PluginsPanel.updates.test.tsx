@@ -448,3 +448,32 @@ it('keeps cards in queue display order and refreshes the assembly for a fast bat
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce(), { timeout: 2500 });
   expect(within(cards[0]).getByText(/100%/)).toBeVisible();
 });
+
+it('reports a denied Fake-IP lookup without stale update notices or raw HTTP diagnostics', async () => {
+  vi.mocked(hostApiClient.checkPluginUpdates).mockResolvedValueOnce([]).mockRejectedValueOnce(
+    new HttpError(400, JSON.stringify({
+      error: "index 'demo' unavailable: MARKET_SYNTHETIC_DNS_DENIED: s1366560.github.io (private details)",
+      debug: 'private backend detail',
+    })),
+  );
+  render(<PluginsPanel access={admin} />);
+  const button = await screen.findByText('Check Updates');
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByText(/up to date/i);
+  fireEvent.click(button);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(/Fake-IP.*s1366560.github.io/);
+  expect(alert).not.toHaveTextContent('private');
+  expect(screen.queryByText(/up to date/i)).toBeNull();
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(alert).toHaveTextContent(/网络安全.*s1366560.github.io/);
+});
+
+it('distinguishes unavailable market indexes from an outdated inspection', async () => {
+  vi.mocked(hostApiClient.checkPluginUpdates).mockRejectedValueOnce(
+    new HttpError(400, JSON.stringify({ error: 'MARKET_UNAVAILABLE: market.example.org (HTTP 503)' })),
+  );
+  await clickAdvancedUpdate();
+  expect(await screen.findByRole('alert')).toHaveTextContent(/market.*unavailable.*market.example.org/i);
+});

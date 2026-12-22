@@ -197,8 +197,8 @@ impl PluginManager {
             .collect()
     }
 
-    pub async fn resolve_install_plan(&self, specs: &[String]) -> InstallPlan {
-        self.prepare_market_batch(specs).await.plan
+    pub async fn resolve_install_plan(&self, specs: &[String]) -> Result<InstallPlan, String> {
+        Ok(self.prepare_market_batch(specs).await?.plan)
     }
 
     pub async fn enqueue_batch_install_at_digest(
@@ -235,7 +235,7 @@ impl PluginManager {
         if accept_risk || allow_incompatible {
             return Err("exception approvals require individual package installation".into());
         }
-        let plan::Resolved { plan, mut sources } = self.prepare_market_batch(specs).await;
+        let plan::Resolved { plan, mut sources } = self.prepare_market_batch(specs).await?;
         if expected.is_some_and(|digest| digest != plan.plan_sha256) {
             return Err("install plan changed; preview again".into());
         }

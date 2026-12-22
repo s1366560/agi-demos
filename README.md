@@ -70,6 +70,16 @@ For an isolated SQLite run, use
 `make dev DEV_HOST_ARGS="--data-dir .agistack-data/dev"` and unset exported
 PostgreSQL and S3 settings. Explicit cloud storage errors stop startup.
 
+If a trusted local proxy returns synthetic addresses in `198.18.0.0/15`,
+run `make dev DEV_MARKET_FAKE_DNS=1` or set `DEV_MARKET_FAKE_DNS=1` in
+`.env`. The launcher passes `--dev-market-fake-dns` only for loopback Cloud.
+This process-only exception covers HTTPS requests from the plugin market to
+`s1366560.github.io`, `github.com` and `release-assets.githubusercontent.com`.
+Model, Web Fetch and MCP policies stay independent. Restart with
+`make dev DEV_MARKET_FAKE_DNS=0` to disable the exception. Cloud defaults to
+strict mode and the Host ignores the launcher variable when run directly.
+See [scoped DNS settings and diagnostics](docs/plugin-market.md#cloud-通过可信代理访问市场).
+
 On loopback, a missing or sample `SECRET_KEY` generates a temporary signing
 key at each start. Sign in again after restarting, or configure a private
 random `SECRET_KEY` with at least 32 non-whitespace characters. For an empty
