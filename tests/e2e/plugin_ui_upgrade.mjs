@@ -89,8 +89,17 @@ async function verify(page, api, feed, versions, nextAgent) {
       {label:'version-specific stylesheet in the isolated view'});
   };
   const openBot = async () => {
-    await botSurfaces(page).header.click();
-    const dialog = botSurfaces(page).app;
+    // The launcher is replaced when its page lease arrives. The early-click
+    // case is exercised separately with a gated lease in plugin_bot_upgrade_ui.
+    const launcher = page.locator(guestSelector('agistack.bot','header.actions')+'[data-lease]');
+    await launcher.waitFor();
+    const {header, app:dialog} = botSurfaces(page);
+    await header.click();
+    const shell = page.locator('dialog.standalone-view[open]');
+    await shell.waitFor();
+    await dialog.waitFor();
+    assert.equal(await shell.locator(guestSelector('agistack.bot')).getAttribute('data-lease'),
+      await launcher.getAttribute('data-lease'));
     await dialog.getByRole('button',{name:/Back to workbench|返回工作台/}).press('Escape');
     await dialog.waitFor({ state: 'detached' });
   };

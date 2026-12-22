@@ -1,4 +1,3 @@
-import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
 // Signed plugins running against the built Web and Electron clients.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -8,7 +7,7 @@ import test from 'node:test';
 import { DEFAULT_TIMEOUT_MS, assertBinaryExists, randomSecret, REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { assertGuestBoundary, guest, guestSelector } from './lib/plugin_frames.mjs';
+import { assertGuestBoundary, chat, guest, guestSelector, layoutFrame, sessionList, visibleInShell } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -258,7 +257,10 @@ async function exercise(page, api, archives, app) {
     await panel('guide').waitFor();
     await waitUntil(async () => !await page.locator('[data-host-region=right][data-host-surface=body][data-visible=true]').count(),
       {label:'previous tab has yielded its seat to the guide'});
-    await panel('guide-' + name).click();
+    const trigger = panel('guide-' + name);
+    await trigger.waitFor();
+    await visibleInShell(page, trigger, 'layout');
+    await trigger.click();
   };
 
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
@@ -385,6 +387,7 @@ async function exercise(page, api, archives, app) {
     await waitUntil(async () => (await sidebar.boundingBox())?.width === dockWidth, {label:'restore file tabs'});
     await select('terminal');
     const bottom = layoutFrame(page).getByTestId('rightbar-bottom');
+    await bottom.getByTestId('rightbar-tab-terminal').waitFor();
     await workspacePanel(page,'terminal').getByTestId('rightbar-terminal-tab').waitFor();
     await workspacePanel(page,'terminal').getByTestId('terminal-create').click();
     await checkShell(page, workspacePanel(page,'terminal'), 'a=29; echo result=$((a * 31))', 'result=899');
