@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Bot, ChevronRight, Plus, Search, Sparkles, Users } from 'lucide-react';
+import { ArrowLeft, Bot, ChevronRight, PanelLeftOpen, Plus, Search, Sparkles, Users } from 'lucide-react';
 
 import './ui/tokens.css';
 import './ui/DynamicIsland.css';
@@ -19,7 +19,7 @@ import { Inspector, type InspectorMode } from './Inspector';
 import { Avatar, Modal } from './shared';
 import { TeamSidebar } from './TeamSidebar';
 import {
-  SIDEBAR_DEFAULT_WIDTH, SIDEBAR_RAIL_WIDTH,
+  SIDEBAR_RAIL_WIDTH, clampSidebarWidth, findFeaturedMainBotId,
   readStoredSidebarState, writeStoredSidebarState,
   type SidebarContextAction, type SidebarMode,
 } from './sidebarModel';
@@ -29,7 +29,7 @@ import { ActionSessions } from './ActionSessions';
 import type { ExchangeTarget } from './Exchange';
 import type { Bookmarks, Location } from './timeline';
 import { groupRequests } from './requests';
-import { draftBot, errorText, memberMentions, useBotClient } from './client';
+import { draftBot, errorText, inChat, memberMentions, useBotClient } from './client';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
@@ -38,6 +38,13 @@ import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 
 type Editor = BotDefinition | BotRoom | 'manage' | 'search';
+
+const MODAL_DIALOG_SELECTOR = '[role="dialog"],[aria-modal="true"],dialog[open]';
+
+function hasActiveModal(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest(MODAL_DIALOG_SELECTOR)) return true;
+  return typeof document !== 'undefined' && Boolean(document.querySelector('[aria-modal="true"],dialog[open]'));
+}
 
 type WorkspaceProps = {
   pickWorkspace?: () => Promise<string | null>;
@@ -180,7 +187,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
 
   function handleSidebarWidth(nextWidth: number, nextMode: SidebarMode) {
     setSidebar(prev => {
-      const storedWidth = nextMode === 'wide' ? nextWidth : prev.width;
+      const storedWidth = nextMode === 'wide' ? clampSidebarWidth(nextWidth) : prev.width;
       writeStoredSidebarState(storedWidth, nextMode);
       return { width: storedWidth, mode: nextMode };
     });
@@ -332,12 +339,40 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         else if (targetRoom) await client.saveRoom({ ...targetRoom, pinned, pin_order });
       } else if (action.kind === 'reorder_pin') {
         const scopeSection = (targetBot?.section_id ?? targetRoom?.section_id) || '';
-        const pinnedBots = data.bots.filter(b => !b.archived && b.pinned && (b.section_id || '') === scopeSection);
-        const pinnedRooms = data.rooms.filter(r => !r.archived && r.pinned && (r.section_id || '') === scopeSection);
+        const featuredMainId = findFeaturedMainBotId(data.bots);
+        const latestAtByKey = new Map<string, number>();
+        for (const m of data.messages) {
+          if (!inChat(m)) continue;
+          const prev = latestAtByKey.get(m.conversation_id) ?? 0;
+          if (m.created_at > prev) latestAtByKey.set(m.conversation_id, m.created_at);
+        }
+        for (const t of data.tasks) {
+          if (t.control) continue;
+          const prev = latestAtByKey.get(t.conversation_id) ?? 0;
+          if (t.updated_at > prev) latestAtByKey.set(t.conversation_id, t.updated_at);
+        }
+        const pinnedBots = data.bots.filter(
+          b => !b.archived && b.pinned && (b.section_id || '') === scopeSection && b.id !== featuredMainId,
+        );
+        const pinnedRooms = data.rooms.filter(
+          r => !r.archived && r.pinned && (r.section_id || '') === scopeSection,
+        );
         const combined = [
-          ...pinnedBots.map(b => ({ key: 'bot:' + b.id, order: b.pin_order ?? 0, bot: b, room: undefined as BotRoom | undefined })),
-          ...pinnedRooms.map(r => ({ key: 'room:' + r.id, order: r.pin_order ?? 0, bot: undefined as BotDefinition | undefined, room: r })),
-        ].sort((a, b) => a.order - b.order);
+          ...pinnedBots.map(b => ({
+            key: 'bot:' + b.id,
+            order: b.pin_order ?? Number.MAX_SAFE_INTEGER,
+            latestAt: latestAtByKey.get('bot:' + b.id) ?? 0,
+            bot: b,
+            room: undefined as BotRoom | undefined,
+          })),
+          ...pinnedRooms.map(r => ({
+            key: 'room:' + r.id,
+            order: r.pin_order ?? Number.MAX_SAFE_INTEGER,
+            latestAt: latestAtByKey.get('room:' + r.id) ?? 0,
+            bot: undefined as BotDefinition | undefined,
+            room: r,
+          })),
+        ].sort((a, b) => a.order - b.order || b.latestAt - a.latestAt);
         const fromIdx = combined.findIndex(item => item.key === action.key);
         const toIdx = combined.findIndex(item => item.key === action.targetKey);
         if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
@@ -383,7 +418,9 @@ function Workspace({ sdk, host }: WorkspaceProps) {
 
   return <ActionSessions tasks={data?.tasks}><div className={'bot-app' + (side ? ' bot-guide-open' : '')}
     onKeyDown={event => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !isImeComposing(event) && !editor && entries.length > 0) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' &&
+          !event.defaultPrevented && !isImeComposing(event) && !editor && entries.length > 0 &&
+          !hasActiveModal(event.target)) {
         event.preventDefault();
         setQuery('');
         edit('search');
@@ -435,7 +472,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           onOpenConnections={entry?.bot ? openConnections : undefined}
           allBots={data?.bots}
           sidebarCollapsed={sidebar.mode === 'collapsed'}
-          onExpandSidebar={() => handleSidebarWidth(SIDEBAR_DEFAULT_WIDTH, 'wide')}
+          onExpandSidebar={() => handleSidebarWidth(sidebar.width, 'wide')}
         />
       ) : (
         <HeaderIsland
@@ -455,14 +492,27 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       {!data ? !client.offline && <p role="status" className="bot-empty">{bt('bot.workspace.syncing')}</p>
         : center ? <section className="bot-center" aria-label={centerTitle}
           onKeyDown={e => {
-            if (e.key === 'Escape' && centerDetail && !isImeComposing(e) && !e.defaultPrevented) {
+            if (e.key === 'Escape' && centerDetail && !isImeComposing(e) && !e.defaultPrevented && !hasActiveModal(e.target)) {
               e.preventDefault();
               e.stopPropagation();
               setCenterDetail('');
             }
           }}>
           <header className="bot-center-head bot-row">
-            <div><h1>{centerTitle}</h1><span>{bt('bot.workspace.allBots')} · {data.bots.filter(b => !b.archived).length}</span></div>
+            <div className="bot-row">
+              {sidebar.mode === 'collapsed' && (
+                <button
+                  type="button"
+                  className="btn ghost icon-only"
+                  aria-label={bt('bot.sidebar.expandSidebar')}
+                  title={bt('bot.sidebar.expandSidebar')}
+                  onClick={() => handleSidebarWidth(sidebar.width, 'wide')}
+                >
+                  <PanelLeftOpen size={17} />
+                </button>
+              )}
+              <div><h1>{centerTitle}</h1><span>{bt('bot.workspace.allBots')} · {data.bots.filter(b => !b.archived).length}</span></div>
+            </div>
             <div className="bot-row">
               {host.notificationButton}
               {entry && <button className="btn ghost sm" onClick={() => setCenter(false)}>
@@ -525,7 +575,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     {side && data && <aside ref={inspector} className="bot-inspector" tabIndex={-1}
       aria-label={details} onKeyDown={event => {
         if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) ||
-            (event.target as HTMLElement).closest('dialog[open]')) return;
+            hasActiveModal(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         closeInspector();

@@ -68,7 +68,7 @@ export function TeamSidebarDialogs({
               type="text"
               className="text-input"
               autoFocus
-              maxLength={60}
+              maxLength={dialog.kind === 'rename_item' ? 60 : 48}
               placeholder={dialog.kind === 'rename_item' ? undefined : bt('bot.sidebar.sectionNamePlaceholder')}
               value={dialog.name}
               onChange={(e) => onChange({ ...dialog, name: e.target.value })}

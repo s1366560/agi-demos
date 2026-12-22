@@ -21,7 +21,19 @@ export const SIDEBAR_MIN_WIDTH = 264;
 export const SIDEBAR_MAX_WIDTH = 420;
 export const SIDEBAR_DEFAULT_WIDTH = 280;
 export const SIDEBAR_SNAP_THRESHOLD = 176;
+export const SIDEBAR_COLLAPSE_THRESHOLD = 44;
 export const SIDEBAR_RAIL_WIDTH = 88;
+
+export function findFeaturedMainBotId(bots: BotDefinition[]): string | undefined {
+  const candidates = bots
+    .filter((b) => !b.archived && Boolean(b.is_main))
+    .sort(
+      (a, b) =>
+        (a.pin_order ?? Number.MAX_SAFE_INTEGER) - (b.pin_order ?? Number.MAX_SAFE_INTEGER) ||
+        a.id.localeCompare(b.id),
+    );
+  return candidates[0]?.id;
+}
 
 const WIDTH_KEY = 'agistack.bot.sidebar.width';
 const MODE_KEY = 'agistack.bot.sidebar.mode';
@@ -314,11 +326,10 @@ export function buildSidebarModel(data: BotSnapshot | null, bt: BotTranslate): S
 
   const allItems = [...botItems, ...roomItems];
 
-  // Primary Main Bot: first active bot with is_main === true (ordered by pin_order then id)
-  const mainCandidates = botItems
-    .filter((item) => item.isMain)
-    .sort((a, b) => a.pinOrder - b.pinOrder || a.id.localeCompare(b.id));
-  const featuredMain = mainCandidates[0];
+  const featuredMainId = findFeaturedMainBotId(activeBots);
+  const featuredMain = featuredMainId
+    ? botItems.find((item) => item.id === featuredMainId)
+    : undefined;
 
   const nonFeatured = featuredMain
     ? allItems.filter((item) => item.key !== featuredMain.key)

@@ -62,6 +62,12 @@ export function HeaderIsland({
   const [openPod, setOpenPod] = useState<'approvals' | 'work' | null>(null);
   const [approvalIdx, setApprovalIdx] = useState(0);
   const [showMemoryNotice, setShowMemoryNotice] = useState(false);
+  const conversationKey = room ? 'room:' + room.id : bot ? 'bot:' + bot.id : '';
+
+  useEffect(() => {
+    setOpenPod(null);
+    setApprovalIdx(0);
+  }, [conversationKey]);
 
   useEffect(() => {
     if (!memoryUpdatedAt || memoryUpdatedAt <= 0) {

@@ -3,7 +3,7 @@ import {
   type DragEvent, type JSX, type MouseEvent, type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  ArrowLeft, ChevronRight, FolderPlus, Inbox, MoreHorizontal,
+  ArrowLeft, ChevronRight, ChevronsLeft, FolderPlus, Inbox, MoreHorizontal,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, Users, Bot,
 } from 'lucide-react';
 
@@ -12,8 +12,8 @@ import { BotAvatar, type BotInkKey } from './ui/Avatar';
 import { PopoverMenu, type PopoverMenuItem } from './ui/Controls';
 import { isImeComposing } from './ui/motion';
 import {
-  SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-  SIDEBAR_RAIL_WIDTH, SIDEBAR_SNAP_THRESHOLD,
+  SIDEBAR_COLLAPSE_THRESHOLD, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH, SIDEBAR_RAIL_WIDTH, SIDEBAR_SNAP_THRESHOLD,
   buildSidebarModel, clampSidebarWidth,
   type SidebarContextAction, type SidebarItem, type SidebarMode,
 } from './sidebarModel';
@@ -181,6 +181,8 @@ export function TeamSidebar({
     }
   };
 
+  const restoreWideWidth = width >= SIDEBAR_MIN_WIDTH ? clampSidebarWidth(width) : SIDEBAR_DEFAULT_WIDTH;
+
   const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     cleanupResizeRef.current?.();
     const startX = e.clientX;
@@ -190,7 +192,9 @@ export function TeamSidebar({
     handle.setPointerCapture?.(pointerId);
     const onMove = (ev: PointerEvent) => {
       const raw = startWidth + (ev.clientX - startX);
-      if (raw < SIDEBAR_SNAP_THRESHOLD) {
+      if (raw < SIDEBAR_COLLAPSE_THRESHOLD) {
+        onWidthChange(0, 'collapsed');
+      } else if (raw < SIDEBAR_SNAP_THRESHOLD) {
         onWidthChange(SIDEBAR_RAIL_WIDTH, 'rail');
       } else {
         onWidthChange(clampSidebarWidth(raw), 'wide');
@@ -474,34 +478,48 @@ export function TeamSidebar({
           className="btn ghost icon-only"
           aria-label={isRail ? bt('bot.sidebar.expandSidebar') : bt('bot.sidebar.collapseRail')}
           title={isRail ? bt('bot.sidebar.expandSidebar') : bt('bot.sidebar.collapseRail')}
-          onClick={() => onWidthChange(isRail ? SIDEBAR_DEFAULT_WIDTH : SIDEBAR_RAIL_WIDTH, isRail ? 'wide' : 'rail')}
+          onClick={() => onWidthChange(isRail ? restoreWideWidth : SIDEBAR_RAIL_WIDTH, isRail ? 'wide' : 'rail')}
         >
           {isRail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
+        {isRail ? (
+          <button
+            type="button"
+            className="btn ghost icon-only"
+            aria-label={bt('bot.sidebar.hideSidebar')}
+            title={bt('bot.sidebar.hideSidebar')}
+            onClick={() => onWidthChange(0, 'collapsed')}
+          >
+            <ChevronsLeft size={16} />
+          </button>
+        ) : null}
       </div>
 
       <div
         role="separator"
         aria-orientation="vertical"
         aria-label={bt('bot.sidebar.resize')}
-        aria-valuemin={SIDEBAR_RAIL_WIDTH}
+        aria-valuemin={0}
         aria-valuemax={SIDEBAR_MAX_WIDTH}
         aria-valuenow={isRail ? SIDEBAR_RAIL_WIDTH : width}
         tabIndex={0}
         className="bt-sb-resize"
         onPointerDown={handleResizeDown}
-        onDoubleClick={() => onWidthChange(isRail ? SIDEBAR_DEFAULT_WIDTH : SIDEBAR_RAIL_WIDTH, isRail ? 'wide' : 'rail')}
+        onDoubleClick={() => onWidthChange(isRail ? restoreWideWidth : SIDEBAR_RAIL_WIDTH, isRail ? 'wide' : 'rail')}
         onKeyDown={(e) => {
           if (isImeComposing(e)) return;
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            if (isRail) return;
+            if (isRail) {
+              onWidthChange(0, 'collapsed');
+              return;
+            }
             const next = width - 16;
             if (next < SIDEBAR_MIN_WIDTH) onWidthChange(SIDEBAR_RAIL_WIDTH, 'rail');
             else onWidthChange(next, 'wide');
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
-            if (isRail) onWidthChange(SIDEBAR_MIN_WIDTH, 'wide');
+            if (isRail) onWidthChange(restoreWideWidth, 'wide');
             else onWidthChange(clampSidebarWidth(width + 16), 'wide');
           }
         }}

@@ -409,22 +409,24 @@ describe('TeamSidebar grouped layout, sections, drag-and-drop, context menu, and
     fireEvent(handle, pointer('pointermove', 500));
     expect(onWidthChange).toHaveBeenLastCalledWith(420, 'wide');
 
-    // Drag below 176px threshold snaps to 88px rail
+    // Drag below 176px threshold snaps to 88px rail; below 44px collapses completely
     fireEvent(handle, pointer('pointermove', 160));
     expect(onWidthChange).toHaveBeenLastCalledWith(88, 'rail');
-    fireEvent(handle, pointer('pointerup', 160));
+    fireEvent(handle, pointer('pointermove', 30));
+    expect(onWidthChange).toHaveBeenLastCalledWith(0, 'collapsed');
+    fireEvent(handle, pointer('pointerup', 30));
 
     // Verify keyboard resize works cleanly
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(onWidthChange).toHaveBeenLastCalledWith(296, 'wide');
 
-    // Verify rail mode renders compact rail
+    // Verify rail mode renders compact rail, preserves last wide width on expand, and collapses on ArrowLeft
     rerender(
       <TeamSidebar
         data={snapshot}
         selectedKey="bot:chief"
         inboxOpen={false}
-        width={88}
+        width={360}
         mode="rail"
         onWidthChange={onWidthChange}
         onSelect={vi.fn()}
@@ -440,6 +442,11 @@ describe('TeamSidebar grouped layout, sections, drag-and-drop, context menu, and
     );
     expect(container.querySelector('.bt-sidebar')).toHaveAttribute('data-mode', 'rail');
     expect(screen.getByRole('button', { name: 'Chief' })).toBeVisible();
+    const railHandle = screen.getByRole('separator', { name: 'Resize sidebar' });
+    fireEvent.keyDown(railHandle, { key: 'ArrowRight' });
+    expect(onWidthChange).toHaveBeenLastCalledWith(360, 'wide');
+    fireEvent.keyDown(railHandle, { key: 'ArrowLeft' });
+    expect(onWidthChange).toHaveBeenLastCalledWith(0, 'collapsed');
   });
 });
 
@@ -638,3 +645,120 @@ describe('useBotClient Task 5 mutations', () => {
     hook.unmount();
   });
 });
+
+describe('Task 5 review regressions', () => {
+  it('blocks Ctrl+K over open TeamSidebarDialogs, enforces section maxLength 48, and isolates dialog Escape from Inspector', async () => {
+    const snap: BotSnapshot = {
+      revision: 1, bots: [makeBot({ id: 'a', name: 'Alpha' })], rooms: [], tasks: [], messages: [], sections: [],
+    };
+    const fetch = vi.fn(async (p: string) => (p === '/snapshot' || p.startsWith('/events') ? snap : []));
+    const { sdk } = createTestUiSdk('agistack.bot', { fetch });
+    render(<RecoveryProvider value={emptyRecovery()}><BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} /></RecoveryProvider>);
+    await screen.findByRole('button', { name: 'Alpha' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Bot, group or section' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New Section' }));
+    const input = screen.getByLabelText('Section name');
+    expect(input).toHaveAttribute('maxlength', '48');
+
+    fireEvent.keyDown(input, { key: 'k', ctrlKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Search Bots and groups' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Create section' })).toBeVisible();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Create section' })).toBeNull();
+    expect(screen.getByRole('complementary')).toBeVisible();
+  });
+
+  it('matches sidebarModel pin sort order, excludes featuredMain, and persists pin_order on pinned drag reorder', async () => {
+    const chief = makeBot({ id: 'chief', name: 'Chief', is_main: true, pinned: true, pin_order: 0 });
+    const pinOne = makeBot({ id: 'p1', name: 'Pin One', pinned: true, pin_order: 1 });
+    const pinTwo = makeBot({ id: 'p2', name: 'Pin Two', pinned: true, pin_order: undefined });
+    const saved: BotDefinition[] = [];
+    const snap: BotSnapshot = { revision: 1, bots: [chief, pinTwo, pinOne], rooms: [], tasks: [], messages: [], sections: [] };
+    const fetch = vi.fn(async (p: string, init?: RequestInit) => {
+      if (p === '/snapshot' || p.startsWith('/events')) return snap;
+      if (p === '/bots') {
+        const body = JSON.parse(String(init?.body)) as BotDefinition;
+        saved.push(body);
+        return { ...body, version: body.version + 1 };
+      }
+      return [];
+    });
+    const { sdk } = createTestUiSdk('agistack.bot', { fetch });
+    render(<RecoveryProvider value={emptyRecovery()}><BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} /></RecoveryProvider>);
+
+    const p1Btn = await screen.findByRole('button', { name: 'Pin One' });
+    const p2Btn = screen.getByRole('button', { name: 'Pin Two' });
+    expect(p1Btn.compareDocumentPosition(p2Btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const dt = { d: {} as Record<string, string>, setData(k: string, v: string) { this.d[k] = v; }, getData(k: string) { return this.d[k] ?? ''; }, effectAllowed: 'move' };
+    fireEvent.dragStart(p2Btn.closest('[draggable="true"]')!, { dataTransfer: dt });
+    fireEvent.dragOver(p1Btn.closest('[draggable="true"]')!, { dataTransfer: dt });
+    fireEvent.drop(p1Btn.closest('[draggable="true"]')!, { dataTransfer: dt });
+
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved.map((b) => [b.id, b.pin_order])).toEqual([['p2', 1], ['p1', 2]]);
+    expect(saved.some((b) => b.id === 'chief')).toBe(false);
+  });
+
+  it('supports complete collapse and restores persisted custom wide width even from Task Center', async () => {
+    window.localStorage.clear();
+    const snap: BotSnapshot = { revision: 1, bots: [makeBot({ id: 'a', name: 'Alpha' })], rooms: [], tasks: [], messages: [], sections: [] };
+    const fetch = vi.fn(async (p: string) => (p === '/snapshot' || p.startsWith('/events') ? snap : []));
+    const { sdk } = createTestUiSdk('agistack.bot', { fetch });
+    const { container } = render(
+      <RecoveryProvider value={emptyRecovery()}><BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} /></RecoveryProvider>,
+    );
+    await screen.findByRole('button', { name: 'Alpha' });
+
+    const handle = screen.getByRole('separator', { name: 'Resize sidebar' });
+    const ptr = (t: string, clientX: number) => new MouseEvent(t, { bubbles: true, cancelable: true, clientX });
+    fireEvent(handle, ptr('pointerdown', 280));
+    fireEvent(handle, ptr('pointermove', 360));
+    fireEvent(handle, ptr('pointerup', 360));
+    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Task center' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to compact rail' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('0px');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(screen.getByRole('navigation')).toHaveAttribute('data-mode', 'wide');
+    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
+    window.localStorage.clear();
+  });
+
+  it('resets HeaderIsland openPod and approval page index when switching conversations', () => {
+    const botA = makeBot({ id: 'a', name: 'Bot A' });
+    const botB = makeBot({ id: 'b', name: 'Bot B' });
+    const makePending = (id: string, botId: string, objective: string) => task({
+      task_id: id, root_task_id: id, conversation_id: 'bot:' + botId, bot_id: botId, target: 'bot:' + botId,
+      state: 'waiting_approval', approval_id: 'g-' + id, approval_text: 'Approve ' + id, objective,
+    });
+    const tasksA = [makePending('a1', 'a', 'Task A1'), makePending('a2', 'a', 'Task A2')];
+    const tasksB = [makePending('b1', 'b', 'Task B1'), makePending('b2', 'b', 'Task B2')];
+    const client = mockClient();
+    const common = {
+      room: undefined, members: [], client, detailsOpen: false, memoryUpdatedAt: 0,
+      onToggleDetails: vi.fn(), onOpenSettings: vi.fn(), onInspectTask: vi.fn(), onSelectConversation: vi.fn(),
+    };
+    const { rerender } = render(
+      <ActionSessions tasks={[...tasksA, ...tasksB]}><HeaderIsland {...common} bot={botA} tasks={tasksA} /></ActionSessions>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '2 pending · 2 requests' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('2/2')).toBeVisible();
+
+    rerender(
+      <ActionSessions tasks={[...tasksA, ...tasksB]}><HeaderIsland {...common} bot={botB} tasks={tasksB} /></ActionSessions>,
+    );
+    expect(screen.queryByText('2/2')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2 pending · 2 requests' }));
+    expect(screen.getByText('1/2')).toBeVisible();
+    expect(screen.getByText(/Task B1/)).toBeVisible();
+  });
+});
+
