@@ -199,8 +199,10 @@ wasm:
 	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-rightbar -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	# Match the signed CLI payload for process activation. Keep the debug ABI test above.
-	cargo build --locked -p agistack-observability --release --target wasm32-unknown-unknown --no-default-features
-	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_observability.wasm" cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
+	cargo build --locked -p agistack-observability -p agistack-rightbar --release --target wasm32-unknown-unknown --no-default-features
+	AGISTACK_TEST_GUEST="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_observability.wasm" \
+	AGISTACK_TEST_RIGHTBAR="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/release/agistack_rightbar.wasm" \
+	cargo test -p agistack-plugins --test wasm_module_guest -- --ignored
 	AGISTACK_TEST_RECORDS="$$(cd "$${CARGO_TARGET_DIR:-target}" && pwd)/wasm32-unknown-unknown/debug/agistack_deliverables.wasm" cargo test -p agistack-plugins --test parallel_records -- --ignored
 
 fmt:

@@ -65,28 +65,31 @@ pub fn request(path: &str, tenant: &str) -> PluginHttpRequest {
     }
 }
 
-pub struct Observer {
+pub struct SignedPackage {
     dir: tempfile::TempDir,
     pub bytes: Vec<u8>,
     pub manifest: PluginManifestV2,
 }
 
-impl Observer {
-    pub fn new() -> Self {
+impl SignedPackage {
+    pub fn from_env(env_var: &str, manifest_toml: &str, ui_files: &[(&str, &str)]) -> Self {
         let bytes =
-            fs::read(std::env::var_os("AGISTACK_TEST_GUEST").expect("set AGISTACK_TEST_GUEST"))
-                .unwrap();
-        let manifest: PluginManifestV2 = toml::from_str(include_str!(
-            "../../../../plugins/agistack.observability/agistack-plugin.toml"
-        ))
-        .unwrap();
-        assert!(manifest.runtime.is_process());
+            fs::read(std::env::var_os(env_var).unwrap_or_else(|| panic!("set {env_var}"))).unwrap();
+        let manifest: PluginManifestV2 = toml::from_str(manifest_toml).unwrap();
+        Self::new(bytes, manifest, ui_files)
+    }
+
+    pub fn new(bytes: Vec<u8>, manifest: PluginManifestV2, ui_files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("source");
         fs::create_dir_all(package.join("backend")).unwrap();
-        fs::create_dir_all(package.join("ui")).unwrap();
-        fs::write(package.join("ui/client.mjs"), "export default () => null;").unwrap();
-
+        for (rel, content) in ui_files {
+            let full = package.join(rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(full, content).unwrap();
+        }
         let key = dir.path().join("publisher.key");
         keygen(&key).unwrap();
         let trust = dir.path().join("profiles/cloud");
@@ -122,7 +125,7 @@ impl Observer {
         signed: bool,
     ) -> PluginTaskSnapshot {
         let package = self.dir.path().join("source");
-        let archive = self.dir.path().join("observer.agipkg");
+        let archive = self.dir.path().join("package.agipkg");
         fs::write(package.join("backend/plugin.wasm"), &self.bytes).unwrap();
         fs::write(
             package.join("agistack-plugin.json"),
@@ -132,6 +135,63 @@ impl Observer {
         pack(&package, &archive).unwrap();
         if signed {
             sign(&archive, &self.dir.path().join("publisher.key")).unwrap();
+        }
+        let task = manager
+            .enqueue_install(PluginInstallRequest {
+                spec: archive.to_str().unwrap().into(),
+                allow_incompatible: false,
+                accept_risk: false,
+                risk_reason: None,
+            })
+            .unwrap();
+        manager.tasks().wait_for(&task.id, 90_000).await.unwrap()
+    }
+}
+
+pub struct Observer {
+    inner: SignedPackage,
+    pub bytes: Vec<u8>,
+    pub manifest: PluginManifestV2,
+}
+
+impl Observer {
+    pub fn new() -> Self {
+        let inner = SignedPackage::from_env(
+            "AGISTACK_TEST_GUEST",
+            include_str!("../../../../plugins/agistack.observability/agistack-plugin.toml"),
+            &[("ui/client.mjs", "export default () => null;")],
+        );
+        assert!(inner.manifest.runtime.is_process());
+        let bytes = inner.bytes.clone();
+        let manifest = inner.manifest.clone();
+        Self {
+            inner,
+            bytes,
+            manifest,
+        }
+    }
+
+    pub fn manager(&self, kernel: &HostKernel) -> Arc<PluginManager> {
+        self.inner.manager(kernel)
+    }
+
+    pub async fn install(
+        &self,
+        manager: &Arc<PluginManager>,
+        manifest: &PluginManifestV2,
+        signed: bool,
+    ) -> PluginTaskSnapshot {
+        let package = self.inner.dir.path().join("source");
+        let archive = self.inner.dir.path().join("observer.agipkg");
+        fs::write(package.join("backend/plugin.wasm"), &self.bytes).unwrap();
+        fs::write(
+            package.join("agistack-plugin.json"),
+            serde_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+        pack(&package, &archive).unwrap();
+        if signed {
+            sign(&archive, &self.inner.dir.path().join("publisher.key")).unwrap();
         }
         let task = manager
             .enqueue_install(PluginInstallRequest {

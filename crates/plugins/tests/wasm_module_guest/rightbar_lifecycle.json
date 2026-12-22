@@ -1,0 +1,11 @@
+[
+  {"step": "installed", "state": "dormant", "starts": 0},
+  {"step": "restarted_with_visible_slots", "state": "dormant", "starts": 0},
+  {"step": "ui_mounted_without_backend", "state": "dormant", "starts": 0},
+  {"step": "denied", "state": "dormant", "starts": 0},
+  {"step": "100_simultaneous_calls", "state": "running", "starts": 1},
+  {"step": "second_tenant", "state": "running", "starts": 2},
+  {"step": "upgraded_dormant", "state": "dormant", "starts": 0},
+  {"step": "upgraded_active", "state": "running", "starts": 1},
+  {"step": "rolled_back", "state": "dormant", "starts": 0}
+]

@@ -10,6 +10,8 @@ use std::sync::Arc;
 mod fixture;
 #[path = "wasm_module_guest/process.rs"]
 mod process;
+#[path = "wasm_module_guest/rightbar.rs"]
+mod rightbar;
 
 use fixture::{request, Agent, Observer, ID};
 

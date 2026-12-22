@@ -2,8 +2,8 @@
 //! its original HTTP future, preserving the ExecutionBinding at every await.
 use super::*;
 use agistack_plugin_host_protocol::MAX_HOST_CALLS;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::SemaphorePermit;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::{AcquireError, SemaphorePermit, TryAcquireError};
 
 pub(super) type Pending = Mutex<BTreeMap<u64, mpsc::Sender<WorkerFrame>>>;
 
@@ -15,11 +15,26 @@ enum Status {
     Closed,
 }
 
+pub(super) enum AdmitError {
+    /// Worker had already reached Ready and closed before admitting this call.
+    ClosedAfterReady,
+    /// Queue saturated, timed out waiting for slot, or worker failed during startup.
+    Unavailable,
+}
+
+pub(super) enum InvokeOutcome {
+    Response(abi::PluginHttpResponse),
+    /// Pipe closed before `HostFrame::Invoke` was ever queued — guaranteed zero dispatch.
+    NotDispatchedClosed,
+    Unavailable,
+}
+
 pub(super) struct Client {
     pending: Pending,
     outbound: mpsc::Sender<HostFrame>,
     status: watch::Sender<Status>,
     stop: watch::Sender<bool>,
+    ever_ready: AtomicBool,
     next: AtomicU64,
     invocations: Semaphore,
     waiting: Semaphore,
@@ -58,6 +73,7 @@ impl Client {
             outbound,
             status: watch::channel(Status::Starting).0,
             stop: watch::channel(false).0,
+            ever_ready: AtomicBool::new(false),
             next: AtomicU64::new(1),
             invocations: Semaphore::new(MAX_IN_FLIGHT),
             waiting: Semaphore::new(128),
@@ -69,7 +85,8 @@ impl Client {
     }
 
     pub(super) fn stopping(&self) -> bool {
-        *self.status.borrow() == Status::Stopping
+        matches!(*self.status.borrow(), Status::Stopping | Status::Closed)
+            && self.ever_ready.load(Ordering::Acquire)
     }
 
     pub(super) fn stop(&self) {
@@ -84,16 +101,33 @@ impl Client {
             .await;
     }
 
-    pub(super) async fn admit(&self) -> Option<SemaphorePermit<'_>> {
-        let _queue = self.waiting.try_acquire().ok()?;
+    pub(super) async fn admit(&self) -> Result<SemaphorePermit<'_>, AdmitError> {
+        let _queue = match self.waiting.try_acquire() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) if self.ever_ready.load(Ordering::Acquire) => {
+                return Err(AdmitError::ClosedAfterReady);
+            }
+            Err(_) => return Err(AdmitError::Unavailable),
+        };
         let mut status = self.status.subscribe();
-        if *status.wait_for(|s| *s != Status::Starting).await.ok()? != Status::Ready {
-            return None;
-        }
-        timeout(Duration::from_secs(30), self.invocations.acquire())
+        let state = *status
+            .wait_for(|s| *s != Status::Starting)
             .await
-            .ok()?
-            .ok()
+            .map_err(|_| AdmitError::Unavailable)?;
+        if state != Status::Ready {
+            return Err(if self.ever_ready.load(Ordering::Acquire) {
+                AdmitError::ClosedAfterReady
+            } else {
+                AdmitError::Unavailable
+            });
+        }
+        match timeout(Duration::from_secs(30), self.invocations.acquire()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(AcquireError { .. })) if self.ever_ready.load(Ordering::Acquire) => {
+                Err(AdmitError::ClosedAfterReady)
+            }
+            _ => Err(AdmitError::Unavailable),
+        }
     }
 
     async fn supervise(
@@ -109,6 +143,7 @@ impl Client {
         };
         let reason = if let Some(worker) = worker.as_mut() {
             pool.stats.running(&tenant);
+            self.ever_ready.store(true, Ordering::Release);
             self.status.send_replace(Status::Ready);
             tokio::select! {
                 _=stop.wait_for(|stopping|*stopping)=>"closed",
@@ -185,16 +220,30 @@ impl Client {
         host: &ScopedHostApi,
         cap: &str,
         req: &PluginHttpRequest,
-    ) -> Option<abi::PluginHttpResponse> {
-        let request = serde_json::to_value(abi::PluginHttpRequest::from(req)).ok()?;
+    ) -> InvokeOutcome {
+        let Ok(request) = serde_json::to_value(abi::PluginHttpRequest::from(req)) else {
+            return InvokeOutcome::Unavailable;
+        };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         // Reserve cancellation capacity before dispatch. Even a saturated queue
         // must allow Drop to stop a callback without spawning another task.
-        let mut reserved = self.outbound.reserve_many(2).await.ok()?;
-        let dispatch = reserved.next()?;
-        let cancel = reserved.next()?;
+        let Ok(mut reserved) = self.outbound.reserve_many(2).await else {
+            return if self.ever_ready.load(Ordering::Acquire) {
+                InvokeOutcome::NotDispatchedClosed
+            } else {
+                InvokeOutcome::Unavailable
+            };
+        };
+        let (Some(dispatch), Some(cancel)) = (reserved.next(), reserved.next()) else {
+            return InvokeOutcome::Unavailable;
+        };
         let (tx, mut incoming) = mpsc::channel(2);
-        self.pending.lock().ok()?.insert(id, tx);
+        {
+            let Ok(mut pending) = self.pending.lock() else {
+                return InvokeOutcome::Unavailable;
+            };
+            pending.insert(id, tx);
+        }
         let mut ticket = Ticket {
             client: self,
             id,
@@ -209,34 +258,43 @@ impl Client {
         });
         let mut expected = 1u32;
         loop {
-            let frame = incoming.recv().await?;
+            let Some(frame) = incoming.recv().await else {
+                return InvokeOutcome::Unavailable;
+            };
             match frame {
                 WorkerFrame::Call { call_id, call, .. }
                     if call_id == expected && expected <= MAX_HOST_CALLS =>
                 {
                     if !authorized(host, &req.principal.tenant_id, cap) {
-                        return None;
+                        return InvokeOutcome::Unavailable;
                     }
                     expected += 1;
                     let result = tokio::select! {
                         biased;
-                        _=closed.wait_for(|s|*s!=Status::Ready)=>return None,
+                        _=closed.wait_for(|s|*s!=Status::Ready)=>return InvokeOutcome::Unavailable,
                         reply=callback(host,&req.principal,call)=>reply,
                     };
-                    self.outbound
+                    if self
+                        .outbound
                         .send(HostFrame::Reply {
                             id,
                             call_id,
                             result,
                         })
                         .await
-                        .ok()?;
+                        .is_err()
+                    {
+                        return InvokeOutcome::Unavailable;
+                    }
                 }
                 WorkerFrame::Response { result, .. } => {
                     ticket.cancel = None;
-                    return serde_json::from_value(result.ok()?).ok();
+                    return match result.ok().and_then(|v| serde_json::from_value(v).ok()) {
+                        Some(response) => InvokeOutcome::Response(response),
+                        None => InvokeOutcome::Unavailable,
+                    };
                 }
-                _ => return None,
+                _ => return InvokeOutcome::Unavailable,
             }
         }
     }

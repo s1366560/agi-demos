@@ -189,27 +189,6 @@ impl Pool {
         {
             return PluginHttpResponse::error(413, "plugin request too large");
         }
-        let Some(mut client) = self.connect(tenant) else {
-            return unavailable();
-        };
-        if client.stopping() {
-            // This request has never been dispatched. Finish draining the
-            // previous process before acquiring a new slot for this tenant.
-            client.wait_closed().await;
-            if !authorized(host, tenant, cap) {
-                return denied();
-            }
-            let Some(next) = self.connect(tenant) else {
-                return unavailable();
-            };
-            client = next;
-        }
-        let Some(_permit) = client.admit().await else {
-            return unavailable();
-        };
-        if !authorized(host, tenant, cap) {
-            return denied();
-        }
         let duration = Duration::from_millis(
             self.module
                 .manifest
@@ -218,15 +197,55 @@ impl Pool {
                 .max_wall_ms
                 .unwrap_or(5000),
         );
-        let result = timeout(duration, client.invoke(host, cap, &req)).await;
-        if !authorized(host, tenant, cap) {
-            return denied();
+        for attempt in 0..2 {
+            let Some(mut client) = self.connect(tenant) else {
+                return unavailable();
+            };
+            if client.stopping() {
+                // This request has never been dispatched. Finish draining the
+                // previous process before acquiring a new slot for this tenant.
+                client.wait_closed().await;
+                if !authorized(host, tenant, cap) {
+                    return denied();
+                }
+                let Some(next) = self.connect(tenant) else {
+                    return unavailable();
+                };
+                client = next;
+            }
+            let _permit = match client.admit().await {
+                Ok(permit) => permit,
+                Err(client::AdmitError::ClosedAfterReady) if attempt == 0 => {
+                    client.wait_closed().await;
+                    if !authorized(host, tenant, cap) {
+                        return denied();
+                    }
+                    continue;
+                }
+                Err(_) => return unavailable(),
+            };
+            if !authorized(host, tenant, cap) {
+                return denied();
+            }
+            let result = timeout(duration, client.invoke(host, cap, &req)).await;
+            if !authorized(host, tenant, cap) {
+                return denied();
+            }
+            return match result {
+                Ok(client::InvokeOutcome::Response(response)) => response.into(),
+                Ok(client::InvokeOutcome::NotDispatchedClosed) if attempt == 0 => {
+                    drop(_permit);
+                    client.wait_closed().await;
+                    if !authorized(host, tenant, cap) {
+                        return denied();
+                    }
+                    continue;
+                }
+                Ok(_) => unavailable(),
+                Err(_) => PluginHttpResponse::error(504, "plugin request timed out"),
+            };
         }
-        match result {
-            Ok(Some(response)) => response.into(),
-            Ok(None) => unavailable(),
-            Err(_) => PluginHttpResponse::error(504, "plugin request timed out"),
-        }
+        unavailable()
     }
 
     async fn close(&self) {
