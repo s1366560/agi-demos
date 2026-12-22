@@ -144,6 +144,50 @@ impl PgUiLeaseAdapter {
     }
 }
 
+fn encode_pg_ui_lease_rows(rows: &BTreeMap<String, Value>) -> Vec<PgUiLeaseRow> {
+    let mut pg_rows = Vec::with_capacity(rows.len());
+    for (lease_id, payload) in rows {
+        let plugin_id = payload
+            .get("plugin_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("unknown")
+            .to_string();
+        let owner = payload.get("owner");
+        let owner_tenant = owner
+            .and_then(|o| o.get("tenant_hash"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let owner_user = owner
+            .and_then(|o| o.get("account"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let expires_at_ms = payload
+            .get("expires_at_ms")
+            .and_then(Value::as_u64)
+            .map(|v| v.min(i64::MAX as u64) as i64)
+            .unwrap_or(0);
+        pg_rows.push(PgUiLeaseRow {
+            lease_id: lease_id.clone(),
+            owner_tenant,
+            owner_user,
+            plugin_id,
+            payload_json: payload.clone(),
+            expires_at_ms,
+        });
+    }
+    pg_rows
+}
+
+fn current_epoch_ms_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
 impl UiLeaseBackend for PgUiLeaseAdapter {
     fn load_all(&self) -> Result<BTreeMap<String, Value>, String> {
         let store = self.store.clone();
@@ -156,44 +200,45 @@ impl UiLeaseBackend for PgUiLeaseAdapter {
         Ok(out)
     }
 
+    fn get(&self, lease_id: &str) -> Result<Option<Value>, String> {
+        let store = self.store.clone();
+        let clean_id = lease_id.to_string();
+        let now_ms = current_epoch_ms_i64();
+        block_on_cloud_io(async move {
+            store
+                .get(&clean_id, now_ms)
+                .await
+                .map(|opt| opt.map(|row| row.payload_json))
+                .map_err(|e| e.to_string())
+        })
+    }
+
     fn replace_all(&self, rows: &BTreeMap<String, Value>) -> Result<(), String> {
-        let mut pg_rows = Vec::with_capacity(rows.len());
-        for (lease_id, payload) in rows {
-            let plugin_id = payload
-                .get("plugin_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("unknown")
-                .to_string();
-            let owner = payload.get("owner");
-            let owner_tenant = owner
-                .and_then(|o| o.get("tenant_hash"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let owner_user = owner
-                .and_then(|o| o.get("account"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let expires_at_ms = payload
-                .get("expires_at_ms")
-                .and_then(Value::as_u64)
-                .map(|v| v.min(i64::MAX as u64) as i64)
-                .unwrap_or(0);
-            pg_rows.push(PgUiLeaseRow {
-                lease_id: lease_id.clone(),
-                owner_tenant,
-                owner_user,
-                plugin_id,
-                payload_json: payload.clone(),
-                expires_at_ms,
-            });
-        }
+        let pg_rows = encode_pg_ui_lease_rows(rows);
         let store = self.store.clone();
         block_on_cloud_io(
             async move { store.replace_all(&pg_rows).await.map_err(|e| e.to_string()) },
         )
+    }
+
+    fn transact(&self, mutate: agistack_plugins::UiLeaseTxnFn<'_>) -> Result<(), String> {
+        let store = self.store.clone();
+        block_on_cloud_io(async move {
+            store
+                .transact(|current| {
+                    let mut map = BTreeMap::new();
+                    for row in current {
+                        map.insert(row.lease_id, row.payload_json);
+                    }
+                    match mutate(map) {
+                        Ok(Some(updated)) => Ok((Some(encode_pg_ui_lease_rows(&updated)), ())),
+                        Ok(None) => Ok((None, ())),
+                        Err(err) => Err(agistack_core::ports::CoreError::Storage(err)),
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())
+        })
     }
 }
 

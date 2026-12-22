@@ -439,6 +439,106 @@ impl PgUiLeaseStore {
         Ok(())
     }
 
+    /// Execute an atomic read-modify-write transaction over all UI leases for
+    /// this `project_id` under a project-scoped `pg_advisory_xact_lock`.
+    ///
+    /// Reads execute strictly *after* acquiring the advisory lock, and only
+    /// deleted, inserted, or modified rows are written back before committing.
+    pub async fn transact<F, R>(&self, mutate: F) -> CoreResult<R>
+    where
+        F: FnOnce(Vec<PgUiLeaseRow>) -> CoreResult<(Option<Vec<PgUiLeaseRow>>, R)>,
+    {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg transact ui leases tx: {e}")))?;
+
+        let lock_key = advisory_lock_key("client_ui_leases", &self.project_id);
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg transact ui leases lock: {e}")))?;
+
+        let raw_rows = sqlx::query(
+            "SELECT lease_id, owner_tenant, owner_user, plugin_id, payload_json, expires_at_ms
+             FROM client_ui_leases
+             WHERE project_id = $1
+             ORDER BY lease_id ASC",
+        )
+        .bind(&self.project_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg transact ui leases select: {e}")))?;
+
+        let current: Vec<PgUiLeaseRow> = raw_rows.iter().map(map_ui_lease).collect();
+        let current_by_id: std::collections::BTreeMap<String, PgUiLeaseRow> = current
+            .iter()
+            .map(|r| (r.lease_id.clone(), r.clone()))
+            .collect();
+
+        let (updated_opt, result) = mutate(current)?;
+        let Some(updated) = updated_opt else {
+            return Ok(result);
+        };
+
+        for row in &updated {
+            if row.lease_id.trim().is_empty() || row.plugin_id.trim().is_empty() {
+                return Err(CoreError::Plan(
+                    "ui lease id and plugin_id cannot be empty".into(),
+                ));
+            }
+        }
+
+        let next_ids: std::collections::HashSet<&str> =
+            updated.iter().map(|r| r.lease_id.trim()).collect();
+
+        for old_id in current_by_id.keys() {
+            if !next_ids.contains(old_id.as_str()) {
+                sqlx::query("DELETE FROM client_ui_leases WHERE project_id = $1 AND lease_id = $2")
+                    .bind(&self.project_id)
+                    .bind(old_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| CoreError::Storage(format!("pg transact ui lease delete: {e}")))?;
+            }
+        }
+
+        for row in &updated {
+            let clean_id = row.lease_id.trim();
+            if current_by_id.get(clean_id) == Some(row) {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO client_ui_leases
+                    (lease_id, project_id, owner_tenant, owner_user, plugin_id, payload_json, expires_at_ms)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT (project_id, lease_id) DO UPDATE SET
+                   owner_tenant = EXCLUDED.owner_tenant,
+                   owner_user = EXCLUDED.owner_user,
+                   plugin_id = EXCLUDED.plugin_id,
+                   payload_json = EXCLUDED.payload_json,
+                   expires_at_ms = EXCLUDED.expires_at_ms",
+            )
+            .bind(clean_id)
+            .bind(&self.project_id)
+            .bind(&row.owner_tenant)
+            .bind(&row.owner_user)
+            .bind(row.plugin_id.trim())
+            .bind(&row.payload_json)
+            .bind(row.expires_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg transact ui lease upsert: {e}")))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg transact ui leases commit: {e}")))?;
+        Ok(result)
+    }
+
     pub async fn prune_expired(&self, now_ms: i64) -> CoreResult<u64> {
         let done = sqlx::query(
             "DELETE FROM client_ui_leases WHERE project_id = $1 AND expires_at_ms <= $2",

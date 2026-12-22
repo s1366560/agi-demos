@@ -93,6 +93,8 @@ async fn read_only_s3_config_forces_ensure_bucket_false_and_defers_restore_sourc
         vault_master_key: Some(key_a.clone()),
         source_s3: Some(src_cfg.clone()),
         backup_s3: bak_cfg.clone(),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log.clone(),
     };
@@ -121,6 +123,8 @@ async fn read_only_s3_config_forces_ensure_bucket_false_and_defers_restore_sourc
         vault_master_key: Some(key_a.clone()),
         source_s3: Some(src_cfg),
         backup_s3: bak_cfg,
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log,
     };

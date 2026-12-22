@@ -29,6 +29,8 @@ const DEFAULT_S3_REGION: &str = "us-east-1";
 pub const ENV_S3_OPERATION_TIMEOUT_MS: &str = "AGISTACK_S3_OPERATION_TIMEOUT_MS";
 pub const DEFAULT_BACKUP_S3_OPERATION_TIMEOUT_MS: u64 = 300_000;
 const MIN_BACKUP_S3_OPERATION_TIMEOUT_MS: u64 = 1_000;
+pub const ENV_BACKUP_MAX_DUMP_BYTES: &str = "AGISTACK_BACKUP_MAX_DUMP_BYTES";
+pub const ENV_BACKUP_MAX_OBJECT_BYTES: &str = "AGISTACK_BACKUP_MAX_OBJECT_BYTES";
 
 struct S3EnvKeys<'a> {
     bucket: &'a str,
@@ -97,21 +99,57 @@ fn parse_bool_env<F: Fn(&str) -> Option<String>>(
     }
 }
 
-fn parse_operation_timeout_ms<F: Fn(&str) -> Option<String>>(lookup: &F) -> Result<u64, String> {
-    let Some(raw) = optional_non_empty(lookup, ENV_S3_OPERATION_TIMEOUT_MS) else {
-        return Ok(DEFAULT_BACKUP_S3_OPERATION_TIMEOUT_MS);
+fn parse_positive_u64_env<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, String> {
+    let Some(raw) = optional_non_empty(lookup, key) else {
+        return Ok(default);
     };
     let parsed = raw.parse::<u64>().map_err(|_| {
         format!(
-            "invalid positive integer '{raw}' for environment variable {ENV_S3_OPERATION_TIMEOUT_MS} (expected >= {MIN_BACKUP_S3_OPERATION_TIMEOUT_MS})"
+            "invalid positive integer '{raw}' for environment variable {key} (expected >= {min})"
         )
     })?;
-    if parsed < MIN_BACKUP_S3_OPERATION_TIMEOUT_MS {
+    if parsed < min || parsed > max {
         return Err(format!(
-            "environment variable {ENV_S3_OPERATION_TIMEOUT_MS} must be >= {MIN_BACKUP_S3_OPERATION_TIMEOUT_MS} ms (got {parsed})"
+            "environment variable {key} must be within {min}..={max} (got {parsed})"
         ));
     }
     Ok(parsed)
+}
+
+fn parse_operation_timeout_ms<F: Fn(&str) -> Option<String>>(lookup: &F) -> Result<u64, String> {
+    parse_positive_u64_env(
+        lookup,
+        ENV_S3_OPERATION_TIMEOUT_MS,
+        DEFAULT_BACKUP_S3_OPERATION_TIMEOUT_MS,
+        MIN_BACKUP_S3_OPERATION_TIMEOUT_MS,
+        u64::MAX,
+    )
+}
+
+fn parse_transfer_limits<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+) -> Result<(u64, usize), String> {
+    let max_dump_bytes = parse_positive_u64_env(
+        lookup,
+        ENV_BACKUP_MAX_DUMP_BYTES,
+        super::s3_sync::DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        1,
+        u64::MAX,
+    )?;
+    let max_object_u64 = parse_positive_u64_env(
+        lookup,
+        ENV_BACKUP_MAX_OBJECT_BYTES,
+        super::s3_sync::DEFAULT_TRANSFER_MAX_OBJECT_BYTES as u64,
+        1,
+        usize::MAX as u64,
+    )?;
+    Ok((max_dump_bytes, max_object_u64 as usize))
 }
 
 fn parse_s3_config<F: Fn(&str) -> Option<String>>(
@@ -156,6 +194,8 @@ pub struct BackupExecEnv {
     pub backup_s3: S3Config,
     pub scratch_dir: PathBuf,
     pub termination_log_path: PathBuf,
+    pub max_dump_bytes: u64,
+    pub max_object_bytes: usize,
 }
 
 impl fmt::Debug for BackupExecEnv {
@@ -213,6 +253,7 @@ impl BackupExecEnv {
             optional_non_empty(&lookup, ENV_TERMINATION_LOG_PATH)
                 .unwrap_or_else(|| TERMINATION_LOG_PATH.to_string()),
         );
+        let (max_dump_bytes, max_object_bytes) = parse_transfer_limits(&lookup)?;
 
         let env = Self {
             backup_id,
@@ -226,12 +267,27 @@ impl BackupExecEnv {
             backup_s3,
             scratch_dir,
             termination_log_path,
+            max_dump_bytes,
+            max_object_bytes,
         };
         env.validate()?;
         Ok(env)
     }
 
+    pub fn transfer_limits(&self) -> super::s3_sync::TransferLimits {
+        super::s3_sync::TransferLimits {
+            max_object_bytes: self.max_object_bytes,
+            max_dump_bytes: self.max_dump_bytes,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.max_dump_bytes == 0 {
+            return Err(format!("{ENV_BACKUP_MAX_DUMP_BYTES} must be >= 1 byte"));
+        }
+        if self.max_object_bytes == 0 {
+            return Err(format!("{ENV_BACKUP_MAX_OBJECT_BYTES} must be >= 1 byte"));
+        }
         let _ = backup_root_prefix(self.backup_s3.key_prefix.as_deref(), &self.backup_id)?;
         let _ = PgConnectionConfig::parse_database_url(&self.database_url)?;
         if let Some(ref key) = self.vault_master_key {
@@ -311,6 +367,8 @@ pub struct RestoreExecEnv {
     pub backup_s3: S3Config,
     pub scratch_dir: PathBuf,
     pub termination_log_path: PathBuf,
+    pub max_dump_bytes: u64,
+    pub max_object_bytes: usize,
 }
 
 impl fmt::Debug for RestoreExecEnv {
@@ -336,6 +394,8 @@ impl fmt::Debug for RestoreExecEnv {
             .field("backup_s3", &self.backup_s3)
             .field("scratch_dir", &self.scratch_dir)
             .field("termination_log_path", &self.termination_log_path)
+            .field("max_dump_bytes", &self.max_dump_bytes)
+            .field("max_object_bytes", &self.max_object_bytes)
             .finish()
     }
 }
@@ -380,6 +440,7 @@ impl RestoreExecEnv {
             optional_non_empty(&lookup, ENV_TERMINATION_LOG_PATH)
                 .unwrap_or_else(|| TERMINATION_LOG_PATH.to_string()),
         );
+        let (max_dump_bytes, max_object_bytes) = parse_transfer_limits(&lookup)?;
 
         let env = Self {
             restore_name,
@@ -396,12 +457,27 @@ impl RestoreExecEnv {
             backup_s3,
             scratch_dir,
             termination_log_path,
+            max_dump_bytes,
+            max_object_bytes,
         };
         env.validate()?;
         Ok(env)
     }
 
+    pub fn transfer_limits(&self) -> super::s3_sync::TransferLimits {
+        super::s3_sync::TransferLimits {
+            max_object_bytes: self.max_object_bytes,
+            max_dump_bytes: self.max_dump_bytes,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.max_dump_bytes == 0 {
+            return Err(format!("{ENV_BACKUP_MAX_DUMP_BYTES} must be >= 1 byte"));
+        }
+        if self.max_object_bytes == 0 {
+            return Err(format!("{ENV_BACKUP_MAX_OBJECT_BYTES} must be >= 1 byte"));
+        }
         validate_relative_object_key(&self.manifest_key, ENV_RESTORE_MANIFEST_KEY)?;
         ensure_key_under_prefix(
             &self.manifest_key,

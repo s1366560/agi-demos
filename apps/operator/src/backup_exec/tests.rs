@@ -97,6 +97,8 @@ async fn verify_manifest_rejects_tampered_sha256_and_mismatched_vault_fingerprin
         vault_master_key: Some(key_a.clone()),
         source_s3: Some(test_s3_config("artifacts", Some("prod-data"))),
         backup_s3: test_s3_config("backups", Some("nightly")),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log.clone(),
     };
@@ -128,6 +130,8 @@ async fn verify_manifest_rejects_tampered_sha256_and_mismatched_vault_fingerprin
         vault_master_key: Some(key_a.clone()),
         source_s3: Some(test_s3_config("artifacts", Some("prod-data"))),
         backup_s3: test_s3_config("backups", Some("nightly")),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log.clone(),
     };
@@ -257,6 +261,8 @@ async fn backup_rejects_recursive_self_backup_before_running_pg_dump() {
         vault_master_key: None,
         source_s3: Some(test_s3_config("shared-bucket", Some("data"))),
         backup_s3: test_s3_config("shared-bucket", Some("data/backups")),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log.clone(),
     };
@@ -489,6 +495,8 @@ async fn cross_bucket_dr_restore_remaps_target_prefix_and_purges_stale_objects()
         vault_master_key: Some(key.clone()),
         source_s3: Some(test_s3_config("bucket-a", Some("prod-a"))),
         backup_s3: test_s3_config("bucket-dr", None),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log.clone(),
     };
@@ -513,6 +521,8 @@ async fn cross_bucket_dr_restore_remaps_target_prefix_and_purges_stale_objects()
         vault_master_key: Some(key),
         source_s3: Some(test_s3_config("bucket-b", Some("prod-b"))),
         backup_s3: test_s3_config("bucket-dr", None),
+        max_dump_bytes: DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+        max_object_bytes: DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
         scratch_dir: tmp.path().to_path_buf(),
         termination_log_path: term_log,
     };

@@ -106,6 +106,8 @@ kubectl apply -n agistack -f deploy/examples/backup-adhoc.yaml
 kubectl -n agistack get agib -w
 ```
 
+- **Streaming Transfer Limits**: `backup-exec` and `restore-exec` stream PostgreSQL dumps to/from S3 via bounded multipart transfers (`AGISTACK_BACKUP_MAX_DUMP_BYTES`, default `8 GiB`) and enforce symmetric per-object caps (`AGISTACK_BACKUP_MAX_OBJECT_BYTES`, default `512 MiB`) before publishing `manifest.json`, preventing unrestorable backups from succeeding or triggering retention cleanup of older restorable backups.
+
 Note: Optional external Neo4j graph databases are not backed up by `AgiStackBackup`; back up Neo4j out of band with native Neo4j/AuraDB tooling.
 
 ## Safe Quiesced Restore and Disaster Recovery

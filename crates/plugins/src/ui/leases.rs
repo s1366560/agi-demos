@@ -19,6 +19,8 @@ use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 
 #[cfg(test)]
+mod backend_concurrency_tests;
+#[cfg(test)]
 mod backend_tests;
 #[cfg(test)]
 mod cache_tests;
@@ -219,13 +221,14 @@ impl UiLeases {
     }
 
     /// Hot-path in-memory lookup with zero filesystem syscalls when local,
-    /// or live shared backend refresh when a multi-replica backend is attached.
+    /// or single-row shared backend lookup when a multi-replica backend is attached.
     fn get_cached(&self, key: &str) -> Result<Option<Lease>, String> {
-        if self.has_backend()? {
-            let rows = self.read_synced()?;
-            return Ok(rows.get(key).cloned());
-        }
         let now = now_ms()?;
+        if let Some(backend) = self.backend()? {
+            let row = super::lease_backend::get_row::<Lease>(backend.as_ref(), key)
+                .map_err(|_| UNAVAILABLE.to_string())?;
+            return Ok(row.filter(|lease| lease.expires_at_ms > now));
+        }
         let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
         if guard.corrupt {
             return Err(UNAVAILABLE.into());
@@ -298,6 +301,15 @@ impl UiLeases {
         Ok(rows)
     }
 
+    /// Management single-lease lookup: indexed single-row query on shared backends,
+    /// or file-stamp-synced local reload on disk.
+    fn get_synced(&self, key: &str) -> Result<Option<Lease>, String> {
+        if self.has_backend()? {
+            return self.get_cached(key);
+        }
+        Ok(self.read_synced()?.remove(key))
+    }
+
     fn save(&self, rows: &Rows) -> Result<Vec<u8>, String> {
         let data = serde_json::to_vec(rows).map_err(|_| UNAVAILABLE)?;
         if let Some(backend) = self.backend()? {
@@ -313,6 +325,41 @@ impl UiLeases {
             disk_stamp: stamp,
         };
         Ok(data)
+    }
+
+    /// Atomic read-modify-write over raw (including expired) lease rows.
+    /// When a shared backend is attached, runs inside `backend.transact(...)`
+    /// under a distributed exclusive lock; otherwise uses the local profile lock.
+    fn mutate_raw_synced<R, E, F>(&self, storage_err: impl Fn() -> E, mut f: F) -> Result<R, E>
+    where
+        F: FnMut(&mut Rows) -> Result<(bool, R), E> + Send,
+        R: Send,
+        E: Send,
+    {
+        if let Some(backend) = self.backend().map_err(|_| storage_err())? {
+            return super::lease_backend::transact_rows(backend.as_ref(), storage_err, f);
+        }
+        let mut rows = self.read_raw_synced().map_err(|_| storage_err())?;
+        let (dirty, value) = f(&mut rows)?;
+        if dirty {
+            self.save(&rows).map_err(|_| storage_err())?;
+        }
+        Ok(value)
+    }
+
+    /// Atomic read-modify-write over active (non-expired) lease rows.
+    fn mutate_synced<R, E, F>(&self, storage_err: impl Fn() -> E + Sync, mut f: F) -> Result<R, E>
+    where
+        F: FnMut(&mut Rows, u64) -> Result<(bool, R), E> + Send,
+        R: Send,
+        E: Send,
+    {
+        let storage_err_ref = &storage_err;
+        self.mutate_raw_synced(storage_err_ref, move |rows| {
+            let now = now_ms().map_err(|_| storage_err_ref())?;
+            rows.retain(|_, row| row.expires_at_ms > now);
+            f(rows, now)
+        })
     }
 
     pub(super) fn matches_persisted(&self, expected: &[u8]) -> bool {
@@ -342,14 +389,15 @@ impl PluginManager {
         }
         let owner = UiLeaseOwner::new(project_id, &PrincipalContext::local_desktop(), "");
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read_synced()?;
-        let before = rows.len();
-        rows.retain(|_, row| row.owner != owner || !row.renderer_scoped());
-        let removed = before - rows.len();
-        if removed > 0 {
-            self.ui_leases.save(&rows)?;
-        }
-        Ok(removed)
+        self.ui_leases.mutate_synced(
+            || UNAVAILABLE.to_string(),
+            |rows, _| {
+                let before = rows.len();
+                rows.retain(|_, row| row.owner != owner || !row.renderer_scoped());
+                let removed = before - rows.len();
+                Ok((removed > 0, removed))
+            },
+        )
     }
 
     /// Reuse only the parsed file index. Callers verify the complete package
@@ -509,85 +557,85 @@ impl PluginManager {
             return Err(UiLeaseError::Invalid);
         }
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read_synced()?;
         let target = self.ui_document(id, principal, session_id).await?;
-        if let Some((key, row)) = rows.iter_mut().find(|(_, row)| {
-            row.owner.account == owner.account && row.plugin_id == id && row.scope == scope
-        }) {
-            if expected_lease_id.is_some_and(|expected| expected != key) {
-                return Err(UiLeaseError::Missing);
-            }
-            row.validate_session(target.as_ref())?;
-            let now = now_ms()?;
-            row.owner = owner.clone();
-            row.expires_at_ms = now + TTL_MS;
-            row.last_active_at_ms = now;
-            let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
-            let bound = snapshot
-                .modules
-                .iter()
-                .any(|(name, module)| name == id && module.entry_path(id, entry).is_some());
-            if !bound
-                && self
-                    .client_modules(id)
-                    .is_none_or(|m| m.entry_path(id, entry).is_none())
-            {
-                return Err(UiLeaseError::Conflict);
-            }
-            self.ui_leases.save(&rows)?;
-            return Ok(snapshot);
-        }
-        if expected_lease_id.is_some() || !self.allows_parallel_ui(id) {
-            return Err(UiLeaseError::Missing);
-        }
-        let owner_count = rows
-            .values()
-            .filter(|row| row.owner.account == owner.account)
-            .count();
-        let tenant_count = if owner.tenant_hash.is_empty() {
-            0
-        } else {
-            rows.values()
-                .filter(|row| row.owner.tenant_hash == owner.tenant_hash)
-                .count()
-        };
-        if rows.len() >= MAX_LEASES
-            || owner_count >= MAX_PER_OWNER
-            || (!owner.tenant_hash.is_empty() && tenant_count >= MAX_LEASES_PER_TENANT)
-        {
-            return Err(UiLeaseError::Capacity);
-        }
-        let current = self.client_modules(id).ok_or(UiLeaseError::Missing)?;
-        let entry = current
-            .entry_path(id, entry)
-            .ok_or(UiLeaseError::Conflict)?;
-        let key = uuid::Uuid::new_v4().to_string();
-        let mut pins = self.pin_ui_graph(id).ok_or(UiLeaseError::Conflict)?;
-        let session = if let Some((scope, digest)) = target {
-            pins.get_mut(id).ok_or(UiLeaseError::Conflict)?.artifact = digest;
-            Some(scope)
-        } else {
-            None
-        };
-        let now = now_ms()?;
-        let row = Lease {
-            session,
-            owner: owner.clone(),
-            plugin_id: id.into(),
-            scope: scope.into(),
-            entry: entry.to_owned(),
-            generation: uuid::Uuid::new_v4().to_string(),
-            expires_at_ms: now + TTL_MS,
-            last_active_at_ms: now,
-            configs: self.capture_ui_configs(&pins, principal),
-            pins,
-        };
-        let snapshot = self
-            .lease_snapshot(&key, &row)
-            .ok_or(UiLeaseError::Conflict)?;
-        rows.insert(key, row);
-        self.ui_leases.save(&rows)?;
-        Ok(snapshot)
+        self.ui_leases.mutate_synced(
+            || UiLeaseError::Unavailable,
+            |rows, now| {
+                if let Some((key, row)) = rows.iter_mut().find(|(_, row)| {
+                    row.owner.account == owner.account && row.plugin_id == id && row.scope == scope
+                }) {
+                    if expected_lease_id.is_some_and(|expected| expected != key) {
+                        return Err(UiLeaseError::Missing);
+                    }
+                    row.validate_session(target.as_ref())?;
+                    row.owner = owner.clone();
+                    row.expires_at_ms = now + TTL_MS;
+                    row.last_active_at_ms = now;
+                    let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
+                    let bound = snapshot
+                        .modules
+                        .iter()
+                        .any(|(name, module)| name == id && module.entry_path(id, entry).is_some());
+                    if !bound
+                        && self
+                            .client_modules(id)
+                            .is_none_or(|m| m.entry_path(id, entry).is_none())
+                    {
+                        return Err(UiLeaseError::Conflict);
+                    }
+                    return Ok((true, snapshot));
+                }
+                if expected_lease_id.is_some() || !self.allows_parallel_ui(id) {
+                    return Err(UiLeaseError::Missing);
+                }
+                let owner_count = rows
+                    .values()
+                    .filter(|row| row.owner.account == owner.account)
+                    .count();
+                let tenant_count = if owner.tenant_hash.is_empty() {
+                    0
+                } else {
+                    rows.values()
+                        .filter(|row| row.owner.tenant_hash == owner.tenant_hash)
+                        .count()
+                };
+                if rows.len() >= MAX_LEASES
+                    || owner_count >= MAX_PER_OWNER
+                    || (!owner.tenant_hash.is_empty() && tenant_count >= MAX_LEASES_PER_TENANT)
+                {
+                    return Err(UiLeaseError::Capacity);
+                }
+                let current = self.client_modules(id).ok_or(UiLeaseError::Missing)?;
+                let entry_path = current
+                    .entry_path(id, entry)
+                    .ok_or(UiLeaseError::Conflict)?;
+                let key = uuid::Uuid::new_v4().to_string();
+                let mut pins = self.pin_ui_graph(id).ok_or(UiLeaseError::Conflict)?;
+                let session = if let Some((ref doc_scope, ref digest)) = target {
+                    pins.get_mut(id).ok_or(UiLeaseError::Conflict)?.artifact = digest.clone();
+                    Some(doc_scope.clone())
+                } else {
+                    None
+                };
+                let row = Lease {
+                    session,
+                    owner: owner.clone(),
+                    plugin_id: id.into(),
+                    scope: scope.into(),
+                    entry: entry_path.to_owned(),
+                    generation: uuid::Uuid::new_v4().to_string(),
+                    expires_at_ms: now + TTL_MS,
+                    last_active_at_ms: now,
+                    configs: self.capture_ui_configs(&pins, principal),
+                    pins,
+                };
+                let snapshot = self
+                    .lease_snapshot(&key, &row)
+                    .ok_or(UiLeaseError::Conflict)?;
+                rows.insert(key, row);
+                Ok((true, snapshot))
+            },
+        )
     }
 
     pub async fn list_ui_leases(
@@ -610,23 +658,38 @@ impl PluginManager {
         renew: Option<&PrincipalContext>,
     ) -> Result<UiLeaseSnapshot, UiLeaseError> {
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read_synced()?;
-        let row = rows
-            .get_mut(key)
+        let Some(principal) = renew else {
+            let row = self
+                .ui_leases
+                .get_synced(key)?
+                .filter(|row| &row.owner == owner)
+                .ok_or(UiLeaseError::Missing)?;
+            return self.lease_snapshot(key, &row).ok_or(UiLeaseError::Missing);
+        };
+        let initial = self
+            .ui_leases
+            .get_synced(key)?
             .filter(|row| &row.owner == owner)
             .ok_or(UiLeaseError::Missing)?;
-        if let Some(principal) = renew {
-            self.verify_document(row, principal).await?;
-            let now = now_ms()?;
-            row.owner = owner.clone();
-            row.expires_at_ms = now + TTL_MS;
-            row.last_active_at_ms = now;
-        }
-        let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
-        if renew.is_some() {
-            self.ui_leases.save(&rows)?;
-        }
-        Ok(snapshot)
+        self.verify_document(&initial, principal).await?;
+        let expected_session = initial.session;
+        self.ui_leases.mutate_synced(
+            || UiLeaseError::Unavailable,
+            |rows, now| {
+                let row = rows
+                    .get_mut(key)
+                    .filter(|row| &row.owner == owner)
+                    .ok_or(UiLeaseError::Missing)?;
+                if row.session != expected_session {
+                    return Err(UiLeaseError::Conflict);
+                }
+                row.owner = owner.clone();
+                row.expires_at_ms = now + TTL_MS;
+                row.last_active_at_ms = now;
+                let snapshot = self.lease_snapshot(key, row).ok_or(UiLeaseError::Missing)?;
+                Ok((true, snapshot))
+            },
+        )
     }
 
     pub async fn release_ui_leases(
@@ -635,15 +698,20 @@ impl PluginManager {
         key: Option<&str>,
     ) -> Result<(), UiLeaseError> {
         let _guard = self.lock_lease_profile().await?;
-        let mut rows = self.ui_leases.read_synced()?;
-        let before = rows.len();
-        rows.retain(|id, row| &row.owner != owner || key.is_some_and(|k| k != id));
-        if rows.len() != before {
-            self.ui_leases.save(&rows)?;
-        } else if key.is_some() {
-            return Err(UiLeaseError::Missing);
-        }
-        Ok(())
+        self.ui_leases.mutate_synced(
+            || UiLeaseError::Unavailable,
+            |rows, _| {
+                let before = rows.len();
+                rows.retain(|id, row| &row.owner != owner || key.is_some_and(|k| k != id));
+                if rows.len() != before {
+                    Ok((true, ()))
+                } else if key.is_some() {
+                    Err(UiLeaseError::Missing)
+                } else {
+                    Ok((false, ()))
+                }
+            },
+        )
     }
 
     pub async fn ui_lease_asset(
@@ -655,9 +723,11 @@ impl PluginManager {
         path: &str,
     ) -> Option<(String, Vec<u8>)> {
         let _guard = self.lock_lease_profile().await.ok()?;
-        let rows = self.ui_leases.read_synced().ok()?;
-        let lease = rows.get(key).filter(|row| &row.owner == owner)?;
-        let graph = self.resolve_ui_graph(lease)?;
+        let lease = self.ui_leases.get_synced(key).ok()??;
+        if &lease.owner != owner {
+            return None;
+        }
+        let graph = self.resolve_ui_graph(&lease)?;
         let (_, modules) = graph
             .modules
             .iter()

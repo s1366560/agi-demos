@@ -80,6 +80,14 @@ impl agistack_plugins::ui::UiLeaseBackend for MockUiLeaseBackend {
         *self.rows.lock().unwrap() = rows.clone();
         Ok(())
     }
+
+    fn transact(&self, mutate: agistack_plugins::ui::UiLeaseTxnFn<'_>) -> Result<(), String> {
+        let mut guard = self.rows.lock().unwrap();
+        if let Some(updated) = mutate(guard.clone())? {
+            *guard = updated;
+        }
+        Ok(())
+    }
 }
 
 fn copy_profile_without_leases(src: &std::path::Path, dst: &std::path::Path) {
@@ -190,17 +198,29 @@ async fn install_versioned_actions(state: &ApiState, dir: &std::path::Path, vers
     );
 }
 
-#[tokio::test]
-async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
+struct DualReplicaFixture {
+    state_a: ApiState,
+    state_b: ApiState,
+    dir_a: std::path::PathBuf,
+    dir_b: std::path::PathBuf,
+    shared_tickets: Arc<MockAssetTicketBackend>,
+    shared_leases: Arc<MockUiLeaseBackend>,
+}
+
+async fn setup_dual_replica_pinned_plugin(
+    plugin_id: &str,
+    deterministic_generations: bool,
+) -> DualReplicaFixture {
     let shared_tickets = Arc::new(MockAssetTicketBackend::default());
     let shared_leases = Arc::new(MockUiLeaseBackend::default());
     let (state_a, dir_a) = make_api_state("cloud", true);
-    let state_a = state_a.with_asset_ticket_backend(shared_tickets.clone());
+    let state_a = state_a
+        .with_asset_ticket_backend(shared_tickets.clone())
+        .with_deterministic_plugin_generations(deterministic_generations);
     state_a
         .plugin_manager
         .attach_ui_lease_backend(shared_leases.clone());
 
-    // Install a signed parallel plugin on replica A and mirror its immutable package tree to B.
     let key = dir_a.join("ui.key");
     agistack_plugins::agipkg::keygen(&key).unwrap();
     let pub_key = std::fs::read_to_string(key.with_extension("pub")).unwrap();
@@ -209,7 +229,7 @@ async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
         json!([pub_key.trim()]).to_string(),
     )
     .unwrap();
-    let stage = dir_a.join("stage-ext.pinned");
+    let stage = dir_a.join(format!("stage-{plugin_id}"));
     std::fs::create_dir_all(stage.join("ui")).unwrap();
     std::fs::write(
         stage.join("ui/main.mjs"),
@@ -219,7 +239,7 @@ async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
     std::fs::write(stage.join("ui/part.mjs"), "export function Panel(){}").unwrap();
     let spec = json!({
         "schema_version": "2.1",
-        "id": "ext.pinned",
+        "id": plugin_id,
         "name": "Pinned",
         "version": "1.0.0",
         "runtime": { "kind": "declarative", "parallel": true },
@@ -239,7 +259,7 @@ async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
         "assets": { "ui_dir": "ui" }
     });
     std::fs::write(stage.join("agistack-plugin.json"), spec.to_string()).unwrap();
-    let pkg = dir_a.join("ext.pinned.agipkg");
+    let pkg = dir_a.join(format!("{plugin_id}.agipkg"));
     agistack_plugins::agipkg::pack(&stage, &pkg).unwrap();
     agistack_plugins::agipkg::sign(&pkg, &key).unwrap();
     let install_task = state_a
@@ -276,7 +296,29 @@ async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
     let state_b = ApiState::new("cloud", kernel_b, pm_b, state_a.identity.clone())
         .with_require_auth(true)
         .with_jwt_secret(state_a.jwt_secret.clone())
-        .with_asset_ticket_backend(shared_tickets.clone());
+        .with_asset_ticket_backend(shared_tickets.clone())
+        .with_deterministic_plugin_generations(deterministic_generations);
+
+    DualReplicaFixture {
+        state_a,
+        state_b,
+        dir_a,
+        dir_b,
+        shared_tickets,
+        shared_leases,
+    }
+}
+
+#[tokio::test]
+async fn asset_ticket_issued_on_replica_a_verifies_and_revokes_on_replica_b() {
+    let DualReplicaFixture {
+        state_a,
+        state_b,
+        dir_a,
+        dir_b,
+        shared_tickets,
+        shared_leases: _,
+    } = setup_dual_replica_pinned_plugin("ext.pinned", false).await;
 
     state_a.identity.ensure_tenant("demo", "demo").unwrap();
     let (user, _) = state_a
@@ -567,4 +609,176 @@ async fn deterministic_plugin_generation_matches_across_replicas_and_changes_on_
     std::fs::remove_dir_all(dir_a).unwrap();
     std::fs::remove_dir_all(dir_b).unwrap();
     std::fs::remove_dir_all(dir_local).unwrap();
+}
+
+#[tokio::test]
+async fn dual_replica_normal_ui_lifecycle_and_concurrent_leases_stay_consistent() {
+    let DualReplicaFixture {
+        state_a,
+        state_b,
+        dir_a,
+        dir_b,
+        shared_tickets: _,
+        shared_leases,
+    } = setup_dual_replica_pinned_plugin("ext.lifecycle", true).await;
+
+    state_a.identity.ensure_tenant("demo", "demo").unwrap();
+    let (user, _) = state_a
+        .identity
+        .create_user(
+            "lifecycle@example.test",
+            "Lifecycle",
+            "secret-pass",
+            "demo",
+            TenantRole::Member,
+        )
+        .unwrap();
+    let jwt = sign_member_jwt(&state_a, &user.id, &user.email, "sess-main");
+
+    let app_a = build_router(state_a.clone(), None);
+    let app_b = build_router(state_b.clone(), None);
+
+    // 1. Assembly and deterministic generation match across replicas; boot-graph cookie crosses pods.
+    let assembly_a = parse(fetch(&app_a, "/api/v1/ui/assembly", &jwt).await).await;
+    let assembly_b = parse(fetch(&app_b, "/api/v1/ui/assembly", &jwt).await).await;
+    assert_eq!(
+        assembly_a["plugin_generations"]["ext.lifecycle"],
+        assembly_b["plugin_generations"]["ext.lifecycle"]
+    );
+    let slot_url = assembly_a["slots"][0]["module_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let graph_a = fetch(&app_a, "/api/v1/ui/boot-graph", &jwt).await;
+    assert_eq!(graph_a.status(), 200);
+    let boot_cookie = graph_a.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let boot_entry = parse(graph_a).await["plugins"][0]["entries"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(fetch(&app_b, &boot_entry, &boot_cookie).await.status(), 200);
+
+    // 2. Concurrent multi-tab lease acquisitions across Replica A and Replica B preserve all leases.
+    let open_on = |app: Router, jwt: String, slot_url: String, scope: String| async move {
+        let req = Request::post("/api/v1/ui/leases")
+            .header(header::AUTHORIZATION, jwt)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"plugin_id": "ext.lifecycle", "entry": slot_url, "scope": scope})
+                    .to_string(),
+            ))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let cookie = resp.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        (cookie, parse(resp).await)
+    };
+    let ((cookie_a, lease_a), (cookie_b, lease_b), (_, lease_c), (_, lease_d)) = tokio::join!(
+        open_on(app_a.clone(), jwt.clone(), slot_url.clone(), "tab-a".into()),
+        open_on(app_b.clone(), jwt.clone(), slot_url.clone(), "tab-b".into()),
+        open_on(app_a.clone(), jwt.clone(), slot_url.clone(), "tab-c".into()),
+        open_on(app_b.clone(), jwt.clone(), slot_url.clone(), "tab-d".into()),
+    );
+    let id_a = lease_a["lease_id"].as_str().unwrap().to_owned();
+    let id_b = lease_b["lease_id"].as_str().unwrap().to_owned();
+    let id_c = lease_c["lease_id"].as_str().unwrap().to_owned();
+    let id_d = lease_d["lease_id"].as_str().unwrap().to_owned();
+    let entry_a = lease_a["entry"].as_str().unwrap().to_owned();
+    let entry_b = lease_b["entry"].as_str().unwrap().to_owned();
+    let part_a = entry_a.replace("main.mjs", "part.mjs");
+
+    // 3. Listing on Replica B sees all 4 leases; Replica B serves main and transitive ES modules for A's lease.
+    let listed_b = parse(fetch(&app_b, "/api/v1/ui/leases", &jwt).await).await;
+    let listed_ids: std::collections::BTreeSet<&str> = listed_b
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["lease_id"].as_str().unwrap())
+        .collect();
+    for id in [&id_a, &id_b, &id_c, &id_d] {
+        assert!(
+            listed_ids.contains(id.as_str()),
+            "missing lease {id} on replica B"
+        );
+    }
+    assert_eq!(fetch(&app_b, &entry_a, &cookie_a).await.status(), 200);
+    assert_eq!(fetch(&app_b, &part_a, &cookie_a).await.status(), 200);
+    assert_eq!(fetch(&app_a, &entry_b, &cookie_b).await.status(), 200);
+
+    // 4. Cross-replica single renew and batch renew both succeed and extend/preserve active leases.
+    let renew_req = Request::post(format!("/api/v1/ui/leases/{id_a}/renew"))
+        .header(header::AUTHORIZATION, &jwt)
+        .body(Body::empty())
+        .unwrap();
+    let renew_resp = app_b.clone().oneshot(renew_req).await.unwrap();
+    assert_eq!(renew_resp.status(), 200);
+    let renewed = parse(renew_resp).await;
+    assert_eq!(renewed["lease_id"], id_a);
+    assert!(
+        renewed["expires_at_ms"].as_u64().unwrap() >= lease_a["expires_at_ms"].as_u64().unwrap()
+    );
+
+    let batch_req = Request::post("/api/v1/ui/leases/renew-batch")
+        .header(header::AUTHORIZATION, &jwt)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"lease_ids": [id_a, id_b]}).to_string()))
+        .unwrap();
+    let batch_resp = app_a.clone().oneshot(batch_req).await.unwrap();
+    assert_eq!(batch_resp.status(), 200);
+    let batch_json = parse(batch_resp).await;
+    let results = batch_json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r["status"] == 200));
+
+    // 5. Release id_a on Replica A -> immediate 404 on Replica B without resurrection, while id_b remains healthy.
+    let del_req = Request::delete(format!("/api/v1/ui/leases/{id_a}"))
+        .header(header::AUTHORIZATION, &jwt)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app_a.clone().oneshot(del_req).await.unwrap().status(), 204);
+
+    let stale_renew = Request::post(format!("/api/v1/ui/leases/{id_a}/renew"))
+        .header(header::AUTHORIZATION, &jwt)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app_b.clone().oneshot(stale_renew).await.unwrap().status(),
+        404
+    );
+
+    let mixed_batch = Request::post("/api/v1/ui/leases/renew-batch")
+        .header(header::AUTHORIZATION, &jwt)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"lease_ids": [id_a, id_b]}).to_string()))
+        .unwrap();
+    let mixed_json = parse(app_b.clone().oneshot(mixed_batch).await.unwrap()).await;
+    let mixed = mixed_json["results"].as_array().unwrap();
+    assert_eq!(mixed[0]["status"], 404);
+    assert_eq!(mixed[1]["status"], 200);
+    assert_eq!(fetch(&app_a, &entry_a, &cookie_a).await.status(), 401);
+    assert_eq!(fetch(&app_b, &entry_a, &cookie_a).await.status(), 401);
+    assert_eq!(fetch(&app_a, &entry_b, &cookie_b).await.status(), 200);
+    assert_eq!(fetch(&app_b, &entry_b, &cookie_b).await.status(), 200);
+    assert!(
+        !shared_leases.rows.lock().unwrap().contains_key(&id_a),
+        "released lease must never be resurrected by peer renew"
+    );
+
+    state_a.kernel.dispose().await;
+    state_b.kernel.dispose().await;
+    std::fs::remove_dir_all(dir_a).unwrap();
+    std::fs::remove_dir_all(dir_b).unwrap();
 }

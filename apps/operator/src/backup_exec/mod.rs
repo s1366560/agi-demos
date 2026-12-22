@@ -7,6 +7,8 @@ pub mod s3_sync;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_boundaries;
+#[cfg(test)]
 mod tests_connector;
 
 use std::fs;
@@ -38,7 +40,8 @@ pub use s3_sync::{
     backup_root_prefix, backup_s3_objects, ensure_key_under_prefix, normalize_s3_prefix,
     object_parent_prefix, restore_s3_objects, validate_backup_s3_prefixes,
     validate_restore_purge_safety, verify_backup_s3_objects, ObjectTransferStore, S3RestoreOutcome,
-    S3RestoreParams, S3TransferAdapter, DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
+    S3RestoreParams, S3TransferAdapter, TransferLimits, DEFAULT_TRANSFER_MAX_DUMP_BYTES,
+    DEFAULT_TRANSFER_MAX_OBJECT_BYTES,
 };
 
 /// Clone an [`S3Config`] for strictly read-only operations (`ensure_bucket = false`) so
@@ -56,6 +59,14 @@ pub fn read_only_s3_config(cfg: &S3Config) -> S3Config {
 #[async_trait]
 pub trait ObjectStoreConnector: Send + Sync {
     async fn connect(&self, cfg: &S3Config) -> Result<Arc<dyn ObjectTransferStore>, String>;
+
+    async fn connect_with_limits(
+        &self,
+        cfg: &S3Config,
+        _limits: TransferLimits,
+    ) -> Result<Arc<dyn ObjectTransferStore>, String> {
+        self.connect(cfg).await
+    }
 }
 
 /// Production [`ObjectStoreConnector`] backed by `agistack_storage_s3::connect_with_config`.
@@ -65,10 +76,19 @@ pub struct S3StoreConnector;
 #[async_trait]
 impl ObjectStoreConnector for S3StoreConnector {
     async fn connect(&self, cfg: &S3Config) -> Result<Arc<dyn ObjectTransferStore>, String> {
+        self.connect_with_limits(cfg, TransferLimits::default())
+            .await
+    }
+
+    async fn connect_with_limits(
+        &self,
+        cfg: &S3Config,
+        limits: TransferLimits,
+    ) -> Result<Arc<dyn ObjectTransferStore>, String> {
         let store = connect_with_config(cfg)
             .await
             .map_err(|err| format!("{err}"))?;
-        Ok(Arc::new(S3TransferAdapter::new(store)))
+        Ok(Arc::new(S3TransferAdapter::with_limits(store, limits)))
     }
 }
 
@@ -267,8 +287,9 @@ async fn run_backup_with_connector_inner(
     connector: &dyn ObjectStoreConnector,
 ) -> Result<TerminationSummary, String> {
     env.validate()?;
+    let limits = env.transfer_limits();
     let backup_store = connector
-        .connect(&env.backup_s3)
+        .connect_with_limits(&env.backup_s3, limits)
         .await
         .map_err(|err| format!("failed to connect to backup S3 bucket: {err}"))?;
     let source_store = if env.include_s3_artifacts {
@@ -278,7 +299,7 @@ async fn run_backup_with_connector_inner(
         // Backup only reads from source_s3; never issue a mutating CreateBucket on source.
         let ro_src = read_only_s3_config(src_cfg);
         let store = connector
-            .connect(&ro_src)
+            .connect_with_limits(&ro_src, limits)
             .await
             .map_err(|err| format!("failed to connect to source S3 bucket: {err}"))?;
         Some(store)
@@ -343,13 +364,17 @@ async fn run_backup_inner(
     if postgres_dump_bytes == 0 {
         return Err("pg_dump produced an empty 0-byte dump file".into());
     }
-    let dump_bytes = fs::read(&dump_path)
-        .map_err(|err| format!("failed to read PostgreSQL dump file for upload: {err}"))?;
+    let effective_max_dump_bytes = env.max_dump_bytes.min(backup_store.max_dump_bytes());
+    if postgres_dump_bytes > effective_max_dump_bytes {
+        return Err(format!(
+            "PostgreSQL dump size {postgres_dump_bytes} bytes exceeds backup/restore limit ({effective_max_dump_bytes} bytes); refusing to publish unrestorable backup (raise AGISTACK_BACKUP_MAX_DUMP_BYTES on both backup and restore if larger dumps are required)"
+        ));
+    }
     let postgres_dump_key = format!("{backup_root}/postgres.dump");
     backup_store
-        .put_bytes(
+        .put_file(
             &postgres_dump_key,
-            dump_bytes,
+            &dump_path,
             Some("application/octet-stream"),
         )
         .await?;
@@ -450,10 +475,11 @@ async fn run_restore_with_connector_inner(
     connector: &dyn ObjectStoreConnector,
 ) -> Result<TerminationSummary, String> {
     env.validate()?;
+    let limits = env.transfer_limits();
     // Restore only reads from backup_s3; never issue a mutating CreateBucket on backup bucket.
     let ro_backup = read_only_s3_config(&env.backup_s3);
     let backup_store = connector
-        .connect(&ro_backup)
+        .connect_with_limits(&ro_backup, limits)
         .await
         .map_err(|err| format!("failed to connect to backup S3 bucket: {err}"))?;
     run_restore_inner(
@@ -562,8 +588,18 @@ async fn run_restore_inner(
         )?;
     }
 
-    let dump_bytes = backup_store
-        .get_bytes(&manifest.postgres_dump_key)
+    let effective_max_dump_bytes = env.max_dump_bytes.min(backup_store.max_dump_bytes());
+    if manifest.postgres_dump_bytes > effective_max_dump_bytes {
+        return Err(format!(
+            "backup PostgreSQL dump '{}' declares {} bytes, exceeding restore limit ({effective_max_dump_bytes} bytes); raise AGISTACK_BACKUP_MAX_DUMP_BYTES to restore",
+            manifest.postgres_dump_key, manifest.postgres_dump_bytes
+        ));
+    }
+
+    let scratch = create_private_scratch_dir(&env.scratch_dir, "agistack-restore-")?;
+    let dump_path = scratch.path().join("postgres.dump");
+    let downloaded_bytes = backup_store
+        .get_file(&manifest.postgres_dump_key, &dump_path)
         .await?
         .ok_or_else(|| {
             format!(
@@ -571,14 +607,37 @@ async fn run_restore_inner(
                 manifest.postgres_dump_key
             )
         })?;
-    s3_sync::verify_payload_checksum(
-        &manifest.postgres_dump_key,
-        &dump_bytes,
-        manifest.postgres_dump_bytes,
-        &manifest.postgres_dump_sha256,
-    )?;
+    if downloaded_bytes != manifest.postgres_dump_bytes {
+        return Err(format!(
+            "checksum size mismatch for '{}': expected {} bytes, got {downloaded_bytes}",
+            manifest.postgres_dump_key, manifest.postgres_dump_bytes
+        ));
+    }
+    let (actual_dump_sha, actual_dump_bytes) = sha256_file_hex(&dump_path)?;
+    if actual_dump_bytes != manifest.postgres_dump_bytes {
+        return Err(format!(
+            "checksum size mismatch for '{}': expected {} bytes, got {actual_dump_bytes}",
+            manifest.postgres_dump_key, manifest.postgres_dump_bytes
+        ));
+    }
+    if !actual_dump_sha.eq_ignore_ascii_case(&manifest.postgres_dump_sha256) {
+        return Err(format!(
+            "SHA-256 checksum mismatch for '{}': expected {}, got {actual_dump_sha}",
+            manifest.postgres_dump_key, manifest.postgres_dump_sha256
+        ));
+    }
 
     if env.restore_s3_artifacts {
+        let effective_max_object_bytes =
+            env.max_object_bytes.min(backup_store.max_object_bytes()) as u64;
+        for obj in &manifest.s3_objects {
+            if obj.bytes > effective_max_object_bytes {
+                return Err(format!(
+                    "backup S3 object '{}' declares {} bytes, exceeding restore limit ({effective_max_object_bytes} bytes); raise AGISTACK_BACKUP_MAX_OBJECT_BYTES to restore",
+                    obj.backup_key, obj.bytes
+                ));
+            }
+        }
         verify_backup_s3_objects(backup_store, &manifest.s3_objects).await?;
     }
 
@@ -604,13 +663,8 @@ async fn run_restore_inner(
         });
     }
 
-    // Phase 2: All integrity & safety checks passed -> restore PostgreSQL, then connect & restore S3.
-    let scratch = create_private_scratch_dir(&env.scratch_dir, "agistack-restore-")?;
-    let dump_path = scratch.path().join("postgres.dump");
-    fs::write(&dump_path, &dump_bytes)
-        .map_err(|err| format!("failed to stage verified PostgreSQL dump: {err}"))?;
-    drop(dump_bytes);
-
+    // Phase 2: All integrity & safety checks passed -> restore PostgreSQL from verified scratch file,
+    // then connect & restore S3.
     pg_runner
         .restore(&pg_conn, &dump_path, scratch.path())
         .await?;
@@ -630,7 +684,7 @@ async fn run_restore_inner(
             }
             RestoreSourceStore::Deferred(connector) => {
                 deferred_store = connector
-                    .connect(src_cfg)
+                    .connect_with_limits(src_cfg, env.transfer_limits())
                     .await
                     .map_err(|err| format!("failed to connect to source S3 bucket: {err}"))?;
                 deferred_store.as_ref()

@@ -8,7 +8,7 @@ use agistack_runtime::HostKernel;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ui::UiLeaseBackend;
+use crate::ui::{UiLeaseBackend, UiLeaseTxnFn};
 use crate::{agipkg, PluginInstallRequest, PluginTaskStatus};
 
 const PANEL_ID: &str = "demo.shared.panel";
@@ -17,6 +17,8 @@ const PANEL_ID: &str = "demo.shared.panel";
 struct MockUiLeaseBackend {
     rows: Mutex<BTreeMap<String, Value>>,
     fail_reads: Mutex<bool>,
+    replace_all_calls: AtomicU64,
+    transact_calls: AtomicU64,
 }
 
 impl UiLeaseBackend for MockUiLeaseBackend {
@@ -27,8 +29,28 @@ impl UiLeaseBackend for MockUiLeaseBackend {
         Ok(self.rows.lock().unwrap().clone())
     }
 
+    fn get(&self, lease_id: &str) -> Result<Option<Value>, String> {
+        if *self.fail_reads.lock().unwrap() {
+            return Err("simulated backend read error".into());
+        }
+        Ok(self.rows.lock().unwrap().get(lease_id).cloned())
+    }
+
     fn replace_all(&self, rows: &BTreeMap<String, Value>) -> Result<(), String> {
+        self.replace_all_calls.fetch_add(1, Ordering::Relaxed);
         *self.rows.lock().unwrap() = rows.clone();
+        Ok(())
+    }
+
+    fn transact(&self, mutate: UiLeaseTxnFn<'_>) -> Result<(), String> {
+        self.transact_calls.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self.rows.lock().unwrap();
+        if *self.fail_reads.lock().unwrap() {
+            return Err("simulated backend read error".into());
+        }
+        if let Some(updated) = mutate(guard.clone())? {
+            *guard = updated;
+        }
         Ok(())
     }
 }
@@ -341,6 +363,23 @@ async fn restore_ui_revocation_drops_patch_and_ledger_locks_before_backend_io() 
             *self.rows.lock().unwrap() = rows.clone();
             Ok(())
         }
+
+        fn transact(&self, mutate: UiLeaseTxnFn<'_>) -> Result<(), String> {
+            if self.probe_enabled.load(Ordering::Acquire) {
+                if let Some(pm) = self.manager.lock().unwrap().upgrade() {
+                    self.probe_ran.store(true, Ordering::Release);
+                    self.patch_unlocked
+                        .store(pm.patch.try_write().is_ok(), Ordering::Release);
+                    self.ledger_unlocked
+                        .store(pm.ledger.try_write().is_ok(), Ordering::Release);
+                }
+            }
+            let mut guard = self.rows.lock().unwrap();
+            if let Some(updated) = mutate(guard.clone())? {
+                *guard = updated;
+            }
+            Ok(())
+        }
     }
 
     let root = tempfile::tempdir().unwrap();
@@ -438,7 +477,7 @@ async fn restore_ui_revocation_drops_patch_and_ledger_locks_before_backend_io() 
 
     assert!(
         backend.probe_ran.load(Ordering::Acquire),
-        "unpublished() must invoke backend load_all() via matches_persisted()"
+        "unpublished() / restore_ui_revocation() must invoke backend with locks dropped"
     );
     assert!(
         backend.patch_unlocked.load(Ordering::Acquire),

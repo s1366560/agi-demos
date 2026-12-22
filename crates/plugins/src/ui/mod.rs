@@ -6,7 +6,7 @@ mod leases;
 mod modules;
 use agistack_runtime::{PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, SettingsScope};
 pub use assembly::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
-pub use lease_backend::UiLeaseBackend;
+pub use lease_backend::{UiLeaseBackend, UiLeaseTxnFn};
 pub(crate) use leases::UiLeases;
 pub use leases::{
     ResolvedUiLeaseTarget, UiLeaseError, UiLeaseOwner, UiLeaseReclaimReport, UiLeaseRequest,
