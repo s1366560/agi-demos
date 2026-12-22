@@ -386,7 +386,7 @@ impl GraphStore for PgGraphStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let pattern = format!("%{}%", escape_like_pattern(&query.to_ascii_lowercase()));
+        let pattern = format!("%{}%", escape_like_pattern(&query.to_lowercase()));
         let lim = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows: Vec<(Value,)> = sqlx::query_as(
             "SELECT payload_json

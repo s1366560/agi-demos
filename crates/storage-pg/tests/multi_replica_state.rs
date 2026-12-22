@@ -437,71 +437,38 @@ async fn pg_graph_store_upserts_traverses_searches_and_deletes() {
     let g_other_tenant = replica_b.graph_store("tenant-2");
 
     // Chain e1 -> e2 -> e3 -> e4 plus cycle e2 -> e1 in project p1.
-    g_a.upsert_entity(make_entity(
-        "e1",
-        "Quantum Physics",
-        "Concept",
-        "study of matter",
-        "p1",
-        2_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "e2",
-        "Cooking",
-        "Concept",
-        "quantum leaps in flavor",
-        "p1",
-        3_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "e3",
-        "Chemistry",
-        "Concept",
-        "atoms",
-        "p1",
-        4_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "e4", "Biology", "Concept", "cells", "p1", 5_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "ep-old",
-        "Old Episode",
-        "Episodic",
-        "past event",
-        "p1",
-        1_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "c1",
-        "Science Cluster",
-        "Community",
-        "cluster",
-        "p1",
-        6_000,
-    ))
-    .await
-    .unwrap();
-    g_a.upsert_entity(make_entity(
-        "e1",
-        "Other Proj",
-        "Concept",
-        "p2 node",
-        "p2",
-        2_000,
-    ))
-    .await
-    .unwrap();
+    for entity in [
+        make_entity(
+            "e1",
+            "Quantum Physics",
+            "Concept",
+            "study of matter",
+            "p1",
+            2_000,
+        ),
+        make_entity(
+            "e2",
+            "CAFÉ Cooking",
+            "Concept",
+            "quantum leaps in flavor",
+            "p1",
+            3_000,
+        ),
+        make_entity("e3", "Chemistry", "Concept", "atoms", "p1", 4_000),
+        make_entity("e4", "Biology", "Concept", "cells", "p1", 5_000),
+        make_entity(
+            "ep-old",
+            "Old Episode",
+            "Episodic",
+            "past event",
+            "p1",
+            1_000,
+        ),
+        make_entity("c1", "Science Cluster", "Community", "cluster", "p1", 6_000),
+        make_entity("e1", "Other Proj", "Concept", "p2 node", "p2", 2_000),
+    ] {
+        g_a.upsert_entity(entity).await.unwrap();
+    }
     g_other_tenant
         .upsert_entity(make_entity(
             "e1", "Tenant 2", "Concept", "isolated", "p1", 2_000,
@@ -509,21 +476,15 @@ async fn pg_graph_store_upserts_traverses_searches_and_deletes() {
         .await
         .unwrap();
 
-    g_a.upsert_relationship(make_rel("r1", "e1", "e2", "p1"))
-        .await
-        .unwrap();
-    g_a.upsert_relationship(make_rel("r2", "e2", "e3", "p1"))
-        .await
-        .unwrap();
-    g_a.upsert_relationship(make_rel("r3", "e3", "e4", "p1"))
-        .await
-        .unwrap();
-    g_a.upsert_relationship(make_rel("r4", "e2", "e1", "p1"))
-        .await
-        .unwrap();
-    g_a.upsert_relationship(make_rel("r5", "e1", "ep-old", "p1"))
-        .await
-        .unwrap();
+    for edge in [
+        make_rel("r1", "e1", "e2", "p1"),
+        make_rel("r2", "e2", "e3", "p1"),
+        make_rel("r3", "e3", "e4", "p1"),
+        make_rel("r4", "e2", "e1", "p1"),
+        make_rel("r5", "e1", "ep-old", "p1"),
+    ] {
+        g_a.upsert_relationship(edge).await.unwrap();
+    }
 
     // Neighbors on replica B are outgoing-only and tenant/project scoped.
     let nbrs: Vec<String> = g_b
@@ -556,7 +517,7 @@ async fn pg_graph_store_upserts_traverses_searches_and_deletes() {
     assert_eq!(slice_ents.len(), 6);
     assert_eq!(slice_rels.len(), 5);
 
-    // Case-insensitive search matches name and summary.
+    // Case-insensitive search matches ASCII and Unicode name/summary queries.
     let hits: Vec<String> = g_b
         .search_entities("p1", "QUANTUM", 10)
         .await
@@ -565,6 +526,20 @@ async fn pg_graph_store_upserts_traverses_searches_and_deletes() {
         .map(|e| e.uuid)
         .collect();
     assert_eq!(hits, vec!["e1", "e2"]);
+    for unicode_query in ["CAFÉ", "café"] {
+        let unicode_hits: Vec<String> = g_b
+            .search_entities("p1", unicode_query, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.uuid)
+            .collect();
+        assert_eq!(
+            unicode_hits,
+            vec!["e2"],
+            "query '{unicode_query}' must match"
+        );
+    }
 
     // Stats and export honor scope and tenant isolation.
     let stats_p1 = g_b
@@ -744,6 +719,42 @@ async fn asset_tickets_and_ui_leases_roundtrip_and_revoke() {
     assert_eq!(
         leases_b.load_active(10_000).await.unwrap(),
         vec![lease_row.clone()]
+    );
+
+    // Cross-project isolation: project B using the same lease_id must not hijack project A.
+    let leases_other_proj = replica_b.ui_leases("proj-beta");
+    let other_proj_row = PgUiLeaseRow {
+        lease_id: "ui-lease-1".into(),
+        owner_tenant: "tenant-hash-2".into(),
+        owner_user: "account-hash-2".into(),
+        plugin_id: "agistack.other".into(),
+        payload_json: json!({"plugin_id": "agistack.other", "scope": "beta-1"}),
+        expires_at_ms: 90_000,
+    };
+    leases_other_proj.upsert(&other_proj_row).await.unwrap();
+    assert_eq!(
+        leases_a.get("ui-lease-1", 10_000).await.unwrap(),
+        Some(lease_row.clone())
+    );
+    assert_eq!(
+        leases_other_proj.get("ui-lease-1", 10_000).await.unwrap(),
+        Some(other_proj_row.clone())
+    );
+    let other_proj_replaced = PgUiLeaseRow {
+        payload_json: json!({"plugin_id": "agistack.other", "scope": "beta-2"}),
+        ..other_proj_row
+    };
+    leases_other_proj
+        .replace_all(std::slice::from_ref(&other_proj_replaced))
+        .await
+        .unwrap();
+    assert_eq!(
+        leases_a.get("ui-lease-1", 10_000).await.unwrap(),
+        Some(lease_row.clone())
+    );
+    assert_eq!(
+        leases_other_proj.load_all().await.unwrap(),
+        vec![other_proj_replaced]
     );
 
     // replace_all swaps project snapshot atomically.

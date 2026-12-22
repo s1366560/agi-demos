@@ -297,8 +297,7 @@ impl PgUiLeaseStore {
             "INSERT INTO client_ui_leases
                 (lease_id, project_id, owner_tenant, owner_user, plugin_id, payload_json, expires_at_ms)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (lease_id) DO UPDATE SET
-               project_id = EXCLUDED.project_id,
+             ON CONFLICT (project_id, lease_id) DO UPDATE SET
                owner_tenant = EXCLUDED.owner_tenant,
                owner_user = EXCLUDED.owner_user,
                plugin_id = EXCLUDED.plugin_id,
@@ -415,8 +414,7 @@ impl PgUiLeaseStore {
                 "INSERT INTO client_ui_leases
                     (lease_id, project_id, owner_tenant, owner_user, plugin_id, payload_json, expires_at_ms)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 ON CONFLICT (lease_id) DO UPDATE SET
-                   project_id = EXCLUDED.project_id,
+                 ON CONFLICT (project_id, lease_id) DO UPDATE SET
                    owner_tenant = EXCLUDED.owner_tenant,
                    owner_user = EXCLUDED.owner_user,
                    plugin_id = EXCLUDED.plugin_id,

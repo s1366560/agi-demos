@@ -477,12 +477,14 @@ fn migration_0013_is_idempotent_and_defines_multi_replica_tables_and_api_key_col
         "CREATE INDEX IF NOT EXISTS idx_client_asset_tickets_lease",
         "CREATE INDEX IF NOT EXISTS idx_client_asset_tickets_user_session",
         "CREATE TABLE IF NOT EXISTS client_ui_leases",
-        "lease_id TEXT PRIMARY KEY",
+        "lease_id TEXT NOT NULL",
+        "project_id TEXT NOT NULL",
         "owner_tenant TEXT NOT NULL",
         "owner_user TEXT NOT NULL",
         "plugin_id TEXT NOT NULL",
         "payload_json JSONB NOT NULL",
         "expires_at_ms BIGINT NOT NULL",
+        "PRIMARY KEY (project_id, lease_id)",
         "CREATE INDEX IF NOT EXISTS idx_client_ui_leases_project_expires",
         "CREATE INDEX IF NOT EXISTS idx_client_ui_leases_owner",
     ] {
@@ -491,6 +493,10 @@ fn migration_0013_is_idempotent_and_defines_multi_replica_tables_and_api_key_col
             "migration 0013 missing required clause: {required}"
         );
     }
+    assert!(
+        !MIGRATION_0013_SQL.contains("lease_id TEXT PRIMARY KEY"),
+        "client_ui_leases must use composite PRIMARY KEY (project_id, lease_id)"
+    );
 
     let migrator = sqlx::migrate!("./migrations");
     assert!(
