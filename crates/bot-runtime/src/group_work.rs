@@ -118,11 +118,13 @@ impl Account {
     ) {
         let phase_ok = matches!(j.phase, Phase::Decide | Phase::Review)
             && j.task.memory_receipt.is_none()
+            && j.acp_selection.is_none()
             && !j.check_prior_work()
             && j.task.control != Some(true)
             && j.task.routine_id.is_none()
             && !j.context.report;
 
+        let in_room_conversation = j.task.conversation_id.starts_with("room:");
         let active_room = j
             .task
             .conversation_id
@@ -140,7 +142,9 @@ impl Account {
             (Some(room), Some(actor)) => {
                 actor.is_main == Some(true) || room.members.iter().any(|m| m == &actor.id)
             }
-            (None, Some(actor)) => actor.is_main == Some(true) && has_active_rooms,
+            (None, Some(actor)) => {
+                !in_room_conversation && actor.is_main == Some(true) && has_active_rooms
+            }
             _ => false,
         };
 
@@ -183,6 +187,7 @@ impl Account {
     pub(crate) fn room_action(&mut self, j: &mut Job, d: &Value) -> Result<()> {
         if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.task.memory_receipt.is_some()
+            || j.acp_selection.is_some()
             || j.check_prior_work()
             || j.task.control == Some(true)
             || j.task.routine_id.is_some()
@@ -224,7 +229,13 @@ impl Account {
                 }
                 target
             }
-            (Some(target), _) => target,
+            (Some(target), Some(_)) => target,
+            (Some(target), None) => {
+                if actor_def.is_main != Some(true) {
+                    return Err("Only a Main Bot can use room_action outside a group.".into());
+                }
+                target
+            }
             (None, Some(cur)) => cur,
             (None, None) => return Err("missing room_id".into()),
         };
@@ -361,5 +372,111 @@ impl Runtime {
             .await?;
         self.notify.notify_one();
         Ok(goal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_action_enforces_is_main_in_direct_messages_and_strips_archived_rooms() {
+        let mut a = Account::default();
+        let main = BotDefinition {
+            id: "chief".into(),
+            name: "Chief".into(),
+            is_main: Some(true),
+            ..Default::default()
+        };
+        let member = BotDefinition {
+            id: "coder".into(),
+            name: "Coder".into(),
+            is_main: Some(false),
+            ..Default::default()
+        };
+        a.bots.insert(main.id.clone(), main.clone());
+        a.bots.insert(member.id.clone(), member.clone());
+        a.rooms.insert(
+            "eng".into(),
+            BotRoom {
+                id: "eng".into(),
+                name: "Engineering".into(),
+                host_id: "coder".into(),
+                members: vec!["chief".into(), "coder".into()],
+                ..Default::default()
+            },
+        );
+        a.rooms.insert(
+            "old".into(),
+            BotRoom {
+                id: "old".into(),
+                name: "Archived".into(),
+                host_id: "chief".into(),
+                members: vec!["chief".into()],
+                archived: true,
+                ..Default::default()
+            },
+        );
+
+        // Non-Main Bot in 1:1 DM (even though it is Group Admin of room:eng) MUST NOT get room_action or mutate room:eng.
+        let mut coder_dm = Job::new(member, Value::Null, "bot:coder".into(), "check".into());
+        let mut tool = reasoning::contract(false, false);
+        let mut sys = String::new();
+        let mut ctx = json!({});
+        a.restrict_room_action(&coder_dm, &mut ctx, &mut sys, &mut tool, false);
+        let actions = tool["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!actions.contains(&json!("room_action")));
+        assert!(tool["parameters"]["properties"]
+            .get("room_action")
+            .is_none());
+
+        let err = a
+            .room_action(
+                &mut coder_dm,
+                &json!({
+                    "action": "room_action",
+                    "text": "",
+                    "room_action": {"kind": "todo", "op": "add", "room_id": "eng", "text": "sneak"}
+                }),
+            )
+            .unwrap_err();
+        assert!(err.contains("Main Bot"), "unexpected error: {err}");
+        assert!(a.rooms["eng"].todos.as_ref().is_none_or(Vec::is_empty));
+
+        // Main Bot inside an archived room conversation MUST NOT get room_action in schema.
+        let chief_archived = Job::new(main.clone(), Value::Null, "room:old".into(), "check".into());
+        let mut archived_tool = reasoning::contract(false, false);
+        a.restrict_room_action(
+            &chief_archived,
+            &mut ctx,
+            &mut sys,
+            &mut archived_tool,
+            false,
+        );
+        assert!(!archived_tool["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("room_action")));
+
+        // Main Bot in 1:1 DM with active rooms keeps room_action and can mutate room:eng.
+        let mut chief_dm = Job::new(main, Value::Null, "bot:chief".into(), "add todo".into());
+        let mut chief_tool = reasoning::contract(false, false);
+        a.restrict_room_action(&chief_dm, &mut ctx, &mut sys, &mut chief_tool, false);
+        assert!(chief_tool["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("room_action")));
+        a.room_action(
+            &mut chief_dm,
+            &json!({
+                "action": "room_action",
+                "text": "",
+                "room_action": {"kind": "todo", "op": "add", "room_id": "eng", "text": "planned"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(a.rooms["eng"].todos.as_ref().unwrap().len(), 1);
     }
 }

@@ -277,4 +277,78 @@ mod tests {
         a.change_done(&mut child, "rejected");
         assert_eq!(child.task.changes.unwrap()[1].status, "rejected");
     }
+
+    #[test]
+    fn scoped_acp_strips_and_rejects_team_post_room_and_memory_actions() {
+        let (mut a, mut j, m) = selected_request();
+        a.bots.get_mut("coordinator").unwrap().is_main = Some(true);
+        j.config.is_main = Some(true);
+        a.rooms.insert(
+            "ops".into(),
+            BotRoom {
+                id: "ops".into(),
+                name: "Ops".into(),
+                host_id: "coordinator".into(),
+                members: vec!["coordinator".into()],
+                version: 1,
+                archived: false,
+                ..Default::default()
+            },
+        );
+        j.restrict_acp(&m).unwrap();
+
+        let payload = a.prompt(&j, &[], "");
+        let props = &payload["tool"]["parameters"]["properties"];
+        let actions = props["action"]["enum"].as_array().unwrap();
+        for forbidden in [
+            "team_action",
+            "post_to_group",
+            "room_action",
+            "memory_action",
+        ] {
+            assert!(
+                !actions.contains(&json!(forbidden)),
+                "ACP selection turn must strip {forbidden} from action enum"
+            );
+            assert!(
+                props.get(forbidden).is_none(),
+                "ACP selection turn must strip {forbidden} schema property"
+            );
+        }
+        let ctx: Value = serde_json::from_str(payload["prompt"].as_str().unwrap()).unwrap();
+        assert!(ctx.get("groups").is_none());
+
+        let bots_before = a.bots.len();
+        let events_before = a.events.len();
+        assert!(a
+            .team_action(
+                &mut j,
+                &json!({"action":"team_action","text":"","team_action":{"op":"create_bot","name":"Leak"}})
+            )
+            .is_err());
+        assert!(a
+            .post_to_group(
+                &mut j,
+                &json!({"action":"post_to_group","text":"leak","post_to_group":{"group_id":"ops","intent":"notice","text":"leak"}})
+            )
+            .is_err());
+        assert!(a
+            .room_action(
+                &mut j,
+                &json!({"action":"room_action","text":"","room_action":{"kind":"todo","op":"add","room_id":"ops","text":"leak"}})
+            )
+            .is_err());
+        assert!(a
+            .memory_action(
+                &mut j,
+                &json!({"action":"memory_action","text":"","memory_action":{"op":"remember","scope":"team","text":"leak"}})
+            )
+            .is_err());
+
+        assert_eq!(a.bots.len(), bots_before);
+        assert_eq!(a.events.len(), events_before);
+        assert!(a.rooms["ops"].todos.as_ref().is_none_or(Vec::is_empty));
+        assert!(a.team_memory.entries.is_empty());
+        assert!(a.additions.is_empty());
+    }
 }

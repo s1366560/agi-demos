@@ -66,7 +66,8 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
         | "PROVIDER_FAILURE"
         | "RATE_LIMITED"
         | "OUTPUT_LIMIT"
-        | "MODEL_REFUSAL" => (502, Model, msg),
+        | "MODEL_REFUSAL"
+        | "MODEL_UNAVAILABLE" => (502, Model, msg),
         _ if msg.starts_with("SSRF_DENIED: ") => (403, Model, "SSRF_DENIED"),
         _ if msg.starts_with("WORKSPACE_CONFLICT") => (409, Workspace, "WORKSPACE_CONFLICT"),
         _ if msg.starts_with("stale") || msg.contains("conflict") => {
@@ -496,6 +497,12 @@ mod tests {
             assert_eq!(body["error"], "INVALID_SIDE_ANSWER");
             assert_eq!(body["failure"]["domain"], "model");
         }
+
+        let unavail = failure_response("MODEL_UNAVAILABLE");
+        assert_eq!(unavail.status, 502);
+        let unavail_body: Value = serde_json::from_slice(unavail.body_bytes()).unwrap();
+        assert_eq!(unavail_body["error"], "MODEL_UNAVAILABLE");
+        assert_eq!(unavail_body["failure"]["domain"], "model");
     }
 
     #[test]

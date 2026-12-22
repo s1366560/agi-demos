@@ -121,6 +121,7 @@ impl Account {
     pub(super) fn team_action_role(&self, j: &Job) -> Option<TeamActionRole> {
         if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.task.memory_receipt.is_some()
+            || j.acp_selection.is_some()
             || j.check_prior_work()
             || j.depth != 0
             || j.task.control == Some(true)
@@ -252,6 +253,7 @@ impl Account {
     pub(super) fn team_action(&mut self, j: &mut Job, d: &Value) -> Result<()> {
         if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.task.memory_receipt.is_some()
+            || j.acp_selection.is_some()
             || j.depth != 0
             || j.task.control == Some(true)
             || j.task.routine_id.is_some()

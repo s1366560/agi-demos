@@ -167,7 +167,9 @@ impl Window<'_> {
         let is_room = j.task.conversation_id.starts_with("room:");
         let participants_match = if is_room {
             event.from != "system"
-                && (event.from == "user" || event.to == "user")
+                && (event.from == "user"
+                    || event.to == "user"
+                    || event.room_mode == Some(BotRoomMessageKind::Visible))
                 && j.context.origin.as_deref() != Some(event.message_id.as_str())
         } else {
             event.parent_task_id.is_none()
@@ -394,5 +396,108 @@ mod preview_tests {
         assert!(excerpt.chars().count() <= 768);
         assert_eq!(preview["truncated"], true);
         assert_eq!(original(&e, true)["text"], content);
+    }
+
+    #[test]
+    fn room_history_includes_visible_post_to_group_replies_and_excludes_system_and_calls() {
+        let def = BotDefinition {
+            id: "a".into(),
+            name: "A".into(),
+            ..Default::default()
+        };
+        let mut job = Job::new(def, Value::Null, "room:eng".into(), "next".into());
+        job.history_before = 100;
+        let owner = Owner {
+            tenant: "t".into(),
+            user: "u".into(),
+        };
+        let window = Window {
+            key: &owner,
+            job: &job,
+            cutoff: 0,
+            before: 100,
+        };
+        let make_row = |from: &str,
+                        to: &str,
+                        visible: Option<bool>,
+                        room_mode: Option<BotRoomMessageKind>,
+                        seq: i64| {
+            let env = BotEnvelope {
+                version: VERSION.into(),
+                message_id: format!("m-{seq}"),
+                kind: BotKind::Result,
+                from: from.into(),
+                to: to.into(),
+                conversation_id: "room:eng".into(),
+                request_id: "req".into(),
+                task_id: format!("t-{seq}"),
+                root_task_id: "root".into(),
+                parent_task_id: Some("parent".into()),
+                payload: BotPayload {
+                    text: "checked build".into(),
+                    ..Default::default()
+                },
+                visible,
+                audience: Some(BotAudience::User),
+                room_mode,
+                seq,
+                created_at: 10,
+                ..Default::default()
+            };
+            JournalEntry {
+                category: "event".into(),
+                seq,
+                channel: "room:eng".into(),
+                item: env.task_id.clone(),
+                body: serde_json::to_string(&env).unwrap(),
+            }
+        };
+
+        // Visible post_to_group(request, report_back: true) reply from bot:b to bot:a MUST be kept.
+        let kept = window
+            .event(&make_row(
+                "bot:b",
+                "bot:a",
+                Some(true),
+                Some(BotRoomMessageKind::Visible),
+                10,
+            ))
+            .unwrap();
+        assert!(
+            kept.is_some(),
+            "visible bot-to-bot room reply must be included"
+        );
+
+        // System messages, internal Call events, and hidden [PASS] events MUST stay excluded.
+        assert!(window
+            .event(&make_row(
+                "system",
+                "user",
+                Some(true),
+                Some(BotRoomMessageKind::Visible),
+                11,
+            ))
+            .unwrap()
+            .is_none());
+        assert!(window
+            .event(&make_row(
+                "bot:a",
+                "bot:b",
+                Some(true),
+                Some(BotRoomMessageKind::Call),
+                12,
+            ))
+            .unwrap()
+            .is_none());
+        assert!(window
+            .event(&make_row(
+                "bot:b",
+                "bot:a",
+                Some(false),
+                Some(BotRoomMessageKind::Visible),
+                13,
+            ))
+            .unwrap()
+            .is_none());
     }
 }

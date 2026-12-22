@@ -161,3 +161,22 @@ pub fn contract(observe: bool, direct: bool) -> Value {
         "memory_action": memory_action_schema()
     }}})
 }
+
+/// Exact pre-0.4.0 9-action decision contract used to validate signed `0.2.1..=0.3.5` guests.
+pub fn legacy_contract(observe: bool, direct: bool) -> Value {
+    if observe || direct {
+        return contract(observe, direct);
+    }
+    json!({"name":"bot_decide","description":"Choose a single next action or verify and deliver.",
+    "parameters":{"type":"object","required":["action","text"],"properties":{
+        "action":{"type":"string","enum":["answer","ask","fail","message","delegate","tool","append","status","cancel"]},
+        "text":{"type":"string"},"announce":{"type":"boolean","description":"True shows the requested plan in chat. False hides it."},
+        "verified":{"type":"boolean","description":"Required true for answer"},"verification":{"type":"string","description":"Required nonempty basis for answer"},
+        "report_first":{"type":"string","enum":["zh","en","off"],"description":"For single or parallel delegation: announce the first receipt in the user's language when requested or useful."},
+        "memory":{"type":"string"},"task_id":{"type":"string","description":"Required for append, status and cancel. Copy one exact active_tasks task_id or ask if uncertain."},"tool":{"type":"string","description":"For action=tool, copy the catalog name and supply arguments in the same call."},
+        "arguments":{"type":"object","description":"Required for action=tool. Object matching the selected tool's parameters. Nest every argument here, even if the object is empty."},"assignments":{"type":"array","description":"Required for delegate and message. One entry per allowed target.","minItems":1,"items":{
+            "type":"object","required":["target","objective"],
+            "properties":{"target":{"type":"string"},"objective":{"type":"string"},
+                "required":{"type":"boolean","description":"Defaults to true. False only for an explicitly optional contribution."}}}}
+    }}})
+}

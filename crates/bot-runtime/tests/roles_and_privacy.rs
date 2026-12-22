@@ -100,6 +100,15 @@ impl Ports for ScriptedPorts {
         match topic {
             "workspace.snapshot" => {
                 let candidates = self.checkouts.lock().unwrap().clone();
+                if let Some(binding) = input.get("binding") {
+                    if let Some(found) = candidates
+                        .into_iter()
+                        .find(|c| c["binding"]["workspace_id"] == binding["workspace_id"])
+                    {
+                        return Ok(found);
+                    }
+                    return Err("checkout missing".into());
+                }
                 Ok(json!({"candidates": candidates}))
             }
             "tools.catalog" => {
@@ -171,7 +180,12 @@ pub(crate) async fn wait_task(
     }
 }
 
-pub(crate) fn checkout_candidate(hex_byte: &str, name: &str, path: &str) -> Value {
+pub(crate) fn worktree_candidate(
+    hex_byte: &str,
+    name: &str,
+    path: &str,
+    source_root: &str,
+) -> Value {
     json!({
         "id": hex_byte.repeat(32),
         "name": name,
@@ -180,13 +194,17 @@ pub(crate) fn checkout_candidate(hex_byte: &str, name: &str, path: &str) -> Valu
             "workspace_id": format!("ws-{name}"),
             "revision": 1,
             "folders": [{
-                "source_root": path,
+                "source_root": source_root,
                 "path": path,
                 "branch": "main",
                 "head": "abc1234"
             }]
         }
     })
+}
+
+pub(crate) fn checkout_candidate(hex_byte: &str, name: &str, path: &str) -> Value {
+    worktree_candidate(hex_byte, name, path, path)
 }
 
 #[tokio::test]

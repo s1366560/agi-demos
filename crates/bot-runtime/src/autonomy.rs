@@ -15,7 +15,7 @@ impl Account {
         // revision for in-flight workers and for rollback to custom mode.
         let mut changed = false;
         for b in self.bots.values_mut().filter(|b| b.autonomous.is_none()) {
-            b.autonomous = Some(true);
+            b.autonomous = Some(b.private != Some(true));
             changed = true;
         }
         self.policy_version = self.policy_version.max(VERSION);
@@ -229,5 +229,33 @@ mod tests {
         let mut revoked = config;
         revoked.autonomous = Some(false);
         assert!(!job.permits_tool(&revoked, "list"));
+    }
+
+    #[test]
+    fn upgrade_policy_keeps_private_bot_non_autonomous() {
+        let mut a = Account::default();
+        a.bots.insert(
+            "priv".into(),
+            BotDefinition {
+                id: "priv".into(),
+                name: "Vault".into(),
+                private: Some(true),
+                autonomous: None,
+                ..Default::default()
+            },
+        );
+        a.bots.insert(
+            "pub".into(),
+            BotDefinition {
+                id: "pub".into(),
+                name: "Helper".into(),
+                private: None,
+                autonomous: None,
+                ..Default::default()
+            },
+        );
+        a.upgrade_policy();
+        assert_eq!(a.bots["priv"].autonomous, Some(false));
+        assert_eq!(a.bots["pub"].autonomous, Some(true));
     }
 }

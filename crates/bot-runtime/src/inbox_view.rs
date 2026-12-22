@@ -88,7 +88,15 @@ impl Account {
 
         for job in self.jobs.values() {
             let t = &job.task;
+            if self.bots.get(&t.bot_id).is_none_or(|b| b.archived) {
+                continue;
+            }
             let room_id = t.conversation_id.strip_prefix("room:").map(str::to_owned);
+            if let Some(ref rid) = room_id {
+                if self.rooms.get(rid).is_none_or(|r| r.archived) {
+                    continue;
+                }
+            }
             let actor = self.actor_label(&t.bot_id);
             let ts = t.updated_at.max(t.created_at);
 
@@ -340,5 +348,83 @@ impl Account {
             suggest_count,
             items,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_inbox_skips_failed_and_unknown_jobs_for_archived_or_missing_bots_and_rooms() {
+        let mut a = Account::default();
+        let active_bot = BotDefinition {
+            id: "active".into(),
+            name: "Active".into(),
+            ..Default::default()
+        };
+        let archived_bot = BotDefinition {
+            id: "old".into(),
+            name: "Archived".into(),
+            archived: true,
+            ..Default::default()
+        };
+        a.bots.insert(active_bot.id.clone(), active_bot.clone());
+        a.bots.insert(archived_bot.id.clone(), archived_bot.clone());
+        a.rooms.insert(
+            "live-room".into(),
+            BotRoom {
+                id: "live-room".into(),
+                name: "Live".into(),
+                host_id: "active".into(),
+                members: vec!["active".into()],
+                ..Default::default()
+            },
+        );
+        a.rooms.insert(
+            "dead-room".into(),
+            BotRoom {
+                id: "dead-room".into(),
+                name: "Dead".into(),
+                host_id: "active".into(),
+                members: vec!["active".into()],
+                archived: true,
+                ..Default::default()
+            },
+        );
+
+        let mut push_job = |def: &BotDefinition, conv: &str, state: BotState| {
+            let mut job = Job::new(def.clone(), Value::Null, conv.into(), "work".into());
+            job.task.state = state;
+            job.task.result = "detail".into();
+            let tid = job.task.task_id.clone();
+            a.jobs.insert(tid.clone(), job);
+            tid
+        };
+
+        let keep_failed = push_job(&active_bot, "bot:active", BotState::Failed);
+        let keep_unknown = push_job(&active_bot, "room:live-room", BotState::Unknown);
+        let _drop_archived_bot_failed = push_job(&archived_bot, "bot:old", BotState::Failed);
+        let _drop_archived_bot_unknown = push_job(&archived_bot, "bot:old", BotState::Unknown);
+        let _drop_archived_room_failed = push_job(&active_bot, "room:dead-room", BotState::Failed);
+        let _drop_archived_room_unknown =
+            push_job(&active_bot, "room:dead-room", BotState::Unknown);
+        let _drop_missing_room_failed = push_job(&active_bot, "room:missing", BotState::Failed);
+        let missing_bot = BotDefinition {
+            id: "ghost".into(),
+            name: "Ghost".into(),
+            ..Default::default()
+        };
+        let _drop_missing_bot = push_job(&missing_bot, "bot:ghost", BotState::Failed);
+
+        let inbox = a.project_inbox();
+        let task_ids: Vec<&str> = inbox
+            .items
+            .iter()
+            .filter_map(|i| i.task_id.as_deref())
+            .collect();
+        assert_eq!(inbox.count, 2);
+        assert!(task_ids.contains(&keep_failed.as_str()));
+        assert!(task_ids.contains(&keep_unknown.as_str()));
     }
 }

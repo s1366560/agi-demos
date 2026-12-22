@@ -678,3 +678,108 @@ async fn unresolved_relative_paths_workspace_once_live_private_toggle_and_observ
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn worktree_source_root_and_inflight_autonomous_job_respect_private_workspace_isolation() {
+    let ports = Arc::new(ScriptedPorts::default());
+    for p in [
+        "/repo",
+        "/repo/secret",
+        "/worktrees/wt-secret",
+        "/worktrees/wt-clean",
+        "/clean",
+    ] {
+        ports.set_resolve(p, p);
+    }
+    ports.set_catalog_tools(vec![
+        json!({"name": "read", "binding": "b".repeat(64)}),
+        json!({"name": "list", "binding": "c".repeat(64)}),
+    ]);
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports.clone(),
+    );
+    let c = caller();
+    let priv_def = |name: &str, ws: &str| BotDefinition {
+        name: name.into(),
+        private: Some(true),
+        autonomous: Some(false),
+        workspace: ws.into(),
+        approval_mode: Some(BotApprovalMode::ReadOnly),
+        ..Default::default()
+    };
+    let pub_auto = rt
+        .save_definition(
+            &c,
+            BotDefinition {
+                name: "AutoWorker".into(),
+                autonomous: Some(true),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+
+    // (a) Worktree whose source_root overlaps an active OR archived Private Bot is filtered out.
+    let mut priv_bot = rt
+        .save_definition(&c, priv_def("SecretVault", "/repo/secret"), false)
+        .await
+        .unwrap();
+    ports.set_checkouts(vec![
+        worktree_candidate("aa", "wt-overlap", "/worktrees/wt-secret", "/repo"),
+        worktree_candidate("bb", "wt-clean", "/worktrees/wt-clean", "/clean"),
+    ]);
+    let runner = serve(&rt);
+    for label in ["active-private", "archived-private"] {
+        ports.push_llm(Ok(json!({
+            "arguments": {"action": "answer", "text": label, "verified": true, "verification": "ok"}
+        })));
+        let rec = rt
+            .send(&c, msg(&format!("bot:{}", pub_auto.id), label))
+            .await
+            .unwrap();
+        wait_task(&rt, &c.owner, &rec.task_id, BotState::Completed).await;
+        {
+            let prompts = ports.seen_prompts.lock().unwrap();
+            let ws = prompts.last().unwrap()["workspaces"].as_array().unwrap();
+            assert_eq!(ws.len(), 1, "worktree leaked during {label}: {ws:?}");
+            assert!(ws[0]["label"].as_str().unwrap().contains("wt-clean"));
+        }
+        if label == "active-private" {
+            priv_bot.archived = true;
+            priv_bot = rt.save_definition(&c, priv_bot, false).await.unwrap();
+        }
+    }
+    rt.release_private_archive(&c.owner, &priv_bot.id)
+        .await
+        .unwrap();
+
+    // (b) In-flight public autonomous job bound to /repo fails closed with WORKSPACE_CHANGED
+    // once a Private Bot is subsequently created on /repo/secret.
+    ports.set_checkouts(vec![checkout_candidate("cc", "main-repo", "/repo")]);
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "select_workspace", "workspace_id": "cc".repeat(8), "text": ""}
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "ask", "text": "Which file should I inspect?"}
+    })));
+    let inflight = rt
+        .send(&c, msg(&format!("bot:{}", pub_auto.id), "Inspect repo"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &inflight.task_id, BotState::WaitingInput).await;
+
+    rt.save_definition(&c, priv_def("LatePrivate", "/repo/secret"), false)
+        .await
+        .unwrap();
+    let mut reply = msg(&format!("bot:{}", pub_auto.id), "Inspect README.md");
+    reply.reply_to = Some(inflight.task_id.clone());
+    rt.send(&c, reply).await.unwrap();
+    let failed = wait_task(&rt, &c.owner, &inflight.task_id, BotState::Failed).await;
+    assert_eq!(
+        failed.failure.as_ref().map(|f| f.code.as_str()),
+        Some("WORKSPACE_CHANGED")
+    );
+    runner.abort();
+}

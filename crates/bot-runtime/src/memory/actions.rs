@@ -134,6 +134,7 @@ impl Account {
         if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.depth != 0
             || j.task.memory_receipt.is_some()
+            || j.acp_selection.is_some()
             || j.check_prior_work()
             || j.task.control == Some(true)
             || j.task.routine_id.is_some()
@@ -193,6 +194,7 @@ impl Account {
     pub(super) fn scoped_memories_for(&self, j: &Job) -> (Vec<BotMemory>, Vec<BotMemory>) {
         if !matches!(j.phase, Phase::Decide | Phase::Review)
             || j.task.memory_receipt.is_some()
+            || j.acp_selection.is_some()
             || j.check_prior_work()
             || j.task.control == Some(true)
             || j.task.routine_id.is_some()

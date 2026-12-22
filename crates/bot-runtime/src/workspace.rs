@@ -371,17 +371,68 @@ impl Runtime {
                     .map(|f| f.path.as_str())
                     .or_else(|| candidate.directory())
                     .unwrap_or_default();
-                !protected
-                    .iter()
-                    .any(|ws| privacy::paths_overlap(candidate_path, ws))
+                let source_root = candidate
+                    .folder()
+                    .map(|f| f.source_root.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                !protected.iter().any(|ws| {
+                    !Path::new(ws).is_absolute()
+                        || !Path::new(candidate_path).is_absolute()
+                        || privacy::paths_overlap(candidate_path, ws)
+                        || source_root.is_some_and(|root| {
+                            !Path::new(root).is_absolute() || privacy::paths_overlap(root, ws)
+                        })
+                })
             });
         }
         candidates.sort_by_key(|v| !v.current);
         candidates
     }
 
+    async fn ensure_workspace_not_protected(
+        &self,
+        c: &Caller,
+        j: &Job,
+        paths: &[&str],
+    ) -> Result<()> {
+        if j.is_private() {
+            return Ok(());
+        }
+        let a = self.store.read(&c.owner).await.map_err(|_| CHANGED)?;
+        let protected = self.protected_canonical_workspaces(c, &a).await;
+        if protected.is_empty() {
+            return Ok(());
+        }
+        for raw in paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canon = self
+                .resolve_canonical_workspace(Some(c), trimmed)
+                .await
+                .ok_or(CHANGED)?;
+            if !Path::new(&canon).is_absolute()
+                || protected
+                    .iter()
+                    .any(|ws| !Path::new(ws).is_absolute() || privacy::paths_overlap(&canon, ws))
+            {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn check_workspace(&self, c: &Caller, j: &Job) -> Result<Option<Value>> {
         let Some(scope) = &j.workspace_scope else {
+            if !j.is_private()
+                && !j.stopping()
+                && !matches!(&j.phase, Phase::Bridge(action) if matches!(action.as_str(), "poll" | "deny"))
+                && !j.config.workspace.trim().is_empty()
+            {
+                self.ensure_workspace_not_protected(c, j, &[&j.config.workspace])
+                    .await?;
+            }
             return Ok(None);
         };
         if !j.needs_workspace_check() {
@@ -392,12 +443,19 @@ impl Runtime {
                 && j.task.workspace.as_ref() == Some(&j.config.workspace),
             CHANGED,
         )?;
+        let folder = scope.folder().ok_or(CHANGED)?;
+        let mut bound_paths = vec![folder.path.as_str()];
+        if !folder.source_root.trim().is_empty() {
+            bound_paths.push(folder.source_root.as_str());
+        }
         if let Some(directory) = &scope.managed {
             let fresh = self.managed_workspace(c, directory).await.ok_or(CHANGED)?;
             check(
                 fresh.id == scope.id && fresh.binding == scope.binding,
                 CHANGED,
             )?;
+            self.ensure_workspace_not_protected(c, j, &bound_paths)
+                .await?;
             return Ok(Some(
                 json!({"managed_root":fresh.folder().ok_or(CHANGED)?.path}),
             ));
@@ -411,10 +469,10 @@ impl Runtime {
             )
             .await
             .map_err(|_| CHANGED)?;
-        scope
-            .same_checkout(&reply)
-            .map(|binding| Some(json!(binding)))
-            .ok_or_else(|| CHANGED.into())
+        let binding = scope.same_checkout(&reply).ok_or(CHANGED)?;
+        self.ensure_workspace_not_protected(c, j, &bound_paths)
+            .await?;
+        Ok(Some(json!(binding)))
     }
 }
 

@@ -96,6 +96,41 @@ struct Providers {
     host: ScopedHostApi,
     claims: tokio::sync::Mutex<()>,
 }
+
+fn is_legacy_decision_version(version: &str) -> bool {
+    matches!(
+        version,
+        "0.2.1" | "0.2.2" | "0.2.3" | "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5"
+    )
+}
+
+fn expected_decision_contract(version: &str, observe: bool, direct: bool) -> Value {
+    if is_legacy_decision_version(version) {
+        agistack_bot_contracts::decisions::legacy_contract(observe, direct)
+    } else {
+        agistack_bot_contracts::decisions::contract(observe, direct)
+    }
+}
+
+fn validate_decision_policy(
+    version: &str,
+    observe: bool,
+    direct: bool,
+    system: String,
+    tool: Value,
+) -> Result<(String, Value), String> {
+    let expected = expected_decision_contract(version, observe, direct);
+    if system.trim().is_empty()
+        || system.len() > 4096
+        || tool["name"] != expected["name"]
+        || tool["parameters"] != expected["parameters"]
+        || !tool["description"].is_string()
+    {
+        return Err("invalid Bot decision protocol".into());
+    }
+    Ok((system, tool))
+}
+
 fn caller(p: &PrincipalContext) -> Caller {
     let mut auth = p.clone();
     auth.email.clear();
@@ -208,11 +243,12 @@ impl Ports for Providers {
         direct: bool,
         report: bool,
     ) -> Result<(String, Value), String> {
-        let legacy = agistack_bot_contracts::decisions::contract(observe, direct);
+        let ver = self.host.manifest().version.as_str();
+        let expected = expected_decision_contract(ver, observe, direct);
         if !self.host.has_stream_policy() {
             return Ok((
                 agistack_bot_contracts::decisions::instruction(observe, direct || report).into(),
-                legacy,
+                expected,
             ));
         }
         let reply = self
@@ -228,15 +264,7 @@ impl Ports for Providers {
             serde_json::from_value(reply).map_err(|_| "invalid Bot policy")?;
         // The signed package owns prompts and the decision description. It
         // cannot replace the audited structured call or widen its argument schema.
-        if system.trim().is_empty()
-            || system.len() > 4096
-            || tool["name"] != legacy["name"]
-            || tool["parameters"] != legacy["parameters"]
-            || !tool["description"].is_string()
-        {
-            return Err("invalid Bot decision protocol".into());
-        }
-        Ok((system, tool))
+        validate_decision_policy(ver, observe, direct, system, tool)
     }
 
     async fn delegation_topic(&self, c: &Caller, target: &str) -> Result<String, String> {
@@ -706,5 +734,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn decision_policy_validates_legacy_pre_0_4_and_current_0_4_contracts_strictly() {
+        let legacy = agistack_bot_contracts::decisions::legacy_contract(false, false);
+        let current = agistack_bot_contracts::decisions::contract(false, false);
+        assert_ne!(legacy["parameters"], current["parameters"]);
+        let mut malformed = legacy.clone();
+        malformed["parameters"]["properties"]["action"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("extra_action"));
+
+        for ver in ["0.2.3", "0.3.5"] {
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), legacy.clone()).is_ok()
+            );
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), current.clone()).is_err()
+            );
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), malformed.clone()).is_err()
+            );
+        }
+        assert!(validate_decision_policy("0.4.0", false, false, "p".into(), current).is_ok());
+        assert!(validate_decision_policy("0.4.0", false, false, "p".into(), legacy).is_err());
     }
 }
