@@ -452,4 +452,204 @@ describe('ThreadRows Bot header, @mention pills, and inline live activity + Stop
     fireEvent.click(roomLog.getByRole('button', { name: 'Stop' }));
     await waitFor(() => expect(roomStop).toHaveBeenCalledWith('eng'));
   });
+
+  it('inserts @mention cleanly from + popover on plain text and trailing @ without missing spaces or double @@', async () => {
+    const setDraftHello = vi.fn();
+    const outboxHello = { ...makeOutbox('Hello'), setDraft: setDraftHello } as unknown as Outbox;
+    const dmData: BotSnapshot = {
+      revision: 1,
+      bots: [chief, coder],
+      rooms: [],
+      tasks: [],
+      messages: [{ ...message, from: 'bot:chief', conversation_id: 'bot:chief' }],
+    };
+    const clientHello = makeClient();
+    const { unmount } = render(
+      <Conversation
+        data={dmData}
+        conversation="bot:chief"
+        bot={chief}
+        tasks={[]}
+        messages={dmData.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={clientHello}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={outboxHello}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(clientHello.page).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mention or reply' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Coder' }));
+    expect(setDraftHello).toHaveBeenCalledWith({ text: 'Hello @Coder ' });
+    unmount();
+
+    const setDraftAt = vi.fn();
+    const outboxAt = { ...makeOutbox('Ask @'), setDraft: setDraftAt } as unknown as Outbox;
+    const clientAt = makeClient();
+    const { rerender } = render(
+      <Conversation
+        data={dmData}
+        conversation="bot:chief"
+        bot={chief}
+        tasks={[]}
+        messages={dmData.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={clientAt}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={outboxAt}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(clientAt.page).toHaveBeenCalled());
+
+    // Menu opens for trailing @ when foreground=true, and suppresses when foreground=false
+    expect(screen.getByRole('listbox', { name: 'Mention a member' })).toBeVisible();
+    rerender(
+      <Conversation
+        data={dmData}
+        conversation="bot:chief"
+        bot={chief}
+        tasks={[]}
+        messages={dmData.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={clientAt}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={outboxAt}
+        foreground={false}
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Re-foreground and test + popover deduplicating trailing @
+    rerender(
+      <Conversation
+        data={dmData}
+        conversation="bot:chief"
+        bot={chief}
+        tasks={[]}
+        messages={dmData.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={clientAt}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={outboxAt}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mention or reply' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Coder' }));
+    expect(setDraftAt).toHaveBeenCalledWith({ text: 'Ask @Coder ' });
+  });
+
+  it('catches stopRoom rejections, reports localized error, and re-enables Stop without unhandled rejection', async () => {
+    const setError = vi.fn();
+    const stopRoom = vi.fn(async () => {
+      throw Object.assign(new Error('server error'), { status: 500 });
+    });
+    const roomClient = makeClient({ stopRoom, setError });
+    const roomData: BotSnapshot = {
+      revision: 3,
+      bots: [chief, coder],
+      rooms: [activeRoom],
+      tasks: [
+        task({
+          task_id: 'room-fail-stop',
+          root_task_id: 'room-fail-stop',
+          conversation_id: 'room:eng',
+          bot_id: 'chief',
+          target: 'bot:chief',
+          state: 'running',
+          activity: 'model',
+          revision: 2,
+        }),
+      ],
+      messages: [{ ...message, from: 'bot:chief', conversation_id: 'room:eng' }],
+    };
+
+    render(
+      <Conversation
+        data={roomData}
+        conversation="room:eng"
+        bot={chief}
+        room={activeRoom}
+        tasks={roomData.tasks}
+        messages={roomData.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={roomClient}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={makeOutbox()}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+
+    const stopBtn = within(screen.getByRole('log')).getByRole('button', { name: 'Stop' });
+    fireEvent.click(stopBtn);
+
+    await waitFor(() => expect(stopRoom).toHaveBeenCalledWith('eng'));
+    await waitFor(() => expect(stopBtn).toBeEnabled());
+    expect(setError).toHaveBeenNthCalledWith(1, '');
+    expect(setError).toHaveBeenNthCalledWith(2, expect.stringContaining('Operation failed'));
+  });
 });

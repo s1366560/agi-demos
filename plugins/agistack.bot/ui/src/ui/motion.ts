@@ -15,6 +15,7 @@ export const MOTION_DURATION_MS = {
 
 export const ESCAPE_PRIORITY = {
   ISLAND: 10,
+  COMPOSER_MENU: 15,
   DIALOG: 20,
   MENU: 30,
   SELECT_MENU: 35,
@@ -81,6 +82,7 @@ export function usePrefersReducedMotion(): boolean {
 interface EscapeEntry {
   priority: number;
   handler: { current: () => void };
+  shouldHandle: { current: (() => boolean) | undefined };
 }
 
 const escapeStack: EscapeEntry[] = [];
@@ -89,6 +91,7 @@ let escapeListening = false;
 function topEscapeEntry(): EscapeEntry | null {
   let top: EscapeEntry | null = null;
   for (const entry of escapeStack) {
+    if (entry.shouldHandle.current && !entry.shouldHandle.current()) continue;
     if (top === null || entry.priority >= top.priority) top = entry;
   }
   return top;
@@ -119,13 +122,20 @@ function releaseEscapeListenerIfEmpty() {
  * Registers an IME-safe Escape handler in the shared priority stack.
  * Only the top-most (highest priority, newest) active layer closes per Escape press.
  */
-export function useEscapeLayer(onClose: () => void, active: boolean, priority: number) {
+export function useEscapeLayer(
+  onClose: () => void,
+  active: boolean,
+  priority: number,
+  shouldHandle?: () => boolean,
+) {
   const handler = useRef(onClose);
   handler.current = onClose;
+  const guard = useRef(shouldHandle);
+  guard.current = shouldHandle;
 
   useEffect(() => {
     if (!active) return undefined;
-    const entry: EscapeEntry = { priority, handler };
+    const entry: EscapeEntry = { priority, handler, shouldHandle: guard };
     escapeStack.push(entry);
     ensureEscapeListener();
     return () => {
@@ -139,7 +149,7 @@ export function useEscapeLayer(onClose: () => void, active: boolean, priority: n
 export function useOutsidePointerDown(
   ref: RefObject<HTMLElement | null>,
   active: boolean,
-  onOutside: () => void,
+  onOutside: (event: PointerEvent) => void,
   ignoreSelector?: string,
 ) {
   const handler = useRef(onOutside);
@@ -151,7 +161,7 @@ export function useOutsidePointerDown(
       const target = event.target as Element | null;
       if (!target || ref.current?.contains(target)) return;
       if (ignoreSelector && target.closest?.(ignoreSelector)) return;
-      handler.current();
+      handler.current(event);
     };
     document.addEventListener('pointerdown', onDown, true);
     return () => document.removeEventListener('pointerdown', onDown, true);

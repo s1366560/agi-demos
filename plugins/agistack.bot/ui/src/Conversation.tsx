@@ -6,8 +6,8 @@ import {
 import { AcpSelection, sharingTargets } from './AcpSelection';
 import { ActionCard } from './ActionCard';
 import { legacyCheckpointNotice } from './budget';
-import { inChat, isActive, type BotClient } from './client';
-import { applyMentionInsert, ComposerMenus, type SlashCommandId } from './ComposerMenus';
+import { errorText, inChat, isActive, type BotClient } from './client';
+import { ComposerMenus, insertMentionAtSelection, type SlashCommandId } from './ComposerMenus';
 import { Exchange, type ExchangeTarget } from './Exchange';
 import { useBotI18n } from './i18n';
 import { PrivateMemory } from './PrivateMemory';
@@ -183,8 +183,10 @@ export function Conversation({
 
   function mention(botName: string) {
     const area = input.current;
-    const pos = area?.selectionStart ?? draft.text.length;
-    const { nextText, nextCaret } = applyMentionInsert(draft.text, pos, pos, botName);
+    const useTrackedCaret = area && area.selectionStart === 0 && area.selectionEnd === 0 && caret > 0;
+    const start = area ? (useTrackedCaret ? caret : area.selectionStart) : draft.text.length;
+    const end = area ? (useTrackedCaret ? caret : area.selectionEnd) : draft.text.length;
+    const { nextText, nextCaret } = insertMentionAtSelection(draft.text, start, end, botName);
     setDraft({ text: nextText });
     setCaret(nextCaret);
     setMenu(false);
@@ -239,6 +241,7 @@ export function Conversation({
     setStopping(true);
     try {
       if (room) {
+        client.setError('');
         await client.stopRoom(room.id);
       } else {
         const runningIds = new Set(runningTasks.map(t => t.task_id));
@@ -250,6 +253,8 @@ export function Conversation({
           ),
         );
       }
+    } catch (e) {
+      client.setError(errorText(e, client.getLocale()));
     } finally {
       setStopping(false);
     }
@@ -338,7 +343,7 @@ export function Conversation({
         bot={bot}
         bots={data.bots}
         mentionTargets={mentionTargets}
-        suppressed={menu}
+        suppressed={menu || !active || sharing}
         onChangeText={(nextText, nextCaret) => {
           setDraft({ text: nextText });
           setCaret(nextCaret);

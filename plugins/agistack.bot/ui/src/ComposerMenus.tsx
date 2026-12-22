@@ -13,7 +13,12 @@ import { CalendarClock, MessageSquareDashed, Split, Target, Users } from 'lucide
 
 import { useBotI18n } from './i18n';
 import { BotAvatar } from './ui/Avatar';
-import { ESCAPE_PRIORITY, isImeComposing, useEscapeLayer } from './ui/motion';
+import {
+  ESCAPE_PRIORITY,
+  isImeComposing,
+  useEscapeLayer,
+  useOutsidePointerDown,
+} from './ui/motion';
 import './ui/DeepView.css';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
@@ -35,6 +40,14 @@ export interface MentionInsertResult {
 
 const SLASH_TRIGGER_RE = /^\/([^\s]*)$/;
 const MENTION_TRIGGER_RE = /(?:^|[\s，。!?！？、,(（[【])@([^\s@，。!?！？、,:：.)）\]】]*)$/;
+const MENTION_PREFIX_DELIM_RE = /[\s，。!?！？、,]$/;
+
+function hasActiveModalDialog(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    Boolean(document.querySelector('[aria-modal="true"],dialog[open]'))
+  );
+}
 
 export function detectComposerTrigger(
   text: string,
@@ -70,6 +83,30 @@ export function applyMentionInsert(
   const inserted = `@${token} `;
   const nextText = text.slice(0, safeStart) + inserted + text.slice(safeEnd);
   return { nextText, nextCaret: safeStart + inserted.length };
+}
+
+export function insertMentionAtSelection(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+  token: string,
+): MentionInsertResult {
+  const safeStart = Math.max(0, Math.min(selectionStart, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(selectionEnd, text.length));
+  if (safeStart === safeEnd) {
+    const trigger = detectComposerTrigger(text, safeStart);
+    if (trigger?.kind === 'mention') {
+      return applyMentionInsert(text, trigger.start, trigger.end, token);
+    }
+  }
+  const before = text.slice(0, safeStart);
+  const after = text.slice(safeEnd);
+  const needsSpace = safeStart > 0 && !MENTION_PREFIX_DELIM_RE.test(before);
+  const inserted = `${needsSpace ? ' ' : ''}@${token} `;
+  return {
+    nextText: before + inserted + after,
+    nextCaret: safeStart + inserted.length,
+  };
 }
 
 type MentionEntry =
@@ -124,6 +161,7 @@ export function ComposerMenus({
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const pendingCaret = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const trigger = useMemo(() => (suppressed ? null : detectComposerTrigger(text, caret)), [text, caret, suppressed]);
   const triggerKey = trigger ? `${trigger.kind}:${trigger.start}:${trigger.query}` : null;
@@ -257,10 +295,16 @@ export function ComposerMenus({
     [trigger, text, onChangeText, onSlashCommand, inputRef],
   );
 
-  useEscapeLayer(dismiss, isOpen, ESCAPE_PRIORITY.MENU);
+  useOutsidePointerDown(menuRef, isOpen, (event) => {
+    const target = event.target as Node | null;
+    if (target && inputRef.current?.contains(target)) return;
+    dismiss();
+  });
+
+  useEscapeLayer(dismiss, isOpen, ESCAPE_PRIORITY.COMPOSER_MENU, () => !hasActiveModalDialog());
 
   keyHandlerRef.current = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!isOpen) return false;
+    if (!isOpen || hasActiveModalDialog()) return false;
     const liveStart = event.currentTarget.selectionStart;
     const liveEnd = event.currentTarget.selectionEnd;
     if (liveStart !== liveEnd || !detectComposerTrigger(text, liveStart)) {
@@ -305,11 +349,12 @@ export function ComposerMenus({
 
   return (
     <div
+      ref={menuRef}
       className="bt-composer-menu"
       role="listbox"
       aria-label={menuLabel}
       onKeyDown={(e) => {
-        if (isImeComposing(e)) return;
+        if (isImeComposing(e) || hasActiveModalDialog()) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();

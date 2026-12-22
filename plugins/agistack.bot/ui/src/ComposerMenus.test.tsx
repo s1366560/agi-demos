@@ -8,8 +8,10 @@ import {
   applyMentionInsert,
   ComposerMenus,
   detectComposerTrigger,
+  insertMentionAtSelection,
   type SlashCommandId,
 } from './ComposerMenus';
+import { Dialog } from './ui/Controls';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
@@ -41,6 +43,7 @@ interface HarnessProps {
   bot?: BotDefinition;
   bots?: BotDefinition[];
   mentionTargets?: BotDefinition[];
+  suppressed?: boolean;
   onSlash?: (cmd: SlashCommandId) => void;
   onParentEscape?: () => void;
   onSend?: (text: string) => void;
@@ -53,6 +56,7 @@ function ComposerHarness({
   bot = chief,
   bots = [chief, coder, reviewer],
   mentionTargets = [coder, reviewer],
+  suppressed = false,
   onSlash = vi.fn(),
   onParentEscape = vi.fn(),
   onSend = vi.fn(),
@@ -76,6 +80,7 @@ function ComposerHarness({
         bot={bot}
         bots={bots}
         mentionTargets={mentionTargets}
+        suppressed={suppressed}
         onChangeText={(nextText, nextCaret) => {
           setText(nextText);
           setCaret(nextCaret);
@@ -296,5 +301,119 @@ describe('ComposerMenus interaction, IME safety, and Escape layering', () => {
 
     expect(textarea.value).toBe('Short titles. @Reviewer');
     expect(onSend).toHaveBeenCalledWith('Short titles. @Reviewer');
+  });
+
+  it('dismisses on outside pointerdown while ignoring clicks inside the textarea, and hides when suppressed', () => {
+    const { rerender } = render(
+      <div>
+        <button type="button">Outside area</button>
+        <ComposerHarness
+          room={roomWithAdmin}
+          bots={[chief, coder]}
+          mentionTargets={[chief, coder]}
+        />
+      </div>,
+    );
+    const textarea = screen.getByLabelText('Composer') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+    textarea.setSelectionRange(1, 1);
+    fireEvent.select(textarea);
+
+    expect(screen.getByRole('listbox', { name: 'Mention a member' })).toBeVisible();
+
+    // Clicking inside textarea keeps the menu open
+    fireEvent.pointerDown(textarea);
+    expect(screen.getByRole('listbox', { name: 'Mention a member' })).toBeVisible();
+
+    // Clicking outside dismisses the menu
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside area' }));
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Typing again reopens, then suppressed=true hides it cleanly
+    fireEvent.change(textarea, { target: { value: '@c', selectionStart: 2 } });
+    textarea.setSelectionRange(2, 2);
+    fireEvent.select(textarea);
+    expect(screen.getByRole('listbox', { name: 'Mention a member' })).toBeVisible();
+
+    rerender(
+      <div>
+        <button type="button">Outside area</button>
+        <ComposerHarness
+          room={roomWithAdmin}
+          bots={[chief, coder]}
+          mentionTargets={[chief, coder]}
+          suppressed
+        />
+      </div>,
+    );
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('lets an open Dialog receive Escape ahead of a mounted ComposerMenus', () => {
+    const onDialogClose = vi.fn();
+    function DialogAndComposer() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <ComposerHarness
+            room={roomWithAdmin}
+            bots={[chief, coder]}
+            mentionTargets={[chief, coder]}
+          />
+          <Dialog
+            open={open}
+            title="Nested dialog"
+            onClose={() => {
+              onDialogClose();
+              setOpen(false);
+            }}
+          >
+            <p>Modal content</p>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<DialogAndComposer />);
+    const textarea = screen.getByLabelText('Composer') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+    textarea.setSelectionRange(1, 1);
+    fireEvent.select(textarea);
+    expect(screen.getByRole('listbox', { name: 'Mention a member' })).toBeVisible();
+
+    // Open Dialog without dismissing ComposerMenus first (simulating shortcut/external modal)
+    fireEvent.click(screen.getByRole('button', { name: 'Open dialog' }));
+    expect(screen.getByRole('dialog', { name: 'Nested dialog' })).toBeVisible();
+
+    // Pressing Escape closes the foreground Dialog, NOT stolen by ComposerMenus
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('inserts @mentions cleanly via insertMentionAtSelection without concatenating words or duplicating @', () => {
+    expect(insertMentionAtSelection('Hello', 5, 5, 'Coder')).toEqual({
+      nextText: 'Hello @Coder ',
+      nextCaret: 13,
+    });
+    expect(insertMentionAtSelection('Ask @', 5, 5, 'Coder')).toEqual({
+      nextText: 'Ask @Coder ',
+      nextCaret: 11,
+    });
+    expect(insertMentionAtSelection('Ask @co about PR', 7, 7, 'Coder')).toEqual({
+      nextText: 'Ask @Coder  about PR',
+      nextCaret: 11,
+    });
+    expect(insertMentionAtSelection('你好，', 3, 3, 'Coder')).toEqual({
+      nextText: '你好，@Coder ',
+      nextCaret: 10,
+    });
+    expect(insertMentionAtSelection('Hello world', 6, 11, 'Coder')).toEqual({
+      nextText: 'Hello @Coder ',
+      nextCaret: 13,
+    });
   });
 });
