@@ -8,8 +8,8 @@ use k8s_openapi::api::apps::v1::{
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar, ExecAction,
     HTTPGetAction, Lifecycle, LifecycleHandler, PersistentVolumeClaimVolumeSource,
-    PodSecurityContext, PodSpec, PodTemplateSpec, Probe, SecretEnvSource, SecurityContext,
-    TCPSocketAction, Volume, VolumeMount,
+    PodSecurityContext, PodSpec, PodTemplateSpec, Probe, SecretEnvSource, SecurityContext, Volume,
+    VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -480,6 +480,7 @@ fn build_dind_sidecar(cluster: &AgiStackCluster) -> Container {
         image_pull_policy: cluster.spec.image.pull_policy.clone(),
         restart_policy: Some("Always".to_string()),
         args: Some(vec![
+            "dockerd".to_string(),
             "--host=tcp://127.0.0.1:2375".to_string(),
             "--host=unix:///var/run/docker.sock".to_string(),
         ]),
@@ -493,12 +494,16 @@ fn build_dind_sidecar(cluster: &AgiStackCluster) -> Container {
             ..Default::default()
         }),
         startup_probe: Some(Probe {
-            tcp_socket: Some(TCPSocketAction {
-                host: Some("127.0.0.1".to_string()),
-                port: IntOrString::Int(2375),
+            exec: Some(ExecAction {
+                command: Some(vec![
+                    "docker".to_string(),
+                    "-H".to_string(),
+                    "tcp://127.0.0.1:2375".to_string(),
+                    "info".to_string(),
+                ]),
             }),
             period_seconds: Some(2),
-            timeout_seconds: Some(2),
+            timeout_seconds: Some(3),
             failure_threshold: Some(30),
             ..Default::default()
         }),

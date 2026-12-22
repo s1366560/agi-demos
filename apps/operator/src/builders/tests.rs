@@ -569,11 +569,12 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
         dind.args.as_deref(),
         Some(
             &[
+                "dockerd".to_string(),
                 "--host=tcp://127.0.0.1:2375".to_string(),
                 "--host=unix:///var/run/docker.sock".to_string(),
             ][..]
         ),
-        "unauthenticated DinD daemon must bind strictly to loopback 127.0.0.1:2375"
+        "DinD args must start with `dockerd` and bind strictly to loopback 127.0.0.1:2375"
     );
     let dind_sc = dind
         .security_context
@@ -587,14 +588,25 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
     let dind_probe = dind
         .startup_probe
         .as_ref()
-        .expect("dind TCP startupProbe to gate agistack-host boot");
-    let dind_tcp = dind_probe
-        .tcp_socket
-        .as_ref()
-        .expect("dind startupProbe tcpSocket");
-    assert_eq!(dind_tcp.host.as_deref(), Some("127.0.0.1"));
-    assert_eq!(dind_tcp.port, IntOrString::Int(2375));
+        .expect("dind exec startupProbe to gate agistack-host boot");
+    assert!(
+        dind_probe.tcp_socket.is_none(),
+        "dind startupProbe must use in-container exec rather than kubelet tcpSocket to 127.0.0.1"
+    );
+    let dind_exec_cmd = dind_probe.exec.as_ref().and_then(|e| e.command.as_deref());
+    assert_eq!(
+        dind_exec_cmd,
+        Some(
+            &[
+                "docker".to_string(),
+                "-H".to_string(),
+                "tcp://127.0.0.1:2375".to_string(),
+                "info".to_string(),
+            ][..]
+        )
+    );
     assert_eq!(dind_probe.period_seconds, Some(2));
+    assert_eq!(dind_probe.timeout_seconds, Some(3));
     assert_eq!(dind_probe.failure_threshold, Some(30));
 
     // Case B: seedVolumeClaimName + CubeSandbox (read-only PVC, no initContainers).
