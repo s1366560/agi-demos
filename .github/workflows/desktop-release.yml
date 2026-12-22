@@ -1,0 +1,739 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Optional SemVer version (e.g. 0.2.0 or 0.2.0-beta.1); defaults to apps/desktop/package.json
+        required: false
+        type: string
+        default: ""
+      channel:
+        description: Release channel (auto infers beta for prerelease SemVer, otherwise stable)
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - stable
+          - beta
+      dry_run:
+        description: Validate, build, sign, and verify without publishing to GitHub Releases
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref_name }}-${{ inputs.dry_run || 'release' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    name: Preflight & Release Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.gates.outputs.version }}
+      channel: ${{ steps.gates.outputs.channel }}
+      dry_run: ${{ steps.gates.outputs.dry_run }}
+      os_signed: ${{ steps.gates.outputs.os_signed }}
+      release_repo: ${{ steps.gates.outputs.release_repo }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Check architectural constraints
+        run: make check-arch
+
+      - name: Install JS workspace dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
+
+      - name: Test Electron desktop shell and release scripts
+        run: make test-desktop
+
+      - name: Evaluate release gates
+        id: gates
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.release_version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || 's1366560/agi-demos-releases' }}
+          REQUIRE_OS_SIGNING: ${{ vars.DESKTOP_REQUIRE_OS_SIGNING == 'true' }}
+          DESKTOP_UPDATE_SIGNING_KEY_B64: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_B64 }}
+          APPLE_CERT_B64: ${{ secrets.APPLE_CERT_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY_B64 }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_CERT_B64: ${{ secrets.WIN_CSC_CERT_B64 }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          DESKTOP_RELEASE_REPO_TOKEN: ${{ secrets.DESKTOP_RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            DRY_RUN="false"
+            TAG_OR_VERSION="$REF_NAME"
+            CHANNEL="auto"
+          else
+            DRY_RUN="${INPUT_DRY_RUN:-true}"
+            CHANNEL="${INPUT_CHANNEL:-auto}"
+            if [[ -n "${INPUT_VERSION:-}" ]]; then
+              TAG_OR_VERSION="$INPUT_VERSION"
+            else
+              TAG_OR_VERSION="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("apps/desktop/package.json", "utf8")).version)')"
+            fi
+          fi
+
+          # Compute presence booleans only; never echo or log secret values.
+          # Fail closed if only a partial Apple or Windows signing secret set is configured.
+          APPLE_API_NOTARIZE="false"
+          if [[ ( -n "${APPLE_API_KEY_B64:-}" || -n "${APPLE_API_KEY:-}" ) && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+            APPLE_API_NOTARIZE="true"
+          fi
+          APPLE_ID_NOTARIZE="false"
+          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            APPLE_ID_NOTARIZE="true"
+          fi
+          HAS_APPLE_SIGNING="false"
+          if [[ -n "${APPLE_CERT_B64:-}" || -n "${APPLE_CERT_PASSWORD:-}" ]]; then
+            if [[ -z "${APPLE_CERT_B64:-}" || -z "${APPLE_CERT_PASSWORD:-}" ]]; then
+              echo "ERROR: Partial Apple signing secrets: both APPLE_CERT_B64 and APPLE_CERT_PASSWORD are required." >&2
+              exit 1
+            fi
+            if [[ "$APPLE_API_NOTARIZE" != "true" && "$APPLE_ID_NOTARIZE" != "true" ]]; then
+              echo "ERROR: Apple signing is configured without notarization credentials." >&2
+              exit 1
+            fi
+            HAS_APPLE_SIGNING="true"
+          fi
+
+          HAS_WINDOWS_SIGNING="false"
+          if [[ -n "${WIN_CSC_CERT_B64:-}" || -n "${WIN_CSC_KEY_PASSWORD:-}" ]]; then
+            if [[ -z "${WIN_CSC_CERT_B64:-}" || -z "${WIN_CSC_KEY_PASSWORD:-}" ]]; then
+              echo "ERROR: Partial Windows signing secrets: both WIN_CSC_CERT_B64 and WIN_CSC_KEY_PASSWORD are required." >&2
+              exit 1
+            fi
+            HAS_WINDOWS_SIGNING="true"
+          fi
+
+          HAS_RELEASE_TOKEN="false"
+          if [[ -n "${DESKTOP_RELEASE_REPO_TOKEN:-}" ]]; then
+            HAS_RELEASE_TOKEN="true"
+          fi
+
+          GATE_JSON="$(node scripts/desktop-update-manifest.mjs check-release-gates \
+            --tag "$TAG_OR_VERSION" \
+            --package-json apps/desktop/package.json \
+            --trusted-keys apps/desktop/update-trusted-keys.json \
+            --release-repo "$RELEASE_REPO" \
+            --channel "$CHANNEL" \
+            --dry-run "$DRY_RUN" \
+            --has-apple-signing "$HAS_APPLE_SIGNING" \
+            --has-windows-signing "$HAS_WINDOWS_SIGNING" \
+            --require-os-signing "$REQUIRE_OS_SIGNING" \
+            --has-release-token "$HAS_RELEASE_TOKEN")"
+
+          echo "$GATE_JSON"
+          VERSION="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$GATE_JSON")"
+          RESOLVED_CHANNEL="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).channel)' "$GATE_JSON")"
+          OS_SIGNED="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).osSigned))' "$GATE_JSON")"
+
+          {
+            echo "version=$VERSION"
+            echo "channel=$RESOLVED_CHANNEL"
+            echo "dry_run=$DRY_RUN"
+            echo "os_signed=$OS_SIGNED"
+            echo "release_repo=$RELEASE_REPO"
+          } >> "$GITHUB_OUTPUT"
+
+  build-web:
+    name: Build Web SPA Bundle
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install JS workspace dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck web and desktop
+        run: pnpm -r typecheck
+
+      - name: Build web SPA and enforce <500 KB gzipped JS budget
+        run: make ci-web-bundle
+
+      - name: Upload built Web SPA bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: Package Desktop (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: [preflight, build-web]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            builder_os: linux
+            arch: x64
+            channel: latest
+            resources_dir: apps/desktop/release/linux-unpacked/resources
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux
+            builder_os: linux
+            arch: arm64
+            channel: latest
+            resources_dir: apps/desktop/release/linux-arm64-unpacked/resources
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: darwin
+            builder_os: mac
+            arch: x64
+            channel: latest
+            resources_dir: apps/desktop/release/mac/AGI Stack.app/Contents/Resources
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: darwin
+            builder_os: mac
+            arch: arm64
+            channel: latest
+            resources_dir: apps/desktop/release/mac-arm64/AGI Stack.app/Contents/Resources
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            platform: win32
+            builder_os: win
+            arch: x64
+            channel: latest
+            resources_dir: apps/desktop/release/win-unpacked/resources
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            platform: win32
+            builder_os: win
+            arch: arm64
+            channel: latest-arm64
+            resources_dir: apps/desktop/release/win-arm64-unpacked/resources
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-host-${{ matrix.target }}
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Compile agistack-host for Linux inside Ubuntu 22.04 (GLIBC <= 2.35)
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$CARGO_DIR/registry" "$CARGO_DIR/git" target
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CARGO_DIR/registry:/opt/cargo/registry" \
+            -v "$CARGO_DIR/git:/opt/cargo/git" \
+            -w /workspace \
+            -e CARGO_HOME=/opt/cargo \
+            -e RUSTUP_HOME=/opt/rustup \
+            -e RUSTUP_TOOLCHAIN=1.100.1 \
+            -e TARGET="$TARGET" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e CARGO_TERM_COLOR=always \
+            ubuntu:22.04 \
+            bash -euo pipefail -c '
+              trap "chown -R \"$HOST_UID:$HOST_GID\" /workspace/target /opt/cargo/registry /opt/cargo/git 2>/dev/null || true" EXIT
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
+              export PATH="/opt/cargo/bin:$PATH"
+              rustup target add --toolchain 1.100.1 "$TARGET"
+              cargo build --locked --release -p agistack-host --target "$TARGET"
+            '
+          node scripts/desktop-stage-resources.mjs check-glibc \
+            --binary "target/$TARGET/release/agistack-host" \
+            --max 2.35
+
+      - name: Compile agistack-host for macOS (deployment target 14.0)
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p agistack-host --target "$TARGET"
+
+      - name: Compile agistack-host for Windows (reproducible link)
+        if: matrix.platform == 'win32'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUSTFLAGS: "-C link-arg=/Brepro"
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p agistack-host --target "$TARGET"
+
+      - name: Download built Web SPA bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-web-dist
+          path: apps/web/dist
+
+      - name: Install JS workspace dependencies (including Electron)
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage desktop resources and builder override
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          WIN_PUBLISHER_NAME: ${{ vars.DESKTOP_WINDOWS_PUBLISHER_NAME || '' }}
+        run: |
+          set -euo pipefail
+          EXE_EXT=""
+          if [[ "$PLATFORM" == "win32" ]]; then
+            EXE_EXT=".exe"
+          fi
+          stage_args=(
+            stage
+            --desktop-dir apps/desktop
+            --host-bin "target/$TARGET/release/agistack-host$EXE_EXT"
+            --web-dist apps/web/dist
+            --release-repo "$RELEASE_REPO"
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --os-signed "$OS_SIGNED"
+          )
+          if [[ "$PLATFORM" == "win32" && "$OS_SIGNED" == "true" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
+            stage_args+=(--win-publisher "$WIN_PUBLISHER_NAME")
+          fi
+          node scripts/desktop-stage-resources.mjs "${stage_args[@]}"
+
+          # On Linux, scoped package name "@agistack/desktop" sanitizes to "@agistackdesktop",
+          # which appimage-tools-runtime-20251108 rejects ("@" in executableName). Additionally,
+          # builder-util maps ${arch} to "x86_64" for Linux x64 AppImage; pin literal "x64" so
+          # the produced AppImage and latest-linux.yml match AGI-Stack-<ver>-linux-x64.AppImage.
+          if [[ "$PLATFORM" == "linux" ]]; then
+            node -e '
+              const fs = require("node:fs");
+              const p = "apps/desktop/staged/builder-override.json";
+              const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+              cfg.linux = { ...(cfg.linux || {}), executableName: "agi-stack" };
+              if (process.env.ARCH === "x64") {
+                cfg.linux.artifactName = "AGI-Stack-${version}-linux-x64.${ext}";
+              }
+              fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+            '
+          fi
+
+      - name: Build and package Electron desktop app
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BUILDER_OS: ${{ matrix.builder_os }}
+          ARCH: ${{ matrix.arch }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          APPLE_CERT_B64: ${{ secrets.APPLE_CERT_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY_B64 }}
+          APPLE_API_KEY_RAW: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_CERT_B64: ${{ secrets.WIN_CSC_CERT_B64 }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK APPLE_API_KEY
+
+          write_b64_secret() {
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const out = path.join(process.env.RUNNER_TEMP, process.argv[2]);
+              const raw = (process.env[process.argv[1]] || "").replace(/\s+/g, "");
+              fs.writeFileSync(out, Buffer.from(raw, "base64"), { mode: 0o600 });
+              if (process.platform !== "win32") fs.chmodSync(out, 0o600);
+            ' "$1" "$2"
+          }
+
+          if [[ "$OS_SIGNED" != "true" || "$PLATFORM" == "linux" ]]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            unset APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_KEY_PASSWORD
+          elif [[ "$PLATFORM" == "darwin" ]]; then
+            unset WIN_CSC_KEY_PASSWORD
+            write_b64_secret APPLE_CERT_B64 apple-cert.p12
+            export CSC_LINK="$RUNNER_TEMP/apple-cert.p12"
+            export CSC_KEY_PASSWORD="$APPLE_CERT_PASSWORD"
+            if [[ -n "${APPLE_API_KEY_B64:-}" ]]; then
+              write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
+              export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+            elif [[ -n "${APPLE_API_KEY_RAW:-}" ]]; then
+              if [[ "$APPLE_API_KEY_RAW" == *"-----BEGIN"* ]]; then
+                node -e '
+                  const fs = require("node:fs");
+                  const path = require("node:path");
+                  const out = path.join(process.env.RUNNER_TEMP, "AuthKey.p8");
+                  fs.writeFileSync(out, process.env.APPLE_API_KEY_RAW, { encoding: "utf8", mode: 0o600 });
+                  fs.chmodSync(out, 0o600);
+                '
+                export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+              else
+                export APPLE_API_KEY="$APPLE_API_KEY_RAW"
+              fi
+            fi
+          elif [[ "$PLATFORM" == "win32" ]]; then
+            unset APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            # Decode PFX to a file path rather than passing raw base64 in WIN_CSC_LINK (avoids 8,192-char Windows env truncation).
+            write_b64_secret WIN_CSC_CERT_B64 win-cert.pfx
+            export WIN_CSC_LINK="$(cygpath -w "$RUNNER_TEMP/win-cert.pfx")"
+            export WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+          fi
+
+          pnpm --filter @agistack/desktop build
+          # Pass ONLY --config staged/builder-override.json (it extends ./electron-builder.yml and replaces array publish).
+          pnpm --filter @agistack/desktop exec electron-builder \
+            "--$BUILDER_OS" "--$ARCH" \
+            --config staged/builder-override.json \
+            --publish never
+
+      - name: Verify packaged app-update.yml and build-meta.json
+        shell: bash
+        env:
+          RESOURCES_DIR: ${{ matrix.resources_dir }}
+          RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
+          CHANNEL: ${{ matrix.channel }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+        run: |
+          set -euo pipefail
+          node scripts/desktop-stage-resources.mjs verify-packaged \
+            --resources-dir "$RESOURCES_DIR" \
+            --release-repo "$RELEASE_REPO" \
+            --channel "$CHANNEL" \
+            --os-signed "$OS_SIGNED"
+
+      - name: Collect canonical release artifacts for upload
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/pkg-upload"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          if [[ "$PLATFORM" == "darwin" ]]; then
+            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip" "$OUT_DIR/"
+            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip.blockmap" "$OUT_DIR/"
+            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg" "$OUT_DIR/"
+            cp "apps/desktop/release/latest-mac.yml" "$OUT_DIR/latest-mac-${ARCH}.yml"
+          elif [[ "$PLATFORM" == "win32" ]]; then
+            cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe" "$OUT_DIR/"
+            cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe.blockmap" "$OUT_DIR/"
+            if [[ "$ARCH" == "arm64" ]]; then
+              cp "apps/desktop/release/latest-arm64.yml" "$OUT_DIR/"
+            else
+              cp "apps/desktop/release/latest.yml" "$OUT_DIR/"
+            fi
+          elif [[ "$PLATFORM" == "linux" ]]; then
+            cp "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage" "$OUT_DIR/"
+            if [[ "$ARCH" == "arm64" ]]; then
+              cp "apps/desktop/release/latest-linux-arm64.yml" "$OUT_DIR/"
+            else
+              cp "apps/desktop/release/latest-linux.yml" "$OUT_DIR/"
+            fi
+          fi
+          ls -la "$OUT_DIR"
+
+      - name: Upload packaged desktop artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-pkg-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pkg-upload
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/apple-cert.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/win-cert.pfx"
+
+  publish:
+    name: Sign, Verify & Publish Desktop Release
+    needs: [preflight, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Download all 6 packaged desktop artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-pkg-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-staging
+
+      - name: Merge macOS manifests, sign, verify, and checksum release
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
+          DESKTOP_UPDATE_SIGNING_KEY_B64: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-staging"
+          KEY_FILE="$RUNNER_TEMP/desktop-update.key"
+          TRUSTED_KEYS="apps/desktop/update-trusted-keys.json"
+
+          # Merge macOS arm64 + x64 manifests into unified latest-mac.yml and remove intermediates.
+          node scripts/desktop-update-manifest.mjs merge-mac \
+            --inputs "$STAGE_DIR" \
+            --out "$STAGE_DIR/latest-mac.yml"
+          rm -f "$STAGE_DIR/latest-mac-arm64.yml" "$STAGE_DIR/latest-mac-x64.yml"
+
+          # Prepare Ed25519 signing key (ephemeral keypair allowed in dry_run when secret is absent).
+          if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" ]]; then
+            node -e '
+              const fs = require("node:fs");
+              const raw = process.env.DESKTOP_UPDATE_SIGNING_KEY_B64.replace(/\s+/g, "");
+              fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"), { mode: 0o600 });
+              fs.chmodSync(process.argv[1], 0o600);
+            ' "$KEY_FILE"
+            if [[ "$DRY_RUN" == "true" ]]; then
+              HAS_KEYS="$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))).length > 0))' "$TRUSTED_KEYS")"
+              if [[ "$HAS_KEYS" != "true" ]]; then
+                TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
+                node --input-type=module -e '
+                  import fs from "node:fs";
+                  import { extractRawPublicKeyFromPkcs8, computeEd25519KeyId } from "./scripts/desktop-update-manifest.mjs";
+                  const pub = extractRawPublicKeyFromPkcs8(fs.readFileSync(process.argv[1]));
+                  const keyId = computeEd25519KeyId(pub);
+                  fs.writeFileSync(process.argv[2], JSON.stringify({ [keyId]: { public_key_ed25519: pub.toString("base64"), label: "Dry-Run Signing Key" } }, null, 2) + "\n");
+                ' "$KEY_FILE" "$TRUSTED_KEYS"
+              fi
+            fi
+          elif [[ "$DRY_RUN" == "true" ]]; then
+            TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
+            node scripts/desktop-update-manifest.mjs keygen \
+              --out "$KEY_FILE" \
+              --label "Dry-Run Ephemeral Key" > "$TRUSTED_KEYS"
+          else
+            echo "ERROR: DESKTOP_UPDATE_SIGNING_KEY_B64 is required for non-dry-run release." >&2
+            exit 1
+          fi
+
+          node scripts/desktop-update-manifest.mjs sign \
+            --dir "$STAGE_DIR" \
+            --key "$KEY_FILE"
+          rm -f "$KEY_FILE"
+
+          node scripts/desktop-update-manifest.mjs verify \
+            --dir "$STAGE_DIR" \
+            --trusted-keys "$TRUSTED_KEYS" \
+            --version "$VERSION" \
+            --require-all-arches
+
+          (
+            cd "$STAGE_DIR"
+            rm -f SHA256SUMS.txt
+            LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\0' \
+              | LC_ALL=C sort -z \
+              | xargs -0 -r sha256sum > SHA256SUMS.txt
+          )
+          test -s "$STAGE_DIR/SHA256SUMS.txt"
+
+      - name: Clean up temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/desktop-update.key" "$RUNNER_TEMP/ephemeral-trusted-keys.json"
+
+      - name: Stage dry-run manifests and write summary
+        if: needs.preflight.outputs.dry_run == 'true'
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-staging"
+          DRY_DIR="$RUNNER_TEMP/dry-run-manifests"
+          rm -rf "$DRY_DIR"
+          mkdir -p "$DRY_DIR"
+          cp "$STAGE_DIR"/latest*.yml "$STAGE_DIR"/latest*.yml.sig "$STAGE_DIR/SHA256SUMS.txt" "$DRY_DIR/"
+
+          {
+            echo "## Desktop Release Dry-Run Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Version | \`$VERSION\` |"
+            echo "| Channel | \`$CHANNEL\` |"
+            echo "| Target Repo | \`$RELEASE_REPO\` (not published) |"
+            echo "| OS Signed | \`$OS_SIGNED\` |"
+            echo "| Dry Run | \`true\` |"
+            echo ""
+            echo "### Verified Release Files"
+            echo ""
+            echo "| File | Bytes |"
+            echo "| --- | ---: |"
+            while IFS= read -r -d '' f; do
+              name="$(basename "$f")"
+              size="$(stat -c '%s' "$f")"
+              echo "| \`$name\` | $size |"
+            done < <(find "$STAGE_DIR" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified dry-run manifests and checksums
+        if: needs.preflight.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-release-dry-run-manifests
+          path: ${{ runner.temp }}/dry-run-manifests
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish atomic GitHub Release to release repository
+        if: needs.preflight.outputs.dry_run == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_REPO_TOKEN }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-staging"
+          TAG="v${VERSION}"
+
+          mapfile -t ASSETS < <(find "$STAGE_DIR" -maxdepth 1 -type f | LC_ALL=C sort)
+          EXPECTED_COUNT="${#ASSETS[@]}"
+          if [[ "$EXPECTED_COUNT" -ne 23 ]]; then
+            echo "ERROR: Expected exactly 23 staged release assets, found $EXPECTED_COUNT." >&2
+            exit 1
+          fi
+
+          # Refuse to overwrite an existing published release; clean up any stale draft for the same tag.
+          if IS_DRAFT="$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$IS_DRAFT" != "true" ]]; then
+              echo "ERROR: Published release $TAG already exists in $RELEASE_REPO. Refusing to overwrite." >&2
+              exit 1
+            fi
+            echo "Deleting stale draft release $TAG in $RELEASE_REPO before recreating..."
+            gh release delete "$TAG" --repo "$RELEASE_REPO" --yes
+          fi
+
+          CREATE_ARGS=(
+            release create "$TAG"
+            --repo "$RELEASE_REPO"
+            --draft
+            --title "AGI Stack Desktop $TAG"
+            --notes "Automated desktop release $TAG (channel: $CHANNEL, os_signed: $OS_SIGNED). Verify SHA256SUMS.txt and detached .sig manifests."
+          )
+          if [[ "$CHANNEL" == "beta" ]]; then
+            CREATE_ARGS+=(--prerelease)
+          fi
+          gh "${CREATE_ARGS[@]}"
+
+          gh release upload "$TAG" "${ASSETS[@]}" --repo "$RELEASE_REPO" --clobber
+
+          REMOTE_COUNT="$(gh release view "$TAG" --repo "$RELEASE_REPO" --json assets --jq '.assets | length')"
+          if [[ "$REMOTE_COUNT" -ne "$EXPECTED_COUNT" ]]; then
+            echo "ERROR: Remote draft asset count ($REMOTE_COUNT) != expected local count ($EXPECTED_COUNT). Draft left unpublished." >&2
+            exit 1
+          fi
+
+          EDIT_ARGS=(
+            release edit "$TAG"
+            --repo "$RELEASE_REPO"
+            --draft=false
+          )
+          if [[ "$CHANNEL" == "beta" ]]; then
+            EDIT_ARGS+=(--prerelease --latest=false)
+          else
+            EDIT_ARGS+=(--prerelease=false --latest)
+          fi
+          gh "${EDIT_ARGS[@]}"
+
+          {
+            echo "## Desktop Release Published"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Tag | \`$TAG\` |"
+            echo "| Repository | \`$RELEASE_REPO\` |"
+            echo "| Channel | \`$CHANNEL\` |"
+            echo "| OS Signed | \`$OS_SIGNED\` |"
+            echo "| Uploaded Assets | $REMOTE_COUNT |"
+          } >> "$GITHUB_STEP_SUMMARY"
