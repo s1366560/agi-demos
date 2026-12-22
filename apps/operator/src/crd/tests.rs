@@ -295,6 +295,60 @@ fn restore_spec_rejects_ambiguous_source_and_unsafe_s3_purge() {
     assert!(validate_disjoint_s3_prefixes("b", None, "b", None, false).is_ok());
     assert!(validate_disjoint_s3_prefixes("b", Some("data"), "b", Some("data"), false).is_ok());
 
+    // externalSource.manifestKey must reside under destination.prefix when destination.prefix is set:
+    let manifest_outside_dest_prefix = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", Some("backups")),
+            manifest_key: "other/b1/manifest.json".into(),
+        }),
+        ..neither.clone()
+    };
+    assert!(
+        manifest_outside_dest_prefix.validate().is_err(),
+        "manifestKey outside configured destination.prefix must fail validation"
+    );
+
+    let manifest_prefix_boundary_bypass = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", Some("backups")),
+            manifest_key: "backups-extra/b1/manifest.json".into(),
+        }),
+        ..neither.clone()
+    };
+    assert!(
+        manifest_prefix_boundary_bypass.validate().is_err(),
+        "manifestKey must match destination.prefix at a '/' segment boundary"
+    );
+
+    let trailing_slash_manifest = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", Some("backups")),
+            manifest_key: "backups/b1/".into(),
+        }),
+        ..neither.clone()
+    };
+    assert!(
+        trailing_slash_manifest.validate().is_err(),
+        "manifestKey ending with '/' must fail validation"
+    );
+
+    assert_eq!(
+        ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", None),
+            manifest_key: "manifest.json".into(),
+        }
+        .manifest_parent_prefix(),
+        None
+    );
+    assert_eq!(
+        ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", None),
+            manifest_key: "shared/b1/manifest.json".into(),
+        }
+        .manifest_parent_prefix(),
+        Some("shared/b1")
+    );
+
     // Cross-CRD validate_with_cluster:
     let mut cluster: AgiStackClusterSpec =
         serde_json::from_value(minimal_cluster_spec_json()).expect("cluster spec");
@@ -309,15 +363,76 @@ fn restore_spec_rejects_ambiguous_source_and_unsafe_s3_purge() {
     };
     assert!(unsafe_purge.validate_with_cluster(&cluster, None).is_err());
 
+    // Shared-bucket externalSource with disjoint destination.prefix but manifestKey inside cluster keyPrefix:
+    let manifest_inside_cluster_prefix = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", Some("backups")),
+            manifest_key: "shared/b1/manifest.json".into(),
+        }),
+        purge_s3_prefix_before_restore: true,
+        ..neither.clone()
+    };
+    assert!(
+        manifest_inside_cluster_prefix
+            .validate_with_cluster(&cluster, None)
+            .is_err(),
+        "manifestKey inside cluster storage.s3.keyPrefix must fail purge validation"
+    );
+
+    // Shared-bucket externalSource with no destination.prefix and manifestKey inside cluster keyPrefix:
+    let manifest_inside_cluster_no_dest_prefix = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", None),
+            manifest_key: "shared/b1/manifest.json".into(),
+        }),
+        purge_s3_prefix_before_restore: true,
+        ..neither.clone()
+    };
+    assert!(
+        manifest_inside_cluster_no_dest_prefix
+            .validate_with_cluster(&cluster, None)
+            .is_err(),
+        "shared-bucket manifestKey inside cluster keyPrefix without destination.prefix must fail"
+    );
+
+    // Shared-bucket externalSource with root-level manifestKey (no '/'):
+    let root_level_manifest = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-artifacts", None),
+            manifest_key: "manifest.json".into(),
+        }),
+        purge_s3_prefix_before_restore: true,
+        ..neither.clone()
+    };
+    assert!(
+        root_level_manifest
+            .validate_with_cluster(&cluster, None)
+            .is_err(),
+        "root-level manifestKey on shared bucket must fail purge validation"
+    );
+
     let safe_purge = AgiStackRestoreSpec {
         external_source: Some(ExternalBackupSource {
             destination: sample_backup_destination("agistack-artifacts", Some("backups")),
             manifest_key: "backups/b1/manifest.json".into(),
         }),
         purge_s3_prefix_before_restore: true,
-        ..neither
+        ..neither.clone()
     };
     assert!(safe_purge.validate_with_cluster(&cluster, None).is_ok());
+
+    // Different bucket with root-level manifestKey and non-empty cluster keyPrefix is safe:
+    let cross_bucket_root_manifest = AgiStackRestoreSpec {
+        external_source: Some(ExternalBackupSource {
+            destination: sample_backup_destination("agistack-dr-backups", None),
+            manifest_key: "manifest.json".into(),
+        }),
+        purge_s3_prefix_before_restore: true,
+        ..neither
+    };
+    assert!(cross_bucket_root_manifest
+        .validate_with_cluster(&cluster, None)
+        .is_ok());
 }
 
 #[test]

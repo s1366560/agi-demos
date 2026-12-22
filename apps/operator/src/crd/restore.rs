@@ -21,6 +21,14 @@ pub struct ExternalBackupSource {
 }
 
 impl ExternalBackupSource {
+    /// Parent directory prefix of `manifest_key` (`None` for root-level object keys with no `/`).
+    pub fn manifest_parent_prefix(&self) -> Option<&str> {
+        let key = self.manifest_key.trim();
+        key.rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .filter(|p| !p.is_empty())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.destination
             .validate("spec.externalSource.destination")?;
@@ -28,10 +36,24 @@ impl ExternalBackupSource {
         if key.is_empty() {
             return Err("spec.externalSource.manifestKey must be non-empty".into());
         }
-        if key.starts_with('/') || key.split('/').any(|seg| seg == ".." || seg == ".") {
+        if key.starts_with('/')
+            || key.ends_with('/')
+            || key
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == ".." || seg == ".")
+        {
             return Err(
                 "spec.externalSource.manifestKey must be a normalized relative object key".into(),
             );
+        }
+        if let Some(ref prefix) = self.destination.prefix {
+            let norm_prefix = prefix.trim().trim_matches('/');
+            let expected_prefix = format!("{norm_prefix}/");
+            if !key.starts_with(&expected_prefix) {
+                return Err(format!(
+                    "spec.externalSource.manifestKey '{key}' must reside under destination.prefix '{norm_prefix}/'"
+                ));
+            }
         }
         Ok(())
     }
@@ -158,7 +180,17 @@ impl AgiStackRestoreSpec {
             &resolved_dest.bucket,
             resolved_dest.prefix.as_deref(),
             true,
-        )
+        )?;
+        if let Some(ref ext) = self.external_source {
+            validate_disjoint_s3_prefixes(
+                &cluster.storage.s3.bucket,
+                cluster.storage.s3.key_prefix.as_deref(),
+                &ext.destination.bucket,
+                ext.manifest_parent_prefix(),
+                true,
+            )?;
+        }
+        Ok(())
     }
 }
 
