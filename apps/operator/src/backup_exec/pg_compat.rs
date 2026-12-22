@@ -1,14 +1,18 @@
-//! PostgreSQL client/server major-version detection and streaming SQL compatibility
-//! filter for restoring dumps produced by PostgreSQL 17+ clients into older servers
-//! (such as PostgreSQL 16) while preserving fail-closed `ON_ERROR_STOP=1` execution.
+//! PostgreSQL client/server major-version detection and preamble-only streaming SQL
+//! compatibility filter for restoring dumps produced by PostgreSQL 17+ clients into
+//! pre-17 servers (such as PostgreSQL 16) while preserving fail-closed `ON_ERROR_STOP=1`
+//! execution and exact post-preamble data/schema fidelity.
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Minimum PostgreSQL `server_version_num` that recognizes `SET transaction_timeout`.
 pub const PG_TRANSACTION_TIMEOUT_MIN_VERSION_NUM: u32 = 170_000;
 
 /// Minimum PostgreSQL client major version that unconditionally emits `SET transaction_timeout = 0;`.
 pub const PG_TRANSACTION_TIMEOUT_CLIENT_MAJOR: u32 = 17;
+
+/// Chunk size used for raw zero-inspection byte pass-through once the preamble ends.
+const PASSTHROUGH_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Parse the major version integer from `pg_restore --version` / `pg_dump --version` output.
 ///
@@ -48,31 +52,49 @@ pub fn parse_server_version_num(raw: &str) -> Result<u32, String> {
 }
 
 /// Return `true` when restoring with a PG 17+ `pg_restore` binary into a pre-17 target server,
-/// requiring streaming SQL preamble filtering so `SET transaction_timeout = 0;` does not abort
-/// strict fail-closed restore (`ON_ERROR_STOP=1`).
+/// requiring preamble-only SQL filtering so the generated `SET transaction_timeout = 0;` header
+/// statement does not abort strict fail-closed restore (`ON_ERROR_STOP=1`).
+///
+/// This does not attempt general major-version SQL downgrading: any server-incompatible DDL or
+/// user SQL after the preamble is forwarded verbatim so `psql --set=ON_ERROR_STOP=1` fails closed.
 pub fn needs_legacy_server_sql_filter(client_major: Option<u32>, server_version_num: u32) -> bool {
     client_major.is_some_and(|major| major >= PG_TRANSACTION_TIMEOUT_CLIENT_MAJOR)
         && server_version_num < PG_TRANSACTION_TIMEOUT_MIN_VERSION_NUM
 }
 
-/// Stateful line-by-line byte filter for plain SQL emitted by `pg_restore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterPhase {
+    InPreamble,
+    PastPreamble,
+}
+
+/// Stateful preamble-only line filter for plain SQL emitted by `pg_restore` (without `--create`).
 ///
-/// Tracks `COPY ... FROM stdin;` ... `\.` blocks so user table data is never altered, and
-/// strips only top-level zero-indentation `SET transaction_timeout = 0;` preamble statements
-/// when targeting servers older than PostgreSQL 17. Preserves `\restrict` / `\unrestrict`
-/// meta-commands (CVE-2025-8714 defense) and all DDL/DML statements intact.
+/// In PostgreSQL 17+, `pg_restore` emits `SET transaction_timeout = 0;` strictly once inside
+/// `_doSetFixedOutputState()` at the very top of the SQL stream, before any TOC object drops,
+/// DDL, multiline `COMMENT` metadata, dollar-quoted function bodies, or `COPY` data blocks.
+///
+/// This filter stays in `InPreamble` only across the closed set of generated header comments,
+/// blank lines, `\restrict <key>` (CVE-2025-8714 defense), and single-line fixed session `SET`
+/// preamble statements. The moment it strips that single preamble `SET transaction_timeout = 0;`
+/// line — or encounters the end of the preamble / any non-preamble line — it locks permanently
+/// into `PastPreamble` pass-through mode so every subsequent byte in the dump is preserved
+/// verbatim without inspection.
 #[derive(Debug, Clone)]
 pub struct PgSqlCompatFilter {
-    server_version_num: u32,
-    in_copy_data: bool,
+    phase: FilterPhase,
     stripped_lines: u64,
 }
 
 impl PgSqlCompatFilter {
     pub fn new(server_version_num: u32) -> Self {
+        let phase = if server_version_num < PG_TRANSACTION_TIMEOUT_MIN_VERSION_NUM {
+            FilterPhase::InPreamble
+        } else {
+            FilterPhase::PastPreamble
+        };
         Self {
-            server_version_num,
-            in_copy_data: false,
+            phase,
             stripped_lines: 0,
         }
     }
@@ -81,26 +103,30 @@ impl PgSqlCompatFilter {
         self.stripped_lines
     }
 
+    /// Returns `true` once the filter has permanently locked into verbatim pass-through mode.
+    pub fn is_past_preamble(&self) -> bool {
+        self.phase == FilterPhase::PastPreamble
+    }
+
     /// Inspect a single raw line (with or without trailing `\r\n` / `\n`).
     /// Returns `true` if the line should be forwarded verbatim, `false` if omitted.
     pub fn should_emit_line(&mut self, raw_line: &[u8]) -> bool {
+        if self.phase == FilterPhase::PastPreamble {
+            return true;
+        }
         let line = strip_eol(raw_line);
-        if self.in_copy_data {
-            if line == br"\." {
-                self.in_copy_data = false;
+        if is_pg17_transaction_timeout_preamble(line) {
+            self.stripped_lines += 1;
+            self.phase = FilterPhase::PastPreamble;
+            return false;
+        }
+        if is_preamble_header_line(line) {
+            if is_preamble_terminal_line(line) {
+                self.phase = FilterPhase::PastPreamble;
             }
             return true;
         }
-        if is_copy_from_stdin_header(line) {
-            self.in_copy_data = true;
-            return true;
-        }
-        if self.server_version_num < PG_TRANSACTION_TIMEOUT_MIN_VERSION_NUM
-            && is_pg17_transaction_timeout_preamble(line)
-        {
-            self.stripped_lines += 1;
-            return false;
-        }
+        self.phase = FilterPhase::PastPreamble;
         true
     }
 }
@@ -115,46 +141,81 @@ fn strip_eol(mut line: &[u8]) -> &[u8] {
     line
 }
 
-fn is_copy_from_stdin_header(line: &[u8]) -> bool {
-    let trimmed = trim_ascii(line);
-    if trimmed.len() < "COPY x FROM stdin;".len() {
-        return false;
-    }
-    let starts_copy = trimmed
-        .get(..5)
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"COPY "));
-    let ends_stdin = trimmed
-        .get(trimmed.len() - 12..)
-        .is_some_and(|s| s.eq_ignore_ascii_case(b" FROM stdin;"));
-    starts_copy && ends_stdin
-}
-
-fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
-    while let Some((&first, rest)) = bytes.split_first() {
-        if first.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    while let Some((&last, rest)) = bytes.split_last() {
-        if last.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    bytes
-}
-
 /// Strictly match the zero-indentation preamble statement emitted by PostgreSQL 17+
-/// `pg_dump` / `pg_restore` (`SET transaction_timeout = 0;`). Indented lines (such as
-/// inside function bodies) or arbitrary values are never matched.
+/// `_doSetFixedOutputState()` (`SET transaction_timeout = 0;`).
 fn is_pg17_transaction_timeout_preamble(line: &[u8]) -> bool {
-    if line.first().is_some_and(u8::is_ascii_whitespace) {
+    line.eq_ignore_ascii_case(b"SET transaction_timeout = 0;")
+}
+
+/// Matches the final fixed session-state statement emitted by `_doSetFixedOutputState()`.
+fn is_preamble_terminal_line(line: &[u8]) -> bool {
+    line.eq_ignore_ascii_case(b"SET row_security = off;")
+        || line.eq_ignore_ascii_case(b"SET row_security = on;")
+}
+
+/// Matches TOC object comment banners that mark the start of restored database objects.
+fn is_toc_entry_banner(line: &[u8]) -> bool {
+    line.starts_with(b"-- Name:")
+        || line.starts_with(b"-- TOC entry ")
+        || line.starts_with(b"-- Data for Name:")
+        || line.starts_with(b"-- PostgreSQL database dump complete")
+}
+
+/// Matches the closed set of single-line header comments, blank lines, `\restrict <key>`, and
+/// fixed `_doSetFixedOutputState()` session statements that `pg_restore` can emit before the
+/// first TOC object. None of these lines can open a multiline SQL literal, dollar-quoted body,
+/// block comment, or `COPY` data block.
+fn is_preamble_header_line(line: &[u8]) -> bool {
+    if line.iter().all(|&b| b == b' ' || b == b'\t') {
+        return true;
+    }
+    if line.starts_with(b"--") {
+        return !is_toc_entry_banner(line);
+    }
+    if let Some(key) = line.strip_prefix(b"\\restrict ") {
+        return !key.is_empty()
+            && key
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    }
+    if is_client_encoding_preamble_line(line) {
+        return true;
+    }
+    const FIXED_PREAMBLE_LINES: &[&[u8]] = &[
+        b"SET statement_timeout = 0;",
+        b"SET lock_timeout = 0;",
+        b"SET idle_in_transaction_session_timeout = 0;",
+        b"SET standard_conforming_strings = on;",
+        b"SET standard_conforming_strings = off;",
+        b"SET escape_string_warning = off;",
+        b"SET escape_string_warning = on;",
+        b"SELECT pg_catalog.set_config('search_path', '', false);",
+        b"SET check_function_bodies = false;",
+        b"SET check_function_bodies = true;",
+        b"SET xmloption = content;",
+        b"SET client_min_messages = warning;",
+        b"SET row_security = off;",
+        b"SET row_security = on;",
+    ];
+    FIXED_PREAMBLE_LINES
+        .iter()
+        .any(|expected| line.eq_ignore_ascii_case(expected))
+}
+
+fn is_client_encoding_preamble_line(line: &[u8]) -> bool {
+    const PREFIX: &[u8] = b"SET client_encoding = '";
+    const SUFFIX: &[u8] = b"';";
+    if line.len() <= PREFIX.len() + SUFFIX.len() {
         return false;
     }
-    line.eq_ignore_ascii_case(b"SET transaction_timeout = 0;")
+    if !line[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) || !line.ends_with(SUFFIX) {
+        return false;
+    }
+    let encoding = &line[PREFIX.len()..line.len() - SUFFIX.len()];
+    !encoding.is_empty()
+        && encoding
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 /// Convenience in-memory helper for unit tests.
@@ -176,7 +237,11 @@ pub struct StreamFilterOutcome {
     pub broken_pipe: bool,
 }
 
-/// Stream SQL lines from `reader` through `filter` into `writer` with O(1) memory overhead.
+/// Stream SQL from `reader` through [`PgSqlCompatFilter`] into `writer` with O(1) memory.
+///
+/// Inspects only the short generated preamble line-by-line; once [`PgSqlCompatFilter`] locks into
+/// pass-through mode, copies all remaining bytes verbatim in fixed 64 KiB chunks without scanning
+/// or allocating per-line buffers.
 ///
 /// If `writer` returns `ErrorKind::BrokenPipe` (for example, because `psql` exited early on
 /// `ON_ERROR_STOP=1`), stops pumping cleanly and sets `broken_pipe = true` so callers always
@@ -191,18 +256,18 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut filter = PgSqlCompatFilter::new(server_version_num);
-    let mut buf = Vec::with_capacity(8192);
-    loop {
-        buf.clear();
+    let mut line_buf = Vec::with_capacity(512);
+    while !filter.is_past_preamble() {
+        line_buf.clear();
         let n = reader
-            .read_until(b'\n', &mut buf)
+            .read_until(b'\n', &mut line_buf)
             .await
             .map_err(|err| format!("failed reading SQL stream from pg_restore: {err}"))?;
         if n == 0 {
             break;
         }
-        if filter.should_emit_line(&buf) {
-            if let Err(err) = writer.write_all(&buf).await {
+        if filter.should_emit_line(&line_buf) {
+            if let Err(err) = writer.write_all(&line_buf).await {
                 if err.kind() == std::io::ErrorKind::BrokenPipe {
                     return Ok(StreamFilterOutcome {
                         stripped_lines: filter.stripped_lines(),
@@ -213,6 +278,29 @@ where
             }
         }
     }
+
+    if filter.is_past_preamble() {
+        let mut chunk = vec![0u8; PASSTHROUGH_CHUNK_BYTES];
+        loop {
+            let n = reader
+                .read(&mut chunk)
+                .await
+                .map_err(|err| format!("failed reading SQL stream from pg_restore: {err}"))?;
+            if n == 0 {
+                break;
+            }
+            if let Err(err) = writer.write_all(&chunk[..n]).await {
+                if err.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(StreamFilterOutcome {
+                        stripped_lines: filter.stripped_lines(),
+                        broken_pipe: true,
+                    });
+                }
+                return Err(format!("failed writing SQL stream to psql: {err}"));
+            }
+        }
+    }
+
     if let Err(err) = writer.flush().await {
         if err.kind() == std::io::ErrorKind::BrokenPipe {
             return Ok(StreamFilterOutcome {

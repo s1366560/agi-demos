@@ -358,6 +358,3 @@ test('rejects pull-denied minio/mc image in dev-backing-services.yaml', (t) => {
   assert.equal(result.ok, false);
   assert.ok(result.failures.some((f) => f.includes('minio/mc')));
 });
-
-
-

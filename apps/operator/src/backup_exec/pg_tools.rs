@@ -505,7 +505,26 @@ impl SystemPgTools {
         server_version_num: u32,
     ) -> Result<(), String> {
         use std::process::Stdio;
-        use tokio::io::{AsyncReadExt, BufReader, BufWriter};
+        use tokio::io::{AsyncRead, AsyncReadExt, BufReader, BufWriter};
+
+        const MAX_CAPTURED_STDERR_BYTES: usize = 16 * 1024;
+
+        async fn read_bounded_stderr<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+            let mut captured = Vec::new();
+            let mut scratch = [0u8; 4096];
+            loop {
+                match reader.read(&mut scratch).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let remaining = MAX_CAPTURED_STDERR_BYTES.saturating_sub(captured.len());
+                        if remaining > 0 {
+                            captured.extend_from_slice(&scratch[..n.min(remaining)]);
+                        }
+                    }
+                }
+            }
+            captured
+        }
 
         let mut use_list_arg = OsString::from("--use-list=");
         use_list_arg.push(toc_path.as_os_str());
@@ -513,6 +532,7 @@ impl SystemPgTools {
         let mut restore_cmd = Command::new(&self.pg_restore_bin);
         clear_sensitive_env(&mut restore_cmd);
         restore_cmd
+            .kill_on_drop(true)
             .args([
                 "--clean",
                 "--if-exists",
@@ -528,10 +548,11 @@ impl SystemPgTools {
 
         let mut psql_cmd = Command::new(&self.psql_bin);
         psql_cmd
+            .kill_on_drop(true)
             .args(["--no-psqlrc", "--set=ON_ERROR_STOP=1"])
             .arg(format!("--dbname={}", conn.database))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped());
         apply_pg_env(&mut psql_cmd, conn, pgpass_path);
 
@@ -553,7 +574,7 @@ impl SystemPgTools {
             .stdout
             .take()
             .ok_or_else(|| "pg_restore stdout pipe unavailable".to_string())?;
-        let mut restore_stderr = restore_child
+        let restore_stderr = restore_child
             .stderr
             .take()
             .ok_or_else(|| "pg_restore stderr pipe unavailable".to_string())?;
@@ -561,11 +582,7 @@ impl SystemPgTools {
             .stdin
             .take()
             .ok_or_else(|| "psql stdin pipe unavailable".to_string())?;
-        let mut psql_stdout = psql_child
-            .stdout
-            .take()
-            .ok_or_else(|| "psql stdout pipe unavailable".to_string())?;
-        let mut psql_stderr = psql_child
+        let psql_stderr = psql_child
             .stderr
             .take()
             .ok_or_else(|| "psql stderr pipe unavailable".to_string())?;
@@ -575,24 +592,11 @@ impl SystemPgTools {
             BufWriter::new(psql_stdin),
             server_version_num,
         );
-        let read_restore_err = async {
-            let mut buf = Vec::new();
-            let _ = restore_stderr.read_to_end(&mut buf).await;
-            buf
-        };
-        let drain_psql_out = async {
-            let mut buf = Vec::new();
-            let _ = psql_stdout.read_to_end(&mut buf).await;
-            buf
-        };
-        let read_psql_err = async {
-            let mut buf = Vec::new();
-            let _ = psql_stderr.read_to_end(&mut buf).await;
-            buf
-        };
+        let read_restore_err = read_bounded_stderr(restore_stderr);
+        let read_psql_err = read_bounded_stderr(psql_stderr);
 
-        let (pump_res, restore_err_bytes, _psql_out_bytes, psql_err_bytes) =
-            tokio::join!(pump_fut, read_restore_err, drain_psql_out, read_psql_err);
+        let (pump_res, restore_err_bytes, psql_err_bytes) =
+            tokio::join!(pump_fut, read_restore_err, read_psql_err);
 
         let (restore_wait, psql_wait) = tokio::join!(restore_child.wait(), psql_child.wait());
         let psql_status =
@@ -601,10 +605,17 @@ impl SystemPgTools {
             restore_wait.map_err(|err| format!("failed waiting for pg_restore process: {err}"))?;
 
         if !psql_status.success() {
-            return Err(format!(
+            let mut msg = format!(
                 "psql restore failed with status {psql_status}: {}",
                 format_stderr_snippet(&psql_err_bytes, conn)
-            ));
+            );
+            if !restore_status.success() && !restore_err_bytes.is_empty() {
+                msg.push_str(&format!(
+                    "; pg_restore also exited {restore_status}: {}",
+                    format_stderr_snippet(&restore_err_bytes, conn)
+                ));
+            }
+            return Err(msg);
         }
         if !restore_status.success() {
             return Err(format!(

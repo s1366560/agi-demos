@@ -561,12 +561,13 @@ function checkExamples(repoRoot, failures) {
         failures.push(`${devSvcRel}: missing expected dev Secret '${secretName}'`);
       }
     }
-    if (/\bimage:\s*(?:docker\.io\/)?minio\/mc(?::|@|\s|$)/m.test(devRaw)) {
+    const devActive = stripYamlComments(devRaw);
+    if (/\bimage:\s*['"]?(?:docker\.io\/)?minio\/mc(?::|@|['"]|\s|$)/m.test(devActive)) {
       failures.push(
         `${devSvcRel}: must not reference pull-denied 'minio/mc' image; reuse the MinIO server image bundled mc binary`,
       );
     }
-    const minioImages = [...devRaw.matchAll(/^[ \t]*image:\s*(\S+)/gm)]
+    const minioImages = [...devActive.matchAll(/^[ \t]*image:\s*['"]?([^\s'"]+)['"]?/gm)]
       .map((m) => m[1])
       .filter((img) => img.includes('minio'));
     if (minioImages.length < 2 || new Set(minioImages).size !== 1) {
