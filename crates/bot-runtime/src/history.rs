@@ -72,6 +72,23 @@ pub(super) fn offer_summary(j: &Job, tool: &mut Value) {
 }
 
 impl Account {
+    pub(super) fn history_cutoff(&self, bot_id: &str, conversation_id: &str) -> i64 {
+        let part_cutoff = if let Some(room_id) = conversation_id.strip_prefix("room:") {
+            self.rooms
+                .get(room_id)
+                .and_then(|r| r.part_cutoffs.as_ref())
+                .and_then(|cutoffs| cutoffs.get(bot_id))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            self.bots
+                .get(bot_id)
+                .and_then(|b| b.part_cutoff)
+                .unwrap_or(0)
+        };
+        self.memory_cutoff(bot_id).max(part_cutoff)
+    }
+
     pub(super) fn save_summary(&mut self, j: &mut Job, decision: &Value) {
         let Some(text) = decision["task_summary"].as_str().map(str::trim) else {
             return;
@@ -86,7 +103,7 @@ impl Account {
                 && e.task_id == j.task.task_id
                 && e.conversation_id == j.task.conversation_id
                 && e.seq == j.seq
-                && j.history_before > self.memory_cutoff(&j.config.id)
+                && j.history_before > self.history_cutoff(&j.config.id, &j.task.conversation_id)
                 && !text.is_empty()
                 && text.chars().count() <= 384
                 && e.payload.text.contains(text)
@@ -149,7 +166,8 @@ impl Window<'_> {
         let peer = &j.task.target;
         let is_room = j.task.conversation_id.starts_with("room:");
         let participants_match = if is_room {
-            (event.from == "user" || event.to == "user")
+            event.from != "system"
+                && (event.from == "user" || event.to == "user")
                 && j.context.origin.as_deref() != Some(event.message_id.as_str())
         } else {
             event.parent_task_id.is_none()
@@ -215,7 +233,7 @@ impl Runtime {
         let view = Window {
             key,
             job: j,
-            cutoff: a.memory_cutoff(&j.config.id),
+            cutoff: a.history_cutoff(&j.config.id, &j.task.conversation_id),
             before: if j.history_before > 0 {
                 j.history_before
             } else {

@@ -28,6 +28,11 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
             (400, Client, "MEMORY_SECRET_REJECTED")
         }
         "memory journal entry already undone" => (409, Client, "MEMORY_ALREADY_UNDONE"),
+        "Cannot start a new context part while the Bot is busy"
+        | "Cannot start a new context part while all room members are busy" => {
+            (409, Client, "BOT_BUSY")
+        }
+        "unknown side chat" => (404, Client, "SIDE_CHAT_NOT_FOUND"),
         "invalid private memory excerpt" => (400, Client, "INVALID_MEMORY_EXCERPT"),
         "STREAM_INTERRUPTED"
         | "INVALID_STREAM"
@@ -64,6 +69,38 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
     };
     let failure = FailureInfo::new(domain, code);
     PluginHttpResponse::json(status, &json!({"error": code, "failure": failure}))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParamRoute<'a> {
+    DeleteSideChat(&'a str),
+    Operation(&'a str),
+}
+
+fn match_param_route<'a>(
+    method: &str,
+    relative_path: &str,
+    path_params: &'a std::collections::BTreeMap<String, String>,
+) -> Option<ParamRoute<'a>> {
+    let id = path_params.get("id").map(String::as_str)?;
+    if relative_path.starts_with("/side/") && method == "DELETE" {
+        Some(ParamRoute::DeleteSideChat(id))
+    } else if relative_path.starts_with("/operations/") {
+        Some(ParamRoute::Operation(id))
+    } else {
+        None
+    }
+}
+
+fn resolve_usage_range(
+    query: &std::collections::BTreeMap<String, String>,
+) -> Result<BotUsageRange, String> {
+    match query.get("range").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() => {
+            BotUsageRange::parse(raw.trim()).ok_or_else(|| "invalid usage range".into())
+        }
+        _ => Ok(BotUsageRange::Days7),
+    }
 }
 
 fn resolve_memory_query_scope<'a>(
@@ -130,10 +167,25 @@ pub(super) async fn handle(
     if before < 0 {
         return Err("invalid cursor".into());
     }
+    if let Some(param_route) = match_param_route(&r.method, &r.relative_path, &r.path_params) {
+        let data = match param_route {
+            ParamRoute::DeleteSideChat(chat_id) => {
+                let bot_id = r
+                    .query
+                    .get("bot_id")
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                rt.delete_side_chat(key, bot_id, chat_id).await?;
+                if let Ok(st) = rt.status(key).await {
+                    ports.changed(&c, st.revision).await;
+                }
+                json!({"ok": true})
+            }
+            ParamRoute::Operation(op_id) => json!(rt.operation(key, op_id).await?),
+        };
+        return Ok(PluginHttpResponse::ok_json(&data));
+    }
     let data = match r.relative_path.as_str() {
-        _ if r.relative_path.starts_with("/operations/") && r.path_params.contains_key("id") => {
-            json!(rt.operation(key, &r.path_params["id"]).await?)
-        }
         "/legacy" => return legacy::handle(rt, ports, &r).await,
         "/runs" => json!(
             rt.routine_history(
@@ -288,6 +340,34 @@ pub(super) async fn handle(
             let confirm_auto = r.query.get("confirm_auto").is_some_and(|v| v == "true");
             json!(rt.save_definition(&c, r.json_body()?, confirm_auto).await?)
         }
+        "/bots/batch-model" if r.method == "POST" => {
+            json!(rt.batch_update_models(&c, r.json_body()?).await?)
+        }
+        "/search" if r.method == "GET" => {
+            let q = r.query.get("q").map(String::as_str).unwrap_or_default();
+            let conv = (!channel.is_empty()).then_some(channel);
+            let limit = r
+                .query
+                .get("limit")
+                .map(|s| s.parse::<usize>())
+                .transpose()
+                .map_err(|_| "invalid limit")?
+                .unwrap_or(30);
+            json!(rt.search_messages(key, q, conv, before, limit).await?)
+        }
+        "/side" if r.method == "GET" => {
+            let bot_id = r
+                .query
+                .get("bot_id")
+                .map(String::as_str)
+                .unwrap_or_default();
+            json!(rt.list_side_chats(key, bot_id).await?)
+        }
+        "/side" if r.method == "POST" => json!(rt.ask_side_chat(&c, r.json_body()?).await?),
+        "/usage" if r.method == "GET" => {
+            let range = resolve_usage_range(&r.query)?;
+            json!(rt.usage_report(key, range).await?)
+        }
         "/rooms" => {
             let confirm_auto = r.query.get("confirm_auto").is_some_and(|v| v == "true");
             json!(rt.save_room(&c, r.json_body()?, confirm_auto).await?)
@@ -380,5 +460,44 @@ mod tests {
         assert_eq!(undo_resp.status, 409);
         let undo_body: Value = serde_json::from_slice(undo_resp.body_bytes()).unwrap();
         assert_eq!(undo_body["error"], "MEMORY_ALREADY_UNDONE");
+
+        let busy_resp = failure_response("Cannot start a new context part while the Bot is busy");
+        assert_eq!(busy_resp.status, 409);
+        let busy_body: Value = serde_json::from_slice(busy_resp.body_bytes()).unwrap();
+        assert_eq!(busy_body["error"], "BOT_BUSY");
+
+        let side_404 = failure_response("unknown side chat");
+        assert_eq!(side_404.status, 404);
+        let side_body: Value = serde_json::from_slice(side_404.body_bytes()).unwrap();
+        assert_eq!(side_body["error"], "SIDE_CHAT_NOT_FOUND");
+    }
+
+    #[test]
+    fn parameterized_routes_disambiguate_delete_side_from_get_operations() {
+        let mut params = BTreeMap::new();
+        params.insert("id".into(), "chat-42".into());
+
+        assert_eq!(
+            match_param_route("DELETE", "/side/chat-42", &params),
+            Some(ParamRoute::DeleteSideChat("chat-42"))
+        );
+        assert_eq!(match_param_route("GET", "/side/chat-42", &params), None);
+        assert_eq!(
+            match_param_route("GET", "/operations/chat-42", &params),
+            Some(ParamRoute::Operation("chat-42"))
+        );
+        assert_eq!(
+            match_param_route("DELETE", "/side/chat-42", &BTreeMap::new()),
+            None
+        );
+
+        let mut q = BTreeMap::new();
+        assert_eq!(resolve_usage_range(&q).unwrap(), BotUsageRange::Days7);
+        q.insert("range".into(), "24h".into());
+        assert_eq!(resolve_usage_range(&q).unwrap(), BotUsageRange::Hours24);
+        q.insert("range".into(), "12m".into());
+        assert_eq!(resolve_usage_range(&q).unwrap(), BotUsageRange::Months12);
+        q.insert("range".into(), "bad".into());
+        assert!(resolve_usage_range(&q).is_err());
     }
 }

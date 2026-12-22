@@ -324,6 +324,9 @@ impl Account {
             owner.heartbeat = now();
         }
         self.track_model_block(&j.task.bot_id, &claim.phase, reply);
+        if let Ok((response, _)) = reply {
+            self.record_job_usage(claim, &j, response);
+        }
         if claim.phase == Phase::Observe {
             let result = match reply {
                 Ok((response, tools)) if self.valid(&j) => {

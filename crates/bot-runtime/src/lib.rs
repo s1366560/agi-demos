@@ -31,10 +31,13 @@ mod review;
 mod roles;
 mod rooms;
 mod routines;
+mod search;
 mod sections;
+mod side;
 mod steering;
 mod store;
 mod templates;
+mod usage;
 mod worker;
 mod workspace;
 use agistack_bot_protocol::*;
@@ -212,6 +215,10 @@ struct Account {
     room_stagnation: BTreeMap<String, rooms::RoomStagnation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     room_goal_stagnant: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    side_chat_counts: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    deleted_side_chats: std::collections::BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -413,13 +420,13 @@ impl Runtime {
             unread_by_conversation: Some(unread_by_conversation),
             missions: (!a.missions.is_empty()).then_some(a.missions),
             private_archives: Some(a.private_archives),
+            side_chat_counts: Some(a.side_chat_counts),
             has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
             rooms: a.rooms.into_values().collect(),
             tasks: Vec::new(),
             messages: Vec::new(),
-            ..Default::default()
         };
         // The recent event window can still cover this cursor after a
         // terminal task has been evicted. Page both streams on every delta.

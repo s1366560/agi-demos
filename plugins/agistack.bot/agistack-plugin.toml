@@ -102,6 +102,11 @@ required = [
     "route:register:/bootstrap",
     "route:register:/sections",
     "route:register:/privacy/release",
+    "route:register:/search",
+    "route:register:/side",
+    "route:register:/side/{id}",
+    "route:register:/usage",
+    "route:register:/bots/batch-model",
 ]
 optional = []
 
@@ -441,6 +446,54 @@ path = "/privacy/release"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /privacy/release"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/search"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /search"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/side"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side list"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/side"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side ask"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/side/{id}"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side/{id} delete"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/usage"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /usage"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/bots/batch-model"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /bots/batch-model"
 
 [settings]
 scope = "tenant"

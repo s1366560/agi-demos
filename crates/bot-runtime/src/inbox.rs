@@ -131,6 +131,11 @@ impl Runtime {
                 a.validate_private_bot(&mut b, old.as_ref())?;
                 a.check_bot_workspace_isolation(&b, &candidate_canon, &resolved_ws)?;
                 a.sync_model_blocked_on_save(&mut b, old.as_ref());
+                if let Some(prev) = &old {
+                    if b.part_cutoff.is_none() {
+                        b.part_cutoff = prev.part_cutoff;
+                    }
+                }
                 let moved = old
                     .as_ref()
                     .is_some_and(|prev| prev.workspace != b.workspace);
@@ -166,6 +171,113 @@ impl Runtime {
             })
             .await?;
         self.notify.notify_one();
+        Ok(result)
+    }
+
+    pub async fn batch_update_models(
+        &self,
+        caller: &Caller,
+        req: BotBatchModelRequest,
+    ) -> Result<BotBatchModelResult> {
+        check(
+            !req.bot_ids.is_empty() && req.bot_ids.len() <= 256,
+            "invalid bot_ids",
+        )?;
+        let provider = req.provider.trim().to_owned();
+        let model = req.model.trim().to_owned();
+        let reasoning = req.reasoning.as_deref().map(|s| s.trim().to_owned());
+        check(
+            provider.len() <= 128
+                && model.len() <= 256
+                && reasoning.as_deref().is_none_or(|r| r.len() <= 64),
+            "invalid model selection",
+        )?;
+
+        let (result, changed_rev) = self
+            .store
+            .update(&caller.owner, |a| {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut updated = 0u32;
+                let mut failed = 0u32;
+                let mut results = Vec::with_capacity(req.bot_ids.len());
+                for raw_id in &req.bot_ids {
+                    let bot_id = raw_id.trim();
+                    if bot_id.is_empty() {
+                        failed += 1;
+                        results.push(BotBatchModelItemResult {
+                            bot_id: raw_id.clone(),
+                            ok: false,
+                            error: Some("invalid bot_id".into()),
+                        });
+                        continue;
+                    }
+                    if !seen.insert(bot_id.to_owned()) {
+                        failed += 1;
+                        results.push(BotBatchModelItemResult {
+                            bot_id: bot_id.to_owned(),
+                            ok: false,
+                            error: Some("duplicate bot_id".into()),
+                        });
+                        continue;
+                    }
+                    match a.bots.get_mut(bot_id) {
+                        None => {
+                            failed += 1;
+                            results.push(BotBatchModelItemResult {
+                                bot_id: bot_id.to_owned(),
+                                ok: false,
+                                error: Some("unknown bot".into()),
+                            });
+                        }
+                        Some(bot_def) if bot_def.archived => {
+                            failed += 1;
+                            results.push(BotBatchModelItemResult {
+                                bot_id: bot_id.to_owned(),
+                                ok: false,
+                                error: Some("archived bot".into()),
+                            });
+                        }
+                        Some(bot_def) if bot_def.disabled => {
+                            failed += 1;
+                            results.push(BotBatchModelItemResult {
+                                bot_id: bot_id.to_owned(),
+                                ok: false,
+                                error: Some("disabled bot".into()),
+                            });
+                        }
+                        Some(bot_def) => {
+                            bot_def.provider = provider.clone();
+                            bot_def.model = model.clone();
+                            if let Some(ref r) = reasoning {
+                                bot_def.reasoning = r.clone();
+                            }
+                            bot_def.model_blocked = None;
+                            bot_def.version += 1;
+                            updated += 1;
+                            results.push(BotBatchModelItemResult {
+                                bot_id: bot_id.to_owned(),
+                                ok: true,
+                                error: None,
+                            });
+                        }
+                    }
+                }
+                let rev = (updated > 0).then(|| a.tick());
+                Ok((
+                    BotBatchModelResult {
+                        updated,
+                        failed,
+                        results,
+                    },
+                    rev,
+                ))
+            })
+            .await?;
+
+        if let Some(rev) = changed_rev {
+            self.notify.notify_one();
+            self.ports.changed(caller, rev).await;
+        }
         Ok(result)
     }
     pub async fn room(&self, key: &Owner, r: BotRoom) -> Result<BotRoom> {

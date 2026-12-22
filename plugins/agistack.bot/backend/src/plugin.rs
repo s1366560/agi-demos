@@ -52,6 +52,11 @@ impl PluginFactory for BotFactory {
                     | "route:register:/rooms/goal"
                     | "route:register:/memories/journal"
                     | "route:register:/memories/undo"
+                    | "route:register:/search"
+                    | "route:register:/side"
+                    | "route:register:/side/{id}"
+                    | "route:register:/usage"
+                    | "route:register:/bots/batch-model"
             )
         });
         old.events
@@ -73,6 +78,11 @@ impl PluginFactory for BotFactory {
                     | "/rooms/goal"
                     | "/memories/journal"
                     | "/memories/undo"
+                    | "/search"
+                    | "/side"
+                    | "/side/{id}"
+                    | "/usage"
+                    | "/bots/batch-model"
             )
         });
         Some(old)
@@ -507,6 +517,11 @@ impl ZeroPrivilegePlugin for BotFactory {
                         | "/rooms/goal"
                         | "/memories/journal"
                         | "/memories/undo"
+                        | "/search"
+                        | "/side"
+                        | "/side/{id}"
+                        | "/usage"
+                        | "/bots/batch-model"
                 ))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
@@ -577,6 +592,12 @@ mod tests {
             ("POST", "/rooms/goal"),
             ("GET", "/memories/journal"),
             ("POST", "/memories/undo"),
+            ("GET", "/search"),
+            ("GET", "/side"),
+            ("POST", "/side"),
+            ("DELETE", "/side/{id}"),
+            ("GET", "/usage"),
+            ("POST", "/bots/batch-model"),
         ];
         for (method, path) in new_routes {
             assert!(
@@ -613,6 +634,11 @@ mod tests {
                 "/rooms/goal",
                 "/memories/journal",
                 "/memories/undo",
+                "/search",
+                "/side",
+                "/side/{id}",
+                "/usage",
+                "/bots/batch-model",
             ] {
                 assert!(
                     !old.routes.iter().any(|r| r.path == path),
