@@ -14,6 +14,7 @@ fn cloud_cli(bind: Option<&str>, data_dir_explicit: bool) -> HostCli {
     HostCli {
         profile: HostProfile::Cloud,
         bind: bind.map(str::to_string),
+        metrics_bind: None,
         workspace: PathBuf::from("/tmp/ws"),
         data_dir: PathBuf::from("/tmp/data"),
         data_dir_explicit,

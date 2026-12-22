@@ -207,8 +207,10 @@ pub async fn dispatch_plugin_ws(
             return StatusCode::CONFLICT.into_response();
         }
         let sanitized_query = sanitize_query_params(query);
+        let metrics = Arc::clone(&state.metrics);
         return ws
             .on_upgrade(move |socket| async move {
+                let _ws_guard = metrics.track_ws_connection();
                 bridge_axum_socket_to_scoped_ws(
                     socket,
                     plugin_id,
@@ -295,7 +297,9 @@ pub async fn dispatch_plugin_ws(
     }
     let handler = matched.handler;
     let params = matched.path_params;
+    let metrics = Arc::clone(&state.metrics);
     ws.on_upgrade(move |socket| async move {
+        let _ws_guard = metrics.track_ws_connection();
         binding
             .run(async move { handler(socket, params, principal).await })
             .await;

@@ -12,7 +12,9 @@ use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, RuntimeResult};
 use agistack_sandbox_docker::DockerHardeningPolicy;
 
-pub use agistack_cloud_edge_contracts::{DeviceTunnelRelayPort, RelayedTunnelFrame};
+pub use agistack_cloud_edge_contracts::{
+    DeviceTunnelFrame, DeviceTunnelRelayPort, RelayedTunnelFrame,
+};
 use agistack_core::ports::session_document::SessionDocumentPort;
 use agistack_memory_graph_contracts::storage::TenantMemoryResolver;
 

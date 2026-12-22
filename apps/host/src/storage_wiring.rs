@@ -155,10 +155,29 @@ pub async fn prepare_cloud_storage(
             .map_err(|_| "cloud PostgreSQL connection timed out after 10s".to_string())?
             .map_err(|err| format!("cloud PostgreSQL connection failed: {err}"))?;
 
-            tokio::time::timeout(PG_BOOT_HARD_TIMEOUT, pg.migrate())
-                .await
-                .map_err(|_| "cloud PostgreSQL migration timed out after 10s".to_string())?
-                .map_err(|err| format!("cloud PostgreSQL migration failed: {err}"))?;
+            let skip_auto_migrate = crate::cloud_bootstrap::should_skip_auto_migrate(
+                std::env::var("AGISTACK_SKIP_AUTO_MIGRATE").ok().as_deref(),
+            );
+            if skip_auto_migrate {
+                tokio::time::timeout(PG_BOOT_HARD_TIMEOUT, pg.verify_migrations_present())
+                    .await
+                    .map_err(|_| {
+                        "cloud PostgreSQL schema verification timed out after 10s".to_string()
+                    })?
+                    .map_err(|err| {
+                        format!(
+                            "AGISTACK_SKIP_AUTO_MIGRATE=1 failed: schema migrations not present (run `agistack-host migrate` first): {err}"
+                        )
+                    })?;
+                tracing::info!(
+                    "AGISTACK_SKIP_AUTO_MIGRATE=1: verified PostgreSQL schema migrations present"
+                );
+            } else {
+                tokio::time::timeout(PG_BOOT_HARD_TIMEOUT, pg.migrate())
+                    .await
+                    .map_err(|_| "cloud PostgreSQL migration timed out after 10s".to_string())?
+                    .map_err(|err| format!("cloud PostgreSQL migration failed: {err}"))?;
+            }
 
             let s3_obj = connect_with_config(&s3_config)
                 .await
@@ -200,6 +219,10 @@ fn sqlite_storage_bundle(sqlite: &SqliteStore, graph: Arc<dyn GraphStore>) -> St
         image_resolver: None,
         audit_persistence: None,
         ws_ticket_backend: None,
+        asset_ticket_backend: None,
+        ui_lease_backend: None,
+        tunnel_relay: None,
+        readiness_check: None,
     }
 }
 
@@ -255,7 +278,8 @@ pub fn open_storage(
             s3_key_prefix,
             remote_graph,
         } => {
-            let graph = remote_graph.unwrap_or_else(|| Arc::new(sqlite.graph()));
+            let graph: Arc<dyn GraphStore> =
+                remote_graph.unwrap_or_else(|| Arc::new(pg.graph_store("default")));
             let reservation_ledger =
                 Arc::new(PgSpillReservationAdapter::new(pg.spill_reservations()));
             let s3_attachment_blobs = agistack_storage_s3::S3AttachmentBlobStore::new(
@@ -287,6 +311,18 @@ pub fn open_storage(
             let pg_ws_tickets = Arc::new(crate::storage_adapters::PgWsTicketBackend::new(
                 pg.ws_tickets(),
             ));
+            let pg_asset_tickets = Arc::new(crate::cloud_bootstrap::PgAssetTicketAdapter::new(
+                pg.asset_tickets(),
+            ));
+            let pg_ui_leases = Arc::new(crate::cloud_bootstrap::PgUiLeaseAdapter::new(
+                pg.ui_leases(&pg_project_id),
+            ));
+            let replica_id = crate::cloud_bootstrap::resolve_replica_id();
+            let pg_tunnel_relay =
+                Arc::new(crate::cloud_bootstrap::PgDeviceTunnelRelayAdapter::new(
+                    pg.tunnel_broker(replica_id.clone()),
+                ));
+            let pg_readiness = Arc::new(crate::cloud_bootstrap::PgReadinessCheck::new(pg.clone()));
             let pg_multi_mem = Arc::new(pg.multi_tenant_memories());
             let memory_resolver: Arc<dyn TenantMemoryResolver> =
                 Arc::new(PgTenantMemoryResolver::new(pg));
@@ -294,7 +330,8 @@ pub fn open_storage(
             tracing::info!(
                 project_id = %pg_project_id,
                 s3_bucket = %s3_bucket,
-                "connected cloud PostgreSQL (multi-tenant + lease fencing + checkpoints + vectors + durable inbox + scoped kv + audit + ws tickets) and S3 spill/attachment store"
+                replica_id = %replica_id,
+                "connected cloud PostgreSQL (multi-tenant + lease fencing + checkpoints + graph + vectors + durable inbox + scoped kv + audit + ws/asset tickets + ui leases + tunnel relay) and S3 spill/attachment store"
             );
 
             Ok(StorageBundle {
@@ -314,6 +351,10 @@ pub fn open_storage(
                 image_resolver: Some(pg_s3_attachments as _),
                 audit_persistence: Some(pg_audit),
                 ws_ticket_backend: Some(pg_ws_tickets),
+                asset_ticket_backend: Some(pg_asset_tickets),
+                ui_lease_backend: Some(pg_ui_leases),
+                tunnel_relay: Some(pg_tunnel_relay),
+                readiness_check: Some(pg_readiness),
             })
         }
     }

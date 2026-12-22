@@ -32,6 +32,7 @@ struct Subscription {
     generation: u64,
     rx: mpsc::Receiver<EventEnvelope>,
     effects: EffectStack,
+    _sse_guard: Option<crate::metrics::SseConnectionGuard>,
 }
 
 impl Drop for Subscription {
@@ -83,10 +84,18 @@ impl Subscription {
 
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
         while self.active() {
-            let event = match tokio::time::timeout(Duration::from_secs(15), self.rx.recv()).await {
-                Ok(Some(event)) => event,
-                Ok(None) => return None,
-                Err(_) => return Some((Ok(Event::default().comment("keepalive")), self)),
+            if self.state.shutdown.is_cancelled() {
+                return None;
+            }
+            let shutdown = self.state.shutdown.clone();
+            let event = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return None,
+                res = tokio::time::timeout(Duration::from_secs(15), self.rx.recv()) => match res {
+                    Ok(Some(event)) => event,
+                    Ok(None) => return None,
+                    Err(_) => return Some((Ok(Event::default().comment("keepalive")), self)),
+                }
             };
             if !self.sessions_allowed(&event.payload).await {
                 continue;
@@ -284,6 +293,7 @@ pub(crate) async fn stream(
         generation,
         rx,
         effects: EffectStack::new(),
+        _sse_guard: None,
     };
     if !sub.active()
         || !patterns.iter().all(|pattern| {
@@ -301,6 +311,7 @@ pub(crate) async fn stream(
     {
         return Err(StatusCode::FORBIDDEN);
     }
+    sub._sse_guard = Some(sub.state.metrics.track_sse_connection());
     let kernel = &sub.state.kernel;
     kernel.events().subscribe_local_publisher(
         kernel.scope(),
