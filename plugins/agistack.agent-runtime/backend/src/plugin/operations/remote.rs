@@ -196,22 +196,33 @@ pub(super) async fn query(store: &Store, mut record: Record) -> RuntimeResult<Op
         .receipt)
 }
 
+// Authenticate the sender before allowing a device receipt to be reviewed
+// locally. IPC requests and forwarded events cannot act for the tunnel.
+pub(super) fn device_sender(env: &agistack_plugin_sdk::native::EventEnvelope) -> bool {
+    let owner = agistack_plugin_sdk::native::PrincipalContext::local_desktop();
+    env.topic == agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND
+        && env.source_plugin == "agistack.cloud-edge"
+        && env.tenant_id == owner.tenant_id
+        && env.user_id == owner.user_id
+        && env.caller_auth_method == "device_tunnel"
+        && !env.caller_superadmin
+        && env.caller_role == "member"
+}
+
 // Device requests may only run on the bound desktop, never re-enter a router.
 // A query cannot create a session, dispatch a turn or submit an intervention.
 impl super::Operations {
     pub(super) async fn device_command(
         mut self,
         env: &agistack_plugin_sdk::native::EventEnvelope,
-        store: Store,
+        mut store: Store,
     ) -> RuntimeResult<serde_json::Value> {
         let invalid = || super::error("INVALID_OPERATION");
         let v = &env.payload;
         let sid = v["session_id"].as_str().ok_or_else(invalid)?;
         let id = v["operation_id"].as_str().ok_or_else(invalid)?;
-        let owner = agistack_plugin_sdk::native::PrincipalContext::local_desktop();
-        if env.tenant_id != owner.tenant_id
-            || env.user_id != owner.user_id
-            || env.caller_auth_method != owner.auth_method
+        if store.host.runtime_profile() != "desktop"
+            || !device_sender(env)
             || v["bypass_execution_router"] != true
             || sid
                 .strip_prefix("cloud-task-")
@@ -221,6 +232,7 @@ impl super::Operations {
         {
             return Err(invalid());
         }
+        store.journal = store.journal.for_device_receipts()?;
         self.device_local = true;
         match v["query_only"].as_bool() {
             Some(false) => {
@@ -249,5 +261,40 @@ impl super::Operations {
             Some(FinalText::default()),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
+    use agistack_plugin_sdk::native::{EventEnvelope, PrincipalContext};
+
+    #[test]
+    fn only_restricted_device_commands_use_the_tunnel_journal() {
+        let mut actor = PrincipalContext::local_desktop();
+        let envelope = |p: &PrincipalContext| {
+            EventEnvelope::new(TOPIC_AGENT_CMD_SEND, "agistack.cloud-edge", p, json!({}))
+        };
+        assert!(!device_sender(&envelope(&actor)));
+        actor.role = "member".into();
+        actor.permissions.clear();
+        actor.auth_method = "device_tunnel".into();
+        let original = envelope(&actor);
+        assert!(device_sender(&original));
+        for mutate in [
+            (|e: &mut EventEnvelope| e.source_plugin = "other".into()) as fn(&mut EventEnvelope),
+            |e| e.topic = "other".into(),
+            |e| e.tenant_id = "other".into(),
+            |e| e.user_id = "other".into(),
+            |e| e.caller_auth_method = "event_bus".into(),
+            |e| e.caller_role = "viewer".into(),
+            |e| e.caller_role = "owner".into(),
+            |e| e.caller_superadmin = true,
+        ] {
+            let mut changed = original.clone();
+            mutate(&mut changed);
+            assert!(!device_sender(&changed));
+        }
     }
 }

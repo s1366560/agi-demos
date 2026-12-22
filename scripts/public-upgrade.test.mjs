@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { loadTargets } from '../tests/e2e/lib/public_upgrade_catalog.mjs';
 import { publicHost } from '../tests/e2e/lib/public_upgrade_host.mjs';
+import { businessProbe } from '../tests/e2e/lib/public_upgrade_probes.mjs';
 
 const pkg = { id:'agistack.cua', version:'0.3.6', signer:'1'.repeat(32), spec:'agistack.cua@0.3.6' };
 const permissions = [
@@ -11,6 +13,70 @@ const permissions = [
   'event:request:skills.register_runtime',
   'event:request:skills.unregister_runtime',
 ];
+
+test('cloud upgrades exercise the single Sandbox release once', async () => {
+  const sandboxId = 'agistack.cloud-sandbox';
+  const cloud = [
+    { id:'agistack.cloud-edge', version:'0.2.7' },
+    { id:sandboxId, version:'0.2.3' },
+  ];
+  const calls = [];
+  const load = async (id, version) => {
+    calls.push([id, version]);
+    return { id, version, signer:pkg.signer, client:'fixture' };
+  };
+  const pairs = await loadTargets(cloud, load);
+  const edge = pairs.get('agistack.cloud-edge');
+  assert.equal(edge.original.version, '0.2.6');
+  assert.equal(edge.updated.version, cloud.find(row => row.id === edge.original.id).version);
+  const sandbox = pairs.get(sandboxId);
+  assert.equal(sandbox.original.version, '0.2.3');
+  assert.equal(sandbox.updated, undefined);
+  assert.equal(calls.length, 3);
+  const next = await loadTargets([{id:sandboxId, version:'0.2.4'}], load);
+  assert.equal(next.get(sandboxId).updated.version, '0.2.4');
+  await assert.rejects(loadTargets(cloud, async (id, version) => ({
+    ...await load(id, version), signer:version,
+  })), /agistack.cloud-edge/);
+});
+
+test('Cloud Edge checks Web device history through upgrade and rollback', async () => {
+  const devices = [];
+  const probe = await businessProbe({
+    id:'agistack.cloud-edge', profile:'cloud',
+    get:async path => path.endsWith('/devices')
+      ? { devices } : { runtime_profile:'cloud', connected:false, tunnel_state:'server_mode' },
+    post:async (path, body) => {
+      assert.ok(path.endsWith('/devices/presence'));
+      devices.push(body);
+      return body;
+    },
+  });
+  await probe('original');
+  await probe('updated');
+  devices.shift();
+  await assert.rejects(probe('rollback'), /web/);
+});
+
+test('cloud probes check stable Desktop identity and active Sandbox provider', async () => {
+  let device_id = 'dev-aa1234567890';
+  const probe = await businessProbe({
+    id:'agistack.cloud-edge', profile:'desktop',
+    get:async () => ({ runtime_profile:'desktop', connected:false, tunnel_state:'disconnected', device_id }),
+  });
+  await probe('original');
+  await probe('updated');
+  device_id = 'dev-bb1234567890';
+  await assert.rejects(probe('rollback'), /device identity/);
+
+  const sandbox = await businessProbe({
+    id:'agistack.cloud-sandbox',
+    get:async path => path.endsWith('/providers')
+      ? { providers:[{provider_id:'docker', active:false}, {provider_id:'cubesandbox', active:true}] }
+      : { active_provider:'cubesandbox', fallback_provider:'docker', fallback_enabled:true },
+  });
+  await sandbox('original');
+});
 
 function fixture(t) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'release-review-'));
@@ -141,4 +207,67 @@ test('Skills adds just the settings view when upgrading from the single-tool rel
   report.update_review.missing_permissions.push('event:handle:tools.invoke.skill');
   await assert.rejects(api.update(target));
   assert.equal(sent.length, 1);
+});
+
+test('public upgrade baselines isolate obsolete guest contracts and verify Browser gains a UI', async () => {
+  const load = async (id,version) => ({id,version,signer:pkg.signer,
+    client: id === 'agistack.browser' && version === '0.3.0' ? undefined : 'client'});
+  for (const [id, obsolete, first] of [
+    ['agistack.cua','0.3.2','0.3.7'],
+    ['agistack.workflows','0.3.0','0.3.6'],
+  ]) {
+    const pair = (await loadTargets([{id,version:first}], load)).get(id);
+    assert.equal(pair.rejected.version, obsolete);
+    assert.equal(pair.original.version, first);
+    assert.equal(pair.updated, undefined);
+    const next = (await loadTargets([{id,version:'0.3.8'}], load)).get(id);
+    assert.equal(next.original.version, first);
+    assert.equal(next.updated.version, '0.3.8');
+    await assert.rejects(loadTargets([{id,version:first}], async (id,version) => ({
+      ...await load(id,version), signer:version,
+    })), new RegExp(id));
+  }
+  const browser = [{id:'agistack.browser',version:'0.3.9'}];
+  const pair = (await loadTargets(browser,load)).get(browser[0].id);
+  assert.equal(pair.original.client, undefined);
+  assert.equal(pair.updated.client, 'client');
+  await assert.rejects(loadTargets(browser, async (id,version) => ({
+    ...await load(id,version),client:undefined,
+  })), /agistack.browser/);
+});
+
+test('Browser verifies the active MCP client bytes and removes the slot after rollback', async t => {
+  const {createHash} = await import('node:crypto');
+  const {createServer} = await import('node:http');
+  const body = 'export const browser = true;';
+  const client = createHash('sha256').update(body).digest('hex');
+  const id = 'agistack.browser';
+  const entry = '/api/v1/plugins/' + id + '/assets/ui/client.mjs?rev=test';
+  const assembly = {
+    parallel_plugins:[], views:[], settings_sections:[], slots:[{plugin_id:id, module_url:entry}],
+  };
+  const server = createServer((req, res) => {
+    res.writeHead(req.url === entry ? 200 : 404).end(body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const host = {
+    child:{pid:1}, url:'http://127.0.0.1:' + server.address().port,
+    json:async () => assembly, authHeaders:() => ({}),
+  };
+  const api = publicHost({t,host,profile:'desktop',dataDir:tmpdir()});
+  assert.equal(await api.acquire({id,client}), undefined);
+  await assert.rejects(api.acquire({id,client:'0'.repeat(64)}));
+  await assert.rejects(api.acquire({id}));
+  assembly.slots = [];
+  assert.equal(await api.acquire({id}), undefined);
+});
+
+test('public client and catalog tests only opt loopback Cloud into market Fake DNS', async () => {
+  const { publicMarketArgs } = await import('../tests/e2e/lib/public_market.mjs');
+  for (const setting of [undefined, '0', '1']) {
+    const env = { DEV_MARKET_FAKE_DNS: setting };
+    assert.deepEqual(publicMarketArgs('desktop', env), []);
+    assert.deepEqual(publicMarketArgs('cloud', env), setting === '1' ? ['--dev-market-fake-dns'] : []);
+  }
 });

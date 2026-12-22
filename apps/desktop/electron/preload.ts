@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type { DesktopUpdatePreferences, DesktopUpdateState } from './updaterConfig';
 
 export interface DesktopInfo {
   platform: string;
@@ -6,6 +7,65 @@ export interface DesktopInfo {
   hostUrl: string;
   profile: string;
   safeMode?: boolean;
+}
+
+const UPDATE_CAPABILITIES = new Set(['auto', 'notify-only', 'disabled']);
+const UPDATE_PHASES = new Set([
+  'idle',
+  'checking',
+  'available',
+  'downloading',
+  'downloaded',
+  'not-available',
+  'error',
+  'unsupported',
+]);
+const UPDATE_TRACKS = new Set(['stable', 'beta']);
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isDesktopUpdateState(value: unknown): value is DesktopUpdateState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec.currentVersion !== 'string' ||
+    typeof rec.capability !== 'string' || !UPDATE_CAPABILITIES.has(rec.capability) ||
+    typeof rec.phase !== 'string' || !UPDATE_PHASES.has(rec.phase) ||
+    !isNullableString(rec.availableVersion) ||
+    !isNullableString(rec.downloadedVersion) ||
+    !isNullableString(rec.releaseUrl) ||
+    !isNullableString(rec.lastCheckedAt) ||
+    !isNullableString(rec.errorCode) ||
+    !isNullableString(rec.errorMessage) ||
+    typeof rec.osSigned !== 'boolean' ||
+    typeof rec.releaseRepo !== 'string'
+  ) {
+    return false;
+  }
+  if (rec.progress !== null) {
+    if (!rec.progress || typeof rec.progress !== 'object' || Array.isArray(rec.progress)) {
+      return false;
+    }
+    const pr = rec.progress as Record<string, unknown>;
+    if (
+      typeof pr.percent !== 'number' ||
+      typeof pr.bytesPerSecond !== 'number' ||
+      typeof pr.transferred !== 'number' ||
+      typeof pr.total !== 'number'
+    ) {
+      return false;
+    }
+  }
+  const prefs = rec.preferences;
+  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return false;
+  const p = prefs as Record<string, unknown>;
+  return (
+    typeof p.track === 'string' && UPDATE_TRACKS.has(p.track) &&
+    typeof p.autoCheck === 'boolean' &&
+    typeof p.autoDownload === 'boolean'
+  );
 }
 
 contextBridge.exposeInMainWorld('agistackDesktop', {
@@ -61,5 +121,30 @@ contextBridge.exposeInMainWorld('agistackDesktop', {
     };
     ipcRenderer.on('desktop:menu-command', listener);
     return () => ipcRenderer.removeListener('desktop:menu-command', listener);
+  },
+  updater: {
+    getState: (): Promise<DesktopUpdateState> =>
+      ipcRenderer.invoke('desktop:update-get-state'),
+    checkForUpdates: (): Promise<DesktopUpdateState> =>
+      ipcRenderer.invoke('desktop:update-check'),
+    downloadUpdate: (): Promise<DesktopUpdateState> =>
+      ipcRenderer.invoke('desktop:update-download'),
+    installAndRestart: (): Promise<boolean> =>
+      ipcRenderer.invoke('desktop:update-install'),
+    setPreferences: (
+      patch: Partial<DesktopUpdatePreferences>,
+    ): Promise<DesktopUpdatePreferences> =>
+      ipcRenderer.invoke('desktop:update-set-preferences', patch),
+    openReleasePage: (): Promise<boolean> =>
+      ipcRenderer.invoke('desktop:update-open-release'),
+    onStateChange: (cb: (state: DesktopUpdateState) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, state: unknown): void => {
+        if (isDesktopUpdateState(state)) {
+          cb(state);
+        }
+      };
+      ipcRenderer.on('desktop:update-state', listener);
+      return () => ipcRenderer.removeListener('desktop:update-state', listener);
+    },
   },
 });

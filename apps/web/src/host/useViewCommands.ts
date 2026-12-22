@@ -24,6 +24,7 @@ export function useViewCommands(
     };
   }, []);
   const dispatch = useCallback((command: string) => {
+    if (command === 'open-update-settings') return settings();
     if (active.current.settingsOpen) return;
     const { canvas, overlay } = active.current;
     if (!overlay && command === 'command-palette') return palette();

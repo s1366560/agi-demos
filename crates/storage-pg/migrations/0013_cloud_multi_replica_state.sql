@@ -62,3 +62,13 @@ CREATE INDEX IF NOT EXISTS idx_client_ui_leases_owner
 
 CREATE INDEX IF NOT EXISTS idx_graph_edges_target
     ON graph_edges (tenant_id, project_id, target_uuid);
+
+CREATE TABLE IF NOT EXISTS host_notification_preferences (
+    profile TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision BETWEEN 1 AND 4294967295),
+    PRIMARY KEY (profile, tenant_id, user_id, plugin_id)
+);

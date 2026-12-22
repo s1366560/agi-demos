@@ -11,6 +11,9 @@ import { AgentSettings } from './AgentSettings';
 
 import './styles.css';
 export { AgentChatPluginView as default } from './ChatView';
+export { useAgentRuntime } from './AgentRuntimeContext';
+export { SessionActions } from './SessionMenu';
+export { useTimelinePreferences } from './timeline/preferences';
 export { ChatWorkbench } from './ChatWorkbench';
 
 export {

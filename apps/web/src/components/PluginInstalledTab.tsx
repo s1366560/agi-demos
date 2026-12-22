@@ -84,7 +84,11 @@ export function PluginInstalledTab({
 
   const visible = plugins.filter(p => filter === 'all' || p.kind === filter);
   const versions = new Map(visible.map(p => [p.id, p.version]));
-  const updates = candidates.filter(u => versions.get(u.plugin_id) === u.current_version);
+  // The host can verify a signed predecessor even when it cannot be loaded.
+  // Show those candidates explicitly and revalidate them in the batch preview.
+  const updates = candidates.filter(u => versions.get(u.plugin_id) === u.current_version
+    || (filter === 'all' && !versions.has(u.plugin_id)));
+  const unloaded = updates.filter(u => !versions.has(u.plugin_id));
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
   const updatesBusy = !!batchState || checkingUpdates || refreshing || busyId !== null;
 
@@ -160,8 +164,29 @@ export function PluginInstalledTab({
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} inert={!!batchState}>
+        {access.can_manage_plugins && onUpdateAll && unloaded.map(update => (
+          <div className="card installed-plugin" key={update.plugin_id}
+            data-testid={'unloaded-update-' + update.plugin_id}>
+            <div className="plugin-summary">
+              <div className="plugin-name">
+                <strong>{update.name}</strong><span>{update.plugin_id}</span>
+              </div>
+              <button type="button" className="btn primary sm" disabled={updatesBusy}
+                onClick={() => void onUpdateAll([update])}>
+                <RefreshCw size={12} />
+                {t('plugin.installedTab.updateVersion', {
+                  current: update.current_version, latest: update.latest_version,
+                })}
+              </button>
+              <span className="pill warn">{t('plugin.installedTab.unloaded')}</span>
+            </div>
+          </div>
+        ))}
         {visible.map((plugin) => {
           const open = plugin.id === expanded;
+          const permissions = new Set([
+            ...plugin.permissions_required, ...(plugin.permissions_optional ?? []), ...plugin.permissions_granted,
+          ]);
           const release = plugin.release;
           const section = sections.find(s => s.plugin_id === plugin.id);
           const preconfigure = !plugin.enabled && access.can_manage_plugins && plugin.config_schema &&
@@ -253,7 +278,7 @@ export function PluginInstalledTab({
                 {plugin.last_error && <div role="alert" className="host-issue">{t('notice.pluginIssue')}</div>}
                 <div className="plugin-summary">
                   <strong>{t('settings.privileges')}</strong>
-                  <span>{plugin.permissions_granted.length}/{plugin.permissions_required.length}</span>
+                  <span>{plugin.permissions_granted.length}/{permissions.size}</span>
                   {plugin.dependencies.map(dep => <span key={dep} className="pill mono">← {dep}</span>)}
                   {plugin.dependents.map(dep => <span key={dep} className="pill mono">→ {dep}</span>)}
                 {access.can_manage_plugins && plugin.enabled && plugin.dependents.length > 0 && (

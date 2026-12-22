@@ -131,7 +131,7 @@ async function verify(t,storage) {
   const running=await web('POST','/tasks',{device_id,prompt:'Wait for cancellation'});
   await waitUntil(()=>started,{label:'device model stream'});
   const pending='/tasks/'+running.task_id;
-  assert.equal((await desk('GET',pending)).status,'running');
+  await waitUntil(async()=> (await desk('GET',pending)).status==='running',{label:'device task acknowledged'});
   const approval=await cloud.request('POST',edge+pending+'/approve',{
     auth,json:{call_id:'unknown',decision:'approve'},
   });
@@ -217,6 +217,21 @@ async function verify(t,storage) {
   assert.equal(await connect({token:auth.bearer}),device_id);
   await waitUntil(online,{label:'reconnected device'});
   assert.equal((await task(desk,receipt.task_id)).final_text,'Device answer');
+  // Reload the signed plugin in a fresh process, with no explicit reconnect.
+  await desktop.stop();
+  await waitUntil(async()=>!(await online()),{label:'desktop stopped'});
+  const restarted=await startHost(kit.options);
+  try {
+    const restored=client(restarted);
+    const status=await restored('GET','/cloud/status');
+    assert.equal(status.device_id,device_id,'a restart must keep the device identity');
+    await waitUntil(online,{label:'restored desktop tunnel'});
+    const devices=(await web('GET','/devices')).devices.filter(d=>d.kind==='desktop');
+    assert.deepEqual(devices.map(d=>d.device_id),[device_id]);
+    assert.equal((await task(restored,receipt.task_id)).final_text,'Device answer');
+  } finally {
+    await restarted.stop();
+  }
 }
 
 test('signed Desktop and Cloud with SQLite',t=>verify(t,{}));

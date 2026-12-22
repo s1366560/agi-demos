@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { Archive, Check, Copy } from 'lucide-react';
 
 import { ModelSettings, useModelSummary } from './ModelSettings';
@@ -11,6 +11,7 @@ import { Advanced, Skills, type SkillDraft } from './BotFields';
 import { BotConflict, BotReview, needsReview, type Verification } from './BotReview';
 import { draftBot, errorText, statusOf, type BotClient } from './client';
 import { useBotI18n } from './i18n';
+import { PageActions } from './recovery';
 import { Avatar, Modal } from './shared';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
@@ -139,12 +140,17 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
       .catch(e => { if (request === catalogRequest.current && !closeIfDenied(e)) setCatalogError(errorText(e)); });
     return () => { catalogRequest.current++; active.current = false; };
   }, [capabilities]);
+  const page = useContext(PageActions);
   useEffect(() => {
     if (!dirty && !saving) return;
+    if (page) {
+      page.changes(true);
+      return ()=>page.changes(false);
+    }
     function warn(event: BeforeUnloadEvent) { event.preventDefault(); }
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty, saving]);
+  }, [dirty, saving, page]);
 
   function dismiss() {
     if (saving) return;

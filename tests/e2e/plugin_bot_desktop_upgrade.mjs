@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
+import { botSurfaces, assertGuestBoundary } from './lib/plugin_frames.mjs';
 import test from 'node:test';
 import {assertBinaryExists,REPO_ROOT,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
@@ -87,11 +88,12 @@ test('Electron retains the Bot draft and running call while new submissions swit
       assert.equal(task.needs_restart,false);
       return request(admin+'/agistack.bot/release');
     };
-    const workspace=page.locator('.bot-app');
-    const composer=page.locator('.bot-composer textarea');
+    const workspace=botSurfaces(page).app;
+    const composer=botSurfaces(page).app.locator('.bot-composer textarea');
     const open=async upgraded=>{
-      await page.getByTestId('open-bot-workspace').click();
+      await botSurfaces(page).header.click();
       await workspace.locator('.bot-top').getByText('Desktop review',{exact:true}).first().waitFor();
+      await assertGuestBoundary(workspace);
       assert.equal(await workspace.getAttribute('data-upgraded'),upgraded?'yes':null);
     };
     const send=async current=>{

@@ -546,9 +546,36 @@ impl Operations {
         }
         let remote = record.remote;
         let direct = record.sender.is_none() && !remote;
+        let reservation =
+            (direct && record.receipt.status == Status::Accepted).then(|| record.attempt.clone());
         let mut result = self.reconcile(store, record).await?;
         if remote {
             result.session_created_at_ms = Some(created);
+        }
+        if let Some(attempt) = reservation
+            .filter(|_| result.status == Status::Completed || supervision::is_pause(&result))
+        {
+            // TurnEnd may be visible before the writer commits the revision
+            // used to read the final answer or act on a supervision pause.
+            // Check liveness before re-reading the journal: a writer that
+            // just finished may already have replaced the reserved revision.
+            let live = self
+                .live
+                .lock()
+                .map_err(|_| error("OPERATION_STORAGE"))?
+                .contains(&attempt);
+            let current = store
+                .lookup(id)
+                .await?
+                .filter(|row| row.attempt == attempt)
+                .ok_or_else(|| error("OPERATION_STORAGE"))?;
+            if current.receipt.revision != result.revision {
+                result = self.reconcile(store, current).await?;
+            } else if live {
+                // The client polls Accepted. After a restart there is no
+                // writer, so the event-derived result remains recoverable.
+                result = current.receipt;
+            }
         }
         if direct && supervision::is_pause(&result) {
             self.supervision_actions(store, &mut result).await?;

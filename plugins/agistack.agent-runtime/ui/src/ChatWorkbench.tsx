@@ -17,6 +17,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatStatusCards } from './ChatStatusCards';
 import { ComposerDock } from './composer/ComposerDock';
+import { ComposerGate } from './composer/ComposerGate';
 import { MarkdownBody } from '@agistack/ui-primitives';
 import { useComposerDraft } from './composer/useComposerDraft';
 import { ActionPopover } from './ActionPopover';
@@ -110,7 +111,7 @@ export function ChatWorkbench({
   const { t, locale } = useI18n();
   const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
-  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, TodoDock, workspace } = useAgentPorts();
+  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace, media } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
   const onChangeExecutionMode = localSession && changeMode
     ? (mode:'execute'|'plan') => editDraft?.({mode}) : changeModeOverride ?? changeMode;
@@ -234,11 +235,17 @@ export function ChatWorkbench({
   const review = reviews.get(currentTurn);
   const operationId = bindings.get(currentTurn) ??
     (lastTurn?.turn === currentTurn ? lastTurn.userMessages[0]?.operationId : undefined);
+  // Ending supervision commits a successor receipt without adding a new turn.
+  // The original snapshot still says awaiting_human after a reload.
+  const reviewKey = JSON.stringify([activeSessionId, currentTurn, operationId]);
+  const [settled, setSettled] = useState<{ key: string; status: 'completed' | 'cancelled' }>();
+  const settledStatus = settled?.key === reviewKey ? settled.status : undefined;
+  useEffect(() => { setSettled(undefined); }, [reviewKey]);
   const checking = review?.phase === 'checking' && lastTurn?.status === 'running';
   const awaitingHuman =
     effectiveApprovals.length > 0 ||
     unresolvedHitlCalls.length > 0 ||
-    (!checking && !hasResolvingApprovals && (lastTurn?.status === 'awaiting_human' ||
+    (!settledStatus && !checking && !hasResolvingApprovals && (lastTurn?.status === 'awaiting_human' ||
       (snapshot?.current_turn === currentTurn && snapshot.last_turn_end_reason === 'awaiting_human')));
   const isTurnActivelyRunning =
     !awaitingHuman &&
@@ -324,10 +331,10 @@ export function ChatWorkbench({
 
   const exportPath = (format: 'md' | 'jsonl') =>
     `/sessions/${encodeURIComponent(activeSessionId ?? '')}/export?format=${format}`;
-  const protectedMedia = !!routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt';
+  const protectedMedia = !!media || (!!routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt');
   const exportSession = (format:'md'|'jsonl') => {
     const path = exportPath(format);
-    if (protectedMedia) void download(sdk,path,activeSessionId+'.'+format,t('timeline.downloadFailed'));
+    if (protectedMedia) void download(sdk,path,activeSessionId+'.'+format,t('timeline.downloadFailed'),media);
     else window.open(routes.url(path),'_blank','noopener,noreferrer');
   };
 
@@ -410,15 +417,59 @@ export function ChatWorkbench({
   const hasHitlGate =
     effectiveApprovals.length > 0 || (awaitingHuman && Boolean(activeSessionId)) || hasPendingPlan;
 
+  const needsReview = awaitingHuman && effectiveApprovals.length === 0 && !hasPendingPlan;
+  const composerDock = (
+    <ComposerDock
+      key={activeSessionId ?? localSession?.id}
+      canSubmit={canSubmit}
+      steer={steer}
+      reviewing={checking}
+      unavailablePreset={unavailablePreset}
+      activeSessionId={activeSessionId}
+      draft={draft}
+      onDraftChange={setDraft}
+      isStreaming={isTurnActivelyRunning}
+      isWelcomeEmpty={isWelcomeEmpty}
+      executionMode={executionMode}
+      permissionPreset={permissionPreset}
+      presets={presets}
+      selectedPresetId={selectedPresetId}
+      onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
+      onOpenPermissionsSettings={onOpenPermissionsSettings}
+      onChangeExecutionMode={onChangeExecutionMode}
+      onOpenModelsSettings={onOpenModelsSettings}
+      stagedAttachments={stagedAttachments}
+      uploading={uploading || sending}
+      uploadErr={uploadErr}
+      onAttachFiles={attachFiles}
+      onRemoveAttachment={removeAttachment}
+      snapshot={snapshot}
+      slashCommands={slashCommands}
+      onSubmit={submit}
+      onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
+      textareaRef={textareaRef}
+    />
+  );
+
   const composerElement = (
     <SlotHost
       name="conversation.composer"
       props={{ sessionId: activeSessionId, isStreaming: isTurnActivelyRunning }}
     >
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
-        {hasHitlGate ? (
-          <div className="composer-gate-wrap" data-testid="hitl-takeover-gate">
-            <TodoDock />
+        {needsReview && activeSessionId && !unresolvedHitlCalls.length && operationId && !lastTurn?.uncertainTool ? (
+          <SupervisionPanel
+            key={reviewKey}
+            routes={routes}
+            sessionId={activeSessionId}
+            operationId={operationId}
+            review={review}
+            onSettled={status => setSettled({ key: reviewKey, status })}
+            onReload={onSelectSession}
+            onOpenModelsSettings={onOpenModelsSettings}
+          />
+        ) : hasHitlGate ? (
+          <ComposerGate>
             {effectiveApprovals.map((ap) => (
               <ApprovalCard
                 key={ap.call_id}
@@ -430,7 +481,7 @@ export function ChatWorkbench({
               />
             ))}
 
-            {awaitingHuman && effectiveApprovals.length === 0 && activeSessionId && !hasPendingPlan && (
+            {needsReview && activeSessionId && (
               unresolvedHitlCalls.length > 0 ? (
                 <div className="hitl-banner" role="alert" data-testid="hitl-fallback-banner">
                   <div className="hitl-title-group">
@@ -441,16 +492,6 @@ export function ChatWorkbench({
                     </button>
                   </div>
                 </div>
-              ) : operationId && !lastTurn?.uncertainTool ? (
-                <SupervisionPanel
-                  key={activeSessionId + '/' + operationId + '/' + currentTurn}
-                  routes={routes}
-                  sessionId={activeSessionId}
-                  operationId={operationId}
-                  review={review}
-                  onReload={onSelectSession}
-                  onOpenModelsSettings={onOpenModelsSettings}
-                />
               ) : (
                 <div className="hitl-actions">
                   <span role="status">{t('supervision.unknown')}</span>
@@ -469,53 +510,14 @@ export function ChatWorkbench({
             {hasPendingPlan && (
               <PlanReviewCard key={activeSessionId} onApprovePlan={onApprovePlan} />
             )}
-          </div>
-        ) : (
-          <ComposerDock
-            key={activeSessionId ?? localSession?.id}
-            canSubmit={canSubmit}
-            steer={steer}
-            reviewing={checking}
-            unavailablePreset={unavailablePreset}
-            activeSessionId={activeSessionId}
-            draft={draft}
-            onDraftChange={setDraft}
-            isStreaming={isTurnActivelyRunning}
-            isWelcomeEmpty={isWelcomeEmpty}
-            executionMode={executionMode}
-            permissionPreset={permissionPreset}
-            presets={presets}
-            selectedPresetId={selectedPresetId}
-            onSelectPreset={localSession ? preset => editDraft?.({ preset }) : setSelectedPresetId}
-            onOpenPermissionsSettings={onOpenPermissionsSettings}
-            onChangeExecutionMode={onChangeExecutionMode}
-            onOpenModelsSettings={onOpenModelsSettings}
-            stagedAttachments={stagedAttachments}
-            uploading={uploading || sending}
-            uploadErr={uploadErr}
-            onAttachFiles={attachFiles}
-            onRemoveAttachment={removeAttachment}
-            snapshot={snapshot}
-            slashCommands={slashCommands}
-            onSubmit={submit}
-            onCancel={() => checking ? onCancel(currentTurn) : onCancel()}
-            textareaRef={textareaRef}
-          />
-        )}
+          </ComposerGate>
+        ) : composerDock}
       </div>
     </SlotHost>
   );
 
   return (
     <div className="chat-workbench">
-      {restoreIssue && <div className="host-banner-strip" role="alert">
-        <span>{translateLocal(
-          restoreIssue === 'creation' ? 'timeline.restoreCreationUnconfirmed' : 'timeline.restorePartial',
-          locale,
-          t,
-        )}</span>
-        <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
-      </div>}
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           {!sidebarOpen && onToggleSidebar && (
@@ -552,8 +554,6 @@ export function ChatWorkbench({
             </>}
           </ActionPopover>}
 
-          <SlotHost name="header.actions" props={{}} />
-          {notificationButton}
           {onOpenCommandPalette && (
             <button
               type="button"
@@ -585,7 +585,19 @@ export function ChatWorkbench({
             </button>
           )}
         </div>
+        {/* The host header is pinned to the outer edge even if a release
+            changes the order of the session's own controls. */}
+        <SlotHost name="header.actions" props={{}} />
+        {notificationButton}
       </header>
+      {restoreIssue && <div className="host-banner-strip" role="alert">
+        <span>{translateLocal(
+          restoreIssue === 'creation' ? 'timeline.restoreCreationUnconfirmed' : 'timeline.restorePartial',
+          locale,
+          t,
+        )}</span>
+        <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
+      </div>}
 
       {/* Keep the composer mounted while history replaces the welcome screen.
           Changing the session still resets the keyed editor and its controls. */}
@@ -651,6 +663,9 @@ export function ChatWorkbench({
                       />;
                     })}
                     {review && (checking || review.phase === 'guided') && <ReviewProgress review={review} />}
+                    {settledStatus && !hasHitlGate && <div role="status" className="turn-terminal-notice">
+                      {t('supervision.' + settledStatus)}
+                    </div>}
                   </div>
 
                   {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>

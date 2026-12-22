@@ -1,6 +1,8 @@
-import { WorkspaceBindings } from '@/integration/packages';
-import { createPluginUiSdk } from '@/integration/packages';
-import { McpProvider } from '@agistack/mcp-ui/provider';
+import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
+import { createPluginUiSdk, packages, WorkspaceBindings } from '@/integration/packages';
+import { PackageBindings } from '@/plugins/packages/composition';
+import { WorkspaceBindings as LeasedWorkspace } from '@/integration/WorkspaceFixtures';
 import { useWorkspaceStore } from '@agistack/dev-workspace-ui/testing';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +10,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangesDeliverablesPanel, DeliverablesProvider } from '@agistack/deliverables-ui';
 import { TerminalWorkspacesPanel } from '@agistack/dev-workspace-ui/terminal';
 import { useSessionStore } from '@agistack/agent-runtime-ui/testing';
+
+function workspacePanel(workspace: PluginUiSdk) {
+  const id = 'agistack.mcp';
+  const lease = {
+    plugin_id: id, lease_id: crypto.randomUUID(), generation: crypto.randomUUID(),
+    graph: { plugins: [{ plugin_id: id }] },
+  } as UiLeaseDto;
+  const mcpSdk = createPluginUiSdk(id, {
+    lease, generation: lease.generation, pageLease: true,
+    getActivePlugins: () => [id, workspace.pluginId], getPrincipal: () => null,
+    navigate: vi.fn(), notify: vi.fn(),
+  });
+  return <PackageBindings value={{ ...packages, mcpSdk, pages: new Map([[id, lease]]) }}>
+    <LeasedWorkspace sdk={workspace}>
+      <TerminalWorkspacesPanel />
+    </LeasedWorkspace>
+  </PackageBindings>;
+}
 
 function jsonRes(body: unknown, status = 200): Response {
   return {
@@ -158,13 +178,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     useWorkspaceStore.getState().setWorkspaceInfo({
       current_root: '/repo', revision: 3, recent_workspaces: [], folders: [], workspaces: [],
     });
-    render(
-      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
-        <WorkspaceBindings sdk={createPluginUiSdk('agistack.dev-workspace', host)}>
-          <TerminalWorkspacesPanel />
-        </WorkspaceBindings>
-      </McpProvider>,
-    );
+    render(workspacePanel(createPluginUiSdk('agistack.dev-workspace', host)));
 
     await waitFor(() => expect(screen.getByText('/repo')).toBeInTheDocument());
 
@@ -255,7 +269,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     }]));
   });
 
-  it('locks the pending execd mount and drops its draft when the MCP provider changes', async () => {
+  it('locks the pending execd mount and drops its draft when the MCP lease changes', async () => {
     let finish!: (response: Response) => void;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
@@ -268,13 +282,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
     };
     const workspace = createPluginUiSdk('agistack.dev-workspace', host);
-    const panel = () => (
-      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
-        <WorkspaceBindings sdk={workspace}>
-          <TerminalWorkspacesPanel />
-        </WorkspaceBindings>
-      </McpProvider>
-    );
+    const panel = () => workspacePanel(workspace);
     const { rerender } = render(panel());
     fireEvent.change(await screen.findByLabelText('Mount name'), {target: {value: 'old'}});
     fireEvent.change(screen.getByLabelText('Execd target'), {target: {value: 'first.example'}});
@@ -282,6 +290,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
     for (const field of ['Mount name', 'Execd transport mode', 'Execd target', 'Execd workspace root']) {
       expect(screen.getByLabelText(field)).toBeDisabled();
     }
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     rerender(panel());
     expect(await screen.findByLabelText('Mount name')).toHaveValue('');
     expect(screen.getByLabelText('Execd target')).toHaveValue('');
@@ -302,13 +311,7 @@ describe('Phase 2 & 3 Local Dev Workbench Panels', () => {
       getPrincipal: () => null, notify: vi.fn(), navigate: vi.fn(),
       setConnectionStatus: vi.fn(), setRuntimeError: vi.fn(), setActiveScopeKey: vi.fn(),
     };
-    render(
-      <McpProvider sdk={createPluginUiSdk('agistack.mcp', host)} hostRuntime={host}>
-        <WorkspaceBindings sdk={createPluginUiSdk('agistack.dev-workspace', host)}>
-          <TerminalWorkspacesPanel />
-        </WorkspaceBindings>
-      </McpProvider>,
-    );
+    render(workspacePanel(createPluginUiSdk('agistack.dev-workspace', host)));
     if (caps.can_manage && caps.execd_modes.length) {
       const select = await screen.findByLabelText('Execd transport mode');
       expect(Array.from(select.querySelectorAll('option'), i => i.value)).toEqual(['docker', 'ssh']);

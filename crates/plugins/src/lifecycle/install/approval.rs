@@ -16,6 +16,7 @@ struct ReviewBasis {
     version: String,
     signer: String,
     grants: Vec<String>,
+    notification_granted: bool,
     digest: String,
 }
 
@@ -47,7 +48,7 @@ impl PluginManager {
     /// Reopen the installed release so a revoked publisher or modified installation
     /// cannot serve as the basis for an approval, even after preview.
     fn review_basis(&self, id: &str) -> Result<ReviewBasis, String> {
-        let pkg = self.disk_package_for(id).ok_or(STALE)?;
+        let pkg = self.disk_package_for(id);
         let (record, parallel) = {
             let ledger = self.ledger.read().map_err(|_| STALE)?;
             (
@@ -56,19 +57,26 @@ impl PluginManager {
             )
         };
         let previous = signer(record.package_trust.as_ref().ok_or(TRUST)?)?;
-        let (old, binding) = if parallel {
-            let saved = self.open_artifact(id, &record)?;
-            (saved.manifest, saved.package_binding)
+        let (old, binding) = if let Some(pkg) = &pkg {
+            let (old, binding) = if parallel {
+                let saved = self.open_artifact(id, &record)?;
+                (saved.manifest, saved.package_binding)
+            } else {
+                self.read_installed(&pkg.dir)?
+            };
+            if old != pkg.manifest || old.id != id || pkg.package_binding != binding {
+                return Err(STALE.into());
+            }
+            (old, binding)
         } else {
-            self.read_installed(&pkg.dir)?
+            let (old, binding) = self.skipped_guest(id).ok_or(STALE)?;
+            (old, Some(binding))
         };
-        if old != pkg.manifest || old.id != id || pkg.package_binding != binding {
-            return Err(STALE.into());
-        }
         let patch = self.patch.read().map_err(|_| STALE)?;
         let grants = patch.granted_permissions_for(id, &old.permissions.required);
         let state = serde_json::to_vec(&(
             &record,
+            pkg.is_some(),
             binding.ok_or(STALE)?,
             patch.is_enabled(id, true),
             &grants,
@@ -77,6 +85,10 @@ impl PluginManager {
         Ok(ReviewBasis {
             version: old.version,
             signer: previous.to_owned(),
+            notification_granted: old.ui.notifications.is_some()
+                && grants
+                    .iter()
+                    .any(|g| g == agistack_runtime::manifest::PERM_UI_NOTIFY),
             grants,
             digest: crate::market_download::sha256_hex(&state),
         })
@@ -85,6 +97,9 @@ impl PluginManager {
     fn review_token(review: &Review, basis: &str, revision: u64) -> Result<String, String> {
         let mut unsigned = review.clone();
         unsigned.review_token.clear();
+        // The only editable field. The signed declaration, prior grant and
+        // release identity remain bound to this exact review.
+        unsigned.allow_notifications = None;
         let bytes =
             serde_json::to_vec(&("update-v1", unsigned, basis, revision)).map_err(|_| STALE)?;
         Ok(crate::market_download::sha256_hex(&bytes))
@@ -133,6 +148,13 @@ impl PluginManager {
             signer_key_id,
             expected_sha256: digest.to_owned(),
             missing_permissions,
+            permissions_optional: Some(candidate.permissions.optional.clone()),
+            notification_granted: candidate
+                .ui
+                .notifications
+                .as_ref()
+                .map(|_| basis.notification_granted),
+            allow_notifications: None,
             review_token: String::new(),
         };
         review.review_token = Self::review_token(&review, &basis_digest, revision)?;
@@ -151,13 +173,14 @@ impl PluginManager {
         if self.patch_revision()? != approval.expected.load(Ordering::SeqCst) {
             return Err(STALE.into());
         }
-        let actual = self.review_at(
+        let mut actual = self.review_at(
             manifest,
             trust,
             digest.ok_or(STALE)?,
             approval.revision,
             rollback,
         )?;
+        actual.allow_notifications = approval.review.allow_notifications;
         if actual != approval.review {
             return Err(STALE.into());
         }
@@ -171,7 +194,8 @@ impl PluginManager {
 
     fn validate_review(&self, review: &Review, revision: u64) -> Result<(), String> {
         let basis = self.review_basis(&review.plugin_id)?;
-        if review.current_version != basis.version
+        if (review.allow_notifications.is_some() && review.notification_granted.is_none())
+            || review.current_version != basis.version
             || review.previous_signer_key_id != basis.signer
             || review.review_token != Self::review_token(review, &basis.digest, revision)?
         {
@@ -243,6 +267,7 @@ impl PluginManager {
             id,
             request,
             UpdateExecutionOptions {
+                allow_notifications: review.allow_notifications,
                 approval: Some(Approval {
                     review,
                     revision,
@@ -305,7 +330,7 @@ impl PluginManager {
         }
         let candidates: Vec<_> = self
             .check_updates(false)
-            .await
+            .await?
             .into_iter()
             .filter(|item| wanted.contains(&item.plugin_id))
             .collect();
@@ -358,6 +383,7 @@ impl PluginManager {
                         ..Default::default()
                     },
                     UpdateExecutionOptions {
+                        allow_notifications: review.allow_notifications,
                         approval: Some(Approval {
                             review: review.clone(),
                             revision,

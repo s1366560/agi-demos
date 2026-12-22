@@ -564,6 +564,7 @@ impl PluginManager {
                 dependents: registry.direct_dependents(&id),
                 tools,
                 permissions_required: manifest.permissions.required.clone(),
+                permissions_optional: manifest.permissions.optional.clone(),
                 permissions_granted: grants,
                 declared_permissions: manifest.permissions.declares.clone(),
                 routes: manifest.routes.clone(),

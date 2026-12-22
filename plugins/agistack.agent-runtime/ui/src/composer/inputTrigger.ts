@@ -6,7 +6,7 @@ export interface TriggerItem {
   label: string;
   description?: string;
   shortcut?: string;
-  icon: 'file' | 'plan' | 'execute' | 'at' | 'fork' | 'reload' | 'shield' | 'model' | 'export' | 'clear' | 'skill' | 'folder' | 'code';
+  icon: 'file' | 'plan' | 'execute' | 'at' | 'fork' | 'reload' | 'shield' | 'model' | 'export' | 'compact' | 'clear' | 'skill' | 'folder' | 'code';
   drillPath?: string;
   value: string;
 }
@@ -90,7 +90,7 @@ export function buildCommandItems(opts: {
       label: t('composer.cmd.compact'),
       description: t('composer.cmd.compactDesc'),
       shortcut: '/compact',
-      icon: 'clear',
+      icon: 'compact',
       value: '/compact',
     },
     {

@@ -1,0 +1,51 @@
+.edge-target {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.edge-target svg {
+  position: absolute;
+  pointer-events: none;
+}
+
+.edge-target svg:first-child {
+  left: 7px;
+}
+
+.edge-target svg:last-child {
+  right: 7px;
+}
+
+.edge-target select {
+  field-sizing: content;
+  appearance: none;
+  min-width: 0;
+  max-width: 190px;
+  height: 28px;
+  padding: 0 24px 0 27px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  text-overflow: ellipsis;
+}
+
+.edge-target select:enabled {
+  cursor: pointer;
+}
+
+.edge-target select:enabled:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.edge-target-error.pill {
+  max-width: 100%;
+  white-space: normal;
+  flex-wrap: wrap;
+}

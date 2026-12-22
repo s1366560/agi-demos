@@ -180,7 +180,10 @@ impl LocalSandboxRunner {
                 let mut sbpl_policy = self.policy.clone();
                 sbpl_policy.workspace_root = ws_canon.clone();
                 sbpl_policy.writable_paths = extra_writable;
-                let profile = build_macos_seatbelt_profile(&sbpl_policy);
+                let profile =
+                    tokio::task::spawn_blocking(move || build_macos_seatbelt_profile(&sbpl_policy))
+                        .await
+                        .map_err(std::io::Error::other)?;
                 let mut c = Command::new("/usr/bin/sandbox-exec");
                 c.arg("-p").arg(profile).arg(program).args(args);
                 c.current_dir(&effective_cwd);

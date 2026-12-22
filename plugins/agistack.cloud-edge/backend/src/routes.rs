@@ -74,23 +74,22 @@ pub(crate) fn register_routes(
     {
         let d = Arc::clone(devices);
         let c = Arc::clone(client);
-        host.routes_register(
-            "GET",
-            "/devices",
-            route_handler(move |req| {
-                let d = Arc::clone(&d);
-                let c = Arc::clone(&c);
-                async move {
-                    if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await {
-                        return res;
-                    }
-                    match d.list_for_principal(&req.principal).await {
-                        Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
-                        Err(e) => json_err(500, e.to_string()),
-                    }
+        host.routes_register_with_journal("GET", "/devices", move |req, journal| {
+            let d = Arc::clone(&d);
+            let c = Arc::clone(&c);
+            async move {
+                if let Some(res) = c.hub_response(&req.principal, HubRequest::Devices).await {
+                    return res;
                 }
-            }),
-        )?;
+                match d
+                    .visible_devices(&req.principal, journal.as_ref().ok())
+                    .await
+                {
+                    Ok(list) => PluginHttpResponse::ok_json(&json!({ "devices": list })),
+                    Err(e) => json_err(500, e.to_string()),
+                }
+            }
+        })?;
     }
 
     {
@@ -117,10 +116,10 @@ pub(crate) fn register_routes(
     {
         let c = Arc::clone(client);
         let d = Arc::clone(devices);
-        host.routes_register(
+        host.routes_register_with_journal(
             "DELETE",
             "/devices/{device_id}",
-            route_handler(move |req| {
+            move |req, journal| {
                 let c = Arc::clone(&c);
                 let d = Arc::clone(&d);
                 async move {
@@ -135,7 +134,13 @@ pub(crate) fn register_routes(
                     {
                         return res;
                     }
-                    match d.forget_device(&req.principal, &device_id).await {
+                    let Ok(journal) = journal else {
+                        return json_err(403, "device journal denied");
+                    };
+                    match d
+                        .forget_with_journal(&req.principal, &journal, &device_id)
+                        .await
+                    {
                         Ok(removed) => PluginHttpResponse::ok_json(&json!({
                             "ok": true,
                             "removed": removed,
@@ -144,7 +149,7 @@ pub(crate) fn register_routes(
                         Err(e) => json_err(400, e.to_string()),
                     }
                 }
-            }),
+            },
         )?;
     }
 

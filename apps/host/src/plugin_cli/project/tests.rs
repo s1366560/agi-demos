@@ -22,6 +22,11 @@ fn five_templates_have_valid_source_manifests_and_refuse_overwrites() {
         assert_eq!(source.runtime.kind.as_str(), kind);
         assert_eq!(source.id, format!("acme.{template}"));
         assert_eq!(source.schema_version, "2.1");
+        assert_eq!(
+            source.ui.sandboxed(),
+            matches!(template, "rust-wasm" | "ts-fullstack" | "ui-only")
+        );
+        assert!(source.ui.notifications.is_none());
         assert!(init(&root, "declarative").is_err());
         assert_eq!(fs::read_to_string(manifest).unwrap(), text);
     }
@@ -227,4 +232,39 @@ async fn dev_deploys_verified_package_and_waits_for_completion() {
     init(&root, "declarative").unwrap();
     dev(&root, &origin, true, true).await.unwrap();
     server.abort();
+}
+
+#[test]
+fn notification_capability_is_optional_and_cannot_set_global_placement() {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.notifications");
+    init(&root, "ui-only").unwrap();
+    let manifest = root.join("agistack-plugin.toml");
+    let mut source = fs::read_to_string(&manifest).unwrap();
+    source.push_str(
+        r#"
+optional = ["ui:notify"]
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]
+"#,
+    );
+    fs::write(&manifest, &source).unwrap();
+    let checked = super::check::source(&root, true, true).unwrap();
+    assert!(checked.ui.sandboxed());
+    assert_eq!(checked.permissions.optional, ["ui:notify"]);
+    for invalid in [
+        source.replace("optional = [\"ui:notify\"]", "optional = []"),
+        source
+            .replace("optional = [\"ui:notify\"]", "")
+            .replace("required = [", "required = [\"ui:notify\","),
+        source.replace("isolation = \"sandbox\"", ""),
+        source.replace("open_record", "execute"),
+        format!("{source}placement = \"top\"\n"),
+    ] {
+        fs::write(&manifest, invalid).unwrap();
+        let error = super::check::source(&root, true, true).unwrap_err();
+        assert!(error.contains("schema mismatch"), "{error}");
+    }
 }

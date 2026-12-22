@@ -15,8 +15,20 @@ function useDragSource(region: Region) {
   };
 }
 
+// Removing and reattaching an iframe navigates its document, destroying drafts.
+// Chromium can move a live subtree atomically between connected parents.
+function moveFrame(parent: HTMLElement, node: HTMLElement) {
+  const target = parent as HTMLElement & {moveBefore?: (node:Node, before:Node|null)=>void};
+  if (!node.isConnected || !parent.isConnected || !target.moveBefore) return false;
+  const selector = 'iframe[data-plugin-frame]';
+  if (!node.querySelector(selector) &&
+      !node.querySelector('[data-plugin-surface]')?.shadowRoot?.querySelector(selector)) return false;
+  target.moveBefore(node,null);
+  return true;
+}
+
 export function Seat({ tab }: { tab: Tab }) {
-  const { nodes, entries, t } = useWorkspace();
+  const { nodes, parking, entries, t } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
   const allowed = entries.get(tab.entryId)?.locations.includes(tab.location);
   useLayoutEffect(() => {
@@ -24,7 +36,7 @@ export function Seat({ tab }: { tab: Tab }) {
     const node = nodes.get(tab.id);
     if (!node) return;
     const parent = ref.current;
-    parent.appendChild(node);
+    if (!moveFrame(parent,node)) parent.appendChild(node);
     return () => {
       if (node.parentNode !== parent) return;
       if (node.contains(document.activeElement)) {
@@ -32,9 +44,9 @@ export function Seat({ tab }: { tab: Tab }) {
           '[role="tab"][aria-selected="true"], .rb-window-bar button',
         )?.focus();
       }
-      node.remove();
+      if (!parking.current || !moveFrame(parking.current,node)) node.remove();
     };
-  }, [allowed, nodes, tab.id]);
+  }, [allowed, nodes, parking, tab.id]);
 
   if (!allowed) return <div className="rb-missing" data-testid="rightbar-unavailable">
     <PlugZap size={24} />
@@ -257,7 +269,7 @@ export function Panel({ region }: { region: Region }) {
     model.drop(id, region, zone);
   };
 
-  return <aside className="rb-panel" data-region={region}
+  return <aside className="rb-panel" data-layout-layer="panel" data-region={region}
     aria-label={labelFor(region, t)} data-mobile={mobile}
     data-testid={right ? 'right-sidebar-host' : 'rightbar-bottom'}>
     {!mobile && !layout.fullscreen && <Handle region={region} />}

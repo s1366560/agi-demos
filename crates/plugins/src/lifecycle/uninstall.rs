@@ -200,8 +200,16 @@ pub(crate) fn resolve_local_source(spec: &str) -> Result<Option<LocalPluginSourc
         .or_else(|| spec.strip_prefix("file://"))
         .or_else(|| spec.strip_prefix("file:"));
     let candidate = PathBuf::from(stripped.unwrap_or(spec));
+    // An explicit file URI must never fall through to market lookup.
+    let unresolved = || {
+        if stripped.is_some() {
+            Err("unable to resolve plugin spec: expected a local directory or archive".into())
+        } else {
+            Ok(None)
+        }
+    };
     let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-        return Ok(None);
+        return unresolved();
     };
     if meta.file_type().is_symlink() {
         return Err(format!(
@@ -216,7 +224,7 @@ pub(crate) fn resolve_local_source(spec: &str) -> Result<Option<LocalPluginSourc
         return Ok(Some(LocalPluginSource::Archive(candidate)));
     }
     // Non-archive local files (e.g. file:///etc/passwd) are never opened or read.
-    Ok(None)
+    unresolved()
 }
 
 /// Reject symlinks, limit legacy archives to 16 MiB and portable packages to 64 MiB.
@@ -278,5 +286,29 @@ impl TempDirCleanup {
 impl Drop for TempDirCleanup {
     fn drop(&mut self) {
         self.cleanup_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_local_source;
+
+    #[test]
+    fn unresolved_file_specs_never_fall_back_to_market_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let text = root.path().join("readme.txt");
+        std::fs::write(&text, "not a package").unwrap();
+        for spec in [
+            format!("file://{}", text.display()),
+            format!("file:{}", root.path().join("missing.agipkg").display()),
+        ] {
+            assert!(matches!(
+                resolve_local_source(&spec),
+                Err(message) if message.contains("unable to resolve plugin spec")
+            ));
+        }
+        for spec in ["acme.sample", "https://example.org/sample.agipkg"] {
+            assert!(resolve_local_source(spec).unwrap().is_none());
+        }
     }
 }

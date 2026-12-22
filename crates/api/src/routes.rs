@@ -125,8 +125,24 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
 }
 
 /// Only transform HTML from the static Web distribution. Plugin assets have their own policies.
-async fn spa_script_policy(response: Response) -> Result<Response, StatusCode> {
+async fn spa_script_policy(mut response: Response) -> Result<Response, StatusCode> {
     const MARKER: &str = "__AGISTACK_CSP_NONCE__";
+    // Only the public SPA distribution is served here. The frame's opaque
+    // origin needs CORS for static ESM imports, never for API or plugin data.
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|mime| {
+            mime.as_bytes().starts_with(b"text/javascript")
+                || mime.as_bytes().starts_with(b"application/javascript")
+                || mime.as_bytes().starts_with(b"text/css")
+        })
+    {
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("null"),
+        );
+    }
     if response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -153,7 +169,13 @@ async fn spa_script_policy(response: Response) -> Result<Response, StatusCode> {
     // Keep ServeDir's Content-Length, including on bodyless HEAD responses.
     let nonce = agistack_vault_auth::secrets::try_generate_urlsafe_token(16)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let policy = format!("script-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'");
+    let policy = if template.contains(r#"<meta name="agistack-plugin-frame" content="1""#) {
+        // Chromium requires allow-forms to dispatch React submit events. Keep
+        // all native submissions blocked independently by form-action.
+        format!("sandbox allow-scripts allow-forms; default-src 'none'; script-src 'self' 'nonce-{nonce}' blob:; style-src 'self' 'unsafe-inline'; img-src data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+    } else {
+        format!("script-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'")
+    };
     let headers = &mut parts.headers;
     headers.remove(header::LAST_MODIFIED);
     headers.remove(header::ACCEPT_RANGES);

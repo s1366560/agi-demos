@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { Activity, CircleAlert, Globe, RefreshCw, RotateCcw, Shield, ShieldCheck, Sliders } from 'lucide-react';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 
+import {
+  DevMarketNotice, SyntheticDnsGrants, grantLists, grantText, incompatibleFlags, invalidGrant, purposes,
+} from './SyntheticDnsGrants';
 import { usePanel } from '../notifications/panels';
 import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -44,7 +47,10 @@ function parseHostLines(raw: string): string[] {
 }
 
 function samePolicy(a: GlobalNetworkPolicyConfigDto, b: GlobalNetworkPolicyConfigDto): boolean {
+  const left = a.synthetic_dns_grants;
+  const right = b.synthetic_dns_grants;
   return (
+    purposes.every(key => (left?.[key]?.join('\n') ?? '') === (right?.[key]?.join('\n') ?? '')) &&
     a.mode === b.mode &&
     a.allow_loopback === b.allow_loopback &&
     a.allow_private_ips === b.allow_private_ips &&
@@ -74,6 +80,9 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [grantFields, setGrantFields] = useState(() => grantText());
+  const [purpose, setPurpose] = useState('general');
+  const testSerial = useRef(0);
   const [testUrl, setTestUrl] = useState('');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestGlobalNetworkPolicyResponse | null>(null);
@@ -82,6 +91,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   const hydrate = useCallback((dto: GlobalNetworkPolicyDto) => {
     setServer(dto);
     setDraft(dto.policy);
+    setGrantFields(grantText(dto.policy.synthetic_dns_grants));
     setAllowlistText(dto.policy.allowed_hosts.join('\n'));
     setBlocklistText(dto.policy.blocked_hosts.join('\n'));
     setTestResult(null);
@@ -111,8 +121,14 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
     return () => { serial.current++; };
   }, [load]);
 
+  const defaultMode = server?.profile === 'cloud' ? 'strict' : 'unrestricted';
+  const grantConflicts = draft.allow_synthetic_dns || draft.allow_redirects || draft.allow_system_proxy;
+  const grants = grantLists(grantFields);
+  const hasGrants = purposes.some(key => grants[key].length > 0);
+  const invalidGrants = hasGrants && (grantConflicts || purposes.some(key => invalidGrant(grants[key])));
   const effectiveDraft: GlobalNetworkPolicyConfigDto = {
     ...draft,
+    synthetic_dns_grants: hasGrants ? grants : undefined,
     allowed_hosts: draft.mode === 'custom' ? parseHostLines(allowlistText) : [],
     blocked_hosts: draft.mode === 'custom' ? parseHostLines(blocklistText) : [],
   };
@@ -125,10 +141,17 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
     return registerCloseGuard(() => (saving ? false : dirty ? t('settings.network.discard') : true));
   }, [registerCloseGuard, saving, dirty, t]);
 
+  useLayoutEffect(() => {
+    testSerial.current++;
+    setTesting(false);
+    setTestResult(null);
+  }, [purpose, testUrl, grantFields, draft, allowlistText, blocklistText]);
+
   const selectMode = (mode: Mode) => {
     if (!canManage || saving) return;
     setSavedNotice(false);
     setError(null);
+    if (mode !== 'custom') setGrantFields(grantText());
     if (mode === 'unrestricted') {
       setDraft({ ...UNRESTRICTED });
       setAllowlistText('');
@@ -152,7 +175,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
       | 'allow_system_proxy',
     checked: boolean,
   ) => {
-    if (!canManage || saving) return;
+    if (!canManage || saving || (hasGrants && incompatibleFlags.has(key))) return;
     setSavedNotice(false);
     setError(null);
     setDraft((prev) => ({
@@ -163,7 +186,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   };
 
   const handleSave = async () => {
-    if (!server || !canManage || saving) return;
+    if (!server || !canManage || saving || invalidGrants) return;
     setSaving(true);
     setError(null);
     setSavedNotice(false);
@@ -190,7 +213,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
   };
 
   const handleReset = () => {
-    selectMode('unrestricted');
+    selectMode(defaultMode);
   };
 
   const handleDiscard = () => {
@@ -202,20 +225,23 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
 
   const handleTest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testUrl.trim() || testing) return;
+    if (!testUrl.trim() || testing || invalidGrants) return;
+    const current = ++testSerial.current;
     setTesting(true);
     setError(null);
     try {
       const res = await hostApiClient.testGlobalNetworkPolicy({
         url: testUrl.trim(),
+        purpose,
         policy: canManage ? effectiveDraft : null,
       });
-      setTestResult(res);
+      if (current === testSerial.current) setTestResult(res);
     } catch {
+      if (current !== testSerial.current) return;
       setTestResult(null);
       setError(t('notice.networkTest'));
     } finally {
-      setTesting(false);
+      if (current === testSerial.current) setTesting(false);
     }
   };
 
@@ -314,6 +340,8 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
         </div>
       )}
 
+      {server.dev_market_fake_dns && <DevMarketNotice />}
+
       {/* Mode Selection */}
       <section className="settings-group">
         <h3 className="settings-group-title">{t('settings.network.mode.group')}</h3>
@@ -366,14 +394,15 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
                 <span className="settings-row-label">{label}</span>
                 <span className="settings-row-desc">{desc}</span>
               </div>
-              <label className="toggle-switch">
+              <label className="toggle-switch" style={hasGrants && incompatibleFlags.has(key) ? { opacity: 0.5 } : undefined}>
                 <input
                   type="checkbox"
                   role="switch"
                   aria-label={label}
+                  aria-describedby={hasGrants && incompatibleFlags.has(key) ? 'network-grants-locked' : undefined}
                   data-testid={`network-toggle-${key}`}
                   checked={draft[key]}
-                  disabled={!canManage || saving}
+                  disabled={!canManage || saving || (hasGrants && incompatibleFlags.has(key))}
                   onChange={(e) => toggleFlag(key, e.target.checked)}
                 />
                 <span className="toggle-track" aria-hidden="true">
@@ -384,6 +413,15 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
           ))}
         </div>
       </section>
+
+      {hasGrants && <p className="settings-row-desc" id="network-grants-locked" style={{ margin: 0 }}>{t('settings.network.dns.locked')}</p>}
+      {draft.mode === 'custom' && (
+        <SyntheticDnsGrants text={grantFields} lists={grants} conflicts={grantConflicts}
+          disabled={!canManage || saving} onChange={text => {
+            setGrantFields(text);
+            setSavedNotice(false);
+          }} />
+      )}
 
       {/* Host Allowlist & Blocklist */}
       <section className="settings-group">
@@ -445,13 +483,20 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
       <section className="settings-group">
         <h3 className="settings-group-title">{t('settings.network.test.group')}</h3>
         <div className="settings-card">
-          <form onSubmit={(e) => void handleTest(e)} className="settings-row" style={{ gap: 8 }}>
+          <form onSubmit={(e) => void handleTest(e)} className="settings-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <select className="text-input" data-testid="network-test-purpose" value={purpose}
+              aria-label={t('settings.network.test.purpose')} style={{ width: 'auto', fontSize: 12 }}
+              onChange={e => setPurpose(e.target.value)}>
+              <option value="general">{t('settings.network.dns.general')}</option>
+              {purposes.map(key => <option value={key} key={key}>{t(`settings.network.dns.${key}`)}</option>)}
+            </select>
             <input
               type="url"
               className="text-input mono"
-              style={{ flex: 1, fontSize: 12 }}
+              style={{ flex: '1 1 180px', minWidth: 0, fontSize: 12 }}
               spellCheck={false}
               data-testid="network-test-url"
+              aria-label={t('settings.network.test.url')}
               placeholder={t('settings.network.test.placeholder')}
               value={testUrl}
               onChange={(e) => setTestUrl(e.target.value)}
@@ -459,7 +504,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
             <button
               type="submit"
               className="btn sm"
-              disabled={!testUrl.trim() || testing}
+              disabled={!testUrl.trim() || testing || invalidGrants}
               data-testid="network-test-btn"
             >
               <Activity size={13} />
@@ -500,7 +545,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
             type="button"
             className="btn ghost sm"
             data-testid="network-reset-btn"
-            disabled={saving || draft.mode === 'unrestricted'}
+            disabled={saving || draft.mode === defaultMode}
             onClick={handleReset}
           >
             <RotateCcw size={13} />
@@ -522,7 +567,7 @@ export function NetworkSecurityPane({ registerCloseGuard, onNotify }: Props): Re
               type="button"
               className="btn primary sm"
               data-testid="network-save-btn"
-              disabled={!dirty || saving}
+              disabled={!dirty || saving || invalidGrants}
               onClick={() => void handleSave()}
             >
               {saving ? t('settings.network.saving') : t('settings.network.save')}

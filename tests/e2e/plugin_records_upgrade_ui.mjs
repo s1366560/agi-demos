@@ -2,6 +2,8 @@
 // document owns its own provider leases. New API calls use the published owner.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {join} from 'node:path';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,17 +11,18 @@ import {REPO_ROOT,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
 import { packageVersion, signedPackages } from './lib/signed_packages.mjs';
+import {guest} from './lib/plugin_frames.mjs';
 import {release} from './lib/stream_upgrade.mjs';
 
 const {chromium}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
 const web=process.env.AGISTACK_WEB_DIST ?? join(REPO_ROOT,'apps/web/dist');
 const panels=[
-  ['orchestration','schedules','SchedulesPanel','New Civil-Time Schedule'],
-  ['workflows',null,'WorkflowPanel','Declarative Workflows'],
-  ['observability','observability','ObservabilityPanel','Agent-First Audit Ledger'],
-  ['memory-graph','memory','MemoryGraphPanel','Save Memory (Hybrid Vector + FTS5)'],
-  ['subagent-team','team','TeamBoardPanel','No Team DAG tasks in this session yet.'],
-  ['deliverables','changes','ChangesDeliverablesPanel','Workspace Git Changes'],
+  ['orchestration','schedules','SchedulesPanel','New Civil-Time Schedule','orchestration.newSchedule'],
+  ['workflows',null,'WorkflowPanel','Declarative Workflows','workflows.title'],
+  ['observability','observability','ObservabilityPanel','Agent-First Audit Ledger','obs.title'],
+  ['memory-graph','memory','MemoryGraphPanel','Save Memory (Hybrid Vector + FTS5)','memory.saveCardTitle'],
+  ['subagent-team','team','TeamBoardPanel','No Team DAG tasks in this session yet.','team.empty'],
+  ['deliverables','changes','ChangesDeliverablesPanel','Workspace Git Changes','deliverables.title'],
 ];
 const names=panels.map(([name])=>name);
 const plugin=name=>'agistack.'+name;
@@ -29,15 +32,29 @@ const route=(name,path)=>'/api/v1/p/'+plugin(name)+path;
 test('six signed record panels keep their own leases across independent live upgrades',
   {timeout:900000},async t=>{
     const kit=signedPackages();
+    // Exercise the indexing failure even when the developer profile has no
+    // embedding model. Only the disposable database trigger fails the insert.
+    const embeddings=createServer((req,res)=>{
+      req.resume();
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({data:[{embedding:[1,0]}]}));
+    });
+    embeddings.listen(0,'127.0.0.1');
+    await once(embeddings,'listening');
+    kit.options.env.AGISTACK_EMBED_URL='http://127.0.0.1:'+embeddings.address().port;
     let host,browser;
     t.after(async()=>{
       await browser?.close();
       await host?.stop();
+      embeddings.closeAllConnections();
+      embeddings.close();
       kit.cleanup();
     });
     const feeds=new Map();
-    for(const [name,,file,title] of [...panels].reverse()){
-      const edits=[['ui/src/'+file+'.tsx',title,title+' '+stamp(name)]];
+    for(const [name,,file,,key] of [...panels].reverse()){
+      // Stamp the rendered component, not the shared translation dictionary.
+      const heading="{tr('"+key+"')}";
+      const edits=[['ui/src/'+file+'.tsx',heading,heading+' '+stamp(name)]];
       if(name==='memory-graph') edits.push(['backend/src/policy.rs',
         'const TITLE_PREFIX: &str = "";','const TITLE_PREFIX: &str = "[V2] ";']);
       feeds.set(name,release(kit,name,edits));
@@ -54,8 +71,7 @@ test('six signed record panels keep their own leases across independent live upg
     for(const name of other) await publish(name,0);
     browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN ?
       {executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
-    // The release stamps below are injected into the English package strings.
-    // Pin the document language even on machines where Chrome defaults to Chinese.
+    // The assertions below use the English titles on every release.
     const context=await browser.newContext({viewport:{width:1540,height:1000},locale:'en-US'});
     const origin=new URL(host.url).origin;
     await context.route('**/*',route=>{
@@ -86,12 +102,18 @@ test('six signed record panels keep their own leases across independent live upg
       });
       await page.goto(host.url);
       try{
+        // Independent documents are authorized on first visit.
+        for (const name of ['memory-graph','observability']) {
+          if (!expected.includes(name)) continue;
+          await navigate(name);
+          await waitUntil(()=>leases.has(plugin(name)),{label:name+' page lease'});
+        }
         await waitUntil(()=>expected.every(name=>leases.has(plugin(name))),{label:'signed record leases',timeoutMs:20000});
       }catch(error){
         assert.fail(error.message+' missing '+expected.filter(name=>!leases.has(plugin(name)))+' '+failures);
       }
-      async function show(name,next){
-        const [,view,,title]=panels.find(([key])=>key===name);
+      async function navigate(name){
+        const [,view]=panels.find(([key])=>key===name);
         if(view){
           const nav=page.getByTestId('nav-view-'+plugin(name)+':'+view);
           await page.getByTestId('host-sidebar').waitFor();
@@ -99,8 +121,17 @@ test('six signed record panels keep their own leases across independent live upg
           if(!await nav.count() && await toggle.count()) await toggle.click();
           await nav.click();
         }
-        await page.getByText(title,{exact:false}).first().waitFor();
-        assert.equal(await page.getByText(stamp(name),{exact:false}).count(),Number(next),name);
+      }
+      async function show(name,next){
+        const [,,,title]=panels.find(([key])=>key===name);
+        await navigate(name);
+        const root=guest(page,plugin(name));
+        const heading=name==='workflows'
+          ? root.locator('.card-title').filter({hasText:title})
+          : root.getByText(title,{exact:false});
+        await heading.first().waitFor();
+        if(name==='workflows') assert.equal(await heading.count(),1,'one workflows panel per page');
+        assert.equal(await root.getByText(stamp(name),{exact:false}).count(),Number(next),name);
       }
       async function called(name,suffix){
         const path=route(name,suffix);
@@ -115,10 +146,11 @@ test('six signed record panels keep their own leases across independent live upg
     const without=await open(other);
     await without.show('orchestration',false);
     assert.equal(without.leases.has(plugin('workflows')),false);
-    assert.equal(await without.page.getByLabel('Workflow id').count(),0);
-    await without.page.getByPlaceholder('Schedule title',{exact:false}).fill('independent schedule');
-    await without.page.getByRole('button',{name:'Create',exact:true}).click();
-    await without.page.getByText('independent schedule',{exact:true}).waitFor();
+    assert.equal(await without.page.locator('iframe[data-plugin-frame="agistack.workflows"]').count(),0);
+    const scheduling = guest(without.page,plugin('orchestration'));
+    await scheduling.getByPlaceholder('Schedule title',{exact:false}).fill('independent schedule');
+    await scheduling.getByRole('button',{name:'Create',exact:true}).click();
+    await scheduling.getByText('independent schedule',{exact:true}).waitFor();
     await without.called('orchestration','/schedules');
     await without.page.close();
 
@@ -133,7 +165,7 @@ test('six signed record panels keep their own leases across independent live upg
         if(name==='memory-graph') await doc.called(name,'/memories');
       }
       await doc.show('observability',next);
-      const audit=doc.page.getByTestId('audit-binding');
+      const audit=guest(doc.page,plugin('observability')).getByTestId('audit-binding');
       await audit.waitFor();
       const summary=await (await doc.called('observability','/summary')).json();
       assert.equal(summary.failed_stage,null);
@@ -151,7 +183,7 @@ test('six signed record panels keep their own leases across independent live upg
     await mixed.show('orchestration',false);
     await mixed.show('workflows',true);
     await mixed.called('workflows','/workflows');
-    await mixed.page.getByText('independent schedule',{exact:true}).waitFor();
+    await guest(mixed.page,plugin('orchestration')).getByText('independent schedule',{exact:true}).waitFor();
     await mixed.page.close();
     for(const name of other) await publish(name,1);
     const b=await open();
@@ -173,12 +205,17 @@ test('six signed record panels keep their own leases across independent live upg
     try{
       db.exec("CREATE TRIGGER fail_record_vector BEFORE INSERT ON memory_vectors BEGIN SELECT RAISE(ABORT,'index unavailable'); END");
       await a.show('memory-graph',false);
-      await a.page.getByPlaceholder('Title',{exact:true}).fill('legacy page');
-      await a.page.getByPlaceholder('Memory content...').fill('single save');
-      await a.page.getByRole('button',{name:'Save',exact:true}).click();
-      await a.page.getByText('Memory saved. The vector index could not be updated.').waitFor();
+      await guest(a.page,plugin('memory-graph')).getByPlaceholder('Title',{exact:true}).fill('legacy page');
+      await guest(a.page,plugin('memory-graph')).getByPlaceholder('Memory content...').fill('single save');
+      const confirmed=a.page.waitForResponse(r=>r.request().method()==='POST' &&
+        new URL(r.url()).pathname===route('memory-graph','/memories'));
+      await guest(a.page,plugin('memory-graph')).getByRole('button',{name:'Save',exact:true}).click();
+      const result=await confirmed;
+      assert.equal(result.status(),200);
+      assert.equal((await result.json()).index_status,'index_failed');
+      await guest(a.page,plugin('memory-graph')).getByText('Memory saved. The vector index could not be updated.').waitFor();
       await b.show('memory-graph',true);
-      await b.page.getByText('[V2] legacy page',{exact:true}).first().waitFor();
+      await guest(b.page,plugin('memory-graph')).getByText('[V2] legacy page',{exact:true}).first().waitFor();
       assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE content=?').get('single save').n,1);
     }finally{db.close();}
   });

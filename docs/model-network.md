@@ -19,7 +19,9 @@ Agent、独立 Bot 和 AutoBroker 的实际模型客户端共享当前宿主的�
 | `make dev` | 经登录认证且拥有模型配置权限的 Cloud 平台超级管理员 | 当前 Cloud 宿主的所有租户 |
 | Headless、ACP | 保持部署配置 | 不注册管理界面接口 |
 
-首次登录 Cloud 使用现有管理员账户。空身份库可在启动前通过 `AGISTACK_BOOTSTRAP_ADMIN_EMAIL` 和 `AGISTACK_BOOTSTRAP_ADMIN_PASSWORD` 初始化账户。启用认证需要强随机 `SECRET_KEY`。本机回环单节点开发环境可显式设置 `AGISTACK_STORAGE_BACKEND=sqlite`，并使用独立数据目录。运行 `make dev-web` 打开开发页面，或使用宿主提供的已构建 Web 客户端。登录令牌仅在内存保存，刷新页面需要重新登录。匿名开发模式、租户管理员、普通成员及 API key 均不能修改模型网络策略。
+首次登录 Cloud 使用现有管理员账户。空身份库可在启动前通过 `AGISTACK_BOOTSTRAP_ADMIN_EMAIL` 和 `AGISTACK_BOOTSTRAP_ADMIN_PASSWORD` 初始化账户。`make dev` 从项目根目录的 `.env` 读取认证、模型和存储设置，终端导出的同名变量优先。绑定本机回环地址时，缺少 `SECRET_KEY` 或沿用示例密钥会在启动时生成临时随机密钥，重启后需重新登录。直接启动 Cloud 宿主或部署服务时仍需自行配置强随机密钥。
+
+未配置 PostgreSQL 和 S3 时，`make dev` 使用 `.agistack-data` 下的 SQLite。要使用独立的本机 SQLite，可取消终端导出的 PostgreSQL 和 S3 配置，并执行 `make dev DEV_HOST_ARGS="--data-dir .agistack-data/dev"`，该命令会忽略 `.env` 中的存储配置。运行 `make dev-web` 打开开发页面，或使用宿主提供的已构建 Web 客户端。登录令牌仅在内存保存，刷新页面需要重新登录。匿名开发模式、租户管理员、普通成员及 API key 均不能修改模型网络策略。
 
 ## 授权范围和保存方式
 

@@ -73,3 +73,17 @@ it('cannot see a session or open a file without the mounted package sources', ()
   expect(sdk.scope.getSnapshot().sessionId).toBeNull();
   expect(sdk.commands.available('workspace.openFile')).toBe(false);
 });
+
+it('keeps Skills pending work on same-revision metadata refresh and retires it on workspace change', () => {
+  let snapshot = {revision:3,folderCount:1};
+  const workspace = {getSnapshot:()=>snapshot,subscribe:vi.fn(), fileResource:vi.fn()};
+  const sdk = createPluginUiSdk('agistack.skills-rules',{
+    sources:{workspace},getPrincipal:()=>null,navigate:vi.fn(),notify:vi.fn(),
+  });
+  const first = sdk.scope.getSnapshot().workspaceGeneration!;
+  snapshot = {...snapshot};
+  expect(sdk.scope.getSnapshot().workspaceGeneration).toBe(first);
+  snapshot = {...snapshot, revision:4};
+  expect(sdk.scope.getSnapshot().workspaceGeneration).toBe(first+1);
+  disposePluginUiSdk(sdk);
+});

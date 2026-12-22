@@ -92,6 +92,45 @@ async fn expiry_drops_idle_tunnels_and_preserves_only_offline_metadata() {
 }
 
 #[tokio::test]
+async fn browser_presence_follows_shared_heartbeats_and_forget_across_registries() {
+    let (kernel, a, owner) = registry().await;
+    let b = DeviceRegistry::new(a.host.clone());
+    let browser = DevicePresenceRequest {
+        device_id: "web-window".into(),
+        ..Default::default()
+    };
+    let id = browser.device_id.clone();
+    let mut initial = a
+        .record_web_presence(&owner, browser.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        b.list_for_principal(&owner).await.unwrap(),
+        vec![initial.clone()]
+    );
+    initial.last_seen_at_ms = 1;
+    let key = DeviceKey::new(&owner.tenant_id, &owner.user_id, &id);
+    a.host
+        .storage_set(&owner.tenant_id, &key.storage_key(), json!(initial))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.list_for_principal(&owner).await.unwrap()[0].status,
+        DeviceStatus::Offline
+    );
+    let fresh = b.record_web_presence(&owner, browser).await.unwrap();
+    a.backdate_last_seen_for_test(&owner, &id, 1);
+    assert_eq!(a.reap_stale(45).await, 1);
+    assert_eq!(a.list_for_principal(&owner).await.unwrap(), vec![fresh]);
+    assert!(a.forget_device(&owner, &id).await.unwrap());
+    assert!(b.list_for_principal(&owner).await.unwrap().is_empty());
+    b.backdate_last_seen_for_test(&owner, &id, 1);
+    assert_eq!(b.reap_stale(45).await, 1);
+    assert!(a.list_for_principal(&owner).await.unwrap().is_empty());
+    kernel.dispose().await;
+}
+
+#[tokio::test]
 async fn saturated_tunnel_does_not_leave_an_unsent_task_pending_forever() {
     let (kernel, devices, owner) = registry().await;
     let mut rx = register(&devices, &owner, "mac").await;

@@ -27,7 +27,7 @@ function useNotice(sdk:PluginUiSdk, session:string|null, id:string, title:string
     active.current = true;
     let live = true;
     sdk.ui.publishNotice({id,title,sessionId:session ?? undefined,inline,
-      action:{label,run:()=>{ if (live) updated.current(); }}});
+      action:{ id: 'open_record', label,run:()=>{ if (live) updated.current(); }}});
     return ()=>{ live = false; };
   },[sdk,id,session,title,inline,label]);
 }

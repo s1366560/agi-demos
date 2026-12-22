@@ -1,16 +1,9 @@
 import { packageTranslations, type Messages } from '@/plugins/packages/translations';
 import { useEffect, useState } from 'react';
-import React from 'react';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
-import { pluginStyles, usePluginStyles } from './clientStyles';
-import { loadClientEntry, type ModuleLoader } from './clientBootGraph';
+import { frameComponent } from './frame/ModuleFrame';
+import { IncompatibleUi, loadClientEntry, type ModuleLoader } from './clientBootGraph';
 import { onHostAuthTokenChange } from '@/services/httpBase';
-
-declare global {
-  interface Window {
-    __AGISTACK_HOST__?: { readonly React: typeof React };
-  }
-}
 
 interface Loaded {
   key: string;
@@ -18,20 +11,15 @@ interface Loaded {
   exports?: object;
   version?: string;
   config?: unknown;
-  styles?: string[];
   messages?: Messages;
   error?: Error;
 }
 
-type Surface = 'views' | 'settings' | 'adapter';
+type Surface = 'views' | 'settings';
 
 function selectComponent(module: Record<string, unknown>, name?: string, surface?: Surface) {
   const ui = module.agistackUi as import('@agistack/plugin-ui-sdk').ClientUiContributions | undefined;
   if (ui !== undefined && ui?.sdkVersion !== 1) throw Error('Incompatible plugin UI SDK');
-  if (surface === 'adapter') {
-    if (!ui) throw Error('Missing plugin UI SDK version');
-    return;
-  }
   if (surface && ui) {
     const entries = ui[surface];
     return entries && name && Object.hasOwn(entries, name) ? entries[name] : undefined;
@@ -42,19 +30,15 @@ function selectComponent(module: Record<string, unknown>, name?: string, surface
 
 export function useClientModule(
   id: string, url: string | undefined, name?: string, load?: ModuleLoader, surface?: Surface, activation?: string,
-  lease?: UiLeaseDto, isolated = true,
+  lease?: UiLeaseDto, slot?: string, providerPort?: string,
 ) {
   const [attempt, retry] = useState(0);
-  const key = JSON.stringify([id, url, name, surface, activation, attempt]);
+  const key = JSON.stringify([id, url, name, surface, activation, attempt, slot, providerPort]);
   const [state, set] = useState<Loaded>();
   const current = state?.key === key ? state : undefined;
-  usePluginStyles(id, lease && isolated ? undefined : current?.styles);
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();
-    if (!window.__AGISTACK_HOST__) {
-      Object.defineProperty(window, '__AGISTACK_HOST__', { value: Object.freeze({ React }) });
-    }
     const invalid = () => {
       controller.abort();
       set({ key, error: Error('Account changed') });
@@ -69,19 +53,27 @@ export function useClientModule(
       window.clearTimeout(timer);
       last = Date.now();
       try {
-        const { exports, config, moduleUrl, version } = await loadClientEntry(id, url, load, controller.signal, lease);
+        const entry = await loadClientEntry(
+          id, url, load, controller.signal, lease);
+        const { exports, config, moduleUrl, version } = entry;
+        if ('resources' in entry) {
+          const component = frameComponent({
+            resources:entry.resources, entry:new URL(moduleUrl,location.origin).href, name:name ?? 'default',
+            surface:surface ?? 'slot', config, version, slot, providerPort,
+          }, () => { if (!controller.signal.aborted) set({key,error:new IncompatibleUi()}); });
+          if (!controller.signal.aborted) set(old => old?.key === key && old.component ? old :
+            {key,component,config,version});
+          return;
+        }
+        if (!exports) throw Error('Missing client provider');
         const module = exports as Record<string, unknown>;
         const component = selectComponent(module, name, surface);
-        if (surface !== 'adapter' && typeof component !== 'function' &&
+        if (typeof component !== 'function' &&
             !(component && typeof component === 'object' && '$$typeof' in component)) {
           throw Error(`Missing React component export '${name ?? 'default or View'}'`);
         }
-        const styles = pluginStyles(moduleUrl, exports);
         const messages = await packageTranslations(id, version, exports);
-        if (!controller.signal.aborted) set(previous => ({
-          key, component, config, exports, messages, version,
-          styles: previous?.key === key && previous.styles?.join() === styles.join() ? previous.styles : styles,
-        }));
+        if (!controller.signal.aborted) set({key, component, config, exports, messages, version});
       } catch (error) {
         if (!controller.signal.aborted) set({ key, error: error instanceof Error ? error : Error('Module failed') });
       } finally {
@@ -104,6 +96,6 @@ export function useClientModule(
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', renew);
     };
-  }, [key, id, url, name, load, surface, lease]);
+  }, [key, id, url, name, load, surface, lease, slot, providerPort]);
   return current && { ...current, retry: () => retry(count => count + 1) };
 }

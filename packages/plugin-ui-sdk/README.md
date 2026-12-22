@@ -23,6 +23,33 @@ export function RefreshButton() {
 - `sdk.commands.available(name)` checks an optional provider before rendering its action. Execution checks the binding again. It does not expose a general-purpose route to another plugin.
 - `@agistack/plugin-testkit/ui` provides a local test SDK. Only use it in tests.
 
+## Host notifications
+
+Declare `ui.isolation = "sandbox"` for client modules. To publish ordinary notifications, add the optional permission `ui:notify` and declare `[ui.notifications]` with `types = ["notice"]`. Include `actions = ["open_record"]` for record navigation. Installation or upgrade must explicitly grant the permission. Users can silence a granted source individually.
+
+Report ongoing issues through `sdk.ui.publishNotice`. The shell owns the bell, badge, grouping, and recent records. A plugin can also show recovery controls inside the affected view. Background failures must leave the user's workspace and keyboard focus intact.
+
+```ts
+const viewId = sdk.pluginId + ':jobs';
+sdk.ui.publishNotice?.({
+  id: 'jobs-read',
+  title: 'Could not load jobs',
+  viewId,
+  suppressWhenVisible: true,
+  action: { id: 'open_record', label: 'View jobs', run: () => sdk.ui.navigate(viewId) },
+});
+// When a new read succeeds
+sdk.ui.withdrawNotice?.('jobs-read', 'resolved');
+```
+
+- The host checks the `PluginNotice` fields at runtime. Use a stable, nonempty ID and localized, user-facing text. Omit credentials, paths, logs, and raw errors. Source and placement come from the host. Neither is a plugin option.
+- Publishing the same ID on the same SDK updates the issue. Use `sessionId` for session-specific work. Set `suppressWhenVisible` only if the named view presents the issue. For a nested panel, keep `inline` in sync with its visibility.
+- Actions run in the current UI instance. Link to the affected record or retry a read. If a write's outcome is unknown, offer a way to verify it before another submission.
+- Use `removed` for a retired issue. Resolving retains display text in recent records. Disposing the SDK retires its issues, records, and actions. The host owns installation task receipts across plugin replacement.
+- `sdk.ui.notify` publishes a dismissible message through the same permission and preference checks. Use local component state for inline feedback. Use the structured API for background issues.
+
+Pending actions use the separate, authenticated read contract. Declare `action_required`, its supported reasons, `open_record`, and a read-only `pending_source`. The host queries the source, validates each reference and routes the selection through `ui.onPendingNotice`. Publishing a notice with that kind cannot create a pending action. Keep evidence and conclusions inside the plugin. Call `ui.refreshPendingNotices` after recording a conclusion. A read never repeats the original operation.
+
 ## Versioned client entries
 
 A signed package can use the same `ui/client.mjs` entry for multiple surfaces. Match each key to its local manifest ID. Keep the descriptor and its components in the same module so that hooks, stores and contexts share one instance.

@@ -50,8 +50,9 @@ export function useReviewNotice(sdk:PluginUiSdk, failure?:Failure, tab?:Rightbar
     raised.current = true;
     sdk.ui.publishNotice({
       id, sessionId, title:copy[failure], inline:visible,
-      viewId:page, suppressWhenVisible:visible === undefined,
-      action:{label:copy.open,run:()=>{
+      // The dock is visible inside Chat, independently of the Changes page.
+      viewId:tab ? undefined : page, suppressWhenVisible:visible === undefined,
+      action:{ id: 'open_record', label:copy.open,run:()=>{
         if (!live || reviewScope(sdk.scope.getSnapshot()) !== scope) return;
         if (focus) focus();
         else sdk.ui.navigate(page);

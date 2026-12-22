@@ -5,6 +5,7 @@ import { createContext, useContext, type ComponentType, type ReactNode } from 'r
 type AttachmentSource = ((id:string) => string) & {
   Preview?: ComponentType<{id:string; children:(src?:string) => ReactNode}>;
   download?: (id:string,name:string) => void;
+  copyText?: (text:string) => Promise<void>;
 };
 const AttachmentUrl = createContext<AttachmentSource | undefined>(undefined);
 export const AttachmentUrlProvider = AttachmentUrl.Provider;

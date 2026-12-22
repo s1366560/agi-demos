@@ -570,6 +570,65 @@ impl IdentityBackend for PgIdentityBackend {
                 .map_err(|e| e.to_string())
         })
     }
+
+    fn notification_preferences(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<agistack_vault_auth::notification_preferences::NotificationPreference>, String>
+    {
+        let store = self.store.clone();
+        let profile = profile.to_string();
+        let tenant = tenant_id.to_string();
+        let user = user_id.to_string();
+        block_on_cloud_io(async move {
+            store
+                .notification_preferences(&profile, &tenant, &user)
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|(plugin_id, enabled, revision)| {
+                            agistack_vault_auth::notification_preferences::NotificationPreference {
+                                plugin_id,
+                                enabled,
+                                revision,
+                            }
+                        })
+                        .collect()
+                })
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn set_notification_preference(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+        plugin_id: &str,
+        enabled: bool,
+        expected_revision: u32,
+    ) -> Result<bool, String> {
+        let store = self.store.clone();
+        let profile = profile.to_string();
+        let tenant = tenant_id.to_string();
+        let user = user_id.to_string();
+        let plugin = plugin_id.to_string();
+        block_on_cloud_io(async move {
+            store
+                .set_notification_preference(
+                    &profile,
+                    &tenant,
+                    &user,
+                    &plugin,
+                    enabled,
+                    expected_revision,
+                )
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
 }
 
 #[cfg(test)]

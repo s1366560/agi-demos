@@ -113,6 +113,24 @@ impl PluginManager {
             .clone()
     }
 
+    // Completed profiles report blocked defaults in memory only. Leave the
+    // completed marker intact so a repair never reinstalls removed plugins.
+    pub(super) fn note_guest_repair(&self, id: &str) {
+        let mut state = self.bootstrap_state.write().expect("bootstrap state");
+        if state.status == BootstrapStatus::Failed
+            && self
+                .default_plugins_spec
+                .read()
+                .expect("default plugins")
+                .is_empty()
+            && state.failed_plugins.remove(id).is_some()
+        {
+            state.installed_plugins.push(id.to_owned());
+            state.updated_at_ms = Utc::now().timestamp_millis();
+            state.complete();
+        }
+    }
+
     fn marker_path(&self) -> PathBuf {
         self.profile_dir.join(BOOTSTRAP_MARKER_FILE)
     }
@@ -188,6 +206,12 @@ impl PluginManager {
                         if let Some(reason) = self.blocked_install(id).unwrap_or_else(Some) {
                             state.failed_plugins.insert(id.clone(), reason);
                         }
+                    }
+                    if !state.failed_plugins.is_empty() {
+                        // This is a repair of existing packages, not a replay of
+                        // the historical defaults from the completed marker.
+                        state.requested_plugins = state.failed_plugins.keys().cloned().collect();
+                        state.installed_plugins.clear();
                     }
                     state.complete();
                 }

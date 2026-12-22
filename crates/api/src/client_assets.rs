@@ -81,6 +81,7 @@ pub(crate) async fn boot_graph(
             .map(|entry| url(&id, &row.revision, entry))
             .collect();
         plugins.push(ClientBootPluginDto {
+            sandbox: row.sandbox.then_some(true),
             version: Some(row.version),
             plugin_id: id,
             config,

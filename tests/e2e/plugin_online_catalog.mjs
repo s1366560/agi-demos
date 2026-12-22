@@ -6,14 +6,14 @@ import test from 'node:test';
 import { createEphemeralDirs, randomSecret } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
-import { onlineProfileEnv } from './lib/public_market.mjs';
+import { publicMarketArgs, onlineProfileEnv } from './lib/public_market.mjs';
 import { agent, router, signedCatalog } from './lib/public_upgrade_catalog.mjs';
-import { exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
+import { allowMarketWithLoopbackModel, exerciseRelease, publicHost } from './lib/public_upgrade_host.mjs';
 import { businessProbe, publicProbeEnv } from './lib/public_upgrade_probes.mjs';
 import { prepareProcesses, processProbe } from './lib/public_upgrade_process.mjs';
 import { heldTurns } from './lib/public_upgrade_stream.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { allowLoopbackNetworkPolicy } from './lib/phase_mocks.mjs';
+
 
 const workspace = 'agistack.dev-workspace';
 const processIds = new Set(['browser', 'lsp', 'dev-workspace', 'mcp', 'cua', 'rightbar', 'tools-workspace']
@@ -28,6 +28,16 @@ async function exercise(t, ctx, { original, updated }) {
   const probe = await (processIds.has(id) ? processProbe : businessProbe)({
     ...ctx, get, post, id, sessionId,
   });
+  if (!updated) {
+    await probe('original');
+    const page = await ctx.api.acquire(original, sessionId);
+    try {
+      await page?.renew();
+    } finally {
+      await page?.close();
+    }
+    return;
+  }
   await exerciseRelease(t, ctx, { original, updated }, probe);
 }
 
@@ -98,27 +108,35 @@ async function run(t, profile, catalog) {
   try {
     assert.deepEqual(readdirSync(dataDir), []);
     const env = { ...onlineProfileEnv(profile, rootDir), ...publicProbeEnv(workspaceDir) };
-    const processes = await prepareProcesses({ profile, dataDir, workspaceDir, env, t });
-    const options = { profile, dataDir, workspaceDir, env, skipDefaultPlugins: true };
+    const processes = catalog.has(workspace)
+      ? await prepareProcesses({ profile, dataDir, workspaceDir, env, t })
+      : undefined;
+    const options = { profile, dataDir, workspaceDir, env, skipDefaultPlugins: true, extraArgs: publicMarketArgs(profile) };
     if (profile === 'desktop') host = await startHost(options);
     else ({ host, adminAuth: auth } = await startCloudWithSuperadmin(t, {
       hostOpts: options, adminPassword: randomSecret() + '!Aa',
     }));
     mock = await startMockLlm();
     const api = publicHost({ t, host, auth, profile, dataDir });
-    const order = new Set([router, agent, 'agistack.tools-workspace', 'agistack.mcp', workspace, ...catalog.keys()]);
+    const first = processes ? [router, agent, 'agistack.tools-workspace', 'agistack.mcp', workspace] : [router, agent];
+    const order = new Set([...first, ...catalog.keys()]);
     for (const id of order) {
       if (profile === 'cloud' && id === workspace) continue;
-      const { original } = catalog.get(id);
+      const { original, rejected } = catalog.get(id);
+      if (rejected) {
+        const service = id.slice('agistack.'.length);
+        await assert.rejects(api.inspect(rejected), new RegExp('incompatible guest service contract: ' + service));
+        t.diagnostic('Rejected obsolete service contract for ' + rejected.spec);
+      }
       await api.install(original);
       await api.installed(original);
     }
-    if (profile === 'cloud') await allowLoopbackNetworkPolicy(host, auth);
+    if (profile === 'cloud') await allowMarketWithLoopbackModel(host, auth);
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     for (const [id, pair] of catalog) {
-      if (!pair.updated) continue;
+      if (id === router || id === agent) continue;
       const blocked = profile === 'cloud' && [workspace, 'agistack.browser', 'agistack.lsp'].includes(id);
-      const label = blocked ? 'Cloud restriction ' : 'Upgrade and rollback ';
+      const label = blocked ? 'Cloud restriction ' : pair.updated ? 'Upgrade and rollback ' : 'Single release ';
       await t.test(label + id, async child => {
         const ctx = { host, auth, api, profile, mock, processes, workspaceDir, gates, sockets };
         try {
@@ -138,6 +156,15 @@ async function run(t, profile, catalog) {
     await dirs.cleanup();
   }
 }
+
+// Use fresh profiles so the sandbox provider cannot affect local process
+// fixtures, and a failed historical upgrade cannot block either cloud probe.
+test('public Cloud Edge and Cloud Sandbox releases', { timeout: 300000 }, async t => {
+  const catalog = await signedCatalog({ cloudOnly: true });
+  for (const profile of ['desktop', 'cloud']) {
+    await t.test(profile, child => run(child, profile, catalog));
+  }
+});
 
 test('public catalog upgrades one signed plugin at a time', { timeout: 1800000 }, async t => {
   const catalog = await signedCatalog();

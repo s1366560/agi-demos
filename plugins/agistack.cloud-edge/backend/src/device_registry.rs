@@ -8,11 +8,17 @@ use agistack_cloud_edge_contracts::{
 };
 use agistack_plugin_sdk::native::{PrincipalContext, RuntimeError, RuntimeResult, ScopedHostApi};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+
+mod record;
+pub(crate) mod shared;
+
+use record::{LocalSend, PersistedDeviceRecord};
 
 use crate::relay::{DeviceTunnelRelayPort, RelayedTunnelFrame};
 
 pub const TOPIC_DEVICE_CHANGED: &str = "cloud_edge.device.changed";
+pub(crate) const MIN_HEARTBEAT_TTL_SECS: u64 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct DeviceKey {
@@ -40,6 +46,7 @@ impl DeviceKey {
 }
 
 struct LiveTunnel {
+    wake: Arc<Notify>,
     connection_id: String,
     tx: mpsc::Sender<DeviceTunnelFrame>,
 }
@@ -50,55 +57,7 @@ struct Presence {
     principal: PrincipalContext,
 }
 
-enum LocalSend {
-    Delivered,
-    Full,
-    Closed(DeviceTunnelFrame),
-    Missing(DeviceTunnelFrame),
-}
-
-/// Internal storage envelope for `devices/{user_id}/{device_id}`. Flattens `UserDeviceDto`
-/// so existing wire DTOs and legacy records remain unchanged while tracking multi-replica
-/// ownership (`owner_replica_id`, `owner_connection_id`) when a tunnel relay is attached.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PersistedDeviceRecord {
-    #[serde(flatten)]
-    dto: UserDeviceDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_replica_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_connection_id: Option<String>,
-}
-
-impl PersistedDeviceRecord {
-    fn is_online(&self) -> bool {
-        matches!(self.dto.status, DeviceStatus::Online | DeviceStatus::Busy)
-    }
-
-    fn is_owned_by(&self, local_replica_id: &str, removed_connection_id: Option<&str>) -> bool {
-        let replica_matches = self
-            .owner_replica_id
-            .as_deref()
-            .is_none_or(|owner| owner == local_replica_id);
-        let conn_matches = match (&self.owner_connection_id, removed_connection_id) {
-            (Some(persisted), Some(removed)) => persisted == removed,
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        replica_matches && conn_matches
-    }
-
-    fn matches_local_connection(
-        &self,
-        local_replica_id: &str,
-        local_connection_id: Option<&str>,
-    ) -> bool {
-        self.owner_replica_id.as_deref() == Some(local_replica_id)
-            && self.owner_connection_id.as_deref() == local_connection_id
-    }
-}
-
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()
@@ -113,6 +72,7 @@ fn unavailable() -> RuntimeError {
 /// the sender wakes the old socket, including when the peer has gone silent.
 pub(crate) struct DeviceRegistry {
     host: ScopedHostApi,
+    shared: bool,
     devices: RwLock<BTreeMap<DeviceKey, Presence>>,
     writes: tokio::sync::Mutex<()>,
     relay: Option<Arc<dyn DeviceTunnelRelayPort>>,
@@ -130,8 +90,20 @@ pub(crate) struct TunnelDeviceInfo {
 }
 
 impl DeviceRegistry {
+    pub(crate) fn heartbeat_ttl_secs(&self) -> u64 {
+        self.host
+            .settings_get()
+            .get("heartbeat_ttl_secs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(45)
+            .clamp(MIN_HEARTBEAT_TTL_SECS, 600)
+    }
+
     pub fn new(host: ScopedHostApi) -> Self {
         Self {
+            shared: host
+                .journal("agistack.cloud-edge:read")
+                .is_ok_and(|journal| journal.shared_scheduling()),
             host,
             devices: RwLock::new(BTreeMap::new()),
             writes: tokio::sync::Mutex::new(()),
@@ -175,8 +147,17 @@ impl DeviceRegistry {
             last_seen_at_ms: now,
             active_tasks: 0,
         };
-        self.register(principal, key, dto, Some(LiveTunnel { connection_id, tx }))
-            .await
+        self.register(
+            principal,
+            key,
+            dto,
+            Some(LiveTunnel {
+                connection_id,
+                tx,
+                wake: Arc::new(Notify::new()),
+            }),
+        )
+        .await
     }
 
     pub async fn record_web_presence(
@@ -353,11 +334,15 @@ impl DeviceRegistry {
             owner_replica_id,
             owner_connection_id,
         };
-        if self
-            .host
-            .storage_set(&key.tenant_id, &key.storage_key(), json!(record))
-            .await
-            .is_err()
+        // A peer may have forgotten or replaced this device. A stale socket
+        // closing must not recreate history or overwrite a newer heartbeat.
+        if !self.shared
+            && device.dto.kind != DeviceKind::Web
+            && self
+                .host
+                .storage_set(&key.tenant_id, &key.storage_key(), json!(record))
+                .await
+                .is_err()
         {
             tracing::warn!("could not save disconnected device metadata");
         }
@@ -404,17 +389,18 @@ impl DeviceRegistry {
         Ok(existed)
     }
 
-    /// Lists persisted and live devices for `principal`. Without a cross-replica
-    /// relay, persisted registrations are treated as offline history because only
-    /// this replica's live channels can accept tasks. With a relay attached, online
-    /// presence persisted by peer replicas is preserved and overridden locally when
-    /// this replica holds the live tunnel.
+    /// Derive browser presence from the last persisted heartbeat. When shared
+    /// journal scheduling is active, `visible_devices` overlays live leases;
+    /// otherwise a cross-replica relay preserves peer-persisted online status
+    /// while non-relayed hosts require a live local tunnel.
     pub async fn list_for_principal(
         &self,
         principal: &PrincipalContext,
     ) -> RuntimeResult<Vec<UserDeviceDto>> {
         let mut by_id = BTreeMap::new();
         let prefix = DeviceKey::user_prefix(&principal.user_id);
+        let ttl_ms = self.heartbeat_ttl_secs() * 1000;
+        let now = now_ms();
         for key in self
             .host
             .storage_list(&principal.tenant_id, &prefix)
@@ -432,14 +418,29 @@ impl DeviceRegistry {
             {
                 continue;
             }
-            if self.relay.is_none() {
+            if record.dto.kind == DeviceKind::Web {
+                if !record.dto.device_id.starts_with("web-")
+                    || now.saturating_sub(record.dto.last_seen_at_ms) >= ttl_ms
+                {
+                    record.dto.status = DeviceStatus::Offline;
+                }
+                record.dto.active_tasks = 0;
+            } else if self.shared || self.relay.is_none() {
                 record.dto.status = DeviceStatus::Offline;
                 record.dto.active_tasks = 0;
             }
             by_id.insert(record.dto.device_id.clone(), record);
         }
+        // Shared hosts overlay the current journal leases in visible_devices.
+        // A cached sender can outlive its lease until the next relay tick.
+        if self.shared {
+            return Ok(by_id.into_values().map(|record| record.dto).collect());
+        }
         for (k, device) in self.devices.read().map_err(|_| unavailable())?.iter() {
-            if k.tenant_id == principal.tenant_id && k.user_id == principal.user_id {
+            if device.dto.kind != DeviceKind::Web
+                && k.tenant_id == principal.tenant_id
+                && k.user_id == principal.user_id
+            {
                 let mut dto = device.dto.clone();
                 if let Some(tunnel) = device.tunnel.as_ref().filter(|t| t.tx.is_closed()) {
                     let peer_online = self.relay.as_ref().is_some_and(|relay| {
@@ -476,15 +477,25 @@ impl DeviceRegistry {
         device_id: &str,
         connection: Option<&str>,
     ) -> bool {
+        self.tunnel_waker(principal, device_id, connection)
+            .is_some()
+    }
+
+    pub fn tunnel_waker(
+        &self,
+        principal: &PrincipalContext,
+        device_id: &str,
+        connection: Option<&str>,
+    ) -> Option<Arc<Notify>> {
         let key = DeviceKey::new(&principal.tenant_id, &principal.user_id, device_id);
-        self.devices.read().is_ok_and(|devices| {
-            devices
-                .get(&key)
-                .and_then(|d| d.tunnel.as_ref())
-                .is_some_and(|t| {
-                    !t.tx.is_closed() && connection.is_none_or(|id| id == t.connection_id)
-                })
-        })
+        self.devices
+            .read()
+            .ok()?
+            .get(&key)?
+            .tunnel
+            .as_ref()
+            .filter(|t| !t.tx.is_closed() && connection.is_none_or(|id| id == t.connection_id))
+            .map(|t| Arc::clone(&t.wake))
     }
 
     fn local_presence(&self, key: &DeviceKey) -> RuntimeResult<Option<bool>> {

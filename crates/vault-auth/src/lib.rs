@@ -5,6 +5,7 @@ pub mod application_vault;
 pub mod auth;
 pub mod cipher;
 pub mod identity_backend;
+pub mod notification_preferences;
 pub mod private_file_permissions;
 pub mod secrets;
 pub mod tenant_store;

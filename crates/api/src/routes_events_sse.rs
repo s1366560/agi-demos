@@ -344,7 +344,7 @@ pub async fn stream_events(
         caller_tenant.clone()
     };
     let bus_pattern = if ui_only {
-        "host.plugin.*".to_owned()
+        "host.*".to_owned()
     } else if patterns.len() == 1 {
         patterns[0].clone()
     } else {
@@ -364,7 +364,7 @@ pub async fn stream_events(
                 let is_host_lifecycle = env.source_plugin == "host"
                     && matches!(
                         env.topic.as_str(),
-                        "host.plugin.activated" | "host.plugin.deactivated"
+                        "host.plugin.activated" | "host.plugin.deactivated" | "host.ui.changed"
                     );
                 if !is_superadmin
                     && env.tenant_id != tenant

@@ -104,7 +104,7 @@ pub fn first_ui_transition(before: &PluginManifestV2, after: &PluginManifestV2) 
     expected
         .required
         .retain(|p| !required_ui.contains(&p.as_str()));
-    before.permissions == expected
+    before.permissions.same_backend_permissions(&expected)
 }
 
 impl HostKernel {
@@ -304,7 +304,10 @@ fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) ->
         && (!manifest.runtime.parallel || expected.runtime.parallel)
         && manifest.id == expected.id
         && manifest.routes == expected.routes
-        && (manifest.permissions == expected.permissions || first_ui_transition(manifest, expected))
+        && (manifest
+            .permissions
+            .same_backend_permissions(&expected.permissions)
+            || first_ui_transition(manifest, expected))
         && manifest.events == expected.events
         && manifest.runtime.tools == expected.runtime.tools
         && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools

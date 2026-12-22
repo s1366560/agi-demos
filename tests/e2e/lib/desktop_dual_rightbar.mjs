@@ -10,7 +10,9 @@ export const publicRightbar = {
   },
   async verify(root, next) {
     const guide = root.getByTestId('rightbar-guide');
-    if (!await guide.isVisible()) await root.getByTestId('rightbar-add-btn').click();
+    const add = root.getByTestId('rightbar-add-btn');
+    await add.waitFor();
+    if (!await guide.isVisible()) await add.click();
     const counter = guide.locator('h3 small');
     await counter.waitFor();
     const counts = (await counter.innerText()).match(/\d+/g)?.map(Number);

@@ -20,9 +20,17 @@
 - [签名助手](../tests/e2e/lib/signed_packages.mjs)只在单个作业的新临时目录 `AGISTACK_E2E_UNSIGNED_CACHE` 里共享官方源码 `pack(id)` 的未签名归档。每个发布者复制后独立签名和验签。自定义目录、修改后的测试包和预构建输入各自打包。不要在发布者之间共享私钥、信任配置、已签名副本或可变 Profile。
 - 普通源码 `plugin pack` 已执行严格检查。保留 [CLI 负例](../apps/host/tests/plugin_cli.rs)，避免每次打包前再执行一遍 `plugin check --strict`。单独测试检查命令以及 `--prebuilt` 输入时，分别遵循各自的校验流程。
 
+## 让市场验证复用 Cargo 依赖
+
+- CI 和六平台编译的 Cargo 缓存只在 `main` 写回。PR 生成的合并引用缓存仅供同一 PR 使用，容易挤掉其他 PR 也能恢复的主分支缓存。代价是改动锁文件或工具链的 PR 在合并前多次推送时，可能反复编译新增依赖。保留工具链、平台、编译环境和依赖指纹。
+- 只读市场作业使用 CI 的 `plugin-host` 作业 ID 作为 `shared-key`。改名时同步更新两处，保持一致的 Rust 工具链和 `CARGO_TERM_COLOR`。市场作业仍在自己的检出目录执行 `cargo build --locked -p agistack-host`，无需等待另一个工作流或下载其可执行文件。
+- 只有正式发布需要单独编译并运行 `export_curated`。保留发布专用的 `build-and-verify` 缓存，避免每小时重编导出器的开发依赖。关闭共享 Host 实验时，只读市场作业也从这个缓存恢复。CI 的全目标 Clippy 和工作区测试继续覆盖示例编译。
+
 ## 让只读检查与发布分开
 
 CI 和[市场工作流](../.github/workflows/plugin-market-index.yml)分别按 PR 编号取消同一 PR 的过期检查。手动只读运行与正式发布使用不同并发组。只有发布任务共用 `plugin-market-pages`，保留正在运行的发布。GitHub 仍可能替换同组中等待的运行，排查时核对事件和提交。
+
+准备连续提交时，先在本地跑完受影响的检查，再把可分别审查的提交一次推送到 PR。新提交触发取消时，已运行的作业时间仍会计入消耗。若旧提交已运行数分钟，优先减少中间推送，避免给每次 PR 检查增加固定等待。
 
 市场工作流对 PR 和 `main` 使用不同路径过滤。手动验证市场时选择 `read_only=true`，在 `main` 上默认会发布。保留[六平台构建](../.github/workflows/plugin-programs.yml)和[市场签名验证](plugin-market.md)。Browser 与 LSP 构建成功后，签名使用同一作业内已经检查的包。只有定时刷新和 `repository_dispatch` 可在两个已发布包均存在时走复用路径，仍需验签。保留同版本内容一致性校验。
 
@@ -47,12 +55,17 @@ node --test scripts/ci-timings.test.mjs scripts/signed-packages.test.mjs
 ```sh
 node scripts/ci-timings.mjs --until 2026-12-21T08:55:01Z --limit 10
 node scripts/ci-timings.mjs --since 2026-12-21T10:06:39Z --limit 10
+node scripts/ci-timings.mjs --since 2026-12-21T10:06:39Z --until 2026-12-21T12:31:00Z --limit 30 --cancelled
 ```
 
 1. 比较其他改动时将分界点改为对应的 UTC 时间。按 PR 去重并用提交 SHA 配对 CI 与市场检查。查看 `withMarket` 和 `ciOnly` 两组，核对样本是否使用了目标工作流。单独统计主分支推送、定时发布和重跑。
 2. 等待时间从首个作业开始算到最后一个结束，包含作业之间的排队。首次启动延迟另看 `ciStartDelaySeconds` 和 `marketStartDelaySeconds`。Runner 分钟数为各执行作业时长之和，未经计费取整或平台倍率调整。
 3. 同时报告样本数、等待时间 P50/P90 和 Runner 分钟数。检查 `excluded`、`ciAttempt` 和 `marketAttempt`。报告只取最后一次尝试，失败、取消、局部重跑与已被替换的提交要另查。缓存字段 `false` 可能包含部分恢复，`null` 表示没有测量。
 4. 如果等待变长，先看最后结束的作业。下游开始时间减去最后一个依赖的结束时间，即为调度和排队耗时。若排队主导，先检查并发竞争，再考虑加分片。若总分钟数增加，排查重复编译、制品传输和缓存写入。用多个可比样本确认趋势，保留原有断言、超时和性能预算。
+
+第三条命令还会分别统计窗口内创建、首次运行即取消且未重跑的 PR 检查。查看 `cancelled.ci` 和 `cancelled.market`。它们按运行 ID 去重，覆盖已失去 PR 关联的旧提交，不受 `--limit` 影响，也不进入成功样本的中位数。未分配 Runner 的取消运行计为零分钟。重跑可能继承先前的作业，最新一次仍取消的只计入 `excludedReruns`，重跑成功的历史取消成本需另查。
+
+这个窗口中，#226 和 #227 的旧提交有 3 次 CI 和 2 次市场检查被取消，分别消耗 118.55 和 26.30 Runner 分钟。排查其他窗口时，先核对同一 PR 的后续提交，取消也可能由人工操作触发。
 
 用报告里的 `ci` 和 `ciAttempt` 查询各作业的时间。检查市场工作流时换成 `market` 和 `marketAttempt`。
 
@@ -78,9 +91,11 @@ gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=1
 
 #223 合入后，按每个 PR 最新提交的全部检查完成时间排序，最先成功的五个新流程样本为 #226、#228、#229、#227、#231。#226 只改文档，仅运行 CI。其余四个含市场验证，等待 P50 为 15 分 14 秒，Runner 分钟 P50 为 74.56。与上表同组相比，分别下降 5.0% 和 5.7%。样本少，#229 还更换了工具链，不能据此推断长期收益。
 
-若 `build-and-verify` 最晚完成，先算它比 CI 晚结束多久，再打开该作业的 `Cache Cargo artifacts` 日志。市场工作流独立编译 Host 和导出器，CI 的 `plugin-host` 命中缓存时，市场作业仍可能从头编译。区分 `No cache found` 和通过 `restore-key` 恢复，分别比较 `Build agistack-host CLI and curated exporter` 与 `Generate and verify static market index` 两步的耗时，再决定是否调整并行度。
+先看每个样本的 `marketTiming.afterCiSeconds`。市场早于 CI 结束时该值为零，未触发市场检查时 `marketTiming` 为 `null`。若 `build-and-verify` 最晚完成，查看市场作业自身的 `cargoCacheHit`。打开 `Cache Cargo artifacts` 日志，区分 `No cache found` 和通过 `restore-key` 恢复。分别比较 `hostSeconds` 与 `indexSeconds`，旧流程的 `hostAndExporterSeconds` 还包括导出器。报告省略跳过或缺少计时的步骤。
 
 例如 [#231 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50801066731) 共享 Host 精确命中缓存，[市场作业](https://github.com/s1366560/agi-demos/actions/runs/50801066695/job/156776623851)却没有找到 Cargo 缓存。六平台编译结束后仅等待 8 秒，构建 Host 和导出器用时 402 秒，生成并验证索引用时 437 秒。另三个市场样本恢复了部分缓存，构建用时 110–141 秒。市场作业比 CI 晚结束的 176 秒是两个工作流的结束时间差，不能全部归因于冷缓存。
+
+若耗时集中在索引步骤，先核对历史版本数量、网络重试和限流。[Git 来源](plugin-market.md#git-releases)最多同时下载 4 个包，已完成但等待处理的包也占用名额。每个包最多 64 MiB，调高并发前检查峰值内存。保留完整分页和逐包验签，不能只读取每个插件的最新版。运行 `cargo test --locked -p agistack-plugins --lib market_index::`，验证乱序返回时的索引一致性和失败时的原文件保护。
 
 ### 主分支对照
 

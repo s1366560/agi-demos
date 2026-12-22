@@ -5,6 +5,7 @@
 //! such as PostgreSQL (stateless multi-replica Cloud deployments).
 
 use crate::auth::{MintedApiKey, TenantRole};
+use crate::notification_preferences::NotificationPreference;
 use crate::tenant_store::{
     ApiKeySummary, TenantMembershipRecord, TenantRecord, UserRecord, VerifiedApiKey,
 };
@@ -111,4 +112,21 @@ pub trait IdentityBackend: Send + Sync {
         tenant_id: &str,
         user_id: &str,
     ) -> Result<Vec<ApiKeySummary>, String>;
+
+    fn notification_preferences(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<NotificationPreference>, String>;
+
+    fn set_notification_preference(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+        plugin_id: &str,
+        enabled: bool,
+        expected_revision: u32,
+    ) -> Result<bool, String>;
 }

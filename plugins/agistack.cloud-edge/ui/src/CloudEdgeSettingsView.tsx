@@ -4,7 +4,7 @@ import type { PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
 import { useI18n, usePluginScope } from '@agistack/plugin-ui-sdk';
 import { ConfirmDialog } from '@agistack/ui-primitives';
 import { Cloud, RefreshCw, Unplug } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { can, post, useRefresh, useWebPresence } from './edge';
 import { translateCloudEdge, type CloudEdgeI18nKey } from './locale';
 
@@ -64,7 +64,8 @@ export function CloudEdgeSettingsView({
   const locked = !status || loading || busy || !!error || !canConnect;
 
   useWebPresence(sdk, cloud);
-  useEffect(() => registerCloseGuard?.(() => !writing.current), [registerCloseGuard]);
+  // The frame bridge publishes the guard's value when it is registered.
+  useLayoutEffect(() => registerCloseGuard?.(() => !busy), [registerCloseGuard, busy]);
 
   const loadStatus = useCallback(async () => {
     const request = ++generation.current;

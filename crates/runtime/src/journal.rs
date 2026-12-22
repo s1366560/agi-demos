@@ -455,6 +455,8 @@ enum Policy {
         principal: PrincipalContext,
         source: String,
         capability: String,
+        device_tunnel: bool,
+        device_receipts: bool,
     },
     /// Owned by the embedding application, never constructed by ScopedHostApi.
     Owned,
@@ -504,8 +506,8 @@ impl ScopedJournal {
                 principal: Some(p),
                 ..
             } => (host, p, true),
-            // A scheduled turn may still use ordinary session tools. Its
-            // private service namespace can never stand in for a human.
+            // A service can use ordinary session tools but cannot grant
+            // them the local user's journal authority.
             Policy::Service {
                 host, principal, ..
             } => (host, principal, false),
@@ -558,8 +560,32 @@ impl ScopedJournal {
             principal: env.to_principal(),
             source: env.source_plugin.clone(),
             capability: format!("event:request:{}", env.topic),
+            // to_principal normalizes the transport to event_bus.
+            device_tunnel: env.caller_auth_method == "device_tunnel",
+            device_receipts: false,
         };
         self.check(&env.tenant_id, &env.user_id)?;
+        Ok(self)
+    }
+
+    /// Keep a device turn in the local user's operation history so that the
+    /// desktop can review it. Retain service checks and never delegate the
+    /// user's permissions or allow this handle to act as a human principal.
+    pub fn for_device_receipts(mut self) -> RuntimeResult<Self> {
+        let Policy::Service {
+            host,
+            principal,
+            device_tunnel: true,
+            device_receipts,
+            ..
+        } = &mut self.policy
+        else {
+            return Err(denied());
+        };
+        *device_receipts = true;
+        self.plugin = host.resource_id.clone();
+        let actor = principal.clone();
+        self.check(&actor.tenant_id, &actor.user_id)?;
         Ok(self)
     }
 
@@ -592,6 +618,8 @@ impl ScopedJournal {
             source,
             capability,
             permission,
+            device_receipts,
+            ..
         } = &self.policy
         {
             if principal.user_id != user
@@ -599,6 +627,17 @@ impl ScopedJournal {
                 || host.kernel.active_manifest(source).is_none()
             {
                 return Err(denied());
+            }
+            if *device_receipts {
+                let owner = PrincipalContext::local_desktop();
+                if host.runtime_profile() != "desktop"
+                    || principal.role != "member"
+                    || tenant != owner.tenant_id
+                    || user != owner.user_id
+                {
+                    return Err(denied());
+                }
+                host.verify_identity(&owner)?;
             }
             host.require_capability(tenant, JOURNAL_CAPABILITY)?;
             host.kernel

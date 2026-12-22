@@ -9,6 +9,21 @@ afterEach(() => {
   act(() => localeRuntime.setLocale('en'));
 });
 
+it('shows the restart state on the task without a second top banner or local package path', () => {
+  const task: PluginTaskDto = {
+    id: 'ptask-1', kind: 'install', plugin_id: '/private/archive.agipkg', spec: '/private/archive.agipkg',
+    status: 'done', progress: 100, stage: 'done', lines: [], error: null,
+    needs_restart: true, needs_reload: true, created_at_ms: 0, started_at_ms: 1, finished_at_ms: 2,
+  };
+  const pending = {
+    plugin_id: task.plugin_id, reason: '/private/patch', recorded_at_ms: 2, needs_restart: true, needs_reload: true,
+  };
+  render(<PluginTasksTab tasks={[task]} pendingRestarts={[pending]} onCancelTask={vi.fn()} />);
+  expect(screen.queryByTestId('pending-restarts-banner')).toBeNull();
+  expect(screen.getByTestId('plugin-task-ptask-1')).toHaveTextContent(/restart required/i);
+  expect(document.body).not.toHaveTextContent('private');
+});
+
 it('keeps the custom install draft and submits the original spec after switching language', async () => {
   const inspect = vi.fn().mockResolvedValue(null);
   render(<PluginCustomInstallTab onInspect={inspect} onInstall={vi.fn()} />);
@@ -45,4 +60,26 @@ it('translates task progress and known stages while preserving identifiers, logs
   expect(screen.getByText('已取消（85%）')).toBeVisible();
   expect(screen.queryByText(/已生效/)).toBeNull();
   expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+  view.rerender(ui({ ...task, stage: 'done', status: 'done', progress: 100 }));
+  expect(screen.queryByText(/已生效|界面插槽已刷新/)).toBeNull();
+  view.rerender(ui({ ...task, stage: 'done', status: 'done', progress: 100, needs_reload: true }));
+  expect(screen.getByText(/已请求刷新界面/)).toBeVisible();
+});
+
+it('explains network failures in plugin tasks and removes signed URL data', () => {
+  const task: PluginTaskDto = {
+    id: 'ptask-dns', kind: 'install', plugin_id: 'example.plugin', spec: 'example.plugin@2',
+    status: 'failed', progress: 12, stage: 'download',
+    lines: ['download: MARKET_DNS_FAILED: release-assets.githubusercontent.com (private details)'],
+    error: 'fetch https://example.org/file?private=data: MARKET_NETWORK_DENIED: example.org',
+    needs_restart: false, needs_reload: false, created_at_ms: 0, started_at_ms: 1, finished_at_ms: 9,
+  };
+  render(<PluginTasksTab tasks={[task]} pendingRestarts={[]} onCancelTask={vi.fn()} />);
+  const notice = screen.getByTestId('plugin-task-ptask-dns');
+  expect(notice).toHaveTextContent(/Network policy blocked.*example.org/);
+  expect(notice).toHaveTextContent(/DNS settings.*release-assets.githubusercontent.com/);
+  expect(notice).not.toHaveTextContent('private');
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(notice).toHaveTextContent('网络策略已阻止插件市场访问');
+  expect(notice).toHaveTextContent('插件市场域名解析失败');
 });

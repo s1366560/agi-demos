@@ -26,6 +26,7 @@ export interface Workspace {
   sdk: PluginUiSdk;
   entries: ReadonlyMap<string, RightbarEntry>;
   nodes: Map<string, HTMLElement>;
+  parking: RefObject<HTMLDivElement | null>;
   t: Copy;
   prefs: Preferences;
   setPrefs: (prefs: Preferences) => void;

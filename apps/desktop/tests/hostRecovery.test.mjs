@@ -262,15 +262,15 @@ test('HostRecoveryController handles Retry, Safe Mode, Export Logs loop, failure
   assert.deepEqual(quitCodes, [1]);
 
   // 4. Deduplication ignores overlapping failure triggers while dialog is open
-  let releaseDialog;
+  const opened = Promise.withResolvers();
+  const dialog = Promise.withResolvers();
   let dialogCount = 0;
   const dedupCtrl = new recovery.HostRecoveryController({
     dataDir,
     showMessageBox: async () => {
       dialogCount += 1;
-      await new Promise((r) => {
-        releaseDialog = r;
-      });
+      opened.resolve();
+      await dialog.promise;
       return { response: recovery.RECOVERY_BUTTON_INDEX.RETRY, checkboxChecked: false };
     },
     revealPath: () => {},
@@ -280,11 +280,11 @@ test('HostRecoveryController handles Retry, Safe Mode, Export Logs loop, failure
   });
 
   const firstPromise = dedupCtrl.handleFailure(baseCtx);
-  // Wait a microtask tick for showMessageBox to start
-  await new Promise((r) => setTimeout(r, 20));
+  // Writing the crash report may take longer than a timer tick under load.
+  await opened.promise;
   assert.equal(dedupCtrl.isActive, true);
   assert.equal(await dedupCtrl.handleFailure(baseCtx), 'ignored');
-  releaseDialog();
+  dialog.resolve();
   assert.equal(await firstPromise, 'retry');
   assert.equal(dialogCount, 1);
   assert.equal(dedupCtrl.isActive, false);

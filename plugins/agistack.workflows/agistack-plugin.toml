@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.workflows"
 name = "Declarative Workflows"
-version = "0.3.6"
+version = "0.3.7"
 description = "Register YAML workflows, review steps that need approval and resume paused runs."
 category = "automation"
 keywords = ["workflows", "yaml", "automation", "pipeline"]
@@ -57,7 +57,7 @@ required = [
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.workflows:read"
@@ -155,6 +155,7 @@ secret_fields = []
 [settings.ui_schema]
 
 [ui]
+isolation = "sandbox"
 views = []
 commands = []
 external_imports = []
@@ -169,3 +170,7 @@ export_name = "WorkflowPanel"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

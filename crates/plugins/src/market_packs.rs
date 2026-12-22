@@ -75,6 +75,8 @@ pub struct MarketPackSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallPlanStep {
+    #[serde(default)]
+    pub permissions_optional: Vec<String>,
     pub plugin_id: String,
     pub name: String,
     pub version: String,
@@ -197,8 +199,8 @@ impl PluginManager {
             .collect()
     }
 
-    pub async fn resolve_install_plan(&self, specs: &[String]) -> InstallPlan {
-        self.prepare_market_batch(specs).await.plan
+    pub async fn resolve_install_plan(&self, specs: &[String]) -> Result<InstallPlan, String> {
+        Ok(self.prepare_market_batch(specs).await?.plan)
     }
 
     pub async fn enqueue_batch_install_at_digest(
@@ -208,8 +210,32 @@ impl PluginManager {
         allow_incompatible: bool,
         plan_sha256: &str,
     ) -> Result<BatchInstallResult, String> {
-        self.install_batch(specs, accept_risk, allow_incompatible, Some(plan_sha256))
-            .await
+        self.enqueue_batch_install_with_notifications(
+            specs,
+            accept_risk,
+            allow_incompatible,
+            plan_sha256,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn enqueue_batch_install_with_notifications(
+        self: &Arc<Self>,
+        specs: &[String],
+        accept_risk: bool,
+        allow_incompatible: bool,
+        plan_sha256: &str,
+        notification_grants: &[String],
+    ) -> Result<BatchInstallResult, String> {
+        self.install_batch(
+            specs,
+            accept_risk,
+            allow_incompatible,
+            Some(plan_sha256),
+            notification_grants,
+        )
+        .await
     }
 
     pub async fn enqueue_batch_install(
@@ -218,7 +244,7 @@ impl PluginManager {
         accept_risk: bool,
         allow_incompatible: bool,
     ) -> Result<BatchInstallResult, String> {
-        self.install_batch(specs, accept_risk, allow_incompatible, None)
+        self.install_batch(specs, accept_risk, allow_incompatible, None, &[])
             .await
     }
 
@@ -228,6 +254,7 @@ impl PluginManager {
         accept_risk: bool,
         allow_incompatible: bool,
         expected: Option<&str>,
+        notification_grants: &[String],
     ) -> Result<BatchInstallResult, String> {
         if self.external_plugins_disabled() {
             return Err("external plugins disabled".into());
@@ -235,9 +262,27 @@ impl PluginManager {
         if accept_risk || allow_incompatible {
             return Err("exception approvals require individual package installation".into());
         }
-        let plan::Resolved { plan, mut sources } = self.prepare_market_batch(specs).await;
+        let plan::Resolved { plan, mut sources } = self.prepare_market_batch(specs).await?;
         if expected.is_some_and(|digest| digest != plan.plan_sha256) {
             return Err("install plan changed; preview again".into());
+        }
+        // The entire selection must match the digest-bound install plan before
+        // enqueueing a single job. A race with a manual install never changes
+        // the other installation's grants (only_missing).
+        let grants: BTreeSet<_> = notification_grants.iter().collect();
+        if grants.len() != notification_grants.len()
+            || grants.iter().any(|id| {
+                !plan.steps.iter().any(|step| {
+                    !step.already_installed
+                        && &step.plugin_id == *id
+                        && step
+                            .permissions_optional
+                            .iter()
+                            .any(|g| g == agistack_runtime::manifest::PERM_UI_NOTIFY)
+                })
+            })
+        {
+            return Err("invalid batch notification grants".into());
         }
         let mut result = BatchInstallResult {
             requested: plan.requested,
@@ -262,10 +307,14 @@ impl PluginManager {
                     risk_reason: None,
                 };
                 let binding = Some(source.binding);
-                result.enqueued_tasks.push(match source.remote {
-                    Some(remote) => self.enqueue_default_remote(req, remote, binding)?,
-                    None => self.enqueue_missing_at_digest(req, binding)?,
-                });
+                result
+                    .enqueued_tasks
+                    .push(self.enqueue_missing_with_notifications(
+                        req,
+                        source.remote,
+                        binding,
+                        grants.contains(&step.plugin_id).then_some(true),
+                    )?);
             }
         }
         Ok(result)

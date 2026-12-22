@@ -1,3 +1,4 @@
+import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
 // A real rightbar layout and two signed contributions run in the same document.
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { REPO_ROOT, assertBinaryExists, randomSecret, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { assertGuestBoundary, guest, guestSelector } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -40,6 +42,8 @@ parallel = true
 required = ["ui:client_module", "ui:slot:rightbar.tab.body", "ui:slot:rightbar.tab.title"]
 [assets]
 ui_dir = "ui"
+[ui]
+isolation = "sandbox"
 [[ui.slots]]
 slot = "rightbar.tab.body"
 id = "notes"
@@ -59,7 +63,9 @@ entry = "ui/client.mjs"
 export_name = "Title"
 `);
   writeFileSync(join(src,'ui/src/panel.css'),'.shared-note { letter-spacing: '+version+'.125px; }');
-  writeFileSync(join(src,'ui/src/late.ts'),'export const format = (s: string) => '+(version === 1
+  writeFileSync(join(src,'ui/src/late.ts'),
+    "if(document.documentElement.hasAttribute('data-reject-import')) throw Error('test import failure');"+
+    'export const format = (s: string) => '+(version === 1
     ? 's.toUpperCase()' : 'Array.from(s).reverse().join("")'));
   writeFileSync(join(src,'ui/src/index.tsx'),`
     import { createContext, useContext, useState } from 'react';
@@ -150,15 +156,18 @@ function fixtures(t) {
 async function select(page,sid) {
   page.setDefaultTimeout(16000);
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.getByTestId('session-item-'+sid).locator('.session-item-hit').click();
-  await page.locator('[data-session-id="'+sid+'"]').first().waitFor();
+  await sessionList(page).getByTestId('session-item-'+sid).locator('.session-item-hit').click();
+  await chat(page).locator('[data-session-id="'+sid+'"]').first().waitFor();
 }
-const body = (page,v) => page.getByTestId('notes-'+v);
+const bodySelector = v => guestSelector(id,'rightbar.tab.body','1.0.'+v);
+const inPanel = (page,v) => page.frameLocator(bodySelector(v));
+const body = (page,v) => inPanel(page,v).getByTestId('notes-'+v);
+const preview = (page,v) => inPanel(page,v).getByTestId('preview-'+v);
 const draft = (page,v) => body(page,v).getByRole('textbox');
 async function open(page,v) {
-  const sidebar = page.getByTestId('right-sidebar-host');
-  await page.getByTestId('toggle-rightbar-btn').waitFor();
-  if (!await sidebar.isVisible()) await page.getByTestId('toggle-rightbar-btn').click();
+  const sidebar = layoutFrame(page).getByTestId('right-sidebar-host');
+  await chat(page).getByTestId('toggle-rightbar-btn').waitFor();
+  if (!await sidebar.isVisible()) await chat(page).getByTestId('toggle-rightbar-btn').click();
   await sidebar.getByTestId('rightbar-add-btn').waitFor();
   if (!await sidebar.getByTestId('rightbar-guide').isVisible()) await sidebar.getByTestId('rightbar-add-btn').click();
   await sidebar.getByTestId('rightbar-guide-notes').filter({hasText:'Notes '+v}).click();
@@ -166,6 +175,7 @@ async function open(page,v) {
 async function assertPanel(page,v) {
   const panel = body(page,v);
   await panel.waitFor();
+  await assertGuestBoundary(panel);
   await waitUntil(async () => await panel.evaluate(el=>getComputedStyle(el).letterSpacing) === v+'.125px',
     {label:'isolated CSS for '+v});
   assert.equal(await panel.getByRole('button').textContent(),'Apply '+v);
@@ -176,9 +186,9 @@ async function firstPanel(page) {
   await open(page,1);
   const first = await assertPanel(page,1);
   await draft(page,1).fill('first');
-  await page.getByTestId('rightbar-tab-notes').click({button:'right'});
-  await page.getByTestId('rightbar-move-float').click();
-  await page.getByTestId('rightbar-window').waitFor();
+  await layoutFrame(page).getByTestId('rightbar-tab-notes').click({button:'right'});
+  await layoutFrame(page).getByTestId('rightbar-move-float').click();
+  await layoutFrame(page).getByTestId('rightbar-window').waitFor();
   await draft(page,1).focus();
   return first;
 }
@@ -187,16 +197,29 @@ async function exercise(page,api,update,first,interrupt=false) {
   await update(api,2);
   assert.equal(await draft(page,1).evaluate(el => el.getRootNode().activeElement===el),true);
   const modules = '**/plugins/'+id+'/leases/*/modules/*/ui/';
-  if (interrupt) await page.route(modules+'client.mjs', route=>route.abort('failed'), {times:1});
+  const failEntry = route=>route.abort('failed');
+  if (interrupt) await page.route(modules+'client.mjs',failEntry);
   await open(page,2);
   if (interrupt) {
-    const sidebar = page.getByTestId('right-sidebar-host');
-    const retry = sidebar.locator('[data-slot="rightbar.tab.body"] > button');
-    await retry.waitFor();
+    const sidebar = layoutFrame(page).getByTestId('right-sidebar-host');
+    const retry = page.locator('[data-host-region=right] [data-slot="rightbar.tab.body"] > button');
+    const title = page.locator('[data-host-region=right] [data-slot="rightbar.tab.title"] > button');
+    // Title and body race for the same entry in separate documents. Hold
+    // failures until both surfaces expose an independent retry.
+    await Promise.all([retry.waitFor(),title.waitFor({state:'attached'})]);
+    await page.unroute(modules+'client.mjs',failEntry);
     assert.equal(await draft(page,1).inputValue(),'first');
+    // Chunks are fetched by the host when preparing a frame. A failed
+    // dependency must permit the same retry as a failed entry module.
+    const chunk = modules+'assets/*.mjs';
+    await page.route(chunk,route=>route.abort('failed'),{times:1});
+    const interrupted = page.waitForEvent('requestfailed',request=>
+      request.url().includes('/plugins/'+id+'/leases/') && /\/ui\/assets\/[^/]+\.mjs$/.test(request.url()));
     await retry.click();
-    const title = sidebar.locator('[data-slot="rightbar.tab.title"] > button');
-    if (await title.isVisible()) await title.click();
+    await interrupted;
+    await retry.click();
+    await title.click();
+    await guest(page,id,'rightbar.tab.title','1.0.2').getByText('Notes 2').waitFor();
   }
   const second = await assertPanel(page,2);
   assert.notEqual(first,second);
@@ -212,20 +235,24 @@ async function exercise(page,api,update,first,interrupt=false) {
   await update(api,3);
   assert.equal(await draft(page,2).inputValue(),'second');
   if (interrupt) {
-    await page.route(modules+'assets/*.mjs', route=>route.abort('failed'), {times:1});
+    // The prefetched module still evaluates lazily in its own document.
+    await body(page,2).evaluate(node=>node.ownerDocument.documentElement.setAttribute('data-reject-import',''));
     await body(page,2).getByRole('button').click();
-    await page.getByTestId('preview-2').filter({hasText:'Chunk unavailable'}).waitFor();
+    await preview(page,2).filter({hasText:'Chunk unavailable'}).waitFor();
     await body(page,1).getByRole('button').click();
-    await page.getByTestId('preview-1').filter({hasText:'FIRST'}).waitFor();
+    await preview(page,1).filter({hasText:'FIRST'}).waitFor();
   }
   return [first,second];
 }
 async function restored(page,ids) {
   await select(page,primary);
   for(const v of [1,2]) assert.equal(await assertPanel(page,v),ids[v-1]);
-  await page.getByTestId('rightbar-window-title').getByRole('button').last().click();
-  await body(page,1).waitFor({state:'detached'});
-  assert.equal(await page.locator('[data-plugin-surface="'+id+'"] link').count(),2);
+  await layoutFrame(page).getByTestId('rightbar-window-title').getByRole('button').last().click();
+  await page.locator(bodySelector(1)).waitFor({state:'detached'});
+  assert.equal(await page.locator(guestSelector(id)).count(),2);
+  for (const slot of ['rightbar.tab.body','rightbar.tab.title']) {
+    await guest(page,id,slot,'1.0.2').locator('style[data-plugin="'+id+'"]').waitFor({state:'attached'});
+  }
   assert.equal(await assertPanel(page,2),ids[1]);
 }
 
@@ -260,11 +287,11 @@ test('Chrome renews independent signed panels across two pages and delayed impor
     await select(b,primary);
     assert.notEqual(await assertPanel(b,1),old,'two windows must not steal the same restored lease');
     await select(b,secondary);
-    await body(b,1).waitFor({state:'detached'});
+    await b.locator(bodySelector(1)).waitFor({state:'detached'});
     await open(b,1);
     const other = await assertPanel(b,1);
-    await b.getByTestId('rightbar-window').waitFor();
-    await b.getByTestId('rightbar-dock-right').click();
+    await layoutFrame(b).getByTestId('rightbar-window').waitFor();
+    await layoutFrame(b).getByTestId('rightbar-dock-right').click();
     await rollback(api,layoutRoot);
     // A clean window has no saved layout or tab leases. The restored V1 guide
     // docks notes on the right, whereas B's V2 guide floated the same command.
@@ -275,10 +302,10 @@ test('Chrome renews independent signed panels across two pages and delayed impor
       await open(fresh,1);
       const lease = await assertPanel(fresh,1);
       assert.notEqual(lease,other);
-      assert.equal(await fresh.getByTestId('rightbar-window').count(),0);
-      assert.equal(await fresh.getByTestId('right-sidebar-host').getByTestId('notes-1').count(),1);
+      assert.equal(await layoutFrame(fresh).getByTestId('rightbar-window').count(),0);
+      assert.equal(await body(fresh.locator('[data-host-region=right]'),1).count(),1);
     } finally { await fresh.close(); }
-    await b.getByTestId('rightbar-tab-notes').waitFor();
+    await layoutFrame(b).getByTestId('rightbar-tab-notes').waitFor();
     assert.equal(await draft(a,1).inputValue(),'first');
     await a.bringToFront();
     const ids = await exercise(a,api,update,old);
@@ -293,19 +320,19 @@ test('Chrome renews independent signed panels across two pages and delayed impor
       assert.ok(renewals.get(page)?.get(lease)>=2,'Each page renews its own binding');
       await draft(page,1).fill('first');
       await body(page,1).getByRole('button').click();
-      await page.getByTestId('preview-1').filter({hasText:'FIRST'}).waitFor();
+      await preview(page,1).filter({hasText:'FIRST'}).waitFor();
     }
     await body(a,2).getByRole('button').click();
-    await a.getByTestId('preview-2').filter({hasText:'dnoces'}).waitFor();
+    await preview(a,2).filter({hasText:'dnoces'}).waitFor();
     await rollback(api,root);
     assert.equal(await draft(a,2).inputValue(),'second');
-    await b.getByTestId('rightbar-tab-notes').click({button:'right'});
-    await b.getByTestId('rightbar-close-tab').click();
-    await b.getByTestId('rightbar-settings-btn').click();
-    await b.getByTestId('rightbar-use-published').click();
-    await b.getByTestId('rightbar-settings').waitFor({state:'detached'});
+    await layoutFrame(b).getByTestId('rightbar-tab-notes').click({button:'right'});
+    await layoutFrame(b).getByTestId('rightbar-close-tab').click();
+    await layoutFrame(b).getByTestId('rightbar-settings-btn').click();
+    await layoutFrame(b).getByTestId('rightbar-use-published').click();
+    await layoutFrame(b).getByTestId('rightbar-settings').waitFor({state:'detached'});
     await open(b,1);
-    await b.getByTestId('rightbar-tab-notes').waitFor();
+    await layoutFrame(b).getByTestId('rightbar-tab-notes').waitFor();
     assert.notEqual(await assertPanel(b,1),other);
     await b.getByTestId('host-sign-out').click();
     await b.getByTestId('host-login-submit').waitFor();

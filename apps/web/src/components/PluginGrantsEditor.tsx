@@ -35,7 +35,7 @@ export function PluginGrantsEditor({ plugin, revision, onSave, close }: {
   const [review, setReview] = useState(false);
   const removed = base.grants.filter(p => !draft.includes(p));
   const added = draft.filter(p => !base.grants.includes(p));
-  const known = [...new Set([...plugin.permissions_required, ...base.grants, ...draft])];
+  const known = [...new Set([...plugin.permissions_required, ...(plugin.permissions_optional ?? []), ...base.grants, ...draft])];
 
   async function save() {
     if (verify || busy) return;
@@ -76,7 +76,7 @@ export function PluginGrantsEditor({ plugin, revision, onSave, close }: {
       {known.map(p => <label className="mono" key={p}>
         <input type="checkbox" checked={draft.includes(p)}
           onChange={() => setDraft(draft.includes(p) ? draft.filter(grant => grant !== p) : [...draft, p])} />
-        {p}
+        {p === 'ui:notify' ? t('notice.grant') : p}
       </label>)}
     </div>
     <div className="plugin-summary">

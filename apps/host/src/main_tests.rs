@@ -176,6 +176,7 @@ async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inb
         disable_external_plugins: false,
         seed_plugins_dir: None,
         local_market_dir: None,
+        dev_market_fake_dns: false,
         skip_default_plugins: true,
     };
     let preconnected =

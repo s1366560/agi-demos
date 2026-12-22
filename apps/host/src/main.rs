@@ -131,6 +131,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         _ => None,
     };
+    let dev_market_fake_dns = cli.dev_market_fake_dns_for(bind_addr)?;
+    if cli.profile == HostProfile::Cloud {
+        // Stay strict during startup until the profile's persisted policy is available.
+        agistack_net_guard::set_global_policy(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        );
+    }
+    if dev_market_fake_dns {
+        agistack_net_guard::enable_dev_market_fake_dns();
+        tracing::warn!(
+            "development Fake DNS enabled for the official plugin market on loopback Cloud"
+        );
+    }
     if let Some(dir) = &cli.local_market_dir {
         if !bind_addr.is_some_and(|addr| addr.ip().is_loopback()) {
             return Err(
@@ -290,6 +303,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .scoped_storage
             .unwrap_or_else(|| Arc::new(SqliteScopedStorageAdapter::new(state_store.clone()))),
     );
+    // First-boot provisioning and plugin activation can reach the market before
+    // the HTTP server starts. Use the same policy manager as the admin API.
+    let cloud_network_policy = if cli.profile == HostProfile::Cloud {
+        let policy = agistack_api::HostNetworkPolicyManager::for_profile(cli.profile.as_str());
+        policy
+            .load_from_storage(&kernel, cli.profile.as_str())
+            .await;
+        Some(Arc::new(policy))
+    } else {
+        None
+    };
     kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config_and_kernel(
         HostSandboxConfig {
             endpoint_sources: plugins::DUPLEX_ENDPOINT_SOURCES,
@@ -666,10 +690,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_require_plugin_bootstrap_ready(!skip_first_boot);
             }
             state.project_id = project_id;
-            state
-                .network_policy
-                .load_from_storage(&kernel, cli.profile.as_str())
-                .await;
+            if let Some(policy) = cloud_network_policy {
+                state.network_policy = policy;
+            } else {
+                state
+                    .network_policy
+                    .load_from_storage(&kernel, cli.profile.as_str())
+                    .await;
+            }
 
             if let Some(secret) = desktop_ipc_secret {
                 state = state.with_ipc_secret(secret);

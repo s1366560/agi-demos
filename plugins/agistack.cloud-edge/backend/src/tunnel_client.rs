@@ -9,7 +9,6 @@ use std::time::Duration;
 use agistack_cloud_edge_contracts::{DeviceKind, DeviceTunnelFrame};
 use agistack_harness::event_contracts::TOPIC_AGENT_CMD_STEER;
 use agistack_net_guard::{connect_ws_pinned, read_response_json_strict};
-use agistack_plugin_sdk::native::PrincipalContext;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -361,7 +360,7 @@ impl CloudEdgeClient {
                     let _ = self
                         .host
                         .events_request(
-                            &PrincipalContext::local_desktop(),
+                            &self.inbound_execution_principal(),
                             TOPIC_AGENT_CMD_STEER,
                             json!({
                                 "session_id": session_id,

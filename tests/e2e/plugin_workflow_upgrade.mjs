@@ -9,7 +9,7 @@ import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {findEventsByType, installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
-import {release} from './lib/stream_upgrade.mjs';
+import {release, withoutUi} from './lib/stream_upgrade.mjs';
 
 const workflows = '/api/v1/p/agistack.workflows/workflows';
 const route = workflows + '/same/run';
@@ -31,11 +31,9 @@ function packages(kit) {
     .replace('    "storage:journal:self",\n',''));
   const uiOnly = kit.pack('workflows',source,{cacheKey:'workflows-ui-only'});
   // Reproduce the pre-slot delegate through the same signing path.
-  const delegate = next.replace('parallel = true\n','')
+  const delegate = withoutUi(next.replace('parallel = true\n','')
     .replace(/^version = ".+"$/m,'version = "0.2.2"')
-    .replace('    "storage:journal:self",\n','')
-    .replace(/^    "ui:.+",$\n/gm,'')
-    .replace(/\[\[ui.slots\]\][\s\S]*$/,'[assets]\n');
+    .replace('    "storage:journal:self",\n',''));
   writeFileSync(manifest,delegate);
   writeFileSync(join(source,'backend/src/guest.rs'),
     'agistack_plugin_sdk::delegate_service!(WorkflowsGuest, WorkflowsGuestFactory, "workflows");\n');

@@ -1,10 +1,11 @@
 // Explicit live acceptance. Both clients use the public market on first launch.
+import { chat } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
+import { publicMarketArgs, onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs, randomSecret, waitUntil } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
@@ -44,9 +45,9 @@ async function checkBootstrap(t, profile, dataDir, get, releases) {
 async function echo(t, page, get, errors) {
   const message = 'public-market-ui-round-trip';
   await page.getByTestId('nav-view-' + agent + ':chat').click();
-  await page.locator('.composer-textarea').fill(message);
-  await page.locator('.composer-send-btn').click();
-  const replies = page.getByTestId('agent-timeline').locator('[data-testid^="assistant-reply-"]');
+  await chat(page).locator('.composer-textarea').fill(message);
+  await chat(page).locator('.composer-send-btn').click();
+  const replies = chat(page).getByTestId('agent-timeline').locator('[data-testid^="assistant-reply-"]');
   await replies.filter({ hasText: 'Received: ' + message }).waitFor();
   assert.equal(await replies.count(), 1);
   assert.match(await replies.innerText(), /agistack local-dev model/);
@@ -96,7 +97,7 @@ test('live public market launches real clients and completes a chat', { timeout:
         } else {
           const cloud = await startCloudWithSuperadmin(child, {
             adminPassword: randomSecret() + '!Aa',
-            hostOpts: { dataDir, workspaceDir, skipDefaultPlugins: false, env, extraArgs: ['--web-dist', web] },
+            hostOpts: { dataDir, workspaceDir, skipDefaultPlugins: false, env, extraArgs: ['--web-dist', web, ...publicMarketArgs(profile)] },
           });
           host = cloud.host;
           get = path => host.json('GET', path, { auth: cloud.adminAuth });

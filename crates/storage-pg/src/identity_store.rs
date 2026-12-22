@@ -547,6 +547,79 @@ impl PgIdentityStore {
         .map_err(|e| CoreError::Storage(format!("pg list user memberships: {e}")))?;
         Ok(rows.iter().map(map_membership).collect())
     }
+
+    pub async fn notification_preferences(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+    ) -> CoreResult<Vec<(String, bool, u32)>> {
+        let rows = sqlx::query(
+            "SELECT plugin_id, enabled, revision FROM host_notification_preferences
+             WHERE profile = $1 AND tenant_id = $2 AND user_id = $3
+             ORDER BY plugin_id ASC",
+        )
+        .bind(profile)
+        .bind(tenant_id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg list notification preferences: {e}")))?;
+        rows.iter()
+            .map(|row| {
+                let plugin_id: String = row.get("plugin_id");
+                let enabled: bool = row.get("enabled");
+                let revision: i64 = row.get("revision");
+                let revision = u32::try_from(revision).map_err(|_| {
+                    CoreError::Storage("notification preference revision out of range".into())
+                })?;
+                Ok((plugin_id, enabled, revision))
+            })
+            .collect()
+    }
+
+    pub async fn set_notification_preference(
+        &self,
+        profile: &str,
+        tenant_id: &str,
+        user_id: &str,
+        plugin_id: &str,
+        enabled: bool,
+        expected_revision: u32,
+    ) -> CoreResult<bool> {
+        let res = if expected_revision == 0 {
+            sqlx::query(
+                "INSERT INTO host_notification_preferences
+                 (profile, tenant_id, user_id, plugin_id, enabled, revision)
+                 VALUES ($1, $2, $3, $4, $5, 1)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(profile)
+            .bind(tenant_id)
+            .bind(user_id)
+            .bind(plugin_id)
+            .bind(enabled)
+            .execute(&self.pool)
+            .await
+        } else {
+            sqlx::query(
+                "UPDATE host_notification_preferences
+                 SET enabled = $5, revision = revision + 1
+                 WHERE profile = $1 AND tenant_id = $2 AND user_id = $3 AND plugin_id = $4
+                   AND revision = $6",
+            )
+            .bind(profile)
+            .bind(tenant_id)
+            .bind(user_id)
+            .bind(plugin_id)
+            .bind(enabled)
+            .bind(i64::from(expected_revision))
+            .execute(&self.pool)
+            .await
+        }
+        .map_err(|e| CoreError::Storage(format!("pg set notification preference: {e}")))?;
+        Ok(res.rows_affected() == 1)
+    }
 }
 
 pub(crate) fn validate_and_normalize_tenant_id(id: &str) -> CoreResult<String> {

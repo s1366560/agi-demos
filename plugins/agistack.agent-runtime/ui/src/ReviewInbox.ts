@@ -11,6 +11,8 @@ const scope = (item: PendingToolReview) =>
   JSON.stringify([item.session_id, item.session_created_at_ms, item.operation_id]);
 const key = (item: PendingToolReview) =>
   JSON.stringify([scope(item), item.turn, item.step, item.seq, item.call_id]);
+const noticeId = (item: PendingToolReview) =>
+  JSON.stringify([item.session_id,item.session_created_at_ms,item.operation_id,item.seq]);
 const status = (err: unknown) => err && typeof err === 'object' && 'status' in err ? err.status : 0;
 const incomplete = 'review-check-incomplete';
 export const receiptPath = (sid:string, op:string) =>
@@ -33,6 +35,7 @@ export class ReviewInbox {
   private active: string | null = null;
   private shown: ShownReview[] = [];
   private serial = 0;
+  private readonly detach?: () => void;
 
   constructor(
     private readonly sdk: PluginUiSdk,
@@ -44,6 +47,7 @@ export class ReviewInbox {
     this.date = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en', {
       month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',
     });
+    this.detach = sdk.ui?.onPendingNotice?.((id,revision)=>this.openPending(id,revision));
   }
 
   private readonly date: Intl.DateTimeFormat;
@@ -51,24 +55,38 @@ export class ReviewInbox {
   visible(sid: string | null, shown: ShownReview[]) {
     this.active = sid;
     this.shown = shown;
+    if (this.detach) return this.showing();
     for (const entry of this.entries.values()) this.publish(entry);
   }
 
-  private publish(entry: Entry) {
-    const { item, id, failed } = entry;
-    const here = this.active === item.session_id && this.shown.some(x =>
+  private here(item: PendingToolReview) {
+    return this.active === item.session_id && this.shown.some(x =>
       x.id === item.operation_id && x.turn === item.turn && x.seq === item.seq);
+  }
+
+  private showing() {
+    if (!this.detach || this.lifetime.signal.aborted) return;
+    this.sdk.ui.showingPendingNotices?.([...this.entries.values()].flatMap(({item}) =>
+      this.here(item) ? [noticeId(item)] : []));
+  }
+
+  /** Older hosts own only the transient SDK channel. On modern hosts the
+   * authoritative list is read from the declared GET source, even while away. */
+  private publish(entry: Entry) {
+    if (this.detach) return;
+    const { item, id, failed } = entry;
     const { zh } = this;
     const started = this.date.format(item.session_created_at_ms);
     this.sdk.ui?.publishNotice?.({
       id, sessionId: item.session_id, viewId: 'agistack.agent-runtime:chat',
-      suppressWhenVisible: !failed && here,
+      kind:'action_required', reason:'tool_outcome_unknown',
+      suppressWhenVisible: !failed && this.here(item),
       context: zh ? started + ' 创建的会话' : 'Chat started ' + started,
       title: zh ? '工具执行结果待核实' : 'Check tool outcome',
       detail: failed ? (zh ? '暂时无法定位，请重试' : 'Could not open the record. Try again.')
         : zh ? `第 ${item.turn} 轮 · 步骤 ${item.step} · 记录 ${item.seq}`
           : `Turn ${item.turn} · Step ${item.step} · Record ${item.seq}`,
-      action: {label: zh ? '查看记录' : 'View record', run: () => this.open(entry)},
+      action: {id:'open_record',label: zh ? '查看记录' : 'View record', run: () => this.open(entry)},
     });
   }
 
@@ -82,7 +100,7 @@ export class ReviewInbox {
 
   private remove(entry: Entry, resolved = false) {
     this.entries.delete(key(entry.item));
-    this.sdk.ui?.withdrawNotice?.(entry.id, resolved ? 'resolved' : 'removed');
+    if (!this.detach) this.sdk.ui?.withdrawNotice?.(entry.id, resolved ? 'resolved' : 'removed');
   }
 
   forget(sid?: string) {
@@ -95,13 +113,15 @@ export class ReviewInbox {
     // not republish the deleted instance, or lower the revision of another one.
     if (sid) this.forgotten.add(sid);
     else this.suspended = true;
+    this.showing();
     this.changed();
   }
 
   dispose() {
     this.lifetime.abort();
+    this.detach?.();
     this.forget();
-    this.sdk.ui?.withdrawNotice?.(incomplete);
+    if (!this.detach) this.sdk.ui?.withdrawNotice?.(incomplete);
   }
 
   /** Merge only authoritative per-call conclusions. Legacy first-item receipts cannot settle siblings. */
@@ -115,6 +135,7 @@ export class ReviewInbox {
       const identity = { session_id, session_created_at_ms, operation_id, revision };
       const op = JSON.stringify([session_id, session_created_at_ms, operation_id]);
       if (this.retired.has(op) || (this.revisions.get(op) ?? -1) > revision) return;
+      const updated = this.revisions.get(op) !== revision;
       this.revisions.set(op, revision);
       for (const review of tool_reviews) {
         const { turn, step, seq, call_id, outcome } = review;
@@ -123,9 +144,38 @@ export class ReviewInbox {
         if (pending(review)) this.put(item);
         else if (entry) this.remove(entry, true);
       }
+      this.showing();
+      if (this.detach && updated) this.sdk.ui.refreshPendingNotices?.();
     }
     this.changed(receipt);
   };
+
+  private async openPending(id:string, revision:number) {
+    const {signal} = this.lifetime;
+    if (signal.aborted) return;
+    const ref: unknown = JSON.parse(id);
+    if (!Array.isArray(ref) || ref.length !== 4) throw Error();
+    const [sid,born,op,seq] = ref;
+    if (typeof sid !== 'string' || !sid || !Number.isSafeInteger(born) ||
+      typeof op !== 'string' || !op || !Number.isSafeInteger(seq)) throw Error();
+    const token = ++this.generation;
+    const selection = this.selection();
+    try {
+      const receipt = await this.sdk.routes.fetch<OperationReceipt>(
+        receiptPath(sid,op)+'&view=pending-notice',{method:'GET',signal});
+      if (signal.aborted || this.generation !== token || this.selection() !== selection) return;
+      if (receipt.session_id !== sid || receipt.operation_id !== op ||
+          receipt.session_created_at_ms !== born || receipt.revision == null ||
+          receipt.revision < revision || !receipt.tool_reviews?.some(r => r.seq === seq)) throw Error();
+      this.receive(receipt);
+      const entry = [...this.entries.values()].find(r => noticeId(r.item) === id);
+      if (!entry) return;
+      const current = () => !signal.aborted && token === this.generation && this.entries.has(key(entry.item));
+      if (!(await this.jump(entry.item,current)) && current()) throw Error();
+    } finally {
+      if (!signal.aborted) this.sdk.ui.refreshPendingNotices?.();
+    }
+  }
 
   private async open(entry: Entry) {
     const {item} = entry;
@@ -185,7 +235,13 @@ export class ReviewInbox {
 
   /** A page counts scanned receipts, so an empty page can still have a successor. */
   scan = async (retries = 2): Promise<void> => {
-    if (this.lifetime.signal.aborted || !this.sdk.ui?.publishNotice) return;
+    if (this.lifetime.signal.aborted) return;
+    if (this.detach) {
+      this.sdk.ui.refreshPendingNotices?.();
+      this.changed();
+      return;
+    }
+    if (!this.sdk.ui?.publishNotice) return;
     this.request?.abort();
     const request = this.request = new AbortController();
     const before = new Map(this.entries);

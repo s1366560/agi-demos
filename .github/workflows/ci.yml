@@ -25,6 +25,9 @@ jobs:
       - &cargo-cache
         uses: Swatinem/rust-cache@v2
         id: cargo-cache
+        with:
+          # A pull request's merge-ref cache is invisible to main and other PRs.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The timing report reads the step conclusion without fetching job logs.
       - &cache-hit
         name: Exact Cargo cache hit
@@ -153,7 +156,7 @@ jobs:
           # Catalog builds every official guest. Only one runner needs to save the shared cache.
           shared-key: ${{ vars.CI_SHARE_PLUGIN_HOST == 'false' && 'signed-local' || 'signed-guests' }}
           workspaces: ${{ vars.CI_SHARE_PLUGIN_HOST == 'false' && '. -> target' || '. -> target/plugin-wasm' }}
-          save-if: ${{ env.SUITE == 'catalog' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && env.SUITE == 'catalog' }}
       - *cache-hit
       - uses: actions/download-artifact@v8
         if: vars.CI_SHARE_PLUGIN_HOST != 'false'
@@ -242,6 +245,9 @@ jobs:
 
       - name: Test Web, plugin packages and import boundaries
         run: make test-web
+
+      - name: Test Electron desktop shell and release scripts
+        run: make test-desktop
 
       - name: Build web SPA and enforce <500 KB gzipped JS budget
         run: make ci-web-bundle

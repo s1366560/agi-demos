@@ -83,7 +83,7 @@ fn json_tools_plugin() -> CuratedPluginEntry {
         "version": "2.0.0",
         "description": "Zero-privilege QuickJS-NG WASM plugin shipping Agent tools (json_query, json_diff), isolated HTTP routes (/format, /diff), event subscriptions, settings schema, and a self-contained sandboxed UI playground.",
         "author": "AGI Stack Official",
-        "homepage": "https://github.com/s1366560/agi-demos",
+        "homepage": "https://github.com/s1366560/agi-stack",
         "license": "MIT",
         "category": "developer-tools",
         "keywords": ["json", "diff", "query", "wasm", "playground", "schema-v2"],

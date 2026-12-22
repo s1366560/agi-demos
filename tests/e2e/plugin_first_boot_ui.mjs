@@ -1,4 +1,5 @@
 // Run after building agistack-host and apps/web. All seed files and keys are ephemeral.
+import { chat, guest, assertGuestBoundary } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -37,7 +38,7 @@ async function openProfile(t, kit, browser, seeds, skipDefaultPlugins) {
     await core.getByText('3/3', { exact: true }).waitFor();
     await core.getByText('Installed', { exact: true }).waitFor();
     await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-    await page.getByTestId('composer-plus-btn').waitFor();
+    await chat(page).getByTestId('composer-plus-btn').waitFor();
     assert.deepEqual(errors, []);
   };
   return { host, adminAuth, page, core, preview, verify };
@@ -117,13 +118,14 @@ test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000,
   mkdirSync(seeds);
   const seed = id => join(seeds, 'agistack.' + id + '.agipkg');
   // Seed the entire Cloud profile. Only tools-workspace is intentionally invalid.
-  for (const id of ['llm-router', 'agent-runtime', 'cloud-sandbox', 'cloud-edge', 'rightbar']) {
+  const validSeeds = ['llm-router', 'agent-runtime', 'cloud-sandbox', 'cloud-edge', 'rightbar', 'skills-rules'];
+  for (const id of validSeeds) {
     copyFileSync(kit.pack(id), seed(id));
   }
   const workspace = kit.pack('tools-workspace');
   const browser = await launchChrome(t);
 
-  await t.test('recovers a failed local seed and refreshes an open market', async child => {
+  await t.test('recovers a failed local seed from Tasks via the notification bell and refreshes the market', async child => {
     // A present but invalid archive forces local failure without a network fallback.
     writeFileSync(seed('tools-workspace'), 'invalid local seed');
     const { host, adminAuth, page, core, preview, verify } = await openProfile(child, kit, browser, seeds, false);
@@ -131,13 +133,22 @@ test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000,
     const badge = page.getByRole('button', { name: 'Notifications, items need attention' });
     const importLocal = setup.getByRole('button', { name: 'Import Local .agipkg' });
     await importLocal.or(badge).first().waitFor();
-    if (!await importLocal.isVisible()) {
+    const showSetup = async () => {
       await badge.click();
-      await page.locator('.host-notifications article').filter({ hasText:'Startup setup is incomplete' })
-        .getByRole('button', { name:'View details' }).click();
-    }
+      await page.locator('.host-notifications article').filter({ hasText: 'Startup setup is incomplete' })
+        .getByRole('button', { name: 'View details' }).click();
+      await page.getByRole('tab', { name: /Tasks/, selected: true }).waitFor();
+      await page.getByTestId('plugins-panel').getByTestId('first-boot-setup-overlay').waitFor();
+    };
+    if (!await importLocal.isVisible()) await showSetup();
+    const failed = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
+    const expected = [...validSeeds, 'tools-workspace'].map(id => 'agistack.' + id).sort();
+    assert.deepEqual([...failed.requested_plugins].sort(), expected);
+    assert.deepEqual(Object.keys(failed.failed_plugins), ['agistack.tools-workspace']);
     await importLocal.click();
     await page.getByLabel('Custom plugin spec or local path').waitFor();
+    assert.equal(await setup.count(), 0);
+    await showSetup();
     await setup.getByRole('button', { name: 'Browse Market' }).click();
     await core.getByText('2/3', { exact: true }).waitFor();
     await core.getByRole('button', { name: 'Install Pack' }).click();
@@ -146,17 +157,28 @@ test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000,
     await preview.getByRole('button', { name: 'Cancel' }).click();
 
     copyFileSync(workspace, seed('tools-workspace'));
+    assert.equal(await setup.count(), 0);
+    await showSetup();
     const retry = page.waitForResponse(res => res.url().endsWith('/plugins/bootstrap/retry'));
     await setup.getByRole('button', { name: 'Retry Core Setup' }).click();
     assert.ok((await retry).ok());
     await setup.waitFor({ state: 'detached', timeout: DEFAULT_TIMEOUT_MS });
+    await page.getByRole('tab', { name: 'Market' }).click();
     await verify();
+    const target = guest(page, 'agistack.cloud-edge', 'composer.toolbar').getByTestId('edge-target');
+    await target.waitFor();
+    await assertGuestBoundary(target);
+    assert.ok(await target.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight;
+    }), 'The execution target fits its toolbar document');
+    const box = await target.boundingBox();
+    const editor = await chat(page).locator('textarea.composer-textarea').boundingBox();
+    assert.ok(box.y + box.height <= editor.y, 'Execution target sits above the message');
     const state = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
     assert.equal(state.status, 'completed');
     assert.deepEqual(state.failed_plugins, {});
-    for (const id of ['cloud-sandbox', 'cloud-edge', 'rightbar']) {
-      assert.ok(state.installed_plugins.includes('agistack.' + id));
-    }
+    assert.deepEqual([...state.installed_plugins].sort(), expected);
   });
 
   await t.test('installs all three signed packages from a reviewed plan on an empty profile', async child => {

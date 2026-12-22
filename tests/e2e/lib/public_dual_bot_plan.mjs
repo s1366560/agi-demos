@@ -52,10 +52,9 @@ async function probePlan(ctx) {
   await submitPlan(ctx, title, ctx.next ? 'Review  API ' + ctx.sessionId : title, false);
 }
 
-async function verifyPlan(root, next) {
+async function verifyPlan(root, next, stage) {
   const card = root.getByTestId('plan-review-card');
   await card.waitFor();
-  const stage = await root.getAttribute('data-test-stage');
   assert.ok((await card.locator('.hitl-title-group strong').innerText()).includes('panel-plan-todo-' + stage));
   assert.equal(await card.getByTestId('plan-approve').isEnabled(), true);
   const summary = card.locator('.hitl-header output');

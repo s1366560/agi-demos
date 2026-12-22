@@ -636,6 +636,29 @@ impl crate::IdentityBackend for MockIdentityBackend {
             .map(|e| e.summary.clone())
             .collect())
     }
+
+    fn notification_preferences(
+        &self,
+        _profile: &str,
+        _tenant_id: &str,
+        _user_id: &str,
+    ) -> Result<Vec<crate::notification_preferences::NotificationPreference>, String> {
+        self.record("notification_preferences");
+        Ok(Vec::new())
+    }
+
+    fn set_notification_preference(
+        &self,
+        _profile: &str,
+        _tenant_id: &str,
+        _user_id: &str,
+        _plugin_id: &str,
+        _enabled: bool,
+        expected_revision: u32,
+    ) -> Result<bool, String> {
+        self.record("set_notification_preference");
+        Ok(expected_revision == 0)
+    }
 }
 
 #[test]

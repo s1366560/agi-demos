@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::pending::Pending;
 use agistack_net_guard::tokio_tungstenite::tungstenite::Message;
 use agistack_net_guard::{
-    connect_ws_pinned, read_response_bytes_truncated, read_response_text_strict,
-    validate_url_static, NetGuardError, NetGuardPolicy, ValidatedHttpClient,
+    connect_ws_pinned, read_response_bytes_truncated, read_response_text_strict, NetGuardError,
+    NetGuardPolicy, ValidatedHttpClient,
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -24,7 +24,7 @@ const MCP_ERROR_SNIPPET_BYTES: usize = 64 * 1024;
 const MCP_CONNECT_TIMEOUT_CAP_SECS: u64 = 10;
 
 fn mcp_net_guard_policy(call_timeout: Duration) -> NetGuardPolicy {
-    NetGuardPolicy::global()
+    NetGuardPolicy::global_for(agistack_net_guard::NetworkPurpose::Mcp)
         .with_timeout(call_timeout)
         .with_connect_timeout(call_timeout.min(Duration::from_secs(MCP_CONNECT_TIMEOUT_CAP_SECS)))
         .with_max_response_bytes(MCP_HTTP_MAX_RESPONSE_BYTES)
@@ -42,7 +42,7 @@ fn map_net_guard_err(err: NetGuardError) -> McpError {
 /// MCP Streamable HTTP client with `Mcp-Session-Id` negotiation, OAuth Bearer auth,
 /// and per-request `agistack-net-guard` DNS pinning and bounded reads.
 pub struct StreamableHttpMcpClient {
-    policy: NetGuardPolicy,
+    fixed_policy: Option<NetGuardPolicy>,
     url: String,
     bearer_token: Option<String>,
     headers: BTreeMap<String, String>,
@@ -59,8 +59,7 @@ impl StreamableHttpMcpClient {
         call_timeout_ms: u64,
     ) -> Result<Self, McpError> {
         let call_timeout = Duration::from_millis(call_timeout_ms.max(100));
-        let policy = mcp_net_guard_policy(call_timeout);
-        Self::connect_with_policy_inner(url, bearer_token, headers, call_timeout, policy).await
+        Self::connect_with_policy_inner(url, bearer_token, headers, call_timeout, None).await
     }
 
     #[cfg(test)]
@@ -72,7 +71,8 @@ impl StreamableHttpMcpClient {
         policy: NetGuardPolicy,
     ) -> Result<Self, McpError> {
         let call_timeout = Duration::from_millis(call_timeout_ms.max(100));
-        Self::connect_with_policy_inner(url, bearer_token, headers, call_timeout, policy).await
+        Self::connect_with_policy_inner(url, bearer_token, headers, call_timeout, Some(policy))
+            .await
     }
 
     async fn connect_with_policy_inner(
@@ -80,11 +80,10 @@ impl StreamableHttpMcpClient {
         bearer_token: Option<String>,
         headers: BTreeMap<String, String>,
         call_timeout: Duration,
-        policy: NetGuardPolicy,
+        fixed_policy: Option<NetGuardPolicy>,
     ) -> Result<Self, McpError> {
-        validate_url_static(&url, &policy).map_err(map_net_guard_err)?;
         let client = Self {
-            policy,
+            fixed_policy,
             url,
             bearer_token,
             headers,
@@ -114,7 +113,13 @@ impl StreamableHttpMcpClient {
             "params": params,
         });
 
-        let (http, parsed) = ValidatedHttpClient::new(self.policy.clone())
+        // Re-evaluate grants when a long-lived HTTP session sends a new request.
+        let policy = self
+            .fixed_policy
+            .clone()
+            .unwrap_or_else(|| mcp_net_guard_policy(self.call_timeout));
+        let max_response_bytes = policy.max_response_bytes;
+        let (http, parsed) = ValidatedHttpClient::new(policy)
             .prepare_url(&self.url)
             .await
             .map_err(map_net_guard_err)?;
@@ -177,7 +182,7 @@ impl StreamableHttpMcpClient {
 
         let text = tokio::time::timeout(
             self.call_timeout,
-            read_response_text_strict(resp, self.policy.max_response_bytes),
+            read_response_text_strict(resp, max_response_bytes),
         )
         .await
         .map_err(|_| McpError::TimedOut(self.call_timeout.as_millis() as u64))?
@@ -471,6 +476,61 @@ mod tests {
             );
             assert!(err.to_string().starts_with("SSRF_DENIED: "));
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_http_rechecks_live_policy_before_the_next_session_request() {
+        use agistack_net_guard::{
+            set_global_policy, with_global_policy_async, GlobalNetworkPolicyConfig,
+            NetworkPolicyMode,
+        };
+
+        let initial = GlobalNetworkPolicyConfig {
+            mode: NetworkPolicyMode::Custom,
+            allow_loopback: true,
+            ..GlobalNetworkPolicyConfig::strict()
+        };
+        with_global_policy_async(initial, || async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let mut n = 0;
+                loop {
+                    let read = socket.read(&mut buf[n..]).await.unwrap();
+                    assert_ne!(read, 0);
+                    n += read;
+                    let raw = std::str::from_utf8(&buf[..n]).unwrap();
+                    let Some((_, body)) = raw.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    if let Ok(request) = serde_json::from_str::<Value>(body) {
+                        assert_eq!(request["method"], "initialize");
+                        break;
+                    }
+                }
+                let body = json!({
+                    "jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": MCP_PROTOCOL_VERSION}
+                }).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: local-test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                listener
+            });
+            let client = StreamableHttpMcpClient::connect(url, None, BTreeMap::new(), 3_000)
+                .await
+                .unwrap();
+            let listener = server.await.unwrap();
+            set_global_policy(GlobalNetworkPolicyConfig::strict());
+            tokio::select! {
+                result = client.list_tools() => assert!(matches!(result, Err(McpError::SsrfDenied(_)))),
+                _ = listener.accept() => panic!("revoked session sent another HTTP request"),
+            }
+        })
+        .await;
     }
 
     #[tokio::test]

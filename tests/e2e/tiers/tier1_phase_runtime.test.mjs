@@ -4,7 +4,6 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { REPO_ROOT, createEphemeralDirs, randomSecret, waitUntil } from '../lib/env.mjs';
 import { createWasmPluginPackage } from '../lib/fixtures.mjs';
-import { startHost } from '../lib/host_process.mjs';
 import {
   auditCloudPgAndSandboxContracts,
   auditPhase4ManifestAndRouting,
@@ -20,6 +19,7 @@ import {
 import { pgFixture } from '../lib/plan_pg.mjs';
 import { registerCleanup } from '../lib/scenario_helpers.mjs';
 import { connectRawWs, connectRawWsExpectRejection, connectTicketWs } from '../lib/ws_client.mjs';
+import { startCloudReplica, verifyDeviceApproval } from './cloud_edge_fixtures.mjs';
 
 const sharedKit = createLazySignedKit();
 after(() => sharedKit.cleanup());
@@ -134,7 +134,7 @@ test('T1-PCONT-10: Detached background Workflows GET /runs + cancel and all 7 ci
   assert.equal(allSchedules.length, 7);
 });
 
-test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica stateless WS ticket, and memory-graph contracts', async (t) => {
+test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica single-use WS ticket, and memory-graph contracts', async (t) => {
   const staticCheck = auditCloudPgAndSandboxContracts(REPO_ROOT);
   assert.equal(staticCheck.ok, true, `Cloud PG/Sandbox contract failures:\n${staticCheck.failures.join('\n')}`);
 
@@ -148,7 +148,7 @@ test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica stateless WS
   const sharedSecretKey = randomSecret(32);
   const cleanup = registerCleanup(t);
 
-  const { host, adminAuth, adminEmail, adminPassword } = await ensureHostWithPlugins(t, {
+  const { host, adminAuth } = await ensureHostWithPlugins(t, {
     profile: 'cloud',
     plugins: ['memory-graph'],
     env: pgEnv,
@@ -157,21 +157,16 @@ test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica stateless WS
     cleanup,
   });
 
+  const replicaB = hasPgMinio && await startCloudReplica({
+    primary: host, auth: adminAuth, pgEnv, secretKey: sharedSecretKey, cleanup,
+  });
   const ticketRes = await host.request('POST', '/api/v1/ws/ticket', { auth: adminAuth, json: {} });
   assert.equal(ticketRes.status, 200);
   assert.match(ticketRes.headers.get('cache-control') || '', /no-store/i);
   assert.ok(ticketRes.json?.ticket && ticketRes.json.expires_in_secs > 0);
 
   // When PG+MinIO is configured, boot Replica B sharing SECRET_KEY and redeem Replica A ticket cross-replica
-  if (hasPgMinio) {
-    const replicaB = await startHost({
-      profile: 'cloud',
-      env: pgEnv,
-      secretKey: sharedSecretKey,
-      bootstrapAdminEmail: adminEmail,
-      bootstrapAdminPassword: adminPassword,
-    });
-    cleanup.add(() => replicaB.stop());
+  if (replicaB) {
     const wsB = await connectTicketWs(`${replicaB.wsUrl}/api/v1/ws?ticket=${encodeURIComponent(ticketRes.json.ticket)}`);
     cleanup.add(() => wsB.close());
     const replayOnA = await connectRawWsExpectRejection(
@@ -182,7 +177,7 @@ test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica stateless WS
 
   const mem = await host.json('POST', '/api/v1/p/agistack.memory-graph/memories', {
     auth: adminAuth,
-    json: { title: 'Arch Note', content: 'Stateless multi-replica ticket verification', tags: ['e2e'] },
+    json: { title: 'Arch Note', content: 'Single-use multi-replica ticket verification', tags: ['e2e'] },
   });
   assert.ok(mem.id);
   const found = await host.json('GET', '/api/v1/p/agistack.memory-graph/memories', {
@@ -194,7 +189,7 @@ test('T1-PCONT-11: Multi-replica Cloud PG+S3 storage, cross-replica stateless WS
   assert.ok(Array.isArray(graph.nodes) && Array.isArray(graph.edges));
 });
 
-test('T1-PCONT-12: agistack.cloud-edge /ws/device-tunnel hello, heartbeat, streaming wire frames, WaitingApproval relay, hybrid tool bridge, and /sync', async (t) => {
+test('T1-PCONT-12: agistack.cloud-edge /ws/device-tunnel hello, heartbeat, streaming wire frames, device-local approval, hybrid tool contracts, and /sync', async (t) => {
   const { host, cleanup, adminAuth } = await ensureHostWithPlugins(t, {
     profile: 'cloud',
     plugins: ['cloud-edge'],
@@ -294,29 +289,8 @@ test('T1-PCONT-12: agistack.cloud-edge /ws/device-tunnel hello, heartbeat, strea
     },
   });
 
-  const waitingTask = await waitUntil(
-    async () => {
-      const cur = await host.json('GET', `/api/v1/p/agistack.cloud-edge/tasks/${dispatched.task_id}`, { auth: adminAuth });
-      return cur.status === 'waiting_approval' ? cur : null;
-    },
-    { timeoutMs: 5_000, intervalMs: 50, label: 'F3.2b task status transition to waiting_approval' },
-  );
-  assert.equal(waitingTask.status, 'waiting_approval');
-
-  const approveRes = await host.request('POST', `/api/v1/p/agistack.cloud-edge/tasks/${dispatched.task_id}/approve`, {
-    auth: adminAuth,
-    json: { call_id: 'call_edge_1', decision: 'approve_once' },
-  });
-  assert.equal(approveRes.status, 200, `F3.2b: remote task approve failed (${approveRes.status}): ${approveRes.text}`);
-  const approvalRelay = await ws.waitForJson(
-    (f) => f.type === 'task_approval_resolve' && f.task_id === dispatched.task_id && f.call_id === 'call_edge_1',
-  );
-  assert.equal(approvalRelay.decision, 'approve_once');
-
-  ws.sendJson({ type: 'task_completed', task_id: dispatched.task_id, final_text: 'remote-done' });
-  await waitUntil(async () => {
-    const cur = await host.json('GET', `/api/v1/p/agistack.cloud-edge/tasks/${dispatched.task_id}`, { auth: adminAuth });
-    return cur.status === 'completed' ? cur : null;
+  await verifyDeviceApproval({
+    host, auth: adminAuth, ws, taskId: dispatched.task_id, callId: 'call_edge_1', finalText: 'remote-done',
   });
 
   const syncStatus = await host.request('GET', '/api/v1/p/agistack.cloud-edge/sync/status', { auth: adminAuth });

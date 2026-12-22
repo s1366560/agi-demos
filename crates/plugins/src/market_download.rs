@@ -117,30 +117,24 @@ impl PluginMarketService {
             .await
         };
 
-        let found = if let Some(pref) = preferred_index_id.filter(|s| !s.trim().is_empty()) {
-            let pref_resp = search_index(Some(pref.to_string())).await;
-            let pref_hit = pref_resp
-                .items
-                .into_iter()
-                .find(|item| item.id == plugin_id || item.name == plugin_id);
-            if pref_hit.is_some() {
-                pref_hit
-            } else {
-                let all_resp = search_index(None).await;
-                all_resp
-                    .items
-                    .into_iter()
-                    .find(|item| item.id == plugin_id || item.name == plugin_id)
-            }
-        } else {
-            let resp = search_index(None).await;
-            resp.items
-                .into_iter()
-                .find(|item| item.id == plugin_id || item.name == plugin_id)
+        let preferred = preferred_index_id.filter(|s| !s.trim().is_empty());
+        let mut response = search_index(preferred.map(str::to_owned)).await;
+        let matches = |item: &crate::market::MarketPluginSummary| {
+            item.id == plugin_id || item.name == plugin_id
         };
-
-        let Some(found) = found else {
-            return Ok(None);
+        if preferred.is_some() && !response.items.iter().any(matches) {
+            response = search_index(None).await;
+        }
+        // A successful match in any source wins. If a source was unavailable
+        // the remaining indexes cannot prove a package or version is missing.
+        // Unversioned curated IDs can still fall back to a bundled package.
+        let warning = response
+            .warnings
+            .into_iter()
+            .next()
+            .filter(|_| crate::builtin_catalog::find_curated_plugin(trimmed).is_none());
+        let Some(found) = response.items.iter().find(|item| matches(item)) else {
+            return warning.map_or(Ok(None), Err);
         };
 
         if found.install_spec.is_empty() {
@@ -152,7 +146,9 @@ impl PluginMarketService {
                 .iter()
                 .find(|v| v.version == ver)
                 .ok_or_else(|| {
-                    format!("version '{ver}' of plugin '{plugin_id}' not found in market index")
+                    warning.clone().unwrap_or_else(|| {
+                        format!("version '{ver}' of plugin '{plugin_id}' not found in market index")
+                    })
                 })?
         } else {
             let Some(latest) = found
@@ -161,7 +157,7 @@ impl PluginMarketService {
                 .find(|entry| entry.version == found.version)
                 .or_else(|| found.versions.first())
             else {
-                return Ok(None);
+                return warning.map_or(Ok(None), Err);
             };
             latest
         };
@@ -172,7 +168,7 @@ impl PluginMarketService {
             .map(str::trim)
             .filter(|u| !u.is_empty())
         else {
-            return Ok(None);
+            return warning.map_or(Ok(None), Err);
         };
 
         Ok(Some(ResolvedRemotePackage {
@@ -240,7 +236,7 @@ pub(crate) async fn download_remote_archive_with_policy(
 }
 
 pub(crate) fn remote_download_net_guard_policy() -> NetGuardPolicy {
-    NetGuardPolicy::global()
+    NetGuardPolicy::global_for(agistack_net_guard::NetworkPurpose::Market)
         .with_timeout(Duration::from_secs(30))
         .with_connect_timeout(Duration::from_secs(10))
         .with_max_response_bytes(MAX_PACKAGE)

@@ -2,18 +2,25 @@
   "name": "@agistack/desktop",
   "version": "0.2.0",
   "private": true,
+  "description": "AGI Stack Desktop application",
+  "author": "AGI Stack Contributors",
+  "homepage": "https://github.com/s1366560/agi-stack",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
-    "start": "tsc -p tsconfig.json && electron dist/main.js"
+    "start": "tsc -p tsconfig.json && electron dist/main.js",
+    "pack:dir": "tsc -p tsconfig.json && electron-builder --dir --config electron-builder.yml --publish never"
   },
-  "dependencies": {},
+  "dependencies": {
+    "electron-updater": "^6.8.12"
+  },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "electron": "^35.2.0",
+    "electron-builder": "^26.18.1",
     "playwright-core": "^1.66.0",
     "typescript": "^5.8.3",
     "ws": "^8.23.1"

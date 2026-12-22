@@ -3,6 +3,7 @@ import { Boxes, LogOut, PanelLeft, Settings } from 'lucide-react';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { ResizeHandle } from '@agistack/ui-primitives';
 
+import { BackgroundFailure } from './notifications/NotificationCenter';
 import { groupCanvasViews } from '@/host/layout/navGroups';
 import { ViewIcon } from '@/host/layout/ViewIcon';
 import { signOut } from '@/host/rightbar/panelLeases';
@@ -28,7 +29,6 @@ export interface NavSidebarProps {
   onCollapse: () => void;
   onSelectView: (viewId: string) => void;
   onOpenSettings: () => void;
-  onNotify: (message: string) => void;
   onDragLeft: (delta: number) => void;
 }
 
@@ -47,7 +47,6 @@ export function NavSidebar({
   onCollapse,
   onSelectView,
   onOpenSettings,
-  onNotify,
   onDragLeft,
 }: NavSidebarProps): React.JSX.Element {
   const { t } = useI18n();
@@ -101,7 +100,7 @@ export function NavSidebar({
             <SlotEntryBoundary
               key={widgetKey}
               entryId={widgetKey}
-              onAbdicate={() => onNotify(`Sidebar widget '${widgetKey}' was isolated.`)}
+              renderFailure={reset => <BackgroundFailure source={widget.pluginId} retry={reset} />}
             >
               <Suspense
                 fallback={
@@ -112,7 +111,7 @@ export function NavSidebar({
               >
                 <div data-plugin={widget.pluginId} style={{ display: 'contents' }}>
                   <PluginSdkProvider sdk={sdk}>
-                    <WidgetComp sdk={sdk} host={hostContext} />
+                    <WidgetComp sdk={sdk} host={{ ...hostContext, onNotify: sdk.ui.notify }} />
                   </PluginSdkProvider>
                 </div>
               </Suspense>

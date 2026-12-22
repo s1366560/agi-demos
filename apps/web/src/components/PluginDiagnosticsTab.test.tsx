@@ -7,7 +7,7 @@ import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
 
 const index = {
   id: 'agistack-github', name: 'AGI Stack GitHub Market',
-  url: 'https://s1366560.github.io/agi-demos/index.json', enabled: true,
+  url: 'https://s1366560.github.io/agi-stack/index.json', enabled: true,
   priority: 0, kind: 'dsh_v1', public_key: 'test-only',
 };
 const blocked = 'SSRF_DENIED: synthetic DNS answer blocked (benchmarking address 198.18.0.0/15)';
@@ -107,4 +107,13 @@ it('localizes host audit records and preserves the original log and unrecognized
   fireEvent.click(screen.getByRole('button', { name: '查看原文' }));
   expect(screen.getByText(/\[INFO\]\[install\].*Installed & hot-mounted/)).toBeVisible();
   expect(props.onClearLogs).not.toHaveBeenCalled();
+});
+
+it('drops legacy URL user information and query strings from diagnostic details and titles', () => {
+  const url = 'https://private@example.org/index.json?private=data';
+  render(<PluginDiagnosticsTab {...props} indexes={[{ ...index, url }]} diagnostics={{
+    ...diagnostics, index_checks: [{ ...index, ok: false, message: 'unreachable: ' + url }],
+  }} />);
+  expect(document.body.innerHTML).not.toContain('private');
+  expect(screen.getByText(/unreachable: https:\/\/example.org/)).toBeVisible();
 });

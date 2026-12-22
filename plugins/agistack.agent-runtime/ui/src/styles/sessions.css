@@ -12,8 +12,8 @@
   flex-shrink: 0;
 }
 
-.session-navigator .segmented-control button {
-  flex: 1;
+.session-navigator .segmented-control {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .session-list {

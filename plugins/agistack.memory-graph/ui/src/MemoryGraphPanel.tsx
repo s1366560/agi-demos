@@ -127,7 +127,7 @@ export function MemoryGraphPanel({ sdk }: { sdk: PluginUiSdk }): React.JSX.Eleme
             title: message,
             viewId: VIEW_ID,
             suppressWhenVisible: true,
-            action: { label: zh ? '查看记忆' : 'View memories', run: () => ui.navigate(VIEW_ID) },
+            action: { id: 'open_record',  label: zh ? '查看记忆' : 'View memories', run: () => ui.navigate(VIEW_ID) },
           });
         }
       }

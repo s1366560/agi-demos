@@ -1,5 +1,6 @@
 // Explicit, billed acceptance with the real macOS desktop and DeepSeek API.
 // Setup creates windows and an order. Only the live agent operates the controls.
+import { chat } from '../lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -52,11 +53,11 @@ ${targets.map((t) => t.title + ' (' + t.id + ')').join('\n')}
 async function run(page, ctx) {
   const { order, targets, transport, scope, doc, browser, finder, folder, files, file } = ctx;
   const start = Date.now();
-  const input = page.locator('.composer-textarea');
+  const input = chat(page).locator('.composer-textarea');
   const task = prompt(targets, order.scenario);
   assert.ok(!task.includes(order.code) && order.products.every((p) => !task.includes(p.name)));
   await input.fill(task);
-  await page.locator('.composer-send-btn').click();
+  await chat(page).locator('.composer-send-btn').click();
   let events = [];
   let last = 0;
   while (Date.now() - start < 310000) {
@@ -86,7 +87,7 @@ async function run(page, ctx) {
       );
     }
     if (findEventsByType(events, 'turn_end').length) break;
-    if (await page.locator('[data-testid^="approval-card-"]').count()) throw new Error('pending approval');
+    if (await chat(page).locator('[data-testid^="approval-card-"]').count()) throw new Error('pending approval');
   }
   const elapsed = Date.now() - start;
   const messages = findEventsByType(events, 'assistant_message').map(getEventData);
@@ -182,9 +183,9 @@ async function run(page, ctx) {
       'need fresh tool images before and after submission',
     );
   }
-  const reply = page.locator('[data-testid^="assistant-reply-"]').last();
+  const reply = chat(page).locator('[data-testid^="assistant-reply-"]').last();
   await reply.waitFor();
-  await page.locator('.composer-stop-btn').waitFor({ state: 'hidden' });
+  await chat(page).locator('.composer-stop-btn').waitFor({ state: 'hidden' });
   const text = await reply.textContent();
   assert.ok(text.includes(order.receipt) && text.includes(picked));
   await reply.scrollIntoViewIfNeeded();
