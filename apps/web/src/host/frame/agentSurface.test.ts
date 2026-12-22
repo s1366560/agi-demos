@@ -59,6 +59,15 @@ it('clips sibling documents under the add menu and the mode picker inside its sc
   expect(placement({...box,limit:'100vw'}).limit).toBeUndefined();
 });
 
+it('takes only streaming state from the conversation outlet and clips it to the reserved area',()=>{
+  const box = placement({left:10,top:120,width:520,height:96,isStreaming:true,sessionId:'untrusted'});
+  expect(box).toMatchObject({isStreaming:true});
+  expect(box).not.toHaveProperty('sessionId');
+  expect(placement({...box,isStreaming:'true'}).isStreaming).toBeUndefined();
+  expect(menuClip('conversation', box)).toBe("path('M0 0h520v96h-520Z')");
+  expect(menuClip('conversation', {...box,height:0})).toBe('inset(100%)');
+});
+
 it('keeps a growing plan document out of the composer until chat reserves its height',()=>{
   const box={left:18,top:850,width:640};
   for (const name of ['todos','review'] as const) {

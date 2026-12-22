@@ -195,8 +195,16 @@ export function agentGuest(env:GuestEnvironment, transport?:ReturnType<typeof gu
       default:throw Error();
     }
   }
-  return {Component,Outlet:({name,children,fallback})=>
-    name==='composer.toolbar' ? anchors.toolbar : children??fallback??null,receive(data){
+  const Outlet:NonNullable<GuestExtension['Outlet']>=({name,props,children,fallback})=>{
+    if (name==='composer.toolbar') return anchors.toolbar;
+    const content=children??fallback??null;
+    if (name==='conversation.composer') {
+      const streaming=!!props && typeof props==='object' && 'isStreaming' in props && props.isStreaming===true;
+      return <><anchors.Conversation isStreaming={streaming}/>{content}</>;
+    }
+    return content;
+  };
+  return {Component,Outlet,receive(data){
     const {method,args,id}=data as {method:string;args:unknown[];id?:number};
     void execute(method,args).then(value=>{if(id) send('result',id,true,value);},
       ()=>{if(id) send('result',id,false);});

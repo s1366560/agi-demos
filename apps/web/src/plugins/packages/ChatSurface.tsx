@@ -12,7 +12,7 @@ import { useSkillsCommands } from './SkillsCommands';
 import { PlanBridge, useSessionExtensions, type PlanPorts } from './sessionExtensions';
 
 type Props = ClientPluginViewProps & {chat:Chat;session:string|null;active:boolean;covered:boolean};
-const anchors = ['storage','workspace','mode','model','todos','review','toolbar'] as const;
+const anchors = ['storage','workspace','mode','model','todos','review','toolbar','conversation'] as const;
 
 export function placement(input:unknown):Placement {
   const box=input as Placement;
@@ -21,6 +21,7 @@ export function placement(input:unknown):Placement {
   const draft=draftMode==='execute'||draftMode==='plan'?draftMode:undefined;
   const length=(n?:number)=>n!==undefined && Number.isFinite(n) && n>=0 && n<32768?n:undefined;
   return {left,top,width,draftMode:draft,selection,limit:length(box.limit),height:length(box.height),
+    isStreaming:typeof box.isStreaming==='boolean'?box.isStreaming:undefined,
     menu:valid(box.menu)?rectangle(box.menu):undefined};
 }
 
@@ -33,7 +34,7 @@ export function menuClip(name:Anchor,box:Placement) {
   // The controller may report a new height before the chat document has
   // reflowed, especially when an approval gate gives way to the editor.
   // Only the acknowledged placeholder may paint or receive pointer input.
-  if (box.menu || name==='todos' || name==='review' || name==='toolbar') {
+  if (box.menu || name==='todos' || name==='review' || name==='toolbar' || name==='conversation') {
     return clip([area],box.menu?[box.menu]:[],area);
   }
 }
@@ -102,6 +103,11 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
   useLayoutEffect(()=>()=>{runtime?.setRuntimeError(null);runtime?.setActiveScopeKey(null);},[chat]);
   function render(name:Anchor,box:Placement) {
     switch(name) {
+      // The chat document reserves space but never receives approvals,
+      // recommendations, their callbacks or the session plugin's document.
+      case 'conversation':return <div style={{width:'100%',maxHeight:'30vh',overflow:'auto'}}>
+        <SlotHost name="conversation.composer" props={{sessionId:session,isStreaming:box.isStreaming===true}}/>
+      </div>;
       case 'toolbar':return <SlotHost name="composer.toolbar" props={{sessionId:session}}/>;
       case 'storage':return host.storageWarning;
       case 'workspace':return Selector && box.selection && <Selector session={chat.activeSession.getWorkspaceSummary()??null}

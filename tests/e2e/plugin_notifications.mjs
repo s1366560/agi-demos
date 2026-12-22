@@ -1,4 +1,4 @@
-import { chat, sessionList } from './lib/plugin_frames.mjs';
+import { assertGuestBoundary, chat, sessionList } from './lib/plugin_frames.mjs';
 // Real signed plugins, navigation, journals and HTTP. Only the five UI lease
 // failures and the interrupted event sequence in an isolated profile are injected.
 import assert from 'node:assert/strict';
@@ -10,6 +10,7 @@ import test from 'node:test';
 import { REPO_ROOT, assertBinaryExists, randomSecret } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
+import { findToolResults } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 import { exerciseModules } from './lib/module_feedback.mjs';
 import { exercisePlugins } from './lib/notification_failures.mjs';
@@ -384,3 +385,105 @@ for (const native of [false, true])
       await run(exerciseModules);
     },
   );
+
+// The Desktop profile supports dynamic plugins. Use a real loopback model,
+// signed plugin tools and the host event stream in a disposable profile.
+test('Chrome handles session proposals and plugin recommendations in the host composer', { timeout: 300000 }, async t => {
+  const kit = signedPackages();
+  t.after(kit.cleanup);
+  const mock = await startMockLlm();
+  t.after(() => mock.close());
+  const host = await startHost({ ...kit.options, extraArgs: ['--web-dist', web] });
+  t.after(() => host.stop());
+  await kit.install(host, ['llm-router', 'agent-runtime', 'plugin-tools']);
+  await host.configureMockLlm(mock);
+  for (const id of [B, C]) await host.createSession({ session_id: id, title: id });
+  const source = kit.pack('observability');
+  const plugin = 'agistack.observability';
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }),
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
+  const origin = new URL(host.url).origin;
+  const install = '/api/v1/plugins/install';
+  await page.route('**/*', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if ([install, '/api/v1/plugins/inspect'].includes(url.pathname) && request.postDataJSON()?.spec !== source)
+      return route.abort();
+    return route.continue({ headers: { ...request.headers(), ...host.authHeaders() } });
+  });
+  await page.goto(host.url);
+  await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
+  await select(page, B);
+
+  const session = api + '/sessions/' + B;
+  async function invoke(id, name, args) {
+    mock.enqueueTurns([{ toolCalls: [{ id, name, arguments: args }] }, { text: 'Proposed ' + id }]);
+    await host.json('POST', session + '/messages', { json: { message: 'Propose ' + id } });
+    const events = await host.json('GET', session + '/events');
+    assert.equal(findToolResults(events, id)[0]?.is_error, false, id);
+  }
+  const slot = page.locator('[data-chat-slot="conversation"]');
+  async function click(button, path) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST'),
+      slot.getByTestId(button).click(),
+    ]);
+    assert.equal(response.status(), 200, path);
+    return response;
+  }
+  for (const decision of ['deny', 'approve']) {
+    const rev = decision === 'deny' ? 'v1' : 'v2';
+    await invoke(decision, 'session_plugin', {
+      action: 'propose', plugin_id: 'session.example', rev, title: 'Session panel ' + rev,
+      ui_slot: { slot: 'conversation.composer', entry_id: 'panel', html: '<p>Approved panel ' + rev + '</p>' },
+    });
+    const approval = slot.getByTestId('session-plugin-approval-card');
+    await approval.getByText('Session panel ' + rev, { exact: true }).waitFor();
+    assert.equal(await slot.getByTestId('session-plugin-iframe').count(), 0);
+    const response = await click('session-plugin-' + decision + '-btn', '/api/v1/ui/session-plugins/' + B + '/' + decision);
+    const result = await response.json();
+    assert.equal(result.rev, rev);
+    assert.equal(result.status, decision === 'deny' ? 'denied' : 'mounted');
+    await approval.waitFor({ state: 'detached' });
+  }
+  const panel = slot.getByTestId('session-plugin-iframe');
+  const content = panel.contentFrame().getByText('Approved panel v2', { exact: true });
+  await content.waitFor();
+  assert.equal(await panel.getAttribute('sandbox'), 'allow-scripts');
+  await assertGuestBoundary(content);
+  await select(page, C);
+  await panel.waitFor({ state: 'detached' });
+  await page.reload();
+  await select(page, B);
+  await content.waitFor();
+  assert.equal(await slot.getByTestId('session-plugin-approval-card').count(), 0);
+
+  const installed = async () => (await host.json('GET', '/api/v1/plugins')).plugins.find(row => row.id === plugin);
+  const card = slot.getByTestId('plugin-recommendation-card');
+  await invoke('install', 'plugin_recommend', { action: 'install', plugin_id: plugin, source, reason: 'Inspect local build' });
+  await card.getByText('Inspect local build').waitFor();
+  assert.equal(await installed(), undefined, 'a recommendation alone must not install the plugin');
+  const inspection = await click('recommend-review-notifications', '/api/v1/plugins/inspect');
+  await card.getByTestId('notification-grant').check();
+  const submitted = await click('plugin-recommend-confirm-btn', install);
+  assert.equal(submitted.request().postDataJSON().expected_sha256, (await inspection.json()).package_sha256);
+  assert.equal(submitted.request().postDataJSON().allow_notifications, true);
+  const task = await host.pollPluginTask((await submitted.json()).id);
+  assert.equal(task.status, 'done', task.error);
+  await card.waitFor({ state: 'detached' });
+  const toggle = '/api/v1/plugins/' + plugin + '/toggle';
+  await host.json('POST', toggle, { json: { enabled: false, cascade: false } });
+  await invoke('enable', 'plugin_recommend', { action: 'enable', plugin_id: plugin, reason: 'Enable local build' });
+  await card.getByText('Enable local build').waitFor();
+  assert.equal((await installed()).enabled, false, 'a recommendation alone must not enable the plugin');
+  const enabled = await click('plugin-recommend-confirm-btn', toggle);
+  assert.equal(enabled.request().postDataJSON().enabled, true);
+  await card.waitFor({ state: 'detached' });
+  assert.equal((await installed()).enabled, true);
+  await content.waitFor();
+});

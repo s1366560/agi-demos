@@ -5,12 +5,13 @@ import type { SelectorProps } from './workspaceChannel';
 import { box as rectangle, type Box } from './layoutGeometry';
 import { composerHeight } from './composerPopup';
 
-export type Anchor = 'model'|'mode'|'todos'|'review'|'workspace'|'storage'|'toolbar';
+export type Anchor = 'model'|'mode'|'todos'|'review'|'workspace'|'storage'|'toolbar'|'conversation';
 export type Placement = {
   left:number;top:number;width:number;
   height?:number;menu?:Box;limit?:number;
   selection?:Pick<SelectorProps,'session'|'value'|'disabled'>;
   draftMode?:'execute'|'plan';
+  isStreaming?:boolean;
 };
 type Size = {width:number;height:number};
 type Mode = ComponentProps<AgentPorts['ModeToggle']>;
@@ -29,7 +30,7 @@ export function agentAnchors(env:GuestEnvironment) {
   const sizes = new Map<Anchor,(size:Size)=>void>();
   let workspace:SelectorProps|undefined;
   let mode:Mode|undefined;
-  // Coalesce geometry reads across the six sibling surfaces. Idle chat
+  // Coalesce geometry reads across sibling surfaces. Idle chat
   // windows must not sample the DOM continuously while waiting for input.
   const readers=new Set<(menu?:Box)=>void>();
   const menuRect=()=>{
@@ -71,12 +72,14 @@ export function agentAnchors(env:GuestEnvironment) {
       frame=0;
     };
   }
-  function AnchorBox({name,selection,draftMode}:{name:Anchor;selection?:SelectorProps;draftMode?:Mode['draftMode']}) {
+  function AnchorBox({name,selection,draftMode,isStreaming}:{
+    name:Anchor;selection?:SelectorProps;draftMode?:Mode['draftMode'];isStreaming?:boolean;
+  }) {
     const ref=useRef<HTMLSpanElement>(null);
     const inline=name==='model'||name==='mode'||name==='toolbar';
     const [size,resize]=useState<Size>({width:name==='model'?160:0,
       height:name==='workspace'?30:inline?composerHeight[name]:0});
-    const fields=JSON.stringify({selection,draftMode});
+    const fields=JSON.stringify({selection,draftMode,isStreaming});
     useLayoutEffect(()=>{
       sizes.set(name,resize);
       return ()=>{sizes.delete(name);env.send('place',name,null);};
@@ -109,6 +112,7 @@ export function agentAnchors(env:GuestEnvironment) {
     return <AnchorBox name="mode" draftMode={props.draftMode}/>;
   }
   return {
+    Conversation:({isStreaming}:{isStreaming:boolean})=><AnchorBox name="conversation" isStreaming={isStreaming}/>,
     WorkspaceSelector,ModeToggle,TodoDock:()=> <AnchorBox name="todos"/>,
     PlanReviewCard:()=> <AnchorBox name="review"/>,ModelSelector:()=> <AnchorBox name="model"/>,
     toolbar:<AnchorBox name="toolbar"/>,
