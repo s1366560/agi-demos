@@ -224,7 +224,6 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   useLayoutEffect(() => {
     notices.configure(assembly, id => paused ? false : preferences.decision(id));
   }, [notices, assembly, preferences, paused]);
-  usePendingNotifications(assembly, paused ? null : principal, notices, setActiveViewId);
   const previousGrants = useRef(grants);
   useLayoutEffect(() => {
     if (previousGrants.current === grants) return;
@@ -293,6 +292,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
 
   const principalKey = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, grants]);
   const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId);
+  usePendingNotifications(assembly, paused ? null : principal, notices, setActiveViewId,
+    composition.pageUpdates, health?.profile);
   // A header action can be ready before its page module. Keep the selection
   // pending until the view and its SDK can share the authorized page lease.
   const overlay = assembly.views.find(v => v.full_view_id === overlayId && isStandalone(v));

@@ -183,6 +183,27 @@ describe('host pending notification source', () => {
     expect(store.read().recent).toEqual([]);
   });
 
+  it('guides a retained page to reload without opening the wrong generation or losing its records', async () => {
+    const {store,fetch,sdk,navigate} = setup();
+    const active = {...assembly,plugin_generations:{demo:'g2'},views:[
+      {plugin_id:'demo',full_view_id:'demo:chat'} as UiAssemblyDto['views'][number],
+    ]};
+    const old = vi.fn();
+    sdk.onPendingNotice!(old);
+    fetch.mockResolvedValue({items:rows});
+    const view = renderHook((updates:string[]) =>
+      usePendingNotifications(active,user,store,navigate,updates,'desktop'), {initialProps:['demo']});
+    await waitFor(() => expect(store.read().current).toHaveLength(3));
+    expect(store.read().current[0].action).toBeUndefined();
+    expect(store.read().current[0].detail).toContain('Reload');
+    view.rerender([]);
+    await store.read().current[0].action!.run();
+    expect(navigate).toHaveBeenCalledWith('demo:chat');
+    expect(old).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(store.read().recent).toEqual([]);
+  });
+
   it('ignores a late page after the authority changes', async () => {
     const {store,fetch,mount} = setup();
     let finish!: (v:unknown)=>void;
@@ -254,6 +275,65 @@ it('bounds provider responses and reports an incomplete check instead of marking
   await waitFor(()=>expect(store.read().current.filter(i=>i.kind==='action_required')).toHaveLength(256));
   expect(store.read().current.find(i=>!i.sessionId)?.title).toMatch(/finish checking/);
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+const windowRows = (start: number) => Array.from({length:256},(_,i) => ({
+  ...rows[0], id:String(start+i), sequence:start+i,
+}));
+
+it('advances a full window across multiple pages without treating displaced rows as resolved', async () => {
+  const {store,fetch,mount,sdk} = setup();
+  const open = vi.fn();
+  sdk.onPendingNotice!(open);
+  const ids = () => new Set(store.read().current.filter(i=>i.kind==='action_required').map(i=>i.id));
+  const more = () => store.read().current.find(i=>i.id==='pending-incomplete')?.action;
+  for (const start of [0,1,257]) {
+    const batch = windowRows(start);
+    for (let offset=0; offset<batch.length; offset+=32) {
+      fetch.mockResolvedValueOnce({items:batch.slice(offset,offset+32),next_cursor:String(offset+32)});
+    }
+  }
+  fetch.mockResolvedValueOnce({items:[rows[0]]});
+  mount();
+  await waitFor(()=>expect(ids().size).toBe(256));
+  const original = store.read().current.find(i=>i.id==='p:0')!.action!;
+  for (const start of [1,257]) {
+    await more()!.run();
+    expect(ids()).toEqual(new Set(windowRows(start).map(row=>'p:'+row.id)));
+    expect(more()).toBeDefined();
+    expect(store.read().recent).toEqual([]);
+  }
+  await original.run();
+  expect(open).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(24);
+  await more()!.run();
+  expect(ids()).toEqual(new Set(['p:'+rows[0].id]));
+  expect(more()).toBeUndefined();
+  expect(store.read().recent).toEqual([]);
+});
+
+it('keeps a full window on interrupted scans and budgets consumed by duplicates or stale pages', async () => {
+  const {store,fetch,mount} = setup();
+  const first = windowRows(0);
+  const next = windowRows(256);
+  fetch.mockResolvedValueOnce({items:first,next_cursor:'more'})
+    .mockResolvedValueOnce({items:Array(256).fill(next[0]),next_cursor:'duplicates'})
+    .mockResolvedValueOnce({items:[next[0]],next_cursor:'stale'})
+    .mockRejectedValueOnce({status:409})
+    .mockResolvedValueOnce({items:next,next_cursor:'limited'})
+    .mockResolvedValueOnce({items:[next[0]],next_cursor:'loop'})
+    .mockResolvedValueOnce({items:windowRows(257),next_cursor:'loop'})
+    .mockResolvedValueOnce({items:next.slice(0,100),next_cursor:'interrupted'})
+    .mockRejectedValueOnce({status:503});
+  mount();
+  await waitFor(()=>expect(store.read().current).toHaveLength(257));
+  for (const requests of [2,5,7,9]) {
+    await store.read().current.find(i=>i.id==='pending-incomplete')!.action!.run();
+    expect(fetch).toHaveBeenCalledTimes(requests);
+    expect(new Set(store.read().current.map(i=>i.id))).toEqual(
+      new Set(['pending-incomplete',...first.map(row=>'p:'+row.id)]));
+    expect(store.read().recent).toEqual([]);
+  }
 });
 
 it('counts duplicate records toward the read budget across pages', async () => {

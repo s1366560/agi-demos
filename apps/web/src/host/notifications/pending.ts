@@ -98,6 +98,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
   let request: AbortController | undefined;
   let timer: number | undefined;
   let retryTimer: number | undefined;
+  let reloadHint: string | undefined;
 
   function render() {
     for (const row of rows.values()) {
@@ -107,7 +108,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
       const view = row.view_id && views.includes(row.view_id) ? row.view_id : undefined;
       const listener = () => (view && port.clients.get(view)) || port.clients.get('');
       const bound = listener();
-      const unavailable = t(view ? 'notice.pendingWaiting' :
+      const unavailable = reloadHint ?? t(view ? 'notice.pendingWaiting' :
         canManage ? 'notice.pendingUnavailable' : 'notice.pendingAdmin');
       publisher.publishNotice({
         kind:'action_required', id:idFor(row.id), reason:row.reason,
@@ -119,7 +120,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
         action:bound ? { id:'open_record',label:t('notice.openRecord'),run:() => {
           if (bound.signal.aborted || bound !== listener() || rows.get(row.id) !== row) return;
           return bound.open(row.id,row.revision);
-        }} : view ? {label:t('notice.openPanel'),run:()=>navigate(view)}
+        }} : reloadHint ? undefined : view ? {label:t('notice.openPanel'),run:()=>navigate(view)}
           : canManage ? {label:t('notice.pendingOpen'), run:()=>navigate('host:plugins')} : undefined,
       });
     }
@@ -141,15 +142,16 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
     try {
       const {result,complete} = await readPending(plugin,generation,policy,AbortSignal.any([signal,timeout]));
       if (signal.aborted) return;
-      // Only an authoritative complete snapshot may remove a missing record.
-      // Disappearance can mean access was lost. Do not label it as resolved.
-      if (complete) {
+      // A full window of distinct records from one snapshot replaces the
+      // previous window, even when more pages exist. A partial read cannot
+      // evict known records. Leaving the window never implies resolution.
+      if (complete || result.size === maxRecords) {
         for (const id of rows.keys()) if (!result.has(id)) {
           rows.delete(id);
           publisher.withdrawNotice(idFor(id),'removed');
         }
-        publisher.withdrawNotice(incomplete);
       }
+      if (complete) publisher.withdrawNotice(incomplete);
       for (const [id,row] of result) {
         if (rows.size < maxRecords || rows.has(id)) {
           if ((rows.get(id)?.revision ?? -1) <= row.revision) rows.set(id,row);
@@ -186,7 +188,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
   window.addEventListener('online',online);
   document.addEventListener('visibilitychange',online);
   queueMicrotask(()=>void scan());
-  return () => {
+  function stop() {
     lifetime.abort();
     window.clearTimeout(timer);
     window.clearTimeout(retryTimer);
@@ -196,23 +198,32 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
     channel.abort();
     port.source = undefined;
     release();
+  }
+  return {
+    plugin, stop,
+    updatePage(hint?: string) {
+      if (reloadHint === hint) return;
+      reloadHint = hint;
+      render();
+    },
   };
 }
 
 /** The host reads the authenticated plugin's declared GET source independently
  * of mounted UI, even if a package update has suspended its renderer. */
 export function usePendingNotifications(assembly: UiAssemblyDto, principal: PrincipalDto | null,
-  store: NotificationStore, navigate: (id: string) => void) {
+  store: NotificationStore, navigate: (id: string) => void, pageUpdates?: readonly string[], profile?: string) {
   const { locale } = useI18n();
   const authority = JSON.stringify([principal?.tenant_id,principal?.project_id,principal?.user_id,
     principal?.auth_method,principal?.role,principal?.permissions.slice().sort()]);
-  const activeSources = useMemo(() => new Map<string,()=>void>(),[authority,store,navigate,locale]);
+  type Source = ReturnType<typeof mount>;
+  const activeSources = useMemo(() => new Map<string,Source>(),[authority,store,navigate,locale]);
   useLayoutEffect(() => () => {
-    activeSources.forEach(stop => stop());
+    activeSources.forEach(source => source.stop());
     activeSources.clear();
   },[activeSources]);
   useLayoutEffect(() => {
-    const plans = new Map<string,()=>()=>void>();
+    const plans = new Map<string,()=>Source>();
     const manage = !!assembly.host_access?.can_manage_plugins;
     for (const [id,policy] of Object.entries(assembly.notification_policies ?? {})) {
       const version = assembly.plugin_generations?.[id];
@@ -226,10 +237,17 @@ export function usePendingNotifications(assembly: UiAssemblyDto, principal: Prin
       plans.set(key,()=>mount(store,id,version,policy,manage,navigate,locale,views));
     }
     // Keep known items and in-flight pagination when an unrelated plugin changes.
-    for (const [key,stop] of activeSources) if (!plans.has(key)) {
-      stop();
+    for (const [key,source] of activeSources) if (!plans.has(key)) {
+      source.stop();
       activeSources.delete(key);
     }
     for (const [key,start] of plans) if (!activeSources.has(key)) activeSources.set(key,start());
-  }, [activeSources,store,locale,navigate,assembly,principal]);
+    // A retained page can only handle records from its own generation.
+    // Changing its hint must not discard records or restart pagination.
+    for (const source of activeSources.values()) {
+      source.updatePage(pageUpdates?.includes(source.plugin) ? localeRuntime.translate(
+        profile === 'desktop' ? 'plugin.ops.reloadWindow' : 'plugin.ops.reloadPage', {plugins:source.plugin},
+      ) : undefined);
+    }
+  }, [activeSources,store,locale,navigate,assembly,principal,pageUpdates,profile]);
 }

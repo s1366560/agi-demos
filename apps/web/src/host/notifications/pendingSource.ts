@@ -51,17 +51,19 @@ export async function readPending(
         });
         signal.throwIfAborted();
         if (!Array.isArray(page.items)) throw Error();
+        // Check the cursor before the record budget can stop us mid-page.
+        // A cyclic page must never replace a previously valid window.
+        cursor = page.next_cursor;
+        if (cursor !== undefined) {
+          if (!bounded(cursor) || seen.has(cursor)) throw Error();
+          seen.add(cursor);
+        }
         for (const item of page.items) {
           if (records >= maxRecords) return { result, complete: false };
           records++;
           if (!valid(item,plugin,policy.reasons)) throw Error();
           const old = result.get(item.id);
           if (!old || old.revision < item.revision) result.set(item.id,item);
-        }
-        cursor = page.next_cursor;
-        if (cursor !== undefined) {
-          if (!bounded(cursor) || seen.has(cursor)) throw Error();
-          seen.add(cursor);
         }
       } while (cursor);
       return { result, complete: true };
