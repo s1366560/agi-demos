@@ -28,7 +28,9 @@ agistack-host plugin index-gen --input ./sources.yaml --output ./site/index.json
 
 ### Git Releases
 
-`git` 接受 GitHub、Gitea 或 GitLab 返回的单条 Release 或 Release 数组。为分页数据分别配置各页的 API URL。生成器跳过草稿，识别 `<plugin-id>@1.2.3` 或 `v1.2.3` 标签，从附件或 GitLab 的 `assets.links` 读取以 `.agipkg` 结尾的下载链接。包内版本必须与标签一致，含插件 ID 的标签还会校验 ID。
+`git` 接受 GitHub、Gitea 或 GitLab 返回的单条 Release 或 Release 数组。上例的 GitHub `/releases?per_page=100` 地址会自动翻页，直到某页少于 100 条。若第 10 页仍满，生成器会报错，避免静默遗漏旧版本。其他地址按配置各读取一次，分页时请显式指定各页。
+
+生成器跳过草稿，识别 `<plugin-id>@1.2.3` 或 `v1.2.3` 标签，从附件或 GitLab 的 `assets.links` 读取以 `.agipkg` 结尾的下载链接。每个 Git 来源同时最多下载 4 个包，按来源中的排列顺序逐包解压、验签并核对版本和标签声明的插件 ID。同一版本的相同制品保留首次出现的下载地址。后续副本也必须通过校验，内容冲突会中止生成。其他来源仍逐包读取。
 
 ### OCI
 

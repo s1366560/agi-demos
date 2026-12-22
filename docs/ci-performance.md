@@ -88,6 +88,8 @@ gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=1
 
 例如 [#231 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50801066731) 共享 Host 精确命中缓存，[市场作业](https://github.com/s1366560/agi-demos/actions/runs/50801066695/job/156776623851)却没有找到 Cargo 缓存。六平台编译结束后仅等待 8 秒，构建 Host 和导出器用时 402 秒，生成并验证索引用时 437 秒。另三个市场样本恢复了部分缓存，构建用时 110–141 秒。市场作业比 CI 晚结束的 176 秒是两个工作流的结束时间差，不能全部归因于冷缓存。
 
+若耗时集中在索引步骤，先核对历史版本数量、网络重试和限流。[Git 来源](plugin-market.md#git-releases)最多同时下载 4 个包，已完成但等待处理的包也占用名额。每个包最多 64 MiB，调高并发前检查峰值内存。保留完整分页和逐包验签，不能只读取每个插件的最新版。运行 `cargo test --locked -p agistack-plugins --lib market_index::`，验证乱序返回时的索引一致性和失败时的原文件保护。
+
 ### 主分支对照
 
 按 `push` 事件单独比较 `CI` 工作流，排除市场发布和定时任务。#212–221 对应的 10 次推送中，9 次首次成功，另一次有重跑。用这 9 次作为基线，对比优化后连续 3 次首次成功的推送。
