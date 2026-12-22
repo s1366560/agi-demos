@@ -81,12 +81,14 @@ impl PluginManager {
         if !absent("rollback") || !absent("cleanup") || self.patch_revision() != Ok(undo.revision) {
             return false;
         }
-        let (Ok(patch), Ok(ledger)) = (self.patch.read(), self.ledger.read()) else {
-            return false;
+        let disk_unchanged = {
+            let (Ok(patch), Ok(ledger)) = (self.patch.read(), self.ledger.read()) else {
+                return false;
+            };
+            ProfilePatchFile::try_load(&self.patch_path).is_ok_and(|p| p == patch.current)
+                && serde_json::to_vec_pretty(&*ledger)
+                    .is_ok_and(|v| fs::read(&self.ledger_path).is_ok_and(|disk| disk == v))
         };
-        ProfilePatchFile::try_load(&self.patch_path).is_ok_and(|p| p == patch.current)
-            && serde_json::to_vec_pretty(&*ledger)
-                .is_ok_and(|v| fs::read(&self.ledger_path).is_ok_and(|disk| disk == v))
-            && self.ui_leases.matches_persisted(&undo.remaining)
+        disk_unchanged && self.ui_leases.matches_persisted(&undo.remaining)
     }
 }

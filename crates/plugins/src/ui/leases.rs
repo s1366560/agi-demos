@@ -267,15 +267,8 @@ impl UiLeases {
     /// backend when attached, or only when the on-disk file stamp changed externally.
     fn read_raw_synced(&self) -> Result<Rows, String> {
         if let Some(backend) = self.backend()? {
-            let rows: Rows =
-                super::lease_backend::load_rows(backend.as_ref()).map_err(|_| UNAVAILABLE)?;
-            let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
-            *guard = UiLeaseTable {
-                rows: rows.clone(),
-                corrupt: false,
-                disk_stamp: None,
-            };
-            return Ok(rows);
+            return super::lease_backend::load_rows(backend.as_ref())
+                .map_err(|_| UNAVAILABLE.into());
         }
         let current_stamp = file_stamp(&self.path)?;
         {
@@ -309,12 +302,6 @@ impl UiLeases {
         let data = serde_json::to_vec(rows).map_err(|_| UNAVAILABLE)?;
         if let Some(backend) = self.backend()? {
             super::lease_backend::save_rows(backend.as_ref(), rows).map_err(|_| UNAVAILABLE)?;
-            let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
-            *guard = UiLeaseTable {
-                rows: rows.clone(),
-                corrupt: false,
-                disk_stamp: None,
-            };
             return Ok(data);
         }
         crate::agipkg::write_atomic(&self.path, &data).map_err(|_| UNAVAILABLE)?;
@@ -329,13 +316,14 @@ impl UiLeases {
     }
 
     pub(super) fn matches_persisted(&self, expected: &[u8]) -> bool {
-        if self.has_backend().unwrap_or(false) {
-            self.read_raw_synced()
+        match self.has_backend() {
+            Ok(true) => self
+                .read_raw_synced()
                 .ok()
                 .and_then(|rows| serde_json::to_vec(&rows).ok())
-                .is_some_and(|data| data == expected)
-        } else {
-            std::fs::read(&self.path).is_ok_and(|data| data == expected)
+                .is_some_and(|data| data == expected),
+            Ok(false) => std::fs::read(&self.path).is_ok_and(|data| data == expected),
+            Err(_) => false,
         }
     }
 
