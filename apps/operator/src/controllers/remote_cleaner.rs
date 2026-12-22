@@ -66,7 +66,7 @@ pub(crate) fn secret_utf8_field(
     ))
 }
 
-/// Validate a remote backup prefix is non-empty, normalized, and strictly scoped under `dest.prefix`.
+/// Validate a remote backup prefix is non-empty, normalized, and strictly nested under `dest.prefix/`.
 pub(crate) fn validate_remote_cleanup_prefix(
     dest: &S3BackupDestination,
     backup_prefix: &str,
@@ -78,8 +78,7 @@ pub(crate) fn validate_remote_cleanup_prefix(
                 "refusing remote S3 backup cleanup with an empty prefix".into(),
             )
         })?;
-    let probe_key = format!("{norm}/manifest.json");
-    ensure_key_under_prefix(&probe_key, dest.prefix.as_deref(), "remote backup prefix")
+    ensure_key_under_prefix(&norm, dest.prefix.as_deref(), "remote backup prefix")
         .map_err(ControllerError::Validation)?;
     Ok(norm)
 }

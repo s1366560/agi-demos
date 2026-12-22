@@ -128,15 +128,20 @@ pub async fn reconcile_restore(
         .await;
     };
 
-    // 2. Phases after data restore (PostRestoreMigrate, ResumingCluster, Verifying) no longer
-    // depend on the source AgiStackBackup CR (which may be pruned by retention GC once cluster resumes).
-    let needs_source = matches!(
-        status.phase,
-        RestorePhase::Pending
-            | RestorePhase::Validating
-            | RestorePhase::QuiescingCluster
-            | RestorePhase::Restoring
-    );
+    // 2. Phases after restore Job creation (existing Restoring Job, PostRestoreMigrate,
+    // ResumingCluster, Verifying) do not require the source AgiStackBackup CR to still exist.
+    let needs_source = match status.phase {
+        RestorePhase::Pending | RestorePhase::Validating | RestorePhase::QuiescingCluster => true,
+        RestorePhase::Restoring => match status.restore_job_name.as_deref() {
+            Some(job_name) => api.get_job(&ns, job_name).await?.is_none(),
+            None => true,
+        },
+        RestorePhase::PostRestoreMigrate
+        | RestorePhase::ResumingCluster
+        | RestorePhase::Verifying
+        | RestorePhase::Succeeded
+        | RestorePhase::Failed => false,
+    };
     let resolved_source = if needs_source {
         match resolve_and_validate_source(restore, &cluster, &ns, config, api).await? {
             SourceResolution::Ready(src) => Some(*src),
@@ -230,16 +235,24 @@ async fn resolve_and_validate_source(
             }
             BackupPhase::Succeeded => {}
         }
-        let Some(dest) = backup
-            .spec
-            .destination
-            .clone()
-            .or_else(|| cluster.spec.backup.as_ref().map(|b| b.destination.clone()))
-        else {
+        let resolved_dest = if let Some(dest) = backup.spec.destination.clone() {
+            Some(dest)
+        } else {
+            let source_cluster_name = backup.spec.cluster_ref.trim();
+            if source_cluster_name == cluster.name_any() {
+                cluster.spec.backup.as_ref().map(|b| b.destination.clone())
+            } else {
+                api.get_cluster(ns, source_cluster_name)
+                    .await?
+                    .and_then(|src| src.spec.backup.map(|b| b.destination))
+            }
+        };
+        let Some(dest) = resolved_dest else {
             return Ok(SourceResolution::Failed {
                 reason: "BackupDestinationMissing",
                 message: format!(
-                    "Cannot resolve backup destination for AgiStackBackup '{backup_name}'"
+                    "Cannot resolve backup destination for AgiStackBackup '{backup_name}' (source cluster '{}')",
+                    backup.spec.cluster_ref
                 ),
             });
         };
@@ -510,6 +523,51 @@ async fn reconcile_validating(
         }
     }
 
+    // Enforce mutual exclusion against active upgrades and active restores BEFORE either
+    // quiescing or launching a non-suspended restore Job, and emit ValidationSucceeded once.
+    let mut cluster_status = ctx.cluster.status.clone().unwrap_or_default();
+    if cluster_status.upgrade_phase != UpgradePhase::Idle {
+        let msg = "Validation succeeded; waiting for cluster upgrade to finish".to_string();
+        status.message = Some(msg.clone());
+        upsert_condition(
+            &mut status.conditions,
+            condition_at(
+                CONDITION_READY,
+                "False",
+                "WaitingForUpgradeCompletion",
+                &msg,
+                ctx.gen,
+                ctx.now,
+            ),
+        );
+        ctx.api.update_restore_status(ctx.restore, status).await?;
+        return Ok(ReconcileDecision::RequeueAfter(REQUEUE_POLL));
+    }
+
+    if cluster_status.maintenance_owner.as_deref() != Some(ctx.name.as_str()) {
+        if let Some(ref other) = cluster_status.maintenance_owner {
+            if let Some(owner_cr) = ctx.api.get_restore(&ctx.ns, other).await? {
+                if is_restore_active(&owner_cr) {
+                    let msg = format!("Waiting for active restore '{other}' to release lock");
+                    status.message = Some(msg.clone());
+                    upsert_condition(
+                        &mut status.conditions,
+                        condition_at(
+                            CONDITION_READY,
+                            "False",
+                            "WaitingForActiveRestore",
+                            &msg,
+                            ctx.gen,
+                            ctx.now,
+                        ),
+                    );
+                    ctx.api.update_restore_status(ctx.restore, status).await?;
+                    return Ok(ReconcileDecision::RequeueAfter(REQUEUE_POLL));
+                }
+            }
+        }
+    }
+
     ctx.api
         .emit_event(
             &ctx.obj_ref,
@@ -525,26 +583,7 @@ async fn reconcile_validating(
         return start_restore_job(ctx, status).await;
     }
 
-    // Transition to QuiescingCluster and acquire maintenance_owner if not already held.
-    let mut cluster_status = ctx.cluster.status.clone().unwrap_or_default();
-    if cluster_status.upgrade_phase != UpgradePhase::Idle {
-        status.message = Some("Validation succeeded; waiting for cluster upgrade to finish".into());
-        ctx.api.update_restore_status(ctx.restore, status).await?;
-        return Ok(ReconcileDecision::RequeueAfter(REQUEUE_POLL));
-    }
-
     if cluster_status.maintenance_owner.as_deref() != Some(ctx.name.as_str()) {
-        if let Some(ref other) = cluster_status.maintenance_owner {
-            if let Some(owner_cr) = ctx.api.get_restore(&ctx.ns, other).await? {
-                if is_restore_active(&owner_cr) {
-                    status.message = Some(format!(
-                        "Waiting for active restore '{other}' to release lock"
-                    ));
-                    ctx.api.update_restore_status(ctx.restore, status).await?;
-                    return Ok(ReconcileDecision::RequeueAfter(REQUEUE_POLL));
-                }
-            }
-        }
         cluster_status.maintenance_owner = Some(ctx.name.clone());
         ctx.api
             .update_cluster_status(ctx.cluster, cluster_status)

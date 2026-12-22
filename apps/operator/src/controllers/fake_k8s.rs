@@ -208,14 +208,22 @@ impl FakeK8sApiPort {
         let mut st = self.lock();
         let dep = st.deployments.get_mut(&key(ns, name)).expect("dep exists");
         let gen = dep.metadata.generation;
+        let unavailable = (replicas - ready_replicas).max(0);
         dep.status = Some(DeploymentStatus {
             observed_generation: gen,
             replicas: Some(replicas),
             updated_replicas: Some(updated_replicas),
             ready_replicas: Some(ready_replicas),
             available_replicas: Some(ready_replicas),
+            unavailable_replicas: Some(unavailable),
             ..Default::default()
         });
+    }
+
+    pub fn set_deployment_raw_status(&self, ns: &str, name: &str, status: DeploymentStatus) {
+        let mut st = self.lock();
+        let dep = st.deployments.get_mut(&key(ns, name)).expect("dep exists");
+        dep.status = Some(status);
     }
 
     pub fn set_deployment_observed_generation(&self, ns: &str, name: &str, observed_gen: i64) {

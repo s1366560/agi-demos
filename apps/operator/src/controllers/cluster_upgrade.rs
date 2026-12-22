@@ -371,20 +371,30 @@ pub(crate) async fn reconcile_verifying(
 
     let desired = effective_desired_replicas(ctx.cluster, Some(&dep), false);
     let dep_status = dep.status.as_ref();
-    let ready = dep_status.and_then(|s| s.ready_replicas).unwrap_or(0);
+    let total = dep_status.and_then(|s| s.replicas).unwrap_or(0);
     let updated = dep_status.and_then(|s| s.updated_replicas).unwrap_or(0);
+    let ready = dep_status.and_then(|s| s.ready_replicas).unwrap_or(0);
+    let available = dep_status.and_then(|s| s.available_replicas).unwrap_or(0);
+    let unavailable = dep_status.and_then(|s| s.unavailable_replicas).unwrap_or(0);
     let gen_ok = match (
         dep.metadata.generation,
         dep_status.and_then(|s| s.observed_generation),
     ) {
         (Some(d_gen), Some(obs)) => obs >= d_gen,
-        _ => true,
+        (Some(_), None) => false,
+        (None, _) => true,
     };
 
     status.desired_replicas = desired;
     status.ready_replicas = ready;
 
-    if gen_ok && updated >= desired && ready >= desired {
+    let rollout_complete = gen_ok
+        && total <= updated
+        && updated >= desired
+        && ready >= desired
+        && available >= desired
+        && unavailable == 0;
+    if rollout_complete {
         return complete_rollout_verification(ctx, status, ready, desired).await;
     }
 

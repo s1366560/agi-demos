@@ -15,6 +15,8 @@ mod tests;
 #[cfg(test)]
 mod tests_cluster;
 #[cfg(test)]
+mod tests_regressions;
+#[cfg(test)]
 mod tests_restore;
 
 use std::fmt;

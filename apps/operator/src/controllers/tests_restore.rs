@@ -377,7 +377,8 @@ async fn failed_restore_stays_quiesced_on_delete_and_allows_preemption_or_force_
         .restore_job_name
         .unwrap();
 
-    // While rs-fail is actively Restoring, forceResumeToken MUST be blocked!
+    // While rs-fail is actively Restoring, forceResumeToken MUST be blocked AND consumed so
+    // leaving the stale token in spec.maintenance does NOT auto-unquiesce if rs-fail later fails!
     api.update_cluster_spec(TEST_NS, TEST_CLUSTER, |c| {
         c.spec.maintenance = Some(MaintenanceSpec {
             paused: false,
@@ -386,22 +387,19 @@ async fn failed_restore_stays_quiesced_on_delete_and_allows_preemption_or_force_
     });
     let c = api.cluster(TEST_NS, TEST_CLUSTER);
     reconcile_cluster(&c, &api, &cfg, &clock).await.unwrap();
+    let blocked_status = api.cluster(TEST_NS, TEST_CLUSTER).status.unwrap();
     assert_eq!(
-        api.cluster(TEST_NS, TEST_CLUSTER)
-            .status
-            .unwrap()
-            .maintenance_owner
-            .as_deref(),
+        blocked_status.maintenance_owner.as_deref(),
         Some("rs-fail"),
         "forceResumeToken must not clear lock while an active AgiStackRestore is running"
     );
+    assert_eq!(
+        blocked_status.acknowledged_resume_token.as_deref(),
+        Some("premature-token"),
+        "premature forceResumeToken must be consumed immediately so it cannot fire later"
+    );
 
-    // Clear premature token before failing rs-fail
-    api.update_cluster_spec(TEST_NS, TEST_CLUSTER, |c| {
-        c.spec.maintenance = None;
-    });
-
-    // Fail the restore Job -> rs-fail moves to Failed, cluster stays QUIESCED!
+    // Leave premature-token UNTOUCHED in spec.maintenance and fail the restore Job!
     api.mark_job_failed(
         TEST_NS,
         &restore_job,

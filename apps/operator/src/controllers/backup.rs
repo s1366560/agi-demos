@@ -10,15 +10,14 @@ use chrono::{DateTime, Utc};
 use k8s_openapi::api::core::v1::ObjectReference;
 use kube::{Resource, ResourceExt};
 
-use crate::backup_exec::{
-    backup_root_prefix, ensure_key_under_prefix, object_parent_prefix, validate_backup_s3_prefixes,
-};
+use crate::backup_exec::{backup_root_prefix, object_parent_prefix, validate_backup_s3_prefixes};
 use crate::builders::build_backup_job;
 use crate::crd::{
     upsert_condition, AgiStackBackup, AgiStackBackupStatus, BackupPhase, S3BackupDestination,
     BACKUP_CLEANUP_FINALIZER,
 };
 
+use super::remote_cleaner::validate_remote_cleanup_prefix;
 use super::{
     condition_at, is_job_failed, is_job_succeeded, job_failure_reason, make_k8s_name,
     parse_termination_summary, resolve_tools_image, ControllerConfig, ControllerError, K8sApiPort,
@@ -340,13 +339,15 @@ fn resolve_cleanup_prefix(
         .as_ref()
         .and_then(|s| s.manifest_key.as_deref())
     {
-        if ensure_key_under_prefix(mk, dest.prefix.as_deref(), "status.manifestKey").is_ok() {
-            if let Some(parent) = object_parent_prefix(mk) {
-                return Ok(parent.to_string());
+        if let Some(parent) = object_parent_prefix(mk) {
+            if let Ok(validated) = validate_remote_cleanup_prefix(dest, parent) {
+                return Ok(validated);
             }
         }
     }
-    backup_root_prefix(dest.prefix.as_deref(), backup_name).map_err(ControllerError::Validation)
+    let root = backup_root_prefix(dest.prefix.as_deref(), backup_name)
+        .map_err(ControllerError::Validation)?;
+    validate_remote_cleanup_prefix(dest, &root)
 }
 
 async fn handle_backup_job_succeeded(

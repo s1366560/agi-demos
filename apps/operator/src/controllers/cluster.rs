@@ -215,6 +215,9 @@ async fn evaluate_force_resume_token(
 
     if let Some(owner_restore) = ctx.api.get_restore(&ctx.ns, &owner_name).await? {
         if is_restore_active(&owner_restore) {
+            // Consume the premature token so if the active restore later fails, the stale token
+            // cannot automatically unquiesce the cluster against a half-restored database.
+            status.acknowledged_resume_token = Some(token.to_string());
             ctx.api
                 .emit_event(
                     &ctx.obj_ref,
@@ -222,7 +225,7 @@ async fn evaluate_force_resume_token(
                         "ForceResumeBlocked",
                         "ForceResume",
                         format!(
-                            "Ignoring forceResumeToken while AgiStackRestore '{owner_name}' is actively running"
+                            "Consumed and ignored premature forceResumeToken while AgiStackRestore '{owner_name}' is actively running; set a new token after failure to resume"
                         ),
                     ),
                 )
@@ -275,6 +278,23 @@ async fn reconcile_quiesced(
         .as_ref()
         .and_then(|s| s.ready_replicas)
         .unwrap_or(0);
+
+    // If paused mid-rollout verification, rewind Verifying -> RollingOut and clear the
+    // verification timer condition so unpausing re-applies workloads cleanly with a fresh deadline.
+    if status.upgrade_phase == UpgradePhase::Verifying {
+        status.upgrade_phase = UpgradePhase::RollingOut;
+        upsert_condition(
+            &mut status.conditions,
+            condition_at(
+                CONDITION_ROLLOUT_VERIFYING,
+                "False",
+                "MaintenancePaused",
+                "Rollout verification reset while cluster is paused; will re-rollout on resume",
+                ctx.gen,
+                ctx.now,
+            ),
+        );
+    }
 
     let was_maintenance = status.phase == ClusterPhase::Maintenance;
     status.phase = ClusterPhase::Maintenance;
