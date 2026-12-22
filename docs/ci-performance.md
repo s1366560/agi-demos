@@ -20,6 +20,12 @@
 - [签名助手](../tests/e2e/lib/signed_packages.mjs)只在单个作业的新临时目录 `AGISTACK_E2E_UNSIGNED_CACHE` 里共享官方源码 `pack(id)` 的未签名归档。每个发布者复制后独立签名和验签。自定义目录、修改后的测试包和预构建输入各自打包。不要在发布者之间共享私钥、信任配置、已签名副本或可变 Profile。
 - 普通源码 `plugin pack` 已执行严格检查。保留 [CLI 负例](../apps/host/tests/plugin_cli.rs)，避免每次打包前再执行一遍 `plugin check --strict`。单独测试检查命令以及 `--prebuilt` 输入时，分别遵循各自的校验流程。
 
+## 让市场验证复用 Cargo 依赖
+
+- CI 和六平台编译的 Cargo 缓存只在 `main` 写回。PR 生成的合并引用缓存仅供同一 PR 使用，容易挤掉其他 PR 也能恢复的主分支缓存。代价是改动锁文件或工具链的 PR 在合并前多次推送时，可能反复编译新增依赖。保留工具链、平台、编译环境和依赖指纹。
+- 只读市场作业使用 CI 的 `plugin-host` 作业 ID 作为 `shared-key`。改名时同步更新两处，保持一致的 Rust 工具链和 `CARGO_TERM_COLOR`。市场作业仍在自己的检出目录执行 `cargo build --locked -p agistack-host`，无需等待另一个工作流或下载其可执行文件。
+- 只有正式发布需要单独编译并运行 `export_curated`。保留发布专用的 `build-and-verify` 缓存，避免每小时重编导出器的开发依赖。关闭共享 Host 实验时，只读市场作业也从这个缓存恢复。CI 的全目标 Clippy 和工作区测试继续覆盖示例编译。
+
 ## 让只读检查与发布分开
 
 CI 和[市场工作流](../.github/workflows/plugin-market-index.yml)分别按 PR 编号取消同一 PR 的过期检查。手动只读运行与正式发布使用不同并发组。只有发布任务共用 `plugin-market-pages`，保留正在运行的发布。GitHub 仍可能替换同组中等待的运行，排查时核对事件和提交。
@@ -78,7 +84,7 @@ gh api "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=1
 
 #223 合入后，按每个 PR 最新提交的全部检查完成时间排序，最先成功的五个新流程样本为 #226、#228、#229、#227、#231。#226 只改文档，仅运行 CI。其余四个含市场验证，等待 P50 为 15 分 14 秒，Runner 分钟 P50 为 74.56。与上表同组相比，分别下降 5.0% 和 5.7%。样本少，#229 还更换了工具链，不能据此推断长期收益。
 
-若 `build-and-verify` 最晚完成，先算它比 CI 晚结束多久，再打开该作业的 `Cache Cargo artifacts` 日志。市场工作流独立编译 Host 和导出器，CI 的 `plugin-host` 命中缓存时，市场作业仍可能从头编译。区分 `No cache found` 和通过 `restore-key` 恢复，分别比较 `Build agistack-host CLI and curated exporter` 与 `Generate and verify static market index` 两步的耗时，再决定是否调整并行度。
+若 `build-and-verify` 最晚完成，先算它比 CI 晚结束多久，再看市场作业自身的 `cargoCacheHit`。打开 `Cache Cargo artifacts` 日志，区分 `No cache found` 和通过 `restore-key` 恢复。分别对比 `Build agistack-host CLI` 与 `Generate and verify static market index`。旧流程的构建时间还包括导出器，比较时保留这一差异。
 
 例如 [#231 的 CI](https://github.com/s1366560/agi-demos/actions/runs/50801066731) 共享 Host 精确命中缓存，[市场作业](https://github.com/s1366560/agi-demos/actions/runs/50801066695/job/156776623851)却没有找到 Cargo 缓存。六平台编译结束后仅等待 8 秒，构建 Host 和导出器用时 402 秒，生成并验证索引用时 437 秒。另三个市场样本恢复了部分缓存，构建用时 110–141 秒。市场作业比 CI 晚结束的 176 秒是两个工作流的结束时间差，不能全部归因于冷缓存。
 
