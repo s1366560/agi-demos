@@ -1,0 +1,17 @@
+apiVersion: v2
+name: agistack-operator
+description: Kubernetes operator for declarative Day-1 and Day-2 lifecycle management of AGI Stack Cloud clusters
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.26.0-0"
+keywords:
+  - agistack
+  - operator
+  - kubernetes
+  - agent-runtime
+home: https://github.com/s1366560/agi-demos
+sources:
+  - https://github.com/s1366560/agi-demos
+maintainers:
+  - name: AGI Stack Maintainers

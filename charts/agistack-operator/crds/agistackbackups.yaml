@@ -1,0 +1,195 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agistackbackups.agistack.io
+spec:
+  group: agistack.io
+  names:
+    kind: AgiStackBackup
+    plural: agistackbackups
+    shortNames:
+    - agib
+    singular: agistackbackup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.clusterRef
+      name: Cluster
+      type: string
+    - jsonPath: .status.postgresDumpBytes
+      name: Bytes
+      type: integer
+    - jsonPath: .status.s3ObjectCount
+      name: S3Objects
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: On-demand or scheduled backup of an AgiStackCluster (PostgreSQL and S3 artifacts).
+        properties:
+          spec:
+            description: Desired state for a consistent PostgreSQL + S3 backup of an `AgiStackCluster`.
+            properties:
+              activeDeadlineSeconds:
+                default: 3600
+                description: Maximum runtime in seconds for the backup Kubernetes Job (default `3600`).
+                format: int64
+                type: integer
+              clusterRef:
+                description: Name of the target `AgiStackCluster` in the same namespace.
+                type: string
+              deleteRemoteOnDelete:
+                default: false
+                description: Delete remote S3 backup objects via finalizer when this CR is deleted (default `false`; `true` for retention-managed scheduled backups).
+                type: boolean
+              destination:
+                description: Optional backup destination override (defaults to the cluster's `spec.backup.destination`).
+                nullable: true
+                properties:
+                  bucket:
+                    type: string
+                  credentialsSecretRef:
+                    description: Reference to a Kubernetes Secret storing S3 access credentials.
+                    properties:
+                      accessKeyIdKey:
+                        default: accessKeyId
+                        description: Key containing the S3 access key ID (default `accessKeyId`).
+                        type: string
+                      name:
+                        description: Name of the Secret in the same namespace.
+                        type: string
+                      secretAccessKeyKey:
+                        default: secretAccessKey
+                        description: Key containing the S3 secret access key (default `secretAccessKey`).
+                        type: string
+                      sessionTokenKey:
+                        description: Optional key containing a temporary S3 session token.
+                        nullable: true
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  endpoint:
+                    nullable: true
+                    type: string
+                  ensureBucket:
+                    default: false
+                    type: boolean
+                  forcePathStyle:
+                    default: false
+                    type: boolean
+                  prefix:
+                    nullable: true
+                    type: string
+                  region:
+                    nullable: true
+                    type: string
+                required:
+                - bucket
+                - credentialsSecretRef
+                type: object
+              includeS3Artifacts:
+                default: true
+                description: Whether to copy source S3 objects alongside the PostgreSQL dump (default `true`).
+                type: boolean
+              toolsImage:
+                description: Optional override for the backup runner image containing `agistack-operator` and `postgresql-client`.
+                nullable: true
+                type: string
+            required:
+            - clusterRef
+            type: object
+          status:
+            description: Observed status of an `AgiStackBackup`.
+            nullable: true
+            properties:
+              clusterImage:
+                nullable: true
+                type: string
+              completedAt:
+                nullable: true
+                type: string
+              conditions:
+                items:
+                  description: Standard Kubernetes condition entry stored in `.status.conditions[]`.
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 timestamp of the last status transition.
+                      type: string
+                    message:
+                      description: Human-readable details about the last transition.
+                      type: string
+                    observedGeneration:
+                      description: '`.metadata.generation` observed when this condition was set.'
+                      format: int64
+                      nullable: true
+                      type: integer
+                    reason:
+                      description: Programmatic CamelCase reason identifier.
+                      type: string
+                    status:
+                      description: 'Condition status: `True`, `False`, or `Unknown`.'
+                      type: string
+                    type:
+                      description: Condition type in CamelCase (e.g. `Ready`, `Upgrading`, `Degraded`).
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              jobName:
+                nullable: true
+                type: string
+              manifestKey:
+                nullable: true
+                type: string
+              message:
+                nullable: true
+                type: string
+              phase:
+                default: Pending
+                description: Execution phase of an `AgiStackBackup`.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                type: string
+              postgresDumpBytes:
+                format: uint64
+                minimum: 0.0
+                nullable: true
+                type: integer
+              postgresDumpSha256:
+                nullable: true
+                type: string
+              s3ObjectCount:
+                format: uint64
+                minimum: 0.0
+                nullable: true
+                type: integer
+              startedAt:
+                nullable: true
+                type: string
+              vaultKeyFingerprint:
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: AgiStackBackup
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

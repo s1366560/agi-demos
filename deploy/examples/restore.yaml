@@ -1,0 +1,43 @@
+# Safe quiesced restore of an AgiStackCluster from an existing AgiStackBackup CR.
+# The operator validates SHA-256 checksums and vaultKeyFingerprint before quiescing
+# the cluster (HPA paused, Deployment scaled to 0), restores PostgreSQL and S3 artifacts,
+# runs forward migrations, and resumes serving only after readiness checks pass.
+#
+# Apply with:
+#   kubectl apply -n agistack -f deploy/examples/restore.yaml
+apiVersion: agistack.io/v1alpha1
+kind: AgiStackRestore
+metadata:
+  name: agistack-prod-restore
+spec:
+  clusterRef: agistack-prod
+  # Restore from an existing AgiStackBackup CR in the same namespace.
+  # Mutually exclusive with externalSource below.
+  backupRef: agistack-prod-manual-backup
+
+  # Disaster-recovery alternative: restore directly from an S3 backup manifest into
+  # a brand-new cluster without an existing AgiStackBackup CR (remove backupRef above):
+  # externalSource:
+  #   destination:
+  #     bucket: agistack-prod-backups
+  #     region: us-east-1
+  #     prefix: nightly
+  #     forcePathStyle: false
+  #     ensureBucket: false
+  #     credentialsSecretRef:
+  #       name: agistack-prod-backup-s3
+  #       accessKeyIdKey: accessKeyId
+  #       secretAccessKeyKey: secretAccessKey
+  #   manifestKey: nightly/agistack-prod-manual-backup/manifest.json
+
+  restoreS3Artifacts: true
+  # Default false uses safe upsert/merge mode. Setting true is only permitted when
+  # storage.s3.keyPrefix is non-empty and strictly disjoint from the backup prefix.
+  purgeS3PrefixBeforeRestore: false
+  # Fail closed if the backup vaultKeyFingerprint does not match AGISTACK_VAULT_MASTER_KEY.
+  ignoreVaultKeyMismatch: false
+  # Pause HPA and scale agistack-host to 0 before mutating PostgreSQL or S3.
+  suspendClusterDuringRestore: true
+  # Run agistack-host migrate after restoring PostgreSQL before resuming serving pods.
+  runPostRestoreMigration: true
+  activeDeadlineSeconds: 3600

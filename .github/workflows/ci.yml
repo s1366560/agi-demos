@@ -47,6 +47,9 @@ jobs:
       - name: Check plugin dependencies and repeatable exports before running Rust tests
         run: make test-rust
 
+      - name: Validate Kubernetes CRDs, Helm chart, and example manifests
+        run: make test-k8s
+
       - uses: pnpm/action-setup@v6
         with:
           version: 12.30.1
