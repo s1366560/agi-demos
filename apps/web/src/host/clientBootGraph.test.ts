@@ -98,6 +98,49 @@ describe('authorized module graph', () => {
     expect(document.head.querySelector('script[type="importmap"]')).toBeNull();
   });
 
+  it('collects the authorized dependency tree as sandbox data inside the current lease', async () => {
+    const lease_id = '9e6f7a23-10a7-4e43-a30e-244c0be645e7';
+    const leased = (id: string) => entry(id).replace('/modules/', '/leases/' + lease_id + '/modules/');
+    const absolute = (id: string, file = 'client.mjs') => new URL(file, location.origin + leased(id)).href;
+    const plugins = [row('demo', ['base']), row('base', ['theme']), row('theme')]
+      .map(p => ({...p, entries:[leased(p.plugin_id)]}));
+    const files = new Map([
+      [absolute('demo'), 'export * from "base"; import("base");'],
+      [absolute('base'), 'import "./chunk.js";'],
+      [absolute('base','chunk.js'), 'export const theme = () => import("theme");'],
+      [absolute('theme'), 'throw Error("must run only in guest"); export const __agistack_styles = [new URL("./assets/main.12345678.css", import.meta.url).href];'],
+      [absolute('theme','assets/main.12345678.css'), '.themed { color: green }'],
+    ]);
+    const fetch = vi.fn(async (url: string) => new Response(files.get(url), {
+      headers:{'content-type':url.endsWith('.css')?'text/css':'text/javascript'},
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const client = await loadClientEntry('demo',leased('demo'),undefined,undefined,{
+      lease_id,plugin_id:'demo',entry:leased('demo'),scope:'page',generation:'g',expires_at_ms:Date.now()+60000,
+      graph:{plugins},assembly:{active_plugins:['demo','base','theme'],views:[],slots:[],commands:[],settings_sections:[]},
+    });
+    if (!('resources' in client)) throw Error('Expected isolated resources');
+    const {modules,styles} = client.resources;
+    expect(modules[absolute('demo')]).toBe('export * from "'+absolute('base')+'"; import("'+absolute('base')+'");');
+    expect(modules[absolute('base','chunk.js')]).toContain('import("'+absolute('theme')+'")');
+    expect(modules[absolute('theme')]).toContain('must run only in guest');
+    expect(styles).toEqual(['.themed { color: green }']);
+    expect(fetch.mock.calls.map(([url])=>url)).toEqual([...files.keys()]);
+    expect(document.head.querySelector('script[type="importmap"],link[data-plugin]')).toBeNull();
+  });
+
+  it('does not lend the importer’s dependencies to another package or its chunks', async () => {
+    const plugins = [row('demo',['base','theme']),row('base'),row('theme')];
+    const module = (source:string)=>new Response(source,{headers:{'content-type':'text/javascript'}});
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({plugins}))
+      .mockResolvedValueOnce(module('import "base";'))
+      .mockResolvedValueOnce(module('import "./chunk.js";'))
+      .mockResolvedValueOnce(module('import "theme";'));
+    vi.stubGlobal('fetch',fetch);
+    await expect(loadClientEntry('demo',entry('demo'))).rejects.toThrow('Invalid plugin module import');
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it('stops before evaluating an incompatible UI or dependency', async () => {
     const load = vi.fn();
     for (const bad of ['demo', 'base']) {

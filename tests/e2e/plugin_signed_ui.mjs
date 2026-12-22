@@ -1,15 +1,15 @@
-import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
+import { layoutFrame, chat, sessionList, guest } from './lib/plugin_frames.mjs';
 // Resolve the real production UI against a fresh profile and one signed release
 // per installed package. Missing code must remain missing, even after a reload.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { checkGuest, checkSignedSurfaces, checkSettingsSurfaces, launchSignedDesktop } from './lib/signed_ui_surfaces.mjs';
 import { startHost } from './lib/host_process.mjs';
-import { registerCleanup } from './lib/scenario_helpers.mjs';
+import { installLocalPluginAndWait, registerCleanup } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -205,3 +205,75 @@ test('production UI loads all signed packages from their authorized graphs and f
       await app.close();
     }
   });
+
+// Preserve this exact import graph in the signed archives. A bundler might
+// otherwise inline the dependency's relative chunk into its entry.
+test('Chrome resolves signed plugin imports and their chunks only in the consuming frame', { timeout: 120000 }, async t => {
+  const kit = signedPackages();
+  const cleanup = registerCleanup(t);
+  cleanup.add(kit.cleanup);
+  const host = await startHost({ ...kit.options, extraArgs: ['--web-dist', web] });
+  cleanup.add(() => host.stop());
+  kit.trust(host.dataDir, host.profile);
+  const library = 'example.library';
+  const consumer = 'example.reader';
+  async function install(id, imports, entry, chunk) {
+    const dir = join(kit.stage, id);
+    mkdirSync(join(dir, 'ui/assets'), { recursive: true });
+    writeFileSync(join(dir, 'agistack-plugin.json'), JSON.stringify({
+      schema_version: '2.1', id, name: id, version: '1.0.0', runtime: { kind: 'declarative' },
+      assets: { ui_dir: 'ui' },
+      permissions: { required: ['ui:view', 'ui:client_module'] },
+      ui: {
+        isolation: 'sandbox', external_imports: imports,
+        views: [{ id: 'demo', title: id, renderer: 'client_module', entry: 'ui/client.mjs' }],
+      },
+    }));
+    writeFileSync(join(dir, 'ui/client.mjs'), entry);
+    if (chunk) writeFileSync(join(dir, 'ui/assets/details.mjs'), chunk);
+    const archive = kit.pack(id, dir, { prebuilt: true });
+    const task = await installLocalPluginAndWait(host, archive, { acceptRisk: false });
+    assert.equal(task.status, 'done', task.error);
+  }
+  await install(library, [], `
+    globalThis.signedLibrary = true;
+    export const message = (await import('./assets/details.mjs')).message;
+    export default function Library() { return null; }
+  `, `
+    globalThis.signedChunk = true;
+    export const message = 'Loaded the authorized chunk';
+  `);
+  await install(consumer, [library], `
+    import { createElement } from 'react';
+    import { message } from '${library}';
+    globalThis.signedReader = true;
+    export default function Reader() { return createElement('p', null, message); }
+  `);
+
+  const browser = await chromium.launch({ headless: true,
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' }) });
+  cleanup.add(() => browser.close());
+  const page = await browser.newPage();
+  const origin = new URL(host.url).origin;
+  await page.route('**/*', route => {
+    const request = route.request();
+    return new URL(request.url()).origin === origin
+      ? route.continue({ headers: { ...request.headers(), ...host.authHeaders() } }) : route.abort();
+  });
+  const loaded = new Set();
+  page.on('response', response => {
+    if (response.ok()) loaded.add(new URL(response.url()).pathname);
+  });
+  await page.goto(host.url);
+  await page.getByTestId('nav-view-' + consumer + ':demo').click();
+  const value = frame => frame.getByText('Loaded the authorized chunk', { exact: true });
+  await checkGuest(page, consumer, value);
+  const { plugins } = await host.json('GET', '/api/v1/ui/boot-graph');
+  const entry = id => plugins.find(row => row.plugin_id === id).entries[0];
+  assert.ok(loaded.has(entry(consumer)));
+  assert.ok(loaded.has(entry(library)));
+  assert.ok(loaded.has(new URL('./assets/details.mjs', origin + entry(library)).pathname));
+  const flags = () => [globalThis.signedReader, globalThis.signedLibrary, globalThis.signedChunk].map(Boolean);
+  assert.deepEqual(await value(guest(page,consumer)).evaluate(flags), [true, true, true]);
+  assert.deepEqual(await page.evaluate(flags), [false, false, false]);
+});

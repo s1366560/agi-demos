@@ -6,6 +6,8 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_URL = 2048;
 type Kind = 'module' | 'style';
 type Enqueue = (url: string, kind: Kind) => void;
+type Bindings = Readonly<Record<string, string>>;
+type Resource = { kind: Kind; directory: string; imports?: Bindings };
 
 async function fetchText(url: string, kind: Kind, signal: AbortSignal, budget: { bytes: number }) {
   signal.throwIfAborted();
@@ -69,7 +71,7 @@ function styleExport(source: string, start: number, url: string, enqueue: Enqueu
   return { start, end: end + 1, value: ' = ' + JSON.stringify(urls) };
 }
 
-function rewriteModule(source: string, url: string, enqueue: Enqueue) {
+function rewriteModule(source: string, url: string, enqueue: Enqueue, dependency: (name: string) => string) {
   const [imports, exports] = parse(source);
   const edits = [];
   const styles = exports.find(item => item.n === '__agistack_styles');
@@ -79,9 +81,13 @@ function rewriteModule(source: string, url: string, enqueue: Enqueue) {
     if (item.d === -2) continue;
     if (!item.n || item.t > 3) throw Error('Unsupported plugin module import');
     if (sharedModules.includes(item.n)) continue;
-    if (!/^\.{1,2}\/[\w./-]+\.m?js$/i.test(item.n)) throw Error('Invalid plugin module import');
-    const href = new URL(item.n, url).href;
-    enqueue(href, 'module');
+    let href: string;
+    if (/^\.{1,2}\/[\w./-]+\.m?js$/i.test(item.n)) {
+      href = new URL(item.n, url).href;
+      enqueue(href, 'module');
+    } else {
+      href = dependency(item.n);
+    }
     // Dynamic import offsets include the quotes, static import offsets don't.
     edits.push({ start: item.s, end: item.e, value: item.d < 0 ? href : JSON.stringify(href) });
     if (edits.length > 4096) throw Error('Too many plugin module imports');
@@ -97,32 +103,43 @@ function rewriteModule(source: string, url: string, enqueue: Enqueue) {
 }
 
 /** Load a graph-authorized entry as data. Only the sandbox evaluates its ESM. */
-export async function frameResources(url: string, signal: AbortSignal) {
-  const entry = new URL(url, location.origin);
-  if (entry.origin !== location.origin || entry.username || entry.password ||
-      !/^\/[\w./-]+\.m?js$/i.test(entry.href.slice(location.origin.length))) {
-    throw Error('Invalid plugin module URL');
-  }
-  const directory = new URL('./', entry).href;
-  const queue = new Map<string, Kind>();
-  const enqueue: Enqueue = (href, kind) => {
-    if (!href.startsWith(directory) || href.length > MAX_URL) throw Error('Invalid plugin asset path');
-    queue.set(href, kind);
+export async function frameResources(url: string, signal: AbortSignal, scopes: Readonly<Record<string, Bindings>> = {}) {
+  const queue = new Map<string, Resource>();
+  const prefixes = Object.keys(scopes);
+  function add(href:string, resource:Resource) {
+    if (!href.startsWith(resource.directory) || href.length > MAX_URL) throw Error('Invalid plugin asset path');
+    if (!queue.has(href)) queue.set(href, resource);
     if (queue.size > MAX_FILES) throw Error('Too many plugin assets');
-  };
-  enqueue(entry.href, 'module');
+  }
+  // Only a validated entry starts a new package scope. Relative chunks
+  // inherit its directory and imports, never the caller's other grants.
+  function entryUrl(path: string) {
+    const entry = new URL(path, location.origin);
+    if (entry.origin !== location.origin || entry.username || entry.password ||
+        !/^\/[\w./-]+\.m?js$/i.test(entry.href.slice(location.origin.length))) {
+      throw Error('Invalid plugin module URL');
+    }
+    const prefix = prefixes.find(key => entry.pathname.startsWith(key));
+    add(entry.href, {kind:'module', directory:new URL('./', entry).href, imports:prefix ? scopes[prefix] : undefined});
+    return entry.href;
+  }
+  entryUrl(url);
   const modules: Record<string, string> = {};
   const styles: string[] = [];
   const budget = { bytes: MAX_BYTES };
   let remaining = MAX_BYTES;
   // Iteration also visits newly enqueued chunks exactly once, including cycles.
-  for (const [href, kind] of queue) {
+  for (const [href, {kind, directory, imports}] of queue) {
     const source = await fetchText(href, kind, signal, budget);
     if (kind === 'style') {
       styles.push(source);
       remaining -= source.length;
     } else {
-      modules[href] = rewriteModule(source, href, enqueue);
+      const enqueue: Enqueue = (path, kind) => add(path, {kind, directory, imports});
+      modules[href] = rewriteModule(source, href, enqueue, name => {
+        if (!imports || !Object.hasOwn(imports, name)) throw Error('Invalid plugin module import');
+        return entryUrl(imports[name]);
+      });
       remaining -= modules[href].length;
     }
     if (remaining < 0) throw Error('Plugin resources exceed size limit');

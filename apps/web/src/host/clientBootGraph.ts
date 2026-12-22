@@ -165,7 +165,7 @@ export async function loadClientEntry(id: string, url: string, load?: ModuleLoad
   const base = { config: plan.plugin.config, moduleUrl: plan.url,
     ...(plan.plugin.version && { version: plan.plugin.version }) };
   if (!load || import.meta.env.MODE !== 'test') {
-    const resources = await frameResources(plan.url,signal ?? new AbortController().signal);
+    const resources = await frameResources(plan.url,signal ?? new AbortController().signal,plan.scopes);
     check();
     return { ...base, resources, exports: undefined };
   }
