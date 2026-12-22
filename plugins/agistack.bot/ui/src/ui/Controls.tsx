@@ -217,6 +217,7 @@ export function Dialog({
 
   const onKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
     if (event.key !== 'Tab' || isImeComposing(event)) return;
+    event.stopPropagation();
     const focusables = getFocusableElements(dialogRef.current);
     if (focusables.length === 0) { event.preventDefault(); dialogRef.current?.focus({ preventScroll: true }); return; }
     const first = focusables[0];
@@ -231,7 +232,7 @@ export function Dialog({
 
   if (!open) return null;
   const modal = (
-    <div className="bt-dialog-mask" onMouseDown={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}>
+    <div className="bt-dialog-mask" onMouseDown={(e) => { e.stopPropagation(); if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}>
       <div
         ref={dialogRef} role="dialog" aria-modal="true"
         aria-label={title ? undefined : label} aria-labelledby={title ? titleId : undefined}

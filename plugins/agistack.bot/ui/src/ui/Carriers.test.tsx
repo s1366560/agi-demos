@@ -57,10 +57,8 @@ describe('Canonical UI carriers', () => {
     expect(container.querySelector('[data-badge]')).toBeNull();
 
     const members = [
-      makeBot({ id: 'a', name: 'Alice', color: 'blue' }),
-      makeBot({ id: 'b', name: 'Bob', color: 'green' }),
-      makeBot({ id: 'c', name: 'Cara', color: 'violet' }),
-      makeBot({ id: 'd', name: 'Dan', color: 'orange' }),
+      makeBot({ id: 'a', name: 'Alice', color: 'blue' }), makeBot({ id: 'b', name: 'Bob', color: 'green' }),
+      makeBot({ id: 'c', name: 'Cara', color: 'violet' }), makeBot({ id: 'd', name: 'Dan', color: 'orange' }),
     ];
     rerender(<RoomAvatar members={members} size={36} />);
     expect(container.querySelectorAll('.bt-avatar')).toHaveLength(3);
@@ -79,15 +77,10 @@ describe('Canonical UI carriers', () => {
           <button type="button" onClick={() => setOpen(true)}>Open Dialog</button>
           <button type="button" onClick={() => setEmptyOpen(true)}>Open Empty</button>
           <Dialog open={open} onClose={() => setOpen(false)} title="Inspect Bot">
-            <SearchInput
-              value={query} onChange={setQuery} placeholder="Filter"
-              onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); } }}
-            />
+            <SearchInput value={query} onChange={setQuery} placeholder="Filter" onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); } }} />
             <button type="button">Last</button>
           </Dialog>
-          <Dialog open={emptyOpen} onClose={() => setEmptyOpen(false)} label="Empty Modal">
-            <span>Static notice</span>
-          </Dialog>
+          <Dialog open={emptyOpen} onClose={() => setEmptyOpen(false)} label="Empty Modal"><span>Static notice</span></Dialog>
         </div>
       );
     }
@@ -96,25 +89,17 @@ describe('Canonical UI carriers', () => {
     const opener = screen.getByRole('button', { name: 'Open Dialog' });
     opener.focus();
     fireEvent.click(opener);
-
     const dialog = screen.getByRole('dialog');
-    // Portaled directly to document.body outside .bt-island
     expect(dialog.closest('.bt-dialog-mask')?.parentElement).toBe(document.body);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
 
     const closeBtn = screen.getByRole('button', { name: 'Close' });
     const lastBtn = screen.getByRole('button', { name: 'Last' });
     expect(document.activeElement).toBe(closeBtn);
-
-    // Tab / Shift+Tab wrap inside Dialog and from dialog container itself
-    const wrapBack = dispatchKey(closeBtn, 'Tab', { shiftKey: true });
-    expect(wrapBack.defaultPrevented).toBe(true);
+    expect(dispatchKey(closeBtn, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(lastBtn);
-
-    const wrapFwd = dispatchKey(lastBtn, 'Tab');
-    expect(wrapFwd.defaultPrevented).toBe(true);
+    expect(dispatchKey(lastBtn, 'Tab').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(closeBtn);
-
     dialog.focus();
     dispatchKey(dialog, 'Tab', { shiftKey: true });
     expect(document.activeElement).toBe(lastBtn);
@@ -122,14 +107,11 @@ describe('Canonical UI carriers', () => {
     dispatchKey(dialog, 'Tab');
     expect(document.activeElement).toBe(closeBtn);
 
-    // Descendant Escape handler claiming preventDefault/stopPropagation keeps Dialog open
     const search = screen.getByRole('searchbox', { name: 'Filter' });
     search.focus();
     dispatchKey(search, 'Escape');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(search).toHaveValue('');
-
-    // IME Escape ignored; regular Escape closes and restores focus
     dispatchKey(search, 'Escape', { isComposing: true });
     dispatchKey(search, 'Escape', { keyCode: 229 });
     expect(screen.getByRole('dialog')).toBeInTheDocument();
@@ -137,51 +119,69 @@ describe('Canonical UI carriers', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(opener);
 
-    // Focusable-less dialog pins Tab on dialogRef
     fireEvent.click(screen.getByRole('button', { name: 'Open Empty' }));
     const emptyDialog = screen.getByRole('dialog', { name: 'Empty Modal' });
     expect(document.activeElement).toBe(emptyDialog);
-    const trapped = dispatchKey(emptyDialog, 'Tab');
-    expect(trapped.defaultPrevented).toBe(true);
+    expect(dispatchKey(emptyDialog, 'Tab').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(emptyDialog);
   });
 
-  it('closes only the top-most layer on Escape across nested DynamicIsland and Dialogs', () => {
-    const closeIsland = vi.fn();
-    const closeOuter = vi.fn();
-    const closeInner = vi.fn();
+  it('isolates Tab/Shift+Tab in JSX-nested portaled Dialogs and closes only top-most layer on Escape', () => {
+    const [closeIsland, closeOuter, closeInner] = [vi.fn(), vi.fn(), vi.fn()];
 
     function NestedHarness() {
       const [islandOpen, setIslandOpen] = useState(true);
       const [outerOpen, setOuterOpen] = useState(true);
-      const [innerOpen, setInnerOpen] = useState(true);
+      const [innerOpen, setInnerOpen] = useState(false);
       return (
         <div>
           <DynamicIsland
-            pill={<span>Chief</span>} expanded={islandOpen}
-            onClose={() => { closeIsland(); setIslandOpen(false); }}
-            pods={[{
-              id: 'approvals', open: islandOpen,
-              node: <IslandPod label="Pending approvals" count={2} open={islandOpen} onClick={() => setIslandOpen((v) => !v)} panel={<IslandPanel label="Approval deck">Approve bash</IslandPanel>} />,
-            }]}
+            pill={<span>Chief</span>} expanded={islandOpen} onClose={() => { closeIsland(); setIslandOpen(false); }}
+            pods={[{ id: 'approvals', open: islandOpen, node: <IslandPod label="Pending approvals" count={2} open={islandOpen} onClick={() => setIslandOpen((v) => !v)} panel={<IslandPanel label="Approval deck">Approve bash</IslandPanel>} /> }]}
           />
-          <Dialog open={outerOpen} onClose={() => { closeOuter(); setOuterOpen(false); }} title="Outer">Outer</Dialog>
-          <Dialog open={innerOpen} onClose={() => { closeInner(); setInnerOpen(false); }} title="Inner">Inner</Dialog>
+          <Dialog open={outerOpen} onClose={() => { closeOuter(); setOuterOpen(false); }} title="Outer">
+            <button type="button" onClick={() => setInnerOpen(true)}>Open Inner</button>
+            <Dialog open={innerOpen} onClose={() => { closeInner(); setInnerOpen(false); }} title="Inner">
+              <button type="button">Inner First</button>
+              <button type="button">Inner Last</button>
+            </Dialog>
+          </Dialog>
         </div>
       );
     }
 
     render(<NestedHarness />);
-    expect(screen.getAllByRole('dialog')).toHaveLength(2);
-    dispatchKey(document, 'Escape');
+    const outerDialog = screen.getByRole('dialog', { name: 'Outer' });
+    const openInnerBtn = screen.getByRole('button', { name: 'Open Inner' });
+    openInnerBtn.focus();
+    fireEvent.click(openInnerBtn);
+
+    const innerDialog = screen.getByRole('dialog', { name: 'Inner' });
+    const innerClose = innerDialog.querySelector<HTMLButtonElement>('.bt-dialog-close')!;
+    const innerFirst = screen.getByRole('button', { name: 'Inner First' });
+    const innerLast = screen.getByRole('button', { name: 'Inner Last' });
+
+    innerFirst.focus();
+    const midTab = dispatchKey(innerFirst, 'Tab');
+    expect(midTab.defaultPrevented).toBe(false);
+    expect(outerDialog.contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(innerFirst);
+
+    innerLast.focus();
+    expect(dispatchKey(innerLast, 'Tab').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(innerClose);
+    expect(dispatchKey(innerClose, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(innerLast);
+
+    dispatchKey(innerLast, 'Escape');
     expect(closeInner).toHaveBeenCalledTimes(1);
     expect(closeOuter).not.toHaveBeenCalled();
     expect(closeIsland).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(openInnerBtn);
 
     dispatchKey(document, 'Escape');
     expect(closeOuter).toHaveBeenCalledTimes(1);
     expect(closeIsland).not.toHaveBeenCalled();
-
     dispatchKey(document, 'Escape');
     expect(closeIsland).toHaveBeenCalledTimes(1);
   });
@@ -243,7 +243,7 @@ describe('Canonical UI carriers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     dispatchKey(window, 'ArrowRight');
     dispatchKey(window, 'ArrowLeft');
-    expect(onStep).toHaveBeenCalledTimes(4);
+    expect(onStep.mock.calls).toEqual([[-1], [1], [1], [-1]]);
 
     dispatchKey(window, 'ArrowRight', { isComposing: true });
     dispatchKey(window, 'ArrowLeft', { keyCode: 229 });
