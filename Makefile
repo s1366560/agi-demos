@@ -1,4 +1,4 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-desktop test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -17,6 +17,7 @@ help:
 	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
+	@echo "  make test-desktop - Run Electron desktop shell and release script tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
 	@echo "  make test-plugin-process-native - Swap signed debug and release programs on Unix"
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
@@ -109,6 +110,9 @@ test-rust: check-workspace check-export-ts
 
 test-web:
 	pnpm --filter @agistack/web test
+
+test-desktop:
+	pnpm --filter @agistack/desktop test && node --test scripts/desktop-update-manifest.test.mjs scripts/desktop-stage-resources.test.mjs
 
 .PHONY: plugin-test-host plugin-test-web
 plugin-test-host:
