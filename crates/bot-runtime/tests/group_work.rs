@@ -107,6 +107,12 @@ impl GroupWorkPorts {
     pub fn hold_request(&self, text: &str) {
         self.hold_requests.lock().unwrap().push(text.into());
     }
+
+    pub async fn wait_hold_entered(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.hold_entered.notified())
+            .await
+            .expect("timed out waiting for held LLM request to enter");
+    }
 }
 
 #[async_trait]
@@ -150,7 +156,7 @@ impl Ports for GroupWorkPorts {
                     }
                 };
                 if should_hold {
-                    self.hold_entered.notify_waiters();
+                    self.hold_entered.notify_one();
                     self.hold_release.notified().await;
                 }
 

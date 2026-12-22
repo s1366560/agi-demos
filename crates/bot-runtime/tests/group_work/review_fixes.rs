@@ -509,7 +509,7 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
         }
     })));
     let r_job = rt2.send(&c2, msg(&conv2, held_text)).await.unwrap();
-    ports2.hold_entered.notified().await;
+    ports2.wait_hold_entered().await;
 
     // Pause the room while Coder's job is actively running, then release Coder to complete!
     let snap2 = rt2.snapshot(&c2.owner, 0).await.unwrap();
@@ -517,7 +517,7 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
     paused.idle_paused = Some(true);
     paused.idle_pause_reason = Some("Paused mid-flight".into());
     rt2.save_room(&c2, paused, false).await.unwrap();
-    ports2.hold_release.notify_waiters();
+    ports2.hold_release.notify_one();
 
     wait_task(&rt2, &c2.owner, &r_job.task_id, BotState::Completed).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -569,14 +569,14 @@ async fn revoked_membership_mid_flight_removed_board_owner_and_demoted_admin_fai
         }
     })));
     let r_mid = rt.send(&c, msg(&room_conv, held_text)).await.unwrap();
-    ports.hold_entered.notified().await;
+    ports.wait_hold_entered().await;
 
     // Remove Coder from room while its LLM call is in flight!
     let snap = rt.snapshot(&c.owner, 0).await.unwrap();
     let mut r_without_coder = snap.rooms.into_iter().find(|r| r.id == room.id).unwrap();
     r_without_coder.members = vec![lead.id.clone(), reviewer.id.clone()];
     rt.save_room(&c, r_without_coder, false).await.unwrap();
-    ports.hold_release.notify_waiters();
+    ports.hold_release.notify_one();
 
     wait_until(|| {
         let rt = rt.clone();
