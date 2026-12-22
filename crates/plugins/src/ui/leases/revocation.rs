@@ -87,6 +87,6 @@ impl PluginManager {
         ProfilePatchFile::try_load(&self.patch_path).is_ok_and(|p| p == patch.current)
             && serde_json::to_vec_pretty(&*ledger)
                 .is_ok_and(|v| fs::read(&self.ledger_path).is_ok_and(|disk| disk == v))
-            && fs::read(&self.ui_leases.path).is_ok_and(|data| data == undo.remaining)
+            && self.ui_leases.matches_persisted(&undo.remaining)
     }
 }

@@ -3,7 +3,7 @@
 
 mod client_assets;
 mod client_leases;
-mod client_tickets;
+pub mod client_tickets;
 pub mod contracts_device_auth;
 pub mod contracts_dynamic;
 pub mod contracts_host;

@@ -192,6 +192,9 @@ pub struct ApiState {
     pub(crate) device_revoke_hook_attached: Arc<AtomicBool>,
     /// Process-wide graceful shutdown signal closed on SIGTERM/SIGINT so WS and SSE streams drain cleanly.
     pub shutdown: ShutdownSignal,
+    /// When true (multi-replica Cloud mode), emits deterministic `det-{version}-{digest}`
+    /// plugin generation tokens across pods instead of process-local `{BOOT}-{seq}`.
+    pub deterministic_plugin_generations: bool,
 }
 
 fn ephemeral_csprng_secret() -> Vec<u8> {
@@ -240,6 +243,7 @@ impl ApiState {
             cors_origins: Vec::new(),
             device_revoke_hook_attached: Arc::new(AtomicBool::new(false)),
             shutdown: ShutdownSignal::new(),
+            deterministic_plugin_generations: false,
         }
     }
 
@@ -255,6 +259,19 @@ impl ApiState {
 
     pub fn with_ws_tickets(mut self, ws_tickets: WsTicketStore) -> Self {
         self.ws_tickets = ws_tickets;
+        self
+    }
+
+    pub fn with_asset_ticket_backend(
+        mut self,
+        backend: Arc<dyn crate::client_tickets::AssetTicketBackend>,
+    ) -> Self {
+        self.asset_tickets = self.asset_tickets.with_backend(backend);
+        self
+    }
+
+    pub fn with_deterministic_plugin_generations(mut self, enabled: bool) -> Self {
+        self.deterministic_plugin_generations = enabled;
         self
     }
 

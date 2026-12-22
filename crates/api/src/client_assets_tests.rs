@@ -502,3 +502,6 @@ async fn ui_commands_are_authorized_per_instance_and_settings_use_the_same_revis
 
 #[path = "client_lease_tests.rs"]
 mod leases;
+
+#[path = "client_replica_tests.rs"]
+mod replica;

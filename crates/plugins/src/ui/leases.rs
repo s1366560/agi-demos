@@ -19,6 +19,8 @@ use crate::manager::PluginManager;
 use crate::market_download::sha256_hex;
 
 #[cfg(test)]
+mod backend_tests;
+#[cfg(test)]
 mod cache_tests;
 mod configs;
 #[cfg(all(test, unix))]
@@ -162,6 +164,7 @@ pub(crate) struct UiLeases {
     path: PathBuf,
     boot: uuid::Uuid,
     table: RwLock<UiLeaseTable>,
+    backend: RwLock<Option<Arc<dyn super::UiLeaseBackend>>>,
     indexes: Mutex<BTreeMap<String, Arc<ClientAssetIndex>>>,
     #[cfg(test)]
     disk_reads: AtomicU64,
@@ -175,18 +178,53 @@ impl UiLeases {
             path,
             boot: uuid::Uuid::new_v4(),
             table: RwLock::new(initial),
+            backend: RwLock::new(None),
             indexes: Mutex::default(),
             #[cfg(test)]
             disk_reads: AtomicU64::new(0),
         }
     }
 
-    fn generation(&self, lease: &Lease) -> String {
-        format!("{}-{}", self.boot, lease.generation)
+    pub(crate) fn attach_backend(&self, backend: Arc<dyn super::UiLeaseBackend>) {
+        if let Ok(mut guard) = self.backend.write() {
+            *guard = Some(backend);
+        }
+        if let Ok(mut table) = self.table.write() {
+            table.rows.clear();
+            table.corrupt = false;
+            table.disk_stamp = None;
+        }
     }
 
-    /// Hot-path in-memory lookup with zero filesystem syscalls.
+    fn backend(&self) -> Result<Option<Arc<dyn super::UiLeaseBackend>>, String> {
+        self.backend
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| UNAVAILABLE.into())
+    }
+
+    fn has_backend(&self) -> Result<bool, String> {
+        self.backend
+            .read()
+            .map(|guard| guard.is_some())
+            .map_err(|_| UNAVAILABLE.into())
+    }
+
+    fn generation(&self, lease: &Lease) -> String {
+        if self.has_backend().unwrap_or(false) {
+            format!("cloud-{}", lease.generation)
+        } else {
+            format!("{}-{}", self.boot, lease.generation)
+        }
+    }
+
+    /// Hot-path in-memory lookup with zero filesystem syscalls when local,
+    /// or live shared backend refresh when a multi-replica backend is attached.
     fn get_cached(&self, key: &str) -> Result<Option<Lease>, String> {
+        if self.has_backend()? {
+            let rows = self.read_synced()?;
+            return Ok(rows.get(key).cloned());
+        }
         let now = now_ms()?;
         let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
         if guard.corrupt {
@@ -199,9 +237,8 @@ impl UiLeases {
             .cloned())
     }
 
-    /// Cold-path reference check synced with `FileStamp` via `read_synced()`
-    /// (single `stat()` when unchanged; fail-closed `true` on any I/O, poison,
-    /// clock, or JSON corruption error).
+    /// Cold-path reference check synced with `FileStamp` (or shared backend) via
+    /// `read_synced()` (fail-closed `true` on any I/O, poison, clock, or JSON error).
     fn has_pin_synced(&self, id: &str, artifact: &str) -> bool {
         let Ok(rows) = self.read_synced() else {
             return true;
@@ -210,9 +247,12 @@ impl UiLeases {
             .any(|row| row.pins.get(id).is_some_and(|pin| pin.artifact == artifact))
     }
 
-    /// Read active leases from the in-memory table (zero disk I/O).
+    /// Read active leases from the in-memory table (or shared backend when attached).
     #[cfg(test)]
     fn read(&self) -> Result<Rows, String> {
+        if self.has_backend()? {
+            return self.read_synced();
+        }
         let now = now_ms()?;
         let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
         if guard.corrupt {
@@ -223,9 +263,20 @@ impl UiLeases {
         Ok(rows)
     }
 
-    /// Cold management read (under profile lock) that reloads only when the
-    /// on-disk file stamp changed externally, returning unfiltered rows.
+    /// Cold management read (under profile lock) that reloads from the shared
+    /// backend when attached, or only when the on-disk file stamp changed externally.
     fn read_raw_synced(&self) -> Result<Rows, String> {
+        if let Some(backend) = self.backend()? {
+            let rows: Rows =
+                super::lease_backend::load_rows(backend.as_ref()).map_err(|_| UNAVAILABLE)?;
+            let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
+            *guard = UiLeaseTable {
+                rows: rows.clone(),
+                corrupt: false,
+                disk_stamp: None,
+            };
+            return Ok(rows);
+        }
         let current_stamp = file_stamp(&self.path)?;
         {
             let guard = self.table.read().map_err(|_| UNAVAILABLE)?;
@@ -256,6 +307,16 @@ impl UiLeases {
 
     fn save(&self, rows: &Rows) -> Result<Vec<u8>, String> {
         let data = serde_json::to_vec(rows).map_err(|_| UNAVAILABLE)?;
+        if let Some(backend) = self.backend()? {
+            super::lease_backend::save_rows(backend.as_ref(), rows).map_err(|_| UNAVAILABLE)?;
+            let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
+            *guard = UiLeaseTable {
+                rows: rows.clone(),
+                corrupt: false,
+                disk_stamp: None,
+            };
+            return Ok(data);
+        }
         crate::agipkg::write_atomic(&self.path, &data).map_err(|_| UNAVAILABLE)?;
         let stamp = file_stamp(&self.path).ok().flatten();
         let mut guard = self.table.write().map_err(|_| UNAVAILABLE)?;
@@ -265,6 +326,17 @@ impl UiLeases {
             disk_stamp: stamp,
         };
         Ok(data)
+    }
+
+    pub(super) fn matches_persisted(&self, expected: &[u8]) -> bool {
+        if self.has_backend().unwrap_or(false) {
+            self.read_raw_synced()
+                .ok()
+                .and_then(|rows| serde_json::to_vec(&rows).ok())
+                .is_some_and(|data| data == expected)
+        } else {
+            std::fs::read(&self.path).is_ok_and(|data| data == expected)
+        }
     }
 
     #[cfg(test)]

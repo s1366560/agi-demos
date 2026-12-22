@@ -326,13 +326,27 @@ pub(crate) async fn stream(
 }
 
 pub(crate) fn generation(state: &ApiState, plugin: &str) -> Option<String> {
-    static BOOT: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
-    state
+    let seq = state
         .kernel
         .context()
         .plugin_registry()
-        .active_generation(plugin)
-        .map(|seq| format!("{}-{seq}", *BOOT))
+        .active_generation(plugin)?;
+    if state.deterministic_plugin_generations {
+        let manifest = state.kernel.active_manifest(plugin)?;
+        let artifact_material = state
+            .plugin_manager
+            .installed_artifact_digest(plugin)
+            .unwrap_or_else(|| serde_json::to_string(&manifest).unwrap_or_default());
+        let payload = format!(
+            "{}\0{}\0{}",
+            manifest.id, manifest.version, artifact_material
+        );
+        let digest = agistack_vault_auth::sha256_hex(payload.as_bytes());
+        let short_digest = &digest[..16];
+        return Some(format!("det-{}-{short_digest}", manifest.version));
+    }
+    static BOOT: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    Some(format!("{}-{seq}", *BOOT))
 }
 
 /// UI actions retain the authenticated principal and never impersonate a
