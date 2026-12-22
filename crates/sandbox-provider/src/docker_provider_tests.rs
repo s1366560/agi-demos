@@ -145,11 +145,9 @@ mod unix_volume_remediation_tests {
         Arc<Mutex<MockDaemonState>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let sock = std::env::temp_dir().join(format!(
-            "agistack-mock-docker-prov-{}.sock",
-            Uuid::new_v4().simple()
-        ));
-        let _ = std::fs::remove_file(&sock);
+        // macOS TMPDIR plus a unique socket name can exceed sockaddr_un.sun_path.
+        let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let sock = socket_dir.path().join("docker.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let state = Arc::new(Mutex::new(MockDaemonState {
             container_inspect_json: inspect_json,
@@ -157,6 +155,7 @@ mod unix_volume_remediation_tests {
         }));
         let st_clone = Arc::clone(&state);
         let handle = tokio::spawn(async move {
+            let _socket_dir = socket_dir;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let st = Arc::clone(&st_clone);
                 tokio::spawn(async move {
@@ -325,7 +324,6 @@ mod unix_volume_remediation_tests {
         );
 
         server.abort();
-        let _ = std::fs::remove_file(&sock);
     }
 
     #[tokio::test]
@@ -370,6 +368,5 @@ mod unix_volume_remediation_tests {
         );
 
         server.abort();
-        let _ = std::fs::remove_file(&sock);
     }
 }

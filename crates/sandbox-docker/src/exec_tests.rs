@@ -144,15 +144,14 @@ mod unix_mock_tests {
         Arc<Mutex<RecordedRequests>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let sock_path = std::env::temp_dir().join(format!(
-            "agistack-mock-docker-exec-{}.sock",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let _ = std::fs::remove_file(&sock_path);
+        // macOS TMPDIR plus a unique socket name can exceed sockaddr_un.sun_path.
+        let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let sock_path = socket_dir.path().join("docker.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
         let recorded = Arc::new(Mutex::new(RecordedRequests::default()));
         let rec_clone = Arc::clone(&recorded);
         let handle = tokio::spawn(async move {
+            let _socket_dir = socket_dir;
             let mut exec_counter = 0usize;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let rec = Arc::clone(&rec_clone);
@@ -272,7 +271,6 @@ mod unix_mock_tests {
         );
 
         server.abort();
-        let _ = std::fs::remove_file(&sock_path);
     }
 
     #[tokio::test]
@@ -317,6 +315,5 @@ mod unix_mock_tests {
         assert!(!kill_body.contains("48291"));
 
         server.abort();
-        let _ = std::fs::remove_file(&sock_path);
     }
 }
