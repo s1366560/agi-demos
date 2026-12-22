@@ -53,6 +53,9 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
                 .or_else(|| d["intent"].as_str())
         })
         .flatten();
+    let room_op = (action == "room_action")
+        .then(|| d["room_action"]["op"].as_str())
+        .flatten();
     json!({
         "action":action,"at":now(),"usage":used,
         "input_tokens":response["input_tokens"].as_u64(),
@@ -60,7 +63,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
         "checked":d["verified"].as_bool(),"announce":d["announce"].as_bool(),
         "verification_present":d["verification"].as_str().is_some_and(|s|!s.trim().is_empty()),
         "reminder_permission":d["reminder_permission"].as_str().filter(|s|matches!(*s,"conflict"|"allowed")),
-        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"observe":j.phase==Phase::Observe,
+        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"room_op":room_op,"observe":j.phase==Phase::Observe,
     })
 }
 
@@ -511,7 +514,8 @@ impl Account {
                 | "propose_memory"
                 | "select_workspace"
                 | "team_action"
-                | "post_to_group"),
+                | "post_to_group"
+                | "room_action"),
             ) => a,
             _ => {
                 j.audit
@@ -618,7 +622,9 @@ impl Account {
             "read_history" => self.select_history(j, d)?,
             "schedule" => self.schedule_reminder(j, d)?,
             "propose_memory" => self.propose_preference(j, d)?,
-            "answer" if j.room_round_sequential && rooms::is_pass_reply(text) => {
+            "answer"
+                if (j.room_round_sequential || j.room_goal_check) && rooms::is_pass_reply(text) =>
+            {
                 self.finish(j, BotState::Completed, "[PASS]");
             }
             "answer"
@@ -674,6 +680,7 @@ impl Account {
             "tool" => self.tool(j, d, tools)?,
             "team_action" => self.team_action(j, d)?,
             "post_to_group" => self.post_to_group(j, d)?,
+            "room_action" => self.room_action(j, d)?,
             "append" | "status" | "cancel" => self.route_control(j, action, d)?,
             _ => return Err("invalid or unverified decision".into()),
         }

@@ -237,6 +237,9 @@ pub(super) async fn handle(
             json!(rt.save_room(&c, r.json_body()?, confirm_auto).await?)
         }
         "/rooms/stop" => json!({"ok": true, "stopped": rt.stop_room(&c, r.json_body()?).await?}),
+        "/rooms/todos" => json!(rt.mutate_room_todos(&c, r.json_body()?).await?),
+        "/rooms/tasks" => json!(rt.mutate_room_board_task(&c, r.json_body()?).await?),
+        "/rooms/goal" => json!(rt.mutate_room_goal(&c, r.json_body()?).await?),
         "/bootstrap" => json!(rt.bootstrap_chief(&c).await?),
         "/sections" => json!(rt.mutate_section(key, r.json_body()?).await?),
         "/privacy/release" => {

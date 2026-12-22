@@ -34,7 +34,7 @@ impl PluginFactory for BotFactory {
         if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
             return None;
         }
-        // Previous coordinator guests lack V2 event grants, SSE streaming, and M1 team/section/privacy routes.
+        // Previous coordinator guests lack V2 event grants, SSE streaming, and M1/M2 routes.
         let mut old = crate::manifest();
         old.runtime.parallel = false;
         old.permissions.required.retain(|grant| {
@@ -47,6 +47,9 @@ impl PluginFactory for BotFactory {
                     | "route:register:/sections"
                     | "route:register:/privacy/release"
                     | "route:register:/rooms/stop"
+                    | "route:register:/rooms/todos"
+                    | "route:register:/rooms/tasks"
+                    | "route:register:/rooms/goal"
             )
         });
         old.events
@@ -58,7 +61,14 @@ impl PluginFactory for BotFactory {
         old.routes.retain(|route| {
             !matches!(
                 route.path.as_str(),
-                "/stream" | "/bootstrap" | "/sections" | "/privacy/release" | "/rooms/stop"
+                "/stream"
+                    | "/bootstrap"
+                    | "/sections"
+                    | "/privacy/release"
+                    | "/rooms/stop"
+                    | "/rooms/todos"
+                    | "/rooms/tasks"
+                    | "/rooms/goal"
             )
         });
         Some(old)
@@ -483,7 +493,14 @@ impl ZeroPrivilegePlugin for BotFactory {
             if (path.starts_with("/acp/")
                 || matches!(
                     path,
-                    "/stream" | "/bootstrap" | "/sections" | "/privacy/release" | "/rooms/stop"
+                    "/stream"
+                        | "/bootstrap"
+                        | "/sections"
+                        | "/privacy/release"
+                        | "/rooms/stop"
+                        | "/rooms/todos"
+                        | "/rooms/tasks"
+                        | "/rooms/goal"
                 ))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
@@ -538,13 +555,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_guest_contract_excludes_m1_routes_and_validates() {
+    fn legacy_guest_contract_excludes_m1_and_m2_routes_and_validates() {
         let factory = BotFactory::default();
         let current = PluginFactory::manifest(&factory);
-        for path in ["/bootstrap", "/sections", "/privacy/release", "/rooms/stop"] {
+        current
+            .validate()
+            .expect("current manifest must validate cleanly");
+        let new_paths = [
+            "/bootstrap",
+            "/sections",
+            "/privacy/release",
+            "/rooms/stop",
+            "/rooms/todos",
+            "/rooms/tasks",
+            "/rooms/goal",
+        ];
+        for path in new_paths {
             assert!(
-                current.routes.iter().any(|r| r.path == path),
-                "current manifest must declare {path}"
+                current
+                    .routes
+                    .iter()
+                    .any(|r| r.path == path && r.method == "POST"),
+                "current manifest must declare POST {path}"
             );
             assert!(
                 current
@@ -556,29 +588,34 @@ mod tests {
             );
         }
         assert!(factory.legacy_guest_contract("cloud", "0.3.5").is_none());
-        let old = factory
-            .legacy_guest_contract("cloud", "0.2.3")
-            .expect("0.2.3 legacy guest contract");
-        old.validate()
-            .expect("legacy guest contract must validate cleanly");
-        for path in [
-            "/stream",
-            "/bootstrap",
-            "/sections",
-            "/privacy/release",
-            "/rooms/stop",
-        ] {
-            assert!(
-                !old.routes.iter().any(|r| r.path == path),
-                "0.2.3 legacy contract must exclude route {path}"
-            );
-            assert!(
-                !old.permissions
-                    .required
-                    .iter()
-                    .any(|g| g == &format!("route:register:{path}")),
-                "0.2.3 legacy contract must exclude grant route:register:{path}"
-            );
+        for version in ["0.2.1", "0.2.2", "0.2.3"] {
+            let old = factory
+                .legacy_guest_contract("cloud", version)
+                .unwrap_or_else(|| panic!("{version} legacy guest contract"));
+            old.validate()
+                .expect("legacy guest contract must validate cleanly");
+            for path in [
+                "/stream",
+                "/bootstrap",
+                "/sections",
+                "/privacy/release",
+                "/rooms/stop",
+                "/rooms/todos",
+                "/rooms/tasks",
+                "/rooms/goal",
+            ] {
+                assert!(
+                    !old.routes.iter().any(|r| r.path == path),
+                    "{version} legacy contract must exclude route {path}"
+                );
+                assert!(
+                    !old.permissions
+                        .required
+                        .iter()
+                        .any(|g| g == &format!("route:register:{path}")),
+                    "{version} legacy contract must exclude grant route:register:{path}"
+                );
+            }
         }
     }
 }

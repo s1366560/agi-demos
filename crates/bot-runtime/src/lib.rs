@@ -7,6 +7,7 @@ mod controls;
 mod coordination;
 mod event_inbox;
 mod failure;
+mod group_work;
 mod history;
 mod inbox;
 mod inbox_view;
@@ -202,6 +203,8 @@ struct Account {
     room_approvals: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     room_stagnation: BTreeMap<String, rooms::RoomStagnation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_goal_stagnant: BTreeMap<String, u32>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -305,6 +308,8 @@ struct Job {
     room_unified_policy: bool,
     #[serde(default)]
     room_post_request: bool,
+    #[serde(default)]
+    room_goal_check: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -696,6 +701,7 @@ impl Job {
             room_round_sequential: false,
             room_unified_policy: false,
             room_post_request: false,
+            room_goal_check: false,
         }
     }
 }

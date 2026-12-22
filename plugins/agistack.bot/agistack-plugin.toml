@@ -92,6 +92,9 @@ required = [
     "route:register:/bots",
     "route:register:/rooms",
     "route:register:/rooms/stop",
+    "route:register:/rooms/todos",
+    "route:register:/rooms/tasks",
+    "route:register:/rooms/goal",
     "route:register:/messages",
     "route:register:/control",
     "route:register:/bootstrap",
@@ -356,6 +359,30 @@ path = "/rooms/stop"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /rooms/stop"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/todos"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/todos"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/tasks"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/tasks"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/goal"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/goal"
 
 [[routes]]
 response_mode = "unary"

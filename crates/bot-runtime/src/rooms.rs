@@ -152,8 +152,9 @@ impl Account {
             .filter(|r| !r.archived)
             .ok_or("unknown room")?
             .clone();
-        // Any user message in the room clears stagnation pause and resets streak.
+        // Any user message in the room clears stagnation pause, goal waiting_user, and resets streaks.
         self.clear_room_stagnation(room_id);
+        self.clear_room_goal_waiting(room_id);
 
         if let Some(ref task) = m.reply_to {
             let old = self.jobs.remove(task).ok_or("unknown task")?;
@@ -331,8 +332,11 @@ impl Account {
         else {
             return;
         };
-        // 1) Suppress visible bubble on [PASS] during sequential Everyone rounds.
-        if j.room_round_sequential && state == BotState::Completed && is_pass_reply(text) {
+        // 1) Suppress visible bubble on [PASS] during sequential Everyone rounds or Goal checks.
+        if (j.room_round_sequential || j.room_goal_check)
+            && state == BotState::Completed
+            && is_pass_reply(text)
+        {
             if let Some(e) = self
                 .events
                 .last_mut()
@@ -363,44 +367,44 @@ impl Account {
         }
         // 4) Advance sequential Everyone queue (if any members remain and room is active/unpaused).
         let remaining = std::mem::take(&mut j.room_round_queue);
-        if remaining.is_empty() {
-            return;
-        }
-        let Some(room) = self
-            .rooms
-            .get(&room_id)
-            .filter(|r| !r.archived && r.idle_paused != Some(true))
-            .cloned()
-        else {
-            return;
-        };
-        let mut iter = remaining.into_iter();
-        while let Some(next_id) = iter.next() {
-            if !room.members.contains(&next_id) {
-                continue;
+        if !remaining.is_empty() {
+            if let Some(room) = self
+                .rooms
+                .get(&room_id)
+                .filter(|r| !r.archived && r.idle_paused != Some(true))
+                .cloned()
+            {
+                let mut iter = remaining.into_iter();
+                while let Some(next_id) = iter.next() {
+                    if !room.members.contains(&next_id) {
+                        continue;
+                    }
+                    let Ok(cfg) = self.active(&next_id).cloned() else {
+                        continue;
+                    };
+                    if cfg.private == Some(true) {
+                        continue;
+                    }
+                    let mut next = self.new_job(
+                        cfg,
+                        j.auth.clone(),
+                        j.task.conversation_id.clone(),
+                        j.task.objective.clone(),
+                    );
+                    next.context.origin = j.context.origin.clone();
+                    next.last_message_id = j.last_message_id.clone();
+                    next.room_round_sequential = true;
+                    next.room_round_queue = iter.collect();
+                    // Include the just-emitted prior member reply in the next member's history window.
+                    next.history_before = self.seq.saturating_add(1);
+                    self.emit(&mut next, BotKind::Accepted, "");
+                    self.save(next);
+                    break;
+                }
             }
-            let Ok(cfg) = self.active(&next_id).cloned() else {
-                continue;
-            };
-            if cfg.private == Some(true) {
-                continue;
-            }
-            let mut next = self.new_job(
-                cfg,
-                j.auth.clone(),
-                j.task.conversation_id.clone(),
-                j.task.objective.clone(),
-            );
-            next.context.origin = j.context.origin.clone();
-            next.last_message_id = j.last_message_id.clone();
-            next.room_round_sequential = true;
-            next.room_round_queue = iter.collect();
-            // Include the just-emitted prior member reply in the next member's history window.
-            next.history_before = self.seq.saturating_add(1);
-            self.emit(&mut next, BotKind::Accepted, "");
-            self.save(next);
-            break;
         }
+        // 5) Trigger Staged Group Goal idle auto-advance / stagnation check when room becomes idle.
+        self.on_room_goal_job_finished(&room_id, j, state, text);
     }
 
     pub(crate) fn inject_room_context(&self, j: &Job, ctx: &mut Value, system: &mut String) {

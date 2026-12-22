@@ -312,6 +312,7 @@ async fn inbox_derives_decide_fix_suggest_and_model_blocked_without_flagging_sys
                 id: "goal-1".into(),
                 title: "Ship v1".into(),
                 objective: "Release".into(),
+                status: BotGoalStatus::Active,
                 waiting_user: true,
                 ..Default::default()
             }),

@@ -221,7 +221,11 @@ impl Account {
 
         for room in self.rooms.values().filter(|r| !r.archived) {
             let conv = format!("room:{}", room.id);
-            if let Some(goal) = room.goal.as_ref().filter(|g| g.waiting_user) {
+            if let Some(goal) = room
+                .goal
+                .as_ref()
+                .filter(|g| g.status == BotGoalStatus::Active && g.waiting_user)
+            {
                 let ref_id = goal.id.clone();
                 items.push(BotInboxItem {
                     id: format!("{}:{ref_id}", kind_slug(BotInboxKind::GoalWaiting)),
