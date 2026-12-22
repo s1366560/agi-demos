@@ -67,6 +67,9 @@ export function MemoryModal({
 
   const [armedUndoId, setArmedUndoId] = useState<string | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const olderJournalAbortRef = useRef<AbortController | null>(null);
+  const loadedEntriesScopeRef = useRef<string | null>(null);
+  const loadedJournalScopeRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   const clearUndoTimer = useCallback(() => {
@@ -76,33 +79,46 @@ export function MemoryModal({
     }
   }, []);
 
+  const abortOlderJournal = useCallback(() => {
+    olderJournalAbortRef.current?.abort();
+    olderJournalAbortRef.current = null;
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       clearUndoTimer();
+      abortOlderJournal();
     };
-  }, [clearUndoTimer]);
+  }, [clearUndoTimer, abortOlderJournal]);
 
   useEffect(() => {
     const nextDefault: BotMemoryScope = isGroup ? 'group' : 'bot';
+    abortOlderJournal();
+    loadedEntriesScopeRef.current = null;
+    loadedJournalScopeRef.current = null;
     setTab(nextDefault);
     setLastScope(nextDefault);
     setJournalScope(nextDefault);
     setEntries(null);
     setJournal(null);
+    setJournalHasMore(false);
+    setLoadingOlder(false);
     setEditingId(null);
     setError('');
     setArmedUndoId(null);
     clearUndoTimer();
-  }, [bot?.id, room?.id, isGroup, clearUndoTimer]);
+  }, [bot?.id, room?.id, isGroup, clearUndoTimer, abortOlderJournal]);
 
   useEffect(() => {
     if (!open) {
+      abortOlderJournal();
+      setLoadingOlder(false);
       setArmedUndoId(null);
       clearUndoTimer();
     }
-  }, [open, clearUndoTimer]);
+  }, [open, clearUndoTimer, abortOlderJournal]);
 
   const scopeIdFor = useCallback(
     (scope: BotMemoryScope): string => {
@@ -121,9 +137,11 @@ export function MemoryModal({
     if (!open || tab === 'history') return;
     const scopeId = scopeIdFor(tab);
     if (!scopeId) return;
+    const scopeKey = `${tab}:${scopeId}`;
+    const switchingScope = loadedEntriesScopeRef.current !== scopeKey;
+    loadedEntriesScopeRef.current = scopeKey;
     const controller = new AbortController();
-    setEntries(null);
-    setError('');
+    if (switchingScope) setEntries(null);
     memoriesByScope(tab, scopeId, controller.signal)
       .then((rows) => {
         if (!controller.signal.aborted && mountedRef.current) {
@@ -132,7 +150,7 @@ export function MemoryModal({
       })
       .catch((err) => {
         if (!controller.signal.aborted && mountedRef.current) {
-          setEntries([]);
+          setEntries((prev) => prev ?? []);
           setError(errorText(err, getLocale()));
         }
       });
@@ -144,10 +162,16 @@ export function MemoryModal({
     if (!open || tab !== 'history') return;
     const scopeId = scopeIdFor(journalScope);
     if (!scopeId) return;
+    const scopeKey = `${journalScope}:${scopeId}`;
+    const switchingScope = loadedJournalScopeRef.current !== scopeKey;
+    loadedJournalScopeRef.current = scopeKey;
+    abortOlderJournal();
+    setLoadingOlder(false);
     const controller = new AbortController();
-    setJournal(null);
-    setJournalHasMore(false);
-    setError('');
+    if (switchingScope) {
+      setJournal(null);
+      setJournalHasMore(false);
+    }
     setArmedUndoId(null);
     clearUndoTimer();
     memoryJournal(journalScope, scopeId, undefined, controller.signal)
@@ -159,12 +183,15 @@ export function MemoryModal({
       })
       .catch((err) => {
         if (!controller.signal.aborted && mountedRef.current) {
-          setJournal([]);
+          setJournal((prev) => prev ?? []);
           setError(errorText(err, getLocale()));
         }
       });
-    return () => controller.abort();
-  }, [open, tab, journalScope, journalRev, scopeIdFor, memoryJournal, getLocale, clearUndoTimer]);
+    return () => {
+      controller.abort();
+      abortOlderJournal();
+    };
+  }, [open, tab, journalScope, journalRev, scopeIdFor, memoryJournal, getLocale, clearUndoTimer, abortOlderJournal]);
 
   const tabOptions = useMemo<ReadonlyArray<SegmentedOption<ModalTab>>>(() => {
     if (isGroup) {
@@ -200,6 +227,8 @@ export function MemoryModal({
         : undefined;
 
   function handleTabChange(next: ModalTab) {
+    abortOlderJournal();
+    setLoadingOlder(false);
     setError('');
     setEditingId(null);
     setArmedUndoId(null);
@@ -210,6 +239,15 @@ export function MemoryModal({
       setLastScope(next);
     }
     setTab(next);
+  }
+
+  function handleJournalScopeChange(next: 'bot' | 'team') {
+    abortOlderJournal();
+    setLoadingOlder(false);
+    setError('');
+    setJournalScope(next);
+    setArmedUndoId(null);
+    clearUndoTimer();
   }
 
   async function handleAdd() {
@@ -246,6 +284,7 @@ export function MemoryModal({
     if (!trimmedText || busy || tab === 'history') return;
     const trimmedTopic = editTopic.trim();
     const topicChanged = trimmedTopic !== (row.topic ?? '');
+    if (trimmedText === row.text && !topicChanged) return;
     setBusy(true);
     setError('');
     try {
@@ -337,22 +376,33 @@ export function MemoryModal({
 
   async function handleLoadOlderJournal() {
     if (!journal?.length || loadingOlder) return;
+    abortOlderJournal();
+    const controller = new AbortController();
+    olderJournalAbortRef.current = controller;
+    const requestedScope = journalScope;
+    const requestedScopeId = scopeIdFor(journalScope);
     const before = journal[journal.length - 1].seq;
     setLoadingOlder(true);
     setError('');
     try {
-      const older = await client.memoryJournal(journalScope, scopeIdFor(journalScope), before);
-      if (!mountedRef.current) return;
+      const older = await memoryJournal(requestedScope, requestedScopeId, before, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current || olderJournalAbortRef.current !== controller) {
+        return;
+      }
       setJournal((prev) => {
         const existing = new Set((prev ?? []).map((item) => item.id));
-        const merged = [...(prev ?? []), ...older.filter((item) => !existing.has(item.id))];
-        return merged;
+        return [...(prev ?? []), ...older.filter((item) => !existing.has(item.id))];
       });
       setJournalHasMore(older.length >= JOURNAL_PAGE_SIZE);
     } catch (err) {
-      if (mountedRef.current) setError(errorText(err, client.getLocale()));
+      if (!controller.signal.aborted && mountedRef.current && olderJournalAbortRef.current === controller) {
+        setError(errorText(err, getLocale()));
+      }
     } finally {
-      if (mountedRef.current) setLoadingOlder(false);
+      if (mountedRef.current && olderJournalAbortRef.current === controller) {
+        olderJournalAbortRef.current = null;
+        setLoadingOlder(false);
+      }
     }
   }
 
@@ -548,7 +598,20 @@ export function MemoryModal({
                       </div>
 
                       {isEditing ? (
-                        <div className="bt-inline-edit">
+                        <div
+                          className="bt-inline-edit"
+                          onKeyDown={(e) => {
+                            if (isImeComposing(e)) return;
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingId(null);
+                            } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                              e.preventDefault();
+                              void handleSaveEdit(row);
+                            }
+                          }}
+                        >
                           <textarea
                             className="text-area"
                             rows={3}
@@ -557,17 +620,6 @@ export function MemoryModal({
                             autoFocus
                             disabled={busy}
                             onChange={(e) => setEditText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (isImeComposing(e)) return;
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setEditingId(null);
-                              } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                                e.preventDefault();
-                                void handleSaveEdit(row);
-                              }
-                            }}
                           />
                           <div className="bt-mem-add-row">
                             <input
@@ -621,11 +673,7 @@ export function MemoryModal({
                     { value: 'bot', label: bt('bot.memoryModal.tabBot') },
                     { value: 'team', label: bt('bot.memoryModal.tabTeam') },
                   ]}
-                  onChange={(next) => {
-                    setJournalScope(next);
-                    setArmedUndoId(null);
-                    clearUndoTimer();
-                  }}
+                  onChange={handleJournalScopeChange}
                   label={bt('bot.memoryModal.journalScopeLabel')}
                 />
               </div>

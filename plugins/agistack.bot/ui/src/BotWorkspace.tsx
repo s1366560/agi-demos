@@ -226,6 +226,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     client.setError('');
     if (window.innerWidth < 900) setGuide(false);
   }
+  const sideAskSeqRef = useRef(0);
   function handleSideCommand(question?: string) {
     if (!entry?.bot || room) return;
     setMode('side');
@@ -233,7 +234,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setGuide(true);
     const trimmed = question?.trim();
     if (trimmed) {
-      setPendingSideAsk((prev) => ({ botId: entry.bot.id, question: trimmed, seq: (prev?.seq ?? 0) + 1 }));
+      setPendingSideAsk({ botId: entry.bot.id, question: trimmed, seq: ++sideAskSeqRef.current });
     }
   }
   function openSource(source: string) {

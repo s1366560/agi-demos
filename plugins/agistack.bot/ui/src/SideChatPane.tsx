@@ -64,6 +64,8 @@ export function SideChatPane({
   const creatingNewRef = useRef(false);
   const activeChatRef = useRef<string | null>(null);
   const lastConsumedTokenRef = useRef<string | null>(null);
+  const askSeqRef = useRef(0);
+  const inFlightPromptsRef = useRef<Map<number, string>>(new Map());
   const botIdRef = useRef(bot.id);
   botIdRef.current = bot.id;
   activeChatRef.current = activeChatId;
@@ -81,9 +83,12 @@ export function SideChatPane({
   useEffect(() => {
     const controller = new AbortController();
     creatingNewRef.current = false;
+    askSeqRef.current += 1;
+    inFlightPromptsRef.current.clear();
     setChats([]);
     setActiveChatId(null);
     setLoading(true);
+    setAsking(false);
     setError('');
     setPendingPrompt('');
 
@@ -114,6 +119,8 @@ export function SideChatPane({
       const trimmed = rawQuestion.trim();
       if (!trimmed) return;
       const targetBotId = bot.id;
+      const reqId = ++askSeqRef.current;
+      inFlightPromptsRef.current.set(reqId, trimmed);
       setAsking(true);
       setPendingPrompt(trimmed);
       setError('');
@@ -129,16 +136,25 @@ export function SideChatPane({
           question: trimmed,
         });
         if (!mountedRef.current || botIdRef.current !== targetBotId) return;
-        creatingNewRef.current = false;
         setChats((prev) => upsertSideChat(prev, updated));
-        setActiveChatId(updated.id);
+        if (reqId === askSeqRef.current) {
+          creatingNewRef.current = false;
+          setActiveChatId(updated.id);
+        }
       } catch (err) {
         if (!mountedRef.current || botIdRef.current !== targetBotId) return;
-        setError(errorText(err, getLocale()));
+        if (reqId === askSeqRef.current) {
+          setError(errorText(err, getLocale()));
+        }
       } finally {
         if (mountedRef.current && botIdRef.current === targetBotId) {
-          setAsking(false);
-          setPendingPrompt('');
+          inFlightPromptsRef.current.delete(reqId);
+          if (inFlightPromptsRef.current.size === 0) {
+            setAsking(false);
+            setPendingPrompt('');
+          } else if (reqId === askSeqRef.current) {
+            setPendingPrompt('');
+          }
         }
       }
     },
@@ -147,7 +163,10 @@ export function SideChatPane({
 
   // Consume question handed off from `/side <question>` in the main composer.
   useEffect(() => {
-    if (!pendingQuestion) return;
+    if (!pendingQuestion) {
+      lastConsumedTokenRef.current = null;
+      return;
+    }
     const text =
       typeof pendingQuestion === 'string'
         ? pendingQuestion.trim()
