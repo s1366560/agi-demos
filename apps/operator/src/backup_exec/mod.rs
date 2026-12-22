@@ -2,6 +2,7 @@
 
 pub mod env;
 pub mod manifest;
+pub mod pg_compat;
 pub mod pg_tools;
 pub mod s3_sync;
 #[cfg(test)]
@@ -34,6 +35,10 @@ pub use manifest::{
     sha256_file_hex, validate_relative_object_key, verify_vault_key_fingerprint,
     write_termination_summary, BackupManifest, BackupS3Object, TerminationSummary,
     MAX_TERMINATION_SUMMARY_BYTES,
+};
+pub use pg_compat::{
+    filter_sql_stream_for_server, needs_legacy_server_sql_filter, parse_pg_tool_major_version,
+    parse_server_version_num, PgSqlCompatFilter,
 };
 pub use pg_tools::{filter_pg_restore_toc, PgConnectionConfig, PgToolRunner, SystemPgTools};
 pub use s3_sync::{

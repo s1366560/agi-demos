@@ -431,12 +431,14 @@ pub trait PgToolRunner: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// Production [`PgToolRunner`] invoking `pg_dump` and `pg_restore` subprocesses with credentials
-/// passed exclusively through environment variables and a mode-`0600` temporary `PGPASSFILE`.
+/// Production [`PgToolRunner`] invoking `pg_dump`, `pg_restore`, and (when bridging a
+/// PostgreSQL 17+ client to a pre-17 target server) `psql` with credentials passed
+/// exclusively through environment variables and a mode-`0600` temporary `PGPASSFILE`.
 #[derive(Clone, Debug)]
 pub struct SystemPgTools {
     pub pg_dump_bin: PathBuf,
     pub pg_restore_bin: PathBuf,
+    pub psql_bin: PathBuf,
 }
 
 impl Default for SystemPgTools {
@@ -444,7 +446,179 @@ impl Default for SystemPgTools {
         Self {
             pg_dump_bin: PathBuf::from("pg_dump"),
             pg_restore_bin: PathBuf::from("pg_restore"),
+            psql_bin: PathBuf::from("psql"),
         }
+    }
+}
+
+impl SystemPgTools {
+    async fn detect_pg_restore_major(&self) -> Option<u32> {
+        let mut cmd = Command::new(&self.pg_restore_bin);
+        clear_sensitive_env(&mut cmd);
+        cmd.arg("--version");
+        let output = cmd.output().await.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        super::pg_compat::parse_pg_tool_major_version(&stdout)
+    }
+
+    async fn query_server_version_num(
+        &self,
+        conn: &PgConnectionConfig,
+        pgpass_path: Option<&Path>,
+    ) -> Result<u32, String> {
+        let mut cmd = Command::new(&self.psql_bin);
+        cmd.args([
+            "--no-psqlrc",
+            "--tuples-only",
+            "--no-align",
+            "--command",
+            "SHOW server_version_num;",
+        ])
+        .arg(format!("--dbname={}", conn.database));
+        apply_pg_env(&mut cmd, conn, pgpass_path);
+
+        let output = cmd
+            .output()
+            .await
+            .map_err(|err| format!("failed to execute psql server version check: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "psql server version check failed with status {}: {}",
+                output.status,
+                format_stderr_snippet(&output.stderr, conn)
+            ));
+        }
+        let stdout = String::from_utf8(output.stdout)
+            .map_err(|_| "psql server version check returned non-UTF-8 output".to_string())?;
+        super::pg_compat::parse_server_version_num(&stdout)
+    }
+
+    async fn restore_via_filtered_psql(
+        &self,
+        conn: &PgConnectionConfig,
+        dump_path: &Path,
+        toc_path: &Path,
+        pgpass_path: Option<&Path>,
+        server_version_num: u32,
+    ) -> Result<(), String> {
+        use std::process::Stdio;
+        use tokio::io::{AsyncReadExt, BufReader, BufWriter};
+
+        let mut use_list_arg = OsString::from("--use-list=");
+        use_list_arg.push(toc_path.as_os_str());
+
+        let mut restore_cmd = Command::new(&self.pg_restore_bin);
+        clear_sensitive_env(&mut restore_cmd);
+        restore_cmd
+            .args([
+                "--clean",
+                "--if-exists",
+                "--no-owner",
+                "--no-privileges",
+                "--file=-",
+            ])
+            .arg(use_list_arg)
+            .arg(dump_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut psql_cmd = Command::new(&self.psql_bin);
+        psql_cmd
+            .args(["--no-psqlrc", "--set=ON_ERROR_STOP=1"])
+            .arg(format!("--dbname={}", conn.database))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        apply_pg_env(&mut psql_cmd, conn, pgpass_path);
+
+        let mut restore_child = restore_cmd
+            .spawn()
+            .map_err(|err| format!("failed to spawn pg_restore: {err}"))?;
+        let mut psql_child = match psql_cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                let _ = restore_child.kill().await;
+                let _ = restore_child.wait().await;
+                return Err(format!(
+                    "failed to spawn psql for compatible restore: {err}"
+                ));
+            }
+        };
+
+        let restore_stdout = restore_child
+            .stdout
+            .take()
+            .ok_or_else(|| "pg_restore stdout pipe unavailable".to_string())?;
+        let mut restore_stderr = restore_child
+            .stderr
+            .take()
+            .ok_or_else(|| "pg_restore stderr pipe unavailable".to_string())?;
+        let psql_stdin = psql_child
+            .stdin
+            .take()
+            .ok_or_else(|| "psql stdin pipe unavailable".to_string())?;
+        let mut psql_stdout = psql_child
+            .stdout
+            .take()
+            .ok_or_else(|| "psql stdout pipe unavailable".to_string())?;
+        let mut psql_stderr = psql_child
+            .stderr
+            .take()
+            .ok_or_else(|| "psql stderr pipe unavailable".to_string())?;
+
+        let pump_fut = super::pg_compat::stream_filtered_sql(
+            BufReader::new(restore_stdout),
+            BufWriter::new(psql_stdin),
+            server_version_num,
+        );
+        let read_restore_err = async {
+            let mut buf = Vec::new();
+            let _ = restore_stderr.read_to_end(&mut buf).await;
+            buf
+        };
+        let drain_psql_out = async {
+            let mut buf = Vec::new();
+            let _ = psql_stdout.read_to_end(&mut buf).await;
+            buf
+        };
+        let read_psql_err = async {
+            let mut buf = Vec::new();
+            let _ = psql_stderr.read_to_end(&mut buf).await;
+            buf
+        };
+
+        let (pump_res, restore_err_bytes, _psql_out_bytes, psql_err_bytes) =
+            tokio::join!(pump_fut, read_restore_err, drain_psql_out, read_psql_err);
+
+        let (restore_wait, psql_wait) = tokio::join!(restore_child.wait(), psql_child.wait());
+        let psql_status =
+            psql_wait.map_err(|err| format!("failed waiting for psql restore process: {err}"))?;
+        let restore_status =
+            restore_wait.map_err(|err| format!("failed waiting for pg_restore process: {err}"))?;
+
+        if !psql_status.success() {
+            return Err(format!(
+                "psql restore failed with status {psql_status}: {}",
+                format_stderr_snippet(&psql_err_bytes, conn)
+            ));
+        }
+        if !restore_status.success() {
+            return Err(format!(
+                "pg_restore failed with status {restore_status}: {}",
+                format_stderr_snippet(&restore_err_bytes, conn)
+            ));
+        }
+        let outcome = pump_res?;
+        if outcome.broken_pipe {
+            return Err(
+                "psql closed stdin prematurely while streaming filtered pg_restore SQL".into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -509,7 +683,28 @@ impl PgToolRunner for SystemPgTools {
         fs::write(&toc_path, filtered_toc.as_bytes())
             .map_err(|err| format!("failed to write filtered pg_restore TOC: {err}"))?;
 
+        let client_major = self.detect_pg_restore_major().await;
         let pgpass = PgPassGuard::create(scratch_dir, conn)?;
+        let pgpass_path = pgpass.as_ref().map(PgPassGuard::path);
+
+        if client_major.is_some_and(|m| m >= super::pg_compat::PG_TRANSACTION_TIMEOUT_CLIENT_MAJOR)
+        {
+            let server_version_num = self.query_server_version_num(conn, pgpass_path).await?;
+            if super::pg_compat::needs_legacy_server_sql_filter(client_major, server_version_num) {
+                let res = self
+                    .restore_via_filtered_psql(
+                        conn,
+                        dump_path,
+                        &toc_path,
+                        pgpass_path,
+                        server_version_num,
+                    )
+                    .await;
+                drop(pgpass);
+                return res;
+            }
+        }
+
         let mut use_list_arg = OsString::from("--use-list=");
         use_list_arg.push(toc_path.as_os_str());
 
@@ -525,11 +720,7 @@ impl PgToolRunner for SystemPgTools {
             .arg(use_list_arg)
             .arg(format!("--dbname={}", conn.database))
             .arg(dump_path);
-        apply_pg_env(
-            &mut restore_cmd,
-            conn,
-            pgpass.as_ref().map(PgPassGuard::path),
-        );
+        apply_pg_env(&mut restore_cmd, conn, pgpass_path);
 
         let restore_output = restore_cmd
             .output()
@@ -549,205 +740,5 @@ impl PgToolRunner for SystemPgTools {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filter_pg_restore_toc_strips_extension_and_extension_comments_only() {
-        let raw_toc = "\
-;
-; Archive created at 2026-12-22 05:00:00 UTC
-;     dbname: agistack
-;     Format: CUSTOM
-;
-; Selected TOC Entries:
-;
-2; 3079 16385 EXTENSION - pgcrypto
-3; 3079 16422 EXTENSION - vector
-4; 0 0 COMMENT - EXTENSION pgcrypto
-5; 0 0 COMMENT - EXTENSION vector
-6; 0 0 COMMENT - EXTENSION \"uuid-ossp\"
-7; 0 0 COMMENT public EXTENSION pg_trgm
-215; 1259 16500 TABLE public sessions agistack
-216; 1259 16501 TABLE public extension_configs agistack
-217; 1259 16510 SEQUENCE public audit_log_id_seq agistack
-218; 1255 16520 FUNCTION public touch_updated_at() agistack
-219; 0 0 COMMENT - TABLE public sessions agistack
-220; 0 0 COMMENT - TABLE public extension agistack
-221; 0 0 COMMENT - COLUMN public extension_configs.name agistack
-3400; 0 16500 TABLE DATA public sessions agistack
-3401; 0 16501 TABLE DATA public extension_configs agistack
-3402; 2606 16550 CONSTRAINT public sessions sessions_pkey agistack
-3403; 1259 16555 INDEX public idx_sessions_tenant agistack
-3404; 2620 16560 TRIGGER public sessions trg_touch_updated_at agistack
-";
-
-        let filtered = filter_pg_restore_toc(raw_toc);
-        let expected = "\
-;
-; Archive created at 2026-12-22 05:00:00 UTC
-;     dbname: agistack
-;     Format: CUSTOM
-;
-; Selected TOC Entries:
-;
-215; 1259 16500 TABLE public sessions agistack
-216; 1259 16501 TABLE public extension_configs agistack
-217; 1259 16510 SEQUENCE public audit_log_id_seq agistack
-218; 1255 16520 FUNCTION public touch_updated_at() agistack
-219; 0 0 COMMENT - TABLE public sessions agistack
-220; 0 0 COMMENT - TABLE public extension agistack
-221; 0 0 COMMENT - COLUMN public extension_configs.name agistack
-3400; 0 16500 TABLE DATA public sessions agistack
-3401; 0 16501 TABLE DATA public extension_configs agistack
-3402; 2606 16550 CONSTRAINT public sessions sessions_pkey agistack
-3403; 1259 16555 INDEX public idx_sessions_tenant agistack
-3404; 2620 16560 TRIGGER public sessions trg_touch_updated_at agistack
-";
-        assert_eq!(filtered, expected);
-    }
-
-    #[test]
-    fn parse_database_url_handles_schemes_encoding_ipv6_ssl_and_redacts_debug() {
-        let cfg = PgConnectionConfig::parse_database_url(
-            "postgresql://agi%40user:p%3Aa%5Cs%40w@db.prod.svc:5433/agistack_db?sslmode=verify-full&sslrootcert=/etc/ssl/ca.crt&connect_timeout=15",
-        )
-        .expect("parse postgresql url");
-        assert_eq!(cfg.host, "db.prod.svc");
-        assert_eq!(cfg.port, 5433);
-        assert_eq!(cfg.user, "agi@user");
-        assert_eq!(cfg.password.as_deref(), Some("p:a\\s@w"));
-        assert_eq!(cfg.database, "agistack_db");
-        assert_eq!(cfg.sslmode.as_deref(), Some("verify-full"));
-        assert_eq!(cfg.sslrootcert.as_deref(), Some("/etc/ssl/ca.crt"));
-        assert_eq!(cfg.connect_timeout.as_deref(), Some("15"));
-
-        let dbg = format!("{cfg:?}");
-        assert!(dbg.contains("[REDACTED]") && !dbg.contains("p:a\\s@w"));
-        assert_eq!(
-            cfg.format_pgpass_line().as_deref(),
-            Some(r"db.prod.svc:5433:agistack_db:agi@user:p\:a\\s@w")
-        );
-
-        let v6 = PgConnectionConfig::parse_database_url(
-            "postgres://postgres:sec@[::1]:5432/appdb?sslmode=require",
-        )
-        .expect("parse ipv6 url");
-        assert_eq!(v6.host, "::1");
-        assert_eq!(
-            v6.format_pgpass_line().as_deref(),
-            Some(r"\:\:1:5432:appdb:postgres:sec")
-        );
-
-        assert!(PgConnectionConfig::parse_database_url("mysql://u:p@h/db").is_err());
-        assert!(PgConnectionConfig::parse_database_url("postgres://u:p@h/").is_err());
-        let bad_err =
-            PgConnectionConfig::parse_database_url("http://u:super_secret_pw@h/db").unwrap_err();
-        assert!(!bad_err.contains("super_secret_pw"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn system_pg_tools_passes_creds_via_env_and_0600_pgpass_never_argv() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let capture_dump = tmp.path().join("dump-capture.txt");
-        let capture_restore = tmp.path().join("restore-capture.txt");
-        let fake_dump = tmp.path().join("fake-pg-dump.sh");
-        let fake_restore = tmp.path().join("fake-pg-restore.sh");
-
-        let dump_script = format!(
-            "#!/bin/sh\nset -eu\n\
-             mode=$(stat -c '%a' \"$PGPASSFILE\" 2>/dev/null || stat -f '%Lp' \"$PGPASSFILE\")\n\
-             pass_content=$(cat \"$PGPASSFILE\")\n\
-             printf 'ARGS=%s\\nHOST=%s\\nPORT=%s\\nUSER=%s\\nDB=%s\\nSSL=%s\\nDBURL=%s\\nPGPW=%s\\nMODE=%s\\nPGPASS=%s\\n' \
-               \"$*\" \"$PGHOST\" \"$PGPORT\" \"$PGUSER\" \"$PGDATABASE\" \"${{PGSSLMODE:-}}\" \"${{DATABASE_URL:-}}\" \"${{PGPASSWORD:-}}\" \"$mode\" \"$pass_content\" > \"{}\"\n\
-             for a in \"$@\"; do case \"$a\" in --file=*) printf 'PGDMP-FAKE-DATA' > \"${{a#--file=}}\" ;; esac; done\n",
-            capture_dump.display()
-        );
-        fs::write(&fake_dump, dump_script).expect("write fake pg_dump");
-        fs::set_permissions(&fake_dump, fs::Permissions::from_mode(0o700)).expect("chmod");
-
-        let restore_script = format!(
-            "#!/bin/sh\nset -eu\n\
-             if [ \"$1\" = \"--list\" ]; then\n\
-               printf '; header\\n2; 3079 16385 EXTENSION - vector\\n3; 0 0 COMMENT - EXTENSION vector\\n10; 1259 16500 TABLE public sessions agistack\\n'\n\
-               exit 0\n\
-             fi\n\
-             mode=$(stat -c '%a' \"$PGPASSFILE\" 2>/dev/null || stat -f '%Lp' \"$PGPASSFILE\")\n\
-             toc=''\n\
-             for a in \"$@\"; do case \"$a\" in --use-list=*) toc=\"${{a#--use-list=}}\" ;; esac; done\n\
-             printf 'ARGS=%s\\nMODE=%s\\nDBURL=%s\\nTOC=%s\\n' \"$*\" \"$mode\" \"${{DATABASE_URL:-}}\" \"$(cat \"$toc\")\" > \"{}\"\n",
-            capture_restore.display()
-        );
-        fs::write(&fake_restore, restore_script).expect("write fake pg_restore");
-        fs::set_permissions(&fake_restore, fs::Permissions::from_mode(0o700)).expect("chmod");
-
-        let tools = SystemPgTools {
-            pg_dump_bin: fake_dump,
-            pg_restore_bin: fake_restore,
-        };
-        let conn = PgConnectionConfig::parse_database_url(
-            "postgres://agistack:s3cr3t%3Apass@pg.internal:5432/agistack?sslmode=require",
-        )
-        .expect("parse conn");
-        let dump_path = tmp.path().join("postgres.dump");
-        let scratch = tmp.path().join("scratch");
-        fs::create_dir_all(&scratch).expect("mkdir scratch");
-
-        tools
-            .dump(&conn, &dump_path, &scratch)
-            .await
-            .expect("fake pg_dump");
-        let dump_log = fs::read_to_string(&capture_dump).expect("read dump capture");
-        for expected in [
-            "HOST=pg.internal",
-            "PORT=5432",
-            "USER=agistack",
-            "DB=agistack",
-            "SSL=require",
-            "DBURL=\n",
-            "PGPW=\n",
-            "MODE=600",
-            r"PGPASS=pg.internal:5432:agistack:agistack:s3cr3t\:pass",
-        ] {
-            assert!(
-                dump_log.contains(expected),
-                "missing '{expected}' in dump log:\n{dump_log}"
-            );
-        }
-        let dump_args = dump_log.lines().next().unwrap_or("");
-        assert!(!dump_args.contains("s3cr3t") && !dump_args.contains("postgres://"));
-        assert!(fs::read_dir(&scratch)
-            .expect("read scratch")
-            .filter_map(Result::ok)
-            .all(|e| !e.file_name().to_string_lossy().contains("pgpass")));
-
-        tools
-            .restore(&conn, &dump_path, &scratch)
-            .await
-            .expect("fake pg_restore");
-        let restore_log = fs::read_to_string(&capture_restore).expect("read restore capture");
-        for expected in [
-            "MODE=600",
-            "DBURL=\n",
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--no-privileges",
-            "--exit-on-error",
-            "--dbname=agistack",
-            "TABLE public sessions",
-        ] {
-            assert!(
-                restore_log.contains(expected),
-                "missing '{expected}' in restore log:\n{restore_log}"
-            );
-        }
-        assert!(!restore_log.contains("EXTENSION - vector"));
-        assert!(!restore_log.contains("COMMENT - EXTENSION"));
-        let restore_args = restore_log.lines().next().unwrap_or("");
-        assert!(!restore_args.contains("s3cr3t") && !restore_args.contains("postgres://"));
-    }
-}
+#[path = "pg_tools_tests.rs"]
+mod tests;

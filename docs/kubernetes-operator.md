@@ -123,7 +123,7 @@ The restore state machine enforces safety invariants:
 
 - **Mutual Exclusion**: Waits in `Pending` if an upgrade is active, and blocks new upgrades while `status.maintenanceOwner` is set.
 - **Pre-Mutation Validation**: Runs `agistack-operator restore-exec --validate-only` before scaling pods down to verify every SHA-256 checksum and confirm `vaultKeyFingerprint` matches the target cluster's `AGISTACK_VAULT_MASTER_KEY` (override only intentionally with `ignoreVaultKeyMismatch: true`).
-- **Quiesce Before Mutate**: When `suspendClusterDuringRestore: true` (default), pauses HPA and scales the Deployment to `0` until `readyReplicas == 0` before running `pg_restore` and S3 artifact restore.
+- **Quiesce Before Mutate**: When `suspendClusterDuringRestore: true` (default), pauses HPA and scales the Deployment to `0` until `readyReplicas == 0` before running `pg_restore` and S3 artifact restore. When a PostgreSQL 17+ backup runner image restores into a PostgreSQL 16 (or older) server, `restore-exec` detects the target `server_version_num` and streams TOC-filtered SQL through `psql -v ON_ERROR_STOP=1`, omitting only the unsupported top-level `SET transaction_timeout = 0;` preamble outside `COPY` blocks while preserving `\restrict` guards and fail-closed error handling.
 - **Safe S3 Merge Default**: `purgeS3PrefixBeforeRestore` defaults to `false` (upsert/merge). Setting `true` is rejected unless `spec.storage.s3.keyPrefix` is non-empty and strictly disjoint from the backup destination prefix.
 - **Cross-Cluster Disaster Recovery**: Omit `spec.backupRef` and set `spec.externalSource` (`destination` + `manifestKey`) to restore directly from S3 into a newly provisioned cluster.
 
