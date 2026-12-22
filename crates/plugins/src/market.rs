@@ -551,8 +551,8 @@ impl PluginMarketService {
                     platforms: c.platforms,
                     stars: c.stars,
                     forks: c.forks,
-                    homepage: Some("https://github.com/s1366560/agi-demos".into()),
-                    repository: Some("https://github.com/s1366560/agi-demos".into()),
+                    homepage: Some("https://github.com/s1366560/agi-stack".into()),
+                    repository: Some("https://github.com/s1366560/agi-stack".into()),
                     icon_url: None,
                     updated_at: Some(c.updated_at.clone()),
                     versions: vec![MarketVersionEntry {
@@ -711,7 +711,7 @@ pub use crate::market_parsers::{
     parse_dsh_hub_catalog, parse_dsh_v1_index, read_package_readme, score_plugin_match,
 };
 
-pub const DEFAULT_GITHUB_MARKET_INDEX_URL: &str = "https://s1366560.github.io/agi-demos/index.json";
+pub const DEFAULT_GITHUB_MARKET_INDEX_URL: &str = "https://s1366560.github.io/agi-stack/index.json";
 
 fn default_github_index() -> MarketIndexConfig {
     let pubkey = option_env!("AGISTACK_OFFICIAL_PUBLISHER_KEY")
@@ -743,6 +743,19 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<Vec<MarketIndexConfig>>(&raw) {
             parsed.retain(|idx| !local::reserved(idx));
+            // GitHub Pages does not redirect the old repository path. Only move
+            // the signed default, keeping the user's label, priority and opt-out.
+            let official = default_github_index();
+            for idx in &mut parsed {
+                if idx.id == official.id
+                    && idx.kind == official.kind
+                    && idx.url == "https://s1366560.github.io/agi-demos/index.json"
+                    && idx.public_key.is_some()
+                    && idx.public_key == official.public_key
+                {
+                    idx.url.clone_from(&official.url);
+                }
+            }
             if !parsed.iter().any(|i| i.kind == MarketIndexKind::Builtin) {
                 parsed.push(default_builtin_index());
             }
