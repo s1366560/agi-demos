@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Bot, ChevronRight, PanelLeftOpen, Plus, Search, Sparkles, Users } from 'lucide-react';
+import { ArrowLeft, Bot, PanelLeftOpen, Plus, Sparkles } from 'lucide-react';
 
 import './ui/tokens.css';
 import './ui/DynamicIsland.css';
@@ -10,11 +10,13 @@ import './TaskCenter.css';
 import './InboxView.css';
 import './DetailsDrawer.css';
 import './MemorySide.css';
+import './TeamConsole.css';
 
 import { ResizeHandle } from '@agistack/ui-primitives';
 import { FolderPicker } from './WorkspaceFolder';
 import type { BotTarget } from './botNotices';
 import { BotSettings } from './FailureNotice';
+import { CommandPalette } from './CommandPalette';
 import { Conversation } from './Conversation';
 import { DetailsDrawer, type DetailsDrawerMode } from './DetailsDrawer';
 import { BotEditor, RoomEditor, type BotSection as BotEditorSection } from './Editors';
@@ -24,10 +26,11 @@ import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
 import { MemoryModal } from './MemoryModal';
 import { Routines } from './Routines';
-import { Avatar, Modal } from './shared';
+import { executeSidebarContextAction, hasActiveModal } from './sidebarActions';
+import { TeamConsole, type TeamConsoleTab } from './TeamConsole';
 import { TeamSidebar } from './TeamSidebar';
 import {
-  SIDEBAR_RAIL_WIDTH, clampSidebarWidth, findFeaturedMainBotId,
+  SIDEBAR_RAIL_WIDTH, clampSidebarWidth,
   readStoredSidebarState, writeStoredSidebarState,
   type SidebarContextAction, type SidebarMode,
 } from './sidebarModel';
@@ -37,7 +40,7 @@ import { ActionSessions } from './ActionSessions';
 import type { ExchangeTarget } from './Exchange';
 import type { Bookmarks, Location } from './timeline';
 import { groupRequests } from './requests';
-import { draftBot, errorText, inChat, memberMentions, useBotClient } from './client';
+import { draftBot, errorText, memberMentions, useBotClient } from './client';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
@@ -45,14 +48,7 @@ import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSec
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 
-type Editor = BotDefinition | BotRoom | 'manage' | 'search';
-
-const MODAL_DIALOG_SELECTOR = '[role="dialog"],[aria-modal="true"],dialog[open]';
-
-function hasActiveModal(target: EventTarget | null): boolean {
-  if (target instanceof Element && target.closest(MODAL_DIALOG_SELECTOR)) return true;
-  return typeof document !== 'undefined' && Boolean(document.querySelector('[aria-modal="true"],dialog[open]'));
-}
+type Editor = BotDefinition | BotRoom;
 
 type WorkspaceProps = {
   pickWorkspace?: () => Promise<string | null>;
@@ -93,7 +89,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [showGoalSeq, setShowGoalSeq] = useState(0);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const [sidebar, setSidebar] = useState(() => readStoredSidebarState(window.innerWidth < 900));
-  const [query, setQuery] = useState('');
+  const [consoleTab, setConsoleTab] = useState<TeamConsoleTab | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [exchangeTarget, setExchange] = useState<ExchangeTarget>();
   const forward = useRef<ExchangeTarget | undefined>(undefined);
   const [jump, setJump] = useState<Location>();
@@ -103,6 +100,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   useEffect(() => {
     if (client.offline === 'auth' || client.offline === 'permission') {
       edit(undefined);
+      setConsoleTab(null);
+      setPaletteOpen(false);
       setSection(undefined);
       setRoutinesOpen(false);
       setMemoryOpen(false);
@@ -179,6 +178,13 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setJump({ taskId: task.parent_task_id && center ? task.root_task_id : task.task_id });
     if (narrow) setGuide(false);
   }
+  function jumpToSearchHit(conversationId: string, seq: number, messageId?: string) {
+    if (!openSource(conversationId)) return;
+    opener.current = undefined;
+    setExchange(undefined);
+    setJump({ seq, ...(messageId ? { messageId } : {}) });
+    if (narrow) setGuide(false);
+  }
   function openContextSettings(owner: BotDefinition, area: 'model' | 'permissions' = 'model') {
     setSection(area);
     edit(owner);
@@ -200,6 +206,36 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     return () => window.removeEventListener('resize', resize);
   }, []);
 
+  const shortcutStateRef = useRef({
+    hasData: false,
+    blocked: false,
+  });
+  shortcutStateRef.current = {
+    hasData: Boolean(data),
+    blocked: Boolean(editor || consoleTab || paletteOpen || memoryOpen || routinesOpen),
+  };
+
+  useEffect(() => {
+    function onGlobalKeyDown(event: KeyboardEvent) {
+      const { hasData, blocked } = shortcutStateRef.current;
+      if (
+        (event.metaKey || event.ctrlKey)
+        && !event.altKey
+        && event.key.toLowerCase() === 'k'
+        && !event.defaultPrevented
+        && !isImeComposing(event)
+        && hasData
+        && !blocked
+        && !hasActiveModal(event.target)
+      ) {
+        event.preventDefault();
+        setPaletteOpen(true);
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
   function handleSidebarWidth(nextWidth: number, nextMode: SidebarMode) {
     setSidebar(prev => {
       const storedWidth = nextMode === 'wide' ? clampSidebarWidth(nextWidth) : prev.width;
@@ -212,6 +248,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setCenter(false);
     forward.current = undefined;
     edit(undefined);
+    setConsoleTab(null);
+    setPaletteOpen(false);
     setRoutinesOpen(false);
     setMemoryOpen(false);
     setPendingSideAsk(null);
@@ -271,8 +309,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   };
   useLayoutEffect(() => notices.mount(notice => target.current(notice)), [notices]);
   useEffect(() => {
-    notices.visible(center || editor || exchangeTarget ? '' : key);
-  }, [notices, key, center, editor, exchangeTarget]);
+    notices.visible(center || editor || consoleTab || paletteOpen || exchangeTarget ? '' : key);
+  }, [notices, key, center, editor, consoleTab, paletteOpen, exchangeTarget]);
   useEffect(() => {
     if (client.offline) notices.sync(true, ['auth', 'permission'].includes(client.offline));
     else if (data) {
@@ -281,11 +319,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     }
   }, [notices, data, client.offline]);
   useEffect(() => {
-    if (editor) return;
+    if (editor || consoleTab || paletteOpen) return;
     const shown = center ? data?.tasks.find(task => task.task_id === centerDetail)
       : guide && tasks.find(task => task.task_id === detail);
     if (shown) notices.viewed(shown.conversation_id, shown.task_id);
-  }, [notices, editor, center, centerDetail, data, guide, detail, tasks]);
+  }, [notices, editor, consoleTab, paletteOpen, center, centerDetail, data, guide, detail, tasks]);
 
   function reply(task: BotTask) {
     if (center) {
@@ -342,100 +380,10 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   }
 
   async function handleContextAction(action: SidebarContextAction) {
-    if (!data) return;
-    const isRoom = action.key.startsWith('room:');
-    const id = action.key.slice(isRoom ? 5 : 4);
-    const targetBot = isRoom ? undefined : data.bots.find(b => b.id === id);
-    const targetRoom = isRoom ? data.rooms.find(r => r.id === id) : undefined;
-    if (!targetBot && !targetRoom) return;
-
-    if (action.kind === 'settings') {
-      edit(targetRoom ?? targetBot);
-      return;
-    }
-
-    try {
-      client.setError('');
-      if (action.kind === 'pin' || action.kind === 'unpin') {
-        const pinned = action.kind === 'pin';
-        const maxOrder = Math.max(
-          0,
-          ...data.bots.map(b => b.pin_order ?? 0),
-          ...data.rooms.map(r => r.pin_order ?? 0),
-        );
-        const pin_order = pinned ? maxOrder + 1 : undefined;
-        if (targetBot) await client.saveBot({ ...targetBot, pinned, pin_order });
-        else if (targetRoom) await client.saveRoom({ ...targetRoom, pinned, pin_order });
-      } else if (action.kind === 'reorder_pin') {
-        const scopeSection = (targetBot?.section_id ?? targetRoom?.section_id) || '';
-        const featuredMainId = findFeaturedMainBotId(data.bots);
-        const latestAtByKey = new Map<string, number>();
-        for (const m of data.messages) {
-          if (!inChat(m)) continue;
-          const prev = latestAtByKey.get(m.conversation_id) ?? 0;
-          if (m.created_at > prev) latestAtByKey.set(m.conversation_id, m.created_at);
-        }
-        for (const t of data.tasks) {
-          if (t.control) continue;
-          const prev = latestAtByKey.get(t.conversation_id) ?? 0;
-          if (t.updated_at > prev) latestAtByKey.set(t.conversation_id, t.updated_at);
-        }
-        const pinnedBots = data.bots.filter(
-          b => !b.archived && b.pinned && (b.section_id || '') === scopeSection && b.id !== featuredMainId,
-        );
-        const pinnedRooms = data.rooms.filter(
-          r => !r.archived && r.pinned && (r.section_id || '') === scopeSection,
-        );
-        const combined = [
-          ...pinnedBots.map(b => ({
-            key: 'bot:' + b.id,
-            order: b.pin_order ?? Number.MAX_SAFE_INTEGER,
-            latestAt: latestAtByKey.get('bot:' + b.id) ?? 0,
-            bot: b,
-            room: undefined as BotRoom | undefined,
-          })),
-          ...pinnedRooms.map(r => ({
-            key: 'room:' + r.id,
-            order: r.pin_order ?? Number.MAX_SAFE_INTEGER,
-            latestAt: latestAtByKey.get('room:' + r.id) ?? 0,
-            bot: undefined as BotDefinition | undefined,
-            room: r,
-          })),
-        ].sort((a, b) => a.order - b.order || b.latestAt - a.latestAt);
-        const fromIdx = combined.findIndex(item => item.key === action.key);
-        const toIdx = combined.findIndex(item => item.key === action.targetKey);
-        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-          const [moved] = combined.splice(fromIdx, 1);
-          combined.splice(toIdx, 0, moved);
-          for (let i = 0; i < combined.length; i += 1) {
-            const nextOrder = i + 1;
-            const entryItem = combined[i];
-            if (entryItem.order === nextOrder) continue;
-            if (entryItem.bot) await client.saveBot({ ...entryItem.bot, pin_order: nextOrder });
-            else if (entryItem.room) await client.saveRoom({ ...entryItem.room, pin_order: nextOrder });
-          }
-        }
-      } else if (action.kind === 'move_section') {
-        const section_id = action.sectionId || undefined;
-        if (targetBot) await client.saveBot({ ...targetBot, section_id });
-        else if (targetRoom) await client.saveRoom({ ...targetRoom, section_id });
-      } else if (action.kind === 'rename') {
-        const nextName = action.name.trim();
-        if (!nextName) return;
-        if (targetBot) await client.saveBot({ ...targetBot, name: nextName });
-        else if (targetRoom) await client.saveRoom({ ...targetRoom, name: nextName });
-      } else if ((action.kind === 'mute' || action.kind === 'unmute') && targetBot) {
-        await client.saveBot({ ...targetBot, muted: action.kind === 'mute' });
-      }
-    } catch (e) {
-      client.setError(errorText(e, client.getLocale()));
-    }
+    await executeSidebarContextAction({ action, data, client, onEdit: item => edit(item) });
   }
 
   const create = bt('bot.workspace.createBot');
-  const search = bt('bot.workspace.search');
-  const matches = entries.filter(({ bot: b, room: r }) => [b?.name, b?.description, b?.role, r?.name]
-    .join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase().trim()));
   const manage = bt('bot.workspace.manage');
   const details = bt('bot.workspace.showDetails');
   const side = !center && guide && !!key;
@@ -452,15 +400,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     className={'bot-app' + (side ? ' bot-guide-open' : '') + (sidebar.mode === 'collapsed' ? ' bot-sidebar-collapsed' : '')}
     data-sidebar-mode={sidebar.mode}
     onKeyDown={event => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' &&
-          !event.defaultPrevented && !isImeComposing(event) && !editor && entries.length > 0 &&
-          !hasActiveModal(event.target)) {
-        event.preventDefault();
-        setQuery('');
-        edit('search');
-        return;
-      }
-      if (center || editor || exchangeTarget || event.defaultPrevented || isImeComposing(event) ||
+      if (center || editor || consoleTab || paletteOpen || exchangeTarget || event.defaultPrevented || isImeComposing(event) ||
           (narrow && guide) || !forward.current || (event.target as HTMLElement).closest('input,textarea,[contenteditable]')) return;
       const next = (event.altKey && event.key === 'ArrowRight') || (event.metaKey && event.key === ']');
       if (!next || !tasks.some(task => task.task_id === forward.current?.taskId)) return;
@@ -478,8 +418,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       onWidthChange={handleSidebarWidth}
       onSelect={select}
       onOpenInbox={() => { setCenter(true); setCenterDetail(''); setExchange(undefined); }}
-      onOpenSearch={() => { setQuery(''); edit('search'); }}
-      onOpenConsole={() => edit('manage')}
+      onOpenSearch={() => setPaletteOpen(true)}
+      onOpenConsole={() => setConsoleTab('overview')}
       onCreateBot={createBot}
       onCreateRoom={createRoom}
       onSectionAction={handleSectionAction}
@@ -586,7 +526,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           <Inspector center sdk={sdk} conversation="" client={client} data={data} tasks={data.tasks} messages={data.messages}
             members={[]} mode={centerMode} change={next => { setCenterMode(next); setCenterDetail(''); }}
             control={control} detail={centerDetail} setDetail={setCenterDetail} reply={reply} settings={openContextSettings}
-            groups={allGroups} jumpToMessage={jumpToMessage} close={() => setCenter(false)} edit={() => edit('manage')}
+            groups={allGroups} jumpToMessage={jumpToMessage} close={() => setCenter(false)} edit={() => setConsoleTab('overview')}
             exchange={target => {
               const item = data.tasks.find(t => t.task_id === target?.taskId);
               if (item && openSource(item.conversation_id)) exchange(target);
@@ -594,7 +534,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         </section>
         : selected && !key ? <div className="bot-welcome">
           <p role="status">{bt('bot.workspace.conversationUnavailable')}</p>
-          <button className="btn sm" onClick={() => edit('manage')}>{manage}</button>
+          <button className="btn sm" onClick={() => setConsoleTab('overview')}>{manage}</button>
         </div>
         : !key ? <div className="bot-welcome">
           <div className="bot-mark"><Bot size={30} /></div>
@@ -621,7 +561,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
                 <button type="button" className="btn primary" onClick={() => createBot()}>
                   <Plus size={16} />{create}
                 </button>
-                <button type="button" className="btn ghost" onClick={() => edit('manage')}>{manage}</button>
+                <button type="button" className="btn ghost" onClick={() => setConsoleTab('overview')}>{manage}</button>
               </>
             )}
           </div>
@@ -629,7 +569,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         : <Conversation key={key} conversation={key} bot={bot} data={data} client={client}
             tasks={tasks} messages={messages} room={room} authorized={authorized} mentions={mentions}
             connections={openConnections} edit={() => edit(room ?? bot)}
-            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !memoryOpen && !(narrow && guide)}
+            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !consoleTab && !paletteOpen && !memoryOpen && !(narrow && guide)}
             exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
             bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
             workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}
@@ -708,51 +648,43 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       />
     )}
 
-    {editor && data && (editor === 'search'
-      ? <Modal title={search} close={() => edit(undefined)}>
-        <div className="bot-stack bot-manage">
-          <label className="bot-row bot-search">
-            <Search size={15} />
-            <input type="search" autoFocus placeholder={bt('bot.workspace.searchPlaceholder')}
-              value={query} onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !isImeComposing(event) && matches[0]) select(matches[0].key);
-              }} />
-          </label>
-          {!matches.length && <div className="bot-empty">{bt('bot.workspace.noMatchingConversations')}</div>}
-          {matches.map(item => <button className="bot-entry bot-row" key={item.key} onClick={() => select(item.key)}>
-            <Avatar bot={item.bot} group={!!item.room} />
-            <strong className="bot-cut">{item.bot?.name ?? item.room?.name}</strong>
-            <span className="bot-cut">{item.bot?.role || item.bot?.description}</span>
-            <ChevronRight size={14} />
-          </button>)}
-        </div>
-      </Modal>
-      : editor === 'manage'
-      ? <Modal title={manage} close={() => edit(undefined)}>
-        <div className="bot-stack bot-manage">
-          <div className="bot-row">
-            <button className="btn" onClick={() => createBot()}><Plus size={14} />{create}</button>
-            <button className="btn" onClick={() => createRoom()} disabled={!data.bots.some(b => !b.disabled && !b.archived)}>
-              <Users size={15} />{bt('bot.workspace.newGroup')}
-            </button>
-          </div>
-          {[...data.bots, ...data.rooms].map(item => <button className="bot-entry bot-row"
-            key={item.id} onClick={() => edit(item)}>
-            <Avatar bot={'role' in item ? item : undefined} group={'members' in item} />
-            <strong className="bot-cut">{item.name}</strong>
-            {'disabled' in item && !item.archived && !item.disabled && <span className="pill">
-              {item.autonomous ? bt('bot.permissions.autonomousMode') : bt('bot.workspace.customPermissions')}
-            </span>}
-            {item.archived && <span className="pill">{bt('bot.workspace.archived')}</span>}
-            {'disabled' in item && item.disabled && <span className="pill">{bt('bot.workspace.disabled')}</span>}
-            <ChevronRight size={15} />
-          </button>)}
-        </div>
-      </Modal>
-      : 'host_id' in editor
-        ? <RoomEditor initial={editor} bots={data.bots} client={client} select={select} close={() => edit(undefined)} />
-        : <BotEditor initial={editor} bots={data.bots} client={client} key={editor.id}
+    {consoleTab && data && (
+      <TeamConsole
+        open
+        sdk={sdk}
+        data={data}
+        client={client}
+        initialTab={consoleTab}
+        onSelectConversation={select}
+        onEditBot={item => { setConsoleTab(null); edit(item); }}
+        onEditRoom={item => { setConsoleTab(null); edit(item); }}
+        onCreateBot={sectionId => { setConsoleTab(null); createBot(sectionId); }}
+        onCreateRoom={sectionId => { setConsoleTab(null); createRoom(sectionId); }}
+        onOpenRoutines={conversationKey => {
+          if (openSource(conversationKey)) {
+            setConsoleTab(null);
+            setRoutinesOpen(true);
+          }
+        }}
+        onClose={() => setConsoleTab(null)}
+      />
+    )}
+
+    {data && (
+      <CommandPalette
+        open={paletteOpen}
+        data={data}
+        client={client}
+        onSelectConversation={select}
+        onOpenConsole={tab => setConsoleTab(tab ?? 'overview')}
+        onJumpMessage={jumpToSearchHit}
+        onClose={() => setPaletteOpen(false)}
+      />
+    )}
+
+    {editor && data && ('host_id' in editor
+      ? <RoomEditor initial={editor} bots={data.bots} client={client} select={select} close={() => edit(undefined)} />
+      : <BotEditor initial={editor} bots={data.bots} client={client} key={editor.id}
           initialSection={section}
           select={next => {
             if ((section !== 'model' && section !== 'permissions') || next !== 'bot:' + editor.id) return select(next);
