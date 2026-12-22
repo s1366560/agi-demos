@@ -100,6 +100,29 @@ class PreferenceSession {
     if (!this.active && this.granted.size) void this.sync(true);
   };
 
+  // A revoke and re-grant can collapse into a single assembly update. Only
+  // trust a read started after the denial. Drop any old personal default
+  // until the fresh preferences arrive, without replaying the rejected PUT.
+  beginGrantCheck = () => {
+    const denied = this.denied;
+    return (assembly: UiAssemblyDto) => {
+      if (!denied.size || denied !== this.denied || this.active) return;
+      const restored = [...denied].filter(id => {
+        const policy = assembly.notification_policies?.[id];
+        return this.granted.has(id) && policy?.granted && policy.types.includes('notice');
+      });
+      if (!restored.length) return;
+      const rows = new Map(this.snapshot.rows);
+      this.denied = new Set(denied);
+      for (const id of restored) {
+        this.denied.delete(id);
+        rows.delete(id);
+      }
+      this.publish(rows, false, this.denied.size ? 'denied' : undefined);
+      this.retry();
+    };
+  };
+
   private async request(owner: AbortController, change?: UpdateNotificationPreferenceRequest) {
     const snapshot = await requestJson<NotificationPreferencesDto>(endpoint, {
       method: change ? 'PUT' : 'GET',
@@ -206,7 +229,7 @@ export function useNotificationPreferences(
     return {
       plugins: active, desktop, ready: !!state.rows && [...authorized].every(id => state.rows?.has(id)),
       saving: state.saving, issue: state.issue, pending: state.pending,
-      setEnabled: session.setEnabled, retry: session.retry, decision,
+      setEnabled: session.setEnabled, retry: session.retry, beginGrantCheck: session.beginGrantCheck, decision,
       enabled: (id: string) => decision(id) === true,
     };
   }, [plugins, desktop, session, state]);

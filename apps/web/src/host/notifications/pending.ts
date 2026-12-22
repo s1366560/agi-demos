@@ -18,6 +18,12 @@ type Port = {
 };
 const ports = new WeakMap<NotificationStore,Map<string,Port>>();
 const views = new WeakMap<NonNullable<Client['onPendingNotice']>,(id:string)=>Client>();
+const retryDelays = [2_000, 5_000, 15_000, 30_000];
+
+/** Reconcile only currently authorized sources. A renderer is not required. */
+export function refreshPendingNotifications(store: NotificationStore) {
+  ports.get(store)?.forEach(port => port.source?.refresh());
+}
 
 /** The host supplies the view id. A guest never chooses the recipient of
  * a pending action or receives another view's callback, even in the same SDK. */
@@ -91,6 +97,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
   const idFor = (id:string) => 'p:'+id;
   let request: AbortController | undefined;
   let timer: number | undefined;
+  let retryTimer: number | undefined;
 
   function render() {
     for (const row of rows.values()) {
@@ -123,14 +130,15 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
       action:{label:t('notice.pendingRefresh'),run:scan} });
   }
 
-  async function scan() {
+  async function scan(attempt = 0) {
     if (lifetime.signal.aborted) return;
     window.clearTimeout(timer);
+    window.clearTimeout(retryTimer);
     timer = undefined;
     request?.abort();
     const {signal} = request = new AbortController();
+    const timeout = AbortSignal.timeout(60000);
     try {
-      const timeout = AbortSignal.timeout(60000);
       const {result,complete} = await readPending(plugin,generation,policy,AbortSignal.any([signal,timeout]));
       if (signal.aborted) return;
       // Only an authoritative complete snapshot may remove a missing record.
@@ -151,11 +159,18 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
       if (!complete) failed();
     } catch (err) {
       if (signal.aborted) return;
-      if (status(err) === 401 || status(err) === 403) {
+      const code = status(err);
+      if (code === 401 || code === 403) {
         rows.clear();
         channel.abort();
         channel = new AbortController();
         publisher = store.connect(plugin,channel.signal);
+      } else if (timeout.aborted || err instanceof TypeError || code === 408 || code === 429 ||
+          (typeof code === 'number' && code >= 500 && code < 600)) {
+        // Only rediscover records via GET. Never retry a stale cursor,
+        // a malformed result or a plugin action on this timer.
+        const delay = retryDelays[attempt];
+        if (delay !== undefined) retryTimer = window.setTimeout(() => void scan(attempt + 1),delay);
       }
       failed();
     }
@@ -163,6 +178,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
 
   function refresh() {
     request?.abort();
+    window.clearTimeout(retryTimer);
     if (timer === undefined) timer = window.setTimeout(()=>void scan(),100);
   }
   function online() { if (document.visibilityState !== 'hidden') refresh(); }
@@ -173,6 +189,7 @@ function mount(store: NotificationStore, plugin: string, generation: string, pol
   return () => {
     lifetime.abort();
     window.clearTimeout(timer);
+    window.clearTimeout(retryTimer);
     request?.abort();
     window.removeEventListener('online',online);
     document.removeEventListener('visibilitychange',online);
@@ -204,7 +221,8 @@ export function usePendingNotifications(assembly: UiAssemblyDto, principal: Prin
           !policy.reasons.length || !principalPermission(principal,id+':read')) continue;
       const views = assembly.sandbox_plugins?.includes(id)
         ? assembly.views.filter(view => view.plugin_id === id).map(view => view.full_view_id) : [];
-      const key = JSON.stringify([id,version,policy,manage,views]);
+      // Ordinary notification consent is independent of this read authority.
+      const key = JSON.stringify([id,version,policy.pending_source,policy.reasons,manage,views]);
       plans.set(key,()=>mount(store,id,version,policy,manage,navigate,locale,views));
     }
     // Keep known items and in-flight pagination when an unrelated plugin changes.

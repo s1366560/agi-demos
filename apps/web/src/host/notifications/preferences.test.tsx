@@ -168,6 +168,31 @@ describe('Personal notification preferences', () => {
     expect(result.current.enabled(plugin)).toBe(false);
   });
 
+  it('recovers a coalesced re-grant only after a new host check and a fresh preference read', async () => {
+    let finish!: (response: Response) => void;
+    const fetcher = setup().mockResolvedValueOnce(reply(snapshot()))
+      .mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(reply(snapshot()))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => usePrefs());
+    await waitFor(() => expect(result.current.enabled(plugin)).toBe(true));
+    const oldCheck = result.current.beginGrantCheck();
+    act(() => result.current.setEnabled(plugin, false));
+    await waitFor(() => expect(result.current.issue).toBe('denied'));
+    act(() => oldCheck(assembly()));
+    act(() => result.current.beginGrantCheck()(assembly(false)));
+    expect(result.current.plugins[0].granted).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    act(() => result.current.beginGrantCheck()(assembly()));
+    expect(result.current.enabled(plugin)).toBe(false);
+    await act(async () => finish(reply(snapshot(false))));
+    expect(result.current.plugins[0].granted).toBe(true);
+    expect(result.current.enabled(plugin)).toBe(false);
+    expect(result.current.issue).toBeUndefined();
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
+  });
+
   it('reconciles a lost save receipt before another plugin is muted', async () => {
     const second = 'agistack.plan-todo';
     const snapshot2 = { ...snapshot(false), preferences: [

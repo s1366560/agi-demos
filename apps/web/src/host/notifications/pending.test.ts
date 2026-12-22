@@ -5,7 +5,7 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import * as http from '@/services/httpBase';
 import { NotificationStore, isLocal } from './store';
-import { pendingClient, usePendingNotifications } from './pending';
+import { pendingClient, refreshPendingNotifications, usePendingNotifications } from './pending';
 
 const policy = {
   granted: false, types: ['action_required'], reasons: ['check'],
@@ -34,9 +34,96 @@ function setup(projection = assembly, principal = user) {
     {initialProps: {a: projection, p: principal}});
   return { store, navigate, fetch, lifecycle, sdk, mount };
 }
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('host pending notification source', () => {
+  it('keeps pending records and an in-flight scan when only ordinary notifications change', async () => {
+    const { store, fetch, mount } = setup();
+    fetch.mockResolvedValueOnce({items:rows})
+      .mockImplementationOnce(async () => new Promise(() => {}));
+    const view = mount();
+    await waitFor(() => expect(store.read().current).toHaveLength(3));
+    const current = store.read();
+    const toggle = (granted: boolean) => view.rerender({
+      a:{...assembly,notification_policies:{demo:{...policy,granted}}},p:user,
+    });
+    toggle(true);
+    expect(store.read()).toBe(current);
+    expect(fetch).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const signal = fetch.mock.calls[1][2]?.signal;
+    toggle(false);
+    expect(signal?.aborted).toBe(false);
+    expect(store.read()).toBe(current);
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('recovers a startup read without a renderer and stops retrying after success', async () => {
+    vi.useFakeTimers();
+    const { store, fetch, mount, navigate } = setup();
+    fetch.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce({status:503})
+      .mockResolvedValueOnce({items:rows});
+    mount();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.read().current.map(item => item.kind)).toEqual(rows.map(() => 'action_required'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls.every(([, , options]) => options?.method === 'GET')).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('coalesces reconnects with manual refresh, replacing a retry only for a mounted source', async () => {
+    vi.useFakeTimers();
+    const { store, fetch, mount, sdk } = setup();
+    const open = vi.fn();
+    sdk.onPendingNotice!(open);
+    refreshPendingNotifications(store);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRejectedValueOnce({status:503}).mockResolvedValueOnce({items:rows});
+    const view = mount();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledOnce();
+    refreshPendingNotifications(store);
+    sdk.refreshPendingNotices!();
+    refreshPendingNotifications(store);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(store.read().current).toHaveLength(3);
+    expect(open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    view.unmount();
+    refreshPendingNotifications(store);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds transient retries, skips permission failures and cancels scheduled reads on cleanup', async () => {
+    vi.useFakeTimers();
+    const { fetch, mount } = setup();
+    fetch.mockRejectedValue({status:503});
+    const first = mount();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    first.unmount();
+    fetch.mockRejectedValueOnce({status:403});
+    const second = mount();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    second.unmount();
+    const third = mount();
+    await vi.advanceTimersByTimeAsync(1);
+    third.unmount();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledTimes(7);
+  });
+
   it('mirrors runtime read grants and drops a local source when the same principal signs in without grants',async()=>{
     const {fetch,mount,store} = setup(assembly,{...user,permissions:['demo:*']});
     fetch.mockResolvedValue({items:[rows[0]]});

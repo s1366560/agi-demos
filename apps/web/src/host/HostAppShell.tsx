@@ -29,12 +29,7 @@ import { useHostPluginSdk } from './useHostPluginSdk';
 import { usePaletteActions } from './usePaletteActions';
 import { useViewCommands } from './useViewCommands';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  Command,
-  PanelLeft,
-  PanelRight,
-  PanelBottom,
-} from 'lucide-react';
+import { Command, PanelLeft, PanelRight, PanelBottom } from 'lucide-react';
 
 import { CommandPalette } from '@/components/CommandPalette';
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
@@ -209,18 +204,21 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
 
   const [stale, setStale] = useState(false);
   const generation = useRef(0);
+  const { beginGrantCheck } = preferences;
   const refreshAssembly = useCallback(async (): Promise<void> => {
     const version = ++generation.current;
+    const reconcileGrants = beginGrantCheck();
     try {
       const next = await hostApiClient.getUiAssembly();
       if (version !== generation.current) return;
+      reconcileGrants(next);
       releaseDisabledLayouts(assemblyRef.current, next.active_plugins);
       applyAssembly(next);
       setStale(false);
     } catch {
       if (version === generation.current) setStale(true);
     }
-  }, [applyAssembly]);
+  }, [applyAssembly, beginGrantCheck]);
 
   const paused = useIdentityPause(refreshAssembly);
   useLayoutEffect(() => {
@@ -242,7 +240,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const canInspectHostEvents = assembly.host_access?.can_inspect_events ?? principal?.permissions.some(
     permission => permission === '*' || permission === 'host:events:inspect',
   ) ?? false;
-  useAssemblyRecovery(canInspectHostEvents, refreshAssembly);
+  useAssemblyRecovery(canInspectHostEvents, refreshAssembly, notices);
   const statusEvents = useWorkspaceStatusEvents(health?.profile ?? 'local', canInspectHostEvents ? notices : undefined, setActiveViewId);
   const handleStatusFrame = statusEvents.handleStatusFrame;
   const handleClientSlotsFrame = useClientSlotsBridge(canInspectHostEvents, activeScopeKey, slotRegistry, true);
