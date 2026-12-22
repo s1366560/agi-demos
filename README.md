@@ -63,6 +63,21 @@ make dev-web
 make dev-desktop
 ```
 
+`make dev` reads Cloud storage, authentication and model settings from the
+checkout's optional `.env`. Exported variables take precedence. With no
+PostgreSQL or S3 settings, it uses loopback SQLite in `.agistack-data`.
+For an isolated SQLite run, use
+`make dev DEV_HOST_ARGS="--data-dir .agistack-data/dev"` and unset exported
+PostgreSQL and S3 settings. Explicit cloud storage errors stop startup.
+
+On loopback, a missing or sample `SECRET_KEY` generates a temporary signing
+key at each start. Sign in again after restarting, or configure a private
+random `SECRET_KEY` with at least 32 non-whitespace characters. For an empty
+identity store, set `AGISTACK_BOOTSTRAP_ADMIN_EMAIL` and
+`AGISTACK_BOOTSTRAP_ADMIN_PASSWORD` before starting. Existing accounts are
+preserved. Stop the running host with Ctrl+C before starting another on port
+8000.
+
 ### Browser Bridge and LSP in desktop development
 
 Install and enable MCP, Browser Bridge and LSP in the desktop plugin manager.

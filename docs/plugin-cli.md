@@ -72,7 +72,7 @@ make dev-desktop LOCAL_MARKET=1
 
 `PLUGIN` 也接受仓库外的源码目录，例如 `make plugin-local PLUGIN="$HOME/agistack-examples/acme.hello"`。要打包 `plugins/` 下所有带清单的项目，运行 `make plugin-local PLUGIN=all`。这些命令调用 `plugin publish` 进行严格构建、签名并原子替换同名制品。只对可信源码使用此命令，Rust 构建脚本会在开发机执行。
 
-Web 开发使用 `make dev LOCAL_MARKET=1`，另开终端运行 `make dev-web`。此模式使用回环地址和 SQLite，需移除 PostgreSQL、S3 的连接配置。Cloud 的身份验证要求保持不变，首次使用请按[本地管理员配置](model-network.md)设置强随机 `SECRET_KEY` 和管理员账户。
+Web 开发使用 `make dev LOCAL_MARKET=1`，另开终端运行 `make dev-web`。此模式使用回环地址和独立 SQLite 数据目录，忽略项目 `.env` 中的存储配置。启动前仍需取消终端导出的 PostgreSQL 和 S3 连接变量。Cloud 保持登录验证，首次使用请按[本地管理员配置](model-network.md)初始化账户。
 
 两种启动命令都会按对应 Profile 的 `default_plugins` 补齐缺少的签名包，供宿主首次安装。首次运行任一开发命令会在 `$HOME/.agistack/dev/<工作树路径摘要>/` 创建私有目录，终端会打印制品目录。
 
