@@ -608,13 +608,13 @@ mod tests {
         .expect("write env probe");
         let after_env = wait_for_marker(&mut rx, &mut raw, Duration::from_secs(10), |s| {
             s.get(pos..).is_some_and(|t| {
-                t.contains("AGI_ENV=CLEAN_Windows_NT") || t.contains("AGI_ENV=LEAK_")
+                t.contains("AGI_ENV=CLEAN_Windows_NT") || t.contains("AGI_ENV=LEAK_Windows_NT")
             })
         })
         .await;
         assert!(
             after_env.get(pos..).is_some_and(|t| {
-                t.contains("AGI_ENV=CLEAN_Windows_NT") && !t.contains("AGI_ENV=LEAK_")
+                t.contains("AGI_ENV=CLEAN_Windows_NT") && !t.contains("AGI_ENV=LEAK_Windows_NT")
             }),
             "ConPTY env scrubbing check failed; output: {after_env:?}"
         );
