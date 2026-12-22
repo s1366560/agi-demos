@@ -5,6 +5,7 @@ import type { Chat,AgentState } from '@/host/frame/agentSurface';
 import type { Anchor,Placement } from '@/host/frame/agentAnchors';
 import { box as rectangle,clip,intersect,valid } from '@/host/frame/layoutGeometry';
 import { agentRecovery } from '@/host/frame/agentRecovery';
+import { TurnTails, useTurnTails } from '@/host/frame/agentTurnTails';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { usePackageBindings } from './composition';
 import { ModelSelector } from './AgentProvider';
@@ -81,6 +82,9 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
   const Selector=commands?.WorkspaceSelector;
   const workspaceInfo=selection && 'workspaceInfo' in selection?selection.workspaceInfo:undefined;
   const timeline=useSyncExternalStore(chat.subscribe,chat.timeline);
+  const tails=useTurnTails(active?session:null);
+  const connectedTails=useRef(tails);
+  connectedTails.current=tails;
   const header=useRef<HTMLDivElement>(null);
   const [headerWidth,measure]=useState(88);
   useLayoutEffect(()=>{
@@ -92,11 +96,11 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
   },[active]);
   const state=useMemo<AgentState>(()=>({
     session,headerWidth,active,covered,sidebar:host.sidebarOpen,rightbar:host.rightbarOpen,canBottom:!!host.onToggleBottom,canRight:!!host.onToggleRightbar,
-    workspaceInfo,workspaceRevision:selection?.workspaceRevision,skillsRevision,timeline,
+    workspaceInfo,workspaceRevision:selection?.workspaceRevision,skillsRevision,timeline,turnTail:tails?.ticket,
     plan:!!extensions?.applyDraftMode,mode:extensions?.mode??'unknown',todoCount:extensions?.todoCount??0,
     pendingApproval:!!extensions?.pendingApproval,
   }),[session,headerWidth,active,covered,host.sidebarOpen,host.rightbarOpen,host.onToggleBottom,host.onToggleRightbar,workspaceInfo,
-    selection?.workspaceRevision,skillsRevision,timeline,extensions]);
+    selection?.workspaceRevision,skillsRevision,timeline,extensions,tails]);
   useLayoutEffect(()=>runtime?.onMenuCommand?.(command=>chat.send('command',command)),[chat,runtime]);
   useLayoutEffect(()=>runtime?.onReconnect?.(()=>chat.send('reconnect')),[chat,runtime]);
   useLayoutEffect(()=>extensions?.onResume(id=>chat.send('resume',id)),[chat,extensions?.onResume]);
@@ -125,7 +129,7 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
       position:'relative',overflow:'clip',isolation:'isolate'}}>
       <chat.Frame sdk={sdk} channel={{kind:'agent',state,connect(post,signal) {
         chat.connect(post,signal);
-        signal.addEventListener('abort',()=>{place({});runtime?.setRuntimeError(null);runtime?.setActiveScopeKey(null);},{once:true});
+        signal.addEventListener('abort',()=>{place({});connectedTails.current?.clear();runtime?.setRuntimeError(null);runtime?.setActiveScopeKey(null);},{once:true});
       },request(method,args,gesture) {
         const [a,b,c]=args;
         switch (method) {
@@ -136,6 +140,9 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
           case 'error':return runtime?.setRuntimeError(a===true?'agent':null);
           case 'navigate':if(a===sdk.pluginId+':chat') return runtime?.navigate(a);break;
           case 'recovery':return agentRecovery(sdk,args);
+          case 'tail':
+            if (tails && chat.activeSession.getSnapshot().sessionId===tails.session) tails.place(a,b,c);
+            return;
           case 'place': {
             const key=anchors.find(key=>key===a);
             if(!key) break;
@@ -171,6 +178,7 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
         }
         throw Error('Invalid chat action');
       }}}/>
+      {tails && <TurnTails source={tails}/>}
       {active && <div ref={header} data-chat-slot="header" style={{position:'absolute',zIndex:1,right:16,top:0,
         display:'flex',alignItems:'center',gap:4,height:48,maxWidth:'50%'}}>
         <SlotHost name="header.actions" props={{}}/>{host.notificationButton}

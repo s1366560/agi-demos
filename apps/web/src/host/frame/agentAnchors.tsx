@@ -4,6 +4,7 @@ import type { GuestEnvironment } from './channel';
 import type { SelectorProps } from './workspaceChannel';
 import { box as rectangle, type Box } from './layoutGeometry';
 import { composerHeight } from './composerPopup';
+import { turnTailAnchor } from './agentTurnTailAnchor';
 
 export type Anchor = 'model'|'mode'|'todos'|'review'|'workspace'|'storage'|'toolbar'|'conversation';
 export type Placement = {
@@ -112,6 +113,7 @@ export function agentAnchors(env:GuestEnvironment) {
     return <AnchorBox name="mode" draftMode={props.draftMode}/>;
   }
   return {
+    TurnTail:turnTailAnchor(env.send,observe),
     Conversation:({isStreaming}:{isStreaming:boolean})=><AnchorBox name="conversation" isStreaming={isStreaming}/>,
     WorkspaceSelector,ModeToggle,TodoDock:()=> <AnchorBox name="todos"/>,
     PlanReviewCard:()=> <AnchorBox name="review"/>,ModelSelector:()=> <AnchorBox name="model"/>,

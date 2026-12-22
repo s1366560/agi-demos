@@ -486,4 +486,45 @@ test('Chrome handles session proposals and plugin recommendations in the host co
   await card.waitFor({ state: 'detached' });
   assert.equal((await installed()).enabled, true);
   await content.waitFor();
+
+  // A new revision changes the slot of the existing session plugin. The
+  // current revision stays mounted until the host accepts this proposal.
+  const tails = page.locator('[data-chat-slot="turnTail"]');
+  await invoke('move-panel', 'session_plugin', {
+    action: 'propose', plugin_id: 'session.example', rev: 'v3', title: 'Move panel to conversation',
+    ui_slot: {
+      slot: 'conversation.chat.turnTail', entry_id: 'tail',
+      html: '<details><summary>Show chart</summary><p>Panel v3</p></details>',
+    },
+  });
+  await slot.getByText('Move panel to conversation', { exact: true }).waitFor();
+  await content.waitFor();
+  assert.equal(await tails.getByTestId('session-plugin-iframe').count(), 0);
+  const move = await click('session-plugin-approve-btn', '/api/v1/ui/session-plugins/' + B + '/approve');
+  assert.equal((await move.json()).rev, 'v3');
+  await panel.waitFor({ state: 'detached' });
+  const previous = chat(page).locator('[data-turn-anchor]').filter({ hasText: 'Proposed approve' });
+  const turn = await previous.getAttribute('data-turn-anchor');
+  const anchor = chat(page).getByTestId('timeline-turn-' + turn).locator('[data-host-slot="turnTail"]');
+  await anchor.scrollIntoViewIfNeeded();
+  const tail = page.locator('[data-chat-slot="turnTail"][data-turn="' + turn + '"]').getByTestId('session-plugin-iframe');
+  const chart = tail.contentFrame().getByText('Show chart', { exact: true });
+  await chart.waitFor();
+  assert.equal(await tail.getAttribute('title'), 'session.example@v3');
+  assert.equal(await tail.getAttribute('sandbox'), 'allow-scripts');
+  await assertGuestBoundary(chart);
+  const [reserved, rendered] = await Promise.all([anchor.boundingBox(), tail.boundingBox()]);
+  assert.ok(reserved && rendered);
+  for (const field of ['x', 'y', 'width', 'height']) {
+    assert.ok(Math.abs(reserved[field] - rendered[field]) <= 1, 'the plugin frame matches the turn anchor ' + field);
+  }
+  await chart.click();
+  await tail.contentFrame().getByText('Panel v3', { exact: true }).waitFor();
+  await select(page, C);
+  await tails.first().waitFor({ state: 'detached' });
+  await select(page, B);
+  await anchor.scrollIntoViewIfNeeded();
+  await chart.waitFor();
+  await host.json('POST', '/api/v1/ui/session-plugins/' + B + '/dispose');
+  await tails.first().waitFor({ state: 'detached' });
 });

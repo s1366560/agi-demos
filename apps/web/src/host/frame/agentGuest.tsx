@@ -198,6 +198,11 @@ export function agentGuest(env:GuestEnvironment, transport?:ReturnType<typeof gu
   const Outlet:NonNullable<GuestExtension['Outlet']>=({name,props,children,fallback})=>{
     if (name==='composer.toolbar') return anchors.toolbar;
     const content=children??fallback??null;
+    if (name==='conversation.chat.turnTail') {
+      const {session,turnTail}=state();
+      return turnTail && session===currentSession() ?
+        <anchors.TurnTail ticket={turnTail} value={props}/> : content;
+    }
     if (name==='conversation.composer') {
       const streaming=!!props && typeof props==='object' && 'isStreaming' in props && props.isStreaming===true;
       return <><anchors.Conversation isStreaming={streaming}/>{content}</>;

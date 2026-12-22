@@ -12,6 +12,7 @@ export type Timeline = ReturnType<Agent['useTimelinePreferences']['getState']>;
 export type AgentState = Pick<AgentPorts,'workspaceRevision'|'skillsRevision'|'mode'|'todoCount'|'pendingApproval'> & {
   workspaceInfo?:WorkspaceInfoDto|null;
   session:string|null;headerWidth:number;
+  turnTail?:string;
   plan:boolean; active:boolean; covered:boolean; timeline:Timeline;
   sidebar:boolean; rightbar:boolean; canRight:boolean; canBottom:boolean;
 };
