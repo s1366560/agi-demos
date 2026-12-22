@@ -60,11 +60,15 @@ impl Drop for Listener<'_> {
     }
 }
 
+pub(super) const EVENT_PAGE_MAX_WAIT_MS: u64 = 5_000;
+pub(super) const STREAM_EVENT_PAGE_MAX_WAIT_MS: u64 = 15_000;
+
 impl Runtime {
     /// The caller opts into compact idle snapshots and an explicit page tail.
     /// A timeout also rereads storage: other Hosts do not share our notifier.
     pub async fn event_page(&self, key: &Owner, after: i64, wait_ms: u64) -> Result<BotSnapshot> {
-        self.event_page_bounded(key, after, wait_ms, 5000).await
+        self.event_page_bounded(key, after, wait_ms, EVENT_PAGE_MAX_WAIT_MS)
+            .await
     }
 
     /// Long-lived SSE stream page using a 15-second keepalive cadence.
@@ -74,10 +78,11 @@ impl Runtime {
         after: i64,
         wait_ms: u64,
     ) -> Result<BotSnapshot> {
-        self.event_page_bounded(key, after, wait_ms, 15_000).await
+        self.event_page_bounded(key, after, wait_ms, STREAM_EVENT_PAGE_MAX_WAIT_MS)
+            .await
     }
 
-    async fn event_page_bounded(
+    pub(super) async fn event_page_bounded(
         &self,
         key: &Owner,
         after: i64,
