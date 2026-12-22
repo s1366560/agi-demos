@@ -515,11 +515,30 @@ fn cluster_spec_validates_cron_schedule_and_invariants() {
     });
     assert!(bad_pdb.validate().is_err());
 
-    // preDrainSeconds must be strictly less than terminationGracePeriodSeconds:
-    let mut bad_drain = spec.clone();
-    bad_drain.pod.pre_drain_seconds = 45;
-    bad_drain.pod.termination_grace_period_seconds = 45;
-    assert!(bad_drain.validate().is_err());
+    // preDrainSeconds * 2 must be strictly less than terminationGracePeriodSeconds
+    // (accounting for both preStop sleep and host pre-drain sleep phases):
+    for (grace, pre_drain) in [(45, 45), (30, 15), (30, 20)] {
+        let mut bad_drain = spec.clone();
+        bad_drain.pod.termination_grace_period_seconds = grace;
+        bad_drain.pod.pre_drain_seconds = pre_drain;
+        let err = bad_drain.validate().expect_err(&format!(
+            "grace={grace}, preDrain={pre_drain} must be rejected"
+        ));
+        assert!(
+            err.contains("preStop") || err.contains("pre-drain"),
+            "error should explain preStop/pre-drain phases, got: {err}"
+        );
+    }
+    for (grace, pre_drain) in [(45, 5), (30, 2), (30, 14), (1, 0)] {
+        let mut ok_drain = spec.clone();
+        ok_drain.pod.termination_grace_period_seconds = grace;
+        ok_drain.pod.pre_drain_seconds = pre_drain;
+        assert!(
+            ok_drain.validate().is_ok(),
+            "grace={grace}, preDrain={pre_drain} should pass validation: {:?}",
+            ok_drain.validate()
+        );
+    }
 
     // plugins seedImage and seedVolumeClaimName are mutually exclusive:
     let mut bad_seed = spec;

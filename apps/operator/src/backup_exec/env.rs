@@ -26,6 +26,9 @@ use super::s3_sync::{
 };
 
 const DEFAULT_S3_REGION: &str = "us-east-1";
+pub const ENV_S3_OPERATION_TIMEOUT_MS: &str = "AGISTACK_S3_OPERATION_TIMEOUT_MS";
+pub const DEFAULT_BACKUP_S3_OPERATION_TIMEOUT_MS: u64 = 300_000;
+const MIN_BACKUP_S3_OPERATION_TIMEOUT_MS: u64 = 1_000;
 
 struct S3EnvKeys<'a> {
     bucket: &'a str,
@@ -94,6 +97,23 @@ fn parse_bool_env<F: Fn(&str) -> Option<String>>(
     }
 }
 
+fn parse_operation_timeout_ms<F: Fn(&str) -> Option<String>>(lookup: &F) -> Result<u64, String> {
+    let Some(raw) = optional_non_empty(lookup, ENV_S3_OPERATION_TIMEOUT_MS) else {
+        return Ok(DEFAULT_BACKUP_S3_OPERATION_TIMEOUT_MS);
+    };
+    let parsed = raw.parse::<u64>().map_err(|_| {
+        format!(
+            "invalid positive integer '{raw}' for environment variable {ENV_S3_OPERATION_TIMEOUT_MS} (expected >= {MIN_BACKUP_S3_OPERATION_TIMEOUT_MS})"
+        )
+    })?;
+    if parsed < MIN_BACKUP_S3_OPERATION_TIMEOUT_MS {
+        return Err(format!(
+            "environment variable {ENV_S3_OPERATION_TIMEOUT_MS} must be >= {MIN_BACKUP_S3_OPERATION_TIMEOUT_MS} ms (got {parsed})"
+        ));
+    }
+    Ok(parsed)
+}
+
 fn parse_s3_config<F: Fn(&str) -> Option<String>>(
     lookup: &F,
     keys: &S3EnvKeys<'_>,
@@ -108,6 +128,7 @@ fn parse_s3_config<F: Fn(&str) -> Option<String>>(
     let force_path_style = parse_bool_env(lookup, keys.force_path_style, endpoint.is_some())?;
     let ensure_bucket = parse_bool_env(lookup, keys.ensure_bucket, false)?;
     let session_token = optional_non_empty(lookup, keys.session_token);
+    let operation_timeout_ms = parse_operation_timeout_ms(lookup)?;
 
     let mut cfg = S3Config::new(bucket, region, access_key, secret_key);
     cfg.endpoint = endpoint;
@@ -115,6 +136,7 @@ fn parse_s3_config<F: Fn(&str) -> Option<String>>(
     cfg.force_path_style = force_path_style;
     cfg.ensure_bucket = ensure_bucket;
     cfg.session_token = session_token;
+    cfg.operation_timeout_ms = operation_timeout_ms;
     cfg.validate()
         .map_err(|err| format!("invalid S3 configuration ({}): {err}", keys.bucket))?;
     Ok(cfg)

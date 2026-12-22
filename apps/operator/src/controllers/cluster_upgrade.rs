@@ -6,7 +6,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 use crate::builders::{
     build_deployment, build_migration_job, cluster_resource_name, common_labels,
-    controller_owner_refs, DeploymentBuildOpts, COMPONENT_BACKUP,
+    controller_owner_refs, sanitize_k8s_label_value, DeploymentBuildOpts, COMPONENT_BACKUP,
 };
 use crate::crd::{
     upsert_condition, AgiStackBackup, AgiStackBackupSpec, AgiStackCluster, AgiStackClusterStatus,
@@ -140,7 +140,10 @@ pub(crate) async fn reconcile_pre_upgrade_backup(
         BACKUP_TRIGGER_LABEL.to_string(),
         BACKUP_TRIGGER_PRE_UPGRADE.to_string(),
     );
-    labels.insert(CLUSTER_REF_LABEL.to_string(), ctx.name.clone());
+    labels.insert(
+        CLUSTER_REF_LABEL.to_string(),
+        sanitize_k8s_label_value(&ctx.name),
+    );
 
     let backup_cr = AgiStackBackup {
         metadata: ObjectMeta {

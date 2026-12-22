@@ -338,33 +338,6 @@ impl PgIdentityStore {
         Ok(rows.iter().map(map_api_key).collect())
     }
 
-    /// Legacy compatibility wrapper delegating to [`Self::mint_api_key`] with default role `"member"`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_api_key(
-        &self,
-        id: &str,
-        tenant_id: &str,
-        user_id: &str,
-        name: &str,
-        key_prefix: &str,
-        key_hash: &str,
-        scopes: &[String],
-        expires_at_ms: Option<i64>,
-    ) -> CoreResult<PgApiKeyRow> {
-        self.mint_api_key(PgNewApiKey {
-            id,
-            tenant_id,
-            user_id,
-            label: name,
-            key_prefix,
-            key_hash,
-            role: "member",
-            scopes,
-            expires_at_ms,
-        })
-        .await
-    }
-
     /// Legacy compatibility wrapper verifying an `api_key` hash.
     pub async fn verify_api_key_hash(&self, key_hash: &str) -> CoreResult<Option<PgApiKeyRow>> {
         self.verify_key_by_hash(key_hash, TOKEN_KIND_API_KEY).await

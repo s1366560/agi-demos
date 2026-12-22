@@ -671,3 +671,12 @@ async fn controller_entry_wrappers_update_reconcile_and_error_metrics() {
     assert_eq!(metrics.reconciles(ControllerKind::Restore), 1);
     assert_eq!(metrics.errors(ControllerKind::Restore), 1);
 }
+
+#[test]
+fn owned_watcher_config_filters_by_managed_by_label() {
+    let cfg = super::owned_watcher_config();
+    assert_eq!(
+        cfg.label_selector.as_deref(),
+        Some("app.kubernetes.io/managed-by=agistack-operator")
+    );
+}

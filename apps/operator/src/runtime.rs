@@ -338,6 +338,13 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
+pub(crate) fn owned_watcher_config() -> watcher::Config {
+    watcher::Config::default().labels(&format!(
+        "app.kubernetes.io/managed-by={}",
+        crate::builders::MANAGED_BY_VALUE
+    ))
+}
+
 async fn run_controllers(
     client: Client,
     watch_namespace: Option<&str>,
@@ -347,6 +354,7 @@ async fn run_controllers(
     let ctrl_cfg = KubeControllerConfig::default()
         .debounce(CONTROLLER_DEBOUNCE)
         .concurrency(CONTROLLER_CONCURRENCY);
+    let owned_cfg = owned_watcher_config();
 
     let cluster_cancel = controller_cancel.clone();
     let cluster_loop = Controller::new(
@@ -356,35 +364,35 @@ async fn run_controllers(
     .with_config(ctrl_cfg.clone())
     .owns(
         scoped_api::<Deployment>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<Service>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<Ingress>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<HorizontalPodAutoscaler>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<PodDisruptionBudget>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<NetworkPolicy>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<Job>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .owns(
         scoped_api::<AgiStackBackup>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .graceful_shutdown_on(async move {
         cluster_cancel.cancelled().await;
@@ -406,7 +414,7 @@ async fn run_controllers(
     .with_config(ctrl_cfg.clone())
     .owns(
         scoped_api::<Job>(client.clone(), watch_namespace),
-        watcher::Config::default(),
+        owned_cfg.clone(),
     )
     .graceful_shutdown_on(async move {
         backup_cancel.cancelled().await;
@@ -426,10 +434,7 @@ async fn run_controllers(
         watcher::Config::default(),
     )
     .with_config(ctrl_cfg)
-    .owns(
-        scoped_api::<Job>(client, watch_namespace),
-        watcher::Config::default(),
-    )
+    .owns(scoped_api::<Job>(client, watch_namespace), owned_cfg)
     .graceful_shutdown_on(async move {
         restore_cancel.cancelled().await;
     })

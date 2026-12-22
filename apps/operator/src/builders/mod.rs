@@ -58,6 +58,55 @@ pub const SEED_PLUGINS_DIR_PATH: &str = "/var/lib/agistack/seed-plugins";
 pub const SCRATCH_TMP_PATH: &str = "/tmp";
 pub const TERMINATION_LOG_PATH: &str = "/dev/termination-log";
 
+fn is_valid_k8s_label_value(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() > 63 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Sanitize a Kubernetes resource name (up to 253 chars) into a deterministic, valid
+/// Kubernetes label value (`<= 63` chars matching `^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$`).
+pub fn sanitize_k8s_label_value(raw: &str) -> String {
+    if is_valid_k8s_label_value(raw) {
+        return raw.to_string();
+    }
+
+    let hash = crate::backup_exec::sha256_bytes_hex(raw.as_bytes());
+    let digest = &hash[..8];
+
+    let mut sanitized = String::with_capacity(raw.len().min(63));
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('-');
+        }
+    }
+    let trimmed_start = sanitized.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let truncated = if trimmed_start.len() > 54 {
+        &trimmed_start[..54]
+    } else {
+        trimmed_start
+    };
+    let prefix = truncated.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+
+    if prefix.is_empty() {
+        digest.to_string()
+    } else {
+        format!("{prefix}-{digest}")
+    }
+}
+
 /// Canonical name for cluster-scoped Deployment, Service, Ingress, HPA, PDB, NetworkPolicy, and ServiceMonitor.
 pub fn cluster_resource_name(cluster: &AgiStackCluster) -> String {
     cluster.name_any()
@@ -70,7 +119,10 @@ pub fn selector_labels(cluster: &AgiStackCluster) -> BTreeMap<String, String> {
             "app.kubernetes.io/name".to_string(),
             APP_NAME_VALUE.to_string(),
         ),
-        ("app.kubernetes.io/instance".to_string(), cluster.name_any()),
+        (
+            "app.kubernetes.io/instance".to_string(),
+            sanitize_k8s_label_value(&cluster.name_any()),
+        ),
         (
             "app.kubernetes.io/component".to_string(),
             COMPONENT_HOST.to_string(),
@@ -85,7 +137,10 @@ pub fn common_labels(cluster: &AgiStackCluster, component: &str) -> BTreeMap<Str
             "app.kubernetes.io/name".to_string(),
             APP_NAME_VALUE.to_string(),
         ),
-        ("app.kubernetes.io/instance".to_string(), cluster.name_any()),
+        (
+            "app.kubernetes.io/instance".to_string(),
+            sanitize_k8s_label_value(&cluster.name_any()),
+        ),
         (
             "app.kubernetes.io/component".to_string(),
             component.to_string(),

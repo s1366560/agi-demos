@@ -17,8 +17,9 @@ use crate::crd::{AgiStackBackup, AgiStackCluster, AgiStackRestore, S3BackupDesti
 use super::{
     common_labels, controller_owner_refs, env_plain, env_secret, env_secret_key,
     hardened_container_security_context, hardened_pod_security_context, image_pull_secrets,
-    push_source_s3_env, trimmed_opt, COMPONENT_BACKUP, COMPONENT_MIGRATION, COMPONENT_RESTORE,
-    COMPONENT_RESTORE_VALIDATE, SCRATCH_TMP_PATH, TERMINATION_LOG_PATH,
+    push_source_s3_env, sanitize_k8s_label_value, trimmed_opt, COMPONENT_BACKUP,
+    COMPONENT_MIGRATION, COMPONENT_RESTORE, COMPONENT_RESTORE_VALIDATE, SCRATCH_TMP_PATH,
+    TERMINATION_LOG_PATH,
 };
 
 // Shared environment variable contract imported by `backup_exec` (`backup-exec` / `restore-exec`).
@@ -79,6 +80,7 @@ pub fn build_migration_job(cluster: &AgiStackCluster, target_image: &str, job_na
         job_name,
         namespace: cluster.namespace(),
         labels: common_labels(cluster, COMPONENT_MIGRATION),
+        annotations: BTreeMap::new(),
         owner_references: controller_owner_refs(cluster),
         cluster,
         container_name: "migrate",
@@ -104,9 +106,10 @@ pub fn build_backup_job(
         .and_then(|s| trimmed_opt(s.current_image.as_deref()))
         .unwrap_or_else(|| cluster.spec.image.resolved_image());
     let cluster_namespace = cluster.namespace().unwrap_or_else(|| "default".to_string());
+    let backup_name = backup.name_any();
 
     let mut env = vec![
-        env_plain(ENV_BACKUP_ID, backup.name_any()),
+        env_plain(ENV_BACKUP_ID, backup_name.clone()),
         env_plain(ENV_CLUSTER_NAME, cluster.name_any()),
         env_plain(ENV_CLUSTER_NAMESPACE, cluster_namespace),
         env_plain(ENV_CLUSTER_IMAGE, cluster_image),
@@ -133,12 +136,17 @@ pub fn build_backup_job(
     env.push(env_plain(ENV_TERMINATION_LOG_PATH, TERMINATION_LOG_PATH));
 
     let mut labels = common_labels(cluster, COMPONENT_BACKUP);
-    labels.insert("agistack.io/backup".to_string(), backup.name_any());
+    labels.insert(
+        "agistack.io/backup".to_string(),
+        sanitize_k8s_label_value(&backup_name),
+    );
+    let annotations = BTreeMap::from([("agistack.io/backup-name".to_string(), backup_name)]);
 
     build_hardened_job(HardenedJobSpec {
         job_name,
         namespace: backup.namespace().or_else(|| cluster.namespace()),
         labels,
+        annotations,
         owner_references: controller_owner_refs(backup),
         cluster,
         container_name: "backup",
@@ -161,9 +169,10 @@ pub fn build_restore_job(
     job_name: &str,
 ) -> Job {
     let cluster_namespace = cluster.namespace().unwrap_or_else(|| "default".to_string());
+    let restore_name = restore.name_any();
 
     let mut env = vec![
-        env_plain(ENV_RESTORE_NAME, restore.name_any()),
+        env_plain(ENV_RESTORE_NAME, restore_name.clone()),
         env_plain(ENV_CLUSTER_NAME, cluster.name_any()),
         env_plain(ENV_CLUSTER_NAMESPACE, cluster_namespace),
         env_plain(ENV_RESTORE_MANIFEST_KEY, manifest_key.trim()),
@@ -215,7 +224,11 @@ pub fn build_restore_job(
         COMPONENT_RESTORE
     };
     let mut labels = common_labels(cluster, component);
-    labels.insert("agistack.io/restore".to_string(), restore.name_any());
+    labels.insert(
+        "agistack.io/restore".to_string(),
+        sanitize_k8s_label_value(&restore_name),
+    );
+    let annotations = BTreeMap::from([("agistack.io/restore-name".to_string(), restore_name)]);
 
     let mut args = vec!["restore-exec".to_string()];
     if validate_only {
@@ -226,6 +239,7 @@ pub fn build_restore_job(
         job_name,
         namespace: restore.namespace().or_else(|| cluster.namespace()),
         labels,
+        annotations,
         owner_references: controller_owner_refs(restore),
         cluster,
         container_name: if validate_only {
@@ -288,6 +302,7 @@ struct HardenedJobSpec<'a> {
     job_name: &'a str,
     namespace: Option<String>,
     labels: BTreeMap<String, String>,
+    annotations: BTreeMap<String, String>,
     owner_references: Option<Vec<OwnerReference>>,
     cluster: &'a AgiStackCluster,
     container_name: &'a str,
@@ -309,12 +324,18 @@ fn build_hardened_job(spec: HardenedJobSpec<'_>) -> Job {
     } else {
         Some(spec.cluster.spec.pod.tolerations.clone())
     };
+    let annotations = if spec.annotations.is_empty() {
+        None
+    } else {
+        Some(spec.annotations)
+    };
 
     Job {
         metadata: ObjectMeta {
             name: Some(spec.job_name.to_string()),
             namespace: spec.namespace,
             labels: Some(spec.labels.clone()),
+            annotations,
             owner_references: spec.owner_references,
             ..Default::default()
         },

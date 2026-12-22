@@ -253,3 +253,32 @@ async fn decoupled_pre_drain_marks_draining_before_cancelling_shutdown() {
     assert!(shutdown.is_cancelled());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cubesandbox_env_config_debug_redacts_api_key() {
+    let secret = "cs_live_super_secret_key_987654321";
+    let with_key = CubeSandboxEnvConfig {
+        active_provider: Some("cubesandbox".into()),
+        cubesandbox_api_url: Some("https://cube.internal:3000".into()),
+        cubesandbox_api_key: Some(secret.into()),
+        sync_secrets: true,
+        ..Default::default()
+    };
+    let rendered = format!("{with_key:?}");
+    assert!(
+        !rendered.contains(secret),
+        "Debug output must never leak cubesandbox_api_key: {rendered}"
+    );
+    assert!(
+        rendered.contains("[REDACTED]"),
+        "Debug output must indicate redaction: {rendered}"
+    );
+    assert!(rendered.contains("https://cube.internal:3000"));
+
+    let without_key = CubeSandboxEnvConfig::default();
+    let rendered_none = format!("{without_key:?}");
+    assert!(
+        rendered_none.contains("cubesandbox_api_key: None"),
+        "Debug output should show None when key absent: {rendered_none}"
+    );
+}

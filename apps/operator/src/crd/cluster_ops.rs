@@ -439,9 +439,9 @@ impl PodSpecOverrides {
         if self.pre_drain_seconds < 0 {
             return Err("spec.pod.preDrainSeconds must be >= 0".into());
         }
-        if self.pre_drain_seconds >= self.termination_grace_period_seconds {
+        if self.pre_drain_seconds.saturating_mul(2) >= self.termination_grace_period_seconds {
             return Err(
-                "spec.pod.preDrainSeconds must be strictly less than terminationGracePeriodSeconds"
+                "spec.pod.preDrainSeconds * 2 must be strictly less than spec.pod.terminationGracePeriodSeconds to cover both the preStop sleep and host pre-drain sleep phases"
                     .into(),
             );
         }

@@ -454,6 +454,11 @@ fn env_parsing_matches_job_builders_exactly() {
     assert!(parsed_rs.purge_s3_prefix_before_restore);
     assert!(parsed_rs.ignore_vault_key_mismatch);
     assert!(parsed_rs.validate_only);
+    assert_eq!(parsed_rs.backup_s3.operation_timeout_ms, 300_000);
+    assert_eq!(
+        parsed_rs.source_s3.as_ref().unwrap().operation_timeout_ms,
+        300_000
+    );
 
     let dbg_rs = format!("{parsed_rs:?}");
     assert!(!dbg_rs.contains("pgpass"));
@@ -528,4 +533,79 @@ async fn cross_bucket_dr_restore_remaps_target_prefix_and_purges_stale_objects()
         snap.get("prod-b-other/keep.txt").map(Vec::as_slice),
         Some(b"untouched".as_slice())
     );
+}
+
+#[test]
+fn s3_operation_timeout_defaults_to_300s_and_validates_env_override() {
+    let base_backup_env = || -> BTreeMap<&'static str, String> {
+        BTreeMap::from([
+            (crate::builders::ENV_BACKUP_ID, "b-timeout".into()),
+            (crate::builders::ENV_CLUSTER_NAME, "prod-agi".into()),
+            (crate::builders::ENV_CLUSTER_NAMESPACE, "agistack".into()),
+            (
+                crate::builders::ENV_CLUSTER_IMAGE,
+                "ghcr.io/s1366560/agistack-host:v0.3.0".into(),
+            ),
+            (crate::builders::ENV_BACKUP_INCLUDE_S3, "1".into()),
+            (
+                ENV_DATABASE_URL,
+                "postgres://agi:pgpass@pg.svc:5432/agistack".into(),
+            ),
+            (crate::builders::ENV_SOURCE_S3_BUCKET, "artifacts".into()),
+            (crate::builders::ENV_SOURCE_S3_KEY_PREFIX, "data".into()),
+            (ENV_SOURCE_S3_ACCESS_KEY, "src-ak".into()),
+            (ENV_SOURCE_S3_SECRET_KEY, "src-sk".into()),
+            (crate::builders::ENV_BACKUP_S3_BUCKET, "backups".into()),
+            (crate::builders::ENV_BACKUP_S3_PREFIX, "nightly".into()),
+            (ENV_BACKUP_S3_ACCESS_KEY, "bak-ak".into()),
+            (ENV_BACKUP_S3_SECRET_KEY, "bak-sk".into()),
+        ])
+    };
+
+    // 1. Default without AGISTACK_S3_OPERATION_TIMEOUT_MS -> 300_000 ms (5 minutes).
+    let default_map = base_backup_env();
+    let parsed_default =
+        BackupExecEnv::from_lookup(|k| default_map.get(k).cloned()).expect("default backup env");
+    assert_eq!(parsed_default.backup_s3.operation_timeout_ms, 300_000);
+    assert_eq!(
+        parsed_default
+            .source_s3
+            .as_ref()
+            .unwrap()
+            .operation_timeout_ms,
+        300_000
+    );
+
+    // 2. Valid custom override -> applied to both backup_s3 and source_s3 (and boundary 1000ms).
+    let mut custom_map = base_backup_env();
+    custom_map.insert("AGISTACK_S3_OPERATION_TIMEOUT_MS", "600000".into());
+    let parsed_custom =
+        BackupExecEnv::from_lookup(|k| custom_map.get(k).cloned()).expect("custom timeout env");
+    assert_eq!(parsed_custom.backup_s3.operation_timeout_ms, 600_000);
+    assert_eq!(
+        parsed_custom
+            .source_s3
+            .as_ref()
+            .unwrap()
+            .operation_timeout_ms,
+        600_000
+    );
+
+    let mut min_map = base_backup_env();
+    min_map.insert("AGISTACK_S3_OPERATION_TIMEOUT_MS", "1000".into());
+    let parsed_min =
+        BackupExecEnv::from_lookup(|k| min_map.get(k).cloned()).expect("minimum 1000ms timeout");
+    assert_eq!(parsed_min.backup_s3.operation_timeout_ms, 1_000);
+
+    // 3. Invalid or too-small overrides must fail with a clear error.
+    for bad in ["999", "0", "-5000", "abc", "12.5"] {
+        let mut bad_map = base_backup_env();
+        bad_map.insert("AGISTACK_S3_OPERATION_TIMEOUT_MS", bad.into());
+        let err = BackupExecEnv::from_lookup(|k| bad_map.get(k).cloned())
+            .expect_err(&format!("invalid timeout '{bad}' must be rejected"));
+        assert!(
+            err.contains("AGISTACK_S3_OPERATION_TIMEOUT_MS"),
+            "error for '{bad}' must mention env var name, got: {err}"
+        );
+    }
 }

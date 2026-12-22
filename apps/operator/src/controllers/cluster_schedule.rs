@@ -6,7 +6,9 @@ use chrono::{DateTime, Utc};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::ResourceExt;
 
-use crate::builders::{common_labels, controller_owner_refs, COMPONENT_BACKUP};
+use crate::builders::{
+    common_labels, controller_owner_refs, sanitize_k8s_label_value, COMPONENT_BACKUP,
+};
 use crate::crd::{
     parse_k8s_cron, AgiStackBackup, AgiStackBackupSpec, AgiStackCluster, AgiStackClusterStatus,
     BackupPhase,
@@ -97,7 +99,10 @@ pub(crate) async fn reconcile_scheduled_backups(
                             BACKUP_TRIGGER_LABEL.to_string(),
                             BACKUP_TRIGGER_SCHEDULED.to_string(),
                         );
-                        labels.insert(CLUSTER_REF_LABEL.to_string(), ctx.name.clone());
+                        labels.insert(
+                            CLUSTER_REF_LABEL.to_string(),
+                            sanitize_k8s_label_value(&ctx.name),
+                        );
 
                         let bk = AgiStackBackup {
                             metadata: ObjectMeta {

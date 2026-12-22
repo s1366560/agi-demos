@@ -266,11 +266,30 @@ fn build_host_container(
     }
 }
 
+fn compute_shutdown_drain_cap_secs(
+    termination_grace_period_seconds: i64,
+    pre_drain_seconds: i64,
+) -> i64 {
+    let pre_drain_total = pre_drain_seconds.max(0).saturating_mul(2);
+    let remaining = termination_grace_period_seconds
+        .max(1)
+        .saturating_sub(pre_drain_total);
+    if remaining > 5 {
+        remaining - 5
+    } else {
+        remaining.saturating_sub(1).max(1)
+    }
+}
+
 fn build_host_env(
     cluster: &AgiStackCluster,
     opts: &DeploymentBuildOpts,
     has_seed_plugins: bool,
 ) -> Vec<EnvVar> {
+    let drain_cap_secs = compute_shutdown_drain_cap_secs(
+        cluster.spec.pod.termination_grace_period_seconds,
+        cluster.spec.pod.pre_drain_seconds,
+    );
     let mut env = vec![
         env_field_ref("POD_NAME", "metadata.name"),
         env_secret("SECRET_KEY", &cluster.spec.auth.secret_key_ref),
@@ -286,6 +305,10 @@ fn build_host_env(
         env_plain(
             "AGISTACK_SHUTDOWN_PRE_DRAIN_SECS",
             cluster.spec.pod.pre_drain_seconds.to_string(),
+        ),
+        env_plain(
+            "AGISTACK_SHUTDOWN_DRAIN_CAP_SECS",
+            drain_cap_secs.to_string(),
         ),
     ];
 

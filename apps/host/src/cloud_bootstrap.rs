@@ -94,7 +94,7 @@ pub async fn run_migrate_cli() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Captured CubeSandbox environment overrides for `agistack.cloud-sandbox`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CubeSandboxEnvConfig {
     pub active_provider: Option<String>,
     pub fallback_enabled: Option<bool>,
@@ -105,6 +105,25 @@ pub struct CubeSandboxEnvConfig {
     pub cubesandbox_proxy_port: Option<u16>,
     pub cubesandbox_api_key: Option<String>,
     pub sync_secrets: bool,
+}
+
+impl std::fmt::Debug for CubeSandboxEnvConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CubeSandboxEnvConfig")
+            .field("active_provider", &self.active_provider)
+            .field("fallback_enabled", &self.fallback_enabled)
+            .field("cubesandbox_api_url", &self.cubesandbox_api_url)
+            .field("cubesandbox_domain", &self.cubesandbox_domain)
+            .field("cubesandbox_template_id", &self.cubesandbox_template_id)
+            .field("cubesandbox_proxy_node_ip", &self.cubesandbox_proxy_node_ip)
+            .field("cubesandbox_proxy_port", &self.cubesandbox_proxy_port)
+            .field(
+                "cubesandbox_api_key",
+                &self.cubesandbox_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("sync_secrets", &self.sync_secrets)
+            .finish()
+    }
 }
 
 impl CubeSandboxEnvConfig {

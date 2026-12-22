@@ -653,3 +653,116 @@ fn deployment_builder_mounts_seed_plugins_and_opt_in_dind_sidecar() {
     assert_eq!(dind_only_init[0].restart_policy.as_deref(), Some("Always"));
     assert_eq!(dind_only_pod.containers.len(), 1);
 }
+
+#[test]
+fn deployment_builder_emits_shutdown_drain_cap_leaving_headroom_for_both_pre_drain_sleeps() {
+    for (grace, pre_drain, expected_cap) in
+        [(45, 5, "30"), (30, 2, "21"), (15, 5, "4"), (11, 5, "1")]
+    {
+        let mut cluster = base_cluster();
+        cluster.spec.pod.termination_grace_period_seconds = grace;
+        cluster.spec.pod.pre_drain_seconds = pre_drain;
+        let dep = build_deployment(&cluster, DeploymentBuildOpts::default());
+        let host = &dep.spec.unwrap().template.spec.unwrap().containers[0];
+        assert_env_value(
+            host,
+            "AGISTACK_SHUTDOWN_PRE_DRAIN_SECS",
+            &pre_drain.to_string(),
+        );
+        assert_env_value(host, "AGISTACK_SHUTDOWN_DRAIN_CAP_SECS", expected_cap);
+    }
+}
+
+#[test]
+fn job_builders_sanitize_overlong_cr_names_into_valid_k8s_labels_and_preserve_annotations() {
+    use crate::crd::{AgiStackBackup, AgiStackRestore};
+
+    let assert_valid = |label: &str, ctx: &str| {
+        let b = label.as_bytes();
+        assert!(!b.is_empty() && b.len() <= 63, "{ctx}: len {}", b.len());
+        assert!(
+            b[0].is_ascii_alphanumeric() && b[b.len() - 1].is_ascii_alphanumeric(),
+            "{ctx}: {label}"
+        );
+        assert!(
+            b.iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
+            "{ctx}: {label}"
+        );
+    };
+    assert_eq!(sanitize_k8s_label_value("short-ok.1_a"), "short-ok.1_a");
+    assert_valid(&sanitize_k8s_label_value("---"), "all-punct");
+
+    let long_cluster = format!("{}-cluster-{}", "a".repeat(52), "c".repeat(60));
+    let long_bk = format!("{}---{}", "b".repeat(52), "x".repeat(65));
+    let long_bk_alt = format!("{}---{}", "b".repeat(52), "y".repeat(65));
+    let long_rs = format!("{}...{}", "r".repeat(52), "z".repeat(65));
+    assert_eq!((long_bk.len(), long_rs.len()), (120, 120));
+
+    let mut cluster = base_cluster();
+    cluster.metadata.name = Some(long_cluster.clone());
+    let dest = sample_backup_dest();
+
+    let mk_bk = |name: &str| -> AgiStackBackup {
+        serde_json::from_value(json!({
+            "apiVersion": "agistack.io/v1alpha1", "kind": "AgiStackBackup",
+            "metadata": { "name": name, "namespace": "agistack-prod", "uid": "bk-uid-long" },
+            "spec": { "clusterRef": long_cluster }
+        }))
+        .unwrap()
+    };
+    let bk1 = build_backup_job(&cluster, &mk_bk(&long_bk), &dest, "img:v1", "bk-1");
+    let bk1_dup = build_backup_job(&cluster, &mk_bk(&long_bk), &dest, "img:v1", "bk-1");
+    let bk2 = build_backup_job(&cluster, &mk_bk(&long_bk_alt), &dest, "img:v1", "bk-2");
+    let bk_labels = bk1.metadata.labels.as_ref().unwrap();
+    let bk_val = &bk_labels["agistack.io/backup"];
+    assert_valid(bk_val, "agistack.io/backup");
+    assert_valid(&bk_labels["app.kubernetes.io/instance"], "instance");
+    assert_eq!(
+        bk_val,
+        &bk1_dup.metadata.labels.as_ref().unwrap()["agistack.io/backup"]
+    );
+    assert_ne!(
+        bk_val,
+        &bk2.metadata.labels.as_ref().unwrap()["agistack.io/backup"]
+    );
+    assert_eq!(
+        bk1.metadata.annotations.as_ref().unwrap()["agistack.io/backup-name"],
+        long_bk
+    );
+
+    let restore: AgiStackRestore = serde_json::from_value(json!({
+        "apiVersion": "agistack.io/v1alpha1", "kind": "AgiStackRestore",
+        "metadata": { "name": long_rs, "namespace": "agistack-prod", "uid": "rs-uid-long" },
+        "spec": { "clusterRef": long_cluster, "backupRef": long_bk }
+    }))
+    .unwrap();
+    let rs1 = build_restore_job(
+        &cluster,
+        &restore,
+        &dest,
+        "nightly/bk/manifest.json",
+        "img:v1",
+        false,
+        "rs-1",
+    );
+    let rs1_dup = build_restore_job(
+        &cluster,
+        &restore,
+        &dest,
+        "nightly/bk/manifest.json",
+        "img:v1",
+        false,
+        "rs-1",
+    );
+    let rs_val = &rs1.metadata.labels.as_ref().unwrap()["agistack.io/restore"];
+    assert_valid(rs_val, "agistack.io/restore");
+    assert_eq!(
+        rs_val,
+        &rs1_dup.metadata.labels.as_ref().unwrap()["agistack.io/restore"]
+    );
+    assert_eq!(
+        rs1.metadata.annotations.as_ref().unwrap()["agistack.io/restore-name"],
+        long_rs
+    );
+}

@@ -145,29 +145,50 @@ kubectl -n "${OPERATOR_NS}" rollout status deployment/agistack-operator --timeou
 read -r -a OP_PODS <<< "$(kubectl -n "${OPERATOR_NS}" get pods -l app.kubernetes.io/name=agistack-operator,app.kubernetes.io/component=operator -o jsonpath='{.items[*].metadata.name}')"
 [[ "${#OP_PODS[@]}" -eq 2 ]] || die "expected 2 operator pods, found ${#OP_PODS[@]}"
 
-LEADER_COUNT=0
-STANDBY_COUNT=0
 for idx in 0 1; do
   local_port=$((18081 + idx))
   start_port_forward "${OPERATOR_NS}" "pod/${OP_PODS[$idx]}" "${local_port}:8081"
   wait_for_http_ok "http://127.0.0.1:${local_port}/readyz" 30
-  leader_status="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${local_port}/leaderz")"
-  metrics_body="$(curl -fsS "http://127.0.0.1:${local_port}/metrics")"
-  if [[ "${leader_status}" == "200" ]]; then
-    printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 1" \
-      || die "leader pod ${OP_PODS[$idx]} returned 200 on /leaderz without agistack_operator_leader 1"
-    LEADER_COUNT=$((LEADER_COUNT + 1))
-  elif [[ "${leader_status}" == "503" ]]; then
-    printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 0" \
-      || die "standby pod ${OP_PODS[$idx]} returned 503 on /leaderz without agistack_operator_leader 0"
-    STANDBY_COUNT=$((STANDBY_COUNT + 1))
-  else
-    die "unexpected HTTP ${leader_status} from /leaderz on ${OP_PODS[$idx]}"
+done
+
+LEADER_COUNT=0
+STANDBY_COUNT=0
+ELECTION_ELAPSED=0
+ELECTION_TIMEOUT=30
+LAST_ELECTION_ERR=""
+while (( ELECTION_ELAPSED < ELECTION_TIMEOUT )); do
+  LEADER_COUNT=0
+  STANDBY_COUNT=0
+  LAST_ELECTION_ERR=""
+  for idx in 0 1; do
+    local_port=$((18081 + idx))
+    leader_status="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${local_port}/leaderz" || true)"
+    metrics_body="$(curl -fsS "http://127.0.0.1:${local_port}/metrics" 2>/dev/null || true)"
+    if [[ "${leader_status}" == "200" ]]; then
+      if printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 1"; then
+        LEADER_COUNT=$((LEADER_COUNT + 1))
+      else
+        LAST_ELECTION_ERR="leader pod ${OP_PODS[$idx]} returned 200 on /leaderz without agistack_operator_leader 1"
+      fi
+    elif [[ "${leader_status}" == "503" ]]; then
+      if printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 0"; then
+        STANDBY_COUNT=$((STANDBY_COUNT + 1))
+      else
+        LAST_ELECTION_ERR="standby pod ${OP_PODS[$idx]} returned 503 on /leaderz without agistack_operator_leader 0"
+      fi
+    else
+      LAST_ELECTION_ERR="unexpected HTTP ${leader_status} from /leaderz on ${OP_PODS[$idx]}"
+    fi
+  done
+  if [[ "${LEADER_COUNT}" -eq 1 && "${STANDBY_COUNT}" -eq 1 && -z "${LAST_ELECTION_ERR}" ]]; then
+    break
   fi
+  sleep 2
+  ELECTION_ELAPSED=$((ELECTION_ELAPSED + 2))
 done
 stop_port_forwards
-[[ "${LEADER_COUNT}" -eq 1 && "${STANDBY_COUNT}" -eq 1 ]] \
-  || die "expected 1 leader and 1 standby operator replica, got leaders=${LEADER_COUNT} standbys=${STANDBY_COUNT}"
+[[ "${LEADER_COUNT}" -eq 1 && "${STANDBY_COUNT}" -eq 1 && -z "${LAST_ELECTION_ERR}" ]] \
+  || die "expected 1 leader and 1 standby operator replica after ${ELECTION_TIMEOUT}s, got leaders=${LEADER_COUNT} standbys=${STANDBY_COUNT}${LAST_ELECTION_ERR:+ (${LAST_ELECTION_ERR})}"
 
 log "Deploying dev backing services (PostgreSQL 16 + MinIO) into '${WORKLOAD_NS}'"
 kubectl create namespace "${WORKLOAD_NS}" --dry-run=client -o yaml | kubectl apply -f -
@@ -203,11 +224,13 @@ curl -fsS "http://127.0.0.1:18002/" >/dev/null
 curl -fsS "http://127.0.0.1:19090/metrics" | grep -q "agistack_up 1" \
   || die "host /metrics did not report agistack_up 1"
 
-TOKEN="$(curl -fsS -X POST "http://127.0.0.1:18001/api/v1/auth/login" \
+LOGIN_RESP="$(curl -fsS -X POST "http://127.0.0.1:18001/api/v1/auth/login" \
   -H 'content-type: application/json' \
-  -d '{"email":"admin@dev.local","password":"DevAdminPassword2026!"}' \
-  | jq -r '.token')"
+  -d '{"email":"admin@dev.local","password":"DevAdminPassword2026!"}')"
+TOKEN="$(printf '%s' "${LOGIN_RESP}" | jq -r '.token')"
+LOGIN_USER_ID="$(printf '%s' "${LOGIN_RESP}" | jq -r '.user_id')"
 [[ -n "${TOKEN}" && "${TOKEN}" != "null" ]] || die "failed to log in on pod 0"
+[[ -n "${LOGIN_USER_ID}" && "${LOGIN_USER_ID}" != "null" ]] || die "failed to capture user_id from login on pod 0"
 
 ME_EMAIL="$(curl -fsS "http://127.0.0.1:18002/api/v1/auth/me" \
   -H "authorization: Bearer ${TOKEN}" \
@@ -222,10 +245,12 @@ API_KEY_ID="$(printf '%s' "${MINT_RESP}" | jq -r '.key_id')"
 API_KEY_PLAINTEXT="$(printf '%s' "${MINT_RESP}" | jq -r '.plaintext_key')"
 [[ -n "${API_KEY_ID}" && "${API_KEY_ID}" != "null" ]] || die "failed to mint API key on pod 0"
 
-KEY_CHECK_EMAIL="$(curl -fsS "http://127.0.0.1:18002/api/v1/auth/me" \
-  -H "x-api-key: ${API_KEY_PLAINTEXT}" \
-  | jq -r '.email')"
-[[ "${KEY_CHECK_EMAIL}" == "admin@dev.local" ]] || die "pod 1 did not accept API key minted on pod 0"
+KEY_CHECK_RESP="$(curl -fsS "http://127.0.0.1:18002/api/v1/auth/me" \
+  -H "x-api-key: ${API_KEY_PLAINTEXT}")"
+KEY_CHECK_USER_ID="$(printf '%s' "${KEY_CHECK_RESP}" | jq -r '.user_id')"
+KEY_CHECK_AUTH_METHOD="$(printf '%s' "${KEY_CHECK_RESP}" | jq -r '.auth_method')"
+[[ "${KEY_CHECK_USER_ID}" == "${LOGIN_USER_ID}" && "${KEY_CHECK_AUTH_METHOD}" == "api_key" ]] \
+  || die "pod 1 did not accept API key minted on pod 0 (got user_id='${KEY_CHECK_USER_ID}' auth_method='${KEY_CHECK_AUTH_METHOD}')"
 stop_port_forwards
 
 log "Running controlled upgrade (pre-upgrade backup + migrate Job + rollout to e2e-v2)"
@@ -285,10 +310,12 @@ start_port_forward "${WORKLOAD_NS}" svc/agistack-dev 19090:9090
 wait_for_http_ok "http://127.0.0.1:18000/ready" 30
 wait_for_http_ok "http://127.0.0.1:19090/metrics" 30
 
-RESTORED_EMAIL="$(curl -fsS "http://127.0.0.1:18000/api/v1/auth/me" \
-  -H "x-api-key: ${API_KEY_PLAINTEXT}" \
-  | jq -r '.email')"
-[[ "${RESTORED_EMAIL}" == "admin@dev.local" ]] || die "expected pre-mutation API key to work after restore (got '${RESTORED_EMAIL}')"
+RESTORED_RESP="$(curl -fsS "http://127.0.0.1:18000/api/v1/auth/me" \
+  -H "x-api-key: ${API_KEY_PLAINTEXT}")"
+RESTORED_USER_ID="$(printf '%s' "${RESTORED_RESP}" | jq -r '.user_id')"
+RESTORED_AUTH_METHOD="$(printf '%s' "${RESTORED_RESP}" | jq -r '.auth_method')"
+[[ "${RESTORED_USER_ID}" == "${LOGIN_USER_ID}" && "${RESTORED_AUTH_METHOD}" == "api_key" ]] \
+  || die "expected pre-mutation API key to work after restore (got user_id='${RESTORED_USER_ID}' auth_method='${RESTORED_AUTH_METHOD}')"
 curl -fsS "http://127.0.0.1:19090/metrics" | grep -q "agistack_ready 1" \
   || die "host /metrics did not report agistack_ready 1 after restore"
 
