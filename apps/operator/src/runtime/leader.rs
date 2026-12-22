@@ -491,6 +491,7 @@ impl<P: LeasePort> LeaseElector<P> {
             "lost leader election; halting controllers"
         );
         metrics.set_leader(false);
+        metrics.mark_shutting_down();
         controller_cancel.cancel();
         LeaderLoopExit::LostLeadership
     }

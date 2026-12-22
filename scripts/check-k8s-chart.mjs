@@ -299,44 +299,107 @@ function checkCrds(repoRoot, failures) {
   }
 }
 
+function parseRbacRules(content) {
+  const rules = [];
+  let current = null;
+  let section = null;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('{{')) continue;
+    if (trimmed === '---') {
+      current = null;
+      section = null;
+      continue;
+    }
+    if (/^-\s*apiGroups:\s*$/.test(trimmed)) {
+      current = { apiGroups: [], resources: [], verbs: [] };
+      rules.push(current);
+      section = 'apiGroups';
+      continue;
+    }
+    if (!current) continue;
+    if (/^resources:\s*$/.test(trimmed)) {
+      section = 'resources';
+      continue;
+    }
+    if (/^verbs:\s*$/.test(trimmed)) {
+      section = 'verbs';
+      continue;
+    }
+    if (/^[a-zA-Z0-9_-]+:\s*/.test(trimmed)) {
+      current = null;
+      section = null;
+      continue;
+    }
+    const item = trimmed.match(/^-\s+(?:"([^"]*)"|'([^']*)'|([^\s#]+))/);
+    if (item && section) {
+      const value = item[1] ?? item[2] ?? item[3] ?? '';
+      current[section].push(value);
+    }
+  }
+  return rules;
+}
+
+const EXPECTED_MINIMAL_RBAC = new Map([
+  ['agistack.io|agistackclusters', ['get', 'list', 'watch']],
+  ['agistack.io|agistackrestores', ['get', 'list', 'watch']],
+  ['agistack.io|agistackbackups', ['create', 'delete', 'get', 'list', 'patch', 'watch']],
+  ['agistack.io|agistackclusters/status', ['get', 'patch', 'update']],
+  ['agistack.io|agistackbackups/status', ['get', 'patch', 'update']],
+  ['agistack.io|agistackrestores/status', ['get', 'patch', 'update']],
+  ['agistack.io|agistackclusters/finalizers', ['update']],
+  ['agistack.io|agistackbackups/finalizers', ['update']],
+  ['agistack.io|agistackrestores/finalizers', ['update']],
+  ['apps|deployments', ['create', 'get', 'list', 'patch', 'watch']],
+  ['|services', ['create', 'get', 'list', 'patch', 'watch']],
+  ['|pods', ['list']],
+  ['|secrets', ['get']],
+  ['events.k8s.io|events', ['create', 'patch']],
+  ['batch|jobs', ['create', 'get', 'list', 'watch']],
+  ['networking.k8s.io|ingresses', ['create', 'delete', 'get', 'list', 'patch', 'watch']],
+  ['networking.k8s.io|networkpolicies', ['create', 'delete', 'get', 'list', 'patch', 'watch']],
+  ['autoscaling|horizontalpodautoscalers', ['create', 'delete', 'get', 'list', 'patch', 'watch']],
+  ['policy|poddisruptionbudgets', ['create', 'delete', 'get', 'list', 'patch', 'watch']],
+  ['monitoring.coreos.com|servicemonitors', ['create', 'delete', 'get', 'patch']],
+  ['coordination.k8s.io|leases', ['create', 'get', 'update']],
+]);
+
 function checkRbacRules(rel, content, failures) {
   if (/^\s*-\s*['"]?\*['"]?\s*$/m.test(content)) {
     failures.push(`${rel}: RBAC must not grant wildcard '*' resources or verbs`);
   }
-  const lines = content.split(/\r?\n/);
-  let foundSecrets = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!/^\s*-\s*secrets\s*$/.test(lines[i])) continue;
-    foundSecrets = true;
-    let verbsIdx = -1;
-    let verbsIndent = 0;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const m = lines[j].match(/^(\s*)verbs:\s*$/);
-      if (m) {
-        verbsIdx = j;
-        verbsIndent = m[1].length;
-        break;
+  const rules = parseRbacRules(content);
+  const actual = new Map();
+  for (const rule of rules) {
+    for (const group of rule.apiGroups) {
+      for (const resource of rule.resources) {
+        const key = `${group}|${resource}`;
+        if (!actual.has(key)) actual.set(key, new Set());
+        for (const verb of rule.verbs) actual.get(key).add(verb);
       }
-      if (/^\s*-\s*apiGroups:/.test(lines[j])) break;
-    }
-    if (verbsIdx < 0) {
-      failures.push(`${rel}: secrets RBAC rule is missing a verbs list`);
-      continue;
-    }
-    const verbs = [];
-    for (let k = verbsIdx + 1; k < lines.length; k += 1) {
-      if (lines[k].trim() === '' || lines[k].trimStart().startsWith('#')) continue;
-      const indent = lines[k].match(/^(\s*)/)[1].length;
-      if (indent <= verbsIndent) break;
-      const vm = lines[k].match(/^\s*-\s*([^\s#]+)/);
-      if (vm) verbs.push(vm[1]);
-    }
-    if (verbs.length !== 1 || verbs[0] !== 'get') {
-      failures.push(`${rel}: secrets RBAC must grant strictly [get], found [${verbs.join(', ')}]`);
     }
   }
-  if (!foundSecrets) {
-    failures.push(`${rel}: expected explicit least-privilege secrets RBAC rule`);
+  if (actual.has('|events')) {
+    failures.push(`${rel}: unused core ""/events RBAC rule must be removed (use events.k8s.io/events)`);
+  }
+  for (const [key, expectedVerbs] of EXPECTED_MINIMAL_RBAC.entries()) {
+    const foundSet = actual.get(key);
+    const label = key.replace('|', '/') || key;
+    if (!foundSet) {
+      failures.push(`${rel}: missing required minimal RBAC rule for '${label}'`);
+      continue;
+    }
+    const found = [...foundSet].sort();
+    if (JSON.stringify(found) !== JSON.stringify(expectedVerbs)) {
+      failures.push(
+        `${rel}: RBAC for '${label}' must grant strictly [${expectedVerbs.join(', ')}], found [${found.join(', ')}]`,
+      );
+    }
+  }
+  for (const key of actual.keys()) {
+    if (!EXPECTED_MINIMAL_RBAC.has(key) && key !== '|events') {
+      failures.push(`${rel}: unexpected extra RBAC resource '${key.replace('|', '/')}'`);
+    }
   }
 }
 
@@ -394,7 +457,16 @@ function checkTemplates(repoRoot, failures) {
   const rbacRel = `${CHART_REL}/templates/rbac.yaml`;
   const rbacRaw = readText(repoRoot, rbacRel, failures);
   if (rbacRaw !== null) {
-    for (const needle of ['kind: ClusterRole', 'kind: ClusterRoleBinding', 'kind: Role', 'kind: RoleBinding', 'coordination.k8s.io', 'leases', '.Values.watchNamespace']) {
+    for (const needle of [
+      'kind: ClusterRole',
+      'kind: ClusterRoleBinding',
+      'kind: Role',
+      'kind: RoleBinding',
+      'coordination.k8s.io',
+      'leases',
+      '.Values.watchNamespace',
+      '.Values.leaderElection.enabled',
+    ]) {
       if (!rbacRaw.includes(needle)) {
         failures.push(`${rbacRel}: missing '${needle}'`);
       }
@@ -407,6 +479,8 @@ function checkTemplates(repoRoot, failures) {
     checkRbacRules(`${helpersRel} + ${rbacRel}`, `${helpersRaw}\n${rbacRaw}`, failures);
   }
 }
+
+const AGISTACK_CRD_KINDS = new Set(['AgiStackCluster', 'AgiStackBackup', 'AgiStackRestore']);
 
 function checkExamples(repoRoot, failures) {
   const examplesDir = path.join(repoRoot, EXAMPLES_REL);
@@ -445,8 +519,14 @@ function checkExamples(repoRoot, failures) {
       }
       checkNoIngressMetricsLeak(label, doc, failures);
 
-      if (apiVersion === 'agistack.io/v1alpha1') {
-        if (kind === 'AgiStackCluster') {
+      const isAgiStackKind = kind ? AGISTACK_CRD_KINDS.has(kind) : false;
+      const isAgiStackGroup = typeof apiVersion === 'string' && apiVersion.startsWith('agistack.io/');
+      if (isAgiStackKind || isAgiStackGroup) {
+        if (apiVersion !== 'agistack.io/v1alpha1') {
+          failures.push(
+            `${label}: invalid apiVersion '${apiVersion ?? '<missing>'}' for kind '${kind ?? '<missing>'}' (expected 'agistack.io/v1alpha1')`,
+          );
+        } else if (kind === 'AgiStackCluster') {
           for (const field of ['image:', 'auth:', 'secretKeyRef:', 'vaultMasterKeyRef:', 'storage:', 'postgres:', 'urlSecretRef:', 's3:', 'bucket:', 'credentialsSecretRef:']) {
             if (!doc.includes(field)) {
               failures.push(`${label}: AgiStackCluster missing required field '${field.slice(0, -1)}'`);

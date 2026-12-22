@@ -279,8 +279,10 @@ fn deploy_examples_deserialize_and_validate_against_crd_structs() {
                 dev_secrets.insert(meta_name.to_string(), entries);
             }
 
-            if api_version != expected_api_version {
-                continue;
+            match classify_agistack_document(api_version, kind) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(msg) => panic!("{source}: {msg}"),
             }
 
             match kind {
@@ -459,4 +461,47 @@ fn deploy_examples_deserialize_and_validate_against_crd_structs() {
         restore_raw.contains("externalSource:"),
         "deploy/examples/restore.yaml should document the externalSource disaster-recovery alternative"
     );
+}
+
+fn classify_agistack_document(api_version: &str, kind: &str) -> Result<bool, String> {
+    let expected = format!("{API_GROUP}/{API_VERSION}");
+    let is_agistack_kind = matches!(
+        kind,
+        "AgiStackCluster" | "AgiStackBackup" | "AgiStackRestore"
+    );
+    let is_agistack_group = api_version.starts_with(&format!("{API_GROUP}/"));
+    if is_agistack_kind || is_agistack_group {
+        if api_version != expected {
+            return Err(format!(
+                "invalid apiVersion '{api_version}' for kind '{kind}' (expected '{expected}')"
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[test]
+fn classify_agistack_document_rejects_wrong_api_version_for_agistack_manifests() {
+    assert_eq!(
+        classify_agistack_document("agistack.io/v1alpha1", "AgiStackCluster"),
+        Ok(true)
+    );
+    assert_eq!(classify_agistack_document("v1", "Secret"), Ok(false));
+    assert_eq!(
+        classify_agistack_document("apps/v1", "Deployment"),
+        Ok(false)
+    );
+
+    let wrong_version = classify_agistack_document("agistack.io/v1beta1", "AgiStackCluster")
+        .expect_err("AgiStackCluster with agistack.io/v1beta1 must fail");
+    assert!(wrong_version.contains("agistack.io/v1alpha1"));
+
+    let wrong_group = classify_agistack_document("example.com/v1", "AgiStackBackup")
+        .expect_err("AgiStackBackup with non-agistack apiVersion must fail");
+    assert!(wrong_group.contains("agistack.io/v1alpha1"));
+
+    let unknown_version_group = classify_agistack_document("agistack.io/v2", "CustomWidget")
+        .expect_err("agistack.io/v2 must fail");
+    assert!(unknown_version_group.contains("agistack.io/v1alpha1"));
 }

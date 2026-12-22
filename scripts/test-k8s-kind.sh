@@ -140,13 +140,34 @@ helm upgrade --install agistack-operator "${ROOT_DIR}/charts/agistack-operator" 
   --set image.pullPolicy="IfNotPresent" \
   --set defaultBackupToolsImage="${BACKUP_IMAGE}"
 
-log "Waiting for operator leader election and readiness"
-kubectl -n "${OPERATOR_NS}" wait --for=condition=Available deployment/agistack-operator --timeout=120s
-start_port_forward "${OPERATOR_NS}" svc/agistack-operator 18081:8081
-wait_for_http_ok "http://127.0.0.1:18081/readyz" 60
-curl -fsS "http://127.0.0.1:18081/metrics" | grep -q "agistack_operator_leader 1" \
-  || die "operator /metrics did not report agistack_operator_leader 1"
+log "Waiting for HA operator rollout (2 replicas) and verifying /readyz + /leaderz + /metrics"
+kubectl -n "${OPERATOR_NS}" rollout status deployment/agistack-operator --timeout=120s
+read -r -a OP_PODS <<< "$(kubectl -n "${OPERATOR_NS}" get pods -l app.kubernetes.io/name=agistack-operator,app.kubernetes.io/component=operator -o jsonpath='{.items[*].metadata.name}')"
+[[ "${#OP_PODS[@]}" -eq 2 ]] || die "expected 2 operator pods, found ${#OP_PODS[@]}"
+
+LEADER_COUNT=0
+STANDBY_COUNT=0
+for idx in 0 1; do
+  local_port=$((18081 + idx))
+  start_port_forward "${OPERATOR_NS}" "pod/${OP_PODS[$idx]}" "${local_port}:8081"
+  wait_for_http_ok "http://127.0.0.1:${local_port}/readyz" 30
+  leader_status="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${local_port}/leaderz")"
+  metrics_body="$(curl -fsS "http://127.0.0.1:${local_port}/metrics")"
+  if [[ "${leader_status}" == "200" ]]; then
+    printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 1" \
+      || die "leader pod ${OP_PODS[$idx]} returned 200 on /leaderz without agistack_operator_leader 1"
+    LEADER_COUNT=$((LEADER_COUNT + 1))
+  elif [[ "${leader_status}" == "503" ]]; then
+    printf '%s\n' "${metrics_body}" | grep -q "agistack_operator_leader 0" \
+      || die "standby pod ${OP_PODS[$idx]} returned 503 on /leaderz without agistack_operator_leader 0"
+    STANDBY_COUNT=$((STANDBY_COUNT + 1))
+  else
+    die "unexpected HTTP ${leader_status} from /leaderz on ${OP_PODS[$idx]}"
+  fi
+done
 stop_port_forwards
+[[ "${LEADER_COUNT}" -eq 1 && "${STANDBY_COUNT}" -eq 1 ]] \
+  || die "expected 1 leader and 1 standby operator replica, got leaders=${LEADER_COUNT} standbys=${STANDBY_COUNT}"
 
 log "Deploying dev backing services (PostgreSQL 16 + MinIO) into '${WORKLOAD_NS}'"
 kubectl create namespace "${WORKLOAD_NS}" --dry-run=client -o yaml | kubectl apply -f -

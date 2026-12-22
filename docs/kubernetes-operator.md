@@ -13,7 +13,7 @@ The AGI Stack Kubernetes Operator (`agistack-operator`) provides declarative Day
     - `AgiStackCluster` (`agic`): Reconciles Deployment, ClusterIP Service (`8000` + `9090`), Ingress (`8000` only), HorizontalPodAutoscaler, PodDisruptionBudget, NetworkPolicy, ServiceMonitor, serialized migration Jobs, and scheduled backup retention.
     - `AgiStackBackup` (`agib`): Runs `agistack-operator backup-exec` inside a `batch/v1 Job` (`pg_dump --format=custom --no-owner --no-privileges`, S3 artifact copy, SHA-256 checksums, one-way `vaultKeyFingerprint`, and `manifest.json`), with finalizer-managed S3 cleanup for retention-pruned backups.
     - `AgiStackRestore` (`agir`): Validates manifest checksums and `vaultKeyFingerprint`, acquires a mutual-exclusion maintenance lock on the target `AgiStackCluster`, quiesces HPA and scales replicas to `0`, restores PostgreSQL (filtering `EXTENSION` TOC lines for managed non-superuser databases) and S3 artifacts, runs post-restore migrations, and resumes serving only after readiness checks pass.
-  - Supports active-passive HA via `coordination.k8s.io/v1 Lease` leader election and exposes `:8081/healthz`, `:8081/readyz`, and `:8081/metrics`.
+  - Supports active-passive HA via `coordination.k8s.io/v1 Lease` leader election and exposes `:8081/healthz` (process liveness), `:8081/readyz` (200 for healthy leader and standby replicas so HA rollouts, PDBs, and Prometheus scraping work cleanly; 503 during shutdown or lease loss), `:8081/leaderz` (200 strictly on the active leader replica; 503 on standby or during shutdown), and `:8081/metrics`.
 
 ## Installing the Operator via Helm
 
@@ -21,7 +21,7 @@ Install the thin Helm chart (`charts/agistack-operator/`), which ships CRDs unde
 
 ### Cluster-Wide Mode (Default)
 
-Watches `agistack.io/v1alpha1` resources across all namespaces using a `ClusterRole`/`ClusterRoleBinding` plus a release-namespace `Role`/`RoleBinding` for `coordination.k8s.io/leases`:
+Watches `agistack.io/v1alpha1` resources across all namespaces using a `ClusterRole`/`ClusterRoleBinding` plus a release-namespace `Role`/`RoleBinding` for `coordination.k8s.io/leases` (`get`, `create`, `update`, emitted when `leaderElection.enabled=true`):
 
 ```bash
 helm upgrade --install agistack-operator charts/agistack-operator \
@@ -42,12 +42,14 @@ helm upgrade --install agistack-operator charts/agistack-operator \
   --set watchNamespace=agistack-prod
 ```
 
-Verify leader election and metrics:
+Verify rollout, readiness, active leadership, and metrics:
 
 ```bash
 kubectl -n agistack-system rollout status deployment/agistack-operator
 kubectl -n agistack-system port-forward svc/agistack-operator 8081:8081
+curl -s http://127.0.0.1:8081/healthz
 curl -s http://127.0.0.1:8081/readyz
+curl -s http://127.0.0.1:8081/leaderz
 curl -s http://127.0.0.1:8081/metrics
 ```
 

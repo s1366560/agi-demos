@@ -2,7 +2,9 @@
 
 # Number of operator replicas. With leaderElection.enabled=true (default),
 # exactly one replica holds the coordination.k8s.io/v1 Lease and actively
-# reconciles while standby replicas stay healthy on /healthz and ready=false on /readyz.
+# reconciles. Both leader and standby replicas return 200 on /healthz and /readyz
+# while healthy (supporting HA rollouts, PDBs, and metrics scraping); /leaderz
+# returns 200 strictly on the active leader.
 replicaCount: 1
 
 image:

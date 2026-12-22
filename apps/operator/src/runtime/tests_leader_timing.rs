@@ -232,6 +232,7 @@ async fn lease_renew_loop_slow_renewal_then_outage_never_overshoots_renew_deadli
     assert_eq!(exit, LeaderLoopExit::LostLeadership);
     assert!(controller_cancel.is_cancelled());
     assert!(!metrics.is_leader());
+    assert!(!metrics.is_leader_ready());
     assert!(!metrics.is_ready());
     // Renewal #1 started at t=2s, so deadline is t=12s (10s after renewal #1 started).
     assert_eq!(since_slow_renew_start, Duration::from_secs(10));

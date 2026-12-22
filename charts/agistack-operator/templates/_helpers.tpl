@@ -91,14 +91,20 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - agistack.io
   resources:
     - agistackclusters
-    - agistackbackups
     - agistackrestores
   verbs:
     - get
     - list
     - watch
+- apiGroups:
+    - agistack.io
+  resources:
+    - agistackbackups
+  verbs:
+    - get
+    - list
+    - watch
     - create
-    - update
     - patch
     - delete
 - apiGroups:
@@ -119,7 +125,6 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - agistackrestores/finalizers
   verbs:
     - update
-    - patch
 - apiGroups:
     - apps
   resources:
@@ -129,9 +134,7 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
     - patch
-    - delete
 - apiGroups:
     - ""
   resources:
@@ -141,17 +144,13 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
     - patch
-    - delete
 - apiGroups:
     - ""
   resources:
     - pods
   verbs:
-    - get
     - list
-    - watch
 - apiGroups:
     - ""
   resources:
@@ -159,21 +158,12 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
   verbs:
     - get
 - apiGroups:
-    - ""
-  resources:
-    - events
-  verbs:
-    - create
-    - patch
-    - update
-- apiGroups:
     - events.k8s.io
   resources:
     - events
   verbs:
     - create
     - patch
-    - update
 - apiGroups:
     - batch
   resources:
@@ -183,9 +173,6 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
-    - patch
-    - delete
 - apiGroups:
     - networking.k8s.io
   resources:
@@ -196,7 +183,6 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
     - patch
     - delete
 - apiGroups:
@@ -208,7 +194,6 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
     - patch
     - delete
 - apiGroups:
@@ -220,7 +205,6 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - list
     - watch
     - create
-    - update
     - patch
     - delete
 {{- if .Values.rbac.serviceMonitor }}
@@ -230,10 +214,7 @@ Least-privilege controller RBAC rules shared between ClusterRole and namespaced 
     - servicemonitors
   verbs:
     - get
-    - list
-    - watch
     - create
-    - update
     - patch
     - delete
 {{- end }}

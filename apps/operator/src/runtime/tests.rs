@@ -453,6 +453,7 @@ async fn lease_renewal_loop_cancels_controllers_and_clears_leader_on_lease_loss(
     assert_eq!(exit, LeaderLoopExit::LostLeadership);
     assert!(controller_cancel.is_cancelled());
     assert!(!metrics.is_leader());
+    assert!(!metrics.is_leader_ready());
     assert!(!metrics.is_ready());
 }
 
@@ -571,6 +572,7 @@ async fn lease_renewal_loop_relinquishes_leadership_after_renew_deadline_errors(
     assert_eq!(exit, LeaderLoopExit::LostLeadership);
     assert!(controller_cancel.is_cancelled());
     assert!(!metrics.is_leader());
+    assert!(!metrics.is_leader_ready());
     assert!(!metrics.is_ready());
 }
 

@@ -1,5 +1,5 @@
-//! Operator telemetry counters, Prometheus `/metrics` exposition, and `/healthz` + `/readyz`
-//! HTTP probe router served on `:8081` (`--metrics-bind`).
+//! Operator telemetry counters, Prometheus `/metrics` exposition, and `/healthz` + `/readyz` +
+//! `/leaderz` HTTP probe router served on `:8081` (`--metrics-bind`).
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -118,7 +118,14 @@ impl OperatorMetrics {
         self.shutting_down.load(Ordering::Acquire)
     }
 
+    /// Whether this replica is healthy and ready to serve probes/metrics (true for both leader
+    /// and standby replicas until graceful shutdown or fatal lease loss).
     pub fn is_ready(&self) -> bool {
+        !self.is_shutting_down()
+    }
+
+    /// Whether this replica currently holds leadership and is not shutting down.
+    pub fn is_leader_ready(&self) -> bool {
         self.is_leader() && !self.is_shutting_down()
     }
 
@@ -212,7 +219,28 @@ async fn healthz_handler() -> Response {
 async fn readyz_handler(State(metrics): State<Arc<OperatorMetrics>>) -> Response {
     let leader = metrics.is_leader();
     let shutting_down = metrics.is_shutting_down();
-    let ready = leader && !shutting_down;
+    let ready = metrics.is_ready();
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(json!({
+            "ready": ready,
+            "leader": leader,
+            "shutting_down": shutting_down,
+        })),
+    )
+        .into_response()
+}
+
+async fn leaderz_handler(State(metrics): State<Arc<OperatorMetrics>>) -> Response {
+    let leader = metrics.is_leader();
+    let shutting_down = metrics.is_shutting_down();
+    let ready = metrics.is_leader_ready();
     let status = if ready {
         StatusCode::OK
     } else {
@@ -245,11 +273,12 @@ async fn metrics_handler(State(metrics): State<Arc<OperatorMetrics>>) -> Respons
         .into_response()
 }
 
-/// Build the operator HTTP router serving strictly `/healthz`, `/readyz`, and `/metrics`.
+/// Build the operator HTTP router serving strictly `/healthz`, `/readyz`, `/leaderz`, and `/metrics`.
 pub fn build_operator_http_router(metrics: Arc<OperatorMetrics>) -> Router {
     Router::new()
         .route("/healthz", get(healthz_handler))
         .route("/readyz", get(readyz_handler))
+        .route("/leaderz", get(leaderz_handler))
         .route("/metrics", get(metrics_handler))
         .with_state(metrics)
 }
@@ -292,7 +321,11 @@ mod tests {
         let healthz_json: Value = serde_json::from_str(&read_body_string(healthz).await).unwrap();
         assert_eq!(healthz_json["status"], "ok");
 
-        // 2. /readyz starts 503 while leader=false.
+        // 2. While standby (leader=false, shutting_down=false):
+        //    /readyz returns 200 OK so HA Deployments, PDBs, rolling updates, and ServiceMonitor
+        //    scrape both leader and standby pods cleanly; /leaderz returns 503.
+        assert!(metrics.is_ready());
+        assert!(!metrics.is_leader_ready());
         let ready_standby = app
             .clone()
             .oneshot(
@@ -303,11 +336,29 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(ready_standby.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ready_standby.status(), StatusCode::OK);
         let ready_standby_json: Value =
             serde_json::from_str(&read_body_string(ready_standby).await).unwrap();
-        assert_eq!(ready_standby_json["ready"], false);
+        assert_eq!(ready_standby_json["ready"], true);
         assert_eq!(ready_standby_json["leader"], false);
+        assert_eq!(ready_standby_json["shutting_down"], false);
+
+        let leaderz_standby = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/leaderz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(leaderz_standby.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let leaderz_standby_json: Value =
+            serde_json::from_str(&read_body_string(leaderz_standby).await).unwrap();
+        assert_eq!(leaderz_standby_json["ready"], false);
+        assert_eq!(leaderz_standby_json["leader"], false);
+        assert_eq!(leaderz_standby_json["shutting_down"], false);
 
         // 3. /metrics shows leader=0 before leadership acquisition.
         let metrics_before = app
@@ -330,8 +381,11 @@ mod tests {
         let text_before = read_body_string(metrics_before).await;
         assert!(text_before.contains("agistack_operator_leader 0\n"));
 
-        // 4. Acquiring leadership flips /readyz -> 200 and increments reconcile/error counters.
+        // 4. Acquiring leadership flips /leaderz -> 200, keeps /readyz -> 200 with leader=true,
+        //    and increments reconcile/error counters.
         metrics.set_leader(true);
+        assert!(metrics.is_ready());
+        assert!(metrics.is_leader_ready());
         metrics.record_reconcile(ControllerKind::Cluster);
         metrics.record_reconcile(ControllerKind::Cluster);
         metrics.record_error(ControllerKind::Cluster);
@@ -355,6 +409,24 @@ mod tests {
             serde_json::from_str(&read_body_string(ready_leader).await).unwrap();
         assert_eq!(ready_leader_json["ready"], true);
         assert_eq!(ready_leader_json["leader"], true);
+        assert_eq!(ready_leader_json["shutting_down"], false);
+
+        let leaderz_leader = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/leaderz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(leaderz_leader.status(), StatusCode::OK);
+        let leaderz_leader_json: Value =
+            serde_json::from_str(&read_body_string(leaderz_leader).await).unwrap();
+        assert_eq!(leaderz_leader_json["ready"], true);
+        assert_eq!(leaderz_leader_json["leader"], true);
+        assert_eq!(leaderz_leader_json["shutting_down"], false);
 
         let metrics_after = app
             .clone()
@@ -384,9 +456,10 @@ mod tests {
         assert!(text_after.contains("agistack_operator_leader 1\n"));
         assert!(text_after.contains("agistack_operator_uptime_seconds "));
 
-        // 5. Marking shutting_down flips /readyz back to 503 even before leader flag clears.
+        // 5. Marking shutting_down flips both /readyz and /leaderz to 503 even before leader clears.
         metrics.mark_shutting_down();
         assert!(!metrics.is_ready());
+        assert!(!metrics.is_leader_ready());
         let ready_shutdown = app
             .clone()
             .oneshot(
@@ -401,6 +474,23 @@ mod tests {
         let ready_shutdown_json: Value =
             serde_json::from_str(&read_body_string(ready_shutdown).await).unwrap();
         assert_eq!(ready_shutdown_json["ready"], false);
+        assert_eq!(ready_shutdown_json["shutting_down"], true);
+
+        let leaderz_shutdown = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/leaderz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(leaderz_shutdown.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let leaderz_shutdown_json: Value =
+            serde_json::from_str(&read_body_string(leaderz_shutdown).await).unwrap();
+        assert_eq!(leaderz_shutdown_json["ready"], false);
+        assert_eq!(leaderz_shutdown_json["shutting_down"], true);
 
         // 6. Unknown routes strictly return 404.
         let not_found = app

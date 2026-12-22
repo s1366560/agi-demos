@@ -282,7 +282,51 @@ test('rejects over-broad secrets RBAC verbs and wildcard permissions', (t) => {
 
   const result = checkK8sChart(root, { runHelm: false });
   assert.equal(result.ok, false);
-  assert.ok(result.failures.some((f) => f.includes('secrets RBAC')));
+  assert.ok(result.failures.some((f) => f.includes('secrets')));
+});
+
+test('rejects excess RBAC verbs on deployments, jobs, pods, leases, or core events', (t) => {
+  const root = cloneChartFixture(t);
+  const helpersPath = path.join(root, 'charts/agistack-operator/templates/_helpers.tpl');
+  const rbacPath = path.join(root, 'charts/agistack-operator/templates/rbac.yaml');
+  writeFileSync(
+    helpersPath,
+    readFileSync(helpersPath, 'utf8').replace(
+      '  resources:\n    - deployments\n  verbs:\n    - get\n    - list\n    - watch\n    - create\n    - patch',
+      '  resources:\n    - deployments\n  verbs:\n    - get\n    - list\n    - watch\n    - create\n    - patch\n    - delete',
+    ),
+  );
+  writeFileSync(
+    rbacPath,
+    readFileSync(rbacPath, 'utf8').replace(
+      '    resources:\n      - leases\n    verbs:\n      - get\n      - create\n      - update',
+      '    resources:\n      - leases\n    verbs:\n      - get\n      - list\n      - watch\n      - create\n      - update\n      - patch',
+    ),
+  );
+
+  const result = checkK8sChart(root, { runHelm: false });
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.some((f) => f.includes('apps/deployments')));
+  assert.ok(result.failures.some((f) => f.includes('coordination.k8s.io/leases')));
+});
+
+test('rejects AgiStack* examples using an invalid apiVersion', (t) => {
+  const root = cloneChartFixture(t);
+  const prodPath = path.join(root, 'deploy/examples/cluster-production.yaml');
+  writeFileSync(
+    prodPath,
+    readFileSync(prodPath, 'utf8').replace('apiVersion: agistack.io/v1alpha1', 'apiVersion: agistack.io/v1beta1'),
+  );
+  const backupPath = path.join(root, 'deploy/examples/backup-adhoc.yaml');
+  writeFileSync(
+    backupPath,
+    readFileSync(backupPath, 'utf8').replace('apiVersion: agistack.io/v1alpha1', 'apiVersion: example.com/v1'),
+  );
+
+  const result = checkK8sChart(root, { runHelm: false });
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.some((f) => f.includes('cluster-production.yaml') && f.includes('agistack.io/v1beta1')));
+  assert.ok(result.failures.some((f) => f.includes('backup-adhoc.yaml') && f.includes('example.com/v1')));
 });
 
 test('surfaces helm lint failures when helm runner returns non-zero', (t) => {
@@ -298,4 +342,5 @@ test('surfaces helm lint failures when helm runner returns non-zero', (t) => {
   assert.equal(result.helmExecuted, true);
   assert.ok(result.failures.some((f) => f.includes('helm lint --strict failed')));
 });
+
 
