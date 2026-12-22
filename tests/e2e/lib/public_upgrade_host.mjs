@@ -13,6 +13,26 @@ const networkFailure = /error sending request|plugin or package path not found|f
 // Only approve the exact changes between the pinned public baselines
 // and the new releases. A different permission set needs a fresh review.
 const grantChanges = new Map([
+  ['agistack.bot', {
+    from: '0.3.0',
+    added: [
+      'route:register:/bootstrap',
+      'route:register:/sections',
+      'route:register:/privacy/release',
+      'route:register:/rooms/stop',
+      'route:register:/rooms/todos',
+      'route:register:/rooms/tasks',
+      'route:register:/rooms/goal',
+      'route:register:/memories/journal',
+      'route:register:/memories/undo',
+      'route:register:/search',
+      'route:register:/side',
+      'route:register:/side/{id}',
+      'route:register:/usage',
+      'route:register:/bots/batch-model',
+    ],
+    removed: [],
+  }],
   ['agistack.orchestration', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
   ['agistack.workflows', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
   ['agistack.rightbar', {from:'0.2.3', added:['route:register:/layout'], removed:[]}],
