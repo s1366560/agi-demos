@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { waitUntil } from './env.mjs';
 
 export function guestSelector(id, slot, version) {
   return 'iframe[data-plugin-frame="'+id+'"]' +
@@ -16,6 +17,17 @@ export async function visibleInShell(page,node,role) {
   assert.ok(rect);
   await page.waitForFunction(({x,y,role})=>document.elementFromPoint(x,y)?.dataset.channel===role,
     {x:rect.x+rect.width/2,y:rect.y+rect.height/2,role});
+}
+
+// After a modal closes or a dock moves, Chromium may still send the pointer
+// to the outer iframe element. Verify real hit testing inside the guest before
+// committing a single click. Replaying a click could open a second tab.
+export async function clickGuestControl(control) {
+  await waitUntil(async () => {
+    await control.hover();
+    return control.evaluate(node => node.matches(':hover'));
+  }, { timeoutMs: 15000, label: 'pointer reaches the guest control' });
+  await control.click();
 }
 
 export function layoutFrame(page,id='agistack.rightbar') {

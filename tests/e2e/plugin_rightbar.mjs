@@ -7,7 +7,7 @@ import test from 'node:test';
 import { DEFAULT_TIMEOUT_MS, assertBinaryExists, randomSecret, REPO_ROOT, waitUntil } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
-import { assertGuestBoundary, chat, guest, guestSelector, layoutFrame, sessionList, visibleInShell } from './lib/plugin_frames.mjs';
+import { assertGuestBoundary, chat, clickGuestControl, guest, guestSelector, layoutFrame, sessionList, visibleInShell } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -260,7 +260,7 @@ async function exercise(page, api, archives, app) {
     const trigger = panel('guide-' + name);
     await trigger.waitFor();
     await visibleInShell(page, trigger, 'layout');
-    await trigger.click();
+    await clickGuestControl(trigger);
   };
 
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();

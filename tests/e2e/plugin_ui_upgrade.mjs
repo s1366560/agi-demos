@@ -10,7 +10,7 @@ import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scena
 import { agentRevision, serialReleases, verifyAgentReplacement } from './lib/agent_upgrade.mjs';
 import { verifyUpgradeRestart } from './lib/upgrade_restart.mjs';
 import { compete } from './lib/resume_clients.mjs';
-import { chat, assertGuestBoundary, botSurfaces, guest, guestSelector } from './lib/plugin_frames.mjs';
+import { chat, assertGuestBoundary, botSurfaces, clickGuestControl, guest, guestSelector } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -94,7 +94,7 @@ async function verify(page, api, feed, versions, nextAgent) {
     const launcher = page.locator(guestSelector('agistack.bot','header.actions')+'[data-lease]');
     await launcher.waitFor();
     const {header, app:dialog} = botSurfaces(page);
-    await header.click();
+    await clickGuestControl(header);
     const shell = page.locator('dialog.standalone-view[open]');
     await shell.waitFor();
     await dialog.waitFor();
