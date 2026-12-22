@@ -76,6 +76,8 @@ pub fn materialize_curated_plugin(
 }
 
 fn json_tools_plugin() -> CuratedPluginEntry {
+    // The homepage is part of the signed 2.0.0 and 2.0.1 payloads. Keep the
+    // historical URL here. The live catalog links are maintained in market.rs.
     let manifest_json = json!({
         "schema_version": "2.0",
         "id": "agistack-plugin-json-tools",
@@ -83,7 +85,7 @@ fn json_tools_plugin() -> CuratedPluginEntry {
         "version": "2.0.0",
         "description": "Zero-privilege QuickJS-NG WASM plugin shipping Agent tools (json_query, json_diff), isolated HTTP routes (/format, /diff), event subscriptions, settings schema, and a self-contained sandboxed UI playground.",
         "author": "AGI Stack Official",
-        "homepage": "https://github.com/s1366560/agi-stack",
+        "homepage": "https://github.com/s1366560/agi-demos",
         "license": "MIT",
         "category": "developer-tools",
         "keywords": ["json", "diff", "query", "wasm", "playground", "schema-v2"],
