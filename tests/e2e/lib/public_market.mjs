@@ -18,8 +18,8 @@ export function onlineProfileEnv(profile, rootDir) {
   return { ...storage, HOME: rootDir, LLM_PROVIDER: 'local', LLM_MODEL: 'echo', AGISTACK_MODELS_DEV_OFFLINE: '1' };
 }
 
-const market = 'https://s1366560.github.io/agi-demos/index.json';
-const releases = 'https://github.com/s1366560/agi-demos/releases/download/';
+const market = 'https://s1366560.github.io/agi-stack/index.json';
+const releases = 'https://github.com/s1366560/agi-stack/releases/download/';
 export const keys = join(REPO_ROOT,'market/trusted-publishers.json');
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 

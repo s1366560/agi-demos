@@ -1,5 +1,56 @@
 use super::*;
 
+#[test]
+fn official_market_follows_github_rename_without_resetting_user_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let official = default_github_index();
+    assert_eq!(
+        official.url,
+        "https://s1366560.github.io/agi-stack/index.json"
+    );
+    let legacy = MarketIndexConfig {
+        url: "https://s1366560.github.io/agi-demos/index.json".into(),
+        enabled: false,
+        priority: 4,
+        name: "My label".into(),
+        ..official.clone()
+    };
+    let expected = MarketIndexConfig {
+        url: official.url,
+        ..legacy.clone()
+    };
+    let save = |entry: &MarketIndexConfig| {
+        std::fs::write(
+            profile.join("market-indexes.json"),
+            serde_json::to_vec(&[entry]).unwrap(),
+        )
+        .unwrap();
+        PluginMarketService::open(profile).list_indexes()
+    };
+    assert!(save(&legacy).contains(&expected));
+    for custom in [
+        MarketIndexConfig {
+            id: "personal".into(),
+            ..legacy.clone()
+        },
+        MarketIndexConfig {
+            url: "https://example.org/index.json".into(),
+            ..legacy.clone()
+        },
+        MarketIndexConfig {
+            public_key: None,
+            ..legacy.clone()
+        },
+        MarketIndexConfig {
+            public_key: Some("different publisher".into()),
+            ..legacy
+        },
+    ] {
+        assert!(save(&custom).contains(&custom));
+    }
+}
+
 #[tokio::test]
 async fn market_replace_and_fetch_block_ssrf_targets() {
     agistack_net_guard::with_global_policy_async(
