@@ -57,6 +57,47 @@ enum LocalSend {
     Missing(DeviceTunnelFrame),
 }
 
+/// Internal storage envelope for `devices/{user_id}/{device_id}`. Flattens `UserDeviceDto`
+/// so existing wire DTOs and legacy records remain unchanged while tracking multi-replica
+/// ownership (`owner_replica_id`, `owner_connection_id`) when a tunnel relay is attached.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedDeviceRecord {
+    #[serde(flatten)]
+    dto: UserDeviceDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_replica_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_connection_id: Option<String>,
+}
+
+impl PersistedDeviceRecord {
+    fn is_online(&self) -> bool {
+        matches!(self.dto.status, DeviceStatus::Online | DeviceStatus::Busy)
+    }
+
+    fn is_owned_by(&self, local_replica_id: &str, removed_connection_id: Option<&str>) -> bool {
+        let replica_matches = self
+            .owner_replica_id
+            .as_deref()
+            .is_none_or(|owner| owner == local_replica_id);
+        let conn_matches = match (&self.owner_connection_id, removed_connection_id) {
+            (Some(persisted), Some(removed)) => persisted == removed,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        replica_matches && conn_matches
+    }
+
+    fn matches_local_connection(
+        &self,
+        local_replica_id: &str,
+        local_connection_id: Option<&str>,
+    ) -> bool {
+        self.owner_replica_id.as_deref() == Some(local_replica_id)
+            && self.owner_connection_id.as_deref() == local_connection_id
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
@@ -193,8 +234,20 @@ impl DeviceRegistry {
                 dto.connected_at_ms = prior.dto.connected_at_ms;
             }
         }
+        let (owner_replica_id, owner_connection_id) = match self.relay.as_ref() {
+            Some(relay) => (
+                Some(relay.replica_id().to_string()),
+                tunnel.as_ref().map(|t| t.connection_id.clone()),
+            ),
+            None => (None, None),
+        };
+        let record = PersistedDeviceRecord {
+            dto: dto.clone(),
+            owner_replica_id,
+            owner_connection_id,
+        };
         self.host
-            .storage_set(&key.tenant_id, &key.storage_key(), json!(dto))
+            .storage_set(&key.tenant_id, &key.storage_key(), json!(record))
             .await?;
         self.devices.write().map_err(|_| unavailable())?.insert(
             key,
@@ -266,12 +319,43 @@ impl DeviceRegistry {
         }) else {
             return false;
         };
+        let removed_connection_id = device.tunnel.as_ref().map(|t| t.connection_id.clone());
         drop(device.tunnel);
+        if let Some(relay) = self.relay.as_ref() {
+            let still_owns = match self
+                .host
+                .storage_get(&key.tenant_id, &key.storage_key())
+                .await
+            {
+                Ok(Some(value)) => serde_json::from_value::<PersistedDeviceRecord>(value)
+                    .map(|existing| {
+                        existing.is_owned_by(relay.replica_id(), removed_connection_id.as_deref())
+                    })
+                    .unwrap_or(false),
+                Ok(None) => false,
+                Err(_) => {
+                    tracing::warn!("could not verify persisted device ownership before disconnect");
+                    false
+                }
+            };
+            if !still_owns {
+                return true;
+            }
+        }
         device.dto.status = DeviceStatus::Offline;
         device.dto.active_tasks = 0;
+        let (owner_replica_id, owner_connection_id) = match self.relay.as_ref() {
+            Some(relay) => (Some(relay.replica_id().to_string()), removed_connection_id),
+            None => (None, None),
+        };
+        let record = PersistedDeviceRecord {
+            dto: device.dto.clone(),
+            owner_replica_id,
+            owner_connection_id,
+        };
         if self
             .host
-            .storage_set(&key.tenant_id, &key.storage_key(), json!(device.dto))
+            .storage_set(&key.tenant_id, &key.storage_key(), json!(record))
             .await
             .is_err()
         {
@@ -339,32 +423,51 @@ impl DeviceRegistry {
             let Some(value) = self.host.storage_get(&principal.tenant_id, &key).await? else {
                 continue;
             };
-            let Ok(mut dto) = serde_json::from_value::<UserDeviceDto>(value) else {
+            let Ok(mut record) = serde_json::from_value::<PersistedDeviceRecord>(value) else {
                 continue;
             };
-            if dto.tenant_id != principal.tenant_id
-                || dto.user_id != principal.user_id
-                || key.strip_prefix(&prefix) != Some(dto.device_id.as_str())
+            if record.dto.tenant_id != principal.tenant_id
+                || record.dto.user_id != principal.user_id
+                || key.strip_prefix(&prefix) != Some(record.dto.device_id.as_str())
             {
                 continue;
             }
             if self.relay.is_none() {
-                dto.status = DeviceStatus::Offline;
-                dto.active_tasks = 0;
+                record.dto.status = DeviceStatus::Offline;
+                record.dto.active_tasks = 0;
             }
-            by_id.insert(dto.device_id.clone(), dto);
+            by_id.insert(record.dto.device_id.clone(), record);
         }
         for (k, device) in self.devices.read().map_err(|_| unavailable())?.iter() {
             if k.tenant_id == principal.tenant_id && k.user_id == principal.user_id {
                 let mut dto = device.dto.clone();
-                if device.tunnel.as_ref().is_some_and(|t| t.tx.is_closed()) {
+                if let Some(tunnel) = device.tunnel.as_ref().filter(|t| t.tx.is_closed()) {
+                    let peer_online = self.relay.as_ref().is_some_and(|relay| {
+                        by_id.get(&k.device_id).is_some_and(|persisted| {
+                            persisted.is_online()
+                                && !persisted.matches_local_connection(
+                                    relay.replica_id(),
+                                    Some(tunnel.connection_id.as_str()),
+                                )
+                        })
+                    });
+                    if peer_online {
+                        continue;
+                    }
                     dto.status = DeviceStatus::Offline;
                     dto.active_tasks = 0;
                 }
-                by_id.insert(k.device_id.clone(), dto);
+                by_id.insert(
+                    k.device_id.clone(),
+                    PersistedDeviceRecord {
+                        dto,
+                        owner_replica_id: None,
+                        owner_connection_id: None,
+                    },
+                );
             }
         }
-        Ok(by_id.into_values().collect())
+        Ok(by_id.into_values().map(|record| record.dto).collect())
     }
 
     pub fn has_tunnel(
@@ -404,26 +507,31 @@ impl DeviceRegistry {
         )))
     }
 
-    async fn persisted_online_presence(
+    async fn persisted_online_record(
         &self,
         principal: &PrincipalContext,
         key: &DeviceKey,
-    ) -> RuntimeResult<bool> {
+    ) -> RuntimeResult<Option<PersistedDeviceRecord>> {
         let Some(value) = self
             .host
             .storage_get(&principal.tenant_id, &key.storage_key())
             .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let Ok(dto) = serde_json::from_value::<UserDeviceDto>(value) else {
-            return Ok(false);
+        let Ok(record) = serde_json::from_value::<PersistedDeviceRecord>(value) else {
+            return Ok(None);
         };
-        Ok(dto.tenant_id == principal.tenant_id
-            && dto.user_id == principal.user_id
-            && dto.device_id == key.device_id
-            && dto.kind != DeviceKind::Web
-            && matches!(dto.status, DeviceStatus::Online | DeviceStatus::Busy))
+        if record.dto.tenant_id == principal.tenant_id
+            && record.dto.user_id == principal.user_id
+            && record.dto.device_id == key.device_id
+            && record.dto.kind != DeviceKind::Web
+            && record.is_online()
+        {
+            Ok(Some(record))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Returns `true` when `device_id` has a live local tunnel on this replica or,
@@ -440,10 +548,13 @@ impl DeviceRegistry {
         if let Some(local) = self.local_presence(&key)? {
             return Ok(local);
         }
-        if self.relay.is_none() {
+        let Some(relay) = self.relay.as_ref() else {
             return Ok(false);
-        }
-        self.persisted_online_presence(principal, &key).await
+        };
+        let Some(record) = self.persisted_online_record(principal, &key).await? else {
+            return Ok(false);
+        };
+        Ok(record.owner_replica_id.as_deref() != Some(relay.replica_id()))
     }
 
     fn try_send_local(
@@ -496,7 +607,24 @@ impl DeviceRegistry {
         let Some(relay) = self.relay.as_ref() else {
             return Err(RuntimeError::Other("target device offline".into()));
         };
-        if !self.has_online_presence(principal, device_id).await? {
+        if !valid_id(device_id) {
+            return Err(RuntimeError::Other("target device offline".into()));
+        }
+        let persisted = self.persisted_online_record(principal, &key).await?;
+        // A local tunnel may have registered on this replica concurrently while
+        // checking storage; deliver locally rather than publishing to the relay
+        // (where self-echo suppression would drop the frame).
+        let frame = match self.try_send_local(&key, None, frame)? {
+            LocalSend::Delivered => return Ok(()),
+            LocalSend::Full => {
+                return Err(RuntimeError::Other("device delivery unavailable".into()));
+            }
+            LocalSend::Closed(frame) | LocalSend::Missing(frame) => frame,
+        };
+        let Some(record) = persisted else {
+            return Err(RuntimeError::Other("target device offline".into()));
+        };
+        if record.owner_replica_id.as_deref() == Some(relay.replica_id()) {
             return Err(RuntimeError::Other("target device offline".into()));
         }
         relay

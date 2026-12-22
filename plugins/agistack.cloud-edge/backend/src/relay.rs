@@ -46,11 +46,11 @@ mod tests {
     };
     use agistack_runtime::{
         ws_channel_pair, HostKernel, InMemoryScopedStorage, PluginFactory, PluginWsSession,
-        ScopedIdentityPort, ScopedWsPort, WsFrame, WsSink, WsStream,
+        ScopedIdentityPort, ScopedStoragePort, ScopedWsPort, WsFrame, WsSink, WsStream,
     };
     use async_trait::async_trait;
     use serde_json::{json, Value};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, Notify};
     use tokio::time::timeout;
 
     use super::*;
@@ -210,8 +210,28 @@ mod tests {
         }
     }
 
-    async fn setup_registry_replica(
-        storage: Arc<InMemoryScopedStorage>,
+    fn cancel(task_id: &str) -> DeviceTunnelFrame {
+        DeviceTunnelFrame::TaskCancel {
+            task_id: task_id.into(),
+        }
+    }
+
+    async fn register_desktop(
+        devices: &DeviceRegistry,
+        principal: &PrincipalContext,
+        device_id: &str,
+        conn_id: &str,
+    ) -> mpsc::Receiver<DeviceTunnelFrame> {
+        let (tx, rx) = mpsc::channel(16);
+        devices
+            .register_tunnel_device(principal, desktop_info(device_id), conn_id.into(), tx)
+            .await
+            .unwrap();
+        rx
+    }
+
+    async fn setup_registry_replica<S: ScopedStoragePort + 'static>(
+        storage: Arc<S>,
         relay: Arc<dyn DeviceTunnelRelayPort>,
     ) -> (HostKernel, SharedDeviceRegistry, JoinHandle<()>) {
         let kernel = HostKernel::new("cloud");
@@ -241,23 +261,12 @@ mod tests {
             setup_registry_replica(Arc::clone(&storage), Arc::clone(&relay_b)).await;
 
         let alice = user_principal("tenant-a", "alice");
-        let (tx_a, mut rx_a) = mpsc::channel(16);
-        devices_a
-            .register_tunnel_device(&alice, desktop_info("dev-alice-1"), "conn-a1".into(), tx_a)
-            .await
-            .unwrap();
+        let mut rx_a = register_desktop(&devices_a, &alice, "dev-alice-1", "conn-a1").await;
 
         // Replica B has no local live tunnel for dev-alice-1, so send_to_device must
         // detect persisted online presence and relay the frame to replica A.
         devices_b
-            .send_to_device(
-                &alice,
-                "dev-alice-1",
-                None,
-                DeviceTunnelFrame::TaskCancel {
-                    task_id: "ctask-from-b".into(),
-                },
-            )
+            .send_to_device(&alice, "dev-alice-1", None, cancel("ctask-from-b"))
             .await
             .expect("replica-b must relay frame to replica-a");
 
@@ -265,10 +274,10 @@ mod tests {
             .await
             .expect("relayed frame must arrive on replica-a")
             .expect("device channel open");
-        assert!(
-            matches!(received, DeviceTunnelFrame::TaskCancel { ref task_id } if task_id == "ctask-from-b"),
-            "unexpected frame: {received:?}"
-        );
+        assert!(matches!(
+            received,
+            DeviceTunnelFrame::TaskCancel { ref task_id } if task_id == "ctask-from-b"
+        ));
         assert_eq!(hub.published_count(), 1);
 
         // Sending directly on replica A uses the local tunnel without publishing via relay.
@@ -300,9 +309,7 @@ mod tests {
                 "tenant-a",
                 "alice",
                 "dev-alice-1",
-                DeviceTunnelFrame::TaskCancel {
-                    task_id: "ctask-self-echo".into(),
-                },
+                cancel("ctask-self-echo"),
             )
             .await
             .unwrap();
@@ -322,23 +329,16 @@ mod tests {
     async fn send_to_device_rejects_offline_unknown_web_and_other_user_without_relaying() {
         let storage = Arc::new(InMemoryScopedStorage::new());
         let hub = Arc::new(InMemoryRelayHub::default());
-        let relay_a: Arc<dyn DeviceTunnelRelayPort> = hub.replica("replica-a");
-        let relay_b: Arc<dyn DeviceTunnelRelayPort> = hub.replica("replica-b");
-
         let (kernel_a, devices_a, sub_a) =
-            setup_registry_replica(Arc::clone(&storage), relay_a).await;
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-a")).await;
         let (kernel_b, devices_b, sub_b) =
-            setup_registry_replica(Arc::clone(&storage), relay_b).await;
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-b")).await;
 
         let alice = user_principal("tenant-a", "alice");
         let bob = user_principal("tenant-a", "bob");
         let alice_other_tenant = user_principal("tenant-b", "alice");
 
-        let (tx_a, _rx_a) = mpsc::channel(8);
-        devices_a
-            .register_tunnel_device(&alice, desktop_info("dev-alice-1"), "conn-a1".into(), tx_a)
-            .await
-            .unwrap();
+        let _rx_a = register_desktop(&devices_a, &alice, "dev-alice-1", "conn-a1").await;
         devices_a
             .record_web_presence(
                 &alice,
@@ -351,41 +351,28 @@ mod tests {
             .await
             .unwrap();
 
-        let cancel = || DeviceTunnelFrame::TaskCancel {
-            task_id: "ctask-denied".into(),
-        };
-
         // Unknown device, Web browser presence, other user, other tenant, and connection-pinned
         // sends must all fail without publishing to the relay.
-        assert!(devices_b
-            .send_to_device(&alice, "dev-missing", None, cancel())
-            .await
-            .is_err());
-        assert!(devices_b
-            .send_to_device(&alice, "web-tab-1", None, cancel())
-            .await
-            .is_err());
-        assert!(devices_b
-            .send_to_device(&bob, "dev-alice-1", None, cancel())
-            .await
-            .is_err());
-        assert!(devices_b
-            .send_to_device(&alice_other_tenant, "dev-alice-1", None, cancel())
-            .await
-            .is_err());
-        assert!(devices_b
-            .send_to_device(&alice, "dev-alice-1", Some("conn-a1"), cancel())
-            .await
-            .is_err());
+        for (p, dev, conn) in [
+            (&alice, "dev-missing", None),
+            (&alice, "web-tab-1", None),
+            (&bob, "dev-alice-1", None),
+            (&alice_other_tenant, "dev-alice-1", None),
+            (&alice, "dev-alice-1", Some("conn-a1")),
+        ] {
+            assert!(devices_b
+                .send_to_device(p, dev, conn, cancel("ctask-denied"))
+                .await
+                .is_err());
+        }
         assert_eq!(hub.published_count(), 0);
 
-        // Once replica-a disconnects the tunnel, persisted presence becomes Offline and
-        // replica-b must stop relaying.
+        // Once replica-a disconnects the tunnel, persisted presence becomes Offline.
         devices_a
             .disconnect_tunnel(&alice, "dev-alice-1", "conn-a1")
             .await;
         assert!(devices_b
-            .send_to_device(&alice, "dev-alice-1", None, cancel())
+            .send_to_device(&alice, "dev-alice-1", None, cancel("ctask-denied"))
             .await
             .is_err());
         assert_eq!(hub.published_count(), 0);
@@ -544,5 +531,207 @@ mod tests {
         kernel_b.dispose().await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(hub.active_subscriber_count("replica-b"), 0);
+    }
+
+    #[tokio::test]
+    async fn stale_disconnect_and_reap_do_not_clobber_peer_replica_online_presence() {
+        let storage = Arc::new(InMemoryScopedStorage::new());
+        let hub = Arc::new(InMemoryRelayHub::default());
+        let (kernel_a, devices_a, sub_a) =
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-a")).await;
+        let (kernel_b, devices_b, sub_b) =
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-b")).await;
+        let alice = user_principal("tenant-a", "alice");
+
+        // 1) Device migrates from replica-a to replica-b, then replica-a's old socket disconnects.
+        let _rx_a1 = register_desktop(&devices_a, &alice, "dev-mig", "conn-a1").await;
+        let mut rx_b1 = register_desktop(&devices_b, &alice, "dev-mig", "conn-b1").await;
+        devices_a
+            .disconnect_tunnel(&alice, "dev-mig", "conn-a1")
+            .await;
+
+        assert!(devices_a
+            .has_online_presence(&alice, "dev-mig")
+            .await
+            .unwrap());
+        let listed = devices_a.list_for_principal(&alice).await.unwrap();
+        assert_eq!(listed[0].status, DeviceStatus::Online);
+        devices_a
+            .send_to_device(&alice, "dev-mig", None, cancel("ctask-after-disconnect"))
+            .await
+            .expect("peer online presence must remain intact after stale disconnect");
+        let relayed = timeout(Duration::from_secs(2), rx_b1.recv())
+            .await
+            .expect("relayed frame must arrive on replica-b")
+            .unwrap();
+        assert!(matches!(
+            relayed,
+            DeviceTunnelFrame::TaskCancel { ref task_id } if task_id == "ctask-after-disconnect"
+        ));
+
+        // 2) Device migrates from replica-a to replica-b, then replica-a reaps its stale entry.
+        let _rx_a2 = register_desktop(&devices_a, &alice, "dev-reap", "conn-a2").await;
+        let mut rx_b2 = register_desktop(&devices_b, &alice, "dev-reap", "conn-b2").await;
+        devices_a.backdate_last_seen_for_test(&alice, "dev-reap", 1);
+        assert_eq!(devices_a.reap_stale(45).await, 1);
+
+        assert!(devices_a
+            .has_online_presence(&alice, "dev-reap")
+            .await
+            .unwrap());
+        let listed = devices_a.list_for_principal(&alice).await.unwrap();
+        let reaped_view = listed.iter().find(|d| d.device_id == "dev-reap").unwrap();
+        assert_eq!(reaped_view.status, DeviceStatus::Online);
+        devices_a
+            .send_to_device(&alice, "dev-reap", None, cancel("ctask-after-reap"))
+            .await
+            .expect("peer online presence must remain intact after stale reap");
+        let relayed = timeout(Duration::from_secs(2), rx_b2.recv())
+            .await
+            .expect("relayed frame must arrive on replica-b after reap")
+            .unwrap();
+        assert!(matches!(
+            relayed,
+            DeviceTunnelFrame::TaskCancel { ref task_id } if task_id == "ctask-after-reap"
+        ));
+
+        // 3) Disconnecting the actual current owner on replica-b DOES mark storage Offline.
+        devices_b
+            .disconnect_tunnel(&alice, "dev-reap", "conn-b2")
+            .await;
+        assert!(!devices_a
+            .has_online_presence(&alice, "dev-reap")
+            .await
+            .unwrap());
+        assert!(devices_a
+            .send_to_device(&alice, "dev-reap", None, cancel("ctask-offline"))
+            .await
+            .is_err());
+
+        sub_a.abort();
+        sub_b.abort();
+        kernel_a.dispose().await;
+        kernel_b.dispose().await;
+    }
+
+    #[tokio::test]
+    async fn list_for_principal_preserves_peer_online_status_when_local_tunnel_is_closed() {
+        let storage = Arc::new(InMemoryScopedStorage::new());
+        let hub = Arc::new(InMemoryRelayHub::default());
+        let (kernel_a, devices_a, sub_a) =
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-a")).await;
+        let (kernel_b, devices_b, sub_b) =
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-b")).await;
+        let alice = user_principal("tenant-a", "alice");
+
+        // Migrated device: local tunnel on replica-a is closed while replica-b holds live tunnel.
+        let rx_a = register_desktop(&devices_a, &alice, "dev-peer", "conn-a1").await;
+        let _rx_b = register_desktop(&devices_b, &alice, "dev-peer", "conn-b1").await;
+        drop(rx_a);
+
+        // Non-migrated device: local tunnel on replica-a is closed with no peer owner.
+        let rx_dead = register_desktop(&devices_a, &alice, "dev-dead", "conn-a2").await;
+        drop(rx_dead);
+
+        let listed = devices_a.list_for_principal(&alice).await.unwrap();
+        let peer_view = listed.iter().find(|d| d.device_id == "dev-peer").unwrap();
+        let dead_view = listed.iter().find(|d| d.device_id == "dev-dead").unwrap();
+        assert_eq!(
+            peer_view.status,
+            DeviceStatus::Online,
+            "closed local tunnel must not overwrite peer replica Online status"
+        );
+        assert_eq!(
+            dead_view.status,
+            DeviceStatus::Offline,
+            "closed local tunnel owned by this replica must report Offline"
+        );
+
+        sub_a.abort();
+        sub_b.abort();
+        kernel_a.dispose().await;
+        kernel_b.dispose().await;
+    }
+
+    struct PausedGetStorage {
+        inner: InMemoryScopedStorage,
+        arm: std::sync::atomic::AtomicBool,
+        entered: Notify,
+        release: Notify,
+    }
+
+    #[async_trait]
+    impl ScopedStoragePort for PausedGetStorage {
+        async fn get_value(&self, t: &str, p: &str, k: &str) -> RuntimeResult<Option<Value>> {
+            if self.arm.swap(false, Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.get_value(t, p, k).await
+        }
+        async fn set_value(&self, t: &str, p: &str, k: &str, v: Value) -> RuntimeResult<()> {
+            self.inner.set_value(t, p, k, v).await
+        }
+        async fn delete_value(&self, t: &str, p: &str, k: &str) -> RuntimeResult<bool> {
+            self.inner.delete_value(t, p, k).await
+        }
+        async fn list_keys(&self, t: &str, p: &str, pre: &str) -> RuntimeResult<Vec<String>> {
+            self.inner.list_keys(t, p, pre).await
+        }
+    }
+
+    #[tokio::test]
+    async fn send_to_device_delivers_locally_when_tunnel_registers_concurrently_without_relaying() {
+        let storage = Arc::new(PausedGetStorage {
+            inner: InMemoryScopedStorage::new(),
+            arm: std::sync::atomic::AtomicBool::new(true),
+            entered: Notify::new(),
+            release: Notify::new(),
+        });
+        let hub = Arc::new(InMemoryRelayHub::default());
+        let (kernel_a, devices_a, sub_a) =
+            setup_registry_replica(Arc::clone(&storage), hub.replica("replica-a")).await;
+        let alice = user_principal("tenant-a", "alice");
+
+        // Start send_to_device before local registration; it misses try_send_local and pauses
+        // inside storage_get while inspecting persisted presence.
+        let devices_send = Arc::clone(&devices_a);
+        let alice_send = alice.clone();
+        let send_task = tokio::spawn(async move {
+            devices_send
+                .send_to_device(&alice_send, "dev-race", None, cancel("ctask-race"))
+                .await
+        });
+
+        timeout(Duration::from_secs(2), storage.entered.notified())
+            .await
+            .expect("send_to_device must reach persisted presence check");
+
+        // Concurrently register the device's live tunnel on THIS replica before resuming storage_get.
+        let mut rx_a = register_desktop(&devices_a, &alice, "dev-race", "conn-race").await;
+        storage.release.notify_one();
+
+        timeout(Duration::from_secs(2), send_task)
+            .await
+            .expect("send_to_device completes")
+            .unwrap()
+            .expect("send_to_device must deliver to newly registered local tunnel");
+
+        let received = timeout(Duration::from_secs(2), rx_a.recv())
+            .await
+            .expect("frame must arrive on local tunnel instead of being silently dropped")
+            .unwrap();
+        assert!(matches!(
+            received,
+            DeviceTunnelFrame::TaskCancel { ref task_id } if task_id == "ctask-race"
+        ));
+        assert_eq!(
+            hub.published_count(),
+            0,
+            "concurrently registered local tunnel must not publish to relay"
+        );
+
+        sub_a.abort();
+        kernel_a.dispose().await;
     }
 }
