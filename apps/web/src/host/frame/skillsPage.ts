@@ -8,6 +8,7 @@ type Owner = {
   open: () => void;
   generation: number | undefined;
   writing?: Promise<unknown>;
+  edit?: symbol;
   raised?: symbol;
 };
 // A settings editor gets a private settings reader, but shares the page's
@@ -61,6 +62,7 @@ export function skillsFrame(sdk:PluginUiSdk, surface:string, name:string, signal
     if (!owner) return run();
     if (owner.writing || owner.raised || !current(owner.generation)) throw Error('Refresh skills first');
     const generation = owner.generation;
+    owner.edit = Symbol();
     const writing = Promise.resolve().then(() => {
       if (!current(generation)) throw Error('Workspace changed');
       return run();
@@ -78,7 +80,10 @@ export function skillsFrame(sdk:PluginUiSdk, surface:string, name:string, signal
       if (owner.writing === writing) owner.writing = undefined;
     }
   }
-  let scanning: { generation: number | undefined; controller: AbortController } | undefined;
+  let scanning: {
+    generation?: number; edit?: symbol; controller: AbortController;
+    result: Promise<{ data: unknown; scan: string | null }>;
+  } | undefined;
   let skills: symbol | undefined;
   let rules: symbol | undefined;
   async function read<T>(part:'skills'|'rules', run:()=>Promise<T>) {
@@ -105,19 +110,25 @@ export function skillsFrame(sdk:PluginUiSdk, surface:string, name:string, signal
   return {
     slot, publish, write,
     routes:{...sdk.routes,fetch},
-    async scan() {
-      if (scanning && scanning.generation === owner?.generation) throw Error('Skills scan in progress');
+    scan() {
+      // A restored editor may request a scan just as the host publishes its
+      // initial workspace. Share the read only within the same edit and scope.
+      const generation = owner?.generation;
+      const edit = owner?.edit;
+      if (scanning && scanning.generation === generation && scanning.edit === edit) return scanning.result;
       scanning?.controller.abort();
-      const scan = scanning = {generation:owner?.generation,controller:new AbortController()};
-      const active = AbortSignal.any([signal, scan.controller.signal]);
-      try {
-        const response = await read('skills',async () => {
-          if (!sdk.routes.fetchWithHeaders) throw Error('Skills scan unavailable');
-          return sdk.routes.fetchWithHeaders('/skills',{signal:active,redirect:'error'});
-        });
+      const controller = new AbortController();
+      const active = AbortSignal.any([signal, controller.signal]);
+      const result = read('skills',async () => {
+        if (!sdk.routes.fetchWithHeaders) throw Error('Skills scan unavailable');
+        return sdk.routes.fetchWithHeaders('/skills',{signal:active,redirect:'error'});
+      }).then(response => {
         active.throwIfAborted();
+        if (owner && (!current(generation) || owner.edit !== edit)) throw new DOMException('Stale scan','AbortError');
         return { data:response.data, scan:response.headers.get(diagnostics) };
-      } finally { if (scanning === scan) scanning = undefined; }
+      }).finally(() => { if (scanning?.controller === controller) scanning = undefined; });
+      scanning = {generation, edit, controller, result};
+      return result;
     },
   };
 }

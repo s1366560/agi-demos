@@ -11,7 +11,7 @@ import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
-import { chat, assertGuestBoundary, guest } from './lib/plugin_frames.mjs';
+import { chat, assertGuestBoundary, guest, visibleInShell } from './lib/plugin_frames.mjs';
 import { connectRawWs } from './lib/ws_client.mjs';
 
 const { chromium } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -154,7 +154,7 @@ async function selectSkillsSection(page) {
   await page.getByTestId('settings-close-btn').waitFor();
   const cat = page.getByTestId('settings-cat-section:agistack.skills-rules');
   await cat.waitFor({ timeout: 20_000 });
-  await cat.click();
+  if (await cat.getAttribute('aria-current') !== 'page') await cat.click();
   const skills = guest(page.getByTestId('settings-modal'), 'agistack.skills-rules');
   const heading = skills.getByText('Progressive Skills (SKILL.md)');
   await heading.waitFor({ timeout: 20_000 });
@@ -413,7 +413,12 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   assert.ok(!popText.includes('disabled-skill'), `Slash menu leaked disabled skill: ${popText}`);
 
   // Select /deploy-prod from the slash popover and send!
-  await popover.locator('[role="option"]').filter({ hasText: '/deploy-prod' }).click();
+  const deploy = popover.locator('[role="option"]').filter({ hasText: '/deploy-prod' });
+  await deploy.scrollIntoViewIfNeeded();
+  await visibleInShell(page, deploy, 'agent');
+  await deploy.click();
+  await waitUntil(async () => (await composer.inputValue()).startsWith('/deploy-prod'),
+    { label:'selected skill in composer', timeoutMs:5000 });
   const afterSelect = await composer.inputValue();
   assert.match(afterSelect, /^\/deploy-prod\s*/);
   await composer.fill('/deploy-prod check release');

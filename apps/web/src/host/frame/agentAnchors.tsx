@@ -35,7 +35,8 @@ export function agentAnchors(env:GuestEnvironment) {
   // windows must not sample the DOM continuously while waiting for input.
   const readers=new Set<(menu?:Box)=>void>();
   const menuRect=()=>{
-    const menu=document.querySelector('.composer-menu');
+    // File and slash suggestions occupy the same space as the add menu.
+    const menu=document.querySelector('.composer-popover');
     return menu ? rectangle(menu.getBoundingClientRect()) : undefined;
   };
   let frame=0;

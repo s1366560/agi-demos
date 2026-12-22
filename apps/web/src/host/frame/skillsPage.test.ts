@@ -91,18 +91,43 @@ it('permits workspace rescan only in the leased resource slot after a user gestu
   expect(countWorkflows.mock.calls).toEqual([[],[]]);
 });
 
+it('shares the active scan when the editor restores while workspace scope is being published', async () => {
+  const {sdk,fetchWithHeaders} = fixture();
+  const page = skillsFrame(sdk,'settings','skills',new AbortController().signal)!;
+  const results = await Promise.all([page.scan(),page.scan()]);
+  expect(results[1]).toEqual(results[0]);
+  expect(fetchWithHeaders).toHaveBeenCalledOnce();
+  await page.scan();
+  expect(fetchWithHeaders).toHaveBeenCalledTimes(2);
+});
+
+it('never serves a pre-edit scan to a reopened skills editor after a write', async () => {
+  const {sdk,fetchWithHeaders} = fixture();
+  const page = skillsFrame(sdk,'settings','skills',new AbortController().signal)!;
+  let finish!:(result:unknown)=>void;
+  fetchWithHeaders.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const before = page.scan();
+  await page.write(async()=>true);
+  await expect(page.scan()).resolves.toMatchObject({data:[]});
+  expect(fetchWithHeaders).toHaveBeenCalledTimes(2);
+  finish({data:[{name:'previous'}],headers:new Headers()});
+  await expect(before).rejects.toMatchObject({name:'AbortError'});
+});
+
 it('lets a new workspace scan immediately without exposing the previous delayed response', async () => {
   const {sdk,fetchWithHeaders,next} = fixture();
   const page = skillsFrame(sdk,'settings','skills',new AbortController().signal)!;
   let finish!:(result:unknown)=>void;
   fetchWithHeaders.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   const stale = page.scan();
-  await expect(page.scan()).rejects.toThrow('in progress');
+  const concurrent = page.scan();
+  expect(fetchWithHeaders).toHaveBeenCalledOnce();
   next();
   await expect(page.scan()).resolves.toMatchObject({data:[]});
   expect(fetchWithHeaders.mock.calls[0][1].signal.aborted).toBe(true);
   finish({data:[{name:'previous'}],headers:new Headers()});
   await expect(stale).rejects.toMatchObject({name:'AbortError'});
+  await expect(concurrent).rejects.toMatchObject({name:'AbortError'});
   const run = vi.fn();
   const old = page.write(run);
   next();
