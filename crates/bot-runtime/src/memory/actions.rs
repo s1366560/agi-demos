@@ -251,10 +251,12 @@ impl Account {
             if entries.is_empty() {
                 continue;
             }
+            let wrapper_cost = meter.count(&format!(",\"{key}\":[]"));
             let mut packed = Vec::new();
             for entry in entries.into_iter().rev() {
                 let item = compact_memory_json(&entry);
-                let delta = meter.total(1, &item.to_string());
+                let extra = if packed.is_empty() { wrapper_cost } else { 0 };
+                let delta = meter.total(1, &item.to_string()).saturating_add(extra);
                 if measured.saturating_add(delta) > optional_limit {
                     break;
                 }

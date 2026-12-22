@@ -550,8 +550,7 @@ impl Account {
                 measured += delta;
             }
         }
-        self.pack_scoped_memories(j, &mut ctx, &meter, &mut measured, optional_limit);
-        let mut add = |key: &str, item: Value, front: bool| {
+        let add = |ctx: &mut Value, measured: &mut usize, key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
             if measured.saturating_add(delta) > optional_limit {
@@ -565,17 +564,18 @@ impl Account {
             let arr = items.as_array_mut().expect("context array");
             let at = if front { 0 } else { arr.len() };
             arr.insert(at, item);
-            measured += delta;
+            *measured += delta;
             true
         };
         for entry in optional.into_iter().rev() {
-            if !add("updates", entry, true) {
+            if !add(&mut ctx, &mut measured, "updates", entry, true) {
                 break;
             }
         }
         for memory in memories.into_iter().rev() {
-            add("memory", json!(memory), true);
+            add(&mut ctx, &mut measured, "memory", json!(memory), true);
         }
+        self.pack_scoped_memories(j, &mut ctx, &meter, &mut measured, optional_limit);
         // Keep a way back to older work even if long recent messages
         // exhaust the window. The host only honors selections it offered.
         let (anchors, recent): (Vec<_>, Vec<_>) = chat.into_iter().partition(|v| {
@@ -586,7 +586,9 @@ impl Account {
         });
         let mut truncated_history = 0;
         for mut message in anchors.into_iter().rev().chain(recent.into_iter().rev()) {
-            if add("history", message.clone(), true) || message["source"] == "index" {
+            if add(&mut ctx, &mut measured, "history", message.clone(), true)
+                || message["source"] == "index"
+            {
                 continue;
             }
             // An omitted receipt must remain distinguishable from a task that
@@ -594,7 +596,7 @@ impl Account {
             message.as_object_mut().and_then(|m| m.remove("reviews"));
             message["text"] = json!(clip(message["text"].as_str().unwrap_or(""), 96));
             message["truncated"] = json!(true);
-            if add("history", message, true) {
+            if add(&mut ctx, &mut measured, "history", message, true) {
                 truncated_history += 1;
             }
         }

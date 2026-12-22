@@ -271,6 +271,7 @@ impl Account {
         {
             return Err("invalid private memory excerpt".into());
         }
+        secret_filter::check_no_secret(note)?;
         self.add_note(j, note, Some(message.message_id.clone()));
         Ok(())
     }
@@ -292,7 +293,10 @@ impl Account {
         {
             return;
         }
-        if !check_size(note) || !j.task.objective.contains(note) {
+        if !check_size(note)
+            || !j.task.objective.contains(note)
+            || secret_filter::looks_like_secret(note)
+        {
             j.task.memory_receipt = Some(BotMemoryReceipt {
                 status: BotMemoryStatus::Invalid,
                 ..Default::default()
@@ -524,6 +528,7 @@ impl Account {
                 was_saved.then_some(BotMemoryJournalOp::Delete)
             }
             BotMemoryAction::Confirm if !was_saved && cmd.text.is_none() => {
+                secret_filter::check_no_secret(&entry.text)?;
                 entry.state = BotMemoryStatus::Saved;
                 entry.scope = Some(scope);
                 entry.scope_id = Some(scope_id.clone());

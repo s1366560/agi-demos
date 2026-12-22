@@ -260,3 +260,199 @@ fn legacy_account_json_without_multi_scope_memory_fields_deserializes_cleanly() 
     assert!(decoded.team_memory.is_empty());
     assert!(decoded.undone_memory_journal.is_empty());
 }
+
+#[test]
+fn optional_updates_and_identity_memory_take_priority_over_large_scoped_memories() {
+    let mut a = account("personal identity fact");
+    a.bots.get_mut("lead").unwrap().context_tokens = 12_000;
+    // Seed large team_memory entries (~3,800 chars total) that exceed the tight remaining optional budget.
+    for (idx, fill) in [(1, 'a'), (2, 'b')] {
+        a.team_memory.entries.push(BotMemory {
+            id: format!("tm-{idx}"),
+            version: 1,
+            conversation_id: "team".into(),
+            source: BotMemorySource::Setting,
+            state: BotMemoryStatus::Saved,
+            text: std::iter::repeat_n(fill, 1_900).collect(),
+            updated_at: idx,
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+            ..Default::default()
+        });
+    }
+    let mut j = request(&a);
+    j.record(
+        context::Kind::Status,
+        None,
+        "active status update stays visible".into(),
+    );
+
+    let prepared = a.prepare_context(&j, &[], String::new(), vec![]).unwrap();
+    let ctx: Value = serde_json::from_str(prepared.payload["prompt"].as_str().unwrap()).unwrap();
+    assert!(
+        ctx["updates"]
+            .to_string()
+            .contains("active status update stays visible"),
+        "optional Status update must not be crowded out by large team_memory"
+    );
+    assert!(
+        ctx["identity"]["memory"]
+            .to_string()
+            .contains("personal identity fact"),
+        "personal identity.memory must not be crowded out by large team_memory"
+    );
+    let team_len = ctx
+        .get("team_memory")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    assert!(
+        team_len < 2,
+        "tight context window should cap large team_memory after packing optional and identity.memory"
+    );
+
+    // Also verify room turns keep optional Peer updates ahead of huge group_memory (10k+ chars).
+    a.rooms.insert(
+        "r1".into(),
+        BotRoom {
+            id: "r1".into(),
+            name: "TightRoom".into(),
+            host_id: "lead".into(),
+            members: vec!["lead".into()],
+            ..Default::default()
+        },
+    );
+    for idx in 1..=5 {
+        a.group_memories
+            .entry("r1".into())
+            .or_default()
+            .entries
+            .push(BotMemory {
+                id: format!("gm-{idx}"),
+                version: 1,
+                conversation_id: "room:r1".into(),
+                source: BotMemorySource::Setting,
+                state: BotMemoryStatus::Saved,
+                text: "g".repeat(2_000),
+                updated_at: idx,
+                scope: Some(BotMemoryScope::Group),
+                scope_id: Some("r1".into()),
+                ..Default::default()
+            });
+    }
+    let mut room_job = a.new_job(
+        a.bots["lead"].clone(),
+        Value::Null,
+        "room:r1".into(),
+        "room work".into(),
+    );
+    room_job.record(
+        context::Kind::Peer,
+        None,
+        "peer update stays ahead of group_memory".into(),
+    );
+    let room_prepared = a
+        .prepare_context(&room_job, &[], String::new(), vec![])
+        .unwrap();
+    let room_ctx: Value =
+        serde_json::from_str(room_prepared.payload["prompt"].as_str().unwrap()).unwrap();
+    assert!(
+        room_ctx["updates"]
+            .to_string()
+            .contains("peer update stays ahead of group_memory"),
+        "optional Peer update must not be crowded out by large group_memory"
+    );
+    let group_len = room_ctx
+        .get("group_memory")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    assert!(
+        group_len < 5,
+        "tight room context window must cap huge group_memory after preserving optional updates"
+    );
+}
+
+#[test]
+fn legacy_memory_paths_reject_secrets_in_authorize_propose_and_confirm() {
+    let mut a = account("");
+
+    // 1) authorize_memory rejects explicit BotMessage.remember containing a secret
+    let secret_key = "sk-live-1234567890abcdef";
+    let mut auth_job = a.new_job(
+        a.bots["lead"].clone(),
+        Value::Null,
+        "bot:lead".into(),
+        format!("Remember {secret_key}"),
+    );
+    let secret_msg = BotMessage {
+        message_id: "m-secret".into(),
+        text: auth_job.task.objective.clone(),
+        remember: Some(secret_key.into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        a.authorize_memory(&mut auth_job, &secret_msg).unwrap_err(),
+        secret_filter::SECRET_REJECTED
+    );
+    assert!(auth_job.task.memory_receipt.is_none());
+    assert!(a.memory_rows(&a.bots["lead"]).is_empty());
+
+    // 2) propose_memory marks secret proposals Invalid and persists zero Pending rows
+    let gh_secret = "ghp_1234567890abcdef123456";
+    let mut prop_job = a.new_job(
+        a.bots["lead"].clone(),
+        Value::Null,
+        "bot:lead".into(),
+        format!("Please remember {gh_secret}"),
+    );
+    prop_job.context.origin = Some("origin-secret".into());
+    a.propose_memory(&mut prop_job, &json!({"memory": gh_secret}));
+    assert_eq!(
+        prop_job.task.memory_receipt.as_ref().unwrap().status,
+        BotMemoryStatus::Invalid
+    );
+    assert!(a.memory_rows(&a.bots["lead"]).is_empty());
+
+    // 3) BotMemoryAction::Confirm rejects pre-existing migrated Pending secret rows,
+    //    while still allowing Delete so the user can dismiss them cleanly.
+    let pending_id = "legacy-pending-secret".to_owned();
+    a.memories
+        .entry("lead".into())
+        .or_default()
+        .entries
+        .push(BotMemory {
+            id: pending_id.clone(),
+            version: 1,
+            conversation_id: "bot:lead".into(),
+            source: BotMemorySource::Proposal,
+            state: BotMemoryStatus::Pending,
+            text: "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig".into(),
+            updated_at: now(),
+            ..Default::default()
+        });
+    let confirm_cmd = BotMemoryControl {
+        bot_id: "lead".into(),
+        id: pending_id.clone(),
+        version: 1,
+        action: BotMemoryAction::Confirm,
+        ..Default::default()
+    };
+    assert_eq!(
+        a.revise_memory(&confirm_cmd).unwrap_err(),
+        secret_filter::SECRET_REJECTED
+    );
+    assert!(a.additions.is_empty());
+    assert_eq!(
+        a.memories["lead"].entries[0].state,
+        BotMemoryStatus::Pending
+    );
+
+    // Dismissing the stale Pending secret row via Delete still succeeds cleanly.
+    let del = a
+        .revise_memory(&BotMemoryControl {
+            action: BotMemoryAction::Delete,
+            ..confirm_cmd
+        })
+        .unwrap();
+    assert_eq!(del.status, BotMemoryStatus::Deleted);
+    assert!(a.memories["lead"].entries.is_empty());
+}
