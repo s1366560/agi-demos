@@ -13,21 +13,15 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
-    Aes256Gcm, Nonce,
-};
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use zeroize::Zeroize;
 
+use crate::cipher::{SecretCipher, MASTER_KEY_LENGTH};
 use crate::private_file_permissions;
 
 const VAULT_DIRECTORY: &str = "credential-vault";
 const MASTER_KEY_FILE: &str = "master.key";
 const DATABASE_FILE: &str = "records.db";
-const MASTER_KEY_LENGTH: usize = 32;
-const NONCE_LENGTH: usize = 12;
 const MAX_RECORD_KEY_LENGTH: usize = 512;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,13 +47,7 @@ impl std::error::Error for ApplicationVaultError {}
 
 struct ApplicationVaultState {
     connection: Mutex<Connection>,
-    master_key: [u8; MASTER_KEY_LENGTH],
-}
-
-impl Drop for ApplicationVaultState {
-    fn drop(&mut self) {
-        self.master_key.zeroize();
-    }
+    cipher: SecretCipher,
 }
 
 #[derive(Clone)]
@@ -73,7 +61,10 @@ impl ApplicationCredentialVault {
         fs::create_dir_all(&vault_directory).map_err(|_| ApplicationVaultError::Unavailable)?;
         set_private_directory_permissions(&vault_directory)?;
 
-        let master_key = load_or_create_master_key(&vault_directory.join(MASTER_KEY_FILE))?;
+        let mut master_key = load_or_create_master_key(&vault_directory.join(MASTER_KEY_FILE))?;
+        let cipher = SecretCipher::from_master_key_bytes(master_key);
+        master_key.zeroize();
+        let cipher = cipher?;
         let database_path = vault_directory.join(DATABASE_FILE);
         ensure_private_database_file(&database_path)?;
         let connection =
@@ -92,7 +83,7 @@ impl ApplicationCredentialVault {
         Ok(Self {
             state: Arc::new(ApplicationVaultState {
                 connection: Mutex::new(connection),
-                master_key,
+                cipher,
             }),
         })
     }
@@ -103,7 +94,7 @@ impl ApplicationCredentialVault {
             return Err(ApplicationVaultError::InvalidRecord);
         }
 
-        let encrypted_value = self.encrypt(record_key, plaintext)?;
+        let encrypted_value = self.state.cipher.encrypt(record_key, plaintext)?;
         self.connection()?
             .execute(
                 "INSERT INTO application_vault_records (record_key, encrypted_value)
@@ -130,7 +121,7 @@ impl ApplicationCredentialVault {
             return Ok(None);
         };
 
-        match self.decrypt(record_key, &encrypted_value) {
+        match self.state.cipher.decrypt(record_key, &encrypted_value) {
             Ok(plaintext) => Ok(Some(plaintext)),
             Err(ApplicationVaultError::CorruptRecord) => {
                 self.clear(record_key)?;
@@ -219,52 +210,6 @@ impl ApplicationCredentialVault {
             }
         }
         Ok(keys)
-    }
-
-    fn encrypt(&self, record_key: &str, plaintext: &str) -> Result<String, ApplicationVaultError> {
-        let cipher = Aes256Gcm::new_from_slice(&self.state.master_key)
-            .map_err(|_| ApplicationVaultError::Unavailable)?;
-        let mut nonce_bytes = [0_u8; NONCE_LENGTH];
-        getrandom::getrandom(&mut nonce_bytes).map_err(|_| ApplicationVaultError::Unavailable)?;
-        let ciphertext = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: plaintext.as_bytes(),
-                    aad: record_key.as_bytes(),
-                },
-            )
-            .map_err(|_| ApplicationVaultError::Unavailable)?;
-        let mut encoded_record = Vec::with_capacity(NONCE_LENGTH + ciphertext.len());
-        encoded_record.extend_from_slice(&nonce_bytes);
-        encoded_record.extend_from_slice(&ciphertext);
-        Ok(STANDARD_NO_PAD.encode(encoded_record))
-    }
-
-    fn decrypt(
-        &self,
-        record_key: &str,
-        encrypted_value: &str,
-    ) -> Result<String, ApplicationVaultError> {
-        let encoded_record = STANDARD_NO_PAD
-            .decode(encrypted_value)
-            .map_err(|_| ApplicationVaultError::CorruptRecord)?;
-        if encoded_record.len() <= NONCE_LENGTH {
-            return Err(ApplicationVaultError::CorruptRecord);
-        }
-        let (nonce_bytes, ciphertext) = encoded_record.split_at(NONCE_LENGTH);
-        let cipher = Aes256Gcm::new_from_slice(&self.state.master_key)
-            .map_err(|_| ApplicationVaultError::Unavailable)?;
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(nonce_bytes),
-                Payload {
-                    msg: ciphertext,
-                    aad: record_key.as_bytes(),
-                },
-            )
-            .map_err(|_| ApplicationVaultError::CorruptRecord)?;
-        String::from_utf8(plaintext).map_err(|_| ApplicationVaultError::CorruptRecord)
     }
 
     fn connection(&self) -> Result<MutexGuard<'_, Connection>, ApplicationVaultError> {
@@ -774,6 +719,41 @@ mod tests {
             .list_record_keys_with_prefix("provider:deepX")
             .unwrap()
             .is_empty());
+
+        drop(vault);
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn application_vault_envelope_matches_secret_cipher() {
+        let root = test_root("cipher-envelope");
+        let vault = ApplicationCredentialVault::open(&root).expect("open vault");
+        vault
+            .put("tenant:acme:plugin:demo:token", "secret-envelope-value")
+            .expect("store record");
+
+        let raw_key: [u8; 32] = fs::read(root.join("credential-vault/master.key"))
+            .expect("read master.key")
+            .try_into()
+            .expect("32-byte master key");
+        let cipher = crate::cipher::SecretCipher::from_master_key_bytes(raw_key)
+            .expect("build SecretCipher from master.key");
+        let stored_ciphertext: String = vault
+            .connection()
+            .expect("lock vault connection")
+            .query_row(
+                "SELECT encrypted_value FROM application_vault_records WHERE record_key = ?1",
+                rusqlite::params!["tenant:acme:plugin:demo:token"],
+                |row| row.get(0),
+            )
+            .expect("load stored ciphertext");
+
+        assert_eq!(
+            cipher
+                .decrypt("tenant:acme:plugin:demo:token", &stored_ciphertext)
+                .expect("SecretCipher decrypts ApplicationCredentialVault envelope"),
+            "secret-envelope-value"
+        );
 
         drop(vault);
         fs::remove_dir_all(root).expect("remove test root");

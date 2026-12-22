@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::TenantRole;
+use crate::identity_backend::IdentityBackend;
 use crate::secrets::{hash_password, verify_password};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,13 +61,25 @@ pub struct VerifiedApiKey {
 }
 
 #[derive(Clone)]
+pub(crate) enum IdentityBacking {
+    Sqlite(Arc<Mutex<Connection>>),
+    External(Arc<dyn IdentityBackend>),
+}
+
+#[derive(Clone)]
 pub struct TenantUserStore {
-    pub(crate) conn: Arc<Mutex<Connection>>,
+    pub(crate) backing: IdentityBacking,
 }
 
 impl std::fmt::Debug for TenantUserStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TenantUserStore").finish()
+        let backend = match &self.backing {
+            IdentityBacking::Sqlite(_) => "sqlite",
+            IdentityBacking::External(_) => "external",
+        };
+        f.debug_struct("TenantUserStore")
+            .field("backend", &backend)
+            .finish()
     }
 }
 
@@ -83,6 +96,12 @@ impl TenantUserStore {
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| format!("open memory db: {e}"))?;
         Self::init(conn)
+    }
+
+    pub fn with_backend(backend: Arc<dyn IdentityBackend>) -> Self {
+        Self {
+            backing: IdentityBacking::External(backend),
+        }
     }
 
     fn init(conn: Connection) -> Result<Self, String> {
@@ -129,7 +148,7 @@ impl TenantUserStore {
         Self::migrate_api_keys_schema(&conn)?;
 
         let store = Self {
-            conn: Arc::new(Mutex::new(conn)),
+            backing: IdentityBacking::Sqlite(Arc::new(Mutex::new(conn))),
         };
         let _ = store.ensure_tenant("default", "Default Workspace Tenant");
         Ok(store)
@@ -173,6 +192,10 @@ impl TenantUserStore {
     }
 
     pub fn ensure_tenant(&self, id: &str, name: &str) -> Result<TenantRecord, String> {
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.ensure_tenant(id, name),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
         let clean_id = id.trim().to_ascii_lowercase();
         if clean_id.is_empty() || clean_id.len() > 64 {
             return Err("tenant id must be 1..=64 chars".into());
@@ -183,7 +206,7 @@ impl TenantUserStore {
             name.trim().to_string()
         };
         let now = now_ms();
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         conn.execute(
             "INSERT OR IGNORE INTO host_tenants (id, name, created_at_ms) VALUES (?1, ?2, ?3)",
             params![clean_id, clean_name, now],
@@ -204,7 +227,11 @@ impl TenantUserStore {
     }
 
     pub fn list_tenants(&self) -> Result<Vec<TenantRecord>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.list_tenants(),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let mut stmt = conn
             .prepare("SELECT id, name, created_at_ms FROM host_tenants ORDER BY created_at_ms ASC")
             .map_err(|e| format!("prepare list_tenants: {e}"))?;
@@ -232,6 +259,12 @@ impl TenantUserStore {
         tenant_id: &str,
         role: TenantRole,
     ) -> Result<(UserRecord, TenantMembershipRecord), String> {
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.create_user(email, display_name, password, tenant_id, role);
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
         let clean_email = email.trim().to_ascii_lowercase();
         if clean_email.is_empty() || !clean_email.contains('@') {
             return Err("valid email is required".into());
@@ -249,7 +282,7 @@ impl TenantUserStore {
         };
         let now = now_ms();
 
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         conn.execute(
             "INSERT INTO host_users (id, email, display_name, password_hash, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -291,8 +324,20 @@ impl TenantUserStore {
         tenant_id: &str,
         role: TenantRole,
     ) -> Result<bool, String> {
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.bootstrap_admin_if_empty(
+                    email,
+                    display_name,
+                    password,
+                    tenant_id,
+                    role,
+                );
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
         let existing_count: i64 = {
-            let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+            let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
             conn.query_row("SELECT COUNT(*) FROM host_users", [], |r| r.get(0))
                 .unwrap_or(0)
         };
@@ -340,13 +385,19 @@ impl TenantUserStore {
         password: &str,
         preferred_tenant: Option<&str>,
     ) -> Result<(UserRecord, String, TenantRole), String> {
+        let conn_arc = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.authenticate_user(email, password, preferred_tenant);
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
         let clean_email = email.trim().to_ascii_lowercase();
         if clean_email.is_empty() || password.is_empty() {
             return Err("invalid email or password".into());
         }
 
         let (user, hash): (UserRecord, String) = {
-            let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+            let conn = conn_arc.lock().map_err(|_| "identity db lock poisoned")?;
             conn.query_row(
                 "SELECT id, email, display_name, created_at_ms, password_hash
                  FROM host_users WHERE email = ?1",
@@ -372,7 +423,7 @@ impl TenantUserStore {
             return Err("invalid email or password".to_string());
         }
 
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = conn_arc.lock().map_err(|_| "identity db lock poisoned")?;
         let membership: Option<(String, String)> = if let Some(tid) = preferred_tenant {
             conn.query_row(
                 "SELECT tenant_id, role FROM host_memberships
@@ -400,7 +451,11 @@ impl TenantUserStore {
     }
 
     pub fn list_users(&self) -> Result<Vec<UserRecord>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.list_users(),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, email, display_name, created_at_ms FROM host_users ORDER BY created_at_ms ASC",
@@ -424,7 +479,11 @@ impl TenantUserStore {
     }
 
     pub fn list_users_for_tenant(&self, tenant_id: &str) -> Result<Vec<UserRecord>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.list_users_for_tenant(tenant_id),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let mut stmt = conn
             .prepare(
                 "SELECT DISTINCT u.id, u.email, u.display_name, u.created_at_ms
@@ -457,8 +516,14 @@ impl TenantUserStore {
         user_id: &str,
         role: TenantRole,
     ) -> Result<TenantMembershipRecord, String> {
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.assign_membership(tenant_id, user_id, role);
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
         let now = now_ms();
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         conn.execute(
             "INSERT INTO host_memberships (tenant_id, user_id, role, created_at_ms)
              VALUES (?1, ?2, ?3, ?4)
@@ -489,7 +554,13 @@ impl TenantUserStore {
         tenant_id: &str,
         user_id: &str,
     ) -> Result<Option<TenantRole>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => {
+                return backend.get_membership_role(tenant_id, user_id);
+            }
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let role_str: Option<String> = conn
             .query_row(
                 "SELECT role FROM host_memberships WHERE tenant_id = ?1 AND user_id = ?2",
@@ -502,7 +573,11 @@ impl TenantUserStore {
     }
 
     pub fn user_has_superadmin_role(&self, user_id: &str) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.user_has_superadmin_role(user_id),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM host_memberships
@@ -515,7 +590,11 @@ impl TenantUserStore {
     }
 
     pub fn list_memberships(&self, tenant_id: &str) -> Result<Vec<TenantMembershipRecord>, String> {
-        let conn = self.conn.lock().map_err(|_| "identity db lock poisoned")?;
+        let conn = match &self.backing {
+            IdentityBacking::External(backend) => return backend.list_memberships(tenant_id),
+            IdentityBacking::Sqlite(conn) => conn,
+        };
+        let conn = conn.lock().map_err(|_| "identity db lock poisoned")?;
         let mut stmt = conn
             .prepare(
                 "SELECT m.tenant_id, m.user_id, u.email, m.role, m.created_at_ms
