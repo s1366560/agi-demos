@@ -198,7 +198,7 @@ export function UsageView({ client, bots, initialRange = '7d' }: UsageViewProps)
 
       {loading && !report ? (
         <p role="status" className="bot-empty">{bt('bot.usage.loading')}</p>
-      ) : !hasData || !report ? (
+      ) : error && !hasData ? null : !hasData || !report ? (
         <EmptyState
           icon={<BarChart3 size={24} />}
           title={bt('bot.usage.emptyTitle')}
@@ -277,15 +277,18 @@ export function UsageView({ client, bots, initialRange = '7d' }: UsageViewProps)
                       if (val <= 0 || maxBucketTotal <= 0) return null;
                       const segH = Math.max(1.5, (val / maxBucketTotal) * PLOT_H);
                       const y = PAD_TOP + PLOT_H - stackedHeight - segH;
+                      const clampedY = Math.max(PAD_TOP, y);
+                      const clampedH = Math.max(0, y + segH - clampedY);
                       stackedHeight += segH;
+                      if (clampedH <= 0) return null;
                       return (
                         <rect
                           key={series.key}
                           data-series={series.key}
                           x={x}
-                          y={Math.max(PAD_TOP, y)}
+                          y={clampedY}
                           width={barW}
-                          height={segH}
+                          height={clampedH}
                           rx={2}
                           fill={series.fill}
                         >

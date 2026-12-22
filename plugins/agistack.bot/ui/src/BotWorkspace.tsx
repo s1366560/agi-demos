@@ -130,7 +130,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     .sort((a, b) => b.created_at - a.created_at) ?? [], [data, key]);
   const outbox = useOutbox(client, key, data?.messages);
   const authorized = room ? members.filter(m => m.id !== bot?.id) : data?.bots.filter(item =>
-    !item.disabled && !item.archived && item.id !== bot?.id && (bot?.autonomous || bot?.targets.includes('bot:' + item.id))) ?? [];
+    !item.disabled && !item.archived && !item.private && item.id !== bot?.id && (bot?.autonomous || bot?.targets.includes('bot:' + item.id))) ?? [];
   const mentions = memberMentions(outbox.draft.text.trim(), authorized);
   const canChooseOnce = !room && !bot?.workspace && !outbox.draft.reply && !outbox.draft.remember &&
     (!outbox.draft.nonce || outbox.requiresWorkspace) && !mentions.length;
@@ -275,6 +275,38 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       setPendingSideAsk({ botId: entry.bot.id, question: trimmed, seq: ++sideAskSeqRef.current });
     }
   }
+  async function handleGoalCommand(args?: string) {
+    if (!room) return;
+    const hasActiveAdmin = Boolean(
+      room.host_id &&
+      room.members.includes(room.host_id) &&
+      data?.bots.some(b => b.id === room.host_id && !b.archived && !b.disabled && !b.private),
+    );
+    if (!hasActiveAdmin) return;
+    const trimmed = args?.trim();
+    if (trimmed) {
+      try {
+        client.setError('');
+        const drafted = await client.mutateRoomGoal({
+          room_id: room.id,
+          action: 'draft',
+          title: trimmed.slice(0, 120),
+          objective: trimmed,
+        });
+        setMode('details');
+        setDetail('');
+        setGuide(true);
+        if (drafted) setShowGoalSeq(n => n + 1);
+      } catch (e) {
+        client.setError(errorText(e, client.getLocale()));
+      }
+      return;
+    }
+    setMode('details');
+    setDetail('');
+    setGuide(true);
+    if (room.goal) setShowGoalSeq(n => n + 1);
+  }
   function openSource(source: string) {
     if (!entries.some(item => item.key === source)) {
       client.setError(bt('bot.workspace.restoreArchivedFirst'));
@@ -346,7 +378,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     edit(sectionId ? { ...draftBot(), section_id: sectionId } : draftBot());
   }
   function createRoom(sectionId?: string) {
-    const hostId = members[0]?.id ?? data?.bots.find(b => !b.disabled && !b.archived)?.id ?? '';
+    const hostId = members.find(b => !b.private)?.id ?? data?.bots.find(b => !b.disabled && !b.archived && !b.private)?.id ?? '';
     edit({
       id: '', name: '', host_id: hostId, members: hostId ? [hostId] : [],
       archived: false, version: 0, section_id: sectionId,
@@ -477,7 +509,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             sdk={sdk}
             data={data}
             client={client}
-            onOpenConversation={select}
+            onOpenConversation={openSource}
             onJumpToTask={jumpToMessage}
             onClose={() => { setCenter(false); setCenterDetail(''); }}
             onOpenSettings={openContextSettings}
@@ -572,6 +604,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
             bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
             workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}
+            onGoalCommand={handleGoalCommand}
             onSideCommand={handleSideCommand}
             onRoutineCommand={() => setRoutinesOpen(true)}
             library={() => { setMode('library'); setDetail(''); setGuide(true); }} />}

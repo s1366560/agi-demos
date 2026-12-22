@@ -4,7 +4,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ESCAPE_PRIORITY, getFocusableElements, isImeComposing,
+  ESCAPE_PRIORITY, getFocusableElements, hasBlockingModal, isImeComposing,
   restoreElementFocus, useEscapeLayer, useOutsidePointerDown,
 } from './motion';
 import './tokens.css';
@@ -105,7 +105,7 @@ export function SelectMenu<T extends string>({
   const selected = options.find((o) => o.value === value);
 
   const closeAndFocus = () => { setOpen(false); restoreElementFocus(triggerRef.current); };
-  useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.SELECT_MENU);
+  useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.SELECT_MENU, () => !hasBlockingModal(wrapRef.current));
   useOutsidePointerDown(wrapRef, open, () => setOpen(false));
   useMenuAutoFocus(listRef, open, true);
 
@@ -163,7 +163,7 @@ export function PopoverMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const closeAndFocus = () => { setOpen(false); restoreElementFocus(triggerRef.current); };
-  useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.MENU);
+  useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.MENU, () => !hasBlockingModal(wrapRef.current));
   useOutsidePointerDown(wrapRef, open, () => setOpen(false));
   useMenuAutoFocus(menuRef, open);
 
@@ -200,6 +200,11 @@ function isTopmostModal(dialogEl: HTMLElement | null): boolean {
     if (dialogEl.compareDocumentPosition(modal) & Node.DOCUMENT_POSITION_FOLLOWING) return false;
   }
   return true;
+}
+
+function resolveDialogPortalTarget(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  return document.querySelector<HTMLElement>('dialog.standalone-view[open]') ?? document.body;
 }
 
 export interface DialogProps {
@@ -269,7 +274,8 @@ export function Dialog({
       </div>
     </div>
   );
-  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
+  const portalTarget = resolveDialogPortalTarget();
+  return portalTarget ? createPortal(modal, portalTarget) : modal;
 }
 
 export interface HoverTipProps { content: ReactNode; delayMs?: number; placement?: 'top' | 'bottom'; className?: string; children: ReactNode; }

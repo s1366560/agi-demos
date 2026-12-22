@@ -15,6 +15,7 @@ import { useBotI18n } from './i18n';
 import { BotAvatar } from './ui/Avatar';
 import {
   ESCAPE_PRIORITY,
+  hasBlockingModal,
   isImeComposing,
   useEscapeLayer,
   useOutsidePointerDown,
@@ -41,13 +42,6 @@ export interface MentionInsertResult {
 const SLASH_TRIGGER_RE = /^\/([^\s]*)$/;
 const MENTION_TRIGGER_RE = /(?:^|[\s，。!?！？、,(（[【])@([^\s@，。!?！？、,:：.)）\]】]*)$/;
 const MENTION_PREFIX_DELIM_RE = /[\s，。!?！？、,]$/;
-
-function hasActiveModalDialog(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    Boolean(document.querySelector('[aria-modal="true"],dialog[open]:not(.standalone-view)'))
-  );
-}
 
 export function detectComposerTrigger(
   text: string,
@@ -184,8 +178,8 @@ export function ComposerMenus({
   }, [text, inputRef]);
 
   const hasActiveAdmin = useMemo(() => {
-    if (!room?.host_id) return false;
-    return bots.some((b) => b.id === room.host_id && !b.archived && !b.disabled);
+    if (!room?.host_id || !room.members.includes(room.host_id)) return false;
+    return bots.some((b) => b.id === room.host_id && !b.archived && !b.disabled && !b.private);
   }, [room, bots]);
 
   const entries = useMemo<MenuEntry[]>(() => {
@@ -301,10 +295,10 @@ export function ComposerMenus({
     dismiss();
   });
 
-  useEscapeLayer(dismiss, isOpen, ESCAPE_PRIORITY.COMPOSER_MENU, () => !hasActiveModalDialog());
+  useEscapeLayer(dismiss, isOpen, ESCAPE_PRIORITY.COMPOSER_MENU, () => !hasBlockingModal());
 
   keyHandlerRef.current = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!isOpen || hasActiveModalDialog()) return false;
+    if (!isOpen || hasBlockingModal()) return false;
     const liveStart = event.currentTarget.selectionStart;
     const liveEnd = event.currentTarget.selectionEnd;
     if (liveStart !== liveEnd || !detectComposerTrigger(text, liveStart)) {
@@ -354,7 +348,7 @@ export function ComposerMenus({
       role="listbox"
       aria-label={menuLabel}
       onKeyDown={(e) => {
-        if (isImeComposing(e) || hasActiveModalDialog()) return;
+        if (isImeComposing(e) || hasBlockingModal()) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();

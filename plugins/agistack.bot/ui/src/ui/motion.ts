@@ -48,6 +48,18 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return Boolean(el.closest?.('[contenteditable="true"], [contenteditable=""]'));
 }
 
+export const BLOCKING_MODAL_SELECTOR =
+  '[aria-modal="true"], dialog[open]:not(.standalone-view), [role="alertdialog"]';
+
+export function hasBlockingModal(scope?: HTMLElement | null): boolean {
+  if (typeof document === 'undefined') return false;
+  for (const modal of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
+    if (scope && modal.contains(scope)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;

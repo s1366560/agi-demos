@@ -190,6 +190,15 @@ export function Conversation({
     }
   }
 
+  const hasActiveAdmin = useMemo(
+    () => Boolean(
+      room?.host_id &&
+      room.members.includes(room.host_id) &&
+      data.bots.some(b => b.id === room.host_id && !b.archived && !b.disabled && !b.private),
+    ),
+    [room, data.bots],
+  );
+
   function send() {
     const text = draft.text.trim();
     if (disabled || !text || privateMention || scopeConflict || reselect || outbox.requiresAcp) return;
@@ -214,12 +223,17 @@ export function Conversation({
       void runNewPart(targetArg, true);
       return;
     }
-    if (text.startsWith('/goal ') && room && onGoalCommand) {
-      const goalArgs = text.slice(6).trim();
+    const goalMatch = /^\/goal(?:\s+([\s\S]*))?$/i.exec(text);
+    if (goalMatch) {
+      if (!room || !hasActiveAdmin) {
+        setCommandHint(bt('bot.goal.commandRequiresAdmin'));
+        return;
+      }
+      const goalArgs = (goalMatch[1] ?? '').trim();
       setCommandHint('');
       setDraft({ text: '' });
       setCaret(0);
-      onGoalCommand(goalArgs);
+      onGoalCommand?.(goalArgs);
       return;
     }
     setCommandHint('');
@@ -274,7 +288,8 @@ export function Conversation({
     setMenu(false);
     setCommandHint('');
     if (command === 'goal') {
-      onGoalCommand?.();
+      if (!room || !hasActiveAdmin) setCommandHint(bt('bot.goal.commandRequiresAdmin'));
+      else onGoalCommand?.('');
     } else if (command === 'side') {
       if (room) setCommandHint(bt('bot.side.roomRejected'));
       else onSideCommand?.('');

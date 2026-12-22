@@ -172,6 +172,23 @@ export function errorText(e: unknown, locale?: string) {
   }
 }
 
+function hasNewMemoryUpdate(before: BotSnapshot | null, next: BotSnapshot): boolean {
+  if (!before || next.revision <= before.revision || !next.messages?.length) return false;
+  let beforeMaxSeq = 0;
+  const seenIds = new Set<string>();
+  for (const m of before.messages) {
+    if (m.seq > beforeMaxSeq) beforeMaxSeq = m.seq;
+    seenIds.add(m.message_id);
+  }
+  return next.messages.some(
+    (m) =>
+      m.type === 'task.progress' &&
+      (m.payload?.progress_code === 'memory_updated' || m.payload?.text === 'Memory updated') &&
+      m.seq > beforeMaxSeq &&
+      !seenIds.has(m.message_id),
+  );
+}
+
 /** Subscribe to scoped SSE /stream when available, with automatic /events long-poll fallback. */
 export function useBotClient(sdk: PluginUiSdk) {
   const controlStore = useRecoveryStore('controls');
@@ -227,9 +244,11 @@ export function useBotClient(sdk: PluginUiSdk) {
             }
             continue;
           }
+          const memoryUpdated = hasNewMemoryUpdate(before, next);
           const merged = before ? combine(before, next) : next;
           current.current = merged;
           setData(merged);
+          if (memoryUpdated) setMemoryUpdatedAt(Date.now());
         }
         if (!abort.signal.aborted && mounted.current && streamController.current === abort) {
           streamController.current = null;
@@ -319,9 +338,11 @@ export function useBotClient(sdk: PluginUiSdk) {
           }
           return current.current;
         }
+        const memoryUpdated = hasNewMemoryUpdate(before, next);
         before = before ? combine(before, next) : next;
         current.current = before;
         setData(before);
+        if (memoryUpdated) setMemoryUpdatedAt(Date.now());
         if (!next.has_more) break;
       }
       return before;

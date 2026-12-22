@@ -71,7 +71,7 @@ export function ConsoleOverviewPanel({
   onSwitchTab,
 }: OverviewPanelProps): JSX.Element {
   const { bt } = useBotI18n();
-  const hasActiveBots = data.bots.some((b) => !b.archived && !b.disabled);
+  const hasActiveBots = data.bots.some((b) => !b.archived && !b.disabled && !b.private);
   const blockedBots = data.bots.filter((b) => !b.archived && !b.disabled && Boolean(b.model_blocked?.trim()));
   const pendingInbox = data.inbox?.count ?? 0;
   const hasAttention = blockedBots.length > 0 || pendingInbox > 0;
@@ -381,15 +381,17 @@ export function ConsoleBotsPanel({
                     <PenLine size={13} />
                     {bt('bot.common.edit')}
                   </button>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={isBusy}
-                    onClick={() => onEditBot(makeNonPrivateCopy(bot, bt('bot.editor.copySuffix')))}
-                  >
-                    <Copy size={13} />
-                    {bt('bot.editor.duplicate')}
-                  </button>
+                  {!bot.private && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={isBusy}
+                      onClick={() => onEditBot(makeNonPrivateCopy(bot, bt('bot.editor.copySuffix')))}
+                    >
+                      <Copy size={13} />
+                      {bt('bot.editor.duplicate')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn ghost sm"

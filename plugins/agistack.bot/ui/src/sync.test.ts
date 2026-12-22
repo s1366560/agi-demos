@@ -183,6 +183,59 @@ it('streams incremental snapshots via routes.eventSource without polling /events
   view.unmount();
 });
 
+it('triggers memoryUpdatedAt on incoming SSE Memory updated progress envelopes without firing on initial snapshot', async () => {
+  const historicalMemoryNotice = {
+    ...message,
+    seq: 1,
+    message_id: 'mem-old',
+    type: 'task.progress' as const,
+    visible: false,
+    audience: 'activity' as const,
+    payload: { progress_code: 'memory_updated', text: 'Memory updated', objective: '', deliverables: [] },
+  };
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/snapshot') {
+      return { revision: 1, bots: [], rooms: [], tasks: [], messages: [historicalMemoryNotice] };
+    }
+    throw new Error('Unexpected poll: ' + path);
+  });
+  let pushFrame: ((value: unknown) => void) | undefined;
+  const eventSource = vi.fn(function () {
+    return {
+      async *[Symbol.asyncIterator]() {
+        const frame = await new Promise<unknown>((resolve) => {
+          pushFrame = resolve;
+        });
+        yield frame;
+        await new Promise(() => {});
+      },
+    };
+  });
+  const sdk = { routes: { fetch, eventSource } } as unknown as Parameters<typeof useBotClient>[0];
+  const view = renderHook(() => useBotClient(sdk));
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(1));
+  expect(view.result.current.memoryUpdatedAt).toBe(0);
+
+  await waitFor(() => expect(eventSource).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    pushFrame?.({
+      revision: 2,
+      bots: [],
+      rooms: [],
+      tasks: [],
+      messages: [
+        {
+          ...historicalMemoryNotice,
+          seq: 2,
+          message_id: 'mem-new',
+        },
+      ],
+    });
+  });
+  await waitFor(() => expect(view.result.current.memoryUpdatedAt).toBeGreaterThan(0));
+  view.unmount();
+});
+
 it('keeps one Bot stream across tabs, polls without waiting and takes over at its own cursor', async () => {
   let busy = false;
   const request = vi.fn(async (_name: string, options: LockOptions, run: LockGrantedCallback<void>) => {

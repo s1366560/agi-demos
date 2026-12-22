@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 
+import BotWorkspace from './BotWorkspace';
 import { draftBot } from './client';
 import {
   applyMentionInsert,
@@ -11,10 +13,13 @@ import {
   insertMentionAtSelection,
   type SlashCommandId,
 } from './ComposerMenus';
+import { RecoveryProvider } from './recovery';
 import { Dialog } from './ui/Controls';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
+import type { BotGroupGoal } from '@agistack/bot-contracts/generated/BotGroupGoal';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
+import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 
 const chief: BotDefinition = { ...draftBot(), id: 'chief', name: 'Chief', role: 'Lead', is_main: true };
 const coder: BotDefinition = { ...draftBot(), id: 'coder', name: 'Coder', role: 'Engineer' };
@@ -415,5 +420,110 @@ describe('ComposerMenus interaction, IME safety, and Escape layering', () => {
       nextText: 'Hello @Coder ',
       nextCaret: 13,
     });
+  });
+});
+
+function emptyRecoveryStore() {
+  return () => ({
+    load: async () => ({ draft: '', operations: [] }),
+    remember: async () => true,
+    forget: async () => true,
+    saveDraft: async () => {},
+    onForget: () => () => {},
+  });
+}
+
+describe('BotWorkspace /goal slash command wiring', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('drafts a goal on /goal <args>, opens DetailsDrawer on bare /goal, and shows hint when not in a room with active admin', async () => {
+    const { sdk } = createTestUiSdk('agistack.bot');
+    const goalCalls: Array<Record<string, unknown>> = [];
+    const sentMessages: Array<Record<string, unknown>> = [];
+    let currentRoom = { ...roomWithAdmin };
+    const snap = (): BotSnapshot => ({
+      revision: 1 + goalCalls.length,
+      bots: [chief, coder],
+      rooms: [currentRoom],
+      tasks: [],
+      messages: [],
+    });
+
+    vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
+      if (path === '/snapshot' || path.startsWith('/events')) return snap();
+      if (path === '/rooms/goal') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        goalCalls.push(body);
+        const created: BotGroupGoal = {
+          id: 'goal-1',
+          title: String(body.title ?? ''),
+          objective: String(body.objective ?? ''),
+          acceptance: '',
+          constraints: [],
+          status: 'drafting',
+          stages: [],
+          current_stage: 0,
+          waiting_user: false,
+          created_at: 1700000000000,
+          updated_at: 1700000000000,
+        };
+        currentRoom = { ...currentRoom, goal: created };
+        return created;
+      }
+      if (path === '/messages') {
+        sentMessages.push(JSON.parse(String(init?.body)));
+        return { task_id: 't1', message_id: 'm1', revision: 2 };
+      }
+      if (path.startsWith('/history')) return [];
+      return [];
+    });
+
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1200 });
+    render(
+      <RecoveryProvider value={emptyRecoveryStore()}>
+        <BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} />
+      </RecoveryProvider>,
+    );
+
+    // 1) In DM (default selected = Chief): /goal must show localized hint and NOT send literal chat text.
+    const dmInput = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
+    fireEvent.change(dmInput, { target: { value: '/goal Ship v2', selectionStart: 13 } });
+    fireEvent.keyDown(dmInput, { key: 'Enter' });
+    expect(await screen.findByText(/only available in groups with an active Admin/i)).toBeVisible();
+    expect(sentMessages).toHaveLength(0);
+    expect(goalCalls).toHaveLength(0);
+
+    // 2) Switch to Engineering room (active admin Chief) and hide details drawer first.
+    fireEvent.click(screen.getByRole('button', { name: 'Engineering' }));
+    const roomInput = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('complementary')).toBeNull();
+
+    // Bare /goal via direct send() (dismiss slash menu with Escape first, then Enter) opens DetailsDrawer on 'details'.
+    fireEvent.change(roomInput, { target: { value: '/goal', selectionStart: 5 } });
+    roomInput.setSelectionRange(5, 5);
+    fireEvent.select(roomInput);
+    fireEvent.keyDown(roomInput, { key: 'Escape' });
+    fireEvent.keyDown(roomInput, { key: 'Enter' });
+    expect(await screen.findByRole('complementary')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Details', pressed: true })).toBeVisible();
+    expect(sentMessages).toHaveLength(0);
+    expect(goalCalls).toHaveLength(0);
+
+    // /goal Ship v2 drafts the goal via /rooms/goal and opens DetailsDrawer + Goal pod.
+    fireEvent.change(roomInput, { target: { value: '/goal Ship v2', selectionStart: 13 } });
+    fireEvent.keyDown(roomInput, { key: 'Enter' });
+    await waitFor(() => expect(goalCalls).toHaveLength(1));
+    expect(goalCalls[0]).toMatchObject({
+      room_id: 'eng',
+      action: 'draft',
+      title: 'Ship v2',
+      objective: 'Ship v2',
+    });
+    expect(await screen.findAllByText('Ship v2')).not.toHaveLength(0);
+    expect(sentMessages).toHaveLength(0);
   });
 });

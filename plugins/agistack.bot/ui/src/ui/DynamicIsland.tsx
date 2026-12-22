@@ -3,7 +3,7 @@ import {
   type CSSProperties, type JSX, type ReactNode,
 } from 'react';
 import {
-  ESCAPE_PRIORITY, isImeComposing, isTypingTarget,
+  ESCAPE_PRIORITY, hasBlockingModal, isImeComposing, isTypingTarget,
   restoreElementFocus, useEscapeLayer, useOutsidePointerDown,
 } from './motion';
 import './tokens.css';
@@ -113,8 +113,8 @@ export function IslandPager({
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       if (isTypingTarget(event.target)) return;
       const targetEl = event.target instanceof Element ? event.target : null;
-      if (targetEl?.closest('[role="dialog"],[role="alertdialog"],[role="slider"],[role="listbox"],[role="menu"]')) return;
-      if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"],[role="alertdialog"]')) return;
+      if (targetEl?.closest('[role="dialog"],[role="alertdialog"],dialog[open]:not(.standalone-view),[role="slider"],[role="listbox"],[role="menu"]')) return;
+      if (hasBlockingModal()) return;
       event.preventDefault();
       stepRef.current(event.key === 'ArrowLeft' ? -1 : 1);
     };
@@ -186,8 +186,13 @@ export function DynamicIsland({
   }, [anyOpen]);
 
   useEffect(() => () => { if (wasOpenRef.current) restoreElementFocus(previousFocusRef.current); }, []);
-  useEscapeLayer(() => { onClose?.(); }, canDismiss, ESCAPE_PRIORITY.ISLAND);
-  useOutsidePointerDown(islandRef, canDismiss, () => { onClose?.(); }, '.bt-dialog-mask,[aria-modal="true"],[role="alertdialog"]');
+  useEscapeLayer(() => { onClose?.(); }, canDismiss, ESCAPE_PRIORITY.ISLAND, () => !hasBlockingModal());
+  useOutsidePointerDown(
+    islandRef,
+    canDismiss,
+    () => { if (!hasBlockingModal()) onClose?.(); },
+    '.bt-dialog-mask,[aria-modal="true"],dialog[open]:not(.standalone-view),[role="alertdialog"]',
+  );
 
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge);
   return (

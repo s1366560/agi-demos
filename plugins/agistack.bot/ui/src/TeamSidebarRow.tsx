@@ -3,7 +3,7 @@ import { BellOff, Pin, Settings2 } from 'lucide-react';
 
 import { useBotI18n } from './i18n';
 import { BotAvatar, RoomAvatar } from './ui/Avatar';
-import { ESCAPE_PRIORITY, getFocusableElements, isImeComposing, useEscapeLayer, useOutsidePointerDown } from './ui/motion';
+import { ESCAPE_PRIORITY, getFocusableElements, hasBlockingModal, isImeComposing, useEscapeLayer, useOutsidePointerDown } from './ui/motion';
 import { formatShortTime, type SidebarContextAction, type SidebarItem } from './sidebarModel';
 
 import type { BotSection } from '@agistack/bot-contracts/generated/BotSection';
@@ -189,7 +189,7 @@ export function RowContextMenu({
   const { bt } = useBotI18n();
   const ref = useRef<HTMLDivElement>(null);
 
-  useEscapeLayer(onClose, Boolean(menu), ESCAPE_PRIORITY.MENU);
+  useEscapeLayer(onClose, Boolean(menu), ESCAPE_PRIORITY.MENU, () => !hasBlockingModal(ref.current));
   useOutsidePointerDown(ref, Boolean(menu), onClose);
 
   useEffect(() => {

@@ -70,7 +70,7 @@ export function RoomEditor({ initial, bots, select, close, client }: EditorProps
     };
   }, [capabilities]);
 
-  const eligible = bots.filter(b => !b.disabled && !b.archived);
+  const eligible = bots.filter(b => !b.disabled && !b.archived && !b.private);
   const valid = eligible.some(b => b.id === value.host_id) && value.members.length <= 32 &&
     value.members.every(id => eligible.some(b => b.id === id));
 
@@ -523,7 +523,7 @@ export function BotEditor({ initial, bots, client, close, select, recommendation
       {bt('bot.editor.finishSkillFirst')}</button>}
     {feedback}
     <footer className="bot-row">
-      {value.id && <button className="btn ghost" onClick={() => dirty ? prompt('duplicate') : duplicate()} disabled={saving || !!verify}
+      {value.id && !value.private && !base.private && <button className="btn ghost" onClick={() => dirty ? prompt('duplicate') : duplicate()} disabled={saving || !!verify}
         title={copyPolicy}>
         <Copy size={14} />{bt('bot.editor.duplicate')}</button>}
       <button className="btn ghost" disabled={saving} onClick={dismiss}>{bt('bot.common.cancel')}</button>

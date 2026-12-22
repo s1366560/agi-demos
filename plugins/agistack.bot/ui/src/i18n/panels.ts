@@ -222,6 +222,7 @@ export const panelsEn = {
   'bot.goal.stop': 'Stop',
   'bot.goal.clear': 'Clear',
   'bot.goal.stopRoom': 'Stop room',
+  'bot.goal.commandRequiresAdmin': 'Group goal (/goal) is only available in groups with an active Admin.',
 } as const;
 
 export const panelsZh: Record<keyof typeof panelsEn, string> = {
@@ -448,4 +449,5 @@ export const panelsZh: Record<keyof typeof panelsEn, string> = {
   'bot.goal.stop': '停止',
   'bot.goal.clear': '清除',
   'bot.goal.stopRoom': '停止全群',
+  'bot.goal.commandRequiresAdmin': '群目标（/goal）仅支持在拥有有效管理员的群聊中使用。',
 };

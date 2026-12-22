@@ -719,7 +719,7 @@ describe('TeamConsole Routines CRUD, run history, archived conversations, and Ba
     expect(batchRequests[1]).toEqual({ bot_ids: ['chief'], provider: '', model: '', reasoning: '' });
   });
 
-  it('duplicates a Private Bot as non-private, toggles Main Bot, and supports narrow stacked back bar', async () => {
+  it('hides Duplicate for Private Bots, duplicates public Bots cleanly, toggles Main Bot, and supports narrow stacked back bar', async () => {
     const saveBot = vi.fn(async (b: BotDefinition) => ({ ...b, version: b.version + 1 }));
     const onEditBot = vi.fn();
     const client = makeMockClient({ saveBot });
@@ -735,7 +735,15 @@ describe('TeamConsole Routines CRUD, run history, archived conversations, and Ba
       tools: ['bash'],
       targets: ['bot:chief'],
     });
-    const coder = makeBot({ id: 'coder', name: 'Coder', is_main: false });
+    const coder = makeBot({
+      id: 'coder',
+      name: 'Coder',
+      is_main: false,
+      workspace: '/repo',
+      memory: 'private-note',
+      tools: ['bash'],
+      targets: ['bot:chief'],
+    });
     const data: BotSnapshot = { revision: 1, bots: [coder, priv], rooms: [], tasks: [], messages: [] };
 
     render(
@@ -758,12 +766,14 @@ describe('TeamConsole Routines CRUD, run history, archived conversations, and Ba
       expect(saveBot).toHaveBeenCalledWith(expect.objectContaining({ id: 'coder', is_main: true }));
     });
 
+    // Private Bot ("Vault") must NOT expose Duplicate; only public "Coder" has a Duplicate button.
     const dupButtons = screen.getAllByRole('button', { name: 'Duplicate' });
-    fireEvent.click(dupButtons[1]);
+    expect(dupButtons).toHaveLength(1);
+    fireEvent.click(dupButtons[0]);
     expect(onEditBot).toHaveBeenCalledWith(
       expect.objectContaining({
         id: '',
-        name: 'Vault copy',
+        name: 'Coder copy',
         private: false,
         is_main: false,
         autonomous: true,

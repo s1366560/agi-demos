@@ -337,4 +337,137 @@ describe('Canonical UI carriers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(onSearch).toHaveBeenCalledWith('');
   });
+
+  it('portals Dialog inside open dialog.standalone-view when present and falls back to document.body otherwise', () => {
+    const standalone = document.createElement('dialog');
+    standalone.className = 'standalone-view';
+    standalone.setAttribute('open', '');
+    document.body.appendChild(standalone);
+
+    try {
+      const onClose = vi.fn();
+      const { rerender, unmount } = render(
+        <Dialog open onClose={onClose} title="Standalone Modal">
+          <button type="button">First</button>
+          <button type="button">Second</button>
+        </Dialog>,
+      );
+
+      const dialog = screen.getByRole('dialog', { name: 'Standalone Modal' });
+      const mask = dialog.closest('.bt-dialog-mask');
+      expect(mask?.parentElement).toBe(standalone);
+      expect(mask?.parentElement).not.toBe(document.body);
+
+      // Tab trap, Escape, and backdrop click all work inside dialog.standalone-view[open].
+      const closeBtn = screen.getByRole('button', { name: 'Close' });
+      const secondBtn = screen.getByRole('button', { name: 'Second' });
+      expect(document.activeElement).toBe(closeBtn);
+      expect(dispatchKey(closeBtn, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(secondBtn);
+      expect(dispatchKey(secondBtn, 'Tab').defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+
+      fireEvent.mouseDown(mask!);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      dispatchKey(dialog, 'Escape');
+      expect(onClose).toHaveBeenCalledTimes(2);
+
+      // Removing standalone-view falls back cleanly to document.body.
+      standalone.remove();
+      rerender(
+        <Dialog open onClose={onClose} title="Standalone Modal">
+          <button type="button">First</button>
+        </Dialog>,
+      );
+      expect(screen.getByRole('dialog', { name: 'Standalone Modal' }).closest('.bt-dialog-mask')?.parentElement).toBe(
+        document.body,
+      );
+      unmount();
+    } finally {
+      standalone.remove();
+    }
+  });
+
+  it('keeps DynamicIsland, IslandPager, SelectMenu, and PopoverMenu idle while a native bot-modal dialog is open', () => {
+    const onIslandClose = vi.fn();
+    const onStep = vi.fn();
+    const onMenuOpenChange = vi.fn();
+
+    function ModalGuardHarness({ nativeOpen }: { nativeOpen: boolean }) {
+      return (
+        <div>
+          <DynamicIsland
+            pill={<span>Chief</span>}
+            expanded
+            onClose={onIslandClose}
+            pods={[{
+              id: 'approvals',
+              open: true,
+              node: (
+                <IslandPod
+                  label="Approvals"
+                  count={2}
+                  open
+                  onClick={() => {}}
+                  panel={
+                    <IslandPanel label="Approval deck">
+                      <IslandPager count={2} index={0} onStep={onStep} label="Pager" />
+                    </IslandPanel>
+                  }
+                />
+              ),
+            }]}
+          />
+          <SelectMenu
+            label="Mode"
+            value="a"
+            onChange={() => {}}
+            options={[{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }]}
+          />
+          <PopoverMenu
+            open
+            onOpenChange={onMenuOpenChange}
+            label="Quick menu"
+            trigger={({ ref }) => <button type="button" ref={ref}>Trigger</button>}
+            items={[{ id: 'one', label: 'Action one', onSelect: () => {} }]}
+          />
+          {nativeOpen ? (
+            <dialog className="bot-modal" open aria-label="Bot settings">
+              <button type="button">Inside native modal</button>
+            </dialog>
+          ) : null}
+        </div>
+      );
+    }
+
+    const { rerender } = render(<ModalGuardHarness nativeOpen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Mode' }));
+    expect(screen.getByRole('listbox', { name: 'Mode' })).toBeInTheDocument();
+
+    const insideBtn = screen.getByRole('button', { name: 'Inside native modal' });
+    insideBtn.focus();
+
+    // Escape must NOT be intercepted by DynamicIsland, SelectMenu, or PopoverMenu while native <dialog open> is shown.
+    const esc = dispatchKey(insideBtn, 'Escape');
+    expect(esc.defaultPrevented).toBe(false);
+    expect(onIslandClose).not.toHaveBeenCalled();
+    expect(onMenuOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('listbox', { name: 'Mode' })).toBeInTheDocument();
+
+    // Arrow keys must NOT step IslandPager while native <dialog open> is shown.
+    dispatchKey(window, 'ArrowRight');
+    dispatchKey(window, 'ArrowLeft');
+    expect(onStep).not.toHaveBeenCalled();
+
+    // Outside pointerDown inside the native <dialog> must NOT close DynamicIsland.
+    fireEvent.pointerDown(insideBtn);
+    expect(onIslandClose).not.toHaveBeenCalled();
+
+    // Once native <dialog> closes, pager arrows and Escape layering resume normally.
+    rerender(<ModalGuardHarness nativeOpen={false} />);
+    dispatchKey(window, 'ArrowRight');
+    expect(onStep).toHaveBeenCalledWith(1);
+    dispatchKey(document, 'Escape');
+    expect(screen.queryByRole('listbox', { name: 'Mode' })).toBeNull();
+  });
 });
