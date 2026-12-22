@@ -48,9 +48,10 @@ build: check-workspace
 dev:
 ifeq ($(LOCAL_MARKET),1)
 	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
-	node scripts/plugin-local.mjs cloud $(DEV_HOST_ARGS)
+	node scripts/dev-cloud.mjs --local-market $(DEV_HOST_ARGS)
 else
-	cargo run -p agistack-host -- --profile cloud --bind 127.0.0.1:8000 $(DEV_HOST_ARGS)
+	cargo build --locked -p agistack-host
+	node scripts/dev-cloud.mjs $(DEV_HOST_ARGS)
 endif
 
 dev-web:

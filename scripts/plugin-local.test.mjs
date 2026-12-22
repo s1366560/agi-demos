@@ -6,6 +6,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { prepareDevCloud } from './dev-cloud.mjs';
 import { prepareLocalMarket } from './plugin-local.mjs';
 
 function fixture(t) {
@@ -48,8 +49,22 @@ function fixture(t) {
     prepareLocalMarket(mode, args, { home, root, env, run, ...options });
   const publish = PLUGIN => prepare('publish', [], { env: { ...env, PLUGIN } });
   const sources = () => commands.filter(cmd => cmd[1] === 'publish').map(cmd => cmd[2]);
-  return { home, root, env, project, commands, prepare, publish, sources };
+  return { home, root, env, run, project, commands, prepare, publish, sources };
 }
+
+test('make dev with a local market keeps its private SQLite profile and Cloud authentication', t => {
+  const { root, home, env, run } = fixture(t);
+  writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://localhost/dev\nS3_BUCKET=dev\nLLM_MODEL=echo');
+  const cloud = prepareDevCloud(['--local-market', '--bind', '127.0.0.1:0'], { root, home, env, run });
+  assert.equal(cloud.env.AGISTACK_STORAGE_BACKEND, 'sqlite');
+  assert.equal(cloud.env.DATABASE_URL, undefined);
+  assert.equal(cloud.env.S3_BUCKET, undefined);
+  assert.equal(cloud.env.LLM_MODEL, 'echo');
+  assert.ok(cloud.env.SECRET_KEY.length >= 32);
+  assert.equal(cloud.env.AGISTACK_ALLOW_INSECURE_NO_AUTH, undefined);
+  assert.equal(cloud.env.AGISTACK_LOCAL_MARKET_DIR, cloud.archives);
+  assert.deepEqual(cloud.args.slice(-4), ['--data-dir', cloud.env.AGISTACK_DATA_DIR, '--bind', '127.0.0.1:0']);
+});
 
 test('publish selects a full ID, an external source path, or all workspace projects', t => {
   const { root, home, project, publish, commands, sources } = fixture(t);

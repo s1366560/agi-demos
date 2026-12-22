@@ -157,9 +157,8 @@ export function prepareLocalMarket(mode, args, {
   };
 }
 
-function main() {
-  const result = prepareLocalMarket(process.argv[2], process.argv.slice(3));
-  console.log('Local plugin market:', result.archives);
+export function launch(result) {
+  if (result.archives) console.log('Local plugin market:', result.archives);
   if (!result.command) return;
   const child = spawn(result.command, result.args, { env: result.env, stdio: 'inherit' });
   for (const signal of ['SIGTERM', 'SIGINT']) {
@@ -176,7 +175,7 @@ function main() {
 
 if (process.argv[1] === script) {
   try {
-    main();
+    launch(prepareLocalMarket(process.argv[2], process.argv.slice(3)));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
