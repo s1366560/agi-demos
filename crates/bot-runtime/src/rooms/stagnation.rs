@@ -23,6 +23,16 @@ fn normalized_summary(text: &str) -> String {
     clip(&collapsed, 512)
 }
 
+fn is_executed_mutating_tool(row: &Value) -> bool {
+    row.get("action").is_none()
+        && row.get("call_id").is_some()
+        && row.get("denied").is_none()
+        && matches!(
+            row["tool"].as_str(),
+            Some("write" | "edit" | "patch" | "bash")
+        )
+}
+
 fn workspace_change_digest(j: &Job) -> String {
     let mut hasher = Sha256::new();
     let mut has_change = false;
@@ -31,6 +41,7 @@ fn workspace_change_digest(j: &Job) -> String {
         sorted.sort_by(|a, b| a.path.cmp(&b.path));
         for ch in sorted {
             has_change = true;
+            hasher.update(b"change:");
             hasher.update(ch.path.as_bytes());
             hasher.update(b"\0");
             hasher.update(ch.status.as_bytes());
@@ -43,29 +54,30 @@ fn workspace_change_digest(j: &Job) -> String {
             hasher.update(b"\n");
         }
     }
-    let mutated = j.audit.iter().any(|row| {
-        matches!(
-            row["tool"].as_str(),
-            Some("write" | "edit" | "patch" | "bash")
-        ) && row.get("denied").is_none()
-    });
-    if mutated {
-        has_change = true;
+    let executed_mutating: Vec<&str> = j
+        .audit
+        .iter()
+        .filter(|row| is_executed_mutating_tool(row))
+        .filter_map(|row| row["tool"].as_str())
+        .collect();
+    if !executed_mutating.is_empty() {
         for (path, obs) in &j.observations {
+            has_change = true;
+            hasher.update(b"obs:");
             hasher.update(path.as_bytes());
-            hasher.update(b"=");
-            hasher.update(obs.to_string().as_bytes());
+            hasher.update(b"\0");
+            if let Some(ver) = obs.get("version").and_then(Value::as_str) {
+                hasher.update(ver.as_bytes());
+            } else {
+                hasher.update(obs.to_string().as_bytes());
+            }
             hasher.update(b"\n");
         }
-        for row in &j.audit {
-            if matches!(
-                row["tool"].as_str(),
-                Some("write" | "edit" | "patch" | "bash")
-            ) && row.get("denied").is_none()
-            {
-                hasher.update(row["call_id"].as_str().unwrap_or_default().as_bytes());
-                hasher.update(b"\n");
-            }
+        for tool_name in executed_mutating {
+            has_change = true;
+            hasher.update(b"tool:");
+            hasher.update(tool_name.as_bytes());
+            hasher.update(b"\n");
         }
     }
     if !has_change {
@@ -129,7 +141,11 @@ impl Account {
         if !(j.depth > 0 || j.room_post_request) || state == BotState::Cancelled {
             return false;
         }
-        if !self.rooms.get(room_id).is_some_and(|r| !r.archived) {
+        if !self
+            .rooms
+            .get(room_id)
+            .is_some_and(|r| !r.archived && r.idle_paused != Some(true))
+        {
             return false;
         }
         let (sig, empty) = progress_signature(j, state, text);

@@ -17,6 +17,8 @@ mod sqlite;
 
 #[path = "group_collaboration/post_and_permissions.rs"]
 mod post_and_permissions;
+#[path = "group_collaboration/review_fixes.rs"]
+mod review_fixes;
 #[path = "group_collaboration/stagnation_and_stop.rs"]
 mod stagnation_and_stop;
 
@@ -179,6 +181,11 @@ impl Ports for GroupPorts {
                     }
                 }))
             }
+            "bot.agent.v1" => match input["action"].as_str().unwrap_or_default() {
+                "list" => Ok(json!({"targets": ["agent:default"]})),
+                "start" | "poll" | "cancel" => Ok(json!({"status": "running", "accepted": true})),
+                _ => Ok(json!({"status": "running"})),
+            },
             _ => Err(format!("unsupported topic {topic}")),
         }
     }

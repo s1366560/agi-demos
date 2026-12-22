@@ -62,8 +62,14 @@ impl Runtime {
         }
         r.members.sort();
         r.members.dedup();
-        if r.approval_mode == Some(BotApprovalMode::Auto) && r.workspace.is_none() {
-            return Err("Select a workspace before enabling automatic execution".into());
+        if let Some(mode) = r.approval_mode {
+            if r.workspace.is_none() {
+                return Err(if mode == BotApprovalMode::Auto {
+                    "Select a workspace before enabling automatic execution".into()
+                } else {
+                    "Select a workspace before setting group approval mode".into()
+                });
+            }
         }
 
         let (old, old_pins) = if r.id.is_empty() {
@@ -216,6 +222,8 @@ impl Account {
             return;
         }
         if let Some(mode) = room.approval_mode {
+            job.config.autonomous = Some(false);
+            job.config.allow_network = false;
             match mode {
                 BotApprovalMode::ReadOnly => {
                     job.config.tools.retain(|t| mcp(t) || is_workspace_read(t));
@@ -226,13 +234,42 @@ impl Account {
                     job.config.preapproved.retain(|t| mcp(t));
                     job.config.approval_mode = Some(BotApprovalMode::AskBeforeAction);
                 }
-                BotApprovalMode::Auto => {}
+                BotApprovalMode::Auto => {
+                    // Auto without a room workspace is invalid; fail closed.
+                    job.config.tools.retain(|t| mcp(t));
+                    job.config.preapproved.retain(|t| mcp(t));
+                    job.config.approval_mode = Some(BotApprovalMode::AskBeforeAction);
+                }
             }
         }
     }
 
     pub(crate) fn permits_tool_for(&self, j: &Job, live: &BotDefinition, name: &str) -> bool {
         if !j.room_unified_policy {
+            if let Some(room) = j
+                .task
+                .conversation_id
+                .strip_prefix("room:")
+                .and_then(|id| self.rooms.get(id))
+            {
+                if room.archived || !room.members.contains(&j.task.bot_id) {
+                    return false;
+                }
+                if !mcp(name) {
+                    if room
+                        .workspace
+                        .as_deref()
+                        .is_some_and(|w| !w.trim().is_empty())
+                    {
+                        return false;
+                    }
+                    if room.approval_mode == Some(BotApprovalMode::ReadOnly)
+                        && !is_workspace_read(name)
+                    {
+                        return false;
+                    }
+                }
+            }
             return j.permits_tool(live, name);
         }
         if mcp(name) {
@@ -294,6 +331,26 @@ impl Account {
 
     pub(crate) fn grants_still_valid_for(&self, j: &Job, live: &BotDefinition) -> bool {
         if !j.room_unified_policy {
+            if let Some(room_id) = j.task.conversation_id.strip_prefix("room:") {
+                let Some(room) = self.rooms.get(room_id) else {
+                    return false;
+                };
+                if room.archived || !room.members.contains(&j.task.bot_id) {
+                    return false;
+                }
+                if room
+                    .workspace
+                    .as_deref()
+                    .is_some_and(|w| !w.trim().is_empty())
+                {
+                    return false;
+                }
+                if let Some(mode) = room.approval_mode {
+                    if j.autonomous() || j.config.approval_mode != Some(mode) {
+                        return false;
+                    }
+                }
+            }
             return j.grants_still_valid(live);
         }
         if (j.config.private == Some(true)) != (live.private == Some(true)) {

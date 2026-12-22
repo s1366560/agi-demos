@@ -63,6 +63,36 @@ fn text_has_broadcast_mention(text: &str) -> bool {
         || text_has_token_mention(text, "全体", false)
 }
 
+fn collect_member_mentions(
+    text: &str,
+    by_name_len: &[(usize, String, String)],
+    out: &mut Vec<String>,
+) {
+    let mut cursor = 0usize;
+    for (at_idx, _) in text.match_indices('@') {
+        if at_idx < cursor {
+            continue;
+        }
+        let prev = text[..at_idx].chars().next_back();
+        if !is_mention_prefix_boundary(prev) {
+            continue;
+        }
+        let rest = &text[at_idx + 1..];
+        for (len, name, id) in by_name_len {
+            if rest.starts_with(name.as_str()) {
+                let after = rest[*len..].chars().next();
+                if is_mention_suffix_boundary(after, name.is_ascii()) {
+                    if !out.contains(id) {
+                        out.push(id.clone());
+                    }
+                    cursor = at_idx + 1 + *len;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl Account {
     pub(crate) fn ordered_active_room_members(&self, room: &BotRoom) -> Vec<String> {
         let mut active = Vec::new();
@@ -216,12 +246,7 @@ impl Account {
                 })
                 .collect();
             by_name_len.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-            for (_, name, id) in by_name_len {
-                if text_has_token_mention(&m.text, &name, false) && !invited_parallel.contains(&id)
-                {
-                    invited_parallel.push(id);
-                }
-            }
+            collect_member_mentions(&m.text, &by_name_len, &mut invited_parallel);
         }
 
         let mode = room.mode.unwrap_or(BotRoomMode::AdminFirst);
@@ -518,16 +543,13 @@ impl Runtime {
                         }
                     }
                 }
-                let mut targets: Vec<(u32, String, String, String)> = a
+                let mut pre_active: Vec<(u32, String, String, String)> = a
                     .jobs
                     .values()
                     .filter(|j| {
                         j.task.conversation_id == conv
                             && !j.task.state.terminal()
-                            && j.task.state != BotState::Unknown
-                            && member_filter
-                                .as_deref()
-                                .is_none_or(|mid| j.task.bot_id == mid)
+                            && !matches!(j.task.state, BotState::Unknown | BotState::Cancelling)
                     })
                     .map(|j| {
                         (
@@ -538,17 +560,24 @@ impl Runtime {
                         )
                     })
                     .collect();
-                targets.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                pre_active.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                let targets: Vec<String> = pre_active
+                    .iter()
+                    .filter(|(_, _, bot_id, _)| {
+                        member_filter.as_deref().is_none_or(|mid| bot_id == mid)
+                    })
+                    .map(|(_, tid, _, _)| tid.clone())
+                    .collect();
                 let before_events = a.events.len();
-                let mut halted_count = 0u32;
-                let mut halted_members: BTreeMap<String, (String, String)> = BTreeMap::new();
-                for (_, tid, _, _) in &targets {
+                for tid in &targets {
                     if let Some(job) = a.jobs.get_mut(tid) {
                         job.room_round_queue.clear();
                     }
                     a.cancel(tid);
                 }
-                for (_, tid, bot_id, req_id) in targets {
+                let mut halted_count = 0u32;
+                let mut halted_members: BTreeMap<String, (String, String)> = BTreeMap::new();
+                for (_, tid, bot_id, req_id) in pre_active {
                     let halted = a.jobs.get(&tid).is_some_and(|j| {
                         matches!(
                             j.task.state,
@@ -556,6 +585,9 @@ impl Runtime {
                         )
                     });
                     if halted {
+                        if let Some(job) = a.jobs.get_mut(&tid) {
+                            job.room_round_queue.clear();
+                        }
                         halted_count += 1;
                         halted_members.entry(bot_id).or_insert((tid, req_id));
                     }

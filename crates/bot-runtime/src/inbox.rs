@@ -200,6 +200,7 @@ impl Runtime {
                     check(prev.version == r.version, "version conflict")?;
                     Some(prev)
                 };
+                let clearing_pause = r.idle_paused == Some(false);
                 if let Some(prev) = &old {
                     if r.todos.is_none() {
                         r.todos.clone_from(&prev.todos);
@@ -221,6 +222,10 @@ impl Runtime {
                         r.part_cutoffs.clone_from(&prev.part_cutoffs);
                     }
                 }
+                if clearing_pause {
+                    r.idle_paused = None;
+                    r.idle_pause_reason = None;
+                }
                 check(
                     !r.name.trim().is_empty()
                         && r.members.contains(&r.host_id)
@@ -236,6 +241,9 @@ impl Runtime {
                 r.version += 1;
                 let room_id = r.id.clone();
                 let new_members = r.members.clone();
+                if clearing_pause {
+                    a.room_stagnation.remove(&room_id);
+                }
                 if prep.clear_approvals {
                     a.room_approvals.remove(&room_id);
                 } else if let Some(pins) = &prep.pinned_approvals {

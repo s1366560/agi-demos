@@ -108,46 +108,78 @@ impl Account {
         {
             return Err("post_to_group is not available in this phase".into());
         }
-        let src = d
-            .get("post_to_group")
-            .filter(|v| v.is_object())
-            .unwrap_or(d);
-        let group_id = src["group_id"]
-            .as_str()
+        let src = match d.get("post_to_group") {
+            Some(v) if !v.is_null() => {
+                if !v.is_object() {
+                    return Err("invalid post_to_group payload".into());
+                }
+                v
+            }
+            _ => d,
+        };
+        let raw_group_id = src
+            .get("group_id")
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or("missing group_id")?
+            .ok_or("missing group_id")?;
+        let group_id = raw_group_id
             .strip_prefix("room:")
-            .unwrap_or_else(|| src["group_id"].as_str().unwrap_or_default().trim())
-            .to_owned();
+            .unwrap_or(raw_group_id)
+            .trim();
+        if group_id.is_empty() {
+            return Err("missing group_id".into());
+        }
+        let group_id = group_id.to_owned();
         let intent = match src["intent"].as_str() {
             Some(i @ ("notice" | "request")) => i.to_owned(),
             _ => return Err("post_to_group requires intent 'notice' or 'request'".into()),
         };
-        let text = src["text"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
+        let src_text = match src.get("text") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+            Some(_) => return Err("invalid post_to_group text".into()),
+        };
+        let text = src_text
             .or_else(|| d["text"].as_str().filter(|s| !s.trim().is_empty()))
             .ok_or("missing post_to_group text")?
             .to_owned();
         if text.len() > 65536 {
             return Err("post_to_group text too large".into());
         }
-        let report_back = src["report_back"].as_bool().unwrap_or(false);
+        let report_back = match src.get("report_back") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("post_to_group report_back must be a boolean".into()),
+        };
         if intent == "notice" && report_back {
             return Err("report_back is only supported for intent 'request'".into());
         }
-        let raw_targets: Vec<String> = src
-            .get("targets")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|s| s.trim().strip_prefix("bot:").unwrap_or(s.trim()).to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let raw_targets: Option<Vec<String>> = match src.get("targets") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(arr)) => {
+                if intent == "notice" {
+                    return Err("targets is only supported for intent 'request'".into());
+                }
+                if arr.is_empty() {
+                    return Err("post_to_group targets must not be empty".into());
+                }
+                let mut parsed = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let s = item
+                        .as_str()
+                        .ok_or("post_to_group targets must contain non-empty strings")?;
+                    let trimmed = s.trim();
+                    let stripped = trimmed.strip_prefix("bot:").unwrap_or(trimmed).trim();
+                    if stripped.is_empty() {
+                        return Err("post_to_group targets must contain non-empty strings".into());
+                    }
+                    parsed.push(stripped.to_owned());
+                }
+                Some(parsed)
+            }
+            Some(_) => return Err("post_to_group targets must be an array of Bot IDs".into()),
+        };
 
         let actor = self.active(&j.task.bot_id)?.clone();
         let room = self
@@ -165,7 +197,7 @@ impl Account {
             self.ensure_room_not_paused(&group_id)?;
         }
         let resolved_targets = if intent == "request" {
-            self.resolve_post_targets(j, &room, &actor, &raw_targets, report_back)?
+            self.resolve_post_targets(j, &room, &actor, raw_targets.as_deref())?
         } else {
             vec![]
         };
@@ -216,12 +248,11 @@ impl Account {
         j: &Job,
         room: &BotRoom,
         actor: &BotDefinition,
-        raw_targets: &[String],
-        report_back: bool,
+        raw_targets: Option<&[String]>,
     ) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        if !raw_targets.is_empty() {
-            for target_id in raw_targets {
+        if let Some(targets) = raw_targets {
+            for target_id in targets {
                 if !room.members.contains(target_id) {
                     return Err(
                         "Cannot target a Bot outside this group. Add them to the group first."
@@ -232,7 +263,7 @@ impl Account {
                 if member.private == Some(true) {
                     return Err("target unavailable".into());
                 }
-                if report_back && j.trail.contains(&bot(target_id)) {
+                if target_id == &actor.id || j.trail.contains(&bot(target_id)) {
                     return Err("target not granted or cycle".into());
                 }
                 if !out.contains(target_id) {
@@ -245,13 +276,13 @@ impl Account {
             && self
                 .active(&room.host_id)
                 .is_ok_and(|b| b.private != Some(true))
-            && (!report_back || !j.trail.contains(&bot(&room.host_id)))
+            && !j.trail.contains(&bot(&room.host_id))
         {
             out.push(room.host_id.clone());
             return Ok(out);
         }
         for member_id in self.ordered_active_room_members(room) {
-            if member_id != actor.id && (!report_back || !j.trail.contains(&bot(&member_id))) {
+            if member_id != actor.id && !j.trail.contains(&bot(&member_id)) {
                 out.push(member_id);
             }
         }

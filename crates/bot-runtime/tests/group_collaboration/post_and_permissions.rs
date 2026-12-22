@@ -649,3 +649,146 @@ async fn unified_room_workspace_pins_tools_defaults_to_ask_and_blocks_model_memb
 
     runner.abort();
 }
+
+#[tokio::test]
+async fn post_to_group_rejects_malformed_payloads_non_members_and_self_targets() {
+    let ports = Arc::new(GroupPorts::default());
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports.clone(),
+    );
+    let c = caller();
+
+    let chief = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Chief".into(),
+                is_main: Some(true),
+                autonomous: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let alpha = new_bot(&rt, &c, "Alpha").await;
+    let beta = new_bot(&rt, &c, "Beta").await;
+    let outsider = new_bot(&rt, &c, "Outsider").await;
+    let room = rt
+        .save_room(
+            &c,
+            BotRoom {
+                name: "StrictRoom".into(),
+                host_id: alpha.id.clone(),
+                members: vec![alpha.id.clone(), beta.id.clone()],
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let room_conv = format!("room:{}", room.id);
+
+    let cases: Vec<(&str, String, Value)> = vec![
+        (
+            "post_to_group string",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "group_id": room.id, "intent": "notice", "text": "x", "post_to_group": "bad"}),
+        ),
+        (
+            "post_to_group array",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "group_id": room.id, "intent": "notice", "text": "x", "post_to_group": [1]}),
+        ),
+        (
+            "post_to_group number",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "group_id": room.id, "intent": "notice", "text": "x", "post_to_group": 7}),
+        ),
+        (
+            "report_back string",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "report_back": "true"}}),
+        ),
+        (
+            "report_back number",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "report_back": 1}}),
+        ),
+        (
+            "targets non-array string",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": format!("bot:{}", outsider.id)}}),
+        ),
+        (
+            "targets non-array number",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": 123}}),
+        ),
+        (
+            "targets empty array",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": []}}),
+        ),
+        (
+            "targets non-string element",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": [123]}}),
+        ),
+        (
+            "targets null element",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": [null]}}),
+        ),
+        (
+            "targets empty string element",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": [""]}}),
+        ),
+        (
+            "targets bare bot prefix",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": ["bot:"]}}),
+        ),
+        (
+            "targets on notice",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "notice", "targets": [alpha.id]}}),
+        ),
+        (
+            "non-member target",
+            chief.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "targets": [outsider.id]}}),
+        ),
+        (
+            "self-target with report_back false",
+            alpha.id.clone(),
+            json!({"action": "post_to_group", "text": "x", "post_to_group": {"group_id": room.id, "intent": "request", "report_back": false, "targets": [alpha.id]}}),
+        ),
+    ];
+
+    let runner = serve(&rt);
+    for (label, sender_id, args) in cases {
+        ports.push_llm(Ok(json!({"arguments": args})));
+        let receipt = rt
+            .send(&c, msg(&format!("bot:{sender_id}"), label))
+            .await
+            .unwrap();
+        let snap = wait_until(&rt, &c.owner, |s| {
+            s.tasks
+                .iter()
+                .any(|t| t.task_id == receipt.task_id && t.state == BotState::Failed)
+        })
+        .await;
+        assert!(
+            !snap.messages.iter().any(|e| e.conversation_id == room_conv),
+            "case '{label}' must emit zero room events"
+        );
+        assert!(
+            !snap.tasks.iter().any(|t| t.conversation_id == room_conv),
+            "case '{label}' must create zero room tasks"
+        );
+    }
+
+    runner.abort();
+}
