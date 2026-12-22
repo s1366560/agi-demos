@@ -1,6 +1,6 @@
 // Exercise two signed plan packages, the unmodified chat and a loopback model.
 // The transcript, layout and actual SDK request headers are independent checks.
-import { chat, sessionList } from './lib/plugin_frames.mjs';
+import { chat, sessionList, visibleInShell } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -22,6 +22,7 @@ const agent='/api/v1/p/agistack.agent-runtime/sessions/';
 const plans='/api/v1/p/agistack.plan-todo/sessions/';
 const oldPrompt='Plan approved. Proceed with executing the plan';
 const A='plan-ui-a', B='plan-ui-b', C='plan-ui-c';
+const continuation={[A]:'Original behavior',[B]:'New behavior',[C]:'Rolled back behavior'};
 const title=(id,version)=>id+' revision '+version;
 
 async function fixture(t) {
@@ -144,7 +145,13 @@ async function approve(page,id,card) {
   assert.ok(receipt.operation_id);
   await card.waitFor({state:'detached'});
   await surface(page,'todos').locator('[data-testid="plan-dispatch"][data-status="dispatched"]').first().waitFor();
-  await chat(page).getByTestId('composer-plus-btn').click();
+  // Dispatch precedes the continuation turn. The composer can still be
+  // replaced while that turn starts, so wait for the visible result first.
+  await chat(page).getByTestId('agent-timeline').getByText(continuation[id],{exact:false}).first().waitFor();
+  await chat(page).locator('.composer-send-btn').waitFor();
+  const plus=chat(page).getByTestId('composer-plus-btn');
+  await visibleInShell(page,plus,'agent');
+  await plus.click();
   const menu=chat(page).getByTestId('plus-command-popover');
   await menu.waitFor();
   await waitUntil(()=>surface(page,'mode').locator('.mode-toggle button').evaluateAll(buttons=>
@@ -189,7 +196,7 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
     await submit(api,C);
     await login(b);
     const restored=await review(b,api,B);
-    mock.enqueueTurn({text:'New behavior'});
+    mock.enqueueTurn({text:continuation[B]});
     await approve(b,B,restored);
     await verify(api,B,newPrompt);
     await review(b,api,C);
@@ -205,12 +212,12 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
       await barrier;
       await route.continue();
     },{times:1});
-    mock.enqueueTurn({text:'Original behavior'});
+    mock.enqueueTurn({text:continuation[A]});
     const [x,y]=await Promise.all([approve(a,A,first),approve(b,A,duplicate)]);
     assert.equal(x,y);
     await verify(api,A,oldPrompt);
     const last=await review(a,api,C);
-    mock.enqueueTurn({text:'Rolled back behavior'});
+    mock.enqueueTurn({text:continuation[C]});
     await approve(a,C,last);
     await verify(api,C,oldPrompt);
   } finally {await browser.close();}
@@ -254,10 +261,10 @@ test('Electron restores two signed plan sessions after a full process restart', 
   try {
     const page=await again.firstWindow();
     const api=http(page);
-    mock.enqueueTurn({text:'New behavior'});
+    mock.enqueueTurn({text:continuation[B]});
     await approve(page,B,await review(page,api,B));
     await verify(api,B,newPrompt);
-    mock.enqueueTurn({text:'Original behavior'});
+    mock.enqueueTurn({text:continuation[A]});
     await approve(page,A,await review(page,api,A));
     await verify(api,A,oldPrompt);
   } finally {await again.close();}

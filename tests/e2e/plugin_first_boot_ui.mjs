@@ -1,5 +1,5 @@
 // Run after building agistack-host and apps/web. All seed files and keys are ephemeral.
-import { chat } from './lib/plugin_frames.mjs';
+import { chat, guest, assertGuestBoundary } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -165,6 +165,16 @@ test('Cloud first boot and starter packs in Chrome', { timeout: Math.max(480000,
     await setup.waitFor({ state: 'detached', timeout: DEFAULT_TIMEOUT_MS });
     await page.getByRole('tab', { name: 'Market' }).click();
     await verify();
+    const target = guest(page, 'agistack.cloud-edge', 'composer.toolbar').getByTestId('edge-target');
+    await target.waitFor();
+    await assertGuestBoundary(target);
+    assert.ok(await target.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight;
+    }), 'The execution target fits its toolbar document');
+    const box = await target.boundingBox();
+    const editor = await chat(page).locator('textarea.composer-textarea').boundingBox();
+    assert.ok(box.y + box.height <= editor.y, 'Execution target sits above the message');
     const state = await host.json('GET', '/api/v1/plugins/bootstrap', { auth: adminAuth });
     assert.equal(state.status, 'completed');
     assert.deepEqual(state.failed_plugins, {});

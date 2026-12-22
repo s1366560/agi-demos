@@ -4,7 +4,7 @@ import type { HostRuntimeBridgeApi, PluginUiSdk } from '@agistack/plugin-ui-sdk'
 import { useTheme } from '@/theme/themeRuntime';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { FrameBoot } from './types';
-import { composerPopup, composerSlot } from './composerPopup';
+import { composerHeight, composerPopup, composerSlot } from './composerPopup';
 import { editorGuard, subscribeSelector } from './editorChannel';
 import { endpoint, type FrameChannel } from './channel';
 import { connectFrame } from './bridge';
@@ -39,6 +39,7 @@ export function frameComponent(descriptor: Descriptor, incompatible?:()=>void): 
     const plan = descriptor.providerPort === 'PlanSurface' && sdk.pluginId === 'agistack.plan-todo';
     const role = plan && typeof child.planRole === 'string' ? child.planRole : undefined;
     const inline = inlineSlot || role === 'mode';
+    const inlineHeight = role==='mode' ? composerHeight.mode : slot==='composer.toolbar' ? composerHeight.toolbar : 26;
     const fit = role === 'review' || role === 'todos';
     const [height,setHeight] = useState(0);
     const [width,setWidth] = useState(32);
@@ -145,10 +146,10 @@ export function frameComponent(descriptor: Descriptor, incompatible?:()=>void): 
       data-channel={kind} data-plugin-frame={sdk.pluginId} data-lease={sdk.execution?.id} data-version={descriptor.version}
       data-slot={slot} data-plan-role={role} style={{
         border:0, pointerEvents:decorative?'none':undefined, display:'block', flex:inline || fit?'none':'1 1 auto',
-        minHeight:slot === 'workspace.resources' ? 320 : 0, minWidth:0, width:inline && !selector?width:'100%', height:inline?26:fit?height:'100%', maxWidth:'100%',
+        minHeight:slot === 'workspace.resources' ? 320 : 0, minWidth:0, width:inline && !selector?width:'100%', height:inline?inlineHeight:fit?height:'100%', maxWidth:'100%',
         ...(selector ? {position:'absolute',bottom:0,left:0,width:'min(320px,100vw - 12px)',height:360,maxWidth:'none'} as const : {}),
       }} />;
     return selector ? <span style={{position:'relative',overflow:'clip',display:'inline-flex',flex:'0 1 auto',minWidth:42,
-      maxWidth:'min(25cqw,160px)',width:160,height:26}}>{content}</span> : content;
+      maxWidth:'min(25cqw,160px)',width:160,height:composerHeight.model}}>{content}</span> : content;
   };
 }

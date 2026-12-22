@@ -27,16 +27,22 @@ export function placement(input:unknown):Placement {
 // Sibling documents paint above chat. Keep the mode picker in the scrolling
 // add menu, and let the menu cover the other slots without unmounting them.
 export function menuClip(name:Anchor,box:Placement) {
-  if (!box.menu || box.height===undefined) return;
+  if (!box.width || !box.height) return 'inset(100%)';
   const area={x:box.left,y:box.top,width:box.width,height:box.height};
-  if (name==='mode') return clip([intersect(area,box.menu)],[],area);
-  const overlap=intersect(area,box.menu);
-  if (overlap.width && overlap.height) return clip([area],[box.menu],area);
+  if (name==='mode') return box.menu ? clip([intersect(area,box.menu)],[],area) : 'inset(100%)';
+  // The controller may report a new height before the chat document has
+  // reflowed, especially when an approval gate gives way to the editor.
+  // Only the acknowledged placeholder may paint or receive pointer input.
+  if (box.menu || name==='todos' || name==='review' || name==='toolbar') {
+    return clip([area],box.menu?[box.menu]:[],area);
+  }
 }
 
 function Slot({name,box,chat,children}:{name:Anchor;box:Placement;chat:Chat;children:ReactNode}) {
   const ref=useRef<HTMLDivElement>(null);
   const inline=name==='mode'||name==='toolbar';
+  const clipPath=menuClip(name,box);
+  const hidden=clipPath==='inset(100%)';
   useLayoutEffect(()=>{
     const element=ref.current!;
     const observer=new ResizeObserver(()=>{
@@ -45,9 +51,11 @@ function Slot({name,box,chat,children}:{name:Anchor;box:Placement;chat:Chat;chil
     observer.observe(element);
     return ()=>observer.disconnect();
   },[chat,name]);
-  return <div ref={ref} data-chat-slot={name} style={{position:'absolute',display:'flex',gap:4,alignItems:'center',
+  return <div ref={ref} data-chat-slot={name} inert={hidden} style={{position:'absolute',display:'flex',gap:4,alignItems:'center',
     left:box.left,top:box.top,maxWidth:box.limit??'100%',width:inline?'max-content':box.width,
-    clipPath:menuClip(name,box),flexWrap:name==='toolbar'?'wrap':undefined,
+    // Keep a measurable browsing context while waiting for its first size.
+    clipPath:hidden?undefined:clipPath,opacity:hidden?0:undefined,pointerEvents:hidden?'none':undefined,
+    flexWrap:name==='toolbar'?'wrap':undefined,
     height:name==='workspace'?30:undefined}}>
     {children}
   </div>;

@@ -59,6 +59,15 @@ it('clips sibling documents under the add menu and the mode picker inside its sc
   expect(placement({...box,limit:'100vw'}).limit).toBeUndefined();
 });
 
+it('keeps a growing plan document out of the composer until chat reserves its height',()=>{
+  const box={left:18,top:850,width:640};
+  for (const name of ['todos','review'] as const) {
+    expect(menuClip(name,{...box,height:0})).toBe('inset(100%)');
+    expect(menuClip(name,{...box,height:48})).toBe("path('M0 0h640v48h-640Z')");
+  }
+  expect(menuClip('mode',{...box,height:40})).toBe('inset(100%)');
+});
+
 it('reports oversized drafts after earlier writes settle and clears only on a later save',async()=>{
   const recovery=vi.fn().mockResolvedValue({draft:'',operations:[]});
   vi.stubGlobal('agistackDesktop',{recovery});

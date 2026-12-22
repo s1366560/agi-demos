@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { assertGuestBoundary, botSurfaces, chat, guest } from '../../../tests/e2e/lib/plugin_frames.mjs';
+import { waitUntil } from '../../../tests/e2e/lib/env.mjs';
 import { mkdir } from 'node:fs/promises';
 
 async function capture(page, name) {
@@ -18,6 +19,28 @@ async function resize(page, app, width) {
     await page.setViewportSize({ width, height: 860 });
   }
   await page.waitForFunction(w => window.innerWidth === w, width, {timeout:5000});
+}
+
+async function exerciseModeMenu(page) {
+  const chatView = chat(page);
+  const plus = chatView.getByTestId('composer-plus-btn');
+  const panel = chatView.getByTestId('plus-command-popover');
+  const mode = page.frameLocator('iframe[data-plan-role="mode"]');
+  const input = chatView.locator('textarea.composer-textarea');
+  const draft = await input.inputValue();
+  for (const name of ['Plan', 'Execute']) {
+    const toggle = mode.getByRole('button', {name, exact:true});
+    await toggle.click({trial:true});
+    assert.ok(await toggle.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+    }), 'The whole mode button fits in its own document');
+    await toggle.click();
+    await panel.waitFor({state:'detached'});
+    await plus.click();
+    await mode.locator('button[aria-pressed=true]').filter({hasText:name}).waitFor();
+    assert.equal(await input.inputValue(),draft);
+  }
 }
 
 export async function exerciseSettings(page, app) {
@@ -101,11 +124,34 @@ export async function exerciseSettings(page, app) {
   await url.waitFor({timeout:5000});
   await assertGuestBoundary(url);
   await page.keyboard.press('Escape');
+  if (!app) {
+    await page.getByRole('button',{name:'Collapse sidebar'}).click();
+    await resize(page, app, 390);
+  }
+  const message = chat(page).locator('textarea.composer-textarea');
+  const previous = await message.inputValue();
+  await message.fill('Keep this draft through a mode change');
   await chat(page).getByTestId('composer-plus-btn').click({timeout:5000});
   const options = chat(page).getByLabel('Agent preset for subsequent messages');
   await options.waitFor({timeout:5000});
   assert.equal(await options.locator('option').count(), 3, 'Host default and two discoverable presets');
+  await exerciseModeMenu(page);
   await page.keyboard.press('Escape');
+  await chat(page).getByTestId('plus-command-popover').waitFor({state:'detached'});
+  await message.fill(previous);
+  if (!app) {
+    await resize(page, app, 1440);
+    await page.locator('[data-testid="host-app-shell"]:not(.left-overlay-mode)').waitFor();
+    await chat(page).getByRole('button',{name:'Open sidebar'}).click();
+    await launcher.waitFor();
+    // The picker intentionally dismisses on an anchor resize. Wait for both
+    // documents to agree on its new location after the sidebar opens.
+    await waitUntil(async () => {
+      const slot = await page.locator('[data-chat-slot="model"]').boundingBox();
+      const anchor = await chat(page).locator('[data-host-slot="model"]').boundingBox();
+      return slot && anchor && ['x','y','width','height'].every(k => Math.abs(slot[k]-anchor[k]) <= 1);
+    }, {label:'Model selector follows the resized composer',timeoutMs:5000});
+  }
   const model = selectorFrame.getByTestId('composer-model-selector');
   await assertGuestBoundary(model);
   await model.click({timeout:5000});

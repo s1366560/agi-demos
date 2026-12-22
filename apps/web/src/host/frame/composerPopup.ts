@@ -1,6 +1,8 @@
 // The shell owns the top layer, its anchor and bounds. The opaque document
 // cannot place a surface at an arbitrary location or reorder host overlays.
 export const composerSlot = 'composer.model-selector';
+// Reserve the same block size in the chat document and its sibling frames.
+export const composerHeight = {mode:40,toolbar:28,model:26} as const;
 
 export function popupBounds(anchor:DOMRect, width:number, requestedHeight:number) {
   const margin = 6;

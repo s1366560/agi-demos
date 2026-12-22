@@ -1,4 +1,4 @@
-import { layoutFrame, chat } from './plugin_frames.mjs';
+import { layoutFrame, chat, visibleInShell } from './plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -44,13 +44,6 @@ export async function checkGuest(root, id, anchor, { slot, styled } = {}) {
   assert.equal(state.origin, 'null', id);
   if (styled) assert.ok(state.styles.includes(id), id);
   return element.getAttribute('data-lease');
-}
-
-async function visibleInShell(page,node,role) {
-  const rect=await node.boundingBox();
-  assert.ok(rect);
-  await page.waitForFunction(({x,y,role})=>document.elementFromPoint(x,y)?.dataset.channel===role,
-    {x:rect.x+rect.width/2,y:rect.y+rect.height/2,role});
 }
 
 export async function checkSignedSurfaces(page, bar, navigate) {

@@ -9,6 +9,15 @@ export function guest(root, id, slot, version) {
   return root.frameLocator(guestSelector(id,slot,version));
 }
 
+// A guest button can be visible while a sibling iframe still overlaps its
+// position. Check the shell's hit target as well as the guest DOM.
+export async function visibleInShell(page,node,role) {
+  const rect=await node.boundingBox();
+  assert.ok(rect);
+  await page.waitForFunction(({x,y,role})=>document.elementFromPoint(x,y)?.dataset.channel===role,
+    {x:rect.x+rect.width/2,y:rect.y+rect.height/2,role});
+}
+
 export function layoutFrame(page,id='agistack.rightbar') {
   return guest(page,id,'workspace.rightbar');
 }

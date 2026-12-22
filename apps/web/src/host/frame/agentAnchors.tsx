@@ -3,6 +3,7 @@ import type { AgentPorts } from '@agistack/agent-runtime-ui/ports';
 import type { GuestEnvironment } from './channel';
 import type { SelectorProps } from './workspaceChannel';
 import { box as rectangle, type Box } from './layoutGeometry';
+import { composerHeight } from './composerPopup';
 
 export type Anchor = 'model'|'mode'|'todos'|'review'|'workspace'|'storage'|'toolbar';
 export type Placement = {
@@ -73,8 +74,8 @@ export function agentAnchors(env:GuestEnvironment) {
   function AnchorBox({name,selection,draftMode}:{name:Anchor;selection?:SelectorProps;draftMode?:Mode['draftMode']}) {
     const ref=useRef<HTMLSpanElement>(null);
     const inline=name==='model'||name==='mode'||name==='toolbar';
-    const [size,resize]=useState({width:name==='model'?160:0,
-      height:name==='workspace'?30:inline?26:0});
+    const [size,resize]=useState<Size>({width:name==='model'?160:0,
+      height:name==='workspace'?30:inline?composerHeight[name]:0});
     const fields=JSON.stringify({selection,draftMode});
     useLayoutEffect(()=>{
       sizes.set(name,resize);
@@ -87,7 +88,7 @@ export function agentAnchors(env:GuestEnvironment) {
         const box=element.getBoundingClientRect();
         const next={left:Math.round(box.left),top:Math.round(box.top),width:Math.round(box.width),
           limit:name==='toolbar'?toolbarLimit(element):undefined,
-          height:menu?Math.round(box.height):undefined,menu};
+          height:Math.round(box.height),menu};
         const key=JSON.stringify(next);
         if (key!==last) {
           last=key;
