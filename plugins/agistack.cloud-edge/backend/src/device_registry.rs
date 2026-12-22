@@ -67,6 +67,7 @@ fn unavailable() -> RuntimeError {
 /// the sender wakes the old socket, including when the peer has gone silent.
 pub(crate) struct DeviceRegistry {
     host: ScopedHostApi,
+    shared: bool,
     devices: RwLock<BTreeMap<DeviceKey, Presence>>,
     writes: tokio::sync::Mutex<()>,
 }
@@ -94,6 +95,9 @@ impl DeviceRegistry {
 
     pub fn new(host: ScopedHostApi) -> Self {
         Self {
+            shared: host
+                .journal("agistack.cloud-edge:read")
+                .is_ok_and(|journal| journal.shared_scheduling()),
             host,
             devices: RwLock::new(BTreeMap::new()),
             writes: tokio::sync::Mutex::new(()),
@@ -275,9 +279,10 @@ impl DeviceRegistry {
         drop(device.tunnel);
         device.dto.status = DeviceStatus::Offline;
         device.dto.active_tasks = 0;
-        // A browser may have refreshed on a different host. Never overwrite
-        // that heartbeat (or resurrect a forgotten tab) from this local timer.
-        if device.dto.kind != DeviceKind::Web
+        // A peer may have forgotten or replaced this device. A stale socket
+        // closing must not recreate history or overwrite a newer heartbeat.
+        if !self.shared
+            && device.dto.kind != DeviceKind::Web
             && self
                 .host
                 .storage_set(&key.tenant_id, &key.storage_key(), json!(device.dto))
@@ -364,6 +369,11 @@ impl DeviceRegistry {
             }
             dto.active_tasks = 0;
             by_id.insert(dto.device_id.clone(), dto);
+        }
+        // Shared hosts overlay the current journal leases in visible_devices.
+        // A cached sender can outlive its lease until the next relay tick.
+        if self.shared {
+            return Ok(by_id.into_values().collect());
         }
         for (k, device) in self.devices.read().map_err(|_| unavailable())?.iter() {
             if device.dto.kind != DeviceKind::Web

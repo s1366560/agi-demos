@@ -32,11 +32,11 @@ fn decode(p: &PrincipalContext, row: &JournalEntry) -> RuntimeResult<Lease> {
     Ok(lease)
 }
 
-pub(crate) async fn active(
+async fn latest(
     p: &PrincipalContext,
     j: &ScopedJournal,
     device: &str,
-) -> RuntimeResult<Lease> {
+) -> RuntimeResult<Option<Lease>> {
     if !valid_id(device) {
         return Err(offline());
     }
@@ -49,7 +49,15 @@ pub(crate) async fn active(
         ..Default::default()
     };
     let rows = j.page(&p.tenant_id, &p.user_id, q).await?;
-    let lease = decode(p, rows.first().ok_or_else(offline)?)?;
+    rows.first().map(|row| decode(p, row)).transpose()
+}
+
+pub(crate) async fn active(
+    p: &PrincipalContext,
+    j: &ScopedJournal,
+    device: &str,
+) -> RuntimeResult<Lease> {
+    let lease = latest(p, j, device).await?.ok_or_else(offline)?;
     if lease.device.device_id != device || lease.expires_at <= now_ms() as i64 {
         return Err(offline());
     }
@@ -64,6 +72,40 @@ pub(crate) enum PresenceChange {
 }
 
 impl DeviceRegistry {
+    pub async fn forget_with_journal(
+        &self,
+        p: &PrincipalContext,
+        j: &ScopedJournal,
+        device: &str,
+    ) -> RuntimeResult<bool> {
+        if !j.shared_scheduling() || device.starts_with("web-") {
+            return self.forget_device(p, device).await;
+        }
+        // Fence the socket before removing history. A renewal that read
+        // the previous lease must lose its CAS and recheck ownership.
+        for _ in 0..16 {
+            let Some((rev, body)) = j.load(&p.tenant_id, &p.user_id).await? else {
+                return self.forget_device(p, device).await;
+            };
+            if latest(p, j, device).await?.is_none() {
+                return self.forget_device(p, device).await;
+            }
+            let batch = JournalBatch {
+                expected_revision: rev,
+                body,
+                trim: vec![(TUNNEL.into(), device.into(), rev)],
+                ..Default::default()
+            };
+            if j.compare_and_append(&p.tenant_id, &p.user_id, batch)
+                .await?
+            {
+                self.forget_device(p, device).await?;
+                return Ok(true);
+            }
+        }
+        Err(unavailable())
+    }
+
     pub async fn sync_tunnel(
         &self,
         p: &PrincipalContext,

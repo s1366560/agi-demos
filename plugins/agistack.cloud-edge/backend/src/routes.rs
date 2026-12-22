@@ -116,10 +116,10 @@ pub(crate) fn register_routes(
     {
         let c = Arc::clone(client);
         let d = Arc::clone(devices);
-        host.routes_register(
+        host.routes_register_with_journal(
             "DELETE",
             "/devices/{device_id}",
-            route_handler(move |req| {
+            move |req, journal| {
                 let c = Arc::clone(&c);
                 let d = Arc::clone(&d);
                 async move {
@@ -134,7 +134,13 @@ pub(crate) fn register_routes(
                     {
                         return res;
                     }
-                    match d.forget_device(&req.principal, &device_id).await {
+                    let Ok(journal) = journal else {
+                        return json_err(403, "device journal denied");
+                    };
+                    match d
+                        .forget_with_journal(&req.principal, &journal, &device_id)
+                        .await
+                    {
                         Ok(removed) => PluginHttpResponse::ok_json(&json!({
                             "ok": true,
                             "removed": removed,
@@ -143,7 +149,7 @@ pub(crate) fn register_routes(
                         Err(e) => json_err(400, e.to_string()),
                     }
                 }
-            }),
+            },
         )?;
     }
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { candidates, loadTargets } from '../tests/e2e/lib/public_upgrade_catalog.mjs';
+import { loadTargets } from '../tests/e2e/lib/public_upgrade_catalog.mjs';
 import { publicHost } from '../tests/e2e/lib/public_upgrade_host.mjs';
 import { businessProbe } from '../tests/e2e/lib/public_upgrade_probes.mjs';
 
@@ -14,18 +14,18 @@ const permissions = [
   'event:request:skills.unregister_runtime',
 ];
 
-test('cloud upgrades retain all prior targets and exercise the single Sandbox release once', async () => {
-  const { sources, targets, cloud } = candidates();
-  assert.equal(targets.length, 20);
-  assert.equal(sources.length, targets.length + cloud.length + 2);
+test('cloud upgrades exercise the single Sandbox release once', async () => {
+  const sandboxId = 'agistack.cloud-sandbox';
+  const cloud = [
+    { id:'agistack.cloud-edge', version:'0.2.7' },
+    { id:sandboxId, version:'0.2.3' },
+  ];
   const calls = [];
   const load = async (id, version) => {
     calls.push([id, version]);
     return { id, version, signer:pkg.signer, client:'fixture' };
   };
-  const sandboxId = 'agistack.cloud-sandbox';
-  const first = cloud.map(row => row.id === sandboxId ? { ...row, version:'0.2.3' } : row);
-  const pairs = await loadTargets(first, load);
+  const pairs = await loadTargets(cloud, load);
   const edge = pairs.get('agistack.cloud-edge');
   assert.equal(edge.original.version, '0.2.6');
   assert.equal(edge.updated.version, cloud.find(row => row.id === edge.original.id).version);

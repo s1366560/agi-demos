@@ -7,11 +7,11 @@ import { checkVersions, officialPlugins } from '../../../scripts/check-market-pu
 import { createEphemeralDirs, REPO_ROOT } from './env.mjs';
 import { verifiedIndex, verifiedPackage } from './public_market.mjs';
 
-const { parse } = createRequire(join(REPO_ROOT, 'packages/plugin-sdk/package.json'))('smol-toml');
 export const router = 'agistack.llm-router';
 export const agent = 'agistack.agent-runtime';
 
 export function candidates() {
+  const { parse } = createRequire(join(REPO_ROOT, 'packages/plugin-sdk/package.json'))('smol-toml');
   const root = join(REPO_ROOT, 'plugins');
   const sources = officialPlugins(root);
   const parallel = sources.filter(({ id }) => {

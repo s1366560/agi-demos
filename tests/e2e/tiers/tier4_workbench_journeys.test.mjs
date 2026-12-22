@@ -277,6 +277,24 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
     assert.equal(settled.remote_session_id, 'j03-cross-session');
     assert.equal(settled.final_text, 'j03-cross-complete');
     assert.equal(ws2.jsonFrames.filter(dispatch).length, 1);
+
+    // Forget on the peer while the original host still owns the socket.
+    clearInterval(heartbeat);
+    const forgotten = await replicaB.json('DELETE', edge + '/devices/' + simHello.device_id, { auth });
+    assert.equal(forgotten.removed, true);
+    for (const host of [replicaB, cloudHost]) {
+      const list = await host.json('GET', edge + '/devices', { auth });
+      assert.ok(!list.devices.some(d => d.device_id === simHello.device_id));
+      const blocked = await host.request('POST', edge + '/tasks', {
+        auth, json: { device_id: simHello.device_id, prompt: 'Must stay offline' },
+      });
+      assert.equal(blocked.status, 400);
+      assert.match(blocked.json.error, /offline/);
+    }
+    await waitUntil(() => ws2.isClosed(), { timeoutMs: 5_000, label: 'forgotten tunnel closed' });
+    const finalList = await replicaB.json('GET', edge + '/devices', { auth });
+    assert.ok(!finalList.devices.some(d => d.device_id === simHello.device_id));
+    assert.equal((await replicaB.json('GET', edge + '/tasks/' + tid, { auth })).status, 'completed');
   }
 
   // Step 5: Live Desktop stdin-EOF parent-death watchdog (F1.6c, mandatory AGISTACK_IPC_SECRET per F1.6a)

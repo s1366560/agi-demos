@@ -513,8 +513,10 @@ async fn shared_message_id_does_not_transfer_supervision_to_another_writer() {
     kernel.dispose().await;
 }
 
-/// Pause after reserving an ID, before acquiring the session writer. Both
-/// authenticated operations will therefore have the very same event floor.
+#[path = "agent_receipt_settlement_tests.rs"]
+mod settlement;
+
+/// Hold either the reservation or the result commit for concurrent readers.
 struct HoldReservation<T> {
     inner: T,
     reserved: tokio::sync::Notify,
@@ -549,8 +551,7 @@ impl<T: ScopedJournalPort> ScopedJournalPort for HoldReservation<T> {
         scope: JournalScope,
         batch: JournalBatch,
     ) -> RuntimeResult<bool> {
-        // Session events are already visible, but the operation's pause
-        // still has the revision reserved when the command was accepted.
+        // Session events are visible while the receipt still has its reserved revision.
         if scope.user == "held-settlement"
             && matches!(batch.append.as_slice(), [row] if row.category == "operation.v1" && row.channel.ends_with(":op123"))
         {

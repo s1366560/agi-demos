@@ -140,7 +140,10 @@ impl TaskDispatcher {
         device: &str,
         connection: &str,
     ) -> RuntimeResult<()> {
-        if !self.devices.has_tunnel(p, device, Some(connection)) {
+        // A peer can forget or replace a tunnel even when no tasks are queued.
+        if !self.devices.has_tunnel(p, device, Some(connection))
+            || active(p, j, device).await?.connection != connection
+        {
             return Err(missing());
         }
         let query = JournalQuery {

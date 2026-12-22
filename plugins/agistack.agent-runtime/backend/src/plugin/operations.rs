@@ -552,8 +552,11 @@ impl Operations {
         if remote {
             result.session_created_at_ms = Some(created);
         }
-        if let Some(attempt) = reservation.filter(|_| supervision::is_pause(&result)) {
-            // TurnEnd may be visible before the writer commits the pause.
+        if let Some(attempt) = reservation
+            .filter(|_| result.status == Status::Completed || supervision::is_pause(&result))
+        {
+            // TurnEnd may be visible before the writer commits the revision
+            // used to read the final answer or act on a supervision pause.
             // Check liveness before re-reading the journal: a writer that
             // just finished may already have replaced the reserved revision.
             let live = self
@@ -570,7 +573,7 @@ impl Operations {
                 result = self.reconcile(store, current).await?;
             } else if live {
                 // The client polls Accepted. After a restart there is no
-                // writer, so the event-derived pause remains recoverable.
+                // writer, so the event-derived result remains recoverable.
                 result = current.receipt;
             }
         }

@@ -131,7 +131,7 @@ async function verify(t,storage) {
   const running=await web('POST','/tasks',{device_id,prompt:'Wait for cancellation'});
   await waitUntil(()=>started,{label:'device model stream'});
   const pending='/tasks/'+running.task_id;
-  assert.equal((await desk('GET',pending)).status,'running');
+  await waitUntil(async()=> (await desk('GET',pending)).status==='running',{label:'device task acknowledged'});
   const approval=await cloud.request('POST',edge+pending+'/approve',{
     auth,json:{call_id:'unknown',decision:'approve'},
   });
