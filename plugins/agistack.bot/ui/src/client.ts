@@ -101,23 +101,29 @@ export function statusOf(e: unknown) {
   return e && typeof e === 'object' && 'status' in e && typeof e.status === 'number' ? e.status : 0;
 }
 
-export function errorText(e: unknown) {
-  const locale = typeof document !== 'undefined' && document.documentElement.lang
+export function resolveLocale(sdk?: Pick<PluginUiSdk, 'scope'>): string {
+  const scoped = sdk?.scope?.getSnapshot?.()?.locale;
+  if (scoped) return scoped;
+  return typeof document !== 'undefined' && document.documentElement.lang
     ? document.documentElement.lang : 'en';
+}
+
+export function errorText(e: unknown, locale?: string) {
+  const resolved = locale || resolveLocale();
   const code = (e as { failure?: FailureInfo } | null)?.failure?.code;
   if (code && Object.hasOwn(checkpointHintKeys, code)) {
-    return lookupBotMessage(locale, checkpointHintKeys[code as keyof typeof checkpointHintKeys]);
+    return lookupBotMessage(resolved, checkpointHintKeys[code as keyof typeof checkpointHintKeys]);
   }
   if (code === 'MEMORY_FULL') {
-    return lookupBotMessage(locale, 'bot.error.memoryFull');
+    return lookupBotMessage(resolved, 'bot.error.memoryFull');
   }
   switch (statusOf(e)) {
-    case 400: return lookupBotMessage(locale, 'bot.error.badRequest');
-    case 401: return lookupBotMessage(locale, 'bot.error.unauthorized');
-    case 403: return lookupBotMessage(locale, 'bot.error.forbidden');
-    case 409: return lookupBotMessage(locale, 'bot.error.conflict');
-    case 429: return lookupBotMessage(locale, 'bot.error.rateLimited');
-    default: return lookupBotMessage(locale, 'bot.error.generic');
+    case 400: return lookupBotMessage(resolved, 'bot.error.badRequest');
+    case 401: return lookupBotMessage(resolved, 'bot.error.unauthorized');
+    case 403: return lookupBotMessage(resolved, 'bot.error.forbidden');
+    case 409: return lookupBotMessage(resolved, 'bot.error.conflict');
+    case 429: return lookupBotMessage(resolved, 'bot.error.rateLimited');
+    default: return lookupBotMessage(resolved, 'bot.error.generic');
   }
 }
 
@@ -329,16 +335,30 @@ export function useBotClient(sdk: PluginUiSdk) {
     };
   }, [refresh]);
 
-  const post = useCallback(async <T,>(path: string, payload: BotMessage | BotControl | BotMemoryControl | BotDefinition | BotRoom) => {
+  const post = useCallback(async <T,>(
+    path: string,
+    payload: BotMessage | BotControl | BotMemoryControl | BotDefinition | BotRoom,
+    merge?: (prev: BotSnapshot, saved: T) => BotSnapshot,
+  ) => {
     // A local outbox write may have completed after an account switch.
     if (!mounted.current) throw new DOMException('Workspace closed','AbortError');
     const result = await http.current.fetch<T>(path, {
       method: 'POST', body: JSON.stringify(payload),
       signal: path.endsWith('/messages') || path === '/control' ? AbortSignal.timeout(20000) : undefined,
     });
-    const needsFullReset = path.split('?')[0] === '/bots' || path === '/rooms';
-    if (!('action' in payload && payload.action === 'read') && (needsFullReset || !streamController.current)) {
-      void refresh(needsFullReset);
+    if (!mounted.current) return result;
+    if (merge) {
+      if (streamController.current && current.current) {
+        const merged = merge(current.current, result);
+        current.current = merged;
+        setData(merged);
+      } else {
+        void refresh(true);
+      }
+      return result;
+    }
+    if (!('action' in payload && payload.action === 'read') && !streamController.current) {
+      void refresh(false);
     }
     return result;
   }, [refresh]);
@@ -363,9 +383,7 @@ export function useBotClient(sdk: PluginUiSdk) {
       inFlight.current.add(id);
       if (!await controlStore.remember({ kind: 'control', id })) {
         inFlight.current.delete(id);
-        const locale = sdk.scope?.getSnapshot().locale
-          ?? (typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'en');
-        setError(lookupBotMessage(locale, 'bot.error.localSaveFailed'));
+        setError(lookupBotMessage(resolveLocale(sdk), 'bot.error.localSaveFailed'));
         return false;
       }
     }
@@ -394,10 +412,10 @@ export function useBotClient(sdk: PluginUiSdk) {
       if (id) {
         await controlStore.forget(id);
         if (statusOf(e) === 409) void refresh(true);
-        setError(errorText(e));
+        setError(errorText(e, resolveLocale(sdk)));
       } else if (request.action === 'read_activity') {
         if (statusOf(e) === 409) void refresh(true);
-        setError(errorText(e));
+        setError(errorText(e, resolveLocale(sdk)));
       }
       return false;
     } finally {
@@ -409,8 +427,9 @@ export function useBotClient(sdk: PluginUiSdk) {
     const path = query + (before == null ? '' : '&before=' + before);
     return http.current.fetch<BotEnvelope[]>(path, { signal, cache: 'no-store' });
   }, []);
+  const getLocale = useCallback(() => resolveLocale(sdk), [sdk]);
   return {
-    notices, checkControls, unchecked:count, missing, setMissing,
+    notices, checkControls, unchecked:count, missing, setMissing, getLocale,
     page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),
@@ -432,8 +451,25 @@ export function useBotClient(sdk: PluginUiSdk) {
     }),
     // Keep the wire fields for older definitions without reapplying their caps.
     saveBot: (bot: BotDefinition, confirmAuto = false) => post<BotDefinition>(
-      confirmAuto ? '/bots?confirm_auto=true' : '/bots', { ...bot, token_budget:0, timeout_seconds:0 }),
-    saveRoom: (room: BotRoom) => post<BotRoom>('/rooms', room),
+      confirmAuto ? '/bots?confirm_auto=true' : '/bots',
+      { ...bot, token_budget:0, timeout_seconds:0 },
+      (prev, saved) => ({
+        ...prev,
+        bots: prev.bots.some(item => item.id === saved.id)
+          ? prev.bots.map(item => (item.id === saved.id && saved.version >= item.version ? saved : item))
+          : [...prev.bots, saved],
+      }),
+    ),
+    saveRoom: (room: BotRoom) => post<BotRoom>(
+      '/rooms',
+      room,
+      (prev, saved) => ({
+        ...prev,
+        rooms: prev.rooms.some(item => item.id === saved.id)
+          ? prev.rooms.map(item => (item.id === saved.id && saved.version >= item.version ? saved : item))
+          : [...prev.rooms, saved],
+      }),
+    ),
     acpFiles: useCallback((bot: string, signal: AbortSignal) => http.current.fetch<string[]>(
       '/acp/files?bot_id=' + encodeURIComponent(bot), {signal,cache:'no-store'}), []),
     previewAcp: (request: BotAcpPaths) => http.current.fetch<BotAcpSelection>('/acp/preview', {

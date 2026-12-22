@@ -355,6 +355,7 @@ impl Runtime {
         }
         let mut snap = BotSnapshot {
             activity_reads: Some(a.activity_reads),
+            missions: (!a.missions.is_empty()).then_some(a.missions),
             has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
@@ -514,6 +515,7 @@ impl Account {
         j.seq = self.tick();
         j.task.revision = Some(j.seq);
         j.task.updated_at = now();
+        let conv_id = j.task.conversation_id.clone();
         let parent = j
             .task
             .parent_task_id
@@ -526,6 +528,7 @@ impl Account {
             self.project_reviews(&mut owner);
             self.jobs.insert(owner.task.task_id.clone(), owner);
         }
+        self.sync_mission_tasks(&conv_id);
     }
 }
 impl Job {

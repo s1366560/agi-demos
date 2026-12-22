@@ -384,6 +384,9 @@ dto!(BotSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type="Record<string, number>")]
     pub activity_reads: Option<std::collections::BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missions: Option<std::collections::BTreeMap<String, BotMissionLedger>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)] pub has_more: Option<bool>,
     #[ts(type="number")] pub revision: i64, pub bots: Vec<BotDefinition>,

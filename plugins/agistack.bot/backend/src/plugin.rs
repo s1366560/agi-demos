@@ -656,7 +656,7 @@ async fn handle(
                     if ports.principal(&caller).is_err() {
                         return None;
                     }
-                    let page = match rt.event_page(&owner, cursor, 15_000).await {
+                    let page = match rt.stream_event_page(&owner, cursor, 15_000).await {
                         Ok(page) => page,
                         Err(_) => return None,
                     };

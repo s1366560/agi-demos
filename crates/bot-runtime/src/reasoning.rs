@@ -20,7 +20,15 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let related = d["task_id"].as_str().filter(|id| {
         matches!(
             action,
-            "append" | "status" | "cancel" | "steer" | "schedule"
+            "append"
+                | "status"
+                | "cancel"
+                | "steer"
+                | "schedule"
+                | "cancel_child"
+                | "retry_child"
+                | "cancel_and_redelegate"
+                | "answer_child"
         ) && j
             .context
             .offered_tasks
@@ -415,10 +423,32 @@ impl Account {
         j.task.tokens = j.task.tokens.saturating_add(used);
         let action = match d["action"].as_str() {
             Some(
-                a @ ("answer" | "repository_review" | "continue" | "draft" | "read_evidence"
-                | "ask" | "fail" | "delegate" | "message" | "tool" | "append" | "status"
-                | "cancel" | "steer" | "update" | "wait" | "read_history" | "read_material"
-                | "schedule" | "propose_memory" | "select_workspace"),
+                a @ ("answer"
+                | "repository_review"
+                | "continue"
+                | "draft"
+                | "read_evidence"
+                | "ask"
+                | "fail"
+                | "delegate"
+                | "message"
+                | "tool"
+                | "append"
+                | "status"
+                | "cancel"
+                | "steer"
+                | "update"
+                | "wait"
+                | "spawn_child"
+                | "cancel_child"
+                | "cancel_and_redelegate"
+                | "retry_child"
+                | "answer_child"
+                | "read_history"
+                | "read_material"
+                | "schedule"
+                | "propose_memory"
+                | "select_workspace"),
             ) => a,
             _ => {
                 j.audit
@@ -426,6 +456,19 @@ impl Account {
                 return Err("invalid or missing decision".into());
             }
         };
+        if matches!(
+            action,
+            "spawn_child"
+                | "cancel_child"
+                | "cancel_and_redelegate"
+                | "retry_child"
+                | "answer_child"
+        ) && j.phase != Phase::Observe
+        {
+            j.audit
+                .push(json!({"action":"invalid_observe_action","usage":used,"at":now()}));
+            return Err("Decision not available for this phase".into());
+        }
         let checking = j.check_prior_work();
         if checking
             && (!matches!(

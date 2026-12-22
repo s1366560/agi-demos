@@ -48,6 +48,15 @@ export const coreEn = {
   'bot.error.controlNotAck': 'Control not acknowledged. Check task status.',
   'bot.error.noReceipt': 'No receipt. Check task status before continuing.',
   'bot.error.localSaveFailed': 'Could not save the action locally. Nothing was sent.',
+  'bot.error.localRemoveFailed': 'Could not remove the local delivery record.',
+
+  'bot.notice.sync': 'Bot sync unavailable',
+  'bot.notice.control': 'Check Bot action receipts',
+  'bot.notice.delivery': 'Check Bot message delivery',
+  'bot.notice.unknown': 'Verify a Bot task outcome',
+  'bot.notice.failed': 'Bot task incomplete',
+  'bot.notice.viewTask': 'View task',
+  'bot.notice.openBot': 'Open Bot',
 
   'bot.failure.TASK_BUDGET_INSUFFICIENT': 'Refresh and resume from the saved checkpoint.',
   'bot.failure.BILLED_DECISION_BUDGET_INSUFFICIENT': 'Refresh the original task to continue with its saved result.',
@@ -338,6 +347,15 @@ export const coreZh: Record<keyof typeof coreEn, string> = {
   'bot.error.controlNotAck': '未收到操作回执，请核对任务状态。',
   'bot.error.noReceipt': '未收到操作回执，请核对任务状态。',
   'bot.error.localSaveFailed': '无法保存操作记录，本次操作未发送。',
+  'bot.error.localRemoveFailed': '未能移除本机的投递记录。',
+
+  'bot.notice.sync': 'Bot 暂时无法同步',
+  'bot.notice.control': 'Bot 操作回执待核对',
+  'bot.notice.delivery': 'Bot 消息投递待确认',
+  'bot.notice.unknown': 'Bot 执行结果待核实',
+  'bot.notice.failed': 'Bot 任务未完成',
+  'bot.notice.viewTask': '查看任务',
+  'bot.notice.openBot': '打开 Bot',
 
   'bot.failure.TASK_BUDGET_INSUFFICIENT': '原任务仍处于暂停状态，请刷新后从保存的进度继续。',
   'bot.failure.BILLED_DECISION_BUDGET_INSUFFICIENT': '结果已保留，请刷新原任务后继续处理。',

@@ -753,6 +753,11 @@ impl Source {
     pub(super) fn user_revision(&self) -> Option<u32> {
         (self.kind == Kind::User).then_some(self.revision)
     }
+    pub(super) fn user_ref(&self) -> Option<&str> {
+        (self.kind == Kind::User)
+            .then_some(self.reference.as_deref())
+            .flatten()
+    }
     pub(super) fn peer_or_status(&self) -> bool {
         matches!(self.kind, Kind::Peer | Kind::Status)
     }

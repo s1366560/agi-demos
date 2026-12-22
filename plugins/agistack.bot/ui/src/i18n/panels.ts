@@ -149,6 +149,14 @@ export const panelsEn = {
   'bot.evidence.acceptedAgainst': 'Accepted against v{revision}',
   'bot.evidence.sharedWith': 'Shared v{revision} with {name}',
   'bot.evidence.requiredReviewsSatisfied': 'Required reviews satisfied',
+
+  'bot.taskFeed.checkPermissions': 'Check permissions',
+  'bot.taskFeed.chooseWorkspace': 'Choose workspace',
+  'bot.taskFeed.read': 'Read',
+  'bot.taskFeed.markAsRead': 'Mark as read',
+  'bot.taskFeed.chooseProjectHint': 'Choose the project for this task.',
+  'bot.taskFeed.notRunCheckPermissions': 'This operation has not run. Check permissions.',
+  'bot.taskFeed.chooseProject': 'Choose project',
 } as const;
 
 export const panelsZh: Record<keyof typeof panelsEn, string> = {
@@ -302,4 +310,12 @@ export const panelsZh: Record<keyof typeof panelsEn, string> = {
   'bot.evidence.acceptedAgainst': '已按 v{revision} 验收',
   'bot.evidence.sharedWith': '已将 v{revision} 传给 {name}',
   'bot.evidence.requiredReviewsSatisfied': '已满足必需复核',
+
+  'bot.taskFeed.checkPermissions': '权限待校验',
+  'bot.taskFeed.chooseWorkspace': '待选工作区',
+  'bot.taskFeed.read': '已读',
+  'bot.taskFeed.markAsRead': '标为已读',
+  'bot.taskFeed.chooseProjectHint': '请选择本次任务使用的项目。',
+  'bot.taskFeed.notRunCheckPermissions': '本次操作尚未执行。请检查权限。',
+  'bot.taskFeed.chooseProject': '选择项目',
 };

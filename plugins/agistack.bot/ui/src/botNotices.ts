@@ -1,16 +1,17 @@
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
+import { lookupBotMessage, type BotMessageKey } from './i18n';
 
 const viewId = 'agistack.bot:workspace';
-const summaries = {
-  sync: ['Bot 暂时无法同步', 'Bot sync unavailable'],
-  control: ['Bot 操作回执待核对', 'Check Bot action receipts'],
-  delivery: ['Bot 消息投递待确认', 'Check Bot message delivery'],
-  unknown: ['Bot 执行结果待核实', 'Verify a Bot task outcome'],
-  failed: ['Bot 任务未完成', 'Bot task incomplete'],
-};
+const summaryKeys = {
+  sync: 'bot.notice.sync',
+  control: 'bot.notice.control',
+  delivery: 'bot.notice.delivery',
+  unknown: 'bot.notice.unknown',
+  failed: 'bot.notice.failed',
+} as const satisfies Record<string, BotMessageKey>;
 export interface BotTarget {
-  kind: keyof typeof summaries;
+  kind: keyof typeof summaryKeys;
   conversation?: string;
   taskId?: string;
   time?: number;
@@ -94,13 +95,12 @@ class BotNotices {
     entry.inline = inline;
     entry.locale = locale;
     this.entries.set(key, entry);
-    const zh = locale === 'zh-CN';
     const task = !!entry.taskId;
     this.sdk.ui.publishNotice({
-      id:entry.id, viewId, inline, title:summaries[entry.kind][zh ? 0 : 1],
+      id:entry.id, viewId, inline, title:lookupBotMessage(locale, summaryKeys[entry.kind]),
       context:entry.time ? new Date(entry.time).toLocaleString(locale) : undefined,
       action:{
-        label:task ? zh ? '查看任务' : 'View task' : zh ? '打开 Bot' : 'Open Bot',
+        label:lookupBotMessage(locale, task ? 'bot.notice.viewTask' : 'bot.notice.openBot'),
         run:() => {
           if (!this.valid() || this.entries.get(key) !== entry) return;
           if (this.receive) this.receive(entry);

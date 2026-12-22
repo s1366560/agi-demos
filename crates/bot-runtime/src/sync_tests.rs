@@ -398,3 +398,37 @@ async fn activity_read_is_owner_and_revision_scoped_and_never_consumes_chat() {
         .is_empty());
     assert!(rt.read_activity(&key, &id, revision).await.is_err());
 }
+
+#[tokio::test]
+async fn stream_event_page_allows_15s_wait_and_wakes_immediately_while_event_page_clamps_at_5s() {
+    let store = sqlite::open(Path::new(":memory:")).unwrap();
+    let key = owner();
+    let rt = Runtime::new(store.clone(), Arc::new(Offline));
+    let rev = store.update(&key, |a| Ok(a.tick())).await.unwrap();
+
+    // event_page clamps a 15_000ms wait at 5_000ms, while stream_event_page waits beyond 5_000ms.
+    let short = rt.event_page(&key, rev, 15_000);
+    let long = rt.stream_event_page(&key, rev, 15_000);
+    tokio::pin!(short);
+    tokio::pin!(long);
+
+    let short_page = timeout(Duration::from_millis(5_800), &mut short)
+        .await
+        .expect("event_page should clamp at 5000ms")
+        .unwrap();
+    assert_eq!(short_page.revision, rev);
+    assert!(
+        timeout(Duration::from_millis(100), &mut long)
+            .await
+            .is_err(),
+        "stream_event_page should still wait past 5000ms"
+    );
+
+    // Updating the owner wakes stream_event_page immediately.
+    let next_rev = store.update(&key, |a| Ok(a.tick())).await.unwrap();
+    let woke = timeout(Duration::from_secs(1), long)
+        .await
+        .expect("stream_event_page should wake on update")
+        .unwrap();
+    assert_eq!(woke.revision, next_rev);
+}

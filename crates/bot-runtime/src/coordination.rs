@@ -414,6 +414,7 @@ impl Account {
         j.coordinator_inbox.clear();
         j.pending_supplement = false;
         j.set(BotState::WaitingChildren, Phase::Idle);
+        self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
         Ok(())
     }
 
@@ -599,6 +600,13 @@ impl Account {
             _ => BotKind::Failed,
         };
         self.emit(j, kind, text);
+        if state == BotState::Completed
+            && j.task.parent_task_id.is_none()
+            && j.task.control != Some(true)
+        {
+            self.mark_mission_completed(&j.task.conversation_id, j.context.origin.as_deref());
+        }
         self.wake_owner(j, text);
+        self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
     }
 }
