@@ -18,8 +18,11 @@ import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
 import type { BotMemory } from '@agistack/bot-contracts/generated/BotMemory';
 import type { BotMemoryControl } from '@agistack/bot-contracts/generated/BotMemoryControl';
 import type { BotMemoryReceipt } from '@agistack/bot-contracts/generated/BotMemoryReceipt';
+import type { BotPrivateArchive } from '@agistack/bot-contracts/generated/BotPrivateArchive';
 import type { BotReceipt } from '@agistack/bot-contracts/generated/BotReceipt';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
+import type { BotSection } from '@agistack/bot-contracts/generated/BotSection';
+import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSectionCommand';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
@@ -78,8 +81,13 @@ export function combine(current: BotSnapshot, change: BotSnapshot): BotSnapshot 
   const recent = new Set(closed.sort((a,b) => (b.revision ?? 0) - (a.revision ?? 0))
     .slice(0,256).map(t => t.task_id));
   const kept = all.filter(t => open.has(t.root_task_id) || recent.has(t.task_id));
+  const mergedBase = {
+    ...change,
+    sections: change.sections ?? current.sections,
+    private_archives: change.private_archives ?? current.private_archives,
+  };
   const messages = mergeMessages(current.messages, change.messages);
-  if (messages.length <= 512) return {...change, tasks:kept, messages};
+  if (messages.length <= 512) return { ...mergedBase, tasks: kept, messages };
   // Only the latest outstanding action per task needs to survive eviction.
   const pending = new Map<string, BotEnvelope>();
   for (const event of messages) {
@@ -88,8 +96,8 @@ export function combine(current: BotSnapshot, change: BotSnapshot): BotSnapshot 
         (state === 'waiting_approval' && event.type === 'task.approval_required') ||
         (state === 'unknown' && event.type === 'task.progress')) pending.set(event.task_id, event);
   }
-  return {...change, tasks:kept, messages:messages.filter((event,i) =>
-    i >= messages.length - 512 || pending.get(event.task_id) === event)};
+  return { ...mergedBase, tasks: kept, messages: messages.filter((event, i) =>
+    i >= messages.length - 512 || pending.get(event.task_id) === event) };
 }
 
 function executing(snapshot: BotSnapshot | null) {
@@ -138,6 +146,7 @@ export function useBotClient(sdk: PluginUiSdk) {
   const [data, setData] = useState<BotSnapshot | null>(null);
   const [offline, setOffline] = useState('');
   const [error, setError] = useState('');
+  const [memoryUpdatedAt, setMemoryUpdatedAt] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const streamController = useRef<AbortController | null>(null);
   const sseSupported = useRef(true);
@@ -337,7 +346,7 @@ export function useBotClient(sdk: PluginUiSdk) {
 
   const post = useCallback(async <T,>(
     path: string,
-    payload: BotMessage | BotControl | BotMemoryControl | BotDefinition | BotRoom,
+    payload: BotMessage | BotControl | BotMemoryControl | BotDefinition | BotRoom | BotSectionCommand | Record<string, unknown>,
     merge?: (prev: BotSnapshot, saved: T) => BotSnapshot,
   ) => {
     // A local outbox write may have completed after an account switch.
@@ -348,12 +357,13 @@ export function useBotClient(sdk: PluginUiSdk) {
     });
     if (!mounted.current) return result;
     if (merge) {
-      if (streamController.current && current.current) {
+      if (current.current) {
         const merged = merge(current.current, result);
         current.current = merged;
         setData(merged);
-      } else {
-        void refresh(true);
+      }
+      if (!streamController.current) {
+        void refresh(false);
       }
       return result;
     }
@@ -429,11 +439,15 @@ export function useBotClient(sdk: PluginUiSdk) {
   }, []);
   const getLocale = useCallback(() => resolveLocale(sdk), [sdk]);
   return {
-    notices, checkControls, unchecked:count, missing, setMissing, getLocale,
+    notices, checkControls, unchecked:count, missing, setMissing, getLocale, memoryUpdatedAt,
     page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),
-    controlMemory: (command: BotMemoryControl) => post<BotMemoryReceipt>('/memories/control', command),
+    controlMemory: async (command: BotMemoryControl) => {
+      const receipt = await post<BotMemoryReceipt>('/memories/control', command);
+      if (mounted.current) setMemoryUpdatedAt(Date.now());
+      return receipt;
+    },
     directories: useCallback(async (path: string, mode: 'relative' | 'system' | 'resolve', signal: AbortSignal): Promise<BotFolder> => {
       const options = {signal, cache:'no-store'} as const;
       const query = 'path=' + encodeURIComponent(path);
@@ -449,6 +463,34 @@ export function useBotClient(sdk: PluginUiSdk) {
     suggest: (request: BotDefinition) => http.current.fetch<BotDefinition>('/suggest', {
       method: 'POST', body: JSON.stringify(request),
     }),
+    bootstrap: () => post<BotDefinition>(
+      '/bootstrap',
+      {},
+      (prev, chief) => ({
+        ...prev,
+        bots: prev.bots.some(item => item.id === chief.id)
+          ? prev.bots.map(item => (item.id === chief.id && chief.version >= item.version ? chief : item))
+          : [...prev.bots, chief],
+      }),
+    ),
+    saveSections: (command: BotSectionCommand) => post<BotSection[]>(
+      '/sections',
+      command,
+      (prev, sections) => {
+        const validIds = new Set(sections.map(s => s.id));
+        return {
+          ...prev,
+          sections,
+          bots: prev.bots.map(item => (item.section_id && !validIds.has(item.section_id) ? { ...item, section_id: undefined } : item)),
+          rooms: prev.rooms.map(item => (item.section_id && !validIds.has(item.section_id) ? { ...item, section_id: undefined } : item)),
+        };
+      },
+    ),
+    releasePrivacy: (botId: string) => post<BotPrivateArchive[]>(
+      '/privacy/release',
+      { bot_id: botId },
+      (prev, private_archives) => ({ ...prev, private_archives }),
+    ),
     // Keep the wire fields for older definitions without reapplying their caps.
     saveBot: (bot: BotDefinition, confirmAuto = false) => post<BotDefinition>(
       confirmAuto ? '/bots?confirm_auto=true' : '/bots',

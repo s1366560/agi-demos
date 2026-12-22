@@ -1,29 +1,39 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft, BellOff, Bot, ChevronRight, CircleAlert, CloudOff, PanelRight, Plug, Search,
-  ListChecks, Plus, Settings2, Users, X,
-} from 'lucide-react';
+import { ArrowLeft, Bot, ChevronRight, Plus, Search, Sparkles, Users } from 'lucide-react';
 
-import { FolderPicker } from './WorkspaceFolder';
+import './ui/tokens.css';
+import './ui/DynamicIsland.css';
+import './TeamSidebar.css';
+import './workspace.css';
+import './TaskCenter.css';
+
 import { ResizeHandle } from '@agistack/ui-primitives';
+import { FolderPicker } from './WorkspaceFolder';
 import type { BotTarget } from './botNotices';
 import { BotSettings } from './FailureNotice';
 import { Conversation } from './Conversation';
-import { BotEditor, RoomEditor, type BotSection } from './Editors';
+import { BotEditor, RoomEditor, type BotSection as BotEditorSection } from './Editors';
+import { HeaderIsland } from './HeaderIsland';
 import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
 import { Avatar, Modal } from './shared';
+import { TeamSidebar } from './TeamSidebar';
+import {
+  SIDEBAR_DEFAULT_WIDTH, SIDEBAR_RAIL_WIDTH,
+  readStoredSidebarState, writeStoredSidebarState,
+  type SidebarContextAction, type SidebarMode,
+} from './sidebarModel';
+import { isImeComposing } from './ui/motion';
 import { useOutbox } from './useOutbox';
 import { ActionSessions } from './ActionSessions';
 import type { ExchangeTarget } from './Exchange';
 import type { Bookmarks, Location } from './timeline';
 import { groupRequests } from './requests';
-import { draftBot, memberMentions, useBotClient } from './client';
-import './workspace.css';
-import './TaskCenter.css';
+import { draftBot, errorText, memberMentions, useBotClient } from './client';
 
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
+import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSectionCommand';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
 import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 
@@ -45,17 +55,16 @@ export default function BotWorkspace({ sdk, host, pickWorkspace }: WorkspaceProp
 }
 
 function Workspace({ sdk, host }: WorkspaceProps) {
-  const { bt, t } = useBotI18n();
+  const { bt } = useBotI18n();
   const client = useBotClient(sdk);
   const { data, control, notices } = client;
   const [selected, setSelected] = useState('');
   const [center, setCenter] = useState(false);
   const [centerMode, setCenterMode] = useState<InspectorMode>('activity');
   const [centerDetail, setCenterDetail] = useState('');
+  const [bootstrapping, setBootstrapping] = useState(false);
   const centerTitle = bt('bot.workspace.taskCenter');
   const allGroups = useMemo(() => groupRequests(data?.tasks ?? []), [data?.tasks]);
-  const affectedSources = useMemo(() => new Set(allGroups.filter(g => g.attention).map(g => g.root.conversation_id)), [allGroups]);
-  const needingAttention = allGroups.filter(g => g.attention).length;
   const [editor, edit] = useState<Editor>();
   // Suggestions belong to the current user and never grant a connection.
   const [suggestions, setSuggestions] = useState(() => new Map<string, string[]>());
@@ -63,13 +72,15 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [detail, setDetail] = useState('');
   const [guide, setGuide] = useState(() => window.innerWidth >= 900);
   const [width, setWidth] = useState(334);
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
+  const [sidebar, setSidebar] = useState(() => readStoredSidebarState(window.innerWidth < 900));
   const [query, setQuery] = useState('');
   const [exchangeTarget, setExchange] = useState<ExchangeTarget>();
   const forward = useRef<ExchangeTarget | undefined>(undefined);
   const [jump, setJump] = useState<Location>();
   const [bookmarks] = useState<Bookmarks>(() => new Map());
   const opener = useRef<HTMLElement | undefined>(undefined);
-  const [section, setSection] = useState<BotSection>();
+  const [section, setSection] = useState<BotEditorSection>();
   useEffect(() => {
     if (client.offline === 'auth' || client.offline === 'permission') {
       edit(undefined);
@@ -79,7 +90,6 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     }
   }, [client.offline]);
   const [once, setOnce] = useState<{ scope: string; root: string }>();
-  const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const input = useRef<HTMLTextAreaElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const returnFocus = useRef<HTMLElement>(null);
@@ -88,7 +98,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     ...data?.rooms.filter(r => !r.archived).map(r => ({ key: 'room:' + r.id, room: r, bot: undefined })) ?? [],
   ], [data]);
   // A stale deep link must never open (or acknowledge reads in) another chat.
-  const entry = selected ? entries.find(item => item.key === selected) : entries[0];
+  const defaultEntry = entries.find(item => item.bot?.is_main) ?? entries[0];
+  const entry = selected ? entries.find(item => item.key === selected) : defaultEntry;
   const key = entry?.key ?? '';
   const room = entry?.room;
   const bot = entry?.bot ?? data?.bots.find(item => item.id === room?.host_id);
@@ -102,17 +113,13 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const mentions = memberMentions(outbox.draft.text.trim(), authorized);
   const canChooseOnce = !room && !bot?.workspace && !outbox.draft.reply && !outbox.draft.remember &&
     (!outbox.draft.nonce || outbox.requiresWorkspace) && !mentions.length;
-  const name = room?.name ?? bot?.name;
   const groups = useMemo(() => groupRequests(tasks), [tasks]);
-  const pending = tasks.filter(task => task.state === 'waiting_approval');
-  const affected = new Set(pending.map(task => task.root_task_id)).size;
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (!key || opened.current || !input.current) return;
     opened.current = true;
     if (document.activeElement === document.body) input.current.focus({ preventScroll: true });
   }, [key]);
-  const running = groups.some(group => group.active && !group.attention);
   useLayoutEffect(() => {
     if (!center && narrow && guide && key) inspector.current?.focus({ preventScroll: true });
   }, [narrow, guide, key, center]);
@@ -160,10 +167,24 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     edit(entry.bot);
   }
   useEffect(() => {
-    const resize = () => setNarrow(window.innerWidth < 900);
+    const resize = () => {
+      const nextNarrow = window.innerWidth < 900;
+      setNarrow(nextNarrow);
+      if (nextNarrow) {
+        setSidebar(prev => (prev.mode === 'wide' ? { ...prev, mode: 'rail' } : prev));
+      }
+    };
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
+
+  function handleSidebarWidth(nextWidth: number, nextMode: SidebarMode) {
+    setSidebar(prev => {
+      const storedWidth = nextMode === 'wide' ? nextWidth : prev.width;
+      writeStoredSidebarState(storedWidth, nextMode);
+      return { width: storedWidth, mode: nextMode };
+    });
+  }
 
   function select(next: string) {
     setCenter(false);
@@ -188,7 +209,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     select(source);
     return true;
   }
-  const [pendingReply,setPendingReply] = useState<BotTask>();
+  const [pendingReply, setPendingReply] = useState<BotTask>();
   useLayoutEffect(() => {
     if (!pendingReply || center) return;
     setPendingReply(undefined);
@@ -212,12 +233,12 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       setGuide(true);
     }
   };
-  useLayoutEffect(() => notices.mount(notice => target.current(notice)),[notices]);
+  useLayoutEffect(() => notices.mount(notice => target.current(notice)), [notices]);
   useEffect(() => {
     notices.visible(center || editor || exchangeTarget ? '' : key);
   }, [notices, key, center, editor, exchangeTarget]);
   useEffect(() => {
-    if (client.offline) notices.sync(true,['auth','permission'].includes(client.offline));
+    if (client.offline) notices.sync(true, ['auth', 'permission'].includes(client.offline));
     else if (data) {
       notices.sync(false);
       notices.snapshot(data);
@@ -247,122 +268,194 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setGuide(true);
     setDetail(task.task_id);
   }
-  function createRoom() {
+  function createBot(sectionId?: string) {
+    edit(sectionId ? { ...draftBot(), section_id: sectionId } : draftBot());
+  }
+  function createRoom(sectionId?: string) {
     const hostId = members[0]?.id ?? data?.bots.find(b => !b.disabled && !b.archived)?.id ?? '';
-    edit({ id: '', name: '', host_id: hostId, members: hostId ? [hostId] : [], archived: false, version: 0 });
+    edit({
+      id: '', name: '', host_id: hostId, members: hostId ? [hostId] : [],
+      archived: false, version: 0, section_id: sectionId,
+    });
   }
   function openConnections() {
     if (entry?.bot) { setSection('connections'); edit(entry.bot); }
   }
-  const connections = bt('bot.workspace.connections');
+
+  async function handleBootstrapChief() {
+    if (bootstrapping) return;
+    setBootstrapping(true);
+    client.setError('');
+    try {
+      const chief = await client.bootstrap();
+      select('bot:' + chief.id);
+    } catch (e) {
+      client.setError(errorText(e, client.getLocale()));
+    } finally {
+      setBootstrapping(false);
+    }
+  }
+
+  async function handleSectionAction(command: BotSectionCommand) {
+    try {
+      client.setError('');
+      await client.saveSections(command);
+    } catch (e) {
+      client.setError(errorText(e, client.getLocale()));
+    }
+  }
+
+  async function handleContextAction(action: SidebarContextAction) {
+    if (!data) return;
+    const isRoom = action.key.startsWith('room:');
+    const id = action.key.slice(isRoom ? 5 : 4);
+    const targetBot = isRoom ? undefined : data.bots.find(b => b.id === id);
+    const targetRoom = isRoom ? data.rooms.find(r => r.id === id) : undefined;
+    if (!targetBot && !targetRoom) return;
+
+    if (action.kind === 'settings') {
+      edit(targetRoom ?? targetBot);
+      return;
+    }
+
+    try {
+      client.setError('');
+      if (action.kind === 'pin' || action.kind === 'unpin') {
+        const pinned = action.kind === 'pin';
+        const maxOrder = Math.max(
+          0,
+          ...data.bots.map(b => b.pin_order ?? 0),
+          ...data.rooms.map(r => r.pin_order ?? 0),
+        );
+        const pin_order = pinned ? maxOrder + 1 : undefined;
+        if (targetBot) await client.saveBot({ ...targetBot, pinned, pin_order });
+        else if (targetRoom) await client.saveRoom({ ...targetRoom, pinned, pin_order });
+      } else if (action.kind === 'reorder_pin') {
+        const scopeSection = (targetBot?.section_id ?? targetRoom?.section_id) || '';
+        const pinnedBots = data.bots.filter(b => !b.archived && b.pinned && (b.section_id || '') === scopeSection);
+        const pinnedRooms = data.rooms.filter(r => !r.archived && r.pinned && (r.section_id || '') === scopeSection);
+        const combined = [
+          ...pinnedBots.map(b => ({ key: 'bot:' + b.id, order: b.pin_order ?? 0, bot: b, room: undefined as BotRoom | undefined })),
+          ...pinnedRooms.map(r => ({ key: 'room:' + r.id, order: r.pin_order ?? 0, bot: undefined as BotDefinition | undefined, room: r })),
+        ].sort((a, b) => a.order - b.order);
+        const fromIdx = combined.findIndex(item => item.key === action.key);
+        const toIdx = combined.findIndex(item => item.key === action.targetKey);
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          const [moved] = combined.splice(fromIdx, 1);
+          combined.splice(toIdx, 0, moved);
+          for (let i = 0; i < combined.length; i += 1) {
+            const nextOrder = i + 1;
+            const entryItem = combined[i];
+            if (entryItem.order === nextOrder) continue;
+            if (entryItem.bot) await client.saveBot({ ...entryItem.bot, pin_order: nextOrder });
+            else if (entryItem.room) await client.saveRoom({ ...entryItem.room, pin_order: nextOrder });
+          }
+        }
+      } else if (action.kind === 'move_section') {
+        const section_id = action.sectionId || undefined;
+        if (targetBot) await client.saveBot({ ...targetBot, section_id });
+        else if (targetRoom) await client.saveRoom({ ...targetRoom, section_id });
+      } else if (action.kind === 'rename') {
+        const nextName = action.name.trim();
+        if (!nextName) return;
+        if (targetBot) await client.saveBot({ ...targetBot, name: nextName });
+        else if (targetRoom) await client.saveRoom({ ...targetRoom, name: nextName });
+      } else if ((action.kind === 'mute' || action.kind === 'unmute') && targetBot) {
+        await client.saveBot({ ...targetBot, muted: action.kind === 'mute' });
+      }
+    } catch (e) {
+      client.setError(errorText(e, client.getLocale()));
+    }
+  }
+
   const create = bt('bot.workspace.createBot');
   const search = bt('bot.workspace.search');
-  const matches = entries.filter(({ bot, room }) => [bot?.name, bot?.description, bot?.role, room?.name]
+  const matches = entries.filter(({ bot: b, room: r }) => [b?.name, b?.description, b?.role, r?.name]
     .join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase().trim()));
   const manage = bt('bot.workspace.manage');
-  const back = bt('bot.workspace.backToWorkbench');
-  const settings = room ? bt('bot.workspace.groupSettings') : bt('bot.workspace.botSettings');
   const details = bt('bot.workspace.showDetails');
   const side = !center && guide && !!key;
+  const sidebarPx = sidebar.mode === 'collapsed'
+    ? '0px'
+    : sidebar.mode === 'rail'
+      ? `${SIDEBAR_RAIL_WIDTH}px`
+      : `${sidebar.width}px`;
+
   return <ActionSessions tasks={data?.tasks}><div className={'bot-app' + (side ? ' bot-guide-open' : '')}
     onKeyDown={event => {
-      if (center || editor || exchangeTarget || event.defaultPrevented || event.nativeEvent.isComposing ||
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !isImeComposing(event) && !editor && entries.length > 0) {
+        event.preventDefault();
+        setQuery('');
+        edit('search');
+        return;
+      }
+      if (center || editor || exchangeTarget || event.defaultPrevented || isImeComposing(event) ||
           (narrow && guide) || !forward.current || (event.target as HTMLElement).closest('input,textarea,[contenteditable]')) return;
       const next = (event.altKey && event.key === 'ArrowRight') || (event.metaKey && event.key === ']');
       if (!next || !tasks.some(task => task.task_id === forward.current?.taskId)) return;
       event.preventDefault();
       exchange(forward.current);
     }}
-    style={{ '--bot-width': width + 'px' } as React.CSSProperties}>
-    <nav className="bot-rail" inert={narrow && side} aria-label={manage}>
-      <button className="btn ghost icon-only" title={back} aria-label={back} onClick={host.onCloseView}><ArrowLeft size={18} /></button>
-      <button className="btn ghost icon-only" aria-label={search} title={search} disabled={!entries.length}
-        onClick={() => { setQuery(''); edit('search'); }}><Search size={17} /></button>
-      <button className="bot-switch bot-center-switch" aria-label={centerTitle} title={centerTitle} aria-current={center}
-        onClick={() => { setCenter(true); setCenterDetail(''); setExchange(undefined); }}>
-        <span className="bot-avatar"><ListChecks size={19} /></span>
-        <span>{centerTitle}</span>
-        {!!needingAttention && <span className="count-badge">{needingAttention}</span>}
-      </button>
-      <div className="bot-rail-scroll">
-        {entries.map(item => {
-          const target = item.bot ?? item.room;
-          const warning = affectedSources.has(item.key);
-          return <button key={item.key} className="bot-switch" aria-current={!center && item.key === key}
-            title={target.name} aria-label={target.name} onClick={() => select(item.key)}>
-            <Avatar bot={item.bot} group={!!item.room} />
-            <span className="bot-cut">{target.name}</span>
-            {warning && <i className="status-dot warn" aria-label={bt('bot.workspace.needsAttention')} />}
-          </button>;
-        })}
-      </div>
-      <button className="btn icon-only" onClick={() => edit(draftBot())} title={create} aria-label={create} disabled={!data}>
-        <Plus size={18} />
-      </button>
-      {!center && entry?.bot && <button className="btn ghost icon-only" aria-label={connections} title={connections}
-        onClick={openConnections}><Plug size={17} /></button>}
-      <button className="btn ghost icon-only" aria-label={manage} title={manage}
-        onClick={() => edit('manage')} disabled={!data}><Settings2 size={17} /></button>
-    </nav>
+    style={{ '--bot-width': width + 'px', '--bot-sidebar-width': sidebarPx } as React.CSSProperties}>
+    <TeamSidebar
+      data={data}
+      selectedKey={key}
+      inboxOpen={center}
+      width={sidebar.width}
+      mode={sidebar.mode}
+      inert={narrow && side}
+      onWidthChange={handleSidebarWidth}
+      onSelect={select}
+      onOpenInbox={() => { setCenter(true); setCenterDetail(''); setExchange(undefined); }}
+      onOpenSearch={() => { setQuery(''); edit('search'); }}
+      onOpenConsole={() => edit('manage')}
+      onCreateBot={createBot}
+      onCreateRoom={createRoom}
+      onSectionAction={handleSectionAction}
+      onContextAction={handleContextAction}
+      onBack={host.onCloseView}
+    />
 
     <main className="bot-main" inert={narrow && side}
       onFocusCapture={event => { returnFocus.current = event.target; }}>
-      {!center && <header className="bot-top bot-row">
-        <div className="bot-row">
-          <strong className="bot-cut">{name || bt('bot.workspace.myBots')}</strong>
-          {bot?.muted && <span className="bot-muted" title={bt('bot.workspace.notificationsMuted')}><BellOff size={14} /></span>}
-          {running && <i className="status-dot ok" aria-label={bt('bot.workspace.workInProgress')} />}
-          {room ? <span className="pill"><Users size={13} aria-hidden="true" />
-            {bt(
-              members.length === 1 ? 'bot.workspace.groupMembersSingle' : 'bot.workspace.groupMembersPlural',
-              { count: members.length },
-            )}
-          </span> : bot && <span className="pill">{bt('bot.workspace.directChat')}</span>}
-        </div>
-        <div className="bot-row">
-          {host.notificationButton}
-          {key && <>
-            {pending.length > 0 && <button className="btn sm" onClick={() => {
-              const index = pending.findIndex(task => guide && task.task_id === detail);
-              inspect(pending[(index + 1) % pending.length]);
-            }}>
-              <CircleAlert size={14} /> {bt(
-                affected === 1 ? 'bot.workspace.pendingSingle' : 'bot.workspace.pendingPlural',
-                { pending: pending.length, affected },
-              )}
-            </button>}
-            <button className="btn ghost icon-only" aria-label={settings} title={settings}
-              onClick={() => edit(room ?? bot)}><Settings2 size={16} /></button>
-            <button className="btn ghost icon-only" title={details} aria-label={details}
-              aria-expanded={guide} onClick={() => setGuide(!guide)}><PanelRight size={16} /></button>
-          </>}
-        </div>
-      </header>}
-      {client.syncing && !client.offline && <div role="status" className="bot-banner">{bt('bot.workspace.syncingMessages')}</div>}
-      {client.offline && <div role={data ? 'status' : 'alert'} className="bot-banner">
-        <CloudOff size={17} /><span>{
-          client.offline === 'auth' ? bt('bot.workspace.offlineAuth')
-          : client.offline === 'permission' ? bt('bot.workspace.offlinePermission')
-          : client.offline === 'rate' ? bt('bot.workspace.offlineRate')
-          : client.offline === 'reconnecting' ? bt('bot.workspace.offlineReconnecting')
-          : client.offline === 'service' && data ? bt('bot.workspace.offlineService')
-          : bt('bot.workspace.offlineGeneric')}</span>
-        <button className="btn sm" onClick={() => void client.refresh(true)}>{bt('bot.common.retry')}</button>
-      </div>}
-      {(client.unchecked > 0 || client.missing) && <div role="status" className="bot-banner">
-        <CircleAlert size={16} /><span>{bt('bot.error.controlNotAck')}</span>
-        {client.unchecked > 0
-          ? <button type="button" className="btn sm" onClick={client.checkControls}>{bt('bot.workspace.checkReceipts')}</button>
-          : <button className="btn ghost icon-only" aria-label={t('common.dismiss')} onClick={() => client.setMissing(false)}><X size={16} /></button>}
-      </div>}
-      {client.error && <div role="alert" className="bot-banner">
-        <CircleAlert size={17} /><span>{client.error}</span>
-        <button className="btn ghost icon-only" aria-label={t('common.dismiss')} onClick={() => client.setError('')}><X size={16} /></button>
-      </div>}
+      {!center ? (
+        <HeaderIsland
+          bot={bot}
+          room={room}
+          members={members}
+          tasks={tasks}
+          client={client}
+          detailsOpen={guide}
+          memoryUpdatedAt={client.memoryUpdatedAt}
+          onToggleDetails={() => setGuide(g => !g)}
+          onOpenSettings={() => edit(room ?? bot)}
+          onInspectTask={inspect}
+          onSelectConversation={select}
+          notificationButton={host.notificationButton}
+          onOpenConnections={entry?.bot ? openConnections : undefined}
+          allBots={data?.bots}
+          sidebarCollapsed={sidebar.mode === 'collapsed'}
+          onExpandSidebar={() => handleSidebarWidth(SIDEBAR_DEFAULT_WIDTH, 'wide')}
+        />
+      ) : (
+        <HeaderIsland
+          statusOnly
+          bot={bot}
+          room={room}
+          members={members}
+          tasks={[]}
+          client={client}
+          detailsOpen={false}
+          onToggleDetails={() => {}}
+          onOpenSettings={() => {}}
+          onInspectTask={inspect}
+          onSelectConversation={select}
+        />
+      )}
       {!data ? !client.offline && <p role="status" className="bot-empty">{bt('bot.workspace.syncing')}</p>
         : center ? <section className="bot-center" aria-label={centerTitle}
           onKeyDown={e => {
-            if (e.key === 'Escape' && centerDetail && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+            if (e.key === 'Escape' && centerDetail && !isImeComposing(e) && !e.defaultPrevented) {
               e.preventDefault();
               e.stopPropagation();
               setCenterDetail('');
@@ -393,8 +486,31 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           <div className="bot-mark"><Bot size={30} /></div>
           <h1>{bt('bot.workspace.welcomeTitle')}</h1>
           <p>{bt('bot.workspace.welcomeBody')}</p>
-          <button className="btn primary" onClick={() => edit(draftBot())}><Plus size={16} />{create}</button>
-          {data.bots.length > 0 && <button className="btn ghost" onClick={() => edit('manage')}>{manage}</button>}
+          <div className="bt-welcome-actions">
+            {data.bots.length === 0 ? (
+              <>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={bootstrapping}
+                  onClick={() => void handleBootstrapChief()}
+                >
+                  <Sparkles size={16} />
+                  {bootstrapping ? bt('bot.workspace.startingChief') : bt('bot.workspace.startWithChief')}
+                </button>
+                <button type="button" className="btn" onClick={() => createBot()}>
+                  <Plus size={16} />{create}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn primary" onClick={() => createBot()}>
+                  <Plus size={16} />{create}
+                </button>
+                <button type="button" className="btn ghost" onClick={() => edit('manage')}>{manage}</button>
+              </>
+            )}
+          </div>
         </div>
         : <Conversation key={key} conversation={key} bot={bot} data={data} client={client}
             tasks={tasks} messages={messages} room={room} authorized={authorized} mentions={mentions}
@@ -408,7 +524,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
 
     {side && data && <aside ref={inspector} className="bot-inspector" tabIndex={-1}
       aria-label={details} onKeyDown={event => {
-        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing ||
+        if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) ||
             (event.target as HTMLElement).closest('dialog[open]')) return;
         event.preventDefault();
         event.stopPropagation();
@@ -430,7 +546,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             <input type="search" autoFocus placeholder={bt('bot.workspace.searchPlaceholder')}
               value={query} onChange={event => setQuery(event.target.value)}
               onKeyDown={event => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing && matches[0]) select(matches[0].key);
+                if (event.key === 'Enter' && !isImeComposing(event) && matches[0]) select(matches[0].key);
               }} />
           </label>
           {!matches.length && <div className="bot-empty">{bt('bot.workspace.noMatchingConversations')}</div>}
@@ -446,8 +562,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       ? <Modal title={manage} close={() => edit(undefined)}>
         <div className="bot-stack bot-manage">
           <div className="bot-row">
-            <button className="btn" onClick={() => edit(draftBot())}><Plus size={14} />{create}</button>
-            <button className="btn" onClick={createRoom} disabled={!data.bots.some(b => !b.disabled && !b.archived)}>
+            <button className="btn" onClick={() => createBot()}><Plus size={14} />{create}</button>
+            <button className="btn" onClick={() => createRoom()} disabled={!data.bots.some(b => !b.disabled && !b.archived)}>
               <Users size={15} />{bt('bot.workspace.newGroup')}
             </button>
           </div>
