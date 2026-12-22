@@ -93,6 +93,7 @@ jobs:
     needs: programs
     runs-on: ubuntu-latest
     env:
+      CARGO_TERM_COLOR: always
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only }}
     steps:
       - name: Checkout repository
@@ -126,12 +127,23 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Cache Cargo artifacts
+        id: cargo-cache
         uses: Swatinem/rust-cache@v2
+        with:
+          # Match CI's plugin-host job ID. Publishers also need the exporter's dev dependencies.
+          shared-key: ${{ (env.PUBLISH == 'true' || vars.CI_SHARE_PLUGIN_HOST == 'false') && 'build-and-verify' || 'plugin-host' }}
+          save-if: ${{ env.PUBLISH == 'true' }}
 
-      - name: Build agistack-host CLI and curated exporter
-        run: |
-          cargo build --locked -p agistack-host
-          cargo build --locked -p agistack-plugins --example export_curated
+      - name: Exact Cargo cache hit
+        if: steps.cargo-cache.outputs.cache-hit == 'true'
+        run: echo 'Restored an exact Cargo cache match.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build agistack-host CLI
+        run: cargo build --locked -p agistack-host
+
+      - name: Build curated exporter
+        if: env.PUBLISH == 'true'
+        run: cargo build --locked -p agistack-plugins --example export_curated
 
       - name: Test publication checks with a local signed index
         run: node --test scripts/lib/check-market-publication.test.mjs scripts/lib/plugin-programs.test.mjs

@@ -1,5 +1,6 @@
 //! Read-only release discovery and repeatable static index generation.
 use agistack_runtime::PluginManifestV2;
+use futures::{stream, StreamExt};
 use semver::Version;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
@@ -19,6 +20,7 @@ mod tests;
 pub(crate) mod transport;
 
 pub(crate) const MAX_PACKAGE: usize = 64 * 1024 * 1024;
+const GIT_DOWNLOADS: usize = 4;
 const MAX_INDEX: usize = 8 * 1024 * 1024;
 
 struct Package {
@@ -73,45 +75,49 @@ fn locales(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, Value>,
 }
 
 impl sources::Candidate {
-    async fn inspect(
-        &self,
-        fetch: &impl Fetch,
-        keys: Option<&Path>,
-    ) -> Result<(Package, String), String> {
-        let legacy = self.url.ends_with(".tgz") || self.url.ends_with(".tar.gz");
-        let bytes = if let Some(path) = &self.path {
-            read_file(path, MAX_PACKAGE)?
-        } else if self.url.starts_with("oci://") {
-            oci::Reference::parse(&self.url)?.download(fetch).await?
-        } else {
-            transport::public_url(&self.url)?;
-            let limit = if legacy {
-                MAX_REMOTE_ARCHIVE_BYTES
-            } else {
-                MAX_PACKAGE
-            };
-            fetch
-                .get(&self.url, "application/octet-stream", None, limit)
-                .await?
-                .body()?
-        };
-        if let Some(digest) = &self.integrity {
-            npm::integrity(digest, &bytes)?;
+    fn is_legacy_archive(&self) -> bool {
+        self.url.ends_with(".tgz") || self.url.ends_with(".tar.gz")
+    }
+
+    async fn download(&self, fetch: &impl Fetch) -> Result<Vec<u8>, String> {
+        if let Some(path) = &self.path {
+            return read_file(path, MAX_PACKAGE);
         }
-        let package =
-            if legacy && self.path.is_none() && (self.npm_name.is_some() || self.id.is_some()) {
-                if keys.is_some() {
-                    return Err("unsigned DSH bridge excluded by publisher policy".into());
-                }
-                npm::inspect(&bytes, self.npm_name.as_deref())?
-            } else {
-                let verified = crate::agipkg::verify_index_release(&bytes, keys)?;
-                Package {
-                    manifest: verified.manifest,
-                    files: verified.files,
-                    signer_key_id: verified.signer_key_id,
-                }
-            };
+        if self.url.starts_with("oci://") {
+            return oci::Reference::parse(&self.url)?.download(fetch).await;
+        }
+        transport::public_url(&self.url)?;
+        let limit = if self.is_legacy_archive() {
+            MAX_REMOTE_ARCHIVE_BYTES
+        } else {
+            MAX_PACKAGE
+        };
+        fetch
+            .get(&self.url, "application/octet-stream", None, limit)
+            .await?
+            .body()
+    }
+
+    fn inspect(&self, bytes: &[u8], keys: Option<&Path>) -> Result<(Package, String), String> {
+        if let Some(digest) = &self.integrity {
+            npm::integrity(digest, bytes)?;
+        }
+        let package = if self.is_legacy_archive()
+            && self.path.is_none()
+            && (self.npm_name.is_some() || self.id.is_some())
+        {
+            if keys.is_some() {
+                return Err("unsigned DSH bridge excluded by publisher policy".into());
+            }
+            npm::inspect(bytes, self.npm_name.as_deref())?
+        } else {
+            let verified = crate::agipkg::verify_index_release(bytes, keys)?;
+            Package {
+                manifest: verified.manifest,
+                files: verified.files,
+                signer_key_id: verified.signer_key_id,
+            }
+        };
         if self
             .version
             .as_ref()
@@ -123,7 +129,7 @@ impl sources::Candidate {
         {
             return Err("release identity differs from package manifest".into());
         }
-        Ok((package, sha256_hex(&bytes)))
+        Ok((package, sha256_hex(bytes)))
     }
 }
 
@@ -339,14 +345,25 @@ async fn generate_at(
     let mut records = BTreeMap::<String, Record>::new();
     let mut total = 0;
     for (index, source) in config.sources.into_iter().enumerate() {
+        let concurrency = match source {
+            sources::Source::Git { .. } => GIT_DOWNLOADS,
+            _ => 1,
+        };
         let candidates = source.resolve(root, fetch).await?;
         if candidates.is_empty() {
             return Err(format!("source {} has no supported releases", index + 1));
         }
-        for candidate in candidates {
-            let (package, digest) = candidate
-                .inspect(fetch, keys.as_deref())
-                .await
+        // Bound both pending and completed downloads. Unpack and verify one at a
+        // time in source order so duplicate precedence and errors stay stable.
+        let mut downloads = stream::iter(candidates)
+            .map(|candidate| async move {
+                let bytes = candidate.download(fetch).await;
+                (candidate, bytes)
+            })
+            .buffered(concurrency);
+        while let Some((candidate, bytes)) = downloads.next().await {
+            let (package, digest) = bytes
+                .and_then(|bytes| candidate.inspect(&bytes, keys.as_deref()))
                 .map_err(|e| format!("source {}: {e}", index + 1))?;
             let record = records.entry(package.manifest.id.clone()).or_default();
             total -= record.size();

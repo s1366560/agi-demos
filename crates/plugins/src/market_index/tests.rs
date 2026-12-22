@@ -295,10 +295,10 @@ async fn npm_bridge_reads_only_metadata_checks_integrity_and_never_runs_scripts(
     assert!(npm::inspect(&npm_tar("package/package.json", &code), Some(name)).is_err());
 }
 
-#[tokio::test]
-async fn github_source_is_bound_to_release_identity_and_publisher() {
-    let root = tempfile::tempdir().unwrap();
-    let stage = root.path().join("plugin");
+mod downloads;
+
+fn signed_demo(root: &Path) -> (Vec<u8>, Value) {
+    let stage = root.join("plugin");
     fs::create_dir_all(&stage).unwrap();
     let manifest = agistack_runtime::PluginManifestV2::new(
         "acme.demo",
@@ -311,11 +311,19 @@ async fn github_source_is_bound_to_release_identity_and_publisher() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let key = root.path().join("publisher.key");
+    let key = root.join("publisher.key");
     let id = crate::agipkg::keygen(&key).unwrap();
-    let pkg = root.path().join("demo.agipkg");
+    let pkg = root.join("demo.agipkg");
     crate::agipkg::pack(&stage, &pkg).unwrap();
     crate::agipkg::sign(&pkg, &key).unwrap();
+    let trust = json!({id:fs::read_to_string(key.with_extension("pub")).unwrap().trim()});
+    (fs::read(pkg).unwrap(), trust)
+}
+
+#[tokio::test]
+async fn github_source_is_bound_to_release_identity_and_publisher() {
+    let root = tempfile::tempdir().unwrap();
+    let (bytes, keys) = signed_demo(root.path());
     let endpoint = "https://api.github.com/repos/org/demo/releases";
     let url = "https://github.com/org/demo/releases/download/v1.0.0/acme.demo-1.0.0.agipkg";
     let mut mock = Fixture::default();
@@ -324,7 +332,7 @@ async fn github_source_is_bound_to_release_identity_and_publisher() {
             .to_string()
             .into_bytes()
     };
-    mock.0.insert(url.into(), fs::read(pkg).unwrap());
+    mock.0.insert(url.into(), bytes);
     mock.0.insert(endpoint.into(), release("v1.0.0"));
     let trust = root.path().join("trusted.json");
     let input = root.path().join("sources.yaml");
@@ -341,11 +349,7 @@ async fn github_source_is_bound_to_release_identity_and_publisher() {
     fs::write(&trust, "{}").unwrap();
     assert!(generate(&input, &out, &opts, &mock).await.is_err());
     assert!(!out.exists());
-    fs::write(
-        &trust,
-        json!({id:fs::read_to_string(key.with_extension("pub")).unwrap().trim()}).to_string(),
-    )
-    .unwrap();
+    fs::write(&trust, keys.to_string()).unwrap();
     generate(&input, &out, &opts, &mock).await.unwrap();
     let before = fs::read(&out).unwrap();
     let idx: Value = serde_json::from_slice(&before).unwrap();
