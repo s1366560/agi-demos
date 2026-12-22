@@ -132,6 +132,18 @@ mod tests {
             assert!(room_ops.contains(&json!(op)), "missing room_action op {op}");
         }
         assert!(!room_ops.contains(&json!("note")));
+        assert!(actions.contains(&json!("memory_action")));
+        let memory_action = reply[1]["parameters"]["properties"]
+            .get("memory_action")
+            .expect("memory_action schema");
+        assert_eq!(
+            memory_action["properties"]["op"]["enum"],
+            json!(["remember", "forget", "recall"])
+        );
+        assert_eq!(
+            memory_action["properties"]["scope"]["enum"],
+            json!(["bot", "group", "team"])
+        );
         assert_eq!(reply[1], contract(false, false));
 
         for (observe, direct) in [(true, false), (false, true)] {
@@ -147,6 +159,7 @@ mod tests {
             assert!(!other_actions.contains(&json!("team_action")));
             assert!(!other_actions.contains(&json!("post_to_group")));
             assert!(!other_actions.contains(&json!("room_action")));
+            assert!(!other_actions.contains(&json!("memory_action")));
         }
     }
 }

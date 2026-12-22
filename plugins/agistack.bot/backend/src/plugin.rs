@@ -34,7 +34,7 @@ impl PluginFactory for BotFactory {
         if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
             return None;
         }
-        // Previous coordinator guests lack V2 event grants, SSE streaming, and M1/M2 routes.
+        // Previous coordinator guests lack V2 event grants, SSE streaming, and M1/M2/M3 routes.
         let mut old = crate::manifest();
         old.runtime.parallel = false;
         old.permissions.required.retain(|grant| {
@@ -50,6 +50,8 @@ impl PluginFactory for BotFactory {
                     | "route:register:/rooms/todos"
                     | "route:register:/rooms/tasks"
                     | "route:register:/rooms/goal"
+                    | "route:register:/memories/journal"
+                    | "route:register:/memories/undo"
             )
         });
         old.events
@@ -69,6 +71,8 @@ impl PluginFactory for BotFactory {
                     | "/rooms/todos"
                     | "/rooms/tasks"
                     | "/rooms/goal"
+                    | "/memories/journal"
+                    | "/memories/undo"
             )
         });
         Some(old)
@@ -501,6 +505,8 @@ impl ZeroPrivilegePlugin for BotFactory {
                         | "/rooms/todos"
                         | "/rooms/tasks"
                         | "/rooms/goal"
+                        | "/memories/journal"
+                        | "/memories/undo"
                 ))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
@@ -555,28 +561,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_guest_contract_excludes_m1_and_m2_routes_and_validates() {
+    fn legacy_guest_contract_excludes_m1_m2_and_m3_routes_and_validates() {
         let factory = BotFactory::default();
         let current = PluginFactory::manifest(&factory);
         current
             .validate()
             .expect("current manifest must validate cleanly");
-        let new_paths = [
-            "/bootstrap",
-            "/sections",
-            "/privacy/release",
-            "/rooms/stop",
-            "/rooms/todos",
-            "/rooms/tasks",
-            "/rooms/goal",
+        let new_routes = [
+            ("POST", "/bootstrap"),
+            ("POST", "/sections"),
+            ("POST", "/privacy/release"),
+            ("POST", "/rooms/stop"),
+            ("POST", "/rooms/todos"),
+            ("POST", "/rooms/tasks"),
+            ("POST", "/rooms/goal"),
+            ("GET", "/memories/journal"),
+            ("POST", "/memories/undo"),
         ];
-        for path in new_paths {
+        for (method, path) in new_routes {
             assert!(
                 current
                     .routes
                     .iter()
-                    .any(|r| r.path == path && r.method == "POST"),
-                "current manifest must declare POST {path}"
+                    .any(|r| r.path == path && r.method == method),
+                "current manifest must declare {method} {path}"
             );
             assert!(
                 current
@@ -603,6 +611,8 @@ mod tests {
                 "/rooms/todos",
                 "/rooms/tasks",
                 "/rooms/goal",
+                "/memories/journal",
+                "/memories/undo",
             ] {
                 assert!(
                     !old.routes.iter().any(|r| r.path == path),

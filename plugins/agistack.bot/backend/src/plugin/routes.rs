@@ -24,6 +24,10 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
         }
         "reconcile child outcomes first" => (409, Coordination, "OUTCOME_UNKNOWN"),
         "memory full" => (400, Client, "MEMORY_FULL"),
+        "Memory rejected: looks like a secret or credential" => {
+            (400, Client, "MEMORY_SECRET_REJECTED")
+        }
+        "memory journal entry already undone" => (409, Client, "MEMORY_ALREADY_UNDONE"),
         "invalid private memory excerpt" => (400, Client, "INVALID_MEMORY_EXCERPT"),
         "STREAM_INTERRUPTED"
         | "INVALID_STREAM"
@@ -60,6 +64,37 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
     };
     let failure = FailureInfo::new(domain, code);
     PluginHttpResponse::json(status, &json!({"error": code, "failure": failure}))
+}
+
+fn resolve_memory_query_scope<'a>(
+    raw_scope: &str,
+    query: &'a std::collections::BTreeMap<String, String>,
+) -> Result<(BotMemoryScope, &'a str), String> {
+    let scope = match raw_scope.trim() {
+        "bot" => BotMemoryScope::Bot,
+        "group" => BotMemoryScope::Group,
+        "team" => BotMemoryScope::Team,
+        _ => return Err("invalid memory scope".into()),
+    };
+    let scope_id = match scope {
+        BotMemoryScope::Bot => query
+            .get("scope_id")
+            .or_else(|| query.get("bot_id"))
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("missing scope_id")?,
+        BotMemoryScope::Group => query
+            .get("scope_id")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("missing scope_id")?,
+        BotMemoryScope::Team => query
+            .get("scope_id")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("team"),
+    };
+    Ok((scope, scope_id))
 }
 
 pub(super) async fn handle(
@@ -138,11 +173,32 @@ pub(super) async fn handle(
             json!(rt.material(key, channel, id, version).await?)
         }
         "/materials/save" => json!(rt.save_material(&c, r.json_body()?).await?),
-        "/memories" => json!(
-            rt.memories(key, r.query.get("bot_id").ok_or("missing bot")?)
-                .await?
-        ),
+        "/memories" => {
+            if let Some(raw_scope) = r.query.get("scope").map(String::as_str) {
+                let (scope, scope_id) = resolve_memory_query_scope(raw_scope, &r.query)?;
+                json!(rt.memories_for_scope(key, scope, scope_id).await?)
+            } else {
+                json!(
+                    rt.memories(key, r.query.get("bot_id").ok_or("missing bot")?)
+                        .await?
+                )
+            }
+        }
         "/memories/control" => json!(rt.control_memory(&c, r.json_body()?).await?),
+        "/memories/journal" => {
+            let (scope, scope_id) = match r.query.get("scope").map(String::as_str) {
+                Some(raw_scope) => resolve_memory_query_scope(raw_scope, &r.query)?,
+                None => (
+                    BotMemoryScope::Bot,
+                    r.query
+                        .get("bot_id")
+                        .map(String::as_str)
+                        .ok_or("missing memory scope")?,
+                ),
+            };
+            json!(rt.memory_journal(key, scope, scope_id, before).await?)
+        }
+        "/memories/undo" => json!(rt.undo_memory(&c, r.json_body()?).await?),
         "/stream" => {
             let after = r
                 .query
@@ -275,4 +331,54 @@ pub(super) async fn handle(
         _ => return Ok(failure_response("unknown Bot route")),
     };
     Ok(PluginHttpResponse::ok_json(&data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn memory_query_scope_parser_handles_bot_group_team_and_errors() {
+        let mut q = BTreeMap::new();
+        q.insert("scope_id".into(), "b1".into());
+        assert_eq!(
+            resolve_memory_query_scope("bot", &q).unwrap(),
+            (BotMemoryScope::Bot, "b1")
+        );
+
+        let mut q_legacy = BTreeMap::new();
+        q_legacy.insert("bot_id".into(), "b2".into());
+        assert_eq!(
+            resolve_memory_query_scope("bot", &q_legacy).unwrap(),
+            (BotMemoryScope::Bot, "b2")
+        );
+
+        let mut q_group = BTreeMap::new();
+        q_group.insert("scope_id".into(), "r1".into());
+        assert_eq!(
+            resolve_memory_query_scope("group", &q_group).unwrap(),
+            (BotMemoryScope::Group, "r1")
+        );
+        assert!(resolve_memory_query_scope("group", &BTreeMap::new()).is_err());
+
+        assert_eq!(
+            resolve_memory_query_scope("team", &BTreeMap::new()).unwrap(),
+            (BotMemoryScope::Team, "team")
+        );
+        assert!(resolve_memory_query_scope("invalid", &q).is_err());
+    }
+
+    #[test]
+    fn failure_response_maps_secret_rejection_and_double_undo() {
+        let secret_resp = failure_response("Memory rejected: looks like a secret or credential");
+        assert_eq!(secret_resp.status, 400);
+        let secret_body: Value = serde_json::from_slice(secret_resp.body_bytes()).unwrap();
+        assert_eq!(secret_body["error"], "MEMORY_SECRET_REJECTED");
+
+        let undo_resp = failure_response("memory journal entry already undone");
+        assert_eq!(undo_resp.status, 409);
+        let undo_body: Value = serde_json::from_slice(undo_resp.body_bytes()).unwrap();
+        assert_eq!(undo_body["error"], "MEMORY_ALREADY_UNDONE");
+    }
 }

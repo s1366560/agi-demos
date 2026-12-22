@@ -28,14 +28,16 @@ pub enum BotMemoryStatus {
     Deleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(
     export,
     export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
 )]
 pub enum BotMemoryAction {
+    #[default]
     Confirm,
+    Add,
     Edit,
     Delete,
 }
@@ -92,18 +94,31 @@ dto!(BotMemoryReceipt {
     pub id: String, pub version: u32, pub status: BotMemoryStatus,
 });
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(
     export,
     export_to = "../../../plugins/agistack.bot/contracts/src/generated/"
 )]
 pub struct BotMemoryControl {
+    #[serde(default)]
     pub bot_id: String,
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub version: u32,
     pub action: BotMemoryAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<BotMemoryScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub topic: Option<String>,
 }
 
 dto!(BotMemoryJournalEntry {

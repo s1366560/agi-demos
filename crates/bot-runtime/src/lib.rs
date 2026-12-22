@@ -14,6 +14,7 @@ mod inbox_view;
 mod legacy;
 mod library;
 mod memory;
+pub use memory::secret_filter;
 mod metering;
 mod mission;
 mod onboarding;
@@ -176,6 +177,12 @@ struct Account {
     approvals: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     memories: BTreeMap<String, memory::MemoryBook>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    group_memories: BTreeMap<String, memory::MemoryBook>,
+    #[serde(default, skip_serializing_if = "memory::MemoryBook::is_empty")]
+    team_memory: memory::MemoryBook,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    undone_memory_journal: std::collections::BTreeSet<String>,
     rooms: BTreeMap<String, BotRoom>,
     #[serde(default)]
     routines: BTreeMap<String, routines::Scheduled>,

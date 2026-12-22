@@ -415,6 +415,7 @@ impl Account {
         self.restrict_post_to_group(j, &mut ctx, &mut system, &mut tool, direct);
         self.inject_room_context(j, &mut ctx, &mut system);
         self.restrict_room_action(j, &mut ctx, &mut system, &mut tool, direct);
+        self.restrict_memory_action(j, &mut system, &mut tool, direct);
         if !recovery && !observe && !personal {
             restrict_collaboration(&mut tool, &targets, &tools, j.autonomous());
             if j.autonomous()
@@ -549,6 +550,7 @@ impl Account {
                 measured += delta;
             }
         }
+        self.pack_scoped_memories(j, &mut ctx, &meter, &mut measured, optional_limit);
         let mut add = |key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
@@ -721,7 +723,8 @@ fn decision_tool(j: &Job, mut tool: Value, direct: bool, guarded: bool, referenc
                 .unwrap()
                 .push(json!("propose_memory"));
             props["locale"] = json!({"type":"string","enum":["zh","en"],"description":"Language for a private preference confirmation."});
-            props["memory"]["description"]=json!("For propose_memory, supply the exact user preference from request, omitting surrounding instructions, trailing punctuation and temporary information. The UI handles confirmation.");
+            props["memory"]["description"] =
+                json!("For propose_memory: exact user preference excerpt from request.");
         }
         if j.context.template_generation == Some(2) && (j.steps == 0 || j.context.pending_reminder)
         {

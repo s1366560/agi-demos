@@ -71,6 +71,8 @@ required = [
     "route:register:/acp/messages",
     "route:register:/memories",
     "route:register:/memories/control",
+    "route:register:/memories/journal",
+    "route:register:/memories/undo",
     "route:register:/operations/{id}",
     "route:register:/runs",
     "route:register:/routines",
@@ -191,6 +193,22 @@ path = "/memories/control"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /memories/control"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/memories/journal"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories/journal"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/memories/undo"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories/undo"
 
 [[routes]]
 response_mode = "unary"

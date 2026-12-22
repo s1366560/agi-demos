@@ -70,6 +70,7 @@ fn edited_note_fences_the_source_even_before_its_first_model_call() {
         version: ack.version,
         action: BotMemoryAction::Edit,
         text: Some("new preference".into()),
+        ..Default::default()
     };
     a.revise_memory(&cmd).unwrap();
     for job in [&source, &active] {
@@ -121,6 +122,7 @@ fn proposals_need_a_user_excerpt_and_verified_revision_before_injection() {
         version: ack.version,
         action: BotMemoryAction::Confirm,
         text: Some("different".into()),
+        ..Default::default()
     };
     assert!(a.revise_memory(&cmd).is_err());
     cmd.text = None;
@@ -233,6 +235,7 @@ fn a_memory_only_proposal_waits_for_the_exact_user_decision() {
                 BotMemoryAction::Delete
             },
             text: None,
+            ..Default::default()
         };
         a.revise_memory(&cmd).unwrap();
         assert!(a.revise_memory(&cmd).is_err());
@@ -246,4 +249,14 @@ fn a_memory_only_proposal_waits_for_the_exact_user_decision() {
         );
         assert_eq!(a.memory_for(&request(&a)).len(), usize::from(confirm));
     }
+}
+
+#[test]
+fn legacy_account_json_without_multi_scope_memory_fields_deserializes_cleanly() {
+    let raw = r#"{"seq":3,"bots":{},"rooms":{},"jobs":{},"events":[],"receipts":{},"read":{}}"#;
+    let decoded: Account = serde_json::from_str(raw).unwrap();
+    assert_eq!(decoded.seq, 3);
+    assert!(decoded.group_memories.is_empty());
+    assert!(decoded.team_memory.is_empty());
+    assert!(decoded.undone_memory_journal.is_empty());
 }

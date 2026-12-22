@@ -85,6 +85,10 @@ fn new_enums_use_snake_case_wire_representations() {
     ] {
         assert_wire(v, s);
     }
+    assert_wire(BotMemoryAction::Confirm, "confirm");
+    assert_wire(BotMemoryAction::Add, "add");
+    assert_wire(BotMemoryAction::Edit, "edit");
+    assert_wire(BotMemoryAction::Delete, "delete");
     assert_wire(BotMemoryScope::Bot, "bot");
     assert_wire(BotMemoryScope::Group, "group");
     assert_wire(BotMemoryScope::Team, "team");

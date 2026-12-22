@@ -1,0 +1,249 @@
+//! Scoped `"memory_journal"` audit trail and CAS-safe single-entry undo.
+use super::*;
+
+pub(super) const MEMORY_JOURNAL_CATEGORY: &str = "memory_journal";
+
+pub(super) fn journal_channel(scope: BotMemoryScope, scope_id: &str) -> String {
+    match scope {
+        BotMemoryScope::Bot => format!("bot:{scope_id}"),
+        BotMemoryScope::Group => format!("group:{scope_id}"),
+        BotMemoryScope::Team => format!("team:{TEAM_SCOPE_ID}"),
+    }
+}
+
+pub(super) struct MemoryJournalRecord<'a> {
+    pub scope: BotMemoryScope,
+    pub scope_id: &'a str,
+    pub op: BotMemoryJournalOp,
+    pub memory_id: &'a str,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub actor: &'a str,
+}
+
+impl Account {
+    pub(super) fn record_memory_journal(
+        &mut self,
+        rec: MemoryJournalRecord<'_>,
+    ) -> Result<BotMemoryJournalEntry> {
+        let seq = self.tick();
+        let entry = BotMemoryJournalEntry {
+            id: id(),
+            seq,
+            scope: rec.scope,
+            scope_id: rec.scope_id.to_owned(),
+            op: rec.op,
+            memory_id: rec.memory_id.to_owned(),
+            before: rec.before,
+            after: rec.after,
+            actor: rec.actor.to_owned(),
+            created_at: now(),
+            undone: false,
+        };
+        let body = serde_json::to_string(&entry).map_err(|_| "storage unavailable".to_owned())?;
+        self.additions.push(store::Entry {
+            category: MEMORY_JOURNAL_CATEGORY,
+            seq,
+            channel: journal_channel(rec.scope, rec.scope_id),
+            item: entry.id.clone(),
+            body,
+        });
+        Ok(entry)
+    }
+
+    pub(super) fn apply_undo_memory(
+        &mut self,
+        entry: &BotMemoryJournalEntry,
+    ) -> Result<(BotMemoryJournalEntry, i64)> {
+        if self.undone_memory_journal.contains(&entry.id) {
+            return Err("memory journal entry already undone".into());
+        }
+        let (manual_len, is_private) = match entry.scope {
+            BotMemoryScope::Bot => {
+                let def = self.bots.get(&entry.scope_id).ok_or("unknown bot")?;
+                (def.memory.chars().count(), def.private == Some(true))
+            }
+            BotMemoryScope::Group => {
+                if !self.rooms.contains_key(&entry.scope_id) {
+                    return Err("unknown room".into());
+                }
+                (0, false)
+            }
+            BotMemoryScope::Team => {
+                if entry.scope_id != TEAM_SCOPE_ID {
+                    return Err("invalid team scope_id".into());
+                }
+                (0, false)
+            }
+        };
+        let hard_limit = scope_hard_chars(entry.scope);
+        let conv_id = scope_conversation_id(entry.scope, &entry.scope_id);
+
+        {
+            let book = self.book_mut(entry.scope, &entry.scope_id);
+            match entry.op {
+                BotMemoryJournalOp::Add => {
+                    let pos = book
+                        .entries
+                        .iter()
+                        .position(|e| e.id == entry.memory_id)
+                        .ok_or("memory entry no longer exists")?;
+                    book.entries.remove(pos);
+                }
+                BotMemoryJournalOp::Edit => {
+                    let before = entry
+                        .before
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or("missing previous memory text")?;
+                    secret_filter::check_no_secret(before)?;
+                    let pos = book
+                        .entries
+                        .iter()
+                        .position(|e| e.id == entry.memory_id)
+                        .ok_or("memory entry no longer exists")?;
+                    let other_used: usize = book
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != pos)
+                        .map(|(_, e)| e.text.chars().count())
+                        .sum();
+                    if manual_len + other_used + before.chars().count() > hard_limit {
+                        return Err("memory full".into());
+                    }
+                    let target = &mut book.entries[pos];
+                    target.version = target
+                        .version
+                        .checked_add(1)
+                        .ok_or("memory version conflict")?;
+                    target.text = before.to_owned();
+                    target.state = BotMemoryStatus::Saved;
+                    target.updated_at = now();
+                }
+                BotMemoryJournalOp::Delete => {
+                    let before = entry
+                        .before
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or("missing deleted memory text")?;
+                    secret_filter::check_no_secret(before)?;
+                    if book.entries.iter().any(|e| e.id == entry.memory_id) {
+                        return Err("memory entry already exists".into());
+                    }
+                    let used: usize = book.entries.iter().map(|e| e.text.chars().count()).sum();
+                    if book.entries.len() >= MAX_ROWS
+                        || manual_len + used + before.chars().count() > hard_limit
+                    {
+                        return Err("memory full".into());
+                    }
+                    book.entries.push(BotMemory {
+                        id: entry.memory_id.clone(),
+                        version: 1,
+                        conversation_id: conv_id,
+                        source: BotMemorySource::Setting,
+                        state: BotMemoryStatus::Saved,
+                        text: before.to_owned(),
+                        updated_at: now(),
+                        scope: Some(entry.scope),
+                        scope_id: Some(entry.scope_id.clone()),
+                        author: Some(entry.actor.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        self.undone_memory_journal.insert(entry.id.clone());
+        let rev = if entry.scope == BotMemoryScope::Bot
+            && is_private
+            && matches!(entry.op, BotMemoryJournalOp::Add | BotMemoryJournalOp::Edit)
+        {
+            let cutoff = self.tick();
+            self.memories
+                .entry(entry.scope_id.clone())
+                .or_default()
+                .cutoff = cutoff;
+            cutoff
+        } else {
+            self.tick()
+        };
+
+        Ok((
+            BotMemoryJournalEntry {
+                undone: true,
+                ..entry.clone()
+            },
+            rev,
+        ))
+    }
+}
+
+impl Runtime {
+    pub async fn memory_journal(
+        &self,
+        owner: &Owner,
+        scope: BotMemoryScope,
+        scope_id: &str,
+        before: i64,
+    ) -> Result<Vec<BotMemoryJournalEntry>> {
+        if before < 0 {
+            return Err("invalid cursor".into());
+        }
+        let account = self.store.read(owner).await?;
+        let normalized_id = account.validate_user_scope(scope, scope_id)?;
+        let channel = journal_channel(scope, &normalized_id);
+        let rows = self
+            .store
+            .page(owner, MEMORY_JOURNAL_CATEGORY, &channel, "", before, 50)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for raw in rows {
+            let mut entry: BotMemoryJournalEntry =
+                serde_json::from_str(&raw).map_err(|_| "corrupt journal record".to_owned())?;
+            if account.undone_memory_journal.contains(&entry.id) {
+                entry.undone = true;
+            }
+            out.push(entry);
+        }
+        Ok(out)
+    }
+
+    pub async fn undo_memory(
+        &self,
+        caller: &Caller,
+        cmd: BotMemoryUndoCommand,
+    ) -> Result<BotMemoryJournalEntry> {
+        let entry_id = cmd.entry_id.trim();
+        if entry_id.is_empty() {
+            return Err("missing entry_id".into());
+        }
+        self.store.read(&caller.owner).await?;
+        let raw = self
+            .store
+            .page(&caller.owner, MEMORY_JOURNAL_CATEGORY, "", entry_id, 0, 1)
+            .await?
+            .pop()
+            .ok_or("unknown memory journal entry")?;
+        let entry: BotMemoryJournalEntry =
+            serde_json::from_str(&raw).map_err(|_| "corrupt journal record".to_owned())?;
+        if let Some(expected_scope) = cmd.scope {
+            if expected_scope != entry.scope {
+                return Err("memory journal scope mismatch".into());
+            }
+        }
+        if let Some(ref raw_scope_id) = cmd.scope_id {
+            let expected_id = normalize_scope_id(entry.scope, raw_scope_id)?;
+            if expected_id != entry.scope_id {
+                return Err("memory journal scope mismatch".into());
+            }
+        }
+        let (undone, rev) = self
+            .store
+            .update(&caller.owner, |a| a.apply_undo_memory(&entry))
+            .await?;
+        self.notify.notify_one();
+        self.ports.changed(caller, rev).await;
+        Ok(undone)
+    }
+}

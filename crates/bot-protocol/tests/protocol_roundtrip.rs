@@ -141,6 +141,23 @@ fn new_dto_structs_roundtrip_with_populated_fields() {
         created_at: 1_700_000_000,
         undone: false,
     });
+    let mem_ctrl = serde_json::to_value(BotMemoryControl::default()).unwrap();
+    for key in ["text", "scope", "scope_id", "topic"] {
+        assert!(
+            mem_ctrl.get(key).is_none(),
+            "BotMemoryControl should omit {key}"
+        );
+    }
+    assert_roundtrip(BotMemoryControl {
+        bot_id: "b1".into(),
+        id: "m1".into(),
+        version: 2,
+        action: BotMemoryAction::Edit,
+        text: Some("updated".into()),
+        scope: Some(BotMemoryScope::Group),
+        scope_id: Some("r1".into()),
+        topic: Some("ops".into()),
+    });
     assert_roundtrip(BotMemoryUndoCommand {
         entry_id: "mj1".into(),
         scope: Some(BotMemoryScope::Group),

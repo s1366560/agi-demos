@@ -56,6 +56,10 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let room_op = (action == "room_action")
         .then(|| d["room_action"]["op"].as_str())
         .flatten();
+    let memory_op = (action == "memory_action")
+        .then(|| d["memory_action"]["op"].as_str())
+        .flatten()
+        .filter(|op| matches!(*op, "remember" | "forget" | "recall"));
     json!({
         "action":action,"at":now(),"usage":used,
         "input_tokens":response["input_tokens"].as_u64(),
@@ -63,7 +67,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
         "checked":d["verified"].as_bool(),"announce":d["announce"].as_bool(),
         "verification_present":d["verification"].as_str().is_some_and(|s|!s.trim().is_empty()),
         "reminder_permission":d["reminder_permission"].as_str().filter(|s|matches!(*s,"conflict"|"allowed")),
-        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"room_op":room_op,"observe":j.phase==Phase::Observe,
+        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"room_op":room_op,"memory_op":memory_op,"observe":j.phase==Phase::Observe,
     })
 }
 
@@ -515,7 +519,8 @@ impl Account {
                 | "select_workspace"
                 | "team_action"
                 | "post_to_group"
-                | "room_action"),
+                | "room_action"
+                | "memory_action"),
             ) => a,
             _ => {
                 j.audit
@@ -681,6 +686,7 @@ impl Account {
             "team_action" => self.team_action(j, d)?,
             "post_to_group" => self.post_to_group(j, d)?,
             "room_action" => self.room_action(j, d)?,
+            "memory_action" => self.memory_action(j, d)?,
             "append" | "status" | "cancel" => self.route_control(j, action, d)?,
             _ => return Err("invalid or unverified decision".into()),
         }
