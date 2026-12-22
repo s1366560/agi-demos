@@ -9,6 +9,7 @@ import { GroupDetails } from './GroupDetails';
 import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
 import type { RequestGroup } from './requests';
+import { SideChatPane, type PendingSideQuestion } from './SideChatPane';
 import { BotAvatar, RoomAvatar } from './ui/Avatar';
 import { EmptyState } from './ui/Controls';
 
@@ -48,6 +49,8 @@ export interface DetailsDrawerProps {
   onSetGoal?: () => void;
   settings?: (bot: BotDefinition, area?: 'model' | 'permissions') => void;
   sideChatSlot?: ReactNode;
+  pendingSideQuestion?: PendingSideQuestion | null;
+  onConsumedPendingSide?: () => void;
 }
 
 export function DetailsDrawer({
@@ -77,6 +80,8 @@ export function DetailsDrawer({
   onSetGoal,
   settings,
   sideChatSlot,
+  pendingSideQuestion,
+  onConsumedPendingSide,
 }: DetailsDrawerProps): JSX.Element {
   const { bt } = useBotI18n();
   const activeGroupsCount = groups.filter((group) => group.active).length;
@@ -176,7 +181,16 @@ export function DetailsDrawer({
         />
       ) : effectiveMode === 'side' ? (
         <div className="bot-inspector-content">
-          {sideChatSlot ?? (
+          {sideChatSlot !== undefined ? (
+            sideChatSlot
+          ) : !room && bot ? (
+            <SideChatPane
+              bot={bot}
+              client={client}
+              pendingQuestion={pendingSideQuestion}
+              onConsumedPending={onConsumedPendingSide}
+            />
+          ) : (
             <EmptyState
               icon={<MessageSquareDashed size={22} aria-hidden="true" />}
               title={bt('bot.details.sideChatEmptyTitle')}

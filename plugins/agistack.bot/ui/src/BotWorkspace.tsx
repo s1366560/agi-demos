@@ -9,6 +9,7 @@ import './workspace.css';
 import './TaskCenter.css';
 import './InboxView.css';
 import './DetailsDrawer.css';
+import './MemorySide.css';
 
 import { ResizeHandle } from '@agistack/ui-primitives';
 import { FolderPicker } from './WorkspaceFolder';
@@ -21,6 +22,7 @@ import { HeaderIsland } from './HeaderIsland';
 import { InboxView } from './InboxView';
 import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
+import { MemoryModal } from './MemoryModal';
 import { Routines } from './Routines';
 import { Avatar, Modal } from './shared';
 import { TeamSidebar } from './TeamSidebar';
@@ -86,6 +88,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [guide, setGuide] = useState(() => window.innerWidth >= 900);
   const [width, setWidth] = useState(320);
   const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [pendingSideAsk, setPendingSideAsk] = useState<{ botId: string; question: string; seq: number } | null>(null);
   const [showGoalSeq, setShowGoalSeq] = useState(0);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const [sidebar, setSidebar] = useState(() => readStoredSidebarState(window.innerWidth < 900));
@@ -101,6 +105,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       edit(undefined);
       setSection(undefined);
       setRoutinesOpen(false);
+      setMemoryOpen(false);
+      setPendingSideAsk(null);
       setOnce(undefined);
       setSuggestions(new Map());
     }
@@ -207,6 +213,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     forward.current = undefined;
     edit(undefined);
     setRoutinesOpen(false);
+    setMemoryOpen(false);
+    setPendingSideAsk(null);
     setSelected(next);
     opener.current = undefined;
     setExchange(undefined);
@@ -217,6 +225,16 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setMode(null);
     client.setError('');
     if (window.innerWidth < 900) setGuide(false);
+  }
+  function handleSideCommand(question?: string) {
+    if (!entry?.bot || room) return;
+    setMode('side');
+    setDetail('');
+    setGuide(true);
+    const trimmed = question?.trim();
+    if (trimmed) {
+      setPendingSideAsk((prev) => ({ botId: entry.bot.id, question: trimmed, seq: (prev?.seq ?? 0) + 1 }));
+    }
   }
   function openSource(source: string) {
     if (!entries.some(item => item.key === source)) {
@@ -610,10 +628,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         : <Conversation key={key} conversation={key} bot={bot} data={data} client={client}
             tasks={tasks} messages={messages} room={room} authorized={authorized} mentions={mentions}
             connections={openConnections} edit={() => edit(room ?? bot)}
-            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !(narrow && guide)}
+            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !memoryOpen && !(narrow && guide)}
             exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
             bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
             workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}
+            onSideCommand={handleSideCommand}
             onRoutineCommand={() => setRoutinesOpen(true)}
             library={() => { setMode('library'); setDetail(''); setGuide(true); }} />}
     </main>
@@ -651,14 +670,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             edit(bot);
           }
         }}
-        onOpenMemoryModal={() => {
-          if (entry?.bot) {
-            setSection('memory');
-            edit(entry.bot);
-          } else if (room) {
-            edit(room);
-          }
-        }}
+        onOpenMemoryModal={() => setMemoryOpen(true)}
         onOpenRoutines={() => setRoutinesOpen(true)}
         onReply={reply}
         onExchange={exchange}
@@ -667,8 +679,19 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         onSelectConversation={select}
         onShowGoal={() => setShowGoalSeq(n => n + 1)}
         settings={openContextSettings}
+        pendingSideQuestion={pendingSideAsk && entry?.bot?.id === pendingSideAsk.botId ? pendingSideAsk : null}
+        onConsumedPendingSide={() => setPendingSideAsk(null)}
       />
     </aside>}
+
+    {memoryOpen && data && (entry?.bot || room) && (
+      <MemoryModal
+        bot={room ? undefined : entry?.bot}
+        room={room}
+        client={client}
+        onClose={() => setMemoryOpen(false)}
+      />
+    )}
 
     {routinesOpen && data && key && (
       <Routines

@@ -283,6 +283,13 @@ export function ThreadRow({ event, task, bots, room, reply, exchange, controls }
         <Reply size={14} />
       </button>
     );
+  if (event.from === 'system' && event.type === 'message.send' && text === 'Started a new context part') {
+    return (
+      <div className="bt-part-divider" role="separator">
+        <span>{bt('bot.part.divider')}</span>
+      </div>
+    );
+  }
   if (event.from === 'user' && event.type === 'message.send') {
     return (
       <article className="bot-user-line">

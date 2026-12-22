@@ -5,12 +5,14 @@ import type { BotState } from '@agistack/bot-contracts/generated/BotState';
 import { coreEn, coreZh } from './core';
 import { detailsEn, detailsZh } from './details';
 import { editorsEn, editorsZh } from './editors';
+import { memorySideEn, memorySideZh } from './memorySide';
 import { panelsEn, panelsZh } from './panels';
 
 export const en = {
   ...coreEn,
   ...detailsEn,
   ...editorsEn,
+  ...memorySideEn,
   ...panelsEn,
 } as const;
 
@@ -18,6 +20,7 @@ export const zhCN: Record<keyof typeof en, string> = {
   ...coreZh,
   ...detailsZh,
   ...editorsZh,
+  ...memorySideZh,
   ...panelsZh,
 };
 

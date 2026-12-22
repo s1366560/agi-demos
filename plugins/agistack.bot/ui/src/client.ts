@@ -9,6 +9,8 @@ import type { FailureInfo } from '@agistack/plugin-contracts/generated/FailureIn
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { BotAcpPaths } from '@agistack/bot-contracts/generated/BotAcpPaths';
 import type { BotAcpSelection } from '@agistack/bot-contracts/generated/BotAcpSelection';
+import type { BotBatchModelRequest } from '@agistack/bot-contracts/generated/BotBatchModelRequest';
+import type { BotBatchModelResult } from '@agistack/bot-contracts/generated/BotBatchModelResult';
 import type { BotBoardTask } from '@agistack/bot-contracts/generated/BotBoardTask';
 import type { BotBoardTaskCommand } from '@agistack/bot-contracts/generated/BotBoardTaskCommand';
 import type { BotCapabilities } from '@agistack/bot-contracts/generated/BotCapabilities';
@@ -23,15 +25,23 @@ import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinit
 import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
 import type { BotMemory } from '@agistack/bot-contracts/generated/BotMemory';
 import type { BotMemoryControl } from '@agistack/bot-contracts/generated/BotMemoryControl';
+import type { BotMemoryJournalEntry } from '@agistack/bot-contracts/generated/BotMemoryJournalEntry';
 import type { BotMemoryReceipt } from '@agistack/bot-contracts/generated/BotMemoryReceipt';
+import type { BotMemoryScope } from '@agistack/bot-contracts/generated/BotMemoryScope';
+import type { BotMemoryUndoCommand } from '@agistack/bot-contracts/generated/BotMemoryUndoCommand';
 import type { BotPrivateArchive } from '@agistack/bot-contracts/generated/BotPrivateArchive';
 import type { BotReceipt } from '@agistack/bot-contracts/generated/BotReceipt';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
 import type { BotRoomStopCommand } from '@agistack/bot-contracts/generated/BotRoomStopCommand';
+import type { BotSearchResult } from '@agistack/bot-contracts/generated/BotSearchResult';
 import type { BotSection } from '@agistack/bot-contracts/generated/BotSection';
 import type { BotSectionCommand } from '@agistack/bot-contracts/generated/BotSectionCommand';
+import type { BotSideAskRequest } from '@agistack/bot-contracts/generated/BotSideAskRequest';
+import type { BotSideChat } from '@agistack/bot-contracts/generated/BotSideChat';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 import type { BotTask } from '@agistack/bot-contracts/generated/BotTask';
+import type { BotUsageRange } from '@agistack/bot-contracts/generated/BotUsageRange';
+import type { BotUsageReport } from '@agistack/bot-contracts/generated/BotUsageReport';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 export function draftBot(): BotDefinition {
@@ -133,6 +143,21 @@ export function errorText(e: unknown, locale?: string) {
   }
   if (code === 'MEMORY_FULL') {
     return lookupBotMessage(resolved, 'bot.error.memoryFull');
+  }
+  if (code === 'MEMORY_SECRET_REJECTED') {
+    return lookupBotMessage(resolved, 'bot.error.memorySecretRejected');
+  }
+  if (code === 'MEMORY_ALREADY_UNDONE') {
+    return lookupBotMessage(resolved, 'bot.error.memoryAlreadyUndone');
+  }
+  if (code === 'BOT_BUSY') {
+    return lookupBotMessage(resolved, 'bot.error.botBusy');
+  }
+  if (code === 'SIDE_CHAT_NOT_FOUND') {
+    return lookupBotMessage(resolved, 'bot.error.sideChatNotFound');
+  }
+  if (code === 'INVALID_SIDE_ANSWER') {
+    return lookupBotMessage(resolved, 'bot.error.invalidSideAnswer');
   }
   switch (statusOf(e)) {
     case 400: return lookupBotMessage(resolved, 'bot.error.badRequest');
@@ -359,12 +384,15 @@ export function useBotClient(sdk: PluginUiSdk) {
       | BotMessage
       | BotControl
       | BotMemoryControl
+      | BotMemoryUndoCommand
       | BotDefinition
       | BotRoom
       | BotSectionCommand
       | BotGroupTodoCommand
       | BotBoardTaskCommand
       | BotGroupGoalCommand
+      | BotSideAskRequest
+      | BotBatchModelRequest
       | Record<string, unknown>,
     merge?: (prev: BotSnapshot, saved: T) => BotSnapshot,
   ) => {
@@ -457,11 +485,68 @@ export function useBotClient(sdk: PluginUiSdk) {
     return http.current.fetch<BotEnvelope[]>(path, { signal, cache: 'no-store' });
   }, []);
   const getLocale = useCallback(() => resolveLocale(sdk), [sdk]);
+  const memoriesByScope = useCallback((scope: BotMemoryScope, scopeId: string, signal?: AbortSignal) => {
+    const resolvedId = scope === 'team' ? (scopeId || 'team') : scopeId;
+    const path = '/memories?scope=' + encodeURIComponent(scope) + '&scope_id=' + encodeURIComponent(resolvedId);
+    return http.current.fetch<BotMemory[]>(path, { signal, cache: 'no-store' });
+  }, []);
+  const memoryJournal = useCallback((scope: BotMemoryScope, scopeId: string, before?: number, signal?: AbortSignal) => {
+    const resolvedId = scope === 'team' ? (scopeId || 'team') : scopeId;
+    const cursor = before != null && before > 0 ? '&before=' + before : '';
+    const path = '/memories/journal?scope=' + encodeURIComponent(scope) + '&scope_id=' + encodeURIComponent(resolvedId) + cursor;
+    return http.current.fetch<BotMemoryJournalEntry[]>(path, { signal, cache: 'no-store' });
+  }, []);
+  const undoMemory = useCallback(async (command: BotMemoryUndoCommand) => {
+    const undone = await post<BotMemoryJournalEntry>('/memories/undo', command);
+    if (mounted.current) setMemoryUpdatedAt(Date.now());
+    return undone;
+  }, [post]);
+  const searchMessages = useCallback((
+    query: string,
+    opts?: { conversationId?: string; before?: number; limit?: number; signal?: AbortSignal },
+  ) => {
+    const params = ['q=' + encodeURIComponent(query)];
+    if (opts?.conversationId) params.push('conversation_id=' + encodeURIComponent(opts.conversationId));
+    if (opts?.before != null && opts.before > 0) params.push('before=' + opts.before);
+    if (opts?.limit != null && opts.limit > 0) params.push('limit=' + opts.limit);
+    return http.current.fetch<BotSearchResult[]>('/search?' + params.join('&'), {
+      signal: opts?.signal, cache: 'no-store',
+    });
+  }, []);
+  const listSideChats = useCallback((botId: string, signal?: AbortSignal) =>
+    http.current.fetch<BotSideChat[]>('/side?bot_id=' + encodeURIComponent(botId), { signal, cache: 'no-store' }), []);
+  const askSideChat = useCallback((request: BotSideAskRequest) =>
+    post<BotSideChat>('/side', request), [post]);
+  const deleteSideChat = useCallback(async (chatId: string, botId: string) => {
+    if (!mounted.current) throw new DOMException('Workspace closed', 'AbortError');
+    const result = await http.current.fetch<{ ok: boolean }>(
+      '/side/' + encodeURIComponent(chatId) + '?bot_id=' + encodeURIComponent(botId),
+      { method: 'DELETE' },
+    );
+    if (mounted.current && !streamController.current) void refresh(false);
+    return result;
+  }, [refresh]);
+  const newPart = useCallback((conversationId: string, target?: string) => {
+    const trimmed = target?.trim();
+    const payload: BotControl = {
+      action: 'new_part',
+      task_id: conversationId,
+      ...(trimmed ? { text: trimmed } : {}),
+    };
+    return post<{ ok: boolean; receipt?: BotReceipt }>('/control', payload);
+  }, [post]);
+  const usageReport = useCallback((range: BotUsageRange = '7d', signal?: AbortSignal) =>
+    http.current.fetch<BotUsageReport>('/usage?range=' + encodeURIComponent(range), { signal, cache: 'no-store' }), []);
+  const batchModels = useCallback((request: BotBatchModelRequest) =>
+    post<BotBatchModelResult>('/bots/batch-model', request), [post]);
+
   return {
     notices, checkControls, unchecked:count, missing, setMissing, getLocale, memoryUpdatedAt,
     page, data, syncing:data?.has_more === true, offline, error, setError, refresh, control, operation, reconnected,
     memories: useCallback((bot: string, signal: AbortSignal) =>
       http.current.fetch<BotMemory[]>('/memories?bot_id=' + encodeURIComponent(bot), { signal, cache: 'no-store' }), []),
+    memoriesByScope, memoryJournal, undoMemory, searchMessages,
+    listSideChats, askSideChat, deleteSideChat, newPart, usageReport, batchModels,
     controlMemory: async (command: BotMemoryControl) => {
       const receipt = await post<BotMemoryReceipt>('/memories/control', command);
       if (mounted.current) setMemoryUpdatedAt(Date.now());

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown, ArrowUp, AtSign, CircleAlert, Plus, Reply, X,
 } from 'lucide-react';
@@ -55,7 +55,7 @@ interface Props {
   onGoalCommand?: (args?: string) => void;
   onSideCommand?: (args?: string) => void;
   onRoutineCommand?: (args?: string) => void;
-  onNewPartCommand?: (args?: string) => void;
+  onNewPartCommand?: (args?: string) => void | Promise<unknown>;
 }
 
 export function Conversation({
@@ -99,8 +99,17 @@ export function Conversation({
   const [menu, setMenu] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [newPartPending, setNewPartPending] = useState(false);
+  const [commandHint, setCommandHint] = useState('');
   const [caret, setCaret] = useState(() => draft.text.length);
   const composerKeyRef = useRef<(event: KeyboardEvent<HTMLTextAreaElement>) => boolean>(() => false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const canShare = !room && !draft.reply && !draft.remember && !workspaceOnce && !mentions.length &&
     (!draft.nonce || outbox.requiresAcp) && sharingTargets(bot).length > 0;
@@ -158,23 +167,62 @@ export function Conversation({
     }
   }, [active, position.detached, position.seeking, visible.length, outbox.items.length, attention.length, runningTasks.length]);
 
+  async function runNewPart(targetArg?: string, clearDraftOnSuccess = false) {
+    if (newPartPending) return;
+    setNewPartPending(true);
+    setCommandHint('');
+    client.setError('');
+    try {
+      if (onNewPartCommand) {
+        await onNewPartCommand(targetArg);
+      } else {
+        await client.newPart(conversation, targetArg);
+      }
+      if (!mountedRef.current) return;
+      if (clearDraftOnSuccess) {
+        setDraft({ text: '' });
+        setCaret(0);
+      }
+    } catch (err) {
+      if (mountedRef.current) setCommandHint(errorText(err, client.getLocale()));
+    } finally {
+      if (mountedRef.current) setNewPartPending(false);
+    }
+  }
+
   function send() {
     const text = draft.text.trim();
     if (disabled || !text || privateMention || scopeConflict || reselect || outbox.requiresAcp) return;
-    if (text.startsWith('/side ') && !room && bot && onSideCommand) {
-      const question = text.slice(6).trim();
-      setDraft({ text: '' });
-      setCaret(0);
-      onSideCommand(question);
+    const sideMatch = /^\/side(?:\s+([\s\S]*))?$/i.exec(text);
+    if (sideMatch) {
+      if (room) {
+        setCommandHint(bt('bot.side.roomRejected'));
+        return;
+      }
+      if (bot) {
+        const question = (sideMatch[1] ?? '').trim();
+        setCommandHint('');
+        setDraft({ text: '' });
+        setCaret(0);
+        onSideCommand?.(question);
+      }
+      return;
+    }
+    const newPartMatch = /^\/new-part(?:\s+([\s\S]*))?$/i.exec(text);
+    if (newPartMatch) {
+      const targetArg = (newPartMatch[1] ?? '').trim() || undefined;
+      void runNewPart(targetArg, true);
       return;
     }
     if (text.startsWith('/goal ') && room && onGoalCommand) {
       const goalArgs = text.slice(6).trim();
+      setCommandHint('');
       setDraft({ text: '' });
       setCaret(0);
       onGoalCommand(goalArgs);
       return;
     }
+    setCommandHint('');
     client.setError('');
     outbox.send(mentions, workspaceOnce);
     setCaret(0);
@@ -224,15 +272,17 @@ export function Conversation({
 
   function handleSlashCommand(command: SlashCommandId) {
     setMenu(false);
+    setCommandHint('');
     if (command === 'goal') {
       onGoalCommand?.();
     } else if (command === 'side') {
-      onSideCommand?.();
+      if (room) setCommandHint(bt('bot.side.roomRejected'));
+      else onSideCommand?.('');
     } else if (command === 'routine') {
       if (onRoutineCommand) onRoutineCommand();
       else planRoutine(true);
     } else if (command === 'new-part') {
-      onNewPartCommand?.();
+      void runNewPart(undefined, false);
     }
   }
 
@@ -407,12 +457,19 @@ export function Conversation({
         <CircleAlert size={16} />
         <span>{bt('bot.conversation.scopeConflictError')}</span>
       </div>}
+      {commandHint && <div className="bot-banner" role="alert">
+        <CircleAlert size={16} />
+        <span>{commandHint}</span>
+        <button type="button" className="btn ghost icon-only sm" aria-label={t('common.close')}
+          onClick={() => setCommandHint('')}><X size={14} /></button>
+      </div>}
       <div className="bot-composer" data-multiline={isMultiline ? 'true' : undefined}>
         <button className="btn ghost icon-only" title={bt('bot.conversation.mentionOrReply')}
           aria-label={bt('bot.conversation.mentionOrReply')} aria-expanded={menu}
           onClick={() => setMenu(!menu)}><Plus size={18} /></button>
         <textarea ref={input} rows={1} aria-label={prompt} placeholder={prompt} value={draft.text}
           onChange={e => {
+            if (commandHint) setCommandHint('');
             setDraft({ text: e.target.value });
             setCaret(e.target.selectionStart ?? e.target.value.length);
           }}
@@ -426,7 +483,7 @@ export function Conversation({
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); setMenu(false); send(); }
           }} />
         <button className="btn primary icon-only" title={label} aria-label={label}
-          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect || outbox.requiresAcp}
+          disabled={!draft.text.trim() || !!privateMention || scopeConflict || reselect || outbox.requiresAcp || newPartPending}
           onClick={() => { setMenu(false); send(); }}><ArrowUp size={17} /></button>
       </div>
     </div>}
