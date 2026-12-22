@@ -516,6 +516,7 @@ mod tests {
                 .expect("load encrypted record"),
             Some(secret.to_string())
         );
+        drop(reopened);
         fs::remove_dir_all(root).expect("remove application vault test root");
     }
 
@@ -537,6 +538,7 @@ mod tests {
             vault.get("record-a").expect("reload discarded record"),
             None
         );
+        drop(vault);
         fs::remove_dir_all(root).expect("remove application vault test root");
     }
 
@@ -554,6 +556,7 @@ mod tests {
             Err(ApplicationVaultError::CorruptRecord)
         );
         assert_eq!(vault.get("record").expect("reload discarded record"), None);
+        drop(vault);
         fs::remove_dir_all(root).expect("remove application vault test root");
     }
 
@@ -566,6 +569,7 @@ mod tests {
         vault.clear("record").expect("clear stored record");
         vault.clear("record").expect("clear missing record");
         assert_eq!(vault.get("record").expect("load cleared record"), None);
+        drop(vault);
         fs::remove_dir_all(root).expect("remove application vault test root");
     }
 
