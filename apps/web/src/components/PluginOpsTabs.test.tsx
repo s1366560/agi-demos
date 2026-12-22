@@ -45,4 +45,8 @@ it('translates task progress and known stages while preserving identifiers, logs
   expect(screen.getByText('已取消（85%）')).toBeVisible();
   expect(screen.queryByText(/已生效/)).toBeNull();
   expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+  view.rerender(ui({ ...task, stage: 'done', status: 'done', progress: 100 }));
+  expect(screen.queryByText(/已生效|界面插槽已刷新/)).toBeNull();
+  view.rerender(ui({ ...task, stage: 'done', status: 'done', progress: 100, needs_reload: true }));
+  expect(screen.getByText(/已请求刷新界面/)).toBeVisible();
 });

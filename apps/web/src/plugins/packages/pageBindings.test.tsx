@@ -43,7 +43,7 @@ it('mounts one page lease per provider, not one per session or activation', asyn
     const uuid=crypto.randomUUID();
     const rev='a'.repeat(64);
     const entry='/api/v1/plugins/'+id+'/leases/'+uuid+'/modules/'+rev+'/ui/client.mjs';
-    const lease={scope:request.scope,plugin_id:id,lease_id:uuid,entry,generation:'a',expires_at_ms:Date.now()+86_400_000,
+    const lease={scope:request.scope,plugin_id:id,lease_id:uuid,entry,generation:'lease-activation',expires_at_ms:Date.now()+86_400_000,
       graph:{plugins:[{plugin_id:id,rev,external_imports:[],entries:[entry]}]},assembly:{active_plugins:[id]}};
     renewals.set(path+'/'+uuid+'/renew',lease);
     return Response.json(lease);
@@ -56,17 +56,24 @@ it('mounts one page lease per provider, not one per session or activation', asyn
   await waitFor(()=>expect(ui.result.current.visible).toEqual([agent,model]));
   const pages=ui.result.current.pages;
   expect(pages.size).toBe(2);
+  expect(ui.result.current.pageUpdates).toEqual([]);
   expect(ui.result.current.embedded).toBe(model);
   await act(async()=>ui.rerender({rev:'b',sid:'B'}));
   expect(opens).toEqual([agent,model]);
   expect(ui.result.current.pages.get(agent)).toBe(pages.get(agent));
   expect(ui.result.current.pages.get(model)).toBe(pages.get(model));
   expect(ui.result.current.visible).toEqual([agent,model]);
+  expect(ui.result.current.pageUpdates).toEqual([agent,model]);
+  // Rolling back to the exact UI already loaded needs no refresh.
+  await act(async()=>ui.rerender({rev:'a',sid:'B'}));
+  expect(ui.result.current.pageUpdates).toEqual([]);
+  expect(opens).toEqual([agent,model]);
   denied=true;
   ui.rerender({rev:'c',sid:'B'});
   await waitFor(()=>expect(ui.result.current.visible).toEqual([]));
   expect(ui.result.current.bindings.agent).toBeUndefined();
   expect(ui.result.current.pages.size).toBe(0);
+  expect(ui.result.current.pageUpdates).toEqual([]);
   expect(ui.result.current.bindings.pageOwners).toEqual(new Set([agent, model]));
   expect(ui.result.current.embedded).toBeUndefined();
   expect(ui.result.current.sections).toHaveLength(0);

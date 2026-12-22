@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Boxes, RefreshCw } from 'lucide-react';
+import { StatusBanner } from '@agistack/ui-primitives';
 
 import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
 import { PluginInstallReview } from '@/components/PluginInstallReview';
@@ -47,12 +48,14 @@ export type PluginNavigation = { tab: PluginSubTab; select: (tab: PluginSubTab) 
 export function PluginsPanel({
   navigation,
   profile,
+  pageUpdates,
   onOpenPlugins,
   onAssemblyChanged,
   access, onConfigure, sections,
 }: PluginEditorOptions & {
   navigation?: PluginNavigation;
   profile?: string;
+  pageUpdates?: readonly string[];
   onOpenPlugins?: (targetView?: string) => void;
   onAssemblyChanged?: () => Promise<void>;
 }): React.JSX.Element {
@@ -617,6 +620,11 @@ export function PluginsPanel({
         ))}
       </div>
 
+      {!!pageUpdates?.length && (
+        <StatusBanner tone="warning" role="status">
+          {t((profile ?? diagnostics?.profile) === 'desktop' ? 'plugin.ops.reloadWindow' : 'plugin.ops.reloadPage', { plugins: pageUpdates.join(', ') })}
+        </StatusBanner>
+      )}
       <InlineIssues panel={panel} busy={loading || searching} reload={() => {
         void loadAll();
         if (selectedTab === 'market' && marketReady) setMarketRevision(n=>n+1);
@@ -624,7 +632,7 @@ export function PluginsPanel({
       {notice && <div className="host-issue" role="status">{t(notice.key, notice.params)}</div>}
 
       {!navigation && access.can_inspect_plugins && (
-        <FirstBootSetup manage={manage} onOpen={setSubTab} onRefresh={onAssemblyChanged ?? loadAll} />
+        <FirstBootSetup activePluginCount={overview?.plugins.length} manage={manage} onOpen={setSubTab} onRefresh={onAssemblyChanged ?? loadAll} />
       )}
 
       {selectedTab === 'market' && marketReady && (
@@ -730,6 +738,7 @@ export function PluginsPanel({
       {selectedTab === 'tasks' && (
         <PluginTasksTab
           tasks={tasks}
+          profile={profile ?? diagnostics?.profile}
           panel={panel}
           pendingRestarts={overview?.pending_restarts ?? []}
           onCancelTask={async (taskId) => {

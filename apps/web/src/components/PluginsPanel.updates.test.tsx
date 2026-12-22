@@ -448,3 +448,22 @@ it('keeps cards in queue display order and refreshes the assembly for a fast bat
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce(), { timeout: 2500 });
   expect(within(cards[0]).getByText(/100%/)).toBeVisible();
 });
+
+it('includes signed updates skipped at startup in All and submits their exact reviews', async () => {
+  vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({
+    ...sampleOverview, patchRevision: 6, plugins: sampleOverview.plugins.slice(1),
+  });
+  await check();
+  expect(screen.getByTestId('plugin-update-all')).toHaveTextContent('Update All (2)');
+  expect(screen.getByTestId('unloaded-update-' + candidates[0].plugin_id)).toBeVisible();
+  fireEvent.click(screen.getByText('Compiled WASM (1)'));
+  expect(screen.getByTestId('plugin-update-all')).toHaveTextContent('Update All (1)');
+  expect(screen.queryByTestId('unloaded-update-' + candidates[0].plugin_id)).toBeNull();
+  fireEvent.click(screen.getByText('All (1)'));
+  fireEvent.click(screen.getByTestId('plugin-update-all'));
+  const confirm = await screen.findByTestId('plugin-batch-update-confirm');
+  expect(hostApiClient.previewPluginUpdates).toHaveBeenCalledWith(candidates.map(p => p.plugin_id), expect.anything());
+  fireEvent.click(confirm);
+  expect(hostApiClient.applyPluginUpdates).toHaveBeenCalledExactlyOnceWith({ reviewed_updates: reviews });
+  await screen.findByTestId('plugin-task-ptask-1234');
+});

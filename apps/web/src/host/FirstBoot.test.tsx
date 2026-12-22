@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { BootstrapStateDto } from '@/generated/BootstrapStateDto';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import { FirstBootSetup } from '@/components/FirstBootSetupOverlay';
 import { HostAppShell } from '@/host/HostAppShell';
 import { clientPluginRegistry } from '@/host/PluginUiSdk';
 import { hostApiClient } from '@/services/hostApiClient';
@@ -123,4 +124,15 @@ it('hides setup actions from read-only inspectors and skips the endpoint without
   mount();
   await waitFor(() => expect(screen.getByTestId('host-app-shell')).toBeVisible());
   expect(hostApiClient.getBootstrapStatus).not.toHaveBeenCalled();
+});
+
+it('clears an obsolete setup failure when a repaired plugin joins the assembly', async () => {
+  const status = (count: number) => (
+    <FirstBootSetup activePluginCount={count} manage onRefresh={vi.fn()} onOpen={vi.fn()} />
+  );
+  const view = render(status(1));
+  expect(await screen.findByText('Retry Core Setup')).toBeVisible();
+  vi.mocked(hostApiClient.getBootstrapStatus).mockResolvedValue(ready);
+  view.rerender(status(2));
+  await waitFor(() => expect(screen.queryByText('Retry Core Setup')).toBeNull());
 });

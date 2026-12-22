@@ -41,8 +41,12 @@ export const pluginTasksEn = {
   'plugin.ops.progress': '{status} ({progress}%)',
   'plugin.ops.stage': 'stage: {stage}',
   'plugin.ops.restart': 'restart required',
-  'plugin.ops.applied': 'hot-applied (no restart)',
-  'plugin.ops.reloaded': 'UI slots refreshed',
+  'plugin.ops.refreshRequested': 'UI refresh requested',
+  'plugin.ops.layoutBusy': 'An old sidebar layout is still open. Save your work and close tool tabs and floating windows. In the sidebar, open Customize start page and choose Use published layout in this window. Then retry the update.',
+  'plugin.ops.reloadWindow': 'This window still uses the previous interface for {plugins}. Save your drafts and wait for active tasks to finish, then choose Reload from the View menu.',
+  'plugin.ops.reloadPage': 'This page still uses the previous interface for {plugins}. Save your drafts and wait for active tasks to finish, then reload this page.',
+  'plugin.ops.updateDesktop': 'This host cannot switch to the new plugin interface. Update the desktop app before retrying.',
+  'plugin.ops.updateHost': 'This host cannot switch to the new plugin interface. Ask your administrator to update the host before retrying.',
 } as const;
 
 export const pluginTasksZh = {
@@ -88,6 +92,10 @@ export const pluginTasksZh = {
   'plugin.ops.progress': '{status}（{progress}%）',
   'plugin.ops.stage': '当前阶段：{stage}',
   'plugin.ops.restart': '需要重启',
-  'plugin.ops.applied': '已生效，无需重启',
-  'plugin.ops.reloaded': '界面插槽已刷新',
+  'plugin.ops.refreshRequested': '已请求刷新界面',
+  'plugin.ops.layoutBusy': '右侧栏仍在使用旧布局。保存工作后关闭工具标签和浮窗，在右侧栏打开「自定义开始页」，选择「在此窗口使用已发布的布局」，然后重试更新。',
+  'plugin.ops.reloadWindow': '当前窗口仍在使用 {plugins} 的旧界面。请先保存草稿，等运行中的任务结束后，在「视图」菜单中选择「重新加载」。',
+  'plugin.ops.reloadPage': '当前页面仍在使用 {plugins} 的旧界面。请先保存草稿，等运行中的任务结束后，再重新加载页面。',
+  'plugin.ops.updateDesktop': '当前宿主无法切换到新版插件接口。请先更新桌面应用，再重试插件更新。',
+  'plugin.ops.updateHost': '当前宿主无法切换到新版插件接口。请联系管理员升级宿主后再重试。',
 } satisfies Record<keyof typeof pluginTasksEn, string>;

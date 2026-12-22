@@ -23,6 +23,7 @@ impl PluginManager {
         manifest: &PluginManifestV2,
         patch: &mut ProfilePatchFile,
         approved: &[&str],
+        reviewed: Option<&PluginManifestV2>,
     ) -> Result<InstallIntent, String> {
         let id = &manifest.id;
         if patch
@@ -33,7 +34,8 @@ impl PluginManager {
         }
 
         let enabled = patch.is_enabled(id, true);
-        let previous = self.manifest_for(id);
+        let loaded = self.manifest_for(id);
+        let previous = loaded.as_ref().or(reviewed);
         // A damaged install is skipped at bootstrap. Its omitted grant list
         // cannot safely be reconstructed from a different, newly supplied package.
         let repairing = previous.is_none()
@@ -48,7 +50,7 @@ impl PluginManager {
                     .map_err(|_| "package ledger unavailable")?
                     .packages
                     .contains_key(id));
-        if let Some(old) = &previous {
+        if let Some(old) = previous {
             // Finish pending vault recovery using the original field policy.
             // Check the candidate without loading code or invoking live validators.
             self.recover_config(old).await?;
@@ -66,7 +68,6 @@ impl PluginManager {
             // Disabled code must not run for validation. Keep allowing an existing
             // dependency to be disabled as part of a cascade.
             let prior = previous
-                .as_ref()
                 .map(|m| m.required_dependency_targets())
                 .unwrap_or_default();
             for dependency in manifest.required_dependency_targets() {
@@ -81,7 +82,7 @@ impl PluginManager {
 
         // The patch omits grants equal to the previous manifest's defaults.
         // Read them before changing the defaults, then persist any difference.
-        let defaults: &[String] = match &previous {
+        let defaults: &[String] = match previous {
             Some(old) => &old.permissions.required,
             None if repairing => &[],
             None => &manifest.permissions.required,
