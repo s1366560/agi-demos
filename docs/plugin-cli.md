@@ -34,6 +34,66 @@ cmp dist/acme.hello-0.1.0.agipkg repeat/acme.hello-0.1.0.agipkg
 
 已有构建流程可用 `plugin pack <dir> --prebuilt --out-dir <dir>` 导入独立的发布目录。输入使用 `agistack-plugin.json` 和已构建的 `backend/`、`ui/` 等资源。只放可发布文件，输出目录置于输入之外。已有签名、摘要、制品元数据和外部字节码会被拒绝。该模式不会检查 TypeScript 源码或运行 Rust 构建，调用方负责原始项目的检查。包上限 64 MiB，单个文件上限 16 MiB。
 
+## 声明宿主通知
+
+带客户端模块的新模板已声明 `ui.isolation = "sandbox"`。插件在自己的区域内管理菜单、表单和局部反馈。需要在用户离开页面后继续提示时，将下列字段合并进已有的 [Schema 2.1 清单](../schemas/agistack-plugin.schema.json)。保留插件自己的必需权限。
+
+```toml
+[permissions]
+required = ["ui:client_module", "ui:view"]
+optional = ["ui:notify"]
+
+[ui]
+isolation = "sandbox"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]
+```
+
+`ui:notify` 只能作为可选权限，必须与 `ui.notifications` 一起声明。只需显示就地反馈的插件可以省略两者。普通通知使用 `notice`。如果没有详情入口，可以省略 `actions`。宿主负责全局显示位置，声明任意弹层位置或执行动作会导致清单校验失败。
+
+需要在重启后恢复待处理事项时，参考[聊天插件](../plugins/agistack.agent-runtime/agistack-plugin.toml)的声明。将 `action_required` 加入 `types` 后，必须提供 `actions = ["open_record"]`、非空的 `reasons` 和 `pending_source`。其中 `pending_source` 指向插件内部的具体相对路径，如 `/operations/pending-notices`。它必须匹配唯一的已声明 GET 路由，使用 `unary` 响应、强制认证和该插件的 `:read` 权限。宿主只在对应路由注册权限有效时提供读入口。打开记录后仍由插件完成业务核实。
+
+管理员在安装或升级时可以选择授权。API 单项请求使用 `allow_notifications` 和检查结果中的 `expected_sha256`。批量安装在已确认的安装计划中用 `notification_grants` 列出勾选的插件 ID。批量更新在各自的 `reviewed_updates` 条目中选择 `allow_notifications`，其余预览字段保持原样。省略选择时，首次安装默认关闭，升级仅保留此前已授权且当前仍声明的通知权限。历史通配符不会自动开启普通通知。管理员单独授予或撤销 `ui:notify` 时，已打开的客户端会刷新授权，运行中的任务和插件界面保持可用。个人静音只影响本人的提醒。
+
+### 发布与撤回
+
+同一问题使用稳定的局部 ID。用户正看着出错面板时，面板就地说明原因。切换页面后用同一个 ID 更新可见性，铃铛会接管提醒。操作成功时撤回问题。以下示例中的 `openRecord` 只打开原记录，不能重放上一次写入。
+
+```ts
+function reportSyncIssue(inline: boolean) {
+  sdk.ui.publishNotice?.({
+    id: 'sync',
+    title: '暂时无法刷新记录',
+    inline,
+    action: { id: 'open_record', label: '查看记录', run: openRecord },
+  });
+}
+
+function onSyncSuccess() {
+  sdk.ui.withdrawNotice?.('sync', 'resolved');
+}
+```
+
+宿主从当前 SDK 和租约确定来源。普通通知必须同时满足清单声明、当前授权与个人偏好。静音和撤权会清理对应的普通提醒及回调。Cloud 在同一租户下按账号同步偏好。Desktop 按本机身份保存。通知正文、操作记录和核实证据都不会随偏好同步。
+
+`action_required` 由宿主从已授权的只读来源拉取，不能通过 `publishNotice` 创建。接口返回 [PendingNoticePageDto](../packages/plugin-contracts/src/generated/PendingNoticePageDto.ts)，每项包含记录标识、版本、序号和声明过的原因。视图用 `onPendingNotice` 接收用户选择的标识和版本，用 `showingPendingNotices` 告知宿主当前可见的记录，业务处理后调用 `refreshPendingNotices`。普通提醒的静音开关不影响待处理事项。详见[逐项核实与恢复](recovery.md)。
+
+### 客户端边界
+
+缺少隔离声明的旧客户端模块暂停加载，用户可从插件中心更新。独立页面使用不含 `allow-same-origin` 的 iframe。跨区域操作由宿主校验和定位，插件不能把宿主 DOM 节点、通知存储或桌面 IPC 当作 SDK 使用。
+
+宿主将通过校验的 JavaScript 和样式作为数据交给独立文档。页面、设置、侧栏、工具栏、右栏布局和标签正文都遵循相同边界。插件可以在获分配的区域内自选组件、样式和状态管理。跨区域菜单与浮窗由宿主校验触发条件、分配显示范围，通知铃铛与通知中心始终由宿主绘制。未声明或未获授权的普通通知不会显示。界面模块缺失或不兼容时，宿主仍可根据授权检查待处理事项。
+
+每个文档独享一条随文档销毁的消息通道。宿主从已装配的入口确定插件、角色和权限。插件之间不能传递组件、DOM 节点、函数或可变的状态容器。
+
+- 聊天主文档负责会话和核实流程。侧栏按版本更新会话摘要与状态，搜索、切换、改名等操作由主文档处理。发送消息后，客户端等待宿主返回实际写入结果。连接中断时按已有操作编号查询回执，不能把通道投递成功当作业务完成。
+- 工作区控制器发布包含修订号的目录快照，聊天按快照读取草稿选项。创建工作树、文件操作、终端连接和系统目录选择仍由对应的受限接口处理。
+- 布局控制器返回标签位置和可见性。宿主将各标签的独立文档限制在批准的区域内。跨栏移动复用原文档及终端连接，切换会话时重新绑定。
+
+验证入口见 [签名客户端验收](../tests/e2e/plugin_signed_ui.mjs)、[右栏交互](../tests/e2e/plugin_rightbar.mjs)和[通知与恢复](../tests/e2e/plugin_notifications.mjs)。验收应使用本次构建的插件包和独立配置目录。已安装的旧包需要通过插件中心显式升级。
+
 ## 在工作区添加标签
 
 Schema 2.1 插件可以在 `agistack-plugin.toml` 中声明一个标签。把以下权限合并到已有的 `permissions.required`，从 `ui/src/index.tsx` 导出 `Notes` 组件。组件可通过 `PluginSlotProps<RightbarTabProps>` 访问当前会话、可见状态和标签参数。
@@ -41,6 +101,9 @@ Schema 2.1 插件可以在 `agistack-plugin.toml` 中声明一个标签。把以
 ```toml
 [permissions]
 required = ["ui:client_module", "ui:slot:rightbar.tab.body"]
+
+[ui]
+isolation = "sandbox"
 
 [[ui.slots]]
 slot = "rightbar.tab.body"

@@ -96,10 +96,19 @@ export function signedPackages({cli = hostCli(), unsignedCache = process.env.AGI
     return pkg;
   }
 
-  async function install(host, ids, auth) {
+  async function install(host, ids, auth, {notifications = []} = {}) {
     trust(host.dataDir,host.profile);
     for (const id of ids) {
-      const task = await installLocalPluginAndWait(host,pack(id),{auth,acceptRisk:false});
+      const spec = pack(id);
+      const approval = notifications.includes(id)
+        ? await host.json('POST','/api/v1/plugins/inspect',{auth,json:{spec}})
+        : undefined;
+      if (approval) {
+        assert.equal(approval.id,'agistack.' + id);
+        assert.match(approval.package_sha256,/^[a-f0-9]{64}$/);
+      }
+      const task = await installLocalPluginAndWait(host,spec,{auth,acceptRisk:false,
+        notificationApproval:approval?.package_sha256});
       assert.equal(task.status,'done',id + ' ' + (task.error || task.status));
     }
   }

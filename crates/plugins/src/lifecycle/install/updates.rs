@@ -22,15 +22,36 @@ impl PluginManager {
         session_document_migration: Option<String>,
         ui_module_migration: Option<String>,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_update_with_notifications(
+            plugin_id,
+            update_req,
+            session_document_migration,
+            ui_module_migration,
+            None,
+        )
+    }
+
+    pub fn enqueue_update_with_notifications(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        update_req: PluginUpdateRequest,
+        session_document_migration: Option<String>,
+        ui_module_migration: Option<String>,
+        allow_notifications: Option<bool>,
+    ) -> Result<PluginTaskSnapshot, String> {
         session_approval::validate(
             &session_document_migration,
             &ui_module_migration,
             &update_req.expected_sha256,
         )?;
+        let notification_revision =
+            self.notification_revision(allow_notifications, &update_req.expected_sha256)?;
         self.queue_update(
             plugin_id,
             update_req,
             UpdateExecutionOptions {
+                notification_revision,
+                allow_notifications,
                 session_document_migration,
                 ui_module_migration,
                 ..Default::default()

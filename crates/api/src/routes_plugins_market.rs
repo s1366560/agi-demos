@@ -30,8 +30,10 @@ pub(super) async fn update_plugin(
     let mut req = body.map(|Json(d)| d).unwrap_or_default();
     let migration = req.session_document_migration.take();
     let ui = req.ui_module_migration.take();
+    let allow_notifications = req.allow_notifications.take();
     if migration.is_some()
         || ui.is_some()
+        || allow_notifications.is_some()
         || req
             .approved_review
             .as_ref()
@@ -39,7 +41,13 @@ pub(super) async fn update_plugin(
     {
         require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
     }
-    let task = if let Some(review) = req.approved_review.take() {
+    let task = if let Some(mut review) = req.approved_review.take() {
+        if let Some(allow) = allow_notifications {
+            if review.allow_notifications.is_some() {
+                return Err(bad_request("duplicate notification selection".into()));
+            }
+            review.allow_notifications = Some(allow);
+        }
         if migration.is_some()
             || ui.is_some()
             || id != review.plugin_id
@@ -54,9 +62,13 @@ pub(super) async fn update_plugin(
             .plugin_manager
             .enqueue_confirmed_update(&id, req.into(), review)
     } else {
-        state
-            .plugin_manager
-            .enqueue_update_with_review(&id, req.into(), migration, ui)
+        state.plugin_manager.enqueue_update_with_notifications(
+            &id,
+            req.into(),
+            migration,
+            ui,
+            allow_notifications,
+        )
     }
     .map_err(bad_request)?;
     Ok(Json(task.into()))
@@ -314,13 +326,18 @@ pub(super) async fn install_plugin_batch(
 ) -> Result<Json<crate::contracts_plugins::PluginBatchInstallResponseDto>, (StatusCode, Json<Value>)>
 {
     require_plugin_admin(&state, &principal, HOST_PERM_PLUGINS_MANAGE)?;
+    let notification_grants = req.notification_grants.as_deref().unwrap_or_default();
+    if !notification_grants.is_empty() {
+        require_plugin_admin(&state, &principal, HOST_PERM_PERMISSIONS_MANAGE)?;
+    }
     let result = state
         .plugin_manager
-        .enqueue_batch_install_at_digest(
+        .enqueue_batch_install_with_notifications(
             &req.specs,
             req.accept_risk,
             req.accept_compat_exception,
             &req.plan_sha256,
+            notification_grants,
         )
         .await
         .map_err(bad_request)?;
@@ -401,6 +418,9 @@ mod rollback_body_tests {
 
     fn review() -> PluginUpdateReviewDto {
         PluginUpdateReviewDto {
+            permissions_optional: None,
+            allow_notifications: None,
+            notification_granted: None,
             plugin_id: "agistack.skills-rules".into(),
             current_version: "0.3.4".into(),
             target_version: "0.3.0".into(),

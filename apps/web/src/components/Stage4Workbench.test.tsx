@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createPluginUiSdk } from '@/integration/packages';
-import { WorkspaceProvider } from '../plugins/packages/WorkspaceProvider';
+import { WorkspaceProvider } from '@/integration/WorkspaceFixtures';
 import { ChatWorkbench } from '@/integration/views';
 import { CommandPalette } from '@/components/CommandPalette';
 import { MarkdownBody } from '@agistack/ui-primitives';
@@ -32,7 +32,7 @@ describe('Stage 4 Local Developer Workbench', () => {
     });
   });
 
-  it('MarkdownBody renders fenced code copy button, tables, and local image lightbox', () => {
+  it('MarkdownBody renders fenced code copy button, tables, and local image lightbox', async () => {
     const md = [
       '## Release Check',
       '',
@@ -54,8 +54,17 @@ describe('Stage 4 Local Developer Workbench', () => {
     expect(screen.getByText('agistack-core')).toBeInTheDocument();
 
     const copyBtn = screen.getByRole('button', { name: /Copy/i });
-    fireEvent.click(copyBtn);
-    expect(screen.getByRole('button', { name: /Copied/i })).toBeInTheDocument();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator,'clipboard');
+    try {
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+      fireEvent.click(copyBtn);
+      expect(await screen.findByRole('button', { name: /Copied/i })).toBeInTheDocument();
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('fn main()'));
+    } finally {
+      if (previous) Object.defineProperty(navigator,'clipboard',previous);
+      else Reflect.deleteProperty(navigator,'clipboard');
+    }
 
     // Open local image preview lightbox
     const thumbBtn = screen.getByRole('button', { name: /att-local-42/i });

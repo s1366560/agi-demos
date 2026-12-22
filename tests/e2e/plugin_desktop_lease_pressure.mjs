@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
+import { botSurfaces } from './lib/plugin_frames.mjs';
 import test from 'node:test';
 import {assertBinaryExists, REPO_ROOT} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
@@ -31,8 +32,8 @@ async function launch(kit) {
 async function openPanel(app) {
   const page = await app.firstWindow();
   page.setDefaultTimeout(30000);
-  const open = page.getByTestId('open-bot-workspace');
-  const panel = page.locator('.bot-app');
+  const open = botSurfaces(page).header;
+  const panel = botSurfaces(page).app;
   await open.waitFor();
   if (!await panel.isVisible()) await open.click();
   await panel.getByText('Lease test', {exact: true}).first().waitFor();
@@ -88,7 +89,7 @@ test('Electron recovers a full renderer lease quota without evicting live panels
       assert.equal(after.length, limit);
       assert.deepEqual(new Set(after), new Set([...before, ...acquired]));
       assert.ok(previous.every(id => !after.includes(id)));
-      assert.equal(await page.locator('.bot-app').isVisible(), true);
+      assert.equal(await botSurfaces(page).app.isVisible(), true);
       t.diagnostic('Round '+round+' live='+before.length+' acquired='+acquired.length+' total='+after.length);
       previous = after;
       await app.close();

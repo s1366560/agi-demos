@@ -1,8 +1,9 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, it, expect, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 import { AttachmentUrlProvider, MarkdownBody } from '@agistack/ui-primitives';
-import { UserAttachments } from './timeline/MessagePrimitives';
+import { MessageIconActions, UserAttachments } from './timeline/MessagePrimitives';
+import { ToolCopyButton } from './timeline/ToolBlockBodies';
 import { protectedAttachments } from './media';
 import { StagedImage } from './composer/ComposerDock';
 
@@ -32,4 +33,31 @@ it('fetches only visible local images under the SDK and revokes object URLs on u
   unmount();
   expect(revokeObjectURL).toHaveBeenCalledTimes(3);
   expect(fetchBlob.mock.calls.every(([,signal])=>signal?.aborted)).toBe(true);
+});
+
+it('delegates local image downloads and clipboard actions without granting browser APIs',async()=>{
+  const {sdk}=createTestUiSdk('agistack.agent-runtime');
+  const media={download:vi.fn().mockResolvedValue(undefined),copyText:vi.fn().mockResolvedValue(undefined)};
+  vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:local',revokeObjectURL:vi.fn()}));
+  const fetchBlob=vi.fn(async()=>new Blob(['image'],{type:'image/png'}));
+  const source=protectedAttachments({...sdk,routes:{...sdk.routes,fetchBlob}},'unavailable',media);
+  const {container}=render(<AttachmentUrlProvider value={source}>
+    <MarkdownBody text={'[image:att-preview]\n```js\nhello\n```'} />
+    <UserAttachments imageIds={['att-one']}/>
+    <MessageIconActions variant="user" alwaysVisible copyText="prompt"/>
+    <ToolCopyButton text="result"/>
+  </AttachmentUrlProvider>);
+  for (const id of ['att-preview','att-one']) {
+    const img=screen.getByAltText(id);
+    await waitFor(()=>expect(img.getAttribute('src')).toBe('blob:local'));
+    fireEvent.click(img);
+    fireEvent.click(screen.getByRole('button',{name:'Download'}));
+    expect(media.download).toHaveBeenCalledWith('/attachments/'+id,id);
+    fireEvent.click(screen.getByRole('button',{name:'Close'}));
+  }
+  fireEvent.click(container.querySelector('.md-code-actions button:last-child')!);
+  fireEvent.click(container.querySelector('.msg-action-btn')!);
+  fireEvent.click(container.querySelector('.tool-mini-btn')!);
+  await waitFor(()=>expect(media.copyText.mock.calls.map(([text])=>text)).toEqual(['hello','prompt','result']));
+  expect(fetchBlob).toHaveBeenCalledTimes(2);
 });

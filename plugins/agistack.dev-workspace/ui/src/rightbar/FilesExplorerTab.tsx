@@ -64,7 +64,7 @@ export function FilesExplorerTab({
   const [actionError, setActionError] = useState('');
   const [directoryFailed, setDirectoryFailed] = useState(false);
 
-  const { files: workspaceClient, openPathInApp } = useWorkspacePorts();
+  const { files: workspaceClient, openPathInApp, copyPath } = useWorkspacePorts();
   const { routes } = workspaceClient;
   const pane = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
@@ -405,7 +405,7 @@ export function FilesExplorerTab({
       const path = isMultiFolder && resolvedFolderRoot
         ? `${resolvedFolderRoot}/${selectedPath}`
         : selectedPath;
-      await navigator.clipboard.writeText(path);
+      await (copyPath ? copyPath(path) : navigator.clipboard.writeText(path));
       setActionError('');
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);

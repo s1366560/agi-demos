@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.skills-rules"
 name = "Skills & Project Rules"
-version = "0.3.6"
+version = "0.3.7"
 description = "Browse workspace skills and load project guidance from SKILL.md, AGENTS.md and .agistack/rules."
 category = "knowledge"
 keywords = ["skills", "rules", "agents-md", "knowledge"]
@@ -65,7 +65,7 @@ required = [
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.skills-rules:manage"
@@ -217,6 +217,7 @@ secret_fields = []
 search_keywords = "skills rules agents-md SKILL.md 技能 规则"
 
 [ui]
+isolation = "sandbox"
 views = []
 commands = []
 external_imports = []
@@ -242,3 +243,7 @@ entry = "ui/client.mjs"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

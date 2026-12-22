@@ -34,6 +34,7 @@ export interface WorkspacePorts {
   } | null;
   readonly pickWorkspace?: () => Promise<string | null>;
   readonly pickWorkspaceFolders?: () => Promise<string[]>;
+  readonly copyPath?: (path: string) => Promise<void>;
   readonly openPathInApp?: (path: string, application?: string) => Promise<boolean>;
   readonly openFolder: (session: string, path: string, title: string) => void;
 }

@@ -11,6 +11,7 @@ pub mod contracts_plugins;
 pub mod contracts_profile;
 pub mod dynamic_router;
 pub mod network_policy;
+pub mod notification_preferences;
 mod plugin_events;
 mod recovery;
 pub mod routes;
@@ -68,6 +69,7 @@ mod tests {
         }
     }
 
+    mod notification_preferences;
     mod plugin_stream;
 
     struct SamplePlugin;

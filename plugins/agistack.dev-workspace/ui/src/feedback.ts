@@ -83,7 +83,7 @@ export function useWorkspaceNotice(
     raised.current = true;
     sdk.ui.publishNotice({
       id, title, inline, sessionId:sessionId ?? undefined, viewId, suppressWhenVisible:!!viewId,
-      action: actionable ? {label, run: () => { if (current) return callback.current?.(); }} : undefined,
+      action: actionable ? { id: 'open_record', label, run: () => { if (current) return callback.current?.(); }} : undefined,
     });
     return () => { current = false; };
   }, [sdk,id,title,inline,sessionId,viewId,actionable,label]);

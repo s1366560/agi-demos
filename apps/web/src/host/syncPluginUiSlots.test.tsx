@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clientPluginRegistry, createPluginUiSdk } from '@/host/PluginUiSdk';
 import { clearPluginUiSlots, syncPluginUiSlots } from '@/host/syncPluginUiSlots';
 import { releaseLayout } from '@/host/rightbar/panelLeases';
+import { bindLayout } from '@/host/rightbar/layoutBinding';
 import { setHostAuthToken } from '@/services/httpBase';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
@@ -79,7 +80,7 @@ const item = {
 };
 function graph() {
   return Promise.resolve(Response.json({ plugins: [{
-    plugin_id: owner, rev, external_imports: [], config: { prefix: 'hello' },
+    plugin_id: owner, rev, sandbox:true, external_imports: [], config: { prefix: 'hello' },
     entries: [url + 'node.mjs'],
   }] }));
 }
@@ -88,6 +89,18 @@ const styles = () => document.head.querySelectorAll('link[data-plugin="ext.chat"
 
 describe('client_module slots', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it.each(['workspace.rightbar','workspace.bottom'])('does not assign a layout controller just by slot name (%s)', slot => {
+    const layout = {...item, slot, scope:'root' as const, match_key:null};
+    const registry = new SlotRegistry();
+    registry.defineSlot(slot,'single');
+    const makeSdk = vi.fn(create);
+    syncPluginUiSlots(registry,[layout],undefined,makeSdk,vi.fn());
+    render(<SlotRegistryProvider registry={registry}>
+      <SlotHost name={slot} props={{mount:vi.fn(), present:vi.fn()}} />
+    </SlotRegistryProvider>);
+    expect(makeSdk).not.toHaveBeenCalled();
+  });
 
   it.each(['orchestration.workflows', 'workspace.resources'])('uses the provider page lease for %s', async slot => {
     const registry = new SlotRegistry();
@@ -98,7 +111,7 @@ describe('client_module slots', () => {
     const page = {
       plugin_id: owner, lease_id: leaseId, generation: 'original', entry,
       assembly: { slots: [{ ...resource, module_url: entry }] },
-      graph: { plugins: [{ plugin_id: owner, rev, entries: [entry], external_imports: [] }] },
+      graph: { plugins: [{ plugin_id: owner, rev, sandbox:true, entries: [entry], external_imports: [] }] },
     } as unknown as UiLeaseDto;
     const load = vi.fn(async (path: string) => ({ ChatNode: () => <span>{path}</span> }));
     const fetch = vi.fn(graph);
@@ -140,7 +153,7 @@ describe('client_module slots', () => {
       if (body.expected_lease_id) return new Response('',{status});
       return Response.json({lease_id:lease,plugin_id:owner,generation:'original',scope:body.scope,entry,
         assembly:{active_plugins:[owner],slots:[{...layout,module_url:entry}]},
-        graph:{plugins:[{plugin_id:owner,rev,entries:[entry],external_imports:[]}]}});
+        graph:{plugins:[{plugin_id:owner,rev,entries:[entry],sandbox:true, external_imports:[]}]}});
     });
     vi.stubGlobal('fetch',fetch);
     vi.stubGlobal('crypto',{subtle:{digest: async () => new Uint8Array(32).buffer}});
@@ -148,7 +161,7 @@ describe('client_module slots', () => {
     const switchLayout = vi.fn(() => releaseLayout(owner+':'+layout.id));
     syncPluginUiSlots(registry,[layout],undefined,create,load,undefined,[owner]);
     const tree = <SlotRegistryProvider registry={registry}>
-      <SlotHost name={layout.slot} props={{usePublishedLayout:switchLayout}} />
+      <SlotHost name={layout.slot} props={bindLayout(layout,{usePublishedLayout:switchLayout})} />
     </SlotRegistryProvider>;
     try {
       const mounted = render(tree);
@@ -175,7 +188,7 @@ describe('client_module slots', () => {
     }
   });
 
-  it('binds a named component to matching session nodes and releases styles with the last owner', async () => {
+  it('binds a named component to matching session nodes without applying plugin styles in the shell', async () => {
     const registry = new SlotRegistry();
     registry.defineSlot(item.slot, 'keyed');
     const fetch = vi.fn(graph);
@@ -202,9 +215,9 @@ describe('client_module slots', () => {
     expect(await screen.findByText('ext.chat hello two s1')).toBeVisible();
     expect(load).toHaveBeenCalledWith(url + 'node.mjs');
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(styles()).toHaveLength(1);
+    expect(styles()).toHaveLength(0);
     view.rerender(tree('s1'));
-    expect(styles()).toHaveLength(1);
+    expect(styles()).toHaveLength(0);
     act(() => syncPluginUiSlots(registry, []));
     expect(styles()).toHaveLength(0);
     expect(screen.queryByText(/ext.chat hello/)).toBeNull();
@@ -295,7 +308,7 @@ it('opens the Bot view from its signed header while the page lease is pending', 
   vi.stubGlobal('fetch', vi.fn(async (input: string) => input.endsWith('/status')
     ? Response.json({ unread: 1, pending_approvals: 0 })
     : Response.json({ plugins: [{
-      plugin_id: id, rev, config: {}, external_imports: [],
+      plugin_id: id, rev, config: {}, sandbox:true, external_imports: [],
       entries: ['/api/v1/plugins/' + id + '/modules/' + rev + '/' + entry],
     }] })));
   try {

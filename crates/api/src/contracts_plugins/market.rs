@@ -146,6 +146,9 @@ pub struct AddTrustedPublisherRequest {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginUpdateRequestDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_notifications: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present_review",
@@ -493,6 +496,9 @@ impl From<agistack_plugins::MarketPackSummary> for MarketPackSummaryDto {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct InstallPlanStepDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permissions_optional: Option<Vec<String>>,
     pub plugin_id: String,
     pub name: String,
     pub version: String,
@@ -513,6 +519,7 @@ impl From<agistack_plugins::InstallPlanStep> for InstallPlanStepDto {
             already_installed: s.already_installed,
             required_by: s.required_by,
             permissions: s.permissions,
+            permissions_optional: Some(s.permissions_optional),
             official: s.official,
         }
     }
@@ -558,6 +565,9 @@ pub struct PluginInstallPlanRequest {
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
 pub struct PluginBatchInstallRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notification_grants: Option<Vec<String>>,
     pub plan_sha256: String,
     pub specs: Vec<String>,
     #[serde(default)]

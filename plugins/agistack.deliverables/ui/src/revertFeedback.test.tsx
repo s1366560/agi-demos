@@ -34,6 +34,7 @@ it('keeps an uncertain revert in its panel until a new review and never resubmit
   expect(await screen.findByRole('alert')).toHaveTextContent('Revert unconfirmed');
   expect(revert).toBeDisabled();
   expect(issue().inline).toBe(true);
+  expect(issue().viewId).toBeUndefined();
   page.rerender(tab(false));
   expect(issue().inline).toBe(false);
   expect(JSON.stringify(issue())).not.toMatch(/private/);

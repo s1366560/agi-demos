@@ -57,7 +57,7 @@ async function transact(key: string, change?: Update): Promise<LocalRecovery> {
 export function recoveryStore(owner: string, plugin: string, session: string, scoped = true) {
   const key = JSON.stringify([owner, plugin, session]);
   const report = storageReporter(owner, plugin, session, scoped);
-  async function apply(change?: Update) {
+  async function apply(change?: Update | { rejectedDraft: true }) {
     const receipt = !!change && 'put' in change;
     const failed = () => {
       if (owner && session && change && 'draft' in change) drafts.set(key, change.draft);
@@ -66,6 +66,9 @@ export function recoveryStore(owner: string, plugin: string, session: string, sc
     };
     if (!owner || !session) return failed();
     const task = (pending.get(key) ?? Promise.resolve()).then(async () => {
+      // Preserve write ordering without retaining an over-limit draft in
+      // either the IPC queue or the volatile fallback.
+      if (change && 'rejectedDraft' in change) return failed();
       try {
         // Never manufacture or queue a submission receipt in volatile storage.
         // Retry the real store on every interaction, including after an IPC failure.
@@ -88,6 +91,7 @@ export function recoveryStore(owner: string, plugin: string, session: string, sc
   return {
     load: async () => (await apply()).data,
     saveDraft: async (draft: string) => { await apply({draft}); },
+    rejectDraft: async () => { await apply({rejectedDraft:true}); },
     remember: async (put: LocalOperation, clearMatchingDraft = false) =>
       (await apply({put,clearMatchingDraft})).saved,
     onForget: (callback: (id: string) => void) => {

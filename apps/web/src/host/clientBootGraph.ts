@@ -1,25 +1,15 @@
+/// <reference types="vite/client" />
+import { frameResources } from './frame/resources';
 import { sharedModules } from '@agistack/plugin-bundler/shared';
 import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import type { ClientBootGraphDto } from '@/generated/ClientBootGraphDto';
 import { API_BASE, onHostAuthTokenChange, requestJson } from '@/services/httpBase';
 
 type BootPlugin = ClientBootGraphDto['plugins'][number];
+export class IncompatibleUi extends Error {
+  constructor() { super('Plugin UI update required'); }
+}
 export type ModuleLoader = (url: string) => Promise<object>;
-// Browsers cache a rejected import for the lifetime of a document. Only a
-// host-generated retry suffix is allowed, after graph and revision validation.
-// Retain the successful URL so all views and providers share one ESM namespace.
-const attempts = new Map<string, number>();
-export const nativeImport: ModuleLoader = async url => {
-  const attempt = attempts.get(url) ?? 0;
-  const entry = attempt === 0 ? url : url + (url.includes('?') ? '&' : '?') + 'retry=' + attempt;
-  try {
-    return await import(/* @vite-ignore */ entry);
-  } catch (error) {
-    attempts.set(url, Math.max(attempts.get(url) ?? 0, attempt + 1));
-    throw error;
-  }
-};
-
 const ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const SHA = /^[0-9a-f]{64}$/;
 const JS = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.[mM]?[jJ][sS]$/;
@@ -150,7 +140,7 @@ function issueTicket() {
   return pendingGraph;
 }
 
-export async function loadClientEntry(id: string, url: string, load = nativeImport, signal?: AbortSignal, lease?: UiLeaseDto) {
+export async function authorizedEntry(id: string, url: string, signal?: AbortSignal, lease?: UiLeaseDto) {
   if ((lease && lease.plugin_id !== id) || !parseEntry(url, id, lease?.lease_id)) throw Error('Blocked untrusted plugin module URL');
   const account = identity;
   const check = () => {
@@ -160,16 +150,36 @@ export async function loadClientEntry(id: string, url: string, load = nativeImpo
   const graph = lease?.graph ?? await issueTicket();
   check();
   const plan = resolveClientEntry(graph, id, url, lease?.lease_id);
+  // Check the entire graph before touching the document or evaluating the
+  // first dependency. A pinned lease may refer to a pre-upgrade package.
+  if (plan.ordered.some(entry => entry.sandbox !== true)) throw new IncompatibleUi();
+  return {plan,check};
+}
+
+export async function loadClientEntry(id: string, url: string, load?: ModuleLoader, signal?: AbortSignal,
+  lease?: UiLeaseDto, runtime: 'frame' | 'provider' = 'frame') {
+  const {plan,check} = await authorizedEntry(id,url,signal,lease);
+  check();
+  // A provider binding authorizes only its own entry, never another package.
+  if (runtime === 'provider' && plan.ordered.length !== 1) throw new IncompatibleUi();
+  const base = { config: plan.plugin.config, moduleUrl: plan.url,
+    ...(plan.plugin.version && { version: plan.plugin.version }) };
+  if (!load || import.meta.env.MODE !== 'test') {
+    const resources = await frameResources(plan.url,signal ?? new AbortController().signal,plan.scopes);
+    check();
+    return { ...base, resources, exports: undefined };
+  }
+  // Only test fixtures may supply an evaluator. Production never imports plugin bytes.
+  const evaluate = load;
   installDependencies(plan.scopes);
   if (plan.ordered.length > 1) {
     for (const combo of comboUrls(plan.ordered.slice(0, -1), lease?.lease_id)) {
       check();
-      await load(combo);
+      await evaluate(combo);
     }
   }
   check();
-  const exports = await load(plan.url);
+  const exports = await evaluate(plan.url);
   check();
-  return { exports, config: plan.plugin.config, moduleUrl: plan.url,
-    ...(plan.plugin.version && { version: plan.plugin.version }) };
+  return { ...base, exports };
 }

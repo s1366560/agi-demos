@@ -569,6 +569,18 @@ impl HostKernel {
         principal
     }
 
+    /// Signal a projection-only change without announcing a fictitious remount.
+    /// Lifecycle delivery preserves the host scope even inside a management turn.
+    pub async fn notify_ui_changed(&self) {
+        let event = EventEnvelope::new(
+            "host.ui.changed",
+            "host",
+            &self.lifecycle_principal(),
+            json!({}),
+        );
+        self.events.publish_lifecycle(&self.scope, event).await;
+    }
+
     /// Unload a plugin honoring pure dependency-graph integrity (zero privileged plugins).
     pub async fn unload_plugin(
         &self,

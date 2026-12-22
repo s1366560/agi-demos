@@ -11,7 +11,9 @@ import { build } from 'vite';
 import { pluginPreset } from '@agistack/plugin-bundler';
 import { exerciseSettings } from './settings-client.mjs';
 import { exerciseWorkspace } from './workspace-client.mjs';
-import { DEFAULT_TIMEOUT_MS, createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
+import { assertGuestBoundary, guestSelector } from '../../../tests/e2e/lib/plugin_frames.mjs';
+import { exercisePendingView, seedPendingView } from '../../../tests/e2e/lib/pending_frame.mjs';
+import { DEFAULT_TIMEOUT_MS, waitUntil, createEphemeralDirs, randomSecret, REPO_ROOT } from '../../../tests/e2e/lib/env.mjs';
 import { signedPackages } from '../../../tests/e2e/lib/signed_packages.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from '../../../tests/e2e/lib/scenario_helpers.mjs';
 
@@ -64,10 +66,22 @@ async function buildFixture(root) {
     settings: { placement: 'plugin', category: 'fixture', defaults: {caption:'original'},
       schema: {type:'object',properties:{caption:{type:'string',title:'Caption'}}} },
     permissions: { required: ['ui:client_module', 'ui:slot:header.actions'] },
-    ui: { slots: [{ id: 'badge', title: 'Test', slot: 'header.actions', renderer: 'client_module',
+    ui: { isolation: 'sandbox', slots: [{ id: 'badge', title: 'Test', slot: 'header.actions', renderer: 'client_module',
       entry: 'ui/client.mjs', export_name: 'Badge', scope: 'root' }] },
   }));
   return pkg;
+}
+
+async function checkBadge(page) {
+  const frame = page.locator(guestSelector(id,'header.actions')).first();
+  const badge = frame.contentFrame().locator('#browser-fixture');
+  await badge.waitFor({state:'attached',timeout:15000});
+  assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
+  await assertGuestBoundary(badge);
+  await waitUntil(async () => await badge.evaluate(el=>getComputedStyle(el).letterSpacing)==='3.125px',
+    {label:'isolated fixture styles'});
+  assert.equal(await page.locator('#browser-fixture').count(),0);
+  return frame;
 }
 
 async function inspectDevelopmentPackage(page, pkg, profile) {
@@ -135,6 +149,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
     adminPassword: randomSecret(), hostOpts: { env: localModelEnv(), extraArgs: ['--web-dist', webDist] },
   });
   await kit.install(host, packages, adminAuth);
+  await seedPendingView(kit,host,adminAuth);
   const task = await installLocalPluginAndWait(host, kit.pack(id, pkg, { prebuilt: true }), {
     auth: adminAuth, acceptRisk: false,
   });
@@ -166,10 +181,8 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
   await page.locator('input[name=email]').fill(adminEmail);
   await page.locator('input[name=password]').fill(adminPassword);
   await page.getByTestId('host-login-submit').click();
-  const badge = page.locator('[data-plugin="browser.demo"] #browser-fixture').first();
-  await badge.waitFor({ state: 'attached', timeout: 12000 });
-  assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
+  const frame = await checkBadge(page);
+  await exercisePendingView(page);
   const outsideSpacing = await page.evaluate(() => {
     const outside = document.createElement('span');
     outside.className = 'plugin-style-test';
@@ -187,7 +200,7 @@ test('Cloud JWT login loads a real code-split slot with shared React, scoped CSS
     auth: adminAuth, json: { enabled: false, cascade: false },
   });
   assert.equal(result.enabled, false);
-  await badge.waitFor({ state: 'detached', timeout: 8000 });
+  await frame.waitFor({ state: 'detached', timeout: 8000 });
   assert.equal(await page.locator('head link[data-plugin="browser.demo"]').count(), 0);
   const status = await page.evaluate(async url => (await fetch(url, { cache: 'no-store' })).status, entry);
   assert.equal(status, 404);
@@ -213,6 +226,7 @@ test('Electron edits workspace folders atomically, restores session checkouts an
   });
   try {
     await kit.install(seed, ['dev-workspace', ...packages]);
+    await seedPendingView(kit,seed);
     const current = await seed.json('GET', workspace);
     const snapshot = await seed.json('POST', workspace + '/folders', {
       json: { path: secondary, revision: current.revision },
@@ -242,10 +256,11 @@ test('Electron edits workspace folders atomically, restores session checkouts an
   });
   try {
     const page = await app.firstWindow();
-    const badge = page.locator('[data-plugin="browser.demo"] #browser-fixture').first();
-    await badge.waitFor({state: 'attached', timeout: 15000});
-    assert.equal(await badge.textContent(), 'browser.demo:relative-import:true');
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('#browser-fixture')).letterSpacing === '3.125px');
+    await checkBadge(page);
+    assert.equal(await page.evaluate(() => Notification.permission), 'denied',
+      'renderer notifications cannot bypass the host bell');
+    assert.equal(await page.evaluate(() => Notification.requestPermission()), 'denied');
+    await exercisePendingView(page);
     assert.ok(await page.evaluate(() => Boolean(window.agistackDesktop) && typeof window.require === 'undefined'));
     await exerciseWorkspace(page, app, dirs.workspaceDir);
     await exerciseSettings(page, app);

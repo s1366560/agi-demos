@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n/localeRuntime';
 import { catalog, qualified, type NavigationBinding } from './assembly';
 import { closePanel, leasedPanel, releaseLayout } from './panelLeases';
 import { usePanelState } from './usePanelState';
+import { bindLayout } from './layoutBinding';
 
 const closed: RightbarPresentation = { expanded: false, fullscreen: false, width: 460, bottomHeight: 0 };
 
@@ -88,7 +89,8 @@ export function useRightbar(assembly: UiAssemblyDto, visible: string[], profile:
     toggleBottom: available && bottom && entries.some(e => e.locations.includes('bottom')) ? toggleBottom : undefined,
     state: available && view.key === key ? view.state : closed,
     controller: root && persisted !== null &&
-      <SlotHost key={key} name={root.slot} only={target(root, generations, assembly.parallel_plugins)} props={props} />,
-    bottom: bottom && <SlotHost key={key} name={bottom.slot} only={target(bottom, generations, assembly.parallel_plugins)} props={{ mount: setBottom }} />,
+      <SlotHost key={key} name={root.slot} only={target(root, generations, assembly.parallel_plugins)} props={bindLayout(root,props)} />,
+    bottom: bottom && <SlotHost key={key} name={bottom.slot} only={target(bottom, generations, assembly.parallel_plugins)}
+      props={bindLayout(bottom,{ mount:setBottom })} />,
   };
 }

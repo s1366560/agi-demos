@@ -6,6 +6,23 @@
   "type": "object",
   "required": ["schema_version", "id", "name", "version", "runtime"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "required": ["ui"], "properties": { "ui": { "required": ["notifications"] } } },
+      "then": {
+        "required": ["permissions"],
+        "properties": {
+          "ui": { "required": ["isolation"] },
+          "permissions": { "required": ["optional"], "properties": {
+            "optional": { "contains": { "const": "ui:notify" }, "minContains": 1, "maxContains": 1 }
+          } }
+        }
+      },
+      "else": { "properties": { "permissions": { "properties": {
+        "optional": { "not": { "contains": { "const": "ui:notify" } } }
+      } } } }
+    }
+  ],
   "dependentRequired": { "artifact_hashes": ["sdk_api_version"], "sdk_api_version": ["artifact_hashes"] },
   "if": { "properties": { "schema_version": { "const": "2.0" } } },
   "then": {
@@ -13,7 +30,7 @@
       "sdk_api_version": false,
       "artifact_hashes": false,
       "multi_instance": { "const": false },
-      "ui": { "properties": { "slots": { "items": { "properties": { "tab": false } } } } },
+      "ui": { "properties": { "isolation": false, "notifications": false, "slots": { "items": { "properties": { "tab": false } } } } },
       "runtime": {
         "properties": {
           "kind": { "not": { "const": "wasm_module" } },
@@ -216,6 +233,7 @@
           "type": "array",
           "items": { "type": "string" },
           "default": [],
+          "not": { "contains": { "const": "ui:notify" } },
           "description": "Host capability permissions required by this plugin (Fail-Closed enforced on every ScopedHostApi call)."
         },
         "optional": {
@@ -398,6 +416,31 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "isolation": { "const": "sandbox", "description": "UI runs in host-bounded documents." },
+        "notifications": {
+          "type": "object", "additionalProperties": false, "required": ["types"],
+          "properties": {
+            "types": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": { "enum": ["notice", "action_required"] }
+            },
+            "actions": { "type": "array", "uniqueItems": true, "items": { "const": "open_record" } },
+            "reasons": {
+              "type": "array", "uniqueItems": true, "maxItems": 32,
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+            },
+            "pending_source": {
+              "description": "One concrete relative path matching a declared authenticated unary GET route with this plugin's read permission.",
+              "type": "string", "pattern": "^(/[A-Za-z0-9_-]+)+$", "maxLength": 256
+            }
+          },
+          "if": { "properties": { "types": { "contains": { "const": "action_required" } } } },
+          "then": {
+            "required": ["actions", "reasons", "pending_source"],
+            "properties": { "actions": { "minItems": 1 }, "reasons": { "minItems": 1 } }
+          },
+          "else": { "properties": { "pending_source": false } }
+        },
         "external_imports": {
           "type": "array", "default": [], "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 }

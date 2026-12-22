@@ -1,16 +1,16 @@
 use agistack_runtime::PluginUiSpec;
 
-/// A sidebar group only places a view in the host navigation. Keep settings,
-/// bindings and every other signed field identical for existing UI leases.
+/// Sidebar placement, sandbox policy and notification grants are host concerns.
+/// Keep settings, bindings and all entry points identical for existing UI leases.
 pub(super) fn same_ui_contract(before: &PluginUiSpec, after: &PluginUiSpec) -> bool {
-    if before == after {
+    if before.same_entries(after) {
         return true;
     }
     let mut normalized = after.clone();
     for (view, old) in normalized.views.iter_mut().zip(&before.views) {
         view.nav_group.clone_from(&old.nav_group);
     }
-    &normalized == before
+    normalized.same_entries(before)
 }
 
 #[cfg(test)]
@@ -36,6 +36,20 @@ mod tests {
         after.views[0].nav_group = "work".into();
         assert!(same_ui_contract(&before, &after));
         assert!(same_ui_contract(&after, &before));
+    }
+
+    #[test]
+    fn regrouping_and_notification_migration_preserve_the_pinned_contract() {
+        let before = chat();
+        let mut after = before.clone();
+        after.views[0].nav_group = "work".into();
+        after.isolation = Some("sandbox".into());
+        after.notifications = Some(serde_json::from_value(json!({"types":["notice"]})).unwrap());
+        assert!(same_ui_contract(&before, &after));
+        assert!(same_ui_contract(&after, &before));
+        after.views[0].entry = Some("ui/different.mjs".into());
+        assert!(!same_ui_contract(&before, &after));
+        assert!(!same_ui_contract(&after, &before));
     }
 
     #[test]

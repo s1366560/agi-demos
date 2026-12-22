@@ -2,7 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionDynamicPlugins } from '@/host/useSessionDynamicPlugins';
+import { sampleInspection } from '@/components/PluginsPanel.fixtures';
 import { NotificationStore } from './notifications/store';
+import { PanelIssues } from './notifications/panels';
+import { PluginTaskProvider } from './notifications/pluginTasks';
 import { hostApiClient, subscribeHostEvents } from '@/services/hostApiClient';
 import {
   SlotHost,
@@ -11,14 +14,17 @@ import {
   SlotSessionProvider,
 } from '@/slots/SlotRegistry';
 import type { EventStreamFrameDto } from '@/generated/EventStreamFrameDto';
+import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 
 vi.mock('@/services/hostApiClient', () => ({
   hostApiClient: {
     listSessionPlugins: vi.fn().mockResolvedValue({ plugins: [] }),
+    listPluginTasks: vi.fn().mockResolvedValue([]),
     approveSessionPlugin: vi.fn().mockResolvedValue({ status: 'mounted' }),
     denySessionPlugin: vi.fn().mockResolvedValue({ status: 'denied' }),
     reportSessionPluginRenderError: vi.fn().mockResolvedValue({ recorded: true, session_id: 's1' }),
     installPlugin: vi.fn().mockResolvedValue({ task_id: 't1' }),
+    inspectPlugin: vi.fn(),
     togglePlugin: vi.fn().mockResolvedValue({ id: 'agistack.observability', enabled: true }),
   },
   subscribeHostEvents: vi.fn(),
@@ -28,33 +34,41 @@ function Harness({
   registry,
   sessionId,
   notices,
+  tasks,
+  reviewNotifications,
   onNotify,
   onAssemblyChanged,
 }: {
   registry: SlotRegistry;
   sessionId: string | null;
   notices?: NotificationStore;
+  tasks?: ReturnType<PanelIssues['for']>;
+  reviewNotifications?: boolean;
   onNotify: (msg: string) => void;
   onAssemblyChanged: () => Promise<void>;
 }) {
-  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged, false, 'default', notices);
+  useSessionDynamicPlugins(true, sessionId, registry, onNotify, onAssemblyChanged, false, 'default', notices, reviewNotifications);
   return (
     <SlotRegistryProvider registry={registry}>
-      <SlotSessionProvider value={sessionId}>
-        <SlotHost name="conversation.composer" props={{ sessionId }}>
-          <textarea data-testid="composer-base" aria-label="Message" />
-        </SlotHost>
-        <SlotHost name="conversation.chat.turnTail" props={{ sessionId }} />
-      </SlotSessionProvider>
+      <PluginTaskProvider panel={tasks}>
+        <SlotSessionProvider value={sessionId}>
+          <SlotHost name="conversation.composer" props={{ sessionId }}>
+            <textarea data-testid="composer-base" aria-label="Message" />
+          </SlotHost>
+          <SlotHost name="conversation.chat.turnTail" props={{ sessionId }} />
+        </SlotSessionProvider>
+      </PluginTaskProvider>
     </SlotRegistryProvider>
   );
 }
 
-function renderSessions() {
+function renderSessions(notices?: NotificationStore, canReadTasks = true, reviewNotifications = false) {
   const registry = new SlotRegistry();
   registry.defineSlot('conversation.composer', 'chain');
   registry.defineSlot('conversation.chat.turnTail', 'list');
-  const props = { registry, onNotify: vi.fn(), onAssemblyChanged: vi.fn().mockResolvedValue(undefined) };
+  const open = vi.fn();
+  const tasks = notices && canReadTasks ? new PanelIssues(notices, open).for('plugins:tasks') : undefined;
+  const props = { registry, notices, tasks, reviewNotifications, onNotify: vi.fn(), onAssemblyChanged: vi.fn().mockResolvedValue(undefined) };
   let listener: ((frame: EventStreamFrameDto) => void) | undefined;
   vi.mocked(subscribeHostEvents).mockImplementation((_topics, receive) => {
     listener = receive;
@@ -73,7 +87,13 @@ function renderSessions() {
     });
   }
   return {
+    ...props, open,
+    recommend: (title = 'Observability', source: string | null = '/private/package.agipkg') => emit('host.plugin.recommended', {
+      session_id: 's1', recommendation_id: 'rec-1', plugin_id: 'agistack.observability',
+      title, reason: 'Inspect telemetry', action: 'install', source, version: '0.1.0', permissions: ['ui:notify'],
+    }),
     select: (sessionId: string | null) => rerender(<Harness {...props} sessionId={sessionId} />),
+    authorize: (allow: boolean) => rerender(<Harness {...props} sessionId="s1" reviewNotifications={allow} />),
     mount: (sessionId: string, slot = 'conversation.composer') =>
       emit('host.session_plugin.mounted', {
         session_id: sessionId, plugin_id: 'acme.chart', rev: 'v1', title: 'Chart',
@@ -93,9 +113,231 @@ function renderSessions() {
   };
 }
 
+const receipt: PluginTaskDto = {
+  id: 'abc', kind: 'install', plugin_id: 'agistack.observability', spec: '/private/package.agipkg',
+  status: 'done', progress: 100, stage: 'complete', lines: ['private diagnostics'], error: null,
+  needs_restart: false, needs_reload: false, created_at_ms: 1, started_at_ms: 2, finished_at_ms: 3,
+};
+
 describe('useSessionDynamicPlugins (Section 3.6.2 & 3.6.3)', () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  const inspected = { ...sampleInspection, id: 'agistack.observability', permissions_optional: ['ui:notify'],
+    trusted: true, signer_key_id: 'trusted' };
+
+  it('binds an optional recommendation grant to the inspected package only after an explicit choice', async () => {
+    const { recommend } = renderSessions(undefined, true, true);
+    vi.mocked(hostApiClient.inspectPlugin).mockResolvedValueOnce(inspected);
+    recommend();
+    expect(hostApiClient.inspectPlugin).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('notification-grant')).toBeNull();
+    fireEvent.click(screen.getByTestId('recommend-review-notifications'));
+    expect(screen.getByTestId('plugin-recommend-confirm-btn')).toBeDisabled();
+    const toggle = await screen.findByTestId('notification-grant');
+    expect(toggle).not.toBeChecked();
+    expect(hostApiClient.inspectPlugin).toHaveBeenCalledWith({ spec: '/private/package.agipkg' });
+    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(hostApiClient.installPlugin).toHaveBeenCalledWith(expect.objectContaining({
+      spec: '/private/package.agipkg', expected_sha256: inspected.package_sha256, allow_notifications: true,
+    }));
+  });
+
+  it.each([{id:'other'}, {version:'1.0.0'}, {trusted:false}, {package_sha256:'x'}, {permissions_optional:[]}])(
+    'never offers a recommendation grant from an unverifiable inspection %o', async override => {
+      const { recommend } = renderSessions(undefined, true, true);
+      vi.mocked(hostApiClient.inspectPlugin).mockResolvedValueOnce({ ...inspected, ...override });
+      recommend();
+      await act(async () => { fireEvent.click(screen.getByTestId('recommend-review-notifications')); });
+      expect(screen.queryByTestId('notification-grant')).toBeNull();
+      expect(hostApiClient.installPlugin).not.toHaveBeenCalled();
+    });
+
+  it('drops the previous opt-in when the same recommendation is replaced', async () => {
+    const { recommend } = renderSessions(undefined, true, true);
+    vi.mocked(hostApiClient.inspectPlugin).mockResolvedValueOnce(inspected);
+    recommend();
+    fireEvent.click(screen.getByTestId('recommend-review-notifications'));
+    fireEvent.click(await screen.findByTestId('notification-grant'));
+    recommend('Replacement', '/other/package.agipkg');
+    expect(screen.queryByTestId('notification-grant')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(vi.mocked(hostApiClient.installPlugin).mock.calls[0][0]).not.toHaveProperty('allow_notifications');
+  });
+
+  it('invalidates an in-flight inspection when authority is withdrawn, without removing the card', async () => {
+    const { recommend, authorize } = renderSessions(undefined, true, true);
+    let finish!: (value: typeof inspected) => void;
+    vi.mocked(hostApiClient.inspectPlugin).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    recommend();
+    fireEvent.click(screen.getByTestId('recommend-review-notifications'));
+    authorize(false);
+    expect(screen.queryByTestId('recommend-review-notifications')).toBeNull();
+    expect(screen.getByTestId('plugin-recommend-confirm-btn')).toBeEnabled();
+    authorize(true);
+    await act(async () => finish(inspected));
+    expect(screen.queryByTestId('notification-grant')).toBeNull();
+    expect(screen.getByTestId('recommend-review-notifications')).toBeEnabled();
+  });
+
+  it('keeps the inspected digest and omits an untouched grant', async () => {
+    const { recommend } = renderSessions(undefined, true, true);
+    vi.mocked(hostApiClient.inspectPlugin).mockResolvedValueOnce(inspected);
+    recommend();
+    fireEvent.click(screen.getByTestId('recommend-review-notifications'));
+    expect(await screen.findByTestId('notification-grant')).not.toBeChecked();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    const request = vi.mocked(hostApiClient.installPlugin).mock.calls[0][0];
+    expect(request.expected_sha256).toBe(inspected.package_sha256);
+    expect(request).not.toHaveProperty('allow_notifications');
+  });
+
+  it.each([true, false])('routes recommendation enablement through the host (restart %s)', async needs_restart => {
+    const notices = new NotificationStore();
+    const { showCards, open, onNotify } = renderSessions(notices);
+    vi.mocked(hostApiClient.togglePlugin).mockResolvedValueOnce({
+      plugin_id: 'agistack.observability', enabled: true, state: 'active',
+      needs_restart, needs_reload: false, affected_plugins: ['agistack.observability'],
+    });
+    showCards();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    if (needs_restart) {
+      expect(notices.read().current).toMatchObject([{ title: expect.stringMatching(/restart/i) }]);
+      notices.read().current[0].action?.run();
+      expect(open).toHaveBeenCalledExactlyOnceWith('plugins:tasks');
+    } else {
+      expect(notices.read().current).toHaveLength(0);
+      expect(notices.read().recent[0]?.title).toMatch(/enabled/i);
+    }
+    expect(onNotify).not.toHaveBeenCalled();
+    expect(hostApiClient.togglePlugin).toHaveBeenCalledOnce();
+  });
+
+  it('tracks an install once across composer remounts and keeps a replacement recommendation', async () => {
+    const notices = new NotificationStore();
+    const { select, recommend, onNotify, open } = renderSessions(notices);
+    let finish!: (task: PluginTaskDto) => void;
+    vi.mocked(hostApiClient.installPlugin).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    recommend();
+    const confirm = () => screen.getByTestId('plugin-recommend-confirm-btn');
+    fireEvent.click(confirm());
+    expect(confirm()).toBeDisabled();
+    select('s2');
+    select('s1');
+    expect(confirm()).toBeDisabled();
+    fireEvent.click(confirm());
+    expect(hostApiClient.installPlugin).toHaveBeenCalledTimes(1);
+    recommend('New recommendation');
+    await act(async () => finish({ ...receipt, needs_restart: true }));
+    expect(screen.getByText('New recommendation')).toBeVisible();
+    expect(confirm()).toBeEnabled();
+    expect(notices.read().current).toMatchObject([{ title: expect.stringMatching(/restart/i) }]);
+    notices.read().current[0].action?.run();
+    expect(open).toHaveBeenCalledExactlyOnceWith('plugins:tasks');
+    expect(JSON.stringify(notices.read())).not.toContain('private');
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it('routes unconfirmed submissions to tasks without retrying the installation or showing a toast', async () => {
+    const notices = new NotificationStore();
+    const { recommend, open, onNotify, onAssemblyChanged } = renderSessions(notices);
+    vi.mocked(hostApiClient.installPlugin).mockRejectedValueOnce(new Error('private source'));
+    recommend();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(notices.read().current).toMatchObject([{ id: 'submission' }]);
+    expect(screen.queryByTestId('plugin-recommend-confirm-btn')).toBeNull();
+    notices.read().current[0].action?.run();
+    expect(open).toHaveBeenCalledExactlyOnceWith('plugins:tasks');
+    expect(hostApiClient.installPlugin).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notices.read())).not.toContain('private');
+    expect(onNotify).not.toHaveBeenCalled();
+    expect(onAssemblyChanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing or blank install sources without falling back to enable', () => {
+    const { recommend } = renderSessions();
+    for (const source of [null, '', '  ']) {
+      recommend('Invalid installation', source);
+      expect(screen.queryByTestId('plugin-recommend-confirm-btn')).toBeNull();
+    }
+    expect(hostApiClient.installPlugin).not.toHaveBeenCalled();
+    expect(hostApiClient.togglePlugin).not.toHaveBeenCalled();
+  });
+
+  it('follows a pending install to completion after its recommendation closes', async () => {
+    const notices = new NotificationStore();
+    const { recommend, select, onNotify } = renderSessions(notices);
+    vi.mocked(hostApiClient.installPlugin).mockResolvedValueOnce({ ...receipt, status: 'pending' });
+    recommend();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(screen.queryByTestId('plugin-recommendation-card')).toBeNull();
+    expect(notices.read()).toMatchObject({ recent: [], current: [] });
+    select('s2');
+    vi.mocked(hostApiClient.listPluginTasks).mockResolvedValueOnce([receipt]);
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(notices.read().recent).toMatchObject([{ title: expect.stringMatching(/completed/i) }]));
+    expect(hostApiClient.installPlugin).toHaveBeenCalledTimes(1);
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it('keeps a successful install separate from a rejected assembly refresh and only retries the read', async () => {
+    const notices = new NotificationStore();
+    const { recommend, onNotify, onAssemblyChanged } = renderSessions(notices);
+    vi.mocked(hostApiClient.installPlugin).mockResolvedValueOnce(receipt);
+    onAssemblyChanged.mockRejectedValueOnce(new Error('private diagnostics'));
+    recommend();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(screen.queryByTestId('plugin-recommendation-card')).toBeNull();
+    expect(notices.read().recent).toMatchObject([{ title: expect.stringMatching(/completed/i) }]);
+    expect(notices.read().current).toMatchObject([{ title: expect.stringMatching(/refresh/i) }]);
+    await act(async () => { await notices.read().current[0].action?.run(); });
+    expect(notices.read().current).toHaveLength(0);
+    expect(hostApiClient.installPlugin).toHaveBeenCalledTimes(1);
+    expect(onAssemblyChanged).toHaveBeenCalledTimes(2);
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it('accepts a late install receipt without reviving disposed session controls', async () => {
+    const notices = new NotificationStore();
+    const { dispose, recommend, onNotify } = renderSessions(notices);
+    let finish!: (task: PluginTaskDto) => void;
+    vi.mocked(hostApiClient.installPlugin).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    recommend();
+    fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn'));
+    dispose('s1');
+    await act(async () => finish({ ...receipt, status: 'failed' }));
+    expect(notices.read().current).toMatchObject([{ title: expect.stringMatching(/failed/i) }]);
+    expect(screen.queryByTestId('plugin-recommendation-card')).toBeNull();
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it('can install from a standalone composer without a task provider', async () => {
+    const { recommend, onNotify, onAssemblyChanged } = renderSessions();
+    vi.mocked(hostApiClient.installPlugin).mockResolvedValueOnce(receipt);
+    recommend();
+    expect(screen.queryByTestId('recommend-review-notifications')).toBeNull();
+    expect(screen.queryByTestId('notification-grant')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(vi.mocked(hostApiClient.installPlugin).mock.calls[0][0]).not.toHaveProperty('allow_notifications');
+    expect(onAssemblyChanged).toHaveBeenCalledOnce();
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unconfirmed install in the bell without exposing tasks to a restricted account', async () => {
+    const notices = new NotificationStore();
+    const { recommend, onNotify, open } = renderSessions(notices, false);
+    vi.mocked(hostApiClient.installPlugin).mockRejectedValueOnce(new Error('private diagnostics'));
+    recommend();
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-recommend-confirm-btn')); });
+    expect(notices.read().current).toMatchObject([{ title: expect.stringMatching(/Change unconfirmed/i) }]);
+    expect(JSON.stringify(notices.read())).not.toContain('private');
+    notices.read().current[0].action?.run();
+    expect(notices.read().current).toHaveLength(0);
+    expect(hostApiClient.listPluginTasks).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(onNotify).not.toHaveBeenCalled();
   });
 
   it('keeps background restore failures out of toasts and retires the retry after a session change', async () => {

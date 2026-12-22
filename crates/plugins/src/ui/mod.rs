@@ -72,6 +72,13 @@ pub struct UiAssemblySettingsSection {
 /// Authoritative UI assembly payload aggregated by the Host from all active plugins.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UiAssemblySnapshot {
+    #[serde(default)]
+    pub sandbox_plugins: Vec<String>,
+    #[serde(default)]
+    pub notification_policies: std::collections::BTreeMap<
+        String,
+        (bool, agistack_runtime::manifest::PluginNotificationSpec),
+    >,
     pub active_plugins: Vec<String>,
     pub views: Vec<UiAssemblyView>,
     pub slots: Vec<UiAssemblySlot>,

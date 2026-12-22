@@ -1,8 +1,6 @@
+import { SlotHost } from '@/slots/SlotRegistry';
 import { lazy } from 'react';
 import type { ClientPluginViewComponent, ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
-import { SlotHost } from '@/slots/SlotRegistry';
-import { PackageRecovery } from './RecoveryProvider';
-import { usePackageBindings } from './composition';
 
 const McpView = lazy(() => import('./McpView').then(m => ({ default: m.McpView })));
 
@@ -17,13 +15,6 @@ const WORKSPACE_BODY_VIEWS = new Set([
 export function ClientView({ Component, id, version, ...props }: ClientPluginViewProps & {
   Component: ClientPluginViewComponent; id: string; config?: unknown; version?: string;
 }) {
-  const { bot } = usePackageBindings();
-  if (id === 'agistack.bot:workspace') {
-    const recovery = bot?.RecoveryProvider;
-    return <PackageRecovery sdk={props.sdk} Provider={recovery} scoped={false}>
-      <Component {...props} {...{ pickWorkspace: window.agistackDesktop?.pickWorkspace }} />
-    </PackageRecovery>;
-  }
   if (id === 'agistack.mcp:mcp') {
     return <div className="workspace-body"><McpView sdk={props.sdk}
       Panel={Component as typeof import('@agistack/mcp-ui').McpSettingsPanel} /></div>;

@@ -126,7 +126,7 @@ export function WorkflowProvider({ sdk, hostRuntime, children }: ClientPluginPro
         ? zh ? '工作流面板不可用，请在当前会话中检查执行记录。' : 'The workflow panel is unavailable. Check the execution record in this session.'
         : zh ? `${count} 次运行失败或中断，请检查执行记录。` :
           `${count} failed or interrupted ${count === 1 ? 'run' : 'runs'}. Check the execution record.`,
-      action: available ? {
+      action: available ? { id: 'open_record',
         label: zh ? '查看运行记录' : 'View run',
         run: async () => {
           if (!active) return;

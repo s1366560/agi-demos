@@ -11,7 +11,8 @@ import type { WorkspaceFileEntryDto } from '@agistack/dev-workspace-contracts/ge
 export interface SessionSocket {
   connect(): void;
   close(): void;
-  send(command: ClientWireCommand): boolean;
+  /** Resolves only when the owning socket reports a successful write. */
+  send(command: ClientWireCommand): boolean | Promise<boolean>;
 }
 export type WorkspaceDraft = Omit<SessionWorkspaceBindingDto, 'folders'> & {
   folders: Array<SessionWorkspaceFolderDto & Partial<Pick<CreateWorktreeRequest, 'mode' | 'base_ref' | 'dir_name'>>>;
@@ -21,6 +22,10 @@ type ModeProps = { draftMode?: DraftMode; onChangeExecutionMode?: (mode: 'execut
 type Approval = (approved: boolean, feedback?: string) => void | Promise<void>;
 
 export interface AgentPorts {
+  readonly media?: {
+    copyText(text:string): Promise<void>;
+    download(path:string,name:string): Promise<void>;
+  };
   readonly createSocket: (frame: (value: ServerWireFrame) => void, status: (online: boolean) => void) => SessionSocket;
   readonly restoreStage: <T>(stage: 'history' | 'workspace' | 'configuration' | 'sessions' | 'creation', work: Promise<T>) => Promise<T>;
   readonly workspace?: {

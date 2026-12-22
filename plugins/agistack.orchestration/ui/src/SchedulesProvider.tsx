@@ -105,7 +105,7 @@ function useReport({ sdk, hostRuntime }: ClientPluginProviderProps, id: Source, 
       id, viewId, sessionId: sid ?? undefined, suppressWhenVisible: true,
       title: description(id, count, zh, failed),
       detail,
-      action: {
+      action: { id: 'open_record',
         label: jobs ? zh ? '查看任务' : 'View jobs' : zh ? '查看调度' : 'View schedules',
         run: async () => {
           if (!active || !await check.refresh() || !active) return;

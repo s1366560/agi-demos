@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.rightbar"
 name = "Workspace panels"
-version = "0.3.3"
+version = "0.3.4"
 description = "Move plugin tabs between the sidebar, bottom panel and floating windows while keeping session layouts separate."
 category = "developer-tools"
 keywords = ["sidebar", "tabs", "panels", "workspace"]
@@ -17,6 +17,7 @@ kind = "wasm_module"
 entry = "backend/plugin.wasm"
 
 [permissions]
+optional = ["ui:notify"]
 required = ["route:register:/layout", "ui:client_module", "ui:slot:workspace.rightbar", "ui:slot:workspace.bottom"]
 
 [[routes]]
@@ -24,6 +25,9 @@ method = "GET"
 path = "/layout"
 auth = "required"
 description = "Calculate the guide column count for a panel width in CSS pixels"
+
+[ui]
+isolation = "sandbox"
 
 [[ui.slots]]
 slot = "workspace.rightbar"
@@ -47,3 +51,7 @@ scope = "root"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

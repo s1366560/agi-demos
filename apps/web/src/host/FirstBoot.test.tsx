@@ -68,6 +68,8 @@ it('keeps partial setup off a mounted view and follows the badge to the selected
   fireEvent.click(bell);
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
   const banner = await screen.findByTestId('first-boot-setup-overlay');
+  expect(banner.closest('[data-testid="plugins-panel"]')).not.toBeNull();
+  expect(screen.getByRole('tab', {selected:true})).toHaveTextContent('Tasks');
   // The market panel is lazy. Wait for the real import to settle before
   // checking the selected tab, independently of cold transform latency.
   await act(async () => {
@@ -75,7 +77,9 @@ it('keeps partial setup off a mounted view and follows the badge to the selected
     await vi.dynamicImportSettled();
   });
   await screen.findByLabelText('Search plugin market');
-  fireEvent.click(screen.getByText('Import Local .agipkg'));
+  expect(screen.queryByTestId('first-boot-setup-overlay')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', {name:/Tasks/}));
+  fireEvent.click(await screen.findByText('Import Local .agipkg'));
   await screen.findByLabelText('Custom plugin spec or local path');
 });
 
@@ -124,6 +128,20 @@ it('hides setup actions from read-only inspectors and skips the endpoint without
   mount();
   await waitFor(() => expect(screen.getByTestId('host-app-shell')).toBeVisible());
   expect(hostApiClient.getBootstrapStatus).not.toHaveBeenCalled();
+});
+
+it('keeps ongoing provisioning in the bell when a view is already usable', async () => {
+  vi.mocked(hostApiClient.getUiAssembly).mockResolvedValue(mounted);
+  vi.mocked(hostApiClient.getBootstrapStatus).mockResolvedValue(running);
+  mount();
+  await screen.findByText('First view loaded');
+  expect(screen.queryByTestId('first-boot-setup-overlay')).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: /Notifications, items/ }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('1/2');
+  vi.mocked(hostApiClient.getBootstrapStatus).mockResolvedValue(ready);
+  await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('No current issues'));
+  expect(screen.getByRole('dialog')).toHaveTextContent('Core plugins installed');
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('Installing core plugins');
 });
 
 it('clears an obsolete setup failure when a repaired plugin joins the assembly', async () => {

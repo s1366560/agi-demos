@@ -133,7 +133,11 @@ Unix 宿主通过本地工作区插件执行 `write`、`edit` 或 `patch` 时，
 
 仅有相同文件内容、插件自报或人工备注均不足以证明该次写入。远端沙箱、MCP、其他未接入独立核实接口的提供方及无法证明文件身份的平台，遇到不明写入仍需核实。回退宿主时保留原会话事件，旧版缺少独立核实能力，应继续按结果未知处理。
 
-启动、重连和重新显示页面时，Agent 插件用 `GET /api/v1/p/agistack.agent-runtime/operations/pending?view=tool-reviews` 分页检查当前用户、租户和项目的原始请求。每页默认检查 32 条回执，`limit` 范围为 1–100。只要有 `next_cursor`，就把它作为 `cursor` 继续查询，包括没有待核实项的中间页。并发写入造成版本冲突时，客户端最多从首页重新查询两次。该查询只读，不调用远端状态更新、恢复或工具调度。按操作编号查询仍需提供 `session_id`，包括编号恰好为 `pending` 的操作。
+启动、重连和重新显示页面时，宿主按插件声明的只读来源检查当前用户、租户和项目的待处理记录。Agent 插件使用 `GET /api/v1/p/agistack.agent-runtime/operations/pending-notices`。插件须获得对应的 GET 路由权限，用户须有读取权限。宿主只接收记录引用、原因、版本、序号和定位信息，展示文案由宿主提供。普通通知开关不影响这项业务查询。插件不能直接发布 `action_required`。旧版插件界面暂停时，已授权且兼容的后台仍能提供待办，用户更新界面后可以继续核实。
+
+每页默认检查 32 条回执，`limit` 范围为 1–100。只要有 `next_cursor`，就把它作为 `cursor` 继续查询，包括没有待核实项的中间页。宿主对每个来源的一次扫描最多读取 128 页、处理 256 条记录，重复项和重试都计入上限。遇到上限、循环游标或服务中断时标明检查未完成，保留已知事项，失去权限时清除详情。并发写入造成版本冲突时，最多从首页重新查询两次。
+
+点击「查看记录」后，原插件用 `GET /api/v1/p/agistack.agent-runtime/operations/{id}?session_id=…&view=pending-notice` 重新核对会话实例、记录版本和结果序号，再定位到对应步骤。发现和定位查询均只读，不调用远端状态更新、恢复或工具调度。原有 `GET /api/v1/p/agistack.agent-runtime/operations/pending?view=tool-reviews` 供旧客户端使用。按操作编号查询仍须提供 `session_id`，包括编号恰好为 `pending` 或 `pending-notices` 的操作。
 
 回执的 `tool_reviews` 包含每项的轮次、步骤、调用 ID、结果事件序号、结论、依据长度和跟进状态。`tool_review` 保留首项的旧格式。通过 `POST /api/v1/p/agistack.agent-runtime/operations/{id}/review` 核实时，从最新回执取得版本和对应的 `call_id`、`seq`。新提交使用新的 `review_id`，网络失败后重试同一份提交时沿用原编号。若另一个客户端先写入，刷新当前回执并保留未提交的依据，等待用户核对。
 

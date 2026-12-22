@@ -1,5 +1,6 @@
 use super::*;
 mod approved;
+mod notifications;
 mod policy_crash;
 mod retention;
 mod skipped;

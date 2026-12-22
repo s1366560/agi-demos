@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { AgentBindings, packages } from '@/integration/packages';
 import { testSdk } from '@/integration/render';
-import { AgentBindings as AgentPorts } from '@/plugins/packages/AgentProvider';
+import { AgentBindings as AgentPorts } from '@/integration/AgentFixtures';
 import { PackageBindings } from '@/plugins/packages/composition';
 import { useAgentPorts } from '@agistack/agent-runtime-ui/ports';
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';

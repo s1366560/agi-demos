@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.deliverables"
 name = "Changes & Deliverables"
-version = "0.3.4"
+version = "0.3.5"
 description = "Review Git changes in the current workspace, revert files and open deliverables from the session."
 category = "developer-tools"
 keywords = ["git", "diff", "deliverables", "changes", "review"]
@@ -24,6 +24,7 @@ target = "capability:dev-workspace"
 optional = true
 
 [permissions]
+optional = ["ui:notify"]
 required = [
   "ui:slot:rightbar.tab.body",
   "event:intercept:tools.catalog",
@@ -108,6 +109,9 @@ auth = "required"
 permission = "agistack.deliverables:write"
 description = "Revert a file in the Git workspace"
 
+[ui]
+isolation = "sandbox"
+
 [[ui.views]]
 id = "changes"
 title = "Changes"
@@ -139,3 +143,7 @@ scope = "session_maybe"
 entry = "ui/client.mjs"
 export_name = "ChangesTabSlot"
 tab = { icon = "changes", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

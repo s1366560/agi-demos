@@ -8,40 +8,42 @@ import { clamp, type Bounds, type Tab } from './layout';
 import { Seat } from './Panels';
 import { EntryIcon, tabName, Tool, useDrag, useWorkspace, type Popup } from './ui';
 
-export function fit(bounds: Bounds) {
+export function fit(bounds: Bounds, viewportHeight = window.innerHeight) {
   const width = clamp(bounds.width, 300, window.innerWidth);
-  const height = clamp(bounds.height, 180, window.innerHeight);
+  const height = clamp(bounds.height, 180, viewportHeight);
   return {
     width, height,
     x: clamp(bounds.x, 0, window.innerWidth - width),
-    y: clamp(bounds.y, 0, window.innerHeight - height),
+    y: clamp(bounds.y, 0, viewportHeight - height),
   };
 }
 
 export function Floating({ tab, order }: { tab: Tab; order: number }) {
-  const { entries, model, t, mobile } = useWorkspace();
+  const { entries, model, t, mobile, port } = useWorkspace();
+  const height = port.overlay?.clientHeight || window.innerHeight;
+  const constrain = (value: Bounds) => fit(value, height);
   const entry = entries.get(tab.entryId);
   const title = tabName(tab, entry);
   const full = mobile || tab.maximized;
   const [offset] = useState(() => (order % 6) * 22);
-  const bounds = fit(tab.bounds ?? {
+  const bounds = constrain(tab.bounds ?? {
     x: (window.innerWidth - 510) / 2 + offset,
-    y: (window.innerHeight - 440) / 2 + offset, width: 510, height: 440,
+    y: (height - 440) / 2 + offset, width: 510, height: 440,
   });
   const move = useDrag(() => (dx, dy) => {
-    if (!full) model.frame(tab.id, { bounds: fit({ ...bounds, x: bounds.x + dx, y: bounds.y + dy }) });
+    if (!full) model.frame(tab.id, { bounds: constrain({ ...bounds, x: bounds.x + dx, y: bounds.y + dy }) });
   });
   const resize = useDrag(() => (dx, dy) => model.frame(tab.id, {
-    bounds: fit({
+    bounds: constrain({
       ...bounds,
       width: Math.min(window.innerWidth - bounds.x, bounds.width + dx),
-      height: Math.min(window.innerHeight - bounds.y, bounds.height + dy),
+      height: Math.min(height - bounds.y, bounds.height + dy),
     }),
   }));
   const maximize = () => model.frame(tab.id, { maximized: !tab.maximized });
   const PinIcon = tab.pinned ? PinOff : Pin;
   const Zoom = full ? Minimize2 : Maximize2;
-  return <section data-testid="rightbar-window" className="rb-window"
+  return <section data-layout-layer="window" data-testid="rightbar-window" className="rb-window"
     aria-label={t.window + ' ' + title} data-full={!!full} onPointerDownCapture={() => model.focusTab(tab.id)}
     style={{
       zIndex: (tab.pinned && !mobile ? 1000 : 1) + order,
@@ -79,8 +81,11 @@ export function Menu({ x, y, id, region }: Popup) {
   useLayoutEffect(() => {
     const popup = ref.current!;
     const original = document.activeElement;
-    popup.style.left = clamp(x, 8, window.innerWidth - popup.offsetWidth - 8) + 'px';
-    popup.style.top = clamp(y, 8, window.innerHeight - popup.offsetHeight - 8) + 'px';
+    const host = popup.offsetParent?.getBoundingClientRect();
+    const height = host?.height || window.innerHeight;
+    popup.style.maxHeight = Math.min(780, Math.max(0, height - 16)) + 'px';
+    popup.style.left = clamp(x - (host?.left ?? 0), 8, (host?.width || window.innerWidth) - popup.offsetWidth - 8) + 'px';
+    popup.style.top = clamp(y - (host?.top ?? 0), 8, height - popup.offsetHeight - 8) + 'px';
     popup.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     const dismiss = (event: PointerEvent) => {
       if (!popup.contains(event.target as Node)) menu(null);
@@ -98,7 +103,7 @@ export function Menu({ x, y, id, region }: Popup) {
   const move = (label: string, Icon: LucideIcon, to: RightbarLocation) =>
     tab && tab.location !== to && entry?.locations.includes(to) &&
       action(label, Icon, () => model.moveTab(tab.id, to), 'move-' + to);
-  return <div ref={ref} className="rb-menu" role="menu" data-testid="rightbar-menu"
+  return <div ref={ref} className="rb-menu" data-layout-layer="menu" role="menu" data-testid="rightbar-menu"
     aria-label={t.options} onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') {
         event.stopPropagation();

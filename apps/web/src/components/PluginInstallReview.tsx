@@ -1,9 +1,11 @@
+import { declaresNotifications, NotificationGrant } from './NotificationGrant';
 import React, { useState } from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 
 import { needsApproval, PluginUpdateChanges, validReview } from './PluginUpdateReview';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { PluginInstallRequestDto } from '@/generated/PluginInstallRequestDto';
 import type { PluginUpdateRequestDto } from '@/generated/PluginUpdateRequestDto';
 
@@ -36,6 +38,7 @@ export function PluginInstallReview({
   profile,
   mode = 'install',
   canManageGrants = false,
+  installedPlugins,
   onInstall,
   onUpdate,
   onCancel,
@@ -45,6 +48,7 @@ export function PluginInstallReview({
   profile: string | undefined;
   mode?: ReviewMode;
   canManageGrants?: boolean;
+  installedPlugins?: readonly InstalledPluginDto[];
   onInstall: InstallPlugin;
   onUpdate?: UpdatePlugin;
   onCancel?: () => void;
@@ -60,11 +64,27 @@ export function PluginInstallReview({
   const [acceptDevelopment, setAcceptDevelopment] = useState(false);
   const [approvedMigration, setApprovedMigration] = useState<string | null>(null);
   const review = mode !== 'install' && onUpdate ? report.update_review : undefined;
+  const [choice, setChoice] = useState<{key: string; allow: boolean}>();
+  // A local reinstall or a custom package may not have an update review.
+  // Show the prior choice only for this installed version. Leave an untouched
+  // switch out of the request so only the host can retain prior consent.
+  const retained = report.installed && (report.update_review?.notification_granted ??
+    installedPlugins?.some(row => row.id === report.id && row.version === report.installed_version &&
+      declaresNotifications(row) && row.permissions_granted.includes('ui:notify')) ?? false);
+  const grantKey = JSON.stringify([report.id, report.package_sha256, report.update_review?.review_token, retained]);
+  const allow = choice?.key === grantKey ? choice.allow : retained;
+  const optional = declaresNotifications(report) && canManageGrants
+    && /^[a-f0-9]{64}$/.test(report.package_sha256 ?? '');
+  const decision = optional && choice?.key === grantKey ? { allow_notifications:allow } : {};
   const matchesReport = review && validReview(review) && report.installed && verified(report)
     && review.plugin_id === report.id && review.current_version === report.installed_version
     && review.target_version === report.version && review.signer_key_id === report.signer_key_id
     && review.expected_sha256 === report.package_sha256;
   const requiresConsent = review && matchesReport && needsApproval(review);
+  const force = localMarket && mode === 'reinstall';
+  // Even same-signer repairs of skipped packages need the inspected release.
+  // Exceptions use the digest-bound update path and cannot override consent.
+  const reviewed = matchesReport && !acceptCompatibility && !acceptDevelopment && !force;
   const [approvedReview, setApprovedReview] = useState<string | null>(null);
   const moduleMigration = report.ui_module_migration;
   const migration = review ? undefined : moduleMigration ?? report.session_document_migration;
@@ -76,7 +96,7 @@ export function PluginInstallReview({
     busy ||
     missingDigest ||
     (review && !matchesReport) ||
-    (requiresConsent && (incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
+    (requiresConsent && (!reviewed || incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
     (migration !== undefined && (!canManageGrants || !validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
     (incompatible && !acceptCompatibility) ||
@@ -94,19 +114,21 @@ export function PluginInstallReview({
         : {};
       if (mode !== 'install' && onUpdate) {
         await onUpdate(report.id, {
-          ...(requiresConsent ? { approved_review: review } : approval),
+          ...(reviewed ? { approved_review: review } : approval),
+          ...decision,
           target_version: report.version,
           ...(localMarket ? { local_spec: spec } : {}),
           allow_incompatible: acceptCompatibility,
           accept_risk: acceptCompatibility || acceptDevelopment,
           risk_reason: reason.trim() || undefined,
           allow_downgrade: false,
-          force: localMarket && mode === 'reinstall',
+          force,
           ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
         });
       } else {
         await onInstall({
           ...approval,
+          ...decision,
           spec,
           allow_incompatible: acceptCompatibility,
           accept_risk: acceptCompatibility || acceptDevelopment,
@@ -128,6 +150,8 @@ export function PluginInstallReview({
       data-testid={incompatible ? 'compat-risk-confirm' : undefined}
     >
       <PluginPublisher report={report} />
+      {optional && <NotificationGrant checked={allow} disabled={busy}
+        onChange={value => setChoice({ key:grantKey, allow:value })} />}
       {report.installed && report.installed_version && (
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           {t('plugin.versionChange')} <code className="mono">v{report.installed_version}</code> -&gt;{' '}

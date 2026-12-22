@@ -5,6 +5,7 @@ import {
 } from '@/host/PluginUiSdk';
 import { settingsModuleUrl } from './settings/catalog';
 import { PluginSdkProvider, type PluginSettingsViewComponent } from '@agistack/plugin-ui-sdk';
+import { IncompatibleUi } from './clientBootGraph';
 import { useClientModule } from './useClientModule';
 import { usePackageBindings } from '@/plugins/packages/composition';
 import { SandboxIframeHost } from '@/host/SandboxIframeHost';
@@ -46,7 +47,8 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   const issues = inactive ? undefined : panel;
   const { t } = useI18n();
   const view = section.settings_view;
-  const page = usePackageBindings().pages?.get(id);
+  const {pages} = usePackageBindings();
+  const page = pages?.get(id);
   const moduleUrl = inactive ? undefined : page?.entry ?? settingsModuleUrl(section);
   const loaded = useClientModule(id, moduleUrl, view?.id, undefined, 'settings', page?.generation, page);
   const latest = useRef(props);
@@ -184,13 +186,16 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
       onOpenSettings: () => {},
       onOpenCommandPalette: () => {},
       onNavigateView: props.onNavigateView,
-      onNotify: props.onNotify,
+      onNotify: sdk?.ui.notify ?? (() => {}),
       onAssemblyChanged: props.onRefreshAssembly,
       onCloseView: onClose,
     } satisfies HostViewContext,
   } : {};
 
   function content() {
+    if (moduleUrl && loaded?.error instanceof IncompatibleUi) return <div role="status">
+      {t('notice.pluginPaused')} <button className="btn sm" onClick={() => props.onNavigateView('host:plugins')}>{t('notice.updatePlugin')}</button>
+    </div>;
     if (moduleUrl && loaded?.error) return <div role="alert">
       {t('settings.unavailable')} <button className="btn sm" onClick={loaded.retry}>{t('auth.retry')}</button>
     </div>;

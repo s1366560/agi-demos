@@ -48,6 +48,9 @@ importers:
       '@agistack/ui-primitives':
         specifier: workspace:*
         version: link:../../packages/ui-primitives
+      es-module-lexer:
+        specifier: 1.7.0
+        version: 1.7.0
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)

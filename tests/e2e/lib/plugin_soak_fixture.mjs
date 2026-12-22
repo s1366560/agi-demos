@@ -31,6 +31,8 @@ parallel = true
 required = ["ui:client_module", "ui:slot:rightbar.tab.body", "ui:slot:rightbar.tab.title"]
 [assets]
 ui_dir = "ui"
+[ui]
+isolation = "sandbox"
 [[ui.slots]]
 slot = "rightbar.tab.body"
 id = "notes"
@@ -53,11 +55,12 @@ export_name = "Title"
   writeFileSync(join(source,'ui/src/late.ts'), 'export const format = (s:string) => ' +
     (version === 1 ? 's.toUpperCase()' : 'Array.from(s).reverse().join("")'));
   writeFileSync(join(source,'ui/src/echo.ts'), `
-    export const url = import.meta.url;
-    if (typeof document === 'undefined') {
-      self.onmessage = event => postMessage(event.data);
-      postMessage(null);
-    }
+    // Opaque-origin frames cannot fetch module Workers from blob:null URLs
+    // in Chromium. Keep the lazy ESM chunk and give its own classic Worker
+    // a document-local script URL, revoked with the component.
+    export const echo = new Blob([
+      'self.onmessage=event=>postMessage(event.data);postMessage(null);'
+    ], {type:'text/javascript'});
   `);
   writeFileSync(join(source,'ui/src/index.tsx'), `
     import {createContext,useContext,useEffect,useRef,useState} from 'react';
@@ -91,9 +94,11 @@ export_name = "Title"
         const probe=(event:Event)=>(event as CustomEvent).detail.push(sdk.execution!.id);
         window.addEventListener('soak-ping',probe);
         let live=true;
-        import('./echo').then(({url})=>{
+        let url:string|undefined;
+        import('./echo').then(({echo})=>{
           if(!live) return;
-          const thread=new Worker(url,{type:'module',name:'notes-${version}'});
+          url=URL.createObjectURL(echo);
+          const thread=new Worker(url,{name:'notes-${version}'});
           thread.onmessage=e=>{
             if(e.data===null) enable(true);
             else set({n:++model.current.calls,value:e.data});
@@ -105,6 +110,7 @@ export_name = "Title"
           window.removeEventListener('soak-ping',probe);
           live=false;
           worker.current?.terminate();
+          if(url) URL.revokeObjectURL(url);
         };
       },[sdk]);
       async function apply(){

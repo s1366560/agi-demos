@@ -84,7 +84,7 @@ export function usePaletteActions({
           if (c.command.event_topic) {
             void makeSdk(c.plugin_id)
               .events.publish(c.command.event_topic, {})
-              .catch((err) => onNotify(String(err)));
+              .catch(() => makeSdk(c.plugin_id).ui.notify(t('notice.failed')));
           }
         },
       });

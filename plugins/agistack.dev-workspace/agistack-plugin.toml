@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.dev-workspace"
 name = "Developer Workspace & Terminals"
-version = "0.3.4"
+version = "0.3.5"
 description = "Open local folders on Desktop, manage Git worktrees and run terminals in the selected workspace."
 category = "developer-tools"
 keywords = ["workspace", "terminal", "pty", "worktree", "files"]
@@ -17,6 +17,7 @@ parallel = true
 entry = "backend/plugin.wasm"
 
 [permissions]
+optional = ["ui:notify"]
 required = [
   "ui:slot:rightbar.tab.body",
   "event:handle:workspace.snapshot",
@@ -214,6 +215,9 @@ auth = "required"
 permission = "agistack.dev-workspace:exec"
 description = "Stream interactive PTY terminal over WebSocket"
 
+[ui]
+isolation = "sandbox"
+
 [[ui.views]]
 id = "terminal"
 title = "Terminals"
@@ -257,3 +261,7 @@ scope = "session_maybe"
 entry = "ui/client.mjs"
 export_name = "TerminalTabSlot"
 tab = { icon = "terminal", multiple = true, keep_mounted = true, locations = ["right", "bottom", "float"], default_location = "bottom" }
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

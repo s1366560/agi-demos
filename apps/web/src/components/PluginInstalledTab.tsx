@@ -184,6 +184,9 @@ export function PluginInstalledTab({
         ))}
         {visible.map((plugin) => {
           const open = plugin.id === expanded;
+          const permissions = new Set([
+            ...plugin.permissions_required, ...(plugin.permissions_optional ?? []), ...plugin.permissions_granted,
+          ]);
           const release = plugin.release;
           const section = sections.find(s => s.plugin_id === plugin.id);
           const preconfigure = !plugin.enabled && access.can_manage_plugins && plugin.config_schema &&
@@ -275,7 +278,7 @@ export function PluginInstalledTab({
                 {plugin.last_error && <div role="alert" className="host-issue">{t('notice.pluginIssue')}</div>}
                 <div className="plugin-summary">
                   <strong>{t('settings.privileges')}</strong>
-                  <span>{plugin.permissions_granted.length}/{plugin.permissions_required.length}</span>
+                  <span>{plugin.permissions_granted.length}/{permissions.size}</span>
                   {plugin.dependencies.map(dep => <span key={dep} className="pill mono">← {dep}</span>)}
                   {plugin.dependents.map(dep => <span key={dep} className="pill mono">→ {dep}</span>)}
                 {access.can_manage_plugins && plugin.enabled && plugin.dependents.length > 0 && (

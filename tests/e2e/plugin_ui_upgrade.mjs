@@ -10,6 +10,7 @@ import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scena
 import { agentRevision, serialReleases, verifyAgentReplacement } from './lib/agent_upgrade.mjs';
 import { verifyUpgradeRestart } from './lib/upgrade_restart.mjs';
 import { compete } from './lib/resume_clients.mjs';
+import { chat, assertGuestBoundary, botSurfaces, clickGuestControl, guest, guestSelector } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 
 const { chromium, _electron } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -38,6 +39,8 @@ version = "${major}.0.0"
 kind = "declarative"
 [permissions]
 required = ["ui:view", "ui:client_module"]
+[ui]
+isolation = "sandbox"
 [[ui.views]]
 id = "memory"
 title = "Signed view"
@@ -76,19 +79,28 @@ async function verify(page, api, feed, versions, nextAgent) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.name));
   const nav = page.getByTestId('nav-view-' + id + ':memory');
-  const value = page.getByTestId('active-package');
+  const value = guest(page,id).getByTestId('active-package');
   const assertVersion = async version => {
     await nav.click();
     await value.waitFor();
     assert.equal(await value.textContent(), id + '@' + version);
-    await page.waitForFunction(() =>
-      getComputedStyle(document.querySelector('.signed-version')).letterSpacing === '2.125px');
+    await assertGuestBoundary(value);
+    await waitUntil(async () => await value.evaluate(el=>getComputedStyle(el).letterSpacing)==='2.125px',
+      {label:'version-specific stylesheet in the isolated view'});
   };
   const openBot = async () => {
-    await page.getByTestId('open-bot-workspace').click();
-    const dialog = page.locator('dialog.standalone-view[open] .bot-app');
+    // The launcher is replaced when its page lease arrives. The early-click
+    // case is exercised separately with a gated lease in plugin_bot_upgrade_ui.
+    const launcher = page.locator(guestSelector('agistack.bot','header.actions')+'[data-lease]');
+    await launcher.waitFor();
+    const {header, app:dialog} = botSurfaces(page);
+    await clickGuestControl(header);
+    const shell = page.locator('dialog.standalone-view[open]');
+    await shell.waitFor();
     await dialog.waitFor();
-    await page.keyboard.press('Escape');
+    assert.equal(await shell.locator(guestSelector('agistack.bot')).getAttribute('data-lease'),
+      await launcher.getAttribute('data-lease'));
+    await dialog.getByRole('button',{name:/Back to workbench|返回工作台/}).press('Escape');
     await dialog.waitFor({ state: 'detached' });
   };
   const replace = async (major, downgrade) => {
@@ -105,8 +117,7 @@ async function verify(page, api, feed, versions, nextAgent) {
       return ['done', 'failed', 'cancelled'].includes(item.status) && item;
     });
     assert.equal(task.status, 'done', task.error);
-    await page.waitForFunction(([id, old]) => !Array.from(document.querySelectorAll('.signed-version'))
-      .some(node => node.textContent === id + '@' + old), [id, major === 2 ? 1 : 2]);
+    await page.locator(guestSelector(id,undefined,(major===2 ? 1 : 2)+'.0.0')).waitFor({state:'detached'});
     if (!downgrade) {
       await nav.click();
       await page.getByTestId('external-module-error-' + id + ':memory').getByRole('button').click();
@@ -115,16 +126,17 @@ async function verify(page, api, feed, versions, nextAgent) {
   };
 
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.getByTestId('composer-plus-btn').waitFor();
-  await page.getByTestId('composer-model-selector').click();
-  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
-  await page.getByTestId('llm-models-settings-panel').waitFor();
+  await chat(page).getByTestId('composer-plus-btn').waitFor();
+  await guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector').click();
+  await guest(page,'agistack.llm-router','composer.model-selector')
+    .getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click();
+  await guest(page.getByTestId('settings-modal'),'agistack.llm-router').getByTestId('llm-models-settings-panel').waitFor();
   await page.keyboard.press('Escape');
   await page.getByTestId('settings-modal').waitFor({ state: 'detached' });
   await openBot();
-  await page.getByTestId('composer-plus-btn').waitFor();
+  await chat(page).getByTestId('composer-plus-btn').waitFor();
   const draft = 'unsent-private-draft';
-  const composer = page.locator('textarea.composer-textarea');
+  const composer = chat(page).locator('textarea.composer-textarea');
   await composer.fill(draft);
   const update = await api('POST', '/api/v1/plugins/install', {
     spec: nextAgent, allow_incompatible: false, accept_risk: false,
@@ -134,7 +146,7 @@ async function verify(page, api, feed, versions, nextAgent) {
     return ['failed', 'done', 'cancelled'].includes(task.status) && task;
   });
   assert.equal(result.status, 'done', result.error);
-  await page.waitForFunction(text => document.querySelector('textarea.composer-textarea')?.value === text, draft);
+  await waitUntil(async()=>await composer.inputValue()===draft,{label:'the leased chat retains the draft'});
   await assertVersion(1);
   await page.getByTestId('nav-view-' + id + ':broken').click();
   const isolated = page.getByTestId('external-module-error-' + id + ':broken');
@@ -150,7 +162,7 @@ async function verify(page, api, feed, versions, nextAgent) {
   };
   await toggle(false);
   await nav.waitFor({ state: 'detached' });
-  assert.equal(await value.count(), 0);
+  assert.equal(await page.locator(guestSelector(id)).count(), 0);
   assert.equal(await page.locator('head link[data-plugin="' + id + '"]').count(), 0);
   await toggle(true);
   await assertVersion(2);

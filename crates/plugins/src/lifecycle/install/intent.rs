@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use agistack_runtime::{permission_matches, validate_json_schema, PluginManifestV2};
+use agistack_runtime::{
+    manifest::PERM_UI_NOTIFY, permission_matches, validate_json_schema, PluginManifestV2,
+};
 
 use crate::config::patch::ProfilePatchFile;
 use crate::manager::PluginManager;
@@ -23,6 +25,7 @@ impl PluginManager {
         manifest: &PluginManifestV2,
         patch: &mut ProfilePatchFile,
         approved: &[&str],
+        allow_notifications: Option<bool>,
         reviewed: Option<&PluginManifestV2>,
     ) -> Result<InstallIntent, String> {
         let id = &manifest.id;
@@ -89,11 +92,13 @@ impl PluginManager {
         };
         let mut allowed = patch.granted_permissions_for(id, defaults);
         allowed.extend(approved.iter().map(|s| s.to_string()));
-        if approved.is_empty() && allowed == manifest.permissions.required {
-            return Ok(InstallIntent {
-                enabled,
-                grants: allowed,
-            });
+        // A broader historical capability never implies consent. Nor can an
+        // undeclared exact grant saved by an older host turn into consent.
+        let retained = previous.is_some_and(|m| m.ui.notifications.is_some())
+            && allowed.iter().any(|p| p == PERM_UI_NOTIFY);
+        allowed.retain(|p| p != PERM_UI_NOTIFY);
+        if manifest.ui.notifications.is_some() && allow_notifications.unwrap_or(retained) {
+            allowed.push(PERM_UI_NOTIFY.into());
         }
         let mut seen = BTreeSet::new();
         let mut grants = Vec::new();
@@ -106,6 +111,9 @@ impl PluginManager {
             for old in &allowed {
                 // A trailing wildcard can narrow in either direction. Only the
                 // narrower capability belongs to both the old and new scopes.
+                if (old == PERM_UI_NOTIFY || declared == PERM_UI_NOTIFY) && old != declared {
+                    continue;
+                }
                 let common = if permission_matches(old, declared) {
                     declared
                 } else if permission_matches(declared, old) {

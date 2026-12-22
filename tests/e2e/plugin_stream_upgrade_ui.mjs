@@ -1,3 +1,4 @@
+import { assertGuestBoundary, chat, sessionList, guest } from './lib/plugin_frames.mjs';
 // Keep the host, document and live socket fixed while both signed publishers
 // change. Assert the rendered controls, observed wire frames and actual model IO.
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ const prompt=id=>'request-'+id;
 const start=id=>'partial-'+id;
 const end=id=>'finished-'+id;
 const draft=id=>'unsent-'+id;
-const input=page=>page.locator('.composer-textarea');
+const input=page=>chat(page).locator('.composer-textarea');
 
 async function fixture(t) {
   const kit=signedPackages();
@@ -42,7 +43,7 @@ async function fixture(t) {
       const task=await installLocalPluginAndWait(host,path,{auth,acceptRisk:false});
       assert.equal(task.status,'done',id+' '+task.error);
     }
-    if (host.profile === 'cloud') await allowLoopbackNetworkPolicy(host,auth);
+    if (host.profile==='cloud') await allowLoopbackNetworkPolicy(host,auth);
     await host.configureMockLlm(mock,{auth});
     await host.createSession({session_id:A,title:A},auth);
     image=await host.json('POST',apiRoot+A+'/attachments',{auth,json:{
@@ -75,8 +76,8 @@ async function fixture(t) {
       return {text:[start(id),' '+end(id)+preview],beforeChunk:n=>n===1 ? gate.promise : undefined};
     });
     await input(page).fill(prompt(id));
-    await page.locator('.composer-send-btn').click();
-    await page.getByTestId('agent-timeline').getByText(start(id),{exact:false}).first().waitFor();
+    await chat(page).locator('.composer-send-btn').click();
+    await chat(page).getByTestId('agent-timeline').getByText(start(id),{exact:false}).first().waitFor();
     assert.equal(body.stream,true);
     assert.equal(body.store,v2 ? false : undefined);
     const message=JSON.stringify(body.messages.findLast(m=>m.role==='user'));
@@ -120,22 +121,30 @@ function observe(page) {
 async function open(client,id,v2=false) {
   const {page,leases,calls}=client;
   await page.getByTestId('nav-view-'+agent+':chat').click();
-  await page.getByTestId('session-item-'+id).locator('.session-item-hit').click();
-  await page.locator('[data-session-id="'+id+'"]').waitFor();
+  await sessionList(page).getByTestId('session-item-'+id).locator('.session-item-hit').click();
+  await chat(page).locator('[data-session-id="'+id+'"]').waitFor();
+  await assertGuestBoundary(input(page));
   await waitUntil(()=>[model,agent].every(p=>leases.has(p) && calls.has(leases.get(p))),
     {label:'authorized SDK calls from both page providers'});
   await layout(page,v2);
 }
 
 async function layout(page,v2) {
-  const selector=page.getByTestId('composer-model-selector');
+  const selector=guest(page,'agistack.llm-router','composer.model-selector').getByTestId('composer-model-selector');
   await selector.waitFor();
   await waitUntil(()=>selector.evaluate((el,weight)=>getComputedStyle(el).fontWeight===weight,v2?'700':'500'),
     {label:'published model selector font weight'});
-  await waitUntil(()=>page.locator('.chat-topbar-right').evaluate((el,reversed)=>{
+  await waitUntil(()=>chat(page).locator('.chat-topbar-right').evaluate((el,reversed)=>{
     const [first,last]=[el.firstElementChild,el.lastElementChild].map(node=>node.getBoundingClientRect().x);
     return getComputedStyle(el).flexDirection===(reversed?'row-reverse':'row') && (reversed?first>last:first<last);
   },v2),{label:'published agent toolbar order'});
+  await waitUntil(async()=>{
+    const [actions,header]=await Promise.all([
+      chat(page).locator('.chat-topbar-right > .session-action-btn').boundingBox(),
+      page.locator('[data-chat-slot="header"]').boundingBox(),
+    ]);
+    return actions && header && actions.x+actions.width<=header.x;
+  },{label:'the host notification area leaves the session menu accessible in both toolbar orders'});
 }
 
 async function continuous(client,turn,v2=false) {
@@ -145,29 +154,21 @@ async function continuous(client,turn,v2=false) {
   assert.equal(sockets[0].isClosed(),false);
   assert.ok(await turn.element.evaluate(el=>el.isConnected));
   assert.equal(await input(page).inputValue(),draft(turn.id));
-  await page.locator('.composer-stop-btn').waitFor();
+  await chat(page).locator('.composer-stop-btn').waitFor();
   await layout(page,v2);
-  await page.locator('.chat-topbar-right > .session-action-btn').click();
-  let href,status;
-  if (await page.getByTestId('export-md').count()) {
-    const [response,download]=await Promise.all([
-      page.waitForResponse(r=>r.url().includes('/export?format=md')),
-      page.waitForEvent('download'),
-      page.getByTestId('export-md').click(),
-    ]);
-    assert.equal(download.suggestedFilename(),turn.id+'.md');
-    status=response.status();
-    href=response.url();
-  } else {
-    href=await page.locator('.chat-topbar-right a[href*="/export?format=md"]').getAttribute('href');
-    await page.keyboard.press('Escape');
-    status=await page.evaluate(async url=>(await fetch(url)).status,href);
-  }
-  const route=new URL(href,page.url());
+  await chat(page).locator('.chat-topbar-right > .session-action-btn').click();
+  const [response,download]=await Promise.all([
+    page.waitForResponse(r=>r.url().includes('/export?format=md')),
+    page.waitForEvent('download'),
+    chat(page).getByTestId('export-md').click(),
+  ]);
+  assert.equal(download.suggestedFilename(),turn.id+'.md');
+  assert.equal(await download.failure(),null);
+  const route=new URL(response.url());
   assert.equal(route.searchParams.get('__agistack_lease'),leases.get(agent));
   assert.ok(route.searchParams.get('__agistack_generation'));
   assert.deepEqual([...route.searchParams.keys()],['format','__agistack_generation','__agistack_lease']);
-  assert.equal(status,200,'the original lease still serves exports');
+  assert.equal(response.status(),200,'the original lease still serves exports');
 }
 
 async function verify(client,api,id,v2=false,cancelled=false) {
@@ -187,9 +188,9 @@ async function verify(client,api,id,v2=false,cancelled=false) {
   const text=wires.filter(row=>row.wire==='stream_frame' && row.session_id===id && row.frame.frame==='text_delta')
     .map(row=>row.frame.text).join('');
   assert.equal(text.split(' [image:')[0],cancelled?start(id):start(id)+' '+end(id));
-  if (!cancelled) await page.getByTestId('agent-timeline').getByText(end(id),{exact:false}).first().waitFor();
+  if (!cancelled) await chat(page).getByTestId('agent-timeline').getByText(end(id),{exact:false}).first().waitFor();
   if (id===A) {
-    await waitUntil(()=>page.locator('.md-img-thumb img').first().evaluate(img=>img.complete && img.naturalWidth===1),
+    await waitUntil(()=>chat(page).locator('.md-img-thumb img').first().evaluate(img=>img.complete && img.naturalWidth===1),
       {label:'the original leased attachment renders after the upgrade'});
     assert.ok(client.images.includes(client.leases.get(agent)));
   }
@@ -249,6 +250,7 @@ test('Electron keeps a live stream and takes the new controls on renderer reload
   const {PATH,TMPDIR,LANG,DISPLAY,XAUTHORITY,SystemRoot}=process.env;
   const {workspaceDir,dataDir}=kit.options;
   const app=await _electron.launch({
+    acceptDownloads:true,
     executablePath:createRequire(join(desktop,'package.json'))('electron'),
     args:[join(desktop,'dist/main.js'),'--user-data-dir='+join(kit.stage,'profile')],
     cwd:workspaceDir,
@@ -259,7 +261,7 @@ test('Electron keeps a live stream and takes the new controls on renderer reload
   });
   try {
     const page=await app.firstWindow();
-    await page.locator('.composer-textarea').waitFor();
+    await chat(page).locator('.composer-textarea').waitFor();
     const api=(method,path,json)=>page.evaluate(async ({method,path,json})=>{
       const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(json)});
       if (!response.ok) throw new Error(path+' '+response.status);

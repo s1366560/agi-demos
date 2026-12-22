@@ -111,7 +111,7 @@ export function ChatWorkbench({
   const { t, locale } = useI18n();
   const { reviews: reviewInbox, waitingForSession, restoreIssue, retryRestore, handleLoadOlderEvents, localSession, editDraft } = useAgentRuntime();
   const routes = sdk.routes;
-  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace } = useAgentPorts();
+  const { mode: savedMode, pendingApproval: hasPendingPlan, todoCount, changeMode, PlanReviewCard, workspace, media } = useAgentPorts();
   const executionMode = localSession?.mode ?? savedMode;
   const onChangeExecutionMode = localSession && changeMode
     ? (mode:'execute'|'plan') => editDraft?.({mode}) : changeModeOverride ?? changeMode;
@@ -235,11 +235,17 @@ export function ChatWorkbench({
   const review = reviews.get(currentTurn);
   const operationId = bindings.get(currentTurn) ??
     (lastTurn?.turn === currentTurn ? lastTurn.userMessages[0]?.operationId : undefined);
+  // Ending supervision commits a successor receipt without adding a new turn.
+  // The original snapshot still says awaiting_human after a reload.
+  const reviewKey = JSON.stringify([activeSessionId, currentTurn, operationId]);
+  const [settled, setSettled] = useState<{ key: string; status: 'completed' | 'cancelled' }>();
+  const settledStatus = settled?.key === reviewKey ? settled.status : undefined;
+  useEffect(() => { setSettled(undefined); }, [reviewKey]);
   const checking = review?.phase === 'checking' && lastTurn?.status === 'running';
   const awaitingHuman =
     effectiveApprovals.length > 0 ||
     unresolvedHitlCalls.length > 0 ||
-    (!checking && !hasResolvingApprovals && (lastTurn?.status === 'awaiting_human' ||
+    (!settledStatus && !checking && !hasResolvingApprovals && (lastTurn?.status === 'awaiting_human' ||
       (snapshot?.current_turn === currentTurn && snapshot.last_turn_end_reason === 'awaiting_human')));
   const isTurnActivelyRunning =
     !awaitingHuman &&
@@ -325,10 +331,10 @@ export function ChatWorkbench({
 
   const exportPath = (format: 'md' | 'jsonl') =>
     `/sessions/${encodeURIComponent(activeSessionId ?? '')}/export?format=${format}`;
-  const protectedMedia = !!routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt';
+  const protectedMedia = !!media || (!!routes.fetchBlob && sdk.auth.getPrincipal()?.auth_method === 'jwt');
   const exportSession = (format:'md'|'jsonl') => {
     const path = exportPath(format);
-    if (protectedMedia) void download(sdk,path,activeSessionId+'.'+format,t('timeline.downloadFailed'));
+    if (protectedMedia) void download(sdk,path,activeSessionId+'.'+format,t('timeline.downloadFailed'),media);
     else window.open(routes.url(path),'_blank','noopener,noreferrer');
   };
 
@@ -453,16 +459,15 @@ export function ChatWorkbench({
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
         {needsReview && activeSessionId && !unresolvedHitlCalls.length && operationId && !lastTurn?.uncertainTool ? (
           <SupervisionPanel
-            key={activeSessionId + '/' + operationId + '/' + currentTurn}
+            key={reviewKey}
             routes={routes}
             sessionId={activeSessionId}
             operationId={operationId}
             review={review}
+            onSettled={status => setSettled({ key: reviewKey, status })}
             onReload={onSelectSession}
             onOpenModelsSettings={onOpenModelsSettings}
-          >
-            {composerDock}
-          </SupervisionPanel>
+          />
         ) : hasHitlGate ? (
           <ComposerGate>
             {effectiveApprovals.map((ap) => (
@@ -513,14 +518,6 @@ export function ChatWorkbench({
 
   return (
     <div className="chat-workbench">
-      {restoreIssue && <div className="host-banner-strip" role="alert">
-        <span>{translateLocal(
-          restoreIssue === 'creation' ? 'timeline.restoreCreationUnconfirmed' : 'timeline.restorePartial',
-          locale,
-          t,
-        )}</span>
-        <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
-      </div>}
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           {!sidebarOpen && onToggleSidebar && (
@@ -557,8 +554,6 @@ export function ChatWorkbench({
             </>}
           </ActionPopover>}
 
-          <SlotHost name="header.actions" props={{}} />
-          {notificationButton}
           {onOpenCommandPalette && (
             <button
               type="button"
@@ -590,7 +585,19 @@ export function ChatWorkbench({
             </button>
           )}
         </div>
+        {/* The host header is pinned to the outer edge even if a release
+            changes the order of the session's own controls. */}
+        <SlotHost name="header.actions" props={{}} />
+        {notificationButton}
       </header>
+      {restoreIssue && <div className="host-banner-strip" role="alert">
+        <span>{translateLocal(
+          restoreIssue === 'creation' ? 'timeline.restoreCreationUnconfirmed' : 'timeline.restorePartial',
+          locale,
+          t,
+        )}</span>
+        <button type="button" className="btn sm" onClick={retryRestore}>{t('auth.retry')}</button>
+      </div>}
 
       {/* Keep the composer mounted while history replaces the welcome screen.
           Changing the session still resets the keyed editor and its controls. */}
@@ -656,6 +663,9 @@ export function ChatWorkbench({
                       />;
                     })}
                     {review && (checking || review.phase === 'guided') && <ReviewProgress review={review} />}
+                    {settledStatus && !hasHitlGate && <div role="status" className="turn-terminal-notice">
+                      {t('supervision.' + settledStatus)}
+                    </div>}
                   </div>
 
                   {activeSessionId && pendingInputs.filter(item => item.deferred).map(input =>

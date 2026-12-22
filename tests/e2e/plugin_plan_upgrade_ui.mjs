@@ -1,5 +1,6 @@
 // Exercise two signed plan packages, the unmodified chat and a loopback model.
 // The transcript, layout and actual SDK request headers are independent checks.
+import { chat, sessionList, visibleInShell } from './lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -21,6 +22,7 @@ const agent='/api/v1/p/agistack.agent-runtime/sessions/';
 const plans='/api/v1/p/agistack.plan-todo/sessions/';
 const oldPrompt='Plan approved. Proceed with executing the plan';
 const A='plan-ui-a', B='plan-ui-b', C='plan-ui-c';
+const continuation={[A]:'Original behavior',[B]:'New behavior',[C]:'Rolled back behavior'};
 const title=(id,version)=>id+' revision '+version;
 
 async function fixture(t) {
@@ -91,19 +93,24 @@ async function fixture(t) {
 async function select(page,id) {
   page.setDefaultTimeout(20000);
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.getByTestId('session-item-'+id).locator('.session-item-hit').click();
-  await page.locator('[data-session-id="'+id+'"]').first().waitFor();
+  await sessionList(page).getByTestId('session-item-'+id).locator('.session-item-hit').click();
+  await chat(page).locator('[data-session-id="'+id+'"]').first().waitFor();
 }
 
-async function review(api,page,id,revision=1) {
+const surface=(root,role)=>root.frameLocator('iframe[data-plugin-frame="agistack.plan-todo"][data-plan-role="'+role+'"]');
+
+async function review(page,api,id,revision=1) {
   await select(page,id);
-  const gate=page.getByTestId('hitl-takeover-gate');
-  const card=gate.getByTestId('plan-review-card').filter({hasText:title(id,revision)});
+  // Review replaces the mode picker and composer while approval is pending.
+  // Verify both the selected session's mode and its interactive approval gate.
+  const gate=chat(page).getByTestId('hitl-takeover-gate');
+  await gate.waitFor();
+  const card=surface(page,'review').getByTestId('plan-review-card').filter({hasText:title(id,revision)});
   await card.waitFor();
   assert.equal((await api('GET',plans+id+'/mode')).mode,'plan');
-  // The approval card takes the composer's place until this revision is resolved.
-  assert.equal(await page.locator('.composer-textarea').count(),0);
-  assert.equal(await page.getByTestId('composer-plus-btn').count(),0);
+  assert.equal(await page.locator('iframe[data-plan-role="mode"]').count(),0);
+  assert.equal(await chat(page).locator('.composer-textarea').count(),0);
+  assert.equal(await chat(page).getByTestId('composer-plus-btn').count(),0);
   const actions=card.locator('.hitl-actions');
   assert.equal(await actions.evaluate(el=>getComputedStyle(el).flexDirection),id===B?'column':'row');
   await waitUntil(()=>actions.evaluate((el,column)=>{
@@ -111,7 +118,7 @@ async function review(api,page,id,revision=1) {
     const button=el.querySelector('[data-testid="plan-approve"]').getBoundingClientRect();
     return field.width>0 && button.width>0 && (column ? button.y>=field.bottom-1 : button.x>=field.right-1);
   },id===B),{label:'approval buttons follow the published layout for '+id});
-  const todos=page.getByTestId('todo-checklist');
+  const todos=surface(page,'todos').getByTestId('todo-checklist');
   const header=todos.locator('button').first();
   if (await header.getAttribute('aria-expanded')==='false') await header.click();
   await todos.getByText('Review task '+id).waitFor();
@@ -120,10 +127,10 @@ async function review(api,page,id,revision=1) {
 
 async function sidebar(page,card,id) {
   await card.getByRole('button').last().click();
-  const tab=page.getByTestId('rightbar-plan-tab');
+  const tab=surface(page,'tab').getByTestId('rightbar-plan-tab');
   await tab.getByText('Review task '+id).waitFor();
   await tab.getByText('Confirm requirements '+id).waitFor();
-  await page.getByTestId('toggle-rightbar-btn').click();
+  await chat(page).getByTestId('toggle-rightbar-btn').click();
 }
 
 async function approve(page,id,card) {
@@ -137,10 +144,17 @@ async function approve(page,id,card) {
   const {receipt}=await res.json();
   assert.ok(receipt.operation_id);
   await card.waitFor({state:'detached'});
-  await page.locator('[data-testid="plan-dispatch"][data-status="dispatched"]').first().waitFor();
-  await page.getByTestId('composer-plus-btn').click();
-  const menu=page.getByTestId('plus-command-popover');
-  await waitUntil(()=>menu.locator('.mode-toggle button').evaluateAll(buttons=>
+  await surface(page,'todos').locator('[data-testid="plan-dispatch"][data-status="dispatched"]').first().waitFor();
+  // Dispatch precedes the continuation turn. The composer can still be
+  // replaced while that turn starts, so wait for the visible result first.
+  await chat(page).getByTestId('agent-timeline').getByText(continuation[id],{exact:false}).first().waitFor();
+  await chat(page).locator('.composer-send-btn').waitFor();
+  const plus=chat(page).getByTestId('composer-plus-btn');
+  await visibleInShell(page,plus,'agent');
+  await plus.click();
+  const menu=chat(page).getByTestId('plus-command-popover');
+  await menu.waitFor();
+  await waitUntil(()=>surface(page,'mode').locator('.mode-toggle button').evaluateAll(buttons=>
     buttons.length===2 && buttons[0].getAttribute('aria-pressed')==='true'
       && buttons[1].getAttribute('aria-pressed')==='false'
   ),{label:'execution mode confirmed after approval for '+id});
@@ -169,24 +183,24 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
       await page.getByTestId('host-login-submit').click();
     }
     await login(a);
-    const first=await review(api,a,A,7);
+    const first=await review(a,api,A,7);
     await sidebar(a,first,A);
     await first.getByRole('textbox').fill('retained draft');
     await publish(api);
     await submit(api,B);
     await login(b);
-    const second=await review(api,b,B);
+    const second=await review(b,api,B);
     await sidebar(b,second,B);
     assert.equal(await first.getByRole('textbox').inputValue(),'retained draft');
     await publish(api,true);
     await submit(api,C);
     await login(b);
-    const restored=await review(api,b,B);
-    mock.enqueueTurn({text:'New behavior'});
+    const restored=await review(b,api,B);
+    mock.enqueueTurn({text:continuation[B]});
     await approve(b,B,restored);
     await verify(api,B,newPrompt);
-    await review(api,b,C);
-    const duplicate=await review(api,b,A,7);
+    await review(b,api,C);
+    const duplicate=await review(b,api,A,7);
     await duplicate.getByRole('textbox').fill('retained draft');
     // Hold both HTTP requests until both users have clicked. A fast SSE
     // delivery must not turn this into two sequential clicks on one page.
@@ -198,12 +212,12 @@ test('Chrome keeps two signed plan versions in separate sessions, restores and r
       await barrier;
       await route.continue();
     },{times:1});
-    mock.enqueueTurn({text:'Original behavior'});
+    mock.enqueueTurn({text:continuation[A]});
     const [x,y]=await Promise.all([approve(a,A,first),approve(b,A,duplicate)]);
     assert.equal(x,y);
     await verify(api,A,oldPrompt);
-    const last=await review(api,a,C);
-    mock.enqueueTurn({text:'Rolled back behavior'});
+    const last=await review(a,api,C);
+    mock.enqueueTurn({text:continuation[C]});
     await approve(a,C,last);
     await verify(api,C,oldPrompt);
   } finally {await browser.close();}
@@ -236,22 +250,22 @@ test('Electron restores two signed plan sessions after a full process restart', 
   try {
     const page=await app.firstWindow();
     const api=http(page);
-    const old=await review(api,page,A);
+    const old=await review(page,api,A);
     await old.getByRole('textbox').fill('preserved');
     await publish(api);
     await submit(api,B);
     assert.equal(await old.getByRole('textbox').inputValue(),'preserved');
-    await review(api,page,B);
+    await review(page,api,B);
   } finally {await app.close();}
   const again=await launch();
   try {
     const page=await again.firstWindow();
     const api=http(page);
-    mock.enqueueTurn({text:'New behavior'});
-    await approve(page,B,await review(api,page,B));
+    mock.enqueueTurn({text:continuation[B]});
+    await approve(page,B,await review(page,api,B));
     await verify(api,B,newPrompt);
-    mock.enqueueTurn({text:'Original behavior'});
-    await approve(page,A,await review(api,page,A));
+    mock.enqueueTurn({text:continuation[A]});
+    await approve(page,A,await review(page,api,A));
     await verify(api,A,oldPrompt);
   } finally {await again.close();}
 });
