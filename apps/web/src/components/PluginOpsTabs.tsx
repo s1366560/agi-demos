@@ -124,10 +124,12 @@ export function PluginCustomInstallTab({
 
 export function PluginTasksTab({
   tasks,
+  profile,
   pendingRestarts,
   onCancelTask, panel,
 }: {
   panel?: ReturnType<PanelIssues['for']>;
+  profile?: string;
   tasks: PluginTaskDto[];
   pendingRestarts: PendingRestartItemDto[];
   onCancelTask: (taskId: string) => Promise<void>;
@@ -216,19 +218,22 @@ export function PluginTasksTab({
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>
               {t('plugin.ops.stage', { stage: taskLabel(task.stage) })}
               {task.needs_restart && <> · {t('plugin.ops.restart')}</>}
-              {!task.needs_restart && task.status === 'done' && <> · {t('plugin.ops.applied')}</>}
-              {task.needs_reload && <> · {t('plugin.ops.reloaded')}</>}
+              {task.status === 'done' && task.needs_reload && <> · {t('plugin.ops.refreshRequested')}</>}
             </div>
             {records.has('task:'+task.id) && <button type="button" className="btn sm ghost"
               onClick={()=>panel?.resolve('task:'+task.id)}>{t('notice.checked')}</button>}
             {task.error?.startsWith('plugin_manager/parallel_slots_busy:') ? (
-              <div role="status">{t('plugin.releaseBusy')}</div>
+              <div role="status">{t(task.error === 'plugin_manager/parallel_slots_busy: workspace layout'
+                ? 'plugin.ops.layoutBusy' : 'plugin.releaseBusy')}</div>
             ) : task.error && <details>
                 <summary className="host-issue">{t('notice.pluginFailure')}</summary>
                 <p>{message(task.error)}</p>
               </details>}
             {task.kind === 'update' && task.error === 'parallel release requires additional permissions' && (
               <div>{t('plugin.ops.updatePermissions')}</div>
+            )}
+            {task.status === 'failed' && task.error === 'cannot change session binding contract or stream interface during replacement' && (
+              <div>{t(profile === 'desktop' ? 'plugin.ops.updateDesktop' : 'plugin.ops.updateHost')}</div>
             )}
             {task.kind === 'update' && task.error?.startsWith('parallel mount failed (rolled back):') && (
               <div>{t('plugin.ops.updateRolledBack')}</div>

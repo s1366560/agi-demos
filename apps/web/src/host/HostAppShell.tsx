@@ -649,7 +649,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
             refreshAssembly={refreshAssembly}
           />
         )}
-        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup emptyCanvas={canvasViews.length === 0}
+        {assembly.host_access?.can_inspect_plugins && <FirstBootSetup activePluginCount={assembly.active_plugins.length} emptyCanvas={canvasViews.length === 0}
           active={activeViewId === 'host:plugins'} manage={assembly.host_access.can_manage_plugins} onOpen={selectPluginTab} onRefresh={refreshAssembly} />}
         {showOnboarding && (
           <OnboardingChecklist
@@ -666,6 +666,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         )}
         {pending ? <UnavailableView retry={retry(pending)} /> : <HostCanvasRenderer
           profile={health?.profile}
+          pageUpdates={composition.pageUpdates}
           navigation={{ tab: pluginTab, select: selectPluginTab }}
           onConfigure={configure}
           activeViewId={activeViewId}

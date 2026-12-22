@@ -47,7 +47,7 @@ impl PluginManager {
     /// Reopen the installed release so a revoked publisher or modified installation
     /// cannot serve as the basis for an approval, even after preview.
     fn review_basis(&self, id: &str) -> Result<ReviewBasis, String> {
-        let pkg = self.disk_package_for(id).ok_or(STALE)?;
+        let pkg = self.disk_package_for(id);
         let (record, parallel) = {
             let ledger = self.ledger.read().map_err(|_| STALE)?;
             (
@@ -56,19 +56,26 @@ impl PluginManager {
             )
         };
         let previous = signer(record.package_trust.as_ref().ok_or(TRUST)?)?;
-        let (old, binding) = if parallel {
-            let saved = self.open_artifact(id, &record)?;
-            (saved.manifest, saved.package_binding)
+        let (old, binding) = if let Some(pkg) = &pkg {
+            let (old, binding) = if parallel {
+                let saved = self.open_artifact(id, &record)?;
+                (saved.manifest, saved.package_binding)
+            } else {
+                self.read_installed(&pkg.dir)?
+            };
+            if old != pkg.manifest || old.id != id || pkg.package_binding != binding {
+                return Err(STALE.into());
+            }
+            (old, binding)
         } else {
-            self.read_installed(&pkg.dir)?
+            let (old, binding) = self.skipped_guest(id).ok_or(STALE)?;
+            (old, Some(binding))
         };
-        if old != pkg.manifest || old.id != id || pkg.package_binding != binding {
-            return Err(STALE.into());
-        }
         let patch = self.patch.read().map_err(|_| STALE)?;
         let grants = patch.granted_permissions_for(id, &old.permissions.required);
         let state = serde_json::to_vec(&(
             &record,
+            pkg.is_some(),
             binding.ok_or(STALE)?,
             patch.is_enabled(id, true),
             &grants,

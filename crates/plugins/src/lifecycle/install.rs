@@ -6,6 +6,7 @@ mod intent;
 mod missing;
 mod parallel;
 mod session_approval;
+mod skipped;
 mod updates;
 
 use std::path::Path;
@@ -452,9 +453,16 @@ impl PluginManager {
             }
         }
 
+        let repair = self.skipped_guest(&manifest.id).map(|(old, _)| old);
+        if let Some(old) = &repair {
+            if options.approval.is_none() || options.expected_release.is_some() {
+                return Err("a skipped guest requires a reviewed upgrade".into());
+            }
+            self.validate_guest_repair(old, &manifest)?;
+        }
         let mut tx = self.begin_patch(None)?;
         let intent = self
-            .install_intent(&manifest, &mut tx.next, &approved)
+            .install_intent(&manifest, &mut tx.next, &approved, repair.as_ref())
             .await?;
         let mut compat = self.evaluate_manifest_compat(&manifest);
         if compat.state == CompatibilityState::Incompatible {
@@ -481,6 +489,7 @@ impl PluginManager {
 
         if manifest.runtime.parallel {
             let pending = parallel::Candidate {
+                repair: repair.as_ref(),
                 rollback: options.expected_release.is_some(),
                 manifest,
                 trust,
@@ -499,6 +508,9 @@ impl PluginManager {
             let recovery = self.recover_policy_change().await;
             drop(serial);
             let (notify, result) = publication?;
+            if let Some(old) = &repair {
+                self.note_guest_repair(&old.id);
+            }
             notify.await;
             recovery?;
             return Ok(result);

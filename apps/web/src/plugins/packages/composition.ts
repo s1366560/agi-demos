@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
 import type { PackageMessages } from './translations';
 import { settingsModuleUrl } from '@/host/settings/catalog';
+import { pageNeedsReload } from '@/host/clientBootGraph';
 import { useSessionLease } from '@/host/sessionLease';
 import { useClientModule } from '@/host/useClientModule';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
@@ -58,7 +59,8 @@ function useEntry(assembly: UiAssemblyDto, session:string|null, authority:string
   const lease = ticket.lease;
   const loaded = useClientModule(id, page || (scoped && session) ? lease?.entry : current,
     viewOnly ? key : undefined, undefined, viewOnly ? 'views' : 'adapter', lease?.generation ?? assembly.plugin_generations?.[id],lease,false);
-  return { id, active, entry, scoped, page, lease, backendOnly, viaSlot: !!slot, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
+  const pageUpdate = page && !!lease && !!current && pageNeedsReload(lease, current);
+  return { id, active, entry, scoped, page, pageUpdate, lease, backendOnly, viaSlot: !!slot, loaded: ticket.error ? { ...loaded, error:ticket.error, retry:ticket.retry } : loaded,
     denied: active && !current };
 }
 
@@ -224,5 +226,6 @@ export function usePackageComposition(
   // capability must not tear down the agent transport and the rest of the UI.
   const embedded = pages.has(l.id) ? l.id : undefined;
   return { bindings, visible, pages, embedded, generations, sections, sources, unavailable, status,
+    pageUpdates: status.filter(item => item.bound && item.pageUpdate).map(item => item.id),
     sessionEntries:status.filter(item => item.scoped) };
 }

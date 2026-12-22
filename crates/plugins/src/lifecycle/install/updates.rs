@@ -63,6 +63,7 @@ impl PluginManager {
             .read()
             .ok()
             .is_some_and(|g| g.contains_key(&pid))
+            && !(options.approval.is_some() && self.skipped_guest(&pid).is_some())
         {
             return Err(format!("plugin '{pid}' is not a disk-installed package"));
         }
@@ -144,15 +145,16 @@ impl PluginManager {
                     continue;
                 }
             }
-            let task = self.enqueue_update_with_request(
+            let task = self.prepare_update(
                 &cand.plugin_id,
                 PluginUpdateRequest {
                     target_version: Some(cand.latest_version),
                     ..PluginUpdateRequest::default()
                 },
+                UpdateExecutionOptions::default(),
             )?;
             tasks.push(task);
         }
-        Ok(tasks)
+        self.tasks.enqueue_batch(tasks)
     }
 }

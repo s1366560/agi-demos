@@ -50,6 +50,14 @@ export function isAllowedPluginModuleUrl(url: string, expectedPluginId: string):
   return !!parseEntry(url, expectedPluginId);
 }
 
+// A lease and a live activation have independent generations. Only the
+// revision of the same plugin's module graph is comparable across the two.
+export function pageNeedsReload(lease: UiLeaseDto, publishedUrl: string): boolean {
+  const published = parseEntry(publishedUrl, lease.plugin_id)?.rev;
+  const loaded = lease.graph.plugins.find(row => row.plugin_id === lease.plugin_id)?.rev;
+  return !!published && !!loaded && published !== loaded;
+}
+
 const prefix = (row: BootPlugin, lease?: string) => BASE + row.plugin_id + '/' + leasePath(lease) + 'modules/' + row.rev + '/';
 function validate(row: BootPlugin, lease?: string) {
   if (!ID.test(row.plugin_id) || !SHA.test(row.rev) || !Array.isArray(row.entries) || !row.entries.length ||

@@ -2,6 +2,7 @@ use super::*;
 mod approved;
 mod policy_crash;
 mod retention;
+mod skipped;
 use crate::{agipkg, PluginInstallRequest, PluginTaskStatus, PluginUpdateRequest};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{

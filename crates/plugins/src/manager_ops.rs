@@ -180,7 +180,7 @@ impl PluginManager {
             .inspect_entries(dir, &manifest, !trust.portable && remote.is_none())
             .await;
         package_step(|| {
-            let version = self.manifest_for(&manifest.id).map(|m| m.version);
+            let version = self.update_manifest(&manifest.id).map(|m| m.version);
             let readme = installed
                 .map(|old| old.readme.clone())
                 .unwrap_or_else(|| read_package_readme(dir));
@@ -215,7 +215,7 @@ impl PluginManager {
         installed_version: Option<String>,
     ) -> PluginInspectResult {
         let (added_permissions, removed_permissions) = if installed {
-            if let Some(current) = self.manifest_for(&manifest.id) {
+            if let Some(current) = self.update_manifest(&manifest.id) {
                 let cur_set: std::collections::BTreeSet<&str> = current
                     .permissions
                     .required
@@ -290,7 +290,7 @@ impl PluginManager {
     }
 
     pub async fn search_market(&self, query: &MarketSearchQuery) -> MarketSearchResponse {
-        let installed: BTreeMap<String, String> = self
+        let mut installed: BTreeMap<String, String> = self
             .packages
             .read()
             .map(|g| {
@@ -299,6 +299,25 @@ impl PluginManager {
                     .collect()
             })
             .unwrap_or_default();
+        let skipped: Vec<_> = self
+            .ledger
+            .read()
+            .map(|ledger| {
+                ledger
+                    .packages
+                    .keys()
+                    .filter(|id| !installed.contains_key(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        package_step(|| {
+            for id in skipped {
+                if let Some((old, _)) = self.skipped_guest(&id) {
+                    installed.insert(id, old.version);
+                }
+            }
+        });
         let compat = self
             .compatibility
             .read()
