@@ -2,12 +2,12 @@
 //! SubagentSettled. Only the directly owning parent may end a paused child.
 use super::*;
 use crate::runtime::{HarnessEvent, SessionSlot, SupervisionPause};
+use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID as RUNTIME;
 use serde_json::json;
 use std::collections::BTreeMap;
 
 const PREFIX: &str = "sub-pause-v1:";
 const PRODUCER: &str = "runtime-subagent";
-const RUNTIME: &str = "agistack.agent-runtime";
 const ENDED: &str = "subagent.ended.v1";
 
 pub(super) async fn reason(runtime: &HarnessRuntime, child: &str) -> &'static str {

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use agistack_core::{SandboxDenialClass, SandboxMode};
 use serde::{Deserialize, Serialize};
 
+mod seatbelt;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfinementBackend {
@@ -252,7 +254,7 @@ pub fn build_macos_seatbelt_profile(policy: &SandboxPolicy) -> String {
         "(allow file-read*)".to_string(),
         "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\"))".to_string(),
     ];
-    for denied in policy.effective_denied_read_paths() {
+    for denied in seatbelt::denied_read_paths(policy) {
         let escaped = denied
             .to_string_lossy()
             .replace('\\', "\\\\")

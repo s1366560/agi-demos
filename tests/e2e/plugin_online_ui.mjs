@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
+import { publicMarketArgs, onlineProfileEnv, publicReleases } from './lib/public_market.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs, randomSecret, waitUntil } from './lib/env.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
@@ -96,7 +96,7 @@ test('live public market launches real clients and completes a chat', { timeout:
         } else {
           const cloud = await startCloudWithSuperadmin(child, {
             adminPassword: randomSecret() + '!Aa',
-            hostOpts: { dataDir, workspaceDir, skipDefaultPlugins: false, env, extraArgs: ['--web-dist', web] },
+            hostOpts: { dataDir, workspaceDir, skipDefaultPlugins: false, env, extraArgs: ['--web-dist', web, ...publicMarketArgs(profile)] },
           });
           host = cloud.host;
           get = path => host.json('GET', path, { auth: cloud.adminAuth });

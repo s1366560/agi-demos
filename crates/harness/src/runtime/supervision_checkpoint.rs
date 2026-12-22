@@ -1,6 +1,7 @@
 //! A supervisor pause is not an approval, a failed model step, or a grant.
 //! Reconstruct the exact boundary from the leased log on each admission.
 use super::{model::TurnModel, HarnessRuntime};
+use agistack_agent_runtime_contracts::AGENT_RUNTIME_PLUGIN_ID as RUNTIME;
 use agistack_contracts::recovery::{
     SupervisionAction, SupervisionRestriction as Restriction, SupervisionTarget,
 };
@@ -16,8 +17,6 @@ use agistack_core::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-
-const RUNTIME: &str = "agistack.agent-runtime";
 
 mod inbox;
 
